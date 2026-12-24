@@ -17,44 +17,6 @@ namespace pineforge {
 namespace om = order_machine;
 namespace no = native_order;
 
-void NativeRunDispatch::run_simple(BacktestEngine& owner, const Bar* bars, int count) {
-    run_simple(dynamic_cast<NativeStrategyHost&>(owner), bars, count);
-}
-void NativeRunDispatch::run_tf(BacktestEngine& owner, const Bar* bars, int count,
-        const std::string& input, const std::string& script, int enabled, int samples,
-        MagnifierDistribution distribution) {
-    run_tf(dynamic_cast<NativeStrategyHost&>(owner), bars, count, input, script, enabled, samples, distribution);
-}
-void NativeRunDispatch::run_rich(BacktestEngine& owner, const Bar* bars, int count,
-        const std::string& input, const std::string& script,
-        const std::unordered_map<std::string, std::string>& inputs, const SymInfo& symbol,
-        const void* overrides, int enabled, int samples, MagnifierDistribution distribution) {
-    run_rich(dynamic_cast<NativeStrategyHost&>(owner), bars, count, input, script, inputs, symbol,
-             overrides, enabled, samples, distribution);
-}
-bool NativeRunDispatch::stream_begin(BacktestEngine& owner, const Bar* bars, int count,
-        const std::string& input, const std::string& script) {
-    return stream_begin(dynamic_cast<NativeStrategyHost&>(owner), bars, count, input, script);
-}
-bool NativeRunDispatch::stream_push_bar(BacktestEngine& owner, const Bar& bar) {
-    return stream_push_bar(dynamic_cast<NativeStrategyHost&>(owner), bar);
-}
-bool NativeRunDispatch::stream_push_tick(BacktestEngine& owner, const TradeTick& tick) {
-    return stream_push_tick(dynamic_cast<NativeStrategyHost&>(owner), tick);
-}
-bool NativeRunDispatch::stream_push_ticks(BacktestEngine& owner, const TradeTick* ticks, int count) {
-    return stream_push_ticks(dynamic_cast<NativeStrategyHost&>(owner), ticks, count);
-}
-bool NativeRunDispatch::stream_push_calculation(BacktestEngine& owner, double price, std::int64_t time) {
-    return stream_push_calculation(dynamic_cast<NativeStrategyHost&>(owner), price, time);
-}
-bool NativeRunDispatch::stream_advance_time(BacktestEngine& owner, std::int64_t time) {
-    return stream_advance_time(dynamic_cast<NativeStrategyHost&>(owner), time);
-}
-bool NativeRunDispatch::stream_end(BacktestEngine& owner, bool finalize) {
-    return stream_end(dynamic_cast<NativeStrategyHost&>(owner), finalize);
-}
-
 namespace {
 
 // Size orders on the run grid. The book and account must also hold
@@ -211,6 +173,7 @@ NativeOrderLink::NativeOrderLink(const no::WorkingRequestCore& journal, const Na
       account_(account_market(market_, spec), account_terms(spec)),
       limits_(limit_terms(spec)),
       lowers_(spec.order_rules.group_ends_other_side ? om::Group::Reduce : om::Group::ReduceAll),
+      smaller_bars_(smaller_bars),
       money_at_call_(spec.order_rules.money_at_call),
       market_on_the_way_(spec.order_rules.market_trades_on_the_way),
       way_on_from_distance_(spec.order_rules.way_on_from_distance),
@@ -220,6 +183,7 @@ NativeOrderLink::NativeOrderLink(const no::WorkingRequestCore& journal, const Na
     machine_.link = this;
     tolerance_ = spec.quantity_tolerance.value_or(0);
     machine_.set_max_unfilled_orders(spec.max_unfilled_orders);
+    machine_.halts_at_starts = looks_at_halts();
     // A program's call takes a place, and the book changes when its order trades.
     machine_.project_sum_alone();
     machine_.start();
@@ -308,6 +272,7 @@ om::Funding NativeOrderLink::funding(const Request& request) {
     const auto& request = live.request();
     const auto call = live.birth().acceptance_ordinal;
     const bool touch = touches(request.trigger)
+        || (touch_ && std::holds_alternative<no::Limit>(request.trigger))
         || (!market_.limit_distance_behind_stop && std::holds_alternative<no::StopLimit>(request.trigger));
     return {live.handle().incarnation, call, request.batch ? request.batch : call,
             {request.fill_priority.open, request.fill_priority.path}, group_of(request, lowers_), from,
@@ -318,6 +283,14 @@ om::Scope NativeOrderLink::scope(const Live& live) {
     om::Scope scope;
     read_scope(live, scope);
     return scope;
+}
+
+// One that names its openings has had their lots since it was sent, and a child those that were
+// held as its parent opened, also a child of the whole position.
+static bool is_bound(const no::LiveRequest& live) {
+    return std::holds_alternative<no::OpeningClose>(live.authority)
+        || std::holds_alternative<no::OpeningsClose>(live.authority)
+        || std::holds_alternative<no::BookClose>(live.authority);
 }
 
 void NativeOrderLink::read_scope(const Live& live, om::Scope& scope) {
@@ -349,11 +322,7 @@ void NativeOrderLink::read_scope(const Live& live, om::Scope& scope) {
     // The program can put another opening on a roster at any time. Any other close has
     // the lots that it finds at its first turn, and ends there if it finds none.
     scope.complete = !cohort;
-    // One that names its openings has had their lots since it was sent, and a child those
-    // that were held as its parent opened, also a child of the whole position.
-    scope.bound = std::holds_alternative<no::OpeningClose>(live.authority)
-        || std::holds_alternative<no::OpeningsClose>(live.authority)
-        || std::holds_alternative<no::BookClose>(live.authority);
+    scope.bound = is_bound(live);
 }
 
 std::optional<om::Scope> NativeOrderLink::scope(const Request& request) {
@@ -400,13 +369,21 @@ bool NativeOrderLink::held_then(const Live& live) const {
     return known == rosters_.end() || known->second->since <= queue_->machine.shown();
 }
 
+static no::Side side_named(om::Side side) { return side == om::Side::Buy ? no::Side::Long : no::Side::Short; }
+
 std::optional<no::Side> NativeOrderLink::side_of(const Live& live) const {
     const auto known = no::WorkingRequestCore::known_side(live);
-    // A child that waits closes what its parent opens. It has no side before that.
-    if (known || std::holds_alternative<no::Wait>(live.authority)) return known;
+    // A trade names its side. A child that waits closes what its parent opens. It has no side before that.
+    if (!native_matching::closes_only(live.request().intent) || std::holds_alternative<no::Wait>(live.authority))
+        return known;
     const auto side = queue_->machine.closing_side();
-    if (!side) return {};
-    return *side == om::Side::Buy ? no::Side::Long : no::Side::Short;
+    return side ? side_named(*side) : known;
+}
+
+std::optional<no::Side> NativeOrderLink::side_in_queue(const Live& live) const {
+    // One on a roster that is empty waits for other lots, on either side.
+    const auto* order = is_bound(live) || held_opening(live) ? order_of(live.handle().incarnation) : nullptr;
+    return order && order->has_side() ? side_named(order->side) : side_of(live);
 }
 
 bool NativeOrderLink::holds_lot(Ticket opening) const {
@@ -602,6 +579,19 @@ std::optional<double> NativeOrderLink::best_of(Ticket incarnation, std::size_t l
     return machine.orders()[*slot].price.level;
 }
 
+bool NativeOrderLink::sleeps(Ticket incarnation, std::size_t likely) const {
+    if (!limits_.terms().left_to_calls) return false;
+    const auto& machine = queue_->machine;
+    const auto slot = machine.slot_of(incarnation, likely);
+    return slot && machine.orders()[*slot].terms.from == om::From::Asleep;
+}
+
+bool NativeOrderLink::has_units(Ticket incarnation) const {
+    const auto* order = order_of(incarnation);
+    if (!order) return queue_->machine.market_row(incarnation) != nullptr;
+    return order->has_side() && order->terms.from != om::From::Asleep;
+}
+
 NativeOrderLink::Ticket NativeOrderLink::place_of(Ticket incarnation) const {
     if (const auto* row = queue_->machine.market_row(incarnation)) return row->place;
     const auto* order = order_of(incarnation);
@@ -626,8 +616,9 @@ void NativeOrderLink::cancel_requests(std::size_t count, const std::function<Tic
     om::storage::Index<> targets(machine.call_pool());
     for (std::size_t i = 0; i < count; ++i)
         if (const auto place = place_of(at(i))) targets.insert(place);
-    // A cancellation reviews all lots once, even if the last price has traded.
-    machine.remove_selected(targets);
+    // A cancellation reviews all lots once, even if the last price has traded. Beside a script's calls one that finds
+    // no order leaves the lots alone, for their exits are the script's.
+    if (!targets.empty() || queue_ == &own_) machine.remove_selected(targets);
 }
 
 // A count leaves out the last bits of a size. The journal's total has them, as long as
@@ -750,15 +741,15 @@ std::optional<std::size_t> NativeOrderLink::older_slot(Ticket previous) {
     return {};
 }
 
-// Is this order in no group, no child and no close of named openings, alone in its batch and
-// without a rank?
-static bool stands_alone(const no::Request& request) {
-    const auto& rank = request.fill_priority;
-    return std::holds_alternative<no::Independent>(request.owner)
-        && std::holds_alternative<no::NoGroup>(request.group) && !request.batch && !rank.open && !rank.path;
+// Orders of other kinds wait too, or the queue gives one that place_alone() has a later turn. Then
+// it gets a whole row.
+void NativeOrderLink::place_beside(const Live& live, om::Side side, Steps units) {
+    std::optional<Quote> quoted;
+    if (!native_matching::closes_only(live)) quoted.emplace(Quote{{}, units, side});
+    place(live, 0, quoted);
 }
 
-void NativeOrderLink::place(const Live& live, Ticket previous, const std::optional<Quote>& quoted) {
+void NativeOrderLink::place(const Live& live, Ticket previous, const std::optional<Quote>& quoted, bool goes_on) {
     const auto& r = live.request();
     const auto number = live.handle().incarnation;
     latest_decision_ = std::max(latest_decision_, live.birth().decision_time_lower_bound);
@@ -791,18 +782,20 @@ void NativeOrderLink::place(const Live& live, Ticket previous, const std::option
         if (after_arm_print(r) || left_behind(r.trigger, side)) turn.from = om::From::Unseen;
     }
     const auto highest = quoted ? quoted->highest : std::nullopt;
+    om::Ticket began = 0; // of the older one
     const auto words = [&](const std::optional<double>& most) {
         auto order = sent(live, turn.from, opened, most);
         order.call = turn.call;
         order.batch = turn.batch;
         order.as_sent = turn.as_sent;
+        order.began = began;
         return order;
     };
     // Such an order waits in a short row, as long as no other kind does. That has no word for
     // a close whose lots are known before its turn, none for a highest price, and none for
     // another turn than that of its call.
     using Row = om::State::AtMarket;
-    const bool plain = market && !previous && stands_alone(r) && !highest
+    const bool plain = market && !previous && native_matching::alone_in_queue(r) && !highest
         && turn.call == call && turn.from == om::From::ThisPoint
         && std::holds_alternative<no::PendingNone>(live.pending)
         && !std::holds_alternative<no::BookClose>(live.authority);
@@ -811,6 +804,7 @@ void NativeOrderLink::place(const Live& live, Ticket previous, const std::option
     // that names units has a side and units of its own.
     if (!opens || needs_terms(live) || (!quoted && !bookable(live))) {
         const auto old = previous ? older_slot(previous) : std::nullopt;
+        if (old && goes_on) began = machine.orders()[*old].began;
         const auto* known = std::get_if<no::RemainingUnits>(&live.remaining);
         const auto units = !known ? 0 : opens ? book_size(known->q).steps.value_or(0) : steps(known->q);
         if (plain && machine.wait_at_market(number, call, side, units, opens ? Row::Plain : Row::All,
@@ -833,14 +827,17 @@ void NativeOrderLink::place(const Live& live, Ticket previous, const std::option
         // The trail of a close that has started goes on from its best price. One whose stop was
         // met waits for none.
         auto level = trigger(r.trigger);
-        if (const auto* started = std::get_if<no::TrailTrack>(&live.trigger_state))
-            level.level = started->best;
+        const auto* started = std::get_if<no::TrailTrack>(&live.trigger_state);
+        if (started) level.level = started->best;
         if (const auto* met = std::get_if<no::TrailActive>(&live.trigger_state))
             level = {Price::Stop, met->best_at_trigger};
         const auto* trail = std::get_if<no::Trail>(&r.trigger);
+        // The way can have yet to come to its start.
+        const bool ahead = started && trail->arm_price && old && machine.orders()[*old].start_ahead;
         machine.place_sent(words(highest), side, level, units, std::move(target), no_side,
                            stop_met(live), noted_cut(live), old, true,
                            trail ? trail->best_seed : std::nullopt);
+        if (ahead) machine.keep_start_ahead(*trail->arm_price);
         queue_->placed(live);
         return;
     }
@@ -858,6 +855,7 @@ void NativeOrderLink::place(const Live& live, Ticket previous, const std::option
     if (market && previous) cancel(previous);
     // A replace names one order. The others of its group work on.
     const auto old = previous && !market ? older_slot(previous) : std::nullopt;
+    if (old && goes_on) began = machine.orders()[*old].began;
     // The call only takes a place. The book changes when the order trades. An order
     // that can open a lot leaves the lots alone, also when it is sent anew.
     if (!(plain && !next.highest
@@ -876,8 +874,7 @@ void NativeOrderLink::move_order(const Live& live, Ticket previous, std::size_t 
     const auto* trade = std::get_if<no::Transact>(&r.intent);
     const auto* known = std::get_if<no::RemainingUnits>(&live.remaining);
     const auto units = !known ? 0 : trade ? book_size(known->q).steps.value_or(0) : steps(known->q);
-    // A trade names its side. A close, which waits for no parent here, has that against the lots.
-    const bool bought = trade ? trade->signed_units >= 0 : machine.closing_side() == om::Side::Buy;
+    const bool bought = trade ? trade->signed_units >= 0 : buys(live); // a trade names its side
     assert(bought == buys(live));
     const auto side = bought ? om::Side::Buy : om::Side::Sell;
     const auto call = live.birth().acceptance_ordinal;
@@ -886,7 +883,7 @@ void NativeOrderLink::move_order(const Live& live, Ticket previous, std::size_t 
     if (!slot || (trade && !units) || !machine.lots_settled()
         || !machine.move_order(*slot, live.handle().incarnation, turn.call, turn.batch,
                                side, trigger(r.trigger), units))
-        return place(live, previous);
+        return place(live, previous, {}, live.handle().incarnation == previous);
     latest_decision_ = std::max(latest_decision_, live.birth().decision_time_lower_bound);
     if (!activations_.empty()) discard_activation(previous);
     if (!rosters_of_.empty()) pass_rosters(previous, live);
@@ -931,15 +928,18 @@ NativeOrderLink::Due NativeOrderLink::look(double price, Steps waiting) {
     // The run's limits come first. One that is reached by now closes everything, and nothing else is
     // sold. It stays in the list of what is due until the program has heard of it.
     if (limits_.asks_prices()) ask_day_loss(price);
-    if (limits_.closes() && machine_.held() && !limits_.due().empty()) {
+    Due due;
+    const bool closes = limits_.closes() && machine_.held() && !limits_.due().empty();
+    if (closes && !account_.terms().call_waits) {
         account_.pass(price);
-        Due due;
-        due.close = limit_close();
-        return due;
+    } else {
+        // The price that a sale of this position gets here. Where calls wait, one that is due beside
+        // that close has a number, too (Machine::look_with_position).
+        const double fill = market_.fill_price(price, machine_.held() < 0 ? om::Side::Buy : om::Side::Sell);
+        due = om::AccountTurn::margin(account_, price, fill, waiting, cut_step()).due;
     }
-    // The price that a sale of this position gets here.
-    const double fill = market_.fill_price(price, machine_.held() < 0 ? om::Side::Buy : om::Side::Sell);
-    return om::AccountTurn::margin(account_, price, fill, waiting, cut_step()).due;
+    if (closes) due.close = std::make_shared<om::Instruction>(limit_close());
+    return due;
 }
 
 bool NativeOrderLink::counts_in(const order_action::SizeStep& unit) const {
@@ -1036,10 +1036,6 @@ void NativeOrderLink::Take::go_on_from(double price) const {
     machine.set_calculation_price(price);
 }
 
-std::optional<double> NativeOrderLink::Take::highest() const {
-    return offer_->order.terms.highest;
-}
-
 bool NativeOrderLink::Take::too_high(double price) const {
     return offer_->take.too_high(price);
 }
@@ -1068,11 +1064,11 @@ struct Hears {
 };
 } // namespace
 
-void NativeOrderLink::take_turn(Receiver& receiver, const om::Order* order, double place, double raw,
-                                double price, const om::Machine::Take* take) {
+void NativeOrderLink::take_turn(Receiver& receiver, const om::Order* order, double raw, double price,
+                                const om::Machine::Take* take) {
     const Hears hears{machine_.receiver, std::exchange(machine_.receiver, &receiver)};
     if (order)
-        deliver(*order, place, raw, price, *take, receiver,
+        deliver(*order, raw, raw, price, *take, receiver,
                 [&](Activations& due, Delivery& quote, const Take& turn) { receiver.receive(due, &quote, turn); });
     finish_visit(activations_, receiver);
 }
@@ -1094,8 +1090,10 @@ std::optional<NativeOrderLink::Activation> NativeOrderLink::start_trail(Ticket i
     return started;
 }
 
-void NativeOrderLink::show_opening(Ticket incarnation, double price) {
-    if (!way_on_from_distance_ || price == machine_.state().here) return;
+void NativeOrderLink::show_opening(Ticket incarnation, double price, double booked) {
+    if (market_.trail_counts_call) price = booked;
+    else if (!way_on_from_distance_) return;
+    if (price == machine_.state().here) return;
     const auto* order = order_of(incarnation);
     if (order && machine_.sees_opening(order->terms).value_or(false)) machine_.start_trail(order->place, price);
 }
@@ -1138,20 +1136,6 @@ NativeOrderLink::Ticket NativeOrderLink::given_before(double next) {
         && (way.falls == true ? next >= way.level : next <= way.level);
     if (!short_of) before_crossed_ = machine_.state().tail;
     return before_crossed_;
-}
-
-// A limit behind its stop asks the price at which the stop is met, but the path stands at the raw
-// price from which the stop counts. So a limit that the stop reaches as it was written counts from
-// there too (Machine::counts_from; "a stop-limit with one price" in
-// tests/test_native_prices_between_ticks.cpp). Where another order's level is the price there and
-// counts as the stop's tick, it has not reached the limit. Without the grid both count from the
-// price that was sent, and one price can be both.
-bool NativeOrderLink::stops_beyond_limit(const om::Order& order) const {
-    const auto& way = machine_.way;
-    return market_.levels.tick != 0 && order.armed && order.price.kind == Price::StopLimit
-        && order.price.limit == order.price.level
-        && way.crossed == machine_.state().here && way.falls == (order.side == om::Side::Sell)
-        && order.price.reached(order.side, way.level, market_.tick);
 }
 
 // The price of an order that does not see the price where it began, while the path stands
@@ -1272,7 +1256,7 @@ bool NativeOrderLink::time_has_come(const om::Order& order, std::int64_t time) {
     if (time >= latest_decision_) return true;
     ++looks_;
     const auto id = key_incarnation(order.terms.key);
-    const auto live = id ? journal_.look_up_held({journal_.identity(), *id}) : nullptr;
+    const auto live = id ? journal_.look_up_held(*id) : nullptr;
     return !live || time >= live->birth().decision_time_lower_bound;
 }
 
@@ -1285,7 +1269,7 @@ bool NativeOrderLink::time_has_come(const om::Order& order, std::int64_t time) {
 // there on. A trail that has started goes with the path.
 std::optional<double> NativeOrderLink::Visit::missed(const om::Order& order) const {
     // An order at market has no level that the path could have reached unseen.
-    if (order.price.kind == Price::Market || order.trailing() || !order.has_side()) return {};
+    if (order.price.kind == Price::Market || order.trailing() || !order.has_side() || order.asleep()) return {};
     return link_.reached_unseen(order.terms, order.working_price(), order.side, point_);
 }
 
@@ -1296,10 +1280,17 @@ bool NativeOrderLink::Visit::has_turn(const om::Order& order) const {
     // The stop of a trail that has started was never sent. It goes with the path. Where a way
     // has led, the stop is asked with the tick that the best price sees, so a way in the
     // trail's favour doesn't meet it. Where the next one begins the price itself is asked.
-    if (order.trailing() && order.has_side())
-        return !link_.arrived_ || order.working_price().reached(
-            order.side, link_.machine_.trail_print(link_.machine_.state().here, order.side), link_.market_.tick);
-    if (link_.stops_beyond_limit(order)) return false;
+    if (order.trailing() && order.has_side()) {
+        if (!link_.arrived_) return true;
+        const auto& machine = link_.machine_;
+        const double here = machine.state().here;
+        // Between two ticks the end of such a way can move the stop to its own tick. That stop, too, has
+        // its turn where the next one begins, or at once if a trail starts here. The trail of a lot that
+        // has opened here has moved nowhere.
+        if (link_.market_.trail_meets_at_best && here == point_.raw_price && order.price.level == here
+            && !machine.way.start && !machine.sees_opening(order.terms)) return false;
+        return order.working_price().reached(order.side, machine.trail_print(here, order.side), link_.market_.tick);
+    }
     const auto level = missed(order);
     const auto index = [&](double price) { return order_action::tick_index(price, link_.market_.tick); };
     return !level || (order.place <= before_halt_ && index(*level) == index(link_.round_at()));
@@ -1313,20 +1304,27 @@ bool NativeOrderLink::Visit::met_print(const om::Order& order) {
 
 // The path also halts where it comes back to a price that an order sent or armed on it has
 // already reached, and did not see, and at the place from which it has gone back to the price
-// of a fill: the others that are due there still have their turn.
+// of a fill: the others that are due there still have their turn. Where the account looks at the
+// start of a trail, it halts there for one that runs already.
 std::optional<double> NativeOrderLink::Visit::halts_at(double to) {
     if (link_.activations_.size() != known_) finish(); // some closes have just met their lots
     std::optional<double> nearest;
-    if (link_.journal_.last_ordinal() <= point_.coordinate.ordinal) return nearest;
+    auto& machine = link_.machine_;
+    const bool later_calls = link_.journal_.last_ordinal() > point_.coordinate.ordinal;
+    if (!later_calls && !machine.halts_at_starts) return nearest;
     const auto index = [&](double level) { return order_action::tick_index(level, link_.market_.tick); };
-    const double from = index(link_.machine_.state().here), last = index(to);
+    const double from = index(machine.state().here), last = index(to);
     const auto comes_to = [&](double level) {
         const double place = index(level), end = nearest ? index(*nearest) : last;
         if (last > from ? from < place && place < end : end < place && place < from) nearest = level;
     };
+    if (machine.halts_at_starts)
+        machine.each_trail([&](const om::Order& order) {
+            if (order.start_ahead && order.has_side()) comes_to(machine.start_of(order, last < from));
+        });
+    if (!later_calls) return nearest;
     if (link_.back_) comes_to(link_.back_->place);
     // Only an order sent on this stretch or a child armed on it can have missed one.
-    const auto& machine = link_.machine_;
     const auto& orders = machine.orders();
     const auto number = point_.coordinate.ordinal;
     const bool later = link_.last_opening_ >= machine.way.to || machine.may_be_later(number);
@@ -1353,7 +1351,11 @@ bool NativeOrderLink::Visit::arrives(double price, bool walks, bool ends) {
 bool NativeOrderLink::Visit::goes_back() {
     auto& back = link_.back_;
     if (!back || !std::exchange(back->on, false)) return false;
-    at = link_.machine_.state().here;
+    auto& machine = link_.machine_;
+    at = machine.state().here;
+    // The order that has sent it back has traded at its own level, and that is the price of this place.
+    machine.way.crossed = at;
+    machine.way.level = *at;
     return true;
 }
 
@@ -1415,9 +1417,6 @@ std::optional<NativeOrderLink::AccountOrder> NativeOrderLink::look_at(double pri
         if (at_halt || !account_.terms().looks_after_each_lot) machine_.look(price);
         return {};
     }
-    // Without a margin to keep, or with nothing held, nothing is sold here, and nobody needs the
-    // price of a sale.
-    if (om::AccountTurn::passes(machine_, account_, price)) return {};
     if (auto* work = order_action::TradeWork::active) ++work->sale_prices;
     std::optional<no::ExecutionTerms> terms;
     const auto size = [&](const om::Order& call, Steps waiting) -> Steps {
@@ -1545,6 +1544,12 @@ om::Band NativeOrderLink::quiet_band(bool limited) {
     return band;
 }
 
+om::Band NativeOrderLink::open_band(bool limited) const noexcept {
+    om::Band band{-widest, widest};
+    if (limited) band.edge({spared_->below, spared_->above});
+    return band;
+}
+
 execution::Status NativeOrderLink::pick(Delivery& row, const om::Machine& book,
         const om::Machine::Preferred& of, const no::ExecutionPlan& plan,
         const detail::OpenLots& lots, const order_action::SizeStep& step, double tolerance,
@@ -1599,7 +1604,16 @@ void NativeOrderLink::size_up(Delivery& row) const {
 }
 
 void NativeOrderLink::name_lots(Delivery& row, const om::Scope& scope) const {
+    const auto& pool = *queue_->machine.match_pool();
+    // Two lists of one turn, one right behind the other, go back together.
+    if (row.listed_to != pool.end()) row.listed_from = pool.end();
     queue_->name_lots(row.fill, scope);
+    row.listed_to = pool.end();
+}
+
+void NativeOrderLink::drop_lots(Delivery& row) const {
+    row.fill.taken.clear();
+    queue_->machine.match_pool()->give_back(row.listed_from, row.listed_to);
 }
 
 // A program's queue. The list of its host's lots has one row for each lot of the book, in the

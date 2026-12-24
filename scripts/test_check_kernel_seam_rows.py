@@ -55,16 +55,27 @@ struct Trade {
 struct PyramidEntry {
     double qty = 0.0;
 };
-class BacktestEngine {
+class StrategyTrades {
 public:
-    virtual bool source_feed_enabled() const;
     int shown() const { return 1; }
 protected:
     Bar current_bar_;
-    int bar_index_ = 0;
     int kernel_only_ = 0;
     int shadowed_ = 0;
     std::vector<Trade> trades_;
+};
+}
+"""
+
+# The host's own members count beside those of its parts.
+HOST = """
+namespace pineforge {
+class NativeStrategyHost : public StrategyHandle,
+                           public StrategyTrades {
+public:
+    virtual bool source_feed_enabled() const;
+protected:
+    int bar_index_ = 0;
 };
 }
 """
@@ -73,7 +84,7 @@ SOURCE_HEADERS = {
     "include/pineforge/source/pine_adapter.hpp": "class PineExecutionAdapter {\n    int a_ = 0;\n};\n",
     "include/pineforge/source/pine_scheduler.hpp": "class PineScheduler {\n    int b_ = 0;\n};\n",
     "include/pineforge/source/pine_strategy_host.hpp":
-        "class PineStrategyHost : public BacktestEngine {\n    int shadowed_ = 0;\n};\n",
+        "class PineStrategyHost : public NativeStrategyHost {\n    int shadowed_ = 0;\n};\n",
     "include/pineforge/source/pine_language_state.hpp": "struct PineLanguageState {\n    int c_ = 0;\n};\n",
 }
 
@@ -111,7 +122,8 @@ class Tree:
                  files: dict[str, str] | None = None) -> None:
         self.dir = tempfile.TemporaryDirectory(prefix="pineforge-seam-rows-")
         self.root = Path(self.dir.name)
-        self.write("include/pineforge/engine.hpp", ENGINE)
+        self.write(gate.ENGINE, ENGINE)
+        self.write(gate.HOST, HOST)
         for relative, text in SOURCE_HEADERS.items():
             self.write(relative, text)
         self.write("src/source/pine_strategy_host.cpp", source)
@@ -157,12 +169,19 @@ struct PyramidEntry {
     double max_runup = 0.0;
     double max_drawdown = 0.0;
 };
-class BacktestEngine {
+class StrategyTrades {
 public:
     int shown() const { return 1; }
 protected:
     std::vector<Trade> trades_;
     std::vector<PyramidEntry> pyramid_entries_;
+};
+}
+"""
+
+EXCURSION_HOST_CLASS = """
+namespace pineforge {
+class NativeStrategyHost : public StrategyHandle, public StrategyTrades {
 };
 }
 """
@@ -225,6 +244,7 @@ def excursion_files(adapter: str = EXCURSION_ADAPTER,
                     host: str = EXCURSION_HOST) -> dict[str, str]:
     return {
         gate.ENGINE: EXCURSION_ENGINE,
+        gate.HOST: EXCURSION_HOST_CLASS,
         "include/pineforge/source/pine_adapter.hpp": EXCURSION_ADAPTER_HEADER,
         "src/source/order_link.cpp": adapter,
         "src/source/order_link_book.cpp": host,
@@ -563,7 +583,7 @@ class RepositoryExcursionWriters(unittest.TestCase):
 
     def test_a_third_writer_planted_in_a_copy_of_the_adapter(self) -> None:
         adapter = gate.EXCURSION_WRITERS["PyramidEntry"][0][0]
-        copied = [gate.ENGINE, *gate.coverage.SOURCE_CLASSES,
+        copied = [gate.ENGINE, gate.HOST, *gate.coverage.SOURCE_CLASSES,
                   *sorted({where[0] for writers in gate.EXCURSION_WRITERS.values()
                            for where in writers})]
         with tempfile.TemporaryDirectory(prefix="pineforge-seam-rows-") as name:

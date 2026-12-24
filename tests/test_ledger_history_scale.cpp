@@ -29,7 +29,7 @@ struct OrderLinkTest {
     // order suffices even when the ledger has hundreds of thousands of rows.
     static void settle_immediate(OrderLink& link) {
         auto& run = *link.run_;
-        for (const auto& fill : run.machine.reply()) run.filled(fill);
+        for (const auto& fill : run.machine.reply()) run.take_in(fill);
     }
 };
 } // namespace pineforge::source

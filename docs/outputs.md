@@ -127,8 +127,8 @@ session that crosses midnight in its time zone can stamp two bars alike.
 A stream opens no slot twice. On a `FeedTolerant` stream whose last
 warm-up bar carries an off-grid label, a clock advance does not open the slot
 that holds that label again, so a host may publish every calculation. Each quiet
-slot behind it is one row, unless the run sets `quiet_interval_bars` to `false`.
-`tests/test_outputs_stream_equivalence.cpp` holds the case.
+slot after it is one row, unless the run sets `quiet_interval_bars` to `false`.
+`tests/test_outputs_stream_equivalence.cpp` tests this.
 
 **The run boundary.** A host that never calls `output_run_begin()` fails its
 first recorded bar. One that calls it on its first run only appends the next

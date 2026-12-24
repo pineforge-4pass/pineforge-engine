@@ -7,6 +7,7 @@
 #include "../src/source/save_order_link.hpp"
 #include "../src/source/save_pine_host.hpp"
 #include "saved_difference.hpp"
+#include "saved_places.hpp"
 
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/save/run.hpp>
@@ -37,13 +38,32 @@ using namespace pineforge;
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kHour = 3'600'000, kStart = 1'736'121'600'000; // 6 January 2025
 constexpr std::int32_t kOffInSpring = 20250312, kOffInAutumn = 20251127; // days off, a Wednesday and a Thursday
+constexpr std::int32_t kOffInWinter = 20250217;                          // and a Monday
+constexpr std::int32_t kOffOnFriday = 20250314;                          // for a chart of weeks
 
-enum class Orders { None, Market, Exits, ByName, Limited }; // the last: Exits under strategy.risk
+// Limited has the orders of Exits under strategy.risk. Huge has those of Market, and from bar 250
+// on so many units that the book counts them in a larger one. Called sells short for all the money
+// there is, so a higher price calls for more of it.
+enum class Orders { None, Market, Exits, ByName, Limited, Huge, Called };
 // When its market trades: always, or in a night and a day session, whose bars tell which
 // trading day a night belongs to, or on the days of New York, which changes its clocks. With
-// Saturdays its hours name no days, and only the bars tell that a Saturday is one.
-enum class Hours { Always, NightAndDay, NewYork, Saturdays };
-constexpr bool in_new_york(Hours hours) { return hours == Hours::NewYork || hours == Hours::Saturdays; }
+// Saturdays its hours name no days, and only the bars tell that a Saturday is one. With
+// DaysOff New York trades on its days off as well, each time for the day behind. With AllDays
+// it does so, too, and the run is told by a list of all trading days. On a chart of weeks its day off
+// is a Friday, so the day behind begins in the week before. With KnownDays the day off
+// lies in the history, and the run knows it by its date as well. So its bars tell what the list
+// tells, and no dates are counted. With NightAndSaturday a live Saturday trades behind its night, and
+// its first bar ends the chart's day with that date. With NightAndPrints the day session goes on for a
+// minute behind its close, and the history has a row of its own there. The run joins it to the bar before
+// it, and so must a load.
+enum class Hours { Always, NightAndDay, NightAndSaturday, NightAndPrints, NewYork, Saturdays, DaysOff, AllDays,
+                   KnownDays };
+constexpr bool with_a_night(Hours hours) {
+    return hours == Hours::NightAndDay || hours == Hours::NightAndSaturday || hours == Hours::NightAndPrints;
+}
+constexpr bool in_new_york(Hours hours) { return hours != Hours::Always && !with_a_night(hours); }
+SessionDates all_days(std::int32_t off);
+constexpr int kMinutesOfADay = 24 * 60;
 
 struct Game {
     const char* name;
@@ -53,15 +73,22 @@ struct Game {
     // worked out behind every so many of them.
     std::uint64_t ratios_every = 0;
     Hours hours = Hours::Always;
-    // How long the bars are that its chart is put together from.
+    // How long the bars are that its chart is put together from. Those of a day carry only their
+    // dates: they are stamped at midnight in UTC.
     int minutes = 60;
     // Its script calculates behind every trade of a running bar, not only at the close.
     bool every_trade = false;
     // Days and weeks come as bars of their own, unless they are put together, too.
     std::string chart = "60";
     bool joined = chart == "60";
+    // Its history has bars before the open. A chart of days leaves them out, and so must a load.
+    bool early = false;
 
-    std::string input() const { return joined ? std::to_string(minutes) : chart; }
+    bool from_days() const { return joined && minutes == kMinutesOfADay; }
+    std::string input() const { return !joined ? chart : from_days() ? "1D" : std::to_string(minutes); }
+    std::int32_t listed_off() const {
+        return hours == Hours::KnownDays ? kOffInWinter : chart == "1W" ? kOffOnFriday : kOffInSpring;
+    }
 };
 
 // An average, a few values that last, and orders where the price crosses the average.
@@ -69,20 +96,26 @@ class Script final : public source::PineStrategyHost {
 public:
     explicit Script(const Game& game) : game(game), orders(game.orders) {
         source::PineStrategyConfig config;
-        config.initial_capital = 10000;
+        config.initial_capital = orders == Orders::Huge ? 1e14 : 10000;
         config.commission_value = 0.05;
         config.slippage = 1;
         config.pyramiding = 2;
         configure_pine_strategy(config);
         set_syminfo_mintick(0.01);
-        set_syminfo_metadata("qty_step", 0.001);
-        if (game.hours == Hours::NightAndDay) {
+        if (orders != Orders::Huge) set_syminfo_metadata("qty_step", 0.001);
+        if (with_a_night(game.hours)) {
             set_syminfo_timezone("Asia/Taipei");
-            set_syminfo_session("1500-0500,0845-1345");
-        } else if (game.hours == Hours::NewYork) {
+            set_syminfo_session(game.hours == Hours::NightAndPrints ? "1500-0500,0845-1345E0845-1346"
+                                                                    : "1500-0500,0845-1345");
+        } else if (game.hours == Hours::NewYork || game.hours == Hours::DaysOff) {
             set_syminfo_timezone("America/New_York");
             set_syminfo_session("0930-1600:23456");
             for (const auto date : {kOffInSpring, kOffInAutumn}) add_session_holiday(date);
+        } else if (game.hours == Hours::AllDays || game.hours == Hours::KnownDays) {
+            set_syminfo_timezone("America/New_York");
+            set_syminfo_session("0930-1600:23456");
+            set_symbol_calendar(all_days(game.listed_off()));
+            if (game.hours == Hours::KnownDays) add_session_holiday(kOffInWinter);
         } else if (game.hours == Hours::Saturdays) {
             set_syminfo_timezone("America/New_York");
             set_syminfo_session("0930-1600");
@@ -94,7 +127,8 @@ public:
         const auto &zone = syminfo_.timezone, &session = syminfo_.session;
         if (tf_change(before, bar.timestamp, "1D", zone, session)) ++days;
         day = pine_time(bar.timestamp, "D", "", "", game.chart, zone, session);
-        if (game.chart == "60") three_days = pine_time(bar.timestamp, "3D", "", "", game.chart, zone, session);
+        if (game.chart == "60" || game.from_days())
+            three_days = pine_time(bar.timestamp, "3D", "", "", game.chart, zone, session);
         before = bar.timestamp;
         const double mean = average.compute(bar.close);
         const bool over = bar.close > mean, crossed = over != above;
@@ -105,8 +139,9 @@ public:
             side = over ? "up" : "down";
         }
         if (orders == Orders::Limited) declare_limits();
-        if (orders == Orders::Market) {
-            if (crossed && over) strategy_entry("long", true, none, none, 1 + crossings % 3, "in");
+        if (orders == Orders::Market || orders == Orders::Huge) {
+            const double units = orders == Orders::Huge && pine_bar_index() >= 250 ? 1e11 : 1;
+            if (crossed && over) strategy_entry("long", true, none, none, units * (1 + crossings % 3), "in");
             if (crossed && !over) strategy_close("long", "out");
         } else if (orders == Orders::Exits || orders == Orders::Limited) {
             if (crossed) strategy_entry(side, over, none, over ? bar.high + 0.1 : bar.low - 0.1, 2);
@@ -115,6 +150,10 @@ public:
             strategy_exit("back", "down", bar.close - 1.5, bar.close + 1);
         } else if (orders == Orders::ByName) {
             by_name(bar);
+        } else if (orders == Orders::Called) {
+            const double units = std::floor(0.99 * current_equity() / bar.close);
+            if (crossed && !over) strategy_entry("short", false, none, none, units);
+            if (crossed && over) strategy_close("short");
         }
     }
 
@@ -131,6 +170,7 @@ public:
     std::optional<order_machine::Limits::Kind> stopped() const {
         return std::get<0>(save::tie_members(link_))->risk.stopped();
     }
+    bool counts_in_a_larger_unit() const { return std::get<0>(save::tie_members(link_))->machine.grown(); }
 
     // Two lots under names of their own, a close of a part, a close that turns the
     // position round, and orders that wait until they are cancelled by their names.
@@ -171,6 +211,12 @@ public:
         return found;
     }
     bool turned() const { return live_position_size() < 0; }
+    int margin_calls() const {
+        int calls = 0;
+        for (int i = static_cast<int>(closed_trade_count()); i-- > 0;)
+            calls += closed_trade_exit_comment(i) == "Margin call";
+        return calls;
+    }
     const source::OrderLink& link() const { return link_; }
 
     // A calculation on a running bar begins with the script as the bar before left it.
@@ -283,14 +329,15 @@ std::vector<Bar> feed(int n) {
     }
     return bars;
 }
-// The same prices on hourly bars in Taipei. The night from 15:00 on belongs to the next
+// The same prices on hourly bars. The night from 15:00 on belongs to the next
 // trading day, also over a holiday. The first 200 bars end in the day session of 2 June.
-// Its night was on 29 May, because the 30th is a holiday.
-std::vector<Bar> night_and_day(int n) {
-    constexpr std::int64_t kFirst = 1'747'008'000'000 - 8 * kHour; // 12 May 2025 in Taipei
+// Its night was on 29 May, because the 30th is a holiday. The 7th of June, day 26, is a `saturday`.
+std::vector<Bar> night_and_day(int n, bool saturday) {
+    constexpr std::int64_t kFirst = 1'747'008'000'000 - 8 * kHour; // 12 May 2025 at the exchange
     std::vector<std::int64_t> times;
     int night = 0;
-    for (const int day : {1, 2, 4, 7, 10, 11, 14, 15, 16, 17, 21, 22, 23, 24, 25, 28, 29}) {
+    for (const int day : {1, 2, 4, 7, 10, 11, 14, 15, 16, 17, 21, 22, 23, 24, 25, 26, 28, 29}) {
+        if (day == 26 && !saturday) continue;
         for (int k = 0; k < 14; ++k) times.push_back(kFirst + (night * 24 + 15 + k) * kHour);
         for (int k = 0; k < 5; ++k) times.push_back(kFirst + (day * 24 + 8 + k) * kHour + 45 * kHour / 60);
         night = day;
@@ -316,14 +363,28 @@ std::int64_t opening(std::int64_t day) {
 }
 constexpr std::int64_t kDayInNewYork = 13 * kHour / 2; // from 9:30 to 16:00
 
+// The trading days of New York from the first hour of the history on, for a quarter. The day `off`
+// is one with the day behind it.
+SessionDates all_days(std::int32_t off) {
+    SessionDates::Values days;
+    for (auto day = day_of(20250127); day < day_of(20250427); ++day) {
+        if (weekday(day) == 0 || weekday(day) == 6) continue;
+        const auto first = day;
+        if (day == day_of(off)) day += weekday(day) == 5 ? 3 : 1;
+        days.emplace_back(opening(first), opening(day) + kDayInNewYork);
+    }
+    return days;
+}
+
 // The same prices on Mondays to Fridays in New York, in bars of an hour, of a day or of a week.
 // Behind the first 200 bars the clocks change, and one of the days off comes there, too.
-std::vector<Bar> new_york(int n, const std::string& chart, bool saturdays) {
+std::vector<Bar> new_york(int n, const std::string& chart, Hours hours) {
+    const bool saturdays = hours == Hours::Saturdays;
     auto bars = feed(n);
     std::size_t i = 0;
     for (auto day = day_of(chart == "60" ? 20250127 : chart == "1D" ? 20250106 : 20210104); i < bars.size(); ++day) {
         if (weekday(day) == 0 || (weekday(day) == 6 && !saturdays) || (chart == "1W" && weekday(day) != 1)) continue;
-        if (!saturdays && (day == day_of(kOffInSpring) || day == day_of(kOffInAutumn))) continue;
+        if (hours == Hours::NewYork && (day == day_of(kOffInSpring) || day == day_of(kOffInAutumn))) continue;
         const std::int64_t begins = opening(day), last = chart == "60" ? begins + kDayInNewYork : begins + 1;
         for (auto time = begins; time < last && i < bars.size(); time += kHour) bars[i++].timestamp = time;
     }
@@ -434,6 +495,15 @@ std::uint64_t load(Script& run, const std::string& bytes, const std::vector<Bar>
     file.done();
     return file.head().number;
 }
+// Why the run does not take this state, or nothing.
+std::string refused(Script& run, const std::string& bytes, const std::vector<Bar>& history) {
+    try {
+        load(run, bytes, history);
+    } catch (const save::Refused& reason) {
+        return reason.what();
+    }
+    return {};
+}
 
 bool same(double a, double b) { return std::memcmp(&a, &b, sizeof a) == 0; }
 
@@ -479,30 +549,85 @@ std::string difference_of_reports(const ReportC& a, const ReportC& b) {
 struct Met {
     std::size_t loads = 0, positions = 0, waiting = 0, turned = 0, trades = 0, bytes = 0;
     std::size_t days_ended = 0, ended = 0; // by a limit of the day, and for good
+    std::size_t grown = 0;                 // the book counted in a larger unit
+    int calls = 0;                         // for more money, while the run was live
 };
+// Whether the loaded runs held what a program is played for.
+bool compared(Orders orders, const Met& met) {
+    const bool traded = met.trades && met.positions && met.positions < met.loads;
+    switch (orders) {
+    case Orders::None: return true;
+    case Orders::Market: return traded;
+    case Orders::Exits: return traded && met.waiting;
+    case Orders::ByName: return traded && met.waiting && met.turned;
+    case Orders::Limited:
+        return traded && met.waiting && met.days_ended && met.ended && met.days_ended + met.ended < met.loads;
+    case Orders::Huge: return traded && met.grown && met.grown < met.loads;
+    case Orders::Called: return traded && met.calls;
+    }
+    return false;
+}
 
 Met play(const Game& game) {
     constexpr int kHistory = 200;
     // In bars of the chart, as the history, or in hours that days are put together from.
     const bool closes = game.hours != Hours::Always;
     const int live = game.ticks && game.minutes < 60 ? 25 : game.every_trade || (game.ticks && closes) ? 50 : 100;
-    const auto chart = game.hours == Hours::NightAndDay ? night_and_day(kHistory + live)
+    auto chart = with_a_night(game.hours) ? night_and_day(kHistory + live, game.hours == Hours::NightAndSaturday)
         : in_new_york(game.hours)
-            ? new_york(kHistory + live, game.joined ? "60" : game.chart, game.hours == Hours::Saturdays)
+            ? new_york(kHistory + live, game.from_days() ? "1D" : game.joined ? "60" : game.chart, game.hours)
         : feed(kHistory + live);
+    if (game.from_days())
+        for (Bar& bar : chart) bar.timestamp -= bar.timestamp % (24 * kHour);
     std::vector<Bar> history(chart.begin(), chart.begin() + kHistory), coming(chart.begin() + kHistory, chart.end());
     if (game.minutes < 60) {
         history = quarters(history);
         coming = quarters(coming);
     }
+    if (game.early) {
+        std::vector<Bar> inside;
+        inside.swap(history);
+        for (const Bar& bar : inside) {
+            if (bar.timestamp == opening(bar.timestamp / (24 * kHour)))
+                for (const int hours : {2, 1})
+                    history.push_back({1000, 1000, 1000, 1000, 1000, bar.timestamp - hours * kHour});
+            history.push_back(bar);
+        }
+    }
+    if (game.hours == Hours::NightAndPrints) {
+        std::vector<Bar> without;
+        without.swap(history);
+        for (const Bar& bar : without) {
+            history.push_back(bar);
+            // The last bar of a day session opens at 12:45, eight hours ahead of UTC.
+            if ((bar.timestamp + 8 * kHour) % (24 * kHour) == 12 * kHour + 45 * kHour / 60)
+                history.push_back({bar.close, bar.close + 1, bar.close - 1, bar.close + 0.5, 10,
+                                   bar.timestamp + kHour});
+        }
+    }
     const auto inputs = inputs_of(game, coming);
+    // It is loaded behind every so many inputs, in turn at every place inside a bar. Mostly it is
+    // played on for a while. Bytes are compared there, one input later and where it ends.
+    constexpr std::size_t kWhile = 25;
+    const std::size_t step = kThin * (inputs.size() > 400 ? 19 : inputs.size() > 200 ? 11 : 4);
+    const auto bytes_compared = [&](std::size_t place) {
+        return place % step < 2 || place % step == kWhile % step || place == inputs.size();
+    };
 
     // The run that never stops. Saving must not touch it, so a second one is never saved.
     Script whole(game), untouched(game);
     begin(whole, history);
     begin(untouched, history);
+    const int called = whole.margin_calls();
     if (game.hours == Hours::NightAndDay)
         require(whole.chart_day_partition_installed(), "NOT COMPARED: the days of the chart");
+    const auto& driver = NativeExecutionConsumer::bound(whole);
+    const bool listed_weeks = game.hours == Hours::AllDays && game.chart == "1W";
+    require(driver.script_period_interval(history.back().timestamp).has_value()
+                == (game.chart == "3D" || (game.hours == Hours::AllDays && !listed_weeks)),
+            "NOT COMPARED: whether the dates of the chart are counted");
+    require((driver.days_across_bars() != nullptr) == listed_weeks,
+            "NOT COMPARED: whether a listed day begins in the week before");
     LiveReport whole_report(whole, game), untouched_report(untouched, game);
     std::vector<std::uint64_t> numbers{untouched.stream_state_hash()};
     std::vector<std::vector<double>> shown{untouched_report.read(0)};
@@ -516,7 +641,7 @@ Met play(const Game& game) {
         shown.push_back(untouched_report.read(i + 1));
         require(same(whole_report.read(i + 1), shown.back()),
                 "saving changed the live report at input " + std::to_string(i));
-        files.push_back(saved(whole, i + 1, whole_report));
+        files.push_back(bytes_compared(i + 1) ? saved(whole, i + 1, whole_report) : "not saved here");
         names.push_back(whole.names());
         require(whole.stream_state_hash() == numbers.back(), "saving changed the run at input " + std::to_string(i));
     }
@@ -524,10 +649,9 @@ Met play(const Game& game) {
 
     Met met;
     met.trades = whole.closed_trade_count();
+    met.calls = whole.margin_calls() - called;
     met.bytes = files.back().size();
-    // It is saved behind every input. Loading at some of them is enough, in turn at every place
-    // inside a bar.
-    for (std::size_t stop = 0; stop <= inputs.size(); stop += inputs.size() > 200 ? 4 : 2) {
+    for (std::size_t stop = 0; stop <= inputs.size(); stop += step) {
         const auto wrong = [&](const char* what, std::size_t place, const Script& run) {
             // A third run that did not stop shows where the loaded one differs.
             Script other(game);
@@ -543,7 +667,7 @@ Met play(const Game& game) {
         };
         // Every tenth is played to the end. For the others the same bytes after a while
         // are enough: they are the same state, and the same inputs follow.
-        const std::size_t end = met.loads % 10 ? std::min(inputs.size(), stop + 25) : inputs.size();
+        const std::size_t end = met.loads % 10 ? std::min(inputs.size(), stop + kWhile) : inputs.size();
         Script run(game);
         LiveReportPlace place;
         const auto number = load(run, files[stop], history, game.ratios_every ? &place : nullptr);
@@ -555,6 +679,7 @@ Met play(const Game& game) {
         met.turned += run.turned();
         if (const auto limit = run.stopped())
             ++(*limit == order_machine::Limits::Kind::Drawdown ? met.ended : met.days_ended);
+        met.grown += run.counts_in_a_larger_unit();
         if (run.stream_state_hash() != number || number != numbers[stop]) wrong("another state number", stop, run);
         if (run.names() != names[stop]) wrong("other names of lots or orders", stop, run);
         if (!same(live_report.read(stop), shown[stop])) wrong("another live report", stop, run);
@@ -679,19 +804,47 @@ int main() {
     });
     refusal("a run that has heard of one more day off since it was saved", [] {
         const Game game{"", Orders::None, false, 0, Hours::NewYork};
-        const auto history = new_york(200, game.chart, false);
+        const auto history = new_york(200, game.chart, game.hours);
         Script run(game), later(game);
         begin(run, history);
-        const auto file = saved(run, 0, LiveReport(run, game));
         later.add_session_holiday(20250704);
-        std::string reason;
-        try {
-            load(later, file, history);
-        } catch (const save::Refused& refused) {
-            reason = refused.what();
-        }
+        const auto reason = refused(later, saved(run, 0, LiveReport(run, game)), history);
         require(reason == "the run has other settings or other listed days than when it was saved",
                 "another reason: " + reason);
+    });
+    // The state number behind a load has the driver as it was at the last calculation, out of the file.
+    // So the load asks the driver itself. Here only that one knows of another limit for arrays.
+    refusal("a run whose driver stands otherwise than when it was saved", [] {
+        const Game game{"", Orders::None, false};
+        const auto history = feed(200);
+        const std::int64_t fewer = 1000;
+        Script run(game);
+        begin(run, history);
+        pf_array_elements_limit_set_checked(&fewer, nullptr, 0);
+        Script later(game);
+        pf_array_elements_limit_set_checked(nullptr, nullptr, 0);
+        const auto reason = refused(later, saved(run, 0, LiveReport(run, game)), history);
+        require(reason == "the loaded run does not stand where the saved one stood", "another reason: " + reason);
+    });
+    // Where a script calculates at every trade, a mark comes ahead of the first one. An order from the
+    // last bar of the history trades at the very time of that mark, and the run is saved between the two.
+    refusal("an order that trades at the time of the mark ahead of it", [] {
+        const Game game{"", Orders::ByName, true, 0, Hours::Always, 60, true};
+        const auto bars = feed(202);
+        const std::vector<Bar> history(bars.begin(), bars.begin() + 200), coming(bars.begin() + 200, bars.end());
+        const auto inputs = inputs_of(game, coming);
+        Script whole(game), run(game);
+        begin(whole, history);
+        take(whole, inputs[0], 0);
+        load(run, saved(whole, 1, LiveReport(whole, game)), history);
+        const double before = whole.live_position_size();
+        for (std::size_t i = 1; i < inputs.size(); ++i) {
+            take(whole, inputs[i], i);
+            take(run, inputs[i], i);
+            require(i > 1 || whole.live_position_size() != before, "NOT COMPARED: the first trade fills no order");
+            require(run.stream_state_hash() == whole.stream_state_hash(),
+                    "another state number behind input " + std::to_string(i + 1));
+        }
     });
     // "Lots and orders by name": a partial strategy.close, a reversal by a close, the entry
     // id of every open lot and the id of every waiting order after the load, and then a
@@ -705,6 +858,9 @@ int main() {
                              Game{"lots and orders by name, ticks", Orders::ByName, true},
                              Game{"stops and limits under strategy.risk", Orders::Limited, false},
                              Game{"stops and limits under strategy.risk, ticks", Orders::Limited, true},
+                             Game{"market orders of a hundred billion units", Orders::Huge, false},
+                             Game{"margin calls", Orders::Called, false},
+                             Game{"margin calls, ticks", Orders::Called, true},
                              Game{"stops and limits, the curve in a file", Orders::Exits, false, 1},
                              Game{"market orders, the curve in a file, ratios at every 7th", Orders::Market, false, 7},
                              Game{"stops and limits, quarters on an hourly chart", Orders::Exits, false, 0,
@@ -718,6 +874,10 @@ int main() {
                                   Hours::NightAndDay},
                              Game{"stops and limits, a night and a day session from quarters", Orders::Exits, false, 0,
                                   Hours::NightAndDay, 15},
+                             Game{"no order, days from hours, a Saturday behind a night", Orders::None, false, 0,
+                                  Hours::NightAndSaturday, 60, false, "1D", true},
+                             Game{"stops and limits, a night and a day session with prices behind its close",
+                                  Orders::Exits, false, 0, Hours::NightAndPrints},
                              Game{"stops and limits, hours in New York, ticks", Orders::Exits, true, 0, Hours::NewYork},
                              Game{"no order, hours in New York on Saturdays, too", Orders::None, false, 0,
                                   Hours::Saturdays},
@@ -727,6 +887,23 @@ int main() {
                                   Hours::NewYork, 60, false, "1D"},
                              Game{"lots and orders by name, weeks in New York", Orders::ByName, false, 0,
                                   Hours::NewYork, 60, false, "1W"},
+                             // A live day off trades: one daily bar holds it and the day behind.
+                             Game{"no order, days in New York from hours, days off trade", Orders::None, false, 0,
+                                  Hours::DaysOff, 60, false, "1D", true},
+                             Game{"no order, days in New York from hours, all days are listed", Orders::None, false, 0,
+                                  Hours::AllDays, 60, false, "1D", true},
+                             Game{"no order, weeks in New York from hours, all days are listed", Orders::None, false,
+                                  0, Hours::AllDays, 60, false, "1W", true},
+                             // Here only the start of the load counts dates, because it has one bar.
+                             Game{"no order, days in New York from hours, the bars tell them, too", Orders::None,
+                                  false, 0, Hours::KnownDays, 60, false, "1D", true},
+                             Game{"no order, days in New York from hours, early bars in the history", Orders::None,
+                                  false, 0, Hours::NewYork, 60, false, "1D", true, true},
+                             // The run reads such a day at its opening, and so does the load with the history.
+                             Game{"no order, weeks in New York from days", Orders::None, false, 0, Hours::NewYork,
+                                  kMinutesOfADay, false, "1W", true},
+                             Game{"no order, three days in New York from days", Orders::None, false, 0, Hours::NewYork,
+                                  kMinutesOfADay, false, "3D", true},
                              // The dates that trade are counted for the chart: by the hours and the
                              // days off, or by the days with bars, of which live ones bring more.
                              Game{"no order, three days in New York from hours", Orders::None, false, 0,
@@ -737,17 +914,13 @@ int main() {
                                   false, 0, Hours::Saturdays, 60, false, "3D", true}}) {
         try {
             const auto met = play(game);
-            const bool by_name = game.orders == Orders::ByName, limited = game.orders == Orders::Limited;
-            const bool traded = game.orders == Orders::None || (met.trades && met.positions && met.positions < met.loads);
-            const bool waited = (game.orders != Orders::Exits && !limited && !by_name) || met.waiting;
-            const bool stopped = !limited || (met.days_ended && met.ended && met.days_ended + met.ended < met.loads);
-            const bool compared = traded && waited && stopped && (!by_name || met.turned);
-            if (!compared) ++failures;
-            std::cout << (compared ? "PASS " : "NOT COMPARED ") << game.name << ": loaded " << met.loads
+            const bool good = kThin > 1 || compared(game.orders, met);
+            if (!good) ++failures;
+            std::cout << (good ? "PASS " : "NOT COMPARED ") << game.name << ": loaded " << met.loads
                       << " times, " << met.positions << " with a position (" << met.turned << " short), " << met.waiting
                       << " with orders, " << met.days_ended << " on a day that had ended early, " << met.ended
-                      << " behind the last trade; " << met.trades << " trades; the last file has " << met.bytes
-                      << " bytes\n";
+                      << " behind the last trade, " << met.grown << " with a larger unit; " << met.trades << " trades, "
+                      << met.calls << " live margin calls; the last file has " << met.bytes << " bytes\n";
         } catch (const std::exception& error) {
             ++failures;
             std::cerr << "FAIL " << game.name << ": " << error.what() << '\n';

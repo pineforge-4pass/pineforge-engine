@@ -6,9 +6,9 @@
 //
 // This is a HEADLESS backtester: drawing objects (line/box/label/linefill) are
 // pure DATA the strategy can create, mutate and read back into trading logic.
-// There is NO rendering, NO graphics — only geometry. Functions are inline;
-// coded errors require the matching PineForge runtime at link time. Codegen emits
-// calls to the `pf_*` free functions below. Nothing here is exported via the C
+// There is NO rendering, NO graphics — only geometry. The code of the functions
+// and the coded errors come from the matching PineForge library ("where the code
+// is", below). Codegen emits calls to the `pf_*` free functions below. Nothing here is exported via the C
 // ABI — these are codegen-emitted in-process calls, not `c_abi.cpp` symbols.
 //
 // The header is gated into the generated include block behind `self._uses_drawing`
@@ -1938,12 +1938,8 @@ class DrawingArena {
     }
 
     // The part of alive() that is too long for a script's loop.
-    [[gnu::noinline]] bool find_alive(int32_t id) const {
-        if (!bound_) return id >= 0 && id < recs_.size() && recs_.alive(id);
-        const std::int32_t slot = (id >= 0) ? bound_->slot_for(id) : -1;
-        return slot >= 0
-            && bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
-    }
+    [[gnu::noinline]] bool find_alive(int32_t id) const;
+    const std::deque<int32_t>& bound_order() const;
 
     // The three writes of a bounded arena -- creation, deletion and an edit --
     // change the arena's own state in place, after ensure_bound_unique().  Each
@@ -1953,217 +1949,22 @@ class DrawingArena {
     // leaves the arena equal to what it was and the checkpoint it was copied from
     // untouched (tests/test_drawing_slot_atomicity.cpp).
 public:
-    explicit DrawingArena(int cap = detail::kDrawingDefaultCount) : cap_(cap) {
-        detail::keeps_removed_drawings = true;
-    }
-    explicit DrawingArena(StandingDrawings tag)
-        : recs_(tag), cap_(std::numeric_limits<int>::max()) {}
-    explicit DrawingArena(DrawingBoundConfig config)
-        : cap_(config.slot_bound), bound_config_(config) {
-        static_assert(detail::is_builtin_drawing_record_v<Rec>,
-                      "bounded arenas are only available for drawing records");
-        static_assert(!std::is_same_v<Rec, LinefillRec>,
-                      "bounded linefill deletion lifetime is not yet specified");
-        if (config.slot_bound < 0)
-            throw coded<std::invalid_argument>(RunFailureCode::engine_invariant, {},
-                                               "drawing slot bound must be nonnegative");
-        bound_ = std::make_shared<detail::BoundDrawingState<Rec>>(config);
-        detail::keeps_removed_drawings = true;
-    }
-
-    DrawingArena(const DrawingArena& other)
-        : recs_(other.recs_), order_(other.order_), cap_(other.cap_),
-          bound_(other.bound_), bound_config_(other.bound_config_),
-          stale_sink_(), last_allocation_diagnostic_(other.last_allocation_diagnostic_) {
-        other.stale_sink_.reset();
-    }
-
-    DrawingArena& operator=(const DrawingArena& other) {
-        flush_borrows();
-        if (this != &other) {
-            // All fallible work precedes publication and either sink reset.
-            Records records(other.recs_);
-            auto order = other.order_;
-            auto state = other.bound_;
-            recs_ = std::move(records);
-            order_.swap(order);
-            cap_ = other.cap_;
-            bound_.swap(state);
-            bound_config_ = other.bound_config_;
-            last_allocation_diagnostic_ = other.last_allocation_diagnostic_;
-            other.stale_sink_.reset();
-        }
-        stale_sink_.reset();
-        return *this;
-    }
-
+    explicit DrawingArena(int cap = detail::kDrawingDefaultCount);
+    explicit DrawingArena(StandingDrawings tag);
+    explicit DrawingArena(DrawingBoundConfig config);
+    DrawingArena(const DrawingArena& other);
+    DrawingArena& operator=(const DrawingArena& other);
     // A moved-from arena is empty and keeps its legacy cap.  Bound state is
     // transferred as one value; its source is left with no issued IDs.
-    DrawingArena(DrawingArena&& other)
-        : recs_(std::move(other.recs_)), order_(std::move(other.order_)),
-          cap_(other.cap_), bound_(std::move(other.bound_)),
-          bound_config_(other.bound_config_),
-          stale_sink_(std::move(other.stale_sink_)),
-          last_allocation_diagnostic_(other.last_allocation_diagnostic_) {
-        other.order_.clear();
-        other.last_allocation_diagnostic_ = {};
-    }
-
-    DrawingArena& operator=(DrawingArena&& other) noexcept(!detail::is_builtin_drawing_record_v<Rec>) {
-        flush_borrows();
-        if (this != &other) {
-            recs_ = std::move(other.recs_);
-            order_ = std::move(other.order_);
-            bound_ = std::move(other.bound_);
-            bound_config_ = other.bound_config_;
-            stale_sink_ = std::move(other.stale_sink_);
-            last_allocation_diagnostic_ = other.last_allocation_diagnostic_;
-            other.order_.clear();
-            cap_ = other.cap_;
-            other.last_allocation_diagnostic_ = {};
-        }
-        stale_sink_.reset();
-        return *this;
-    }
+    DrawingArena(DrawingArena&& other);
+    DrawingArena& operator=(DrawingArena&& other) noexcept(!detail::is_builtin_drawing_record_v<Rec>);
+    ~DrawingArena();
 
     // Stage a trim and the incoming drawing together so a failed allocation
     // cannot leave a checkpoint or the live arena with a partial edit.
-    [[nodiscard]] DrawingAllocationResult try_alloc(Rec r) {
-        static_assert(detail::is_builtin_drawing_record_v<Rec>,
-                      "slot allocation requires a builtin drawing record");
-        flush_borrows();
-        if (!bound_config_)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                          "typed drawing allocation requires a slot arena");
-        DrawingAllocationDiagnostic diagnostic{};
-        diagnostic.kind = detail::drawing_kind_of<Rec>();
-        diagnostic.configured_bound = bound_config_->slot_bound;
-        diagnostic.pending_creation_slots = bound_config_->pending_creation_slots;
-        const std::int64_t next_id = bound_ ? bound_->next_id : 0;
-        if (next_id >= kIdExclusive) {
-            diagnostic.status = DrawingAllocationStatus::pine_drawing_id_exhausted;
-            return {diagnostic, std::nullopt};
-        }
-        const auto live = occupied_slots();
-        std::uint64_t required = live + 1u;
-        diagnostic.required_slots = required;
-        using State = detail::BoundDrawingState<Rec>;
-        std::shared_ptr<State> collected;
-        std::optional<Records> history;
-        const auto retire = retirement_count(live, bound_config_->slot_bound,
-                                             bound_config_->line_limit.value_or(kIdExclusive));
-        if (retire) {
-            collected = std::make_shared<State>(*bound_);
-            collected->retire(0, retire, history.emplace(recs_));
-            required -= retire;
-        }
-        const auto available = detail::BoundDrawingState<Rec>::storage_slots(*bound_config_);
-        if (required > available) {
-            diagnostic.status = DrawingAllocationStatus::drawing_slot_bound_exceeded;
-            last_allocation_diagnostic_ = diagnostic;
-            return {diagnostic, std::nullopt};
-        }
-        if (!collected) {
-            if (bound_) ensure_bound_unique();
-            else bound_ = std::make_shared<State>(*bound_config_);
-        }
-        State& state = collected ? *collected : *bound_;
-        const std::size_t slot = state.free_slot();
-        if (slot >= state.slot_count()) std::terminate(); // corrupt occupied count
-        const std::int32_t id = static_cast<std::int32_t>(next_id);
-        auto& target = state.slots.write(static_cast<std::uint32_t>(slot));
-        r.alive = true;
-        typename State::Slot pending;
-        if constexpr (std::is_same_v<Rec, LabelRec>)
-            pending = detail::DrawingSlot<LabelRec>(id, std::move(r), state.labels);
-        else {
-            pending.logical_id = id;
-            pending.value.emplace(std::move(r));
-        }
-        state.directory.reserve(state.directory.size() + 1);
-        state.order.push_back(id);
-        // Nothing below can throw.
-        target = std::move(pending);
-        state.directory.push_back({id, static_cast<std::uint32_t>(slot)});
-        state.next_id = next_id + 1;
-        state.free_from = static_cast<std::uint32_t>(slot) + 1;
-        if (collected) {
-            bound_.swap(collected);
-            recs_ = std::move(*history);
-        }
-        stale_sink_.reset();
-        last_allocation_diagnostic_ = diagnostic;
-        return {diagnostic, id};
-    }
-
-    int32_t alloc(Rec r) {
-        flush_borrows();
-        // The legacy integer-only entry has no status channel.  Binding the
-        // new path requires its typed creation lowering first; do not convert
-        // a slot invariant into an NA handle or a script drawing error.
-        if (bound_config_)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                          "slot drawing creation requires try_alloc");
-        if (static_cast<std::int64_t>(recs_.size()) >= kIdExclusive) {
-            if constexpr (detail::is_builtin_drawing_record_v<Rec>)
-                detail::drawing_id_exhausted_error(detail::reference_name(detail::drawing_object_code<Rec>()));
-            else
-                detail::drawing_id_exhausted_error("generic");
-        }
-
-        const auto declared = static_cast<std::size_t>(std::max(0, cap_));
-        const auto retire = retirement_count(occupied_slots(),
-                                             declared + detail::kDrawingObservedSlack, declared);
-
-        // Unshare every affected block before retiring any record.
-        if constexpr (!detail::is_builtin_drawing_record_v<Rec>) {
-            for (std::size_t i = 0; i < retire; ++i)
-                (void)recs_.write(static_cast<std::uint32_t>(order_[i]));
-        }
-        const std::int32_t id = recs_.size();
-        r.alive = true;
-        order_.push_back(id);
-        try {
-            if constexpr (detail::is_builtin_drawing_record_v<Rec>)
-                recs_.append(std::move(r), order_, retire, cap_);
-            else recs_.push_back(std::move(r));
-        } catch (...) {
-            order_.pop_back();
-            throw;
-        }
-        for (std::size_t i = 0; i < retire; ++i) {
-            if constexpr (!detail::is_builtin_drawing_record_v<Rec>)
-                recs_.write(static_cast<std::uint32_t>(order_.front())).alive = false;
-            order_.pop_front();
-        }
-        return id;
-    }
-
-    void erase(int32_t id) {
-        flush_borrows();
-        if (!alive(id)) return;
-        if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
-            if (bound_) {
-                ensure_bound_unique();
-                const auto& ids = bound_->order;
-                const auto it = std::lower_bound(ids.begin(), ids.end(), id);
-                if (it == ids.end() || *it != id) std::terminate();
-                bound_->retire(static_cast<std::size_t>(it - ids.begin()), 1, recs_);
-                stale_sink_.reset();
-                return;
-            }
-            recs_.erase(id);
-        } else recs_.write(static_cast<std::uint32_t>(id)).alive = false;
-        // IDs rise in the order, and a script mostly removes its oldest or its
-        // newest drawing.
-        if (order_.empty()) return;
-        if (order_.front() == id) order_.pop_front();
-        else if (order_.back() == id) order_.pop_back();
-        else {
-            const auto it = std::lower_bound(order_.begin(), order_.end(), id);
-            if (it != order_.end() && *it == id) order_.erase(it);
-        }
-    }
+    [[nodiscard]] DrawingAllocationResult try_alloc(Rec r);
+    int32_t alloc(Rec r);
+    void erase(int32_t id);
 
     bool alive(int32_t id) const {
         if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
@@ -2243,9 +2044,313 @@ public:
     }
 
     const std::deque<int32_t>& order() const noexcept {
-        return bound_ ? bound_->order : order_;
+        return bound_ ? bound_order() : order_;
     }
 };
+
+// What is long in an arena stands behind its class. The library has the code of
+// it for the four kinds of drawings, so that not every script compiles it again.
+// A script compiles it for a record of its own.
+template <class Rec>
+bool DrawingArena<Rec>::find_alive(int32_t id) const {
+    if (!bound_) return id >= 0 && id < recs_.size() && recs_.alive(id);
+    const std::int32_t slot = (id >= 0) ? bound_->slot_for(id) : -1;
+    return slot >= 0
+        && bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
+}
+
+template <class Rec>
+const std::deque<int32_t>& DrawingArena<Rec>::bound_order() const {
+    return bound_->order;
+}
+
+template <class Rec>
+DrawingArena<Rec>::DrawingArena(int cap) : cap_(cap) {
+    detail::keeps_removed_drawings = true;
+}
+template <class Rec>
+DrawingArena<Rec>::DrawingArena(StandingDrawings tag)
+    : recs_(tag), cap_(std::numeric_limits<int>::max()) {}
+template <class Rec>
+DrawingArena<Rec>::DrawingArena(DrawingBoundConfig config)
+    : cap_(config.slot_bound), bound_config_(config) {
+    static_assert(detail::is_builtin_drawing_record_v<Rec>,
+                  "bounded arenas are only available for drawing records");
+    static_assert(!std::is_same_v<Rec, LinefillRec>,
+                  "bounded linefill deletion lifetime is not yet specified");
+    if (config.slot_bound < 0)
+        throw coded<std::invalid_argument>(RunFailureCode::engine_invariant, {},
+                                           "drawing slot bound must be nonnegative");
+    bound_ = std::make_shared<detail::BoundDrawingState<Rec>>(config);
+    detail::keeps_removed_drawings = true;
+}
+
+template <class Rec>
+DrawingArena<Rec>::DrawingArena(const DrawingArena& other)
+    : recs_(other.recs_), order_(other.order_), cap_(other.cap_),
+      bound_(other.bound_), bound_config_(other.bound_config_),
+      stale_sink_(), last_allocation_diagnostic_(other.last_allocation_diagnostic_) {
+    other.stale_sink_.reset();
+}
+
+template <class Rec>
+DrawingArena<Rec>& DrawingArena<Rec>::operator=(const DrawingArena& other) {
+    flush_borrows();
+    if (this != &other) {
+        // All fallible work precedes publication and either sink reset.
+        Records records(other.recs_);
+        auto order = other.order_;
+        auto state = other.bound_;
+        recs_ = std::move(records);
+        order_.swap(order);
+        cap_ = other.cap_;
+        bound_.swap(state);
+        bound_config_ = other.bound_config_;
+        last_allocation_diagnostic_ = other.last_allocation_diagnostic_;
+        other.stale_sink_.reset();
+    }
+    stale_sink_.reset();
+    return *this;
+}
+
+template <class Rec>
+DrawingArena<Rec>::DrawingArena(DrawingArena&& other)
+    : recs_(std::move(other.recs_)), order_(std::move(other.order_)),
+      cap_(other.cap_), bound_(std::move(other.bound_)),
+      bound_config_(other.bound_config_),
+      stale_sink_(std::move(other.stale_sink_)),
+      last_allocation_diagnostic_(other.last_allocation_diagnostic_) {
+    other.order_.clear();
+    other.last_allocation_diagnostic_ = {};
+}
+
+template <class Rec>
+DrawingArena<Rec>& DrawingArena<Rec>::operator=(DrawingArena&& other) noexcept(
+        !detail::is_builtin_drawing_record_v<Rec>) {
+    flush_borrows();
+    if (this != &other) {
+        recs_ = std::move(other.recs_);
+        order_ = std::move(other.order_);
+        bound_ = std::move(other.bound_);
+        bound_config_ = other.bound_config_;
+        stale_sink_ = std::move(other.stale_sink_);
+        last_allocation_diagnostic_ = other.last_allocation_diagnostic_;
+        other.order_.clear();
+        cap_ = other.cap_;
+        other.last_allocation_diagnostic_ = {};
+    }
+    stale_sink_.reset();
+    return *this;
+}
+
+template <class Rec>
+DrawingArena<Rec>::~DrawingArena() {}
+
+template <class Rec>
+DrawingAllocationResult DrawingArena<Rec>::try_alloc(Rec r) {
+    static_assert(detail::is_builtin_drawing_record_v<Rec>,
+                  "slot allocation requires a builtin drawing record");
+    flush_borrows();
+    if (!bound_config_)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                      "typed drawing allocation requires a slot arena");
+    DrawingAllocationDiagnostic diagnostic{};
+    diagnostic.kind = detail::drawing_kind_of<Rec>();
+    diagnostic.configured_bound = bound_config_->slot_bound;
+    diagnostic.pending_creation_slots = bound_config_->pending_creation_slots;
+    const std::int64_t next_id = bound_ ? bound_->next_id : 0;
+    if (next_id >= kIdExclusive) {
+        diagnostic.status = DrawingAllocationStatus::pine_drawing_id_exhausted;
+        return {diagnostic, std::nullopt};
+    }
+    const auto live = occupied_slots();
+    std::uint64_t required = live + 1u;
+    diagnostic.required_slots = required;
+    using State = detail::BoundDrawingState<Rec>;
+    std::shared_ptr<State> collected;
+    std::optional<Records> history;
+    const auto retire = retirement_count(live, bound_config_->slot_bound,
+                                         bound_config_->line_limit.value_or(kIdExclusive));
+    if (retire) {
+        collected = std::make_shared<State>(*bound_);
+        collected->retire(0, retire, history.emplace(recs_));
+        required -= retire;
+    }
+    const auto available = detail::BoundDrawingState<Rec>::storage_slots(*bound_config_);
+    if (required > available) {
+        diagnostic.status = DrawingAllocationStatus::drawing_slot_bound_exceeded;
+        last_allocation_diagnostic_ = diagnostic;
+        return {diagnostic, std::nullopt};
+    }
+    if (!collected) {
+        if (bound_) ensure_bound_unique();
+        else bound_ = std::make_shared<State>(*bound_config_);
+    }
+    State& state = collected ? *collected : *bound_;
+    const std::size_t slot = state.free_slot();
+    if (slot >= state.slot_count()) std::terminate(); // corrupt occupied count
+    const std::int32_t id = static_cast<std::int32_t>(next_id);
+    auto& target = state.slots.write(static_cast<std::uint32_t>(slot));
+    r.alive = true;
+    typename State::Slot pending;
+    if constexpr (std::is_same_v<Rec, LabelRec>)
+        pending = detail::DrawingSlot<LabelRec>(id, std::move(r), state.labels);
+    else {
+        pending.logical_id = id;
+        pending.value.emplace(std::move(r));
+    }
+    state.directory.reserve(state.directory.size() + 1);
+    state.order.push_back(id);
+    // Nothing below can throw.
+    target = std::move(pending);
+    state.directory.push_back({id, static_cast<std::uint32_t>(slot)});
+    state.next_id = next_id + 1;
+    state.free_from = static_cast<std::uint32_t>(slot) + 1;
+    if (collected) {
+        bound_.swap(collected);
+        recs_ = std::move(*history);
+    }
+    stale_sink_.reset();
+    last_allocation_diagnostic_ = diagnostic;
+    return {diagnostic, id};
+}
+
+template <class Rec>
+int32_t DrawingArena<Rec>::alloc(Rec r) {
+    flush_borrows();
+    // The legacy integer-only entry has no status channel.  Binding the
+    // new path requires its typed creation lowering first; do not convert
+    // a slot invariant into an NA handle or a script drawing error.
+    if (bound_config_)
+        throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
+                                      "slot drawing creation requires try_alloc");
+    if (static_cast<std::int64_t>(recs_.size()) >= kIdExclusive) {
+        if constexpr (detail::is_builtin_drawing_record_v<Rec>)
+            detail::drawing_id_exhausted_error(detail::reference_name(detail::drawing_object_code<Rec>()));
+        else
+            detail::drawing_id_exhausted_error("generic");
+    }
+
+    const auto declared = static_cast<std::size_t>(std::max(0, cap_));
+    const auto retire = retirement_count(occupied_slots(),
+                                         declared + detail::kDrawingObservedSlack, declared);
+
+    // Unshare every affected block before retiring any record.
+    if constexpr (!detail::is_builtin_drawing_record_v<Rec>) {
+        for (std::size_t i = 0; i < retire; ++i)
+            (void)recs_.write(static_cast<std::uint32_t>(order_[i]));
+    }
+    const std::int32_t id = recs_.size();
+    r.alive = true;
+    order_.push_back(id);
+    try {
+        if constexpr (detail::is_builtin_drawing_record_v<Rec>)
+            recs_.append(std::move(r), order_, retire, cap_);
+        else recs_.push_back(std::move(r));
+    } catch (...) {
+        order_.pop_back();
+        throw;
+    }
+    for (std::size_t i = 0; i < retire; ++i) {
+        if constexpr (!detail::is_builtin_drawing_record_v<Rec>)
+            recs_.write(static_cast<std::uint32_t>(order_.front())).alive = false;
+        order_.pop_front();
+    }
+    return id;
+}
+
+template <class Rec>
+void DrawingArena<Rec>::erase(int32_t id) {
+    flush_borrows();
+    if (!alive(id)) return;
+    if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
+        if (bound_) {
+            ensure_bound_unique();
+            const auto& ids = bound_->order;
+            const auto it = std::lower_bound(ids.begin(), ids.end(), id);
+            if (it == ids.end() || *it != id) std::terminate();
+            bound_->retire(static_cast<std::size_t>(it - ids.begin()), 1, recs_);
+            stale_sink_.reset();
+            return;
+        }
+        recs_.erase(id);
+    } else recs_.write(static_cast<std::uint32_t>(id)).alive = false;
+    // IDs rise in the order, and a script mostly removes its oldest or its
+    // newest drawing.
+    if (order_.empty()) return;
+    if (order_.front() == id) order_.pop_front();
+    else if (order_.back() == id) order_.pop_back();
+    else {
+        const auto it = std::lower_bound(order_.begin(), order_.end(), id);
+        if (it != order_.end() && *it == id) order_.erase(it);
+    }
+}
+
+// ---- where the code is -----------------------------------------------------
+// The library compiles the long part of the four arenas and the `pf_*` calls once
+// (src/source/pine_drawing.cpp), and a script only calls them. Only the layer for
+// scripts has that code. Its host header says so with this macro, and so does the
+// build for everything that links the library with that layer. Any other program
+// compiles the code itself, from here.
+#ifndef PINEFORGE_DRAWINGS_IN_LIBRARY
+#define PINEFORGE_DRAWINGS_IN_HEADER 1
+#else
+// Every member that has its body behind the class. One that is left out is compiled
+// again by each script that draws. Linefills have no form with a fixed number of places.
+extern template DrawingArena<LineRec>::DrawingArena(int);
+extern template DrawingArena<LineRec>::DrawingArena(StandingDrawings);
+extern template DrawingArena<LineRec>::DrawingArena(DrawingBoundConfig);
+extern template DrawingArena<LineRec>::DrawingArena(const DrawingArena<LineRec>&);
+extern template DrawingArena<LineRec>::DrawingArena(DrawingArena<LineRec>&&);
+extern template DrawingArena<LineRec>::~DrawingArena();
+extern template DrawingArena<LineRec>& DrawingArena<LineRec>::operator=(const DrawingArena<LineRec>&);
+extern template DrawingArena<LineRec>& DrawingArena<LineRec>::operator=(DrawingArena<LineRec>&&);
+extern template std::int32_t DrawingArena<LineRec>::alloc(LineRec);
+extern template DrawingAllocationResult DrawingArena<LineRec>::try_alloc(LineRec);
+extern template void DrawingArena<LineRec>::erase(std::int32_t);
+extern template bool DrawingArena<LineRec>::find_alive(std::int32_t) const;
+extern template const std::deque<std::int32_t>& DrawingArena<LineRec>::bound_order() const;
+
+extern template DrawingArena<BoxRec>::DrawingArena(int);
+extern template DrawingArena<BoxRec>::DrawingArena(StandingDrawings);
+extern template DrawingArena<BoxRec>::DrawingArena(DrawingBoundConfig);
+extern template DrawingArena<BoxRec>::DrawingArena(const DrawingArena<BoxRec>&);
+extern template DrawingArena<BoxRec>::DrawingArena(DrawingArena<BoxRec>&&);
+extern template DrawingArena<BoxRec>::~DrawingArena();
+extern template DrawingArena<BoxRec>& DrawingArena<BoxRec>::operator=(const DrawingArena<BoxRec>&);
+extern template DrawingArena<BoxRec>& DrawingArena<BoxRec>::operator=(DrawingArena<BoxRec>&&);
+extern template std::int32_t DrawingArena<BoxRec>::alloc(BoxRec);
+extern template DrawingAllocationResult DrawingArena<BoxRec>::try_alloc(BoxRec);
+extern template void DrawingArena<BoxRec>::erase(std::int32_t);
+extern template bool DrawingArena<BoxRec>::find_alive(std::int32_t) const;
+extern template const std::deque<std::int32_t>& DrawingArena<BoxRec>::bound_order() const;
+
+extern template DrawingArena<LabelRec>::DrawingArena(int);
+extern template DrawingArena<LabelRec>::DrawingArena(StandingDrawings);
+extern template DrawingArena<LabelRec>::DrawingArena(DrawingBoundConfig);
+extern template DrawingArena<LabelRec>::DrawingArena(const DrawingArena<LabelRec>&);
+extern template DrawingArena<LabelRec>::DrawingArena(DrawingArena<LabelRec>&&);
+extern template DrawingArena<LabelRec>::~DrawingArena();
+extern template DrawingArena<LabelRec>& DrawingArena<LabelRec>::operator=(const DrawingArena<LabelRec>&);
+extern template DrawingArena<LabelRec>& DrawingArena<LabelRec>::operator=(DrawingArena<LabelRec>&&);
+extern template std::int32_t DrawingArena<LabelRec>::alloc(LabelRec);
+extern template DrawingAllocationResult DrawingArena<LabelRec>::try_alloc(LabelRec);
+extern template void DrawingArena<LabelRec>::erase(std::int32_t);
+extern template bool DrawingArena<LabelRec>::find_alive(std::int32_t) const;
+extern template const std::deque<std::int32_t>& DrawingArena<LabelRec>::bound_order() const;
+
+extern template DrawingArena<LinefillRec>::DrawingArena(int);
+extern template DrawingArena<LinefillRec>::DrawingArena(StandingDrawings);
+extern template DrawingArena<LinefillRec>::DrawingArena(const DrawingArena<LinefillRec>&);
+extern template DrawingArena<LinefillRec>::DrawingArena(DrawingArena<LinefillRec>&&);
+extern template DrawingArena<LinefillRec>::~DrawingArena();
+extern template DrawingArena<LinefillRec>& DrawingArena<LinefillRec>::operator=(const DrawingArena<LinefillRec>&);
+extern template DrawingArena<LinefillRec>& DrawingArena<LinefillRec>::operator=(DrawingArena<LinefillRec>&&);
+extern template std::int32_t DrawingArena<LinefillRec>::alloc(LinefillRec);
+extern template void DrawingArena<LinefillRec>::erase(std::int32_t);
+extern template bool DrawingArena<LinefillRec>::find_alive(std::int32_t) const;
+extern template const std::deque<std::int32_t>& DrawingArena<LinefillRec>::bound_order() const;
+#endif
 
 // ---- shared helpers --------------------------------------------------------
 // Same holder and lifetime as at(): keep it while using * or ->. Invalid
@@ -2387,105 +2492,56 @@ inline int64_t pf_point_x(const ChartPoint& p, XLoc xloc) {
     return (xloc == XLoc::bar_time) ? p.time : p.index;
 }
 
+// What a script's calls do stands in detail/drawing_calls.hpp.
 // ============================ line ==========================================
-inline Line pf_line_new(DrawingArena<LineRec>& a, int64_t x1, double y1, int64_t x2, double y2,
-                        XLoc xloc = XLoc::bar_index, bool el = false, bool er = false) {
-    // *_new(na,na,na,na) allocates a LIVE record with na coords (NOT a na handle).
-    return detail::drawing_builtin_allocate<Line>(
-        a, LineRec{ x1, x2, y1, y2, xloc, el, er, true });
-}
-inline Line pf_line_new_pts(DrawingArena<LineRec>& a, ChartPoint p1, ChartPoint p2,
-                            XLoc xloc = XLoc::bar_index) {
-    return detail::drawing_builtin_allocate<Line>(
-        a, LineRec{ pf_point_x(p1, xloc), pf_point_x(p2, xloc),
-                    p1.price, p2.price, xloc, false, false, true });
-}
+Line pf_line_new(DrawingArena<LineRec>& a, int64_t x1, double y1, int64_t x2, double y2,
+                 XLoc xloc = XLoc::bar_index, bool el = false, bool er = false);
+Line pf_line_new_pts(DrawingArena<LineRec>& a, ChartPoint p1, ChartPoint p2,
+                     XLoc xloc = XLoc::bar_index);
 
-inline int64_t pf_line_get_x1(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::get(a, h, &LineRec::x1); }
-inline int64_t pf_line_get_x2(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::get(a, h, &LineRec::x2); }
-inline double  pf_line_get_y1(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::get(a, h, &LineRec::y1); }
-inline double  pf_line_get_y2(DrawingArena<LineRec>& a, Line h) { return detail::DrawingBuiltinAccess::get(a, h, &LineRec::y2); }
+int64_t pf_line_get_x1(DrawingArena<LineRec>& a, Line h);
+int64_t pf_line_get_x2(DrawingArena<LineRec>& a, Line h);
+double  pf_line_get_y1(DrawingArena<LineRec>& a, Line h);
+double  pf_line_get_y2(DrawingArena<LineRec>& a, Line h);
 
-inline void pf_line_set_x1(DrawingArena<LineRec>& a, Line h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x1 = v; }); }
-inline void pf_line_set_x2(DrawingArena<LineRec>& a, Line h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x2 = v; }); }
-inline void pf_line_set_y1(DrawingArena<LineRec>& a, Line h, double v)  { detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.y1 = v; }); }
-inline void pf_line_set_y2(DrawingArena<LineRec>& a, Line h, double v)  { detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.y2 = v; }); }
-inline void pf_line_set_xy1(DrawingArena<LineRec>& a, Line h, int64_t x, double y) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x1 = x; r.y1 = y; });
-}
-inline void pf_line_set_xy2(DrawingArena<LineRec>& a, Line h, int64_t x, double y) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x2 = x; r.y2 = y; });
-}
-inline void pf_line_set_first_point(DrawingArena<LineRec>& a, Line h, ChartPoint p) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x1 = pf_point_x(p, r.xloc); r.y1 = p.price; });
-}
-inline void pf_line_set_second_point(DrawingArena<LineRec>& a, Line h, ChartPoint p) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x2 = pf_point_x(p, r.xloc); r.y2 = p.price; });
-}
-inline void pf_line_set_xloc(DrawingArena<LineRec>& a, Line h, int64_t x1, int64_t x2, XLoc xloc) {
-    // REINTERPRET: stores new numbers + flag; does NOT convert coord spaces (spec §3.9).
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LineRec& r) { r.x1 = x1; r.x2 = x2; r.xloc = xloc; });
-}
+void pf_line_set_x1(DrawingArena<LineRec>& a, Line h, int64_t v);
+void pf_line_set_x2(DrawingArena<LineRec>& a, Line h, int64_t v);
+void pf_line_set_y1(DrawingArena<LineRec>& a, Line h, double v);
+void pf_line_set_y2(DrawingArena<LineRec>& a, Line h, double v);
+void pf_line_set_xy1(DrawingArena<LineRec>& a, Line h, int64_t x, double y);
+void pf_line_set_xy2(DrawingArena<LineRec>& a, Line h, int64_t x, double y);
+void pf_line_set_first_point(DrawingArena<LineRec>& a, Line h, ChartPoint p);
+void pf_line_set_second_point(DrawingArena<LineRec>& a, Line h, ChartPoint p);
+void pf_line_set_xloc(DrawingArena<LineRec>& a, Line h, int64_t x1, int64_t x2, XLoc xloc);
 
 // real computation: infinite line, ignores extend; valid for xloc.bar_index (spec §3.6).
-inline double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x) {
-    // A missing line reads as the na record, so its price is na.
-    return detail::DrawingBuiltinAccess::get(a, h, [x](const LineRec& r) {
-        if (r.xloc == XLoc::bar_time)                 // bar_time lines are an argument error
-            detail::drawing_argument_error("line.get_price", "xloc",
-                                           DiagnosticCode::index_required,
-                                           "line.get_price requires xloc.bar_index");
-        if (r.x1 == r.x2) return na<double>();              // degenerate vertical -> na
-        return r.y1 + (r.y2 - r.y1) / (double)(r.x2 - r.x1) * (double)(x - r.x1); // infinite line, ignores extend
-    });
-}
+double pf_line_get_price(DrawingArena<LineRec>& a, Line h, int64_t x);
 
-inline Line pf_line_copy(DrawingArena<LineRec>& a, Line h) {
-    return detail::drawing_builtin_copy(a, h);
-}
+Line pf_line_copy(DrawingArena<LineRec>& a, Line h);
 inline void pf_line_delete(DrawingArena<LineRec>& a, Line h) { a.erase(h.id); } // silent no-op on na/dead
 
 // ============================ box ===========================================
-inline Box pf_box_new(DrawingArena<BoxRec>& a, int64_t left, double top, int64_t right, double bottom,
-                      XLoc xloc = XLoc::bar_index) {
-    return detail::drawing_builtin_allocate<Box>(
-        a, BoxRec{ left, right, top, bottom, xloc, true });
-}
-inline Box pf_box_new_pts(DrawingArena<BoxRec>& a, ChartPoint top_left, ChartPoint bottom_right,
-                          XLoc xloc = XLoc::bar_index) {
-    return detail::drawing_builtin_allocate<Box>(
-        a, BoxRec{ pf_point_x(top_left, xloc), pf_point_x(bottom_right, xloc),
-                   top_left.price, bottom_right.price, xloc, true });
-}
+Box pf_box_new(DrawingArena<BoxRec>& a, int64_t left, double top, int64_t right, double bottom,
+               XLoc xloc = XLoc::bar_index);
+Box pf_box_new_pts(DrawingArena<BoxRec>& a, ChartPoint top_left, ChartPoint bottom_right,
+                   XLoc xloc = XLoc::bar_index);
 
-inline int64_t pf_box_get_left  (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::get(a, h, &BoxRec::left); }
-inline int64_t pf_box_get_right (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::get(a, h, &BoxRec::right); }
-inline double  pf_box_get_top   (DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::get(a, h, &BoxRec::top); }
-inline double  pf_box_get_bottom(DrawingArena<BoxRec>& a, Box h) { return detail::DrawingBuiltinAccess::get(a, h, &BoxRec::bottom); }
+int64_t pf_box_get_left  (DrawingArena<BoxRec>& a, Box h);
+int64_t pf_box_get_right (DrawingArena<BoxRec>& a, Box h);
+double  pf_box_get_top   (DrawingArena<BoxRec>& a, Box h);
+double  pf_box_get_bottom(DrawingArena<BoxRec>& a, Box h);
 
-inline void pf_box_set_left  (DrawingArena<BoxRec>& a, Box h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.left = v; }); }
-inline void pf_box_set_right (DrawingArena<BoxRec>& a, Box h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.right = v; }); }
-inline void pf_box_set_top   (DrawingArena<BoxRec>& a, Box h, double v)  { detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.top = v; }); }
-inline void pf_box_set_bottom(DrawingArena<BoxRec>& a, Box h, double v)  { detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.bottom = v; }); }
-inline void pf_box_set_lefttop(DrawingArena<BoxRec>& a, Box h, int64_t left, double top) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.left = left; r.top = top; });
-}
-inline void pf_box_set_rightbottom(DrawingArena<BoxRec>& a, Box h, int64_t right, double bottom) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.right = right; r.bottom = bottom; });
-}
-inline void pf_box_set_top_left_point(DrawingArena<BoxRec>& a, Box h, ChartPoint p) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.left = pf_point_x(p, r.xloc); r.top = p.price; });
-}
-inline void pf_box_set_bottom_right_point(DrawingArena<BoxRec>& a, Box h, ChartPoint p) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.right = pf_point_x(p, r.xloc); r.bottom = p.price; });
-}
-inline void pf_box_set_xloc(DrawingArena<BoxRec>& a, Box h, int64_t left, int64_t right, XLoc xloc) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](BoxRec& r) { r.left = left; r.right = right; r.xloc = xloc; });
-}
+void pf_box_set_left  (DrawingArena<BoxRec>& a, Box h, int64_t v);
+void pf_box_set_right (DrawingArena<BoxRec>& a, Box h, int64_t v);
+void pf_box_set_top   (DrawingArena<BoxRec>& a, Box h, double v);
+void pf_box_set_bottom(DrawingArena<BoxRec>& a, Box h, double v);
+void pf_box_set_lefttop(DrawingArena<BoxRec>& a, Box h, int64_t left, double top);
+void pf_box_set_rightbottom(DrawingArena<BoxRec>& a, Box h, int64_t right, double bottom);
+void pf_box_set_top_left_point(DrawingArena<BoxRec>& a, Box h, ChartPoint p);
+void pf_box_set_bottom_right_point(DrawingArena<BoxRec>& a, Box h, ChartPoint p);
+void pf_box_set_xloc(DrawingArena<BoxRec>& a, Box h, int64_t left, int64_t right, XLoc xloc);
 
-inline Box pf_box_copy(DrawingArena<BoxRec>& a, Box h) {
-    return detail::drawing_builtin_copy(a, h);
-}
+Box pf_box_copy(DrawingArena<BoxRec>& a, Box h);
 inline void pf_box_delete(DrawingArena<BoxRec>& a, Box h) { a.erase(h.id); }
 
 // ============================ label =========================================
@@ -2495,42 +2551,24 @@ inline void pf_box_delete(DrawingArena<BoxRec>& a, Box h) { a.erase(h.id); }
 // store-only here. yloc abovebar/belowbar auto-place needs bar high/low at the
 // call site — codegen would pass close()/high()/low() if ever required. Inert:
 // no corpus label reads get_y back (spec note 4), so no parity claim.
-inline Label pf_label_new(DrawingArena<LabelRec>& a, int64_t x, double y, std::string text,
-                          XLoc xloc = XLoc::bar_index, YLoc yloc = YLoc::price) {
-    return detail::drawing_builtin_allocate<Label>(
-        a, LabelRec{ x, y, xloc, yloc, std::move(text), true });
-}
-inline Label pf_label_new_pt(DrawingArena<LabelRec>& a, ChartPoint point, std::string text,
-                             YLoc yloc = YLoc::price) {
-    // A point label takes the point's bar index and price, with xloc.bar_index.
-    return pf_label_new(a, point.index, point.price, std::move(text), XLoc::bar_index, yloc);
-}
+Label pf_label_new(DrawingArena<LabelRec>& a, int64_t x, double y, std::string text,
+                   XLoc xloc = XLoc::bar_index, YLoc yloc = YLoc::price);
+Label pf_label_new_pt(DrawingArena<LabelRec>& a, ChartPoint point, std::string text,
+                      YLoc yloc = YLoc::price);
 
-inline int64_t     pf_label_get_x(DrawingArena<LabelRec>& a, Label h)    { return detail::DrawingBuiltinAccess::get(a, h, &LabelRec::x); }
-inline double      pf_label_get_y(DrawingArena<LabelRec>& a, Label h)    { return detail::DrawingBuiltinAccess::get(a, h, &LabelRec::y); }
-inline std::string pf_label_get_text(DrawingArena<LabelRec>& a, Label h) { return detail::DrawingBuiltinAccess::get(a, h, &LabelRec::text); }
+int64_t     pf_label_get_x(DrawingArena<LabelRec>& a, Label h);
+double      pf_label_get_y(DrawingArena<LabelRec>& a, Label h);
+std::string pf_label_get_text(DrawingArena<LabelRec>& a, Label h);
 
-inline void pf_label_set_x(DrawingArena<LabelRec>& a, Label h, int64_t v) { detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.x = v; }); }
-inline void pf_label_set_y(DrawingArena<LabelRec>& a, Label h, double v)  { detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.y = v; }); }
-inline void pf_label_set_xy(DrawingArena<LabelRec>& a, Label h, int64_t x, double y) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.x = x; r.y = y; });
-}
-inline void pf_label_set_point(DrawingArena<LabelRec>& a, Label h, ChartPoint p) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.x = pf_point_x(p, r.xloc); r.y = p.price; });
-}
-inline void pf_label_set_xloc(DrawingArena<LabelRec>& a, Label h, int64_t x, XLoc xloc) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.x = x; r.xloc = xloc; });
-}
-inline void pf_label_set_yloc(DrawingArena<LabelRec>& a, Label h, YLoc yloc) {
-    detail::DrawingBuiltinAccess::edit(a, h, [=](LabelRec& r) { r.yloc = yloc; });
-}
-inline void pf_label_set_text(DrawingArena<LabelRec>& a, Label h, std::string text) {
-    detail::DrawingBuiltinAccess::edit(a, h, detail::DrawingTextEdit{text});
-}
+void pf_label_set_x(DrawingArena<LabelRec>& a, Label h, int64_t v);
+void pf_label_set_y(DrawingArena<LabelRec>& a, Label h, double v);
+void pf_label_set_xy(DrawingArena<LabelRec>& a, Label h, int64_t x, double y);
+void pf_label_set_point(DrawingArena<LabelRec>& a, Label h, ChartPoint p);
+void pf_label_set_xloc(DrawingArena<LabelRec>& a, Label h, int64_t x, XLoc xloc);
+void pf_label_set_yloc(DrawingArena<LabelRec>& a, Label h, YLoc yloc);
+void pf_label_set_text(DrawingArena<LabelRec>& a, Label h, std::string text);
 
-inline Label pf_label_copy(DrawingArena<LabelRec>& a, Label h) {
-    return detail::drawing_builtin_copy(a, h);
-}
+Label pf_label_copy(DrawingArena<LabelRec>& a, Label h);
 inline void pf_label_delete(DrawingArena<LabelRec>& a, Label h) { a.erase(h.id); }
 
 // ============================ linefill ======================================
@@ -2539,12 +2577,8 @@ inline Linefill pf_linefill_new(DrawingArena<LinefillRec>& a, Line l1, Line l2) 
     // is legal -> a LIVE record over na line ids (spec note 1).
     return Linefill{ a.alloc(LinefillRec{ l1.id, l2.id, true }) };
 }
-inline Line pf_linefill_get_line1(DrawingArena<LinefillRec>& a, Linefill h) {
-    return Line{ detail::DrawingBuiltinAccess::get(a, h, &LinefillRec::line1) };
-}
-inline Line pf_linefill_get_line2(DrawingArena<LinefillRec>& a, Linefill h) {
-    return Line{ detail::DrawingBuiltinAccess::get(a, h, &LinefillRec::line2) };
-}
+Line pf_linefill_get_line1(DrawingArena<LinefillRec>& a, Linefill h);
+Line pf_linefill_get_line2(DrawingArena<LinefillRec>& a, Linefill h);
 inline void pf_linefill_delete(DrawingArena<LinefillRec>& a, Linefill h) { a.erase(h.id); }
 
 // A linefill goes with either of its lines. An arena of lines knows no
@@ -2552,15 +2586,7 @@ inline void pf_linefill_delete(DrawingArena<LinefillRec>& a, Linefill h) { a.era
 // deleted or collected. A linefill made over na lines has none to lose. One
 // made over a line that has already gone stays until the next line goes.
 #define PINEFORGE_HAS_LINEFILLS_FOLLOW_V1 1
-inline void pf_linefills_follow(DrawingArena<LinefillRec>& fills, const DrawingArena<LineRec>& lines) {
-    const auto gone = [&](std::int32_t line) { return line >= 0 && !lines.alive(line); };
-    std::vector<std::int32_t> without;
-    for (const auto id : fills.order()) {
-        const auto fill = detail::DrawingBuiltinAccess::read(fills, Linefill{id});
-        if (gone(fill->line1) || gone(fill->line2)) without.push_back(id);
-    }
-    for (const auto id : without) fills.erase(id);
-}
+void pf_linefills_follow(DrawingArena<LinefillRec>& fills, const DrawingArena<LineRec>& lines);
 
 // ============================ visual no-op sink (spec §3.6) ==================
 // Evaluates + discards args (so side effects/typechecking still happen), returns void.
@@ -2568,3 +2594,7 @@ inline void pf_linefills_follow(DrawingArena<LinefillRec>& fills, const DrawingA
 template <class... A> inline void pf_noop(A&&...) {}
 
 } // namespace pineforge
+
+#ifdef PINEFORGE_DRAWINGS_IN_HEADER
+#include <pineforge/detail/drawing_calls.hpp>
+#endif

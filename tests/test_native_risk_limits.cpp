@@ -41,7 +41,13 @@ constexpr const char* kRiskLabel = "__kernel_risk__";
 constexpr std::uint64_t kNeutralSpecDigest = 7338385168451407203ull;
 // expectation corrected: 4693577342710743061 -> 13620273138707123361, because
 // ten units rising from 100 to 104 give a run-up of 40 on a high of 100040.
-constexpr std::uint64_t kNeutralReportDigest = 7024270302528241895ull;
+// expectation corrected: kNeutralReportDigest 7024270302528241895ull -> 4693577342710743061ull,
+// because a report takes run-up and buy and hold from the recorded curve, and this run records none
+// (docs/pages/native-engine.md, "derived from that curve"; docs/pages/metrics.md,
+// "buy_hold_return"). No trade loses here and none is short, so their average bars are not numbers
+// and no longer 0 (include/pineforge/pineforge.h, "NaN when num_losses == 0"). 1.16.0 stored this
+// number too.
+constexpr std::uint64_t kNeutralReportDigest = 4693577342710743061ull;
 constexpr std::size_t kNeutralEventCount = 39;
 
 // ── Tape and spec ───────────────────────────────────────────────────────

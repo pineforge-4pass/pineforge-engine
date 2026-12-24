@@ -30,6 +30,8 @@
 // Fees: the fee of a fill is worked out where its price is known. The account
 // that books the fill takes that answer, and so does the next fill of the same
 // size at the same price: one fee for each of the B - 1 bars with a fill.
+// Sizes for a fee: every fill of this run is as large as the one before it. So the units of
+// the first are turned into its size, and that is counted, once for the whole run.
 // Shares: every order here is one lot, and every lot closes whole. So the lot has all of
 // its order's fee, in both books, and nobody divides it.
 // Balances: what the account is worth behind a fill stands in the row that a run keeps
@@ -67,6 +69,9 @@
 // drawn for the program that hears of the fill, once. For the same program without that
 // hook nobody asks, and none is drawn. The bar's context then stands at the opening, which
 // is the point of these fills. So it is moved for none of them.
+// Notices kept: the two fills of an opening wait in a list for the program that hears of
+// them. Without that hook they wait for nothing, and only the last one is kept, for the
+// look at the end of the price.
 // Sale prices: behind a price the account looks at its margin. This run has none to keep, so
 // nobody works out what a sale would get there.
 //
@@ -81,6 +86,13 @@
 //
 // A fourth one opens with a stop and a target that wait for that fill and get their
 // prices from it. They read it where the journal has it, so nobody copies it for them.
+// Whoever wakes them has them at hand, so the journal searches for each of them once: when
+// the program cancels it.
+//
+// A fifth one sends orders of each kind and says whether a fill is to be. That is the one
+// question of a fill. Nobody asks for the order's age, its size or its price. An order that
+// its price has carried above the highest one that its money allowed at the call ends without
+// a question.
 //
 // Source-free: this TU runs in the kernel-only profile.
 #include "../src/native_execution_consumer.hpp"
@@ -236,6 +248,51 @@ private:
     std::optional<native_order::RequestHandle> legs_[2];
 };
 
+// Four bars are a round: an entry at a limit, a target and a stop in one group, an entry for all
+// the money, and a small one at market that the next round closes. Each trades at the opening
+// behind its call, at 100, but for two: the target's fill ends the stop, and the entry for all
+// the money finds an opening at 110.
+class VerdictHost final : public NativeStrategyHost {
+public:
+    int refused = 0;
+    mutable std::uint64_t verdicts = 0;
+
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
+        namespace no = native_order;
+        const no::Reduce close{no::ExplicitUnits{50.0}};
+        switch (calls_++ % 4) {
+        case 0:
+            if (calls_ > 1) send(no::Flatten{}, no::Market{});
+            send(no::Transact{50.0}, no::Limit{120.0});
+            break;
+        case 1:
+            send(close, no::Limit{90.0}, no::Member{7, 1});
+            send(close, no::Stop{10.0}, no::Member{7, 2});
+            break;
+        case 2:
+            send(no::Transact{100.0}, no::Market{});
+            break;
+        default:
+            send(no::Transact{10.0}, no::Market{});
+        }
+    }
+    NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView&) const override {
+        ++verdicts;
+        return NativePrecommitVerdict::Admit;
+    }
+
+private:
+    void send(native_order::OrderIntent intent, native_order::Trigger trigger,
+              native_order::Group group = native_order::NoGroup{}) {
+        native_order::Request request{std::move(intent), "order", ""};
+        request.trigger = std::move(trigger);
+        request.group = std::move(group);
+        refused += !submit(request).handle;
+    }
+
+    int calls_ = 0;
+};
+
 NativeRunSpec make_spec() {
     NativeRunSpec spec;
     spec.identity.session_key = "fill-work";
@@ -307,6 +364,7 @@ bool once_a_fill(int count, std::uint64_t quoted) {
     expect("contexts", work.contexts, static_cast<std::uint64_t>(count - 1));
     expect("pictures", work.pictures, fills);
     expect("fees", sums.fees, static_cast<std::uint64_t>(count - 1));
+    expect("sizes for a fee", sums.fee_sizes, 1);
     expect("shares", sums.shares, 0);
     expect("balances", sums.balances, 0);
     // Only a library that is built with assertions counts these two. The program that is
@@ -335,12 +393,14 @@ bool unheard_without_a_picture(int count) {
     const auto& consumer = NativeExecutionConsumer::bound(host);
     const auto fills = static_cast<std::uint64_t>(2 * count - 3);
     const auto work = consumer.fill_work();
-    if (consumer.applied_event_count() == fills && !work.pictures && !work.moved) return true;
+    const auto kept = consumer.request_core().native_window_stats().notifications.rows;
+    if (consumer.applied_event_count() == fills && !work.pictures && !work.moved && kept == 1) return true;
     std::fprintf(stderr, "%d bars: %llu fills that nobody hears of, want %llu, and %llu pictures and %llu moves"
-                 " of the context, want 0 %s\n",
+                 " of the context, want 0, and at most %llu notices kept at once, want 1 %s\n",
                  count, static_cast<unsigned long long>(consumer.applied_event_count()),
                  static_cast<unsigned long long>(fills), static_cast<unsigned long long>(work.pictures),
-                 static_cast<unsigned long long>(work.moved), host.last_error().c_str());
+                 static_cast<unsigned long long>(work.moved), static_cast<unsigned long long>(kept),
+                 host.last_error().c_str());
     return false;
 }
 
@@ -418,17 +478,60 @@ bool counted_once_in_steps(int count) {
 // Each of the B - 1 fills that open arms two children, and nobody hears of a fill.
 bool children_read_it_in_place(int count) {
     ChildrenHost host;
-    if (!run(host, count)) return false;
+    order_action::TradeWork sums;
+    order_action::TradeWork::active = &sums;
+    const bool ran = run(host, count);
+    order_action::TradeWork::active = nullptr;
+    if (!ran) return false;
     const auto& consumer = NativeExecutionConsumer::bound(host);
     const auto fills = static_cast<std::uint64_t>(2 * count - 3);
     const auto children = static_cast<std::uint64_t>(2 * (count - 1));
     const auto copies = consumer.fill_work().copies;
-    if (!host.refused && host.armed == children && consumer.applied_event_count() == fills && !copies) return true;
-    std::fprintf(stderr, "%d bars: %d calls refused, %llu fills, want %llu, %llu children armed, want %llu, "
-                 "%llu copies, want 0 %s\n", count, host.refused,
+    // Only a library that is built with assertions counts the searches.
+    if (!host.refused && host.armed == children && consumer.applied_event_count() == fills && !copies
+        && (sums.order_searches == children || !sums.journal_steps)) return true;
+    std::fprintf(stderr, "%d bars: %d calls refused, %llu fills, want %llu, %llu children armed and %llu orders "
+                 "searched for, want %llu, %llu copies, want 0 %s\n", count, host.refused,
                  static_cast<unsigned long long>(consumer.applied_event_count()),
                  static_cast<unsigned long long>(fills), static_cast<unsigned long long>(host.armed),
+                 static_cast<unsigned long long>(sums.order_searches),
                  static_cast<unsigned long long>(children), static_cast<unsigned long long>(copies),
+                 host.last_error().c_str());
+    return false;
+}
+
+// Each round has four fills, but the first has nothing to close and the last bar's order finds
+// no opening. In each one order is too dear.
+bool only_the_verdict_is_asked(int count) {
+    VerdictHost host;
+    std::vector<Bar> bars;
+    for (int i = 0; i < count; ++i) {
+        const double price = i % 4 == 3 ? 110.0 : 100.0;
+        bars.push_back({price, price, price, price, 10.0, 1700000040000 + i * 60000LL});
+    }
+    auto spec = make_spec();
+    spec.initial_capital = 10000.0;
+    spec.initial_margin_fraction = 1.0;
+    spec.fee_value = 0.0;
+    spec.order_rules.money_at_call = true;
+    spec.event_retention = NativeEventRetention::Full;
+    if (host.configure_native(spec).status == NativeSetupStatus::Applied) host.run(bars.data(), count);
+    std::uint64_t dear = 0;
+    for (const auto& row : host.native_events(0)) {
+        const auto* end = row.command ? std::get_if<native_order::MatchRejectedEvent>(&*row.command) : nullptr;
+        dear += end && end->reason == native_order::MatchRejectReason::InitialMargin;
+    }
+    const auto& consumer = NativeExecutionConsumer::bound(host);
+    const auto fills = static_cast<std::uint64_t>(count - 2);
+    const auto work = consumer.fill_work();
+    if (!host.refused && dear == static_cast<std::uint64_t>(count / 4) && consumer.applied_event_count() == fills
+        && host.verdicts == fills && !work.looks && !work.terms) return true;
+    std::fprintf(stderr, "%d bars: %d calls refused, %llu orders too dear, want %d, %llu fills and %llu verdicts, "
+                 "want %llu, %llu questions for an age and %llu for terms, want 0 %s\n", count, host.refused,
+                 static_cast<unsigned long long>(dear), count / 4,
+                 static_cast<unsigned long long>(consumer.applied_event_count()),
+                 static_cast<unsigned long long>(host.verdicts), static_cast<unsigned long long>(fills),
+                 static_cast<unsigned long long>(work.looks), static_cast<unsigned long long>(work.terms),
                  host.last_error().c_str());
     return false;
 }
@@ -447,6 +550,7 @@ int main() {
         good &= long_rows_ask_for_files(count);
         good &= counted_once_in_steps(count);
         good &= children_read_it_in_place(count);
+        good &= only_the_verdict_is_asked(count);
     }
     return good ? 0 : 1;
 }

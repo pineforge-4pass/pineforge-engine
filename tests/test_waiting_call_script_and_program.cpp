@@ -410,6 +410,73 @@ void its_turn_is_in_the_digest() {
     CHECK((end(second, false, some) == Names{"second", "Margin call 0", "more"}));
     CHECK(first.broker_state_hash() != second.broker_state_hash());
 }
+
+// The third order of a day stops the run until the next one, and until then no call is made. But "every
+// look at which money is missing, or at which a call found after a lot still waits, takes the next
+// number, made or not" (docs/order-machine.md, rule 21). Recorded on TradingView, the prices here are
+// our own.
+//
+// 550 of money hold eleven units at 100. "part" sells six at 80 and takes "one" first. Behind that lot
+// the ten that are left need 400 and have 350, so a call is found. Behind the whole order it is five,
+// 200 and 330: nothing is missing at the look that closes them for the limit, and the call there has
+// the number 0. "late" buys ten at 70, which need 350 and have 330: the numbers 1 at that low, 2 at the
+// close of 71 (355 against 340) and 3 behind the calculation. The next day opens at 70, and its call
+// sells one whole unit for the 20 / 35 of one that are missing.
+// Red before the change: that call had the number 0, for the script and for the program.
+void numbers_beside_a_limit() {
+    struct Limited final : source::PineStrategyHost {
+        Limited() {
+            source::PineStrategyConfig config;
+            config.initial_capital = 550;
+            config.margin_long = config.margin_short = 50;
+            configure_pine_strategy(config);
+            set_syminfo_mintick(1);
+            set_syminfo_metadata("qty_step", 1);
+            set_syminfo_session("24x7");
+            set_syminfo_timezone("UTC");
+            set_chart_timezone("UTC");
+            set_pine_risk_max_intraday_filled_orders(3);
+        }
+        void on_source_bar(const Bar&) override {
+            if (pine_bar_index() == 0) {
+                strategy_order("one", true, 1);
+                strategy_order("ten", true, 10);
+                strategy_order("late", true, 10, 70);
+            }
+            if (pine_bar_index() == 1) strategy_order("part", false, 6);
+        }
+    } script;
+    const double prices[][4] = {{100, 100, 100, 100}, {100, 100, 100, 100}, {80, 80, 80, 80},
+                                {80, 82, 70, 71}, {70, 70, 70, 70}};
+    std::vector<Bar> some; // minutes without a gap, and the last one opens the next day
+    for (const auto& p : prices)
+        some.push_back({p[0], p[1], p[2], p[3], 1,
+                        r4_test::T + 86'400'000 + 60000 * (static_cast<std::int64_t>(some.size()) - 4)});
+    expect(calls(play(script, some)), {{4, 4, 70, 1}});
+
+    const auto* own = script.native_state().spec;
+    REQUIRE(own && own->order_rules.account_closes_wait && own->order_rules.risk_limits_stop_calls);
+    NativeRunSpec spec = *own;
+    spec.identity = {"waiting-call-beside-a-limit", 1};
+    spec.margin = NativeMarginModel{.5, .5, .5, .5, 4, false};
+    spec.report_policy = NativeReportPolicy::HostRecorded;
+    auto& risk = spec.risk.emplace();
+    risk.max_fills_per_day = 3;
+    risk.action = NativeRiskAction::FlattenAndBlock;
+    Host program;
+    program.calculation = [](Host& host) {
+        if (host.calculations == 1) {
+            r4_test::put(host, r4_test::tx(1, "one"));
+            r4_test::put(host, r4_test::tx(10, "ten"));
+            auto late = r4_test::tx(10, "late");
+            late.trigger = native_order::Limit{70};
+            r4_test::put(host, late);
+        }
+        if (host.calculations == 2) r4_test::put(host, r4_test::tx(-6, "part"));
+    };
+    REQUIRE(program.configure_native(spec).status == NativeSetupStatus::Applied);
+    expect(calls(play(program, some)), {{4, 4, 70, 1}});
+}
 } // namespace
 
 int main() {
@@ -451,6 +518,7 @@ int main() {
     r4_test::test("among the orders on the close", among_the_orders_on_the_close);
     r4_test::test("behind a limit on the close", behind_a_limit_on_the_close);
     r4_test::test("its turn is in the digest", its_turn_is_in_the_digest);
+    r4_test::test("numbers beside a limit", numbers_beside_a_limit);
     std::printf("test_waiting_call_script_and_program: %d checks, %d failures\n", r4_test::checks,
                 r4_test::failures);
     return r4_test::failures ? 1 : 0;

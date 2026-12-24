@@ -6,6 +6,7 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         test_history_tick_coverage_text text
         test_history_tick_coverage_pieces pieces
         test_history_tick_coverage_refused refused
+        test_history_tick_coverage_closed closed
         test_history_tick_coverage_no_folder no_folder)
     set_tests_properties(test_history_tick_coverage_held test_history_tick_coverage_highest
         PROPERTIES LABELS "mem;LAB-DISKSCRATCH")

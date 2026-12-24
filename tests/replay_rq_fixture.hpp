@@ -61,6 +61,7 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_mintick(shape == "nondyadic" ? 0.1 : 1.0);
         set_syminfo_pointvalue(1.0);
+        set_syminfo_string("currency", "USD");
         set_syminfo_metadata("qty_step", 1.0);
         set_trade_history_streamable(shape == "sealed");
     }

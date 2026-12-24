@@ -640,12 +640,12 @@ void pyramided_partial_reversal() {
     // idx 8, mark 99: the reversal closed L2' and L3 at 101 and opened a
     // short lot at 101 in a NEW position cycle. The reversal is ONE execution
     // of 3.5 units (2.5 closed, 1 opened), and its one cash ticket is split by
-    // units over every slice: the short lot carries 2 × (1 / 3.5) of it.
+    // units over every slice: the short lot carries what the two closes leave.
     //   REV @101 ×-1: 101 99 -> fav 2, adv 0; pnl 2 - 4/7
-    // expectation corrected: 0.5714285714 -> 2 * (1 / 3.5), and with it every share of
-    // a fee below, because a run that does not ask for ten digits rounds no money
-    // (docs/pages/native-engine.md, "How the account reckons").
-    const double kRevFee = kFee * (1.0 / 3.5);
+    // expectation corrected: 2 * (1 / 3.5) -> 0.57142857142857151, because the last
+    // lot of an order takes what is left of its fee, as in 1.16.0
+    // (docs/native-settlement.md, "Costs and marked equity").
+    constexpr double kRevFee = 0.57142857142857151;
     {
         const auto& rows = h.snaps.at(8);
         REQUIRE(rows.size() == 1);

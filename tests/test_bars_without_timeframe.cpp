@@ -13,18 +13,28 @@ using namespace pineforge;
 
 constexpr std::int64_t minute = 60'000;
 
+// Of another symbol's hourly bars. The script makes the last one only during the run.
+enum class Request { none, registered, chosen };
+
 struct Reader final : source::PineStrategyHost {
+    const Request request;
     int calls = 0;
     std::int64_t length = 0;  // Of the last bar, from its opening to its close.
 
-    Reader() {
+    explicit Reader(Request asked = Request::none) : request(asked) {
         configure_pine_strategy(source::PineStrategyConfig{});
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
     }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        if (request == Request::registered) register_security_eval(0, "TEST:OTHER", "60", input_tf_, false);
+    }
     void on_source_bar(const Bar& bar) override {
         ++calls;
-        length = time_close() - bar.timestamp;
+        if (request == Request::none) length = time_close() - bar.timestamp;
+        if (request == Request::chosen)
+            (void)make_runtime_security_cursor("TEST:OTHER", std::string("60"), false, false, false);
     }
 };
 
@@ -55,14 +65,27 @@ void takes_the_distance(std::int64_t distance, const std::string& timeframe) {
               + host.last_error());
 }
 
-void asked(const std::string& run, Reader& host) {
+void asked(const std::string& run, Reader& host, int calls = 0,
+           const std::string& words = "cannot infer input timeframe from the distance between the bars") {
     const std::string code = strategy_get_last_error_code(
         static_cast<pf_strategy_t>(static_cast<BacktestEngine*>(&host)));
-    check(host.last_error() == "cannot infer input timeframe from the distance between the bars; "
-                               "pass input_tf explicitly"
-              && code == "run_options_rejected" && host.calls == 0,
+    check(host.last_error() == words + "; pass input_tf explicitly"
+              && code == "run_options_rejected" && host.calls == calls,
           run + ": expected the run to ask for input_tf, got " + std::to_string(host.calls)
               + " bars and '" + host.last_error() + "'");
+}
+
+// Runs a single bar without a timeframe beside another symbol's hours.
+void asks_for_a_request(Request request, int calls, const std::string& words) {
+    const auto hours = bars_apart(60 * minute);
+    std::vector<std::int64_t> ends;
+    for (const auto& bar : hours) ends.push_back(bar.timestamp + 60 * minute);
+    const int count = static_cast<int>(hours.size());
+    Reader host(request);
+    check(host.set_symbol_feed("TEST:OTHER", "60", hours.data(), ends.data(), count), "the other symbol's bars");
+    host.run(hours.data(), 1, "", "");
+    asked(calls ? "a request of another symbol, made during the run" : "a request of another symbol", host,
+          calls, words);
 }
 
 } // namespace
@@ -94,6 +117,18 @@ int main() {
         Reader host;
         check(!host.stream_begin(bars.data(), 1, "", ""), "a live run begins with a single bar");
         asked("a live run with a single bar", host);
+    }
+    // A request needs one, too: it shows what has been read by the chart bar's end. Of the
+    // chart's own symbol the tests of requests say so.
+    asks_for_a_request(Request::registered, 0,
+                       "request.security cannot infer input timeframe from available input bars");
+    asks_for_a_request(Request::chosen, 1, "request.security cannot infer input timeframe");
+    // The short form of a run goes on with its one bar and without the script's requests.
+    {
+        Reader host(Request::registered);
+        host.run(bars.data(), 1);
+        check(host.last_error().empty() && host.calls == 1,
+              "the short form with a single bar: " + std::to_string(host.calls) + " bars; " + host.last_error());
     }
 
     // The caller's word stands, whatever the distance is.

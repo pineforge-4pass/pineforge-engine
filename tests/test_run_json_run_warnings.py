@@ -441,6 +441,15 @@ def test_native_strategy_wrapper_binds_and_reads_warnings(tmp_path, monkeypatch)
     assert strategy.lib.strategy_get_run_warnings.restype is ctypes.c_char_p
 
 
+HOW_TO_GIVE_FACTS = ("give them in the --syminfo file, or before the run with the"
+                     " strategy_set_syminfo functions")
+# The hours tests supply the session and zone. The other values come from SymInfo.
+DEFAULT_PRICES_AND_CURRENCY = {
+    "args": {"facts": {"mintick": 0.01, "pointvalue": 1, "currency": "USD"}, "hint": HOW_TO_GIVE_FACTS},
+    "code": "symbol_facts_by_default",
+}
+
+
 def test_native_engine_reports_hours_that_name_no_days(tmp_path):
     # This strategy is linked with the engine, so the engine raises the warning.
     hours = "1900-0745,0830-1320"
@@ -453,7 +462,9 @@ def test_native_engine_reports_hours_that_name_no_days(tmp_path):
             "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
         ])
     assert status == 0, stdout.getvalue()
+    # expectation corrected: 1 -> 2, because the run names the facts that it takes by default
     assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
+        DEFAULT_PRICES_AND_CURRENCY,
         {"args": {"session": hours}, "code": "session_days_not_named"}]
 
 
@@ -469,8 +480,10 @@ def test_native_engine_reports_bars_outside_named_hours(tmp_path):
             "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
         ])
     assert status == 0, stdout.getvalue()
+    # expectation corrected: 1 -> 2, because the run names the facts that it takes by default
     assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
-        {"args": {"session": hours}, "code": "bars_outside_named_hours"}]
+        {"args": {"session": hours}, "code": "bars_outside_named_hours"},
+        DEFAULT_PRICES_AND_CURRENCY]
 
 
 @pytest.mark.parametrize("facts", [{}, {"mincontract": 1}], ids=["missing", "whole-unit"])
@@ -487,8 +500,12 @@ def test_native_engine_reports_missing_quantity_step(tmp_path, facts):
         ])
     assert status == 0, stdout.getvalue()
     diagnostics = json.loads(stdout.getvalue())["diagnostics"]
-    if "mincontract" in facts:
-        assert "warnings" not in diagnostics
-    else:
-        assert diagnostics.get("warnings") == [
-            {"args": {"default_qty_type": "percent_of_equity"}, "code": "quantity_step_missing"}]
+    # The strategy sets its currency. SymInfo supplies the other four facts.
+    # expectation corrected: 0 or 1 -> 1 or 2, because the run names the facts that it takes by default
+    expected = []
+    if "mincontract" not in facts:
+        expected.append({"args": {"default_qty_type": "percent_of_equity"}, "code": "quantity_step_missing"})
+    expected.append({"args": {"facts": {"session": "24x7", "timezone": "UTC", "mintick": 0.01, "pointvalue": 1},
+                              "hint": HOW_TO_GIVE_FACTS},
+                     "code": "symbol_facts_by_default"})
+    assert diagnostics.get("warnings") == expected

@@ -46,7 +46,7 @@ def check(root: Path = ROOT) -> None:
     # aggregate and public hash sink live in the second block of the SAME
     # epoch. Pin both blocks so either one drifting still fails closed.
     if epochs != [CURRENT_EPOCH, CURRENT_EPOCH]:
-        raise ValueError("BacktestEngine requires " + CURRENT_EPOCH)
+        raise ValueError("the engine requires " + CURRENT_EPOCH)
     if f"#define PINEFORGE_HAS_NATIVE_STRATEGY_HOST_{CURRENT_TAG.upper()} 1" not in native:
         raise ValueError("native host capability must match " + CURRENT_EPOCH)
     if "class PineStrategyHost : public NativeStrategyHost" not in (
@@ -57,7 +57,7 @@ def check(root: Path = ROOT) -> None:
     # The source extension folds live adapter state.
     if 'kSourceAdapterDomain[] = "pineforge-source-adapter/v6"' not in adapter:
         raise ValueError("source adapter domain must remain v6")
-    # N5: the fold's host seam is generic. BacktestEngine declares
+    # N5: the fold's host seam is generic. NativeStrategyHost declares
     # hash_host_extension beside the deprecated hash_source_extension spelling,
     # the projection calls the generic one only, its default forwards to the
     # deprecated one (whose default is the established marker), and the sink a
@@ -65,8 +65,8 @@ def check(root: Path = ROOT) -> None:
     engine_clean = clean(engine)
     for name in ("hash_host_extension", "hash_source_extension"):
         if len(re.findall(r"\bvirtual\s+void\s+" + name
-                          + r"\(BrokerStateHashSink&\)\s+const\s*;", engine_clean)) != 1:
-            raise ValueError(f"{name} must be a {CURRENT_TAG} BacktestEngine virtual")
+                          + r"\(BrokerStateHashSink&\)\s+const\s*;", clean(native))) != 1:
+            raise ValueError(f"{name} must be a {CURRENT_TAG} NativeStrategyHost virtual")
     if len(re.findall(r"\bclass\s+BrokerStateHashSink\s*\{", engine_clean)) != 1:
         raise ValueError("BrokerStateHashSink must be a complete public type")
     host_default = body(generic_hash,

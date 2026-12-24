@@ -2327,16 +2327,17 @@ class RealTree(unittest.TestCase):
             # The note of U1545 names nothing in its last sentence and cites
             # the function its entry declares, from the declaration (a site of
             # the entry) to the closing brace. That range holds.
-            cited = 'include/pineforge/detail/scratch_errors.hpp:118-126'
-            self.assertNotIn('note cites include/pineforge/detail/scratch_errors.hpp:118-',
-                             control.stdout)
+            source = 'include/pineforge/detail/scratch_errors.hpp'
             manifest_path = tree / MANIFEST_REL
             lines = manifest_path.read_text().splitlines()
             index = next(i for i, l in enumerate(lines) if l.startswith('  - {id: "U1545",'))
+            first, last = re.search(re.escape(source) + r':(\d+)-(\d+)', lines[index]).groups()
+            cited, short = f'{source}:{first}-{last}', f'{source}:{first}-{int(last) - 1}'
+            self.assertNotIn(f'note cites {source}:{first}-', control.stdout)
             self.assertEqual(lines[index].count(cited), 1)
             # One line short of the brace is the function's return statement:
-            # not a site, and not where what line 118 begins ends.
-            lines[index] = lines[index].replace(cited, cited[:-1] + '5')
+            # not a site, and not where what the first line begins ends.
+            lines[index] = lines[index].replace(cited, short)
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -2345,11 +2346,10 @@ class RealTree(unittest.TestCase):
             self.assertEqual(after['cited_unchecked'], c['cited_unchecked'] + 1)
             self.assertEqual(after.get('cited_fails'), 0, proc.stdout)
             self.assertRegex(proc.stdout,
-                             r'UNCHECKED entry U1545: note cites '
-                             r'include/pineforge/detail/scratch_errors\.hpp:118-125: '
-                             r'include/pineforge/detail/scratch_errors\.hpp:118-125 begins '
+                             rf'UNCHECKED entry U1545: note cites {re.escape(short)}: '
+                             rf'{re.escape(short)} begins '
                              r'".*scratch_object_limit_message.*" and ends "return message;": '
-                             r'.*line 125 does not: not a site of the entry')
+                             rf'.*line {int(last) - 1} does not: not a site of the entry')
             self.assertIn(f'FINDING {MANIFEST_REL}:0: UNCHECKED note citations '
                           f'{after["cited_unchecked"]} exceed the manifest ceiling '
                           f'{c["cited_unchecked_ceiling"]}: ', proc.stdout)

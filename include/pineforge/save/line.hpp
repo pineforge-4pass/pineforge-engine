@@ -20,7 +20,7 @@
 // A class whose Kind saves the part of its base apart says so, and its own lines
 // name only what it adds:
 //
-//     PF_SAVED_BASE(::pine::orders::Desk, order_machine::Machine);
+//     PF_SAVED_BASE(Desk, order_machine::Machine);
 //
 // Lines stand in namespace pineforge::save, before the first save of their type.
 // A type with a comma in its name needs an alias.

@@ -10,7 +10,8 @@
 // When the day of strategy.risk's daily limits ends, on a market whose night
 // opens on the trading date before its own. Over a weekend that is Friday.
 // The rule was measured on TradingView. The hours and prices are made up.
-// The day begins with every bar on which session.isfirstbar is true.
+// The day begins with every bar on which session.isfirstbar is true, and on a
+// date that the hours leave out with each session by the clock.
 
 namespace {
 using namespace pineforge;
@@ -300,6 +301,57 @@ bool early_bars(const std::string& row, const Hours& hours) {
                       thursday + early + 15}, 6);
     return ok;
 }
+
+// A Saturday that trades beside hours that leave it out. The limit reached on Friday's evening ends
+// with it: the Saturday's day session is a day of its own, like every one behind a comma, whatever
+// the run hears of the date.
+bool traded_saturday(const char* session) {
+    constexpr int evening = 15 * 60, opening = 8 * 60 + 45, close = 13 * 60 + 45;
+    constexpr std::int32_t saturday13 = 20010113;
+    const auto at = [](int minute) -> std::int64_t { return 979'228'800'000LL + minute * 60'000LL; };
+    bool ok = true;
+    for (const std::string told : {"nothing said", "a day off", "hours of its own", "all trading days listed"}) {
+        std::vector<Special> dates;
+        if (told == "a day off") dates = {{saturday13}};
+        if (told == "hours of its own") dates = {{saturday13, "1500-0500,0845-1345:1234567"}};
+        for (const Limit limit : {DailyLoss, FilledOrders}) {
+            Chart chart(Hours{session, dates});
+            if (told == "all trading days listed")
+                ok &= chart.set_symbol_calendar({{at(evening - saturday), at(close)},
+                                                 {at(evening), at(saturday + close)},
+                                                 {at(monday + opening), at(monday + close)}});
+            // The evening loses 90 - 100 = -10, or has two fills.
+            if (limit == DailyLoss) {
+                chart.set_pine_risk_max_intraday_loss(10, false);
+                chart.add(evening, 100, Buy);
+                chart.add(evening + 15, 100);
+                chart.add(evening + 30, 90);
+            } else {
+                chart.set_pine_risk_max_intraday_filled_orders(2);
+                chart.trip(evening, 100);
+            }
+            chart.trip(saturday + opening, 100);
+            chart.trip(monday + opening, 100);
+            const bool loss = limit == DailyLoss;
+            ok &= chart.trades(std::string("a Saturday that trades, ") + session + ", " + told
+                                   + (loss ? ", daily loss" : ", filled orders"),
+                               {{1, 2, loss ? -10.0 : 0.0, loss}, {4, 5, 0, false}, {7, 8, 0, false}});
+        }
+    }
+    return ok;
+}
+
+// Hours without a pause: Sunday's window, which they leave out, ends where Monday's opens. Two fills reach
+// the limit in the first one, and it holds up to its last bar and no longer.
+bool windows_without_a_pause() {
+    constexpr int opening = sunday + 17 * 60;
+    Chart chart("1700-1700:23456");
+    chart.set_pine_risk_max_intraday_filled_orders(2);
+    chart.trip(opening - 90, 100);
+    chart.trip(opening - 45, 100);
+    chart.trip(opening, 100);
+    return chart.trades("Monday's window right behind Sunday's", {{1, 2, 0, false}, {7, 8, 0, false}});
+}
 } // namespace
 
 int main() {
@@ -356,5 +408,8 @@ int main() {
     ok &= early_bars("early bars of a short day", {"0930-1600", {{wednesday17, "0930-1300"}}});
     ok &= early_bars("early bars of an ordinary day", "0930-1600");
     ok &= early_bars("early bars, hours by weekday", "0930-1600:2356|0930-1300:4");
+    ok &= traded_saturday("1500-0500,0845-1345");
+    ok &= traded_saturday("1500-0500,0845-1345:23456");
+    ok &= windows_without_a_pause();
     return ok ? 0 : 1;
 }

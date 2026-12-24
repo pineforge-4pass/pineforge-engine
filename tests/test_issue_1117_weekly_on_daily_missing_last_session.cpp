@@ -2,9 +2,14 @@
 // around the clock from Monday to Friday: a week whose last session has no print
 // shows on the next week's first bar. So it does for every kind of symbol in a run
 // whose list of trading days doesn't name the missing Friday. Where the list names it,
-// the week ends with Thursday's bar. Without a list that bar ends it as well, but not
-// for forex, cfd and crypto, where Monday's shows it.
+// the week ends with Thursday's bar. Without a list Monday's bar shows it on the hours of
+// that market, 1700-1700, for every kind. On hours with a close between two days
+// Thursday's bar ends it, but not for forex, cfd and crypto, where Monday's shows it.
 // request.security on a daily chart: read close[1] in the confirmed weekly context.
+//
+// expectation corrected: with 1700-1700 and no list the week of a stock, a future, an index
+// and a fund showed on Thursday's bar -> on Monday's, because a recorded market of another
+// kind, a bond, waits on these hours as well, and docs/pages/timeframes.md says it for all.
 #include <pineforge/na.hpp>
 #include <pineforge/series.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -36,10 +41,19 @@ bool give(source::PineStrategyHost& host, const char* kind, List list, int missi
         || host.add_session_holiday(list == List::other_date ? 20270901 : missing);
 }
 
+// The trading hours, and where the last quarter of an hour of a day begins, in minutes from its
+// opening.
+struct Hours {
+    const char* text;
+    int last_quarter;
+    bool close;  // whether they leave one between two days
+};
+constexpr Hours without_close{"1700-1700", 1425, false}, with_close{"1700-1600", 1365, true};
+
 // Whether Thursday's bar ends a period whose Friday has no bar.
-bool ends_on_thursday(const std::string& kind, List list) {
+bool ends_on_thursday(const std::string& kind, List list, const Hours& hours) {
     const bool waits = kind.empty() || kind == "forex" || kind == "cfd" || kind == "crypto";
-    return list == List::missing_day || (list == List::none && !waits);
+    return list == List::missing_day || (list == List::none && !waits && hours.close);
 }
 
 struct Read {
@@ -53,9 +67,9 @@ struct Weekly final : source::PineStrategyHost {
     int weeks = 0;
     std::vector<Read> reads;
 
-    Weekly() {
+    explicit Weekly(const Hours& hours) {
         set_syminfo_timezone("UTC");
-        set_syminfo_session("1700-1700");
+        set_syminfo_session(hours.text);
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -72,8 +86,9 @@ struct Weekly final : source::PineStrategyHost {
     }
 };
 
-bool run(const char* kind, List list, int short_week) {
-    const char* const given = list_names[static_cast<int>(list)];
+bool run(const char* kind, List list, const Hours& hours, int short_week) {
+    const auto name = std::string(list_names[static_cast<int>(list)]) + ", " + hours.text;
+    const char* const given = name.c_str();
     std::vector<Bar> chart, quarters;
     for (int w = 0; w < 3; ++w) {
         for (int d = 0; d < 5; ++d) {
@@ -81,13 +96,13 @@ bool run(const char* kind, List list, int short_week) {
             const auto stamp = first + (7 * w + d) * day;
             const double close = 31 + 10 * w + d;
             chart.push_back({close, close, close, close, 2, stamp});
-            for (const int offset : {60, 1425}) {
+            for (const int offset : {60, hours.last_quarter}) {
                 quarters.push_back({close, close, close, close, 1, stamp + offset * minute});
             }
         }
     }
 
-    Weekly host;
+    Weekly host(hours);
     if (!give(host, kind, list, 20270709 + 7 * short_week)
         || !host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15")) {
         std::fprintf(stderr, "NOT COMPARED '%s', %s, short week %d: expected list and feed accepted, got refused: %s\n",
@@ -103,7 +118,7 @@ bool run(const char* kind, List list, int short_week) {
     }
     // Monday's own price belongs to the next week: there Thursday's close is confirmed.
     const int thursday = 7 * short_week + 3, monday = thursday + 4;
-    const int shown = ends_on_thursday(kind, list) ? thursday : monday;
+    const int shown = ends_on_thursday(kind, list, hours) ? thursday : monday;
     bool ok = true;
     int weeks = 0;
     double last = na<double>(), previous = na<double>();
@@ -146,9 +161,9 @@ struct Periods final : source::PineStrategyHost {
     double completed_close[3] = {0, 0, 0};
     std::vector<Read> reads;
 
-    Periods() {
+    explicit Periods(const Hours& hours) {
         set_syminfo_timezone("UTC");
-        set_syminfo_session("1700-1700");
+        set_syminfo_session(hours.text);
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -189,7 +204,7 @@ bool early_close_daily(bool finer_feed) {
         }
     }
 
-    Periods host;
+    Periods host(without_close);
     if (finer_feed
         && !host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15")) {
         std::fprintf(stderr, "NOT COMPARED %s: expected feed accepted, got refused: %s\n",
@@ -239,8 +254,9 @@ bool early_close_daily(bool finer_feed) {
 // The same July without its last session: no bar of Friday the 30th. Its week and its
 // month show on the first bar of August, a Monday, or on Thursday's bar where that one
 // ends them. Derived from the week above, not measured.
-bool month_without_last_session(const char* kind, List list, bool finer_feed) {
-    const char* const given = list_names[static_cast<int>(list)];
+bool month_without_last_session(const char* kind, List list, const Hours& hours, bool finer_feed) {
+    const auto name = std::string(list_names[static_cast<int>(list)]) + ", " + hours.text;
+    const char* const given = name.c_str();
     const auto eve = first - 4 * day;
     std::vector<Bar> chart, quarters;
     std::size_t monday = 0;
@@ -251,11 +267,11 @@ bool month_without_last_session(const char* kind, List list, bool finer_feed) {
         if (k == 32) monday = chart.size();
         const double close = 41 + k;
         chart.push_back({close, close, close, close, 2, stamp});
-        for (const int offset : {60, 1425})
+        for (const int offset : {60, hours.last_quarter})
             quarters.push_back({close, close, close, close, 1, stamp + offset * minute});
     }
 
-    Periods host;
+    Periods host(hours);
     bool ok = give(host, kind, list, 20270730)
         && (!finer_feed
             || host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15"));
@@ -272,7 +288,7 @@ bool month_without_last_session(const char* kind, List list, bool finer_feed) {
     const auto& next = host.reads[monday];
     const double price = chart[monday - 1].close;
     for (int p = 1; p < 3; ++p) {
-        const bool waits = !ends_on_thursday(kind, list);
+        const bool waits = !ends_on_thursday(kind, list, hours);
         const int on_thursday = own.completions[p] - before.completions[p];
         const int on_monday = next.completions[p] - own.completions[p];
         if (on_thursday == (waits ? 0 : 1) && on_monday == (waits ? 1 : 0)
@@ -289,13 +305,13 @@ bool month_without_last_session(const char* kind, List list, bool finer_feed) {
 
 int main() {
     bool ok = true;
-    for (const char* kind : kinds) {
-        for (const List list : {List::other_date, List::missing_day, List::none}) {
-            for (const int short_week : {0, 1}) ok = run(kind, list, short_week) && ok;
-            for (const bool finer_feed : {true, false})
-                ok = month_without_last_session(kind, list, finer_feed) && ok;
-        }
-    }
+    for (const char* kind : kinds)
+        for (const List list : {List::other_date, List::missing_day, List::none})
+            for (const auto* hours : {&without_close, &with_close}) {
+                for (const int short_week : {0, 1}) ok = run(kind, list, *hours, short_week) && ok;
+                for (const bool finer_feed : {true, false})
+                    ok = month_without_last_session(kind, list, *hours, finer_feed) && ok;
+            }
     ok = early_close_daily(true) && ok;
     ok = early_close_daily(false) && ok;
     return ok ? 0 : 1;

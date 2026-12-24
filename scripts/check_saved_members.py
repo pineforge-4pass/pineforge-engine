@@ -78,20 +78,24 @@ RUN_SOURCES = (
     "include/pineforge/order_run.hpp",
     "include/pineforge/quantity_intent.hpp",
     "include/pineforge/report_sequence.hpp",
+    "include/pineforge/runtime_context.hpp",
     "include/pineforge/save/file.hpp",
     "include/pineforge/source/order_link.hpp",
     "include/pineforge/source/pine_adapter.hpp",
     "include/pineforge/source/pine_language_state.hpp",
     "include/pineforge/source/pine_scheduler.hpp",
     "include/pineforge/source/pine_strategy_host.hpp",
+    "include/pineforge/strategy_handle.hpp",
     "include/pineforge/timeframe.hpp",
     "include/pineforge/trade_ledger.hpp",
     "src/engine_orders.cpp",
     "src/engine_report.cpp",
     "src/live_report.hpp",
+    "src/native_calendar_memo.hpp",
     "src/native_execution_consumer.cpp",
     "src/native_execution_consumer.hpp",
     "src/native_order.cpp",
+    "src/runtime_context.cpp",
     "src/source/fill_index.hpp",
     "src/source/memlink_a.hpp",
     "src/source/multi_day_periods.hpp",
@@ -104,12 +108,13 @@ LINE_HEADERS = (
     "include/pineforge/save/window.hpp",
     "src/save_ta_lines.hpp",
     "include/pineforge/save/map.hpp",
-    "src/save_map.cpp",
+    "src/source/save_pine_map.cpp",
     "include/pineforge/save/matrix.hpp",
     "include/pineforge/save/drawing.hpp",
     "include/pineforge/save/orders.hpp",
     "src/source/save_ta_lines.hpp",
     "src/live_report.cpp",
+    "src/runtime_context.cpp",
     "src/save_engine.hpp",
     "src/save_journal.hpp",
     "src/save_open_rows.hpp",
@@ -640,6 +645,13 @@ def inherited(name: str, classes: dict[str, ClassInfo], apart: set[str],
     return found
 
 
+def members_of(name: str, classes: dict[str, ClassInfo], own: list[Line],
+               unread: list[str]) -> dict[str, ClassInfo]:
+    """Each member that the lines of a class answer for, with the class that declares it."""
+    apart = {bare(line.members[0]).split("::")[-1] for line in own if line.kind == "PF_SAVED_BASE"}
+    return {member: owner for owner in inherited(name, classes, apart, unread) for member in owner.members}
+
+
 def by_class(classes: dict[str, ClassInfo], lines: list[Line]) -> tuple[dict[str, list[Line]], list[str]]:
     """The lines of each class, and those that are about no class."""
     named: dict[str, list[Line]] = {}
@@ -661,8 +673,7 @@ def check(name: str, classes: dict[str, ClassInfo], own: list[Line], waits: bool
     info = classes[name]
     problems: list[str] = []
     unread: list[str] = []
-    apart = {bare(line.members[0]).split("::")[-1] for line in own if line.kind == "PF_SAVED_BASE"}
-    members = {member: owner for owner in inherited(name, classes, apart, unread) for member in owner.members}
+    members = members_of(name, classes, own, unread)
     if not info.always:
         problems += [f"{info.place}: {name} is made from {base}, which this gate does not read" for base in unread]
     kinds = [line for line in own if line.kind == "Kind"]
@@ -709,10 +720,12 @@ def check(name: str, classes: dict[str, ClassInfo], own: list[Line], waits: bool
 def behind_by_hand(name: str, classes: dict[str, ClassInfo], named: dict[str, list[Line]]) -> list[str]:
     """The classes of the members that go by hand, where nobody compares them."""
     problems = []
-    scope = name.split("::")
+    members = members_of(name, classes, named.get(name, []), [])
     for line in named.get(name, []):
         for member in line.members if line.kind == "PF_SAVED_BY_HAND" else []:
-            written = classes[name].types.get(member, "").replace(" :: ", "::")
+            owner = members.get(member, classes[name])
+            scope = owner.name.split("::")
+            written = owner.types.get(member, "").replace(" :: ", "::")
             for word in re.findall(r"\w[\w:]*", written):
                 found = next((candidate for length in range(len(scope), -1, -1)
                               if (candidate := "::".join(scope[:length] + [word])) in classes), "")

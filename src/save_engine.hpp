@@ -34,6 +34,8 @@ struct Kind<pf_equity_point_t> {
 
 PF_SAVED(native_calendar::NativeInterval, open_ms, eligible_open_ms, last_traded_close_ms, next_period_open_ms,
          next_input_open_ms);
+PF_SAVED(native_calendar::IntervalStretch, interval, from_ms, through_ms, length_ms, ahead_ms);
+PF_SAVED(native_calendar::EarlyDay, first, second, close);
 PF_SAVED(NativeCoordinate, ordinal, interval_index, input_interval_index, open_ms, eligible_open_ms,
          last_traded_close_ms, next_period_open_ms, next_input_open_ms, effective_time_ms, source_price_time_ms,
          provenance, path_phase, completion, distribution_point);
@@ -78,7 +80,7 @@ PF_SAVED(report_sequence::OptionalSequenceSummary, hashes, traces, rows, events)
 
 // How bars are put together follows from the settings. Only the bar in the making
 // and the last one that was made come back.
-PF_SAVED(TimeframeAggregator, current_bar_, observed_first_ms_, last_completed_bar_, sub_bar_count_, has_completed_,
+PF_SAVED(TimeframeAggregator, current_bar_, observed_first_ms_, last_completed_bar_, sub_bar_count_,
          current_emitted_complete_);
 PF_SAVED_NOT(TimeframeAggregator, mode_, "from the start");
 PF_SAVED_NOT(TimeframeAggregator, ratio_, "from the start");
@@ -152,96 +154,99 @@ PF_SAVED_NOT(OpenReportRowSource, view_bytes_, "the memory rule of the run");
 void write_open_rows(Writer& out, const OpenReportRowSource& rows);
 void read_open_rows(Reader& in, OpenReportRowSource& rows, const std::string& directory);
 
-PF_SAVED(BacktestEngine::OutputEvent, sequence, output_index, bar_index, bar_open_ms, bar_close_ms, ordinal_in_bar,
+PF_SAVED(StrategyOutputs::OutputEvent, sequence, output_index, bar_index, bar_open_ms, bar_close_ms, ordinal_in_bar,
          phase, confirmed, value, message_hash64, has_message, message);
 PF_SAVED(metrics::EquityExtremes, runup, drawdown, runup_pct, drawdown_pct);
-PF_SAVED(BacktestEngine::TakenPoints, best, low, peak);
-PF_SAVED_NOT(BacktestEngine::TakenPoints, waiting, "0: a save takes the points in first");
+PF_SAVED(StrategyReport::TakenPoints, best, low, peak);
+PF_SAVED_NOT(StrategyReport::TakenPoints, waiting, "0: a save takes the points in first");
+PF_SAVED_NOT(StrategyReport::TakenPoints, closes, "none: a save takes the closes that wait in first");
 
-PF_SAVED(BacktestEngine, position_side_, position_entry_price_, position_entry_time_, position_qty_,
+// The host has all of these from its parts.
+PF_SAVED(NativeStrategyHost, position_side_, position_entry_price_, position_entry_time_, position_qty_,
          position_entry_count_, position_open_bar_, position_cycle_seq_, next_position_cycle_seq_, pyramid_entries_,
-         open_entry_fee_total_, account_currency_fx_broker_rate_, last_bar_time_, last_bar_index_, current_bar_,
+         open_entry_fee_total_, account_currency_fx_broker_rate_, current_bar_,
          bar_index_, next_order_incarnation_, trades_, net_profit_sum_, gross_profit_sum_, gross_loss_sum_, taken_,
          bars_in_market_, first_bar_open_, max_contracts_held_all_, max_contracts_held_long_,
          max_contracts_held_short_, summary_equity_fold_, window_low_, window_peak_, last_script_continuation_hash_,
-         last_script_continuation_valid_, barstate_islast_, broker_fill_event_seq_, prev_bar_timestamp_,
+         last_script_continuation_valid_, broker_fill_event_seq_, prev_bar_timestamp_,
          stream_phase_, stream_warmup_mode_, stream_observe_actions_, stream_action_sequence_, stream_order_actions_,
          diag_native_security_substitutions_, diag_native_security_misses_, diag_input_bars_processed_,
          diag_script_bars_processed_, diag_magnifier_sub_bars_processed_, diag_magnifier_sample_ticks_processed_,
          diag_script_tf_ratio_, diag_needs_aggregation_, sequence_witness_, sequence_hash_folded_,
          sequence_hash_folded_leaf_, sequence_row_folded_, output_row_witness_base_, output_event_row_witness_);
-PF_SAVED_NONE(BacktestEngine, "a view: the number is worked out when somebody reads it", win_trades_count_,
+PF_SAVED_NONE(NativeStrategyHost, "a view: the number is worked out when somebody reads it", win_trades_count_,
               loss_trades_count_, eventrades_count_, max_equity_, min_equity_, max_drawdown_, max_runup_,
               max_drawdown_pct_, max_runup_pct_);
-PF_SAVED_BY_HAND(BacktestEngine, equity_curve_, broker_state_hashes_, report_sink_state_, output_series_,
+PF_SAVED_BY_HAND(NativeStrategyHost, equity_curve_, broker_state_hashes_, report_sink_state_, output_series_,
                  output_open_ms_, output_close_ms_, output_events_, output_sequence_, output_row_seq_base_,
                  output_cleared_sequence_, output_ordinals_, output_constants_, output_constant_written_,
                  range_end_trades_, security_eval_states_);
 PF_SAVED_BY_HAND(EquityCurve, points_);
-PF_NEVER_SAVED(BacktestEngine::RecordedEvents::State, "where the events lie; each comes back by append()");
-PF_SAVED_BY_HAND(BacktestEngine::RecordedEvents, state, count);
-PF_SAVED_BY_HAND(BacktestEngine::ReportSinkState, selected_released_extremes);
-PF_SAVED_NONE(BacktestEngine::ReportSinkState, "a run that writes its report into a file is not saved yet", enabled,
+PF_SAVED_NOT(EquityCurve, owes_, "none: a save has the points put into the list first");
+PF_NEVER_SAVED(StrategyOutputs::RecordedEvents::State, "where the events lie; each comes back by append()");
+PF_SAVED_BY_HAND(StrategyOutputs::RecordedEvents, state, count);
+PF_SAVED_BY_HAND(StrategyReport::ReportSinkState, selected_released_extremes);
+PF_SAVED_NONE(StrategyReport::ReportSinkState, "a run that writes its report into a file is not saved yet", enabled,
               trade_history_streamable, blocks, more, trade_totals_fd, path, run_id, scratch_dir, fd, fd_device,
               fd_inode, fd_identity_valid, active_calls, stream_calls, writer, equity_scratch, equity_tail_stored,
               receipt, summary, equity_prefix, output_base, selected_equity_stream);
-PF_SAVED_NOT(BacktestEngine, initial_capital_, "a setting");
-PF_SAVED_NOT(BacktestEngine, commission_type_, "a setting");
-PF_SAVED_NOT(BacktestEngine, commission_value_, "a setting");
-PF_SAVED_NOT(BacktestEngine, qty_step_, "a setting");
-PF_SAVED_NOT(BacktestEngine, account_currency_fx_, "a setting");
-PF_SAVED_NOT(BacktestEngine, account_currency_fx_timestamps_, "a setting");
-PF_SAVED_NOT(BacktestEngine, account_currency_fx_rates_, "a setting");
-PF_SAVED_NOT(BacktestEngine, account_currency_fx_scalar_supplied_, "a setting");
-PF_SAVED_NOT(BacktestEngine, account_fx_identity_, "from the start");
-PF_SAVED_NOT(BacktestEngine, trade_start_time_, "a setting");
-PF_SAVED_NOT(BacktestEngine, syminfo_, "a setting");
-PF_SAVED_NOT(BacktestEngine, path_order_mode_, "a setting");
-PF_SAVED_NOT(BacktestEngine, chart_timezone_, "a setting");
-PF_SAVED_NOT(BacktestEngine, inputs_, "a setting");
-PF_SAVED_NOT(BacktestEngine, syminfo_metadata_, "a setting");
-PF_SAVED_NOT(BacktestEngine, broker_state_hash_recording_, "a setting");
-PF_SAVED_NOT(BacktestEngine, pending_equity_report_mode_, "a setting");
-PF_SAVED_NOT(BacktestEngine, active_equity_report_mode_, "from the start");
-PF_SAVED_NOT(BacktestEngine, summary_equity_snapshot_, "worked out for whoever reads a report");
-PF_SAVED_NOT(BacktestEngine, summary_equity_snapshot_valid_, "worked out for whoever reads a report");
-PF_SAVED_NOT(BacktestEngine, summary_equity_ratios_ready_, "worked out for whoever reads a report");
-PF_SAVED_NOT(BacktestEngine, summary_equity_ratios_, "worked out for whoever reads a report");
-PF_SAVED_NOT(BacktestEngine, metrics_streaming_, "for the report of a run over a history alone");
-PF_SAVED_NOT(BacktestEngine, lot_excursion_hook_, "from the start");
-PF_SAVED_NOT(BacktestEngine, bar_time_memo_ts_, "the last answer of the clock, kept to spare a question");
-PF_SAVED_NOT(BacktestEngine, bar_time_memo_, "the last answer of the clock, kept to spare a question");
-PF_SAVED_NOT(BacktestEngine, bar_magnifier_enabled_, "from the start");
-PF_SAVED_NOT(BacktestEngine, magnifier_volume_weighted_, "a setting");
-PF_SAVED_NOT(BacktestEngine, input_tf_, "from the start");
-PF_SAVED_NOT(BacktestEngine, script_tf_, "from the start");
-PF_SAVED_NOT(BacktestEngine, script_tf_seconds_, "from the start");
-PF_SAVED_NOT(BacktestEngine, security_input_tf_, "from the start");
-PF_SAVED_NOT(BacktestEngine, native_security_feeds_, "a setting");
-PF_SAVED_NOT(BacktestEngine, native_security_feeds_changed_, "a setting");
-PF_SAVED_NOT(BacktestEngine, chart_day_partition_, "worked out of the history and the calendar again");
-PF_SAVED_NOT(BacktestEngine, daily_stamp_calendar_, "a setting");
-PF_SAVED_NOT(BacktestEngine, trace_enabled_, "a setting");
-PF_SAVED_NOT(BacktestEngine, trace_buffer_, "a run with a trace is not saved yet");
-PF_SAVED_NOT(BacktestEngine, trace_names_, "a run with a trace is not saved yet");
-PF_SAVED_NOT(BacktestEngine, trace_name_index_, "a run with a trace is not saved yet");
-PF_SAVED_NOT(BacktestEngine, last_run_status_, "from the start; a run that was stopped is not saved");
-PF_SAVED_NOT(BacktestEngine, abort_requested_, "from the start; a run that was stopped is not saved");
-PF_SAVED_NOT(BacktestEngine, last_error_, "from the start; a run that has failed is not saved");
-PF_SAVED_NOT(BacktestEngine, execution_consumer_slot_, "the driver, which has a part of its own");
-PF_SAVED_NOT(BacktestEngine, outputs_enabled_, "a setting");
-PF_SAVED_NOT(BacktestEngine, outputs_slots_, "from the script");
-PF_SAVED_NOT(BacktestEngine, outputs_count_, "from the script");
-PF_SAVED_NOT(BacktestEngine, outputs_constants_, "from the script");
-PF_SAVED_NOT(BacktestEngine, outputs_declared_, "from the script");
-PF_SAVED_NOT(BacktestEngine, output_run_begun_, "from the start");
-PF_SAVED_NOT(BacktestEngine, native_quantity_tolerance_, "from the start");
-PF_SAVED_NOT(BacktestEngine, scratch_table_config_, "a setting");
-PF_SAVED_NOT(BacktestEngine, scratch_table_run_, "the memory of the run");
-PF_SAVED_NOT(BacktestEngine, report_mode_, "a setting");
-PF_SAVED_NOT(BacktestEngine, optional_report_mode_, "a setting");
-PF_SAVED_NOT(BacktestEngine, max_output_series_, "a setting");
-PF_SAVED_NOT(BacktestEngine, runtime_contexts_, "a run with requests that are made while it runs is not saved yet");
+PF_SAVED_NOT(NativeStrategyHost, initial_capital_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, commission_type_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, commission_value_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, qty_step_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, account_currency_fx_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, account_currency_fx_timestamps_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, account_currency_fx_rates_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, account_currency_fx_scalar_supplied_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, trade_start_time_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, syminfo_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, supplied_symbol_facts_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, path_order_mode_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, chart_timezone_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, inputs_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, syminfo_metadata_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, broker_state_hash_recording_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, pending_equity_report_mode_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, active_equity_report_mode_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, summary_equity_snapshot_, "worked out for whoever reads a report");
+PF_SAVED_NOT(NativeStrategyHost, summary_equity_snapshot_valid_, "worked out for whoever reads a report");
+PF_SAVED_NOT(NativeStrategyHost, summary_equity_ratios_ready_, "worked out for whoever reads a report");
+PF_SAVED_NOT(NativeStrategyHost, summary_equity_ratios_, "worked out for whoever reads a report");
+PF_SAVED_NOT(NativeStrategyHost, metrics_streaming_, "for the report of a run over a history alone");
+PF_SAVED_NOT(NativeStrategyHost, lot_excursion_hook_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, bar_time_memo_ts_, "the last answer of the clock, kept to spare a question");
+PF_SAVED_NOT(NativeStrategyHost, bar_time_memo_, "the last answer of the clock, kept to spare a question");
+PF_SAVED_NOT(NativeStrategyHost, bar_magnifier_enabled_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, magnifier_volume_weighted_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, input_tf_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, script_tf_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, script_tf_seconds_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, security_input_tf_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, native_security_feeds_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, native_security_feeds_changed_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, chart_day_partition_, "worked out of the history and the calendar again");
+PF_SAVED_NOT(NativeStrategyHost, daily_stamp_calendar_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, trace_enabled_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, trace_buffer_, "a run with a trace is not saved yet");
+PF_SAVED_NOT(NativeStrategyHost, trace_names_, "a run with a trace is not saved yet");
+PF_SAVED_NOT(NativeStrategyHost, trace_name_index_, "a run with a trace is not saved yet");
+PF_SAVED_NOT(NativeStrategyHost, last_run_status_, "from the start; a run that was stopped is not saved");
+PF_SAVED_NOT(NativeStrategyHost, abort_requested_, "from the start; a run that was stopped is not saved");
+PF_SAVED_NOT(NativeStrategyHost, last_error_, "from the start; a run that has failed is not saved");
+PF_SAVED_NOT(NativeStrategyHost, execution_consumer_slot_, "the driver, which has a part of its own");
+PF_SAVED_NOT(NativeStrategyHost, outputs_enabled_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, outputs_slots_, "from the script");
+PF_SAVED_NOT(NativeStrategyHost, outputs_count_, "from the script");
+PF_SAVED_NOT(NativeStrategyHost, outputs_constants_, "from the script");
+PF_SAVED_NOT(NativeStrategyHost, outputs_declared_, "from the script");
+PF_SAVED_NOT(NativeStrategyHost, output_run_begun_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, native_quantity_tolerance_, "from the start");
+PF_SAVED_NOT(NativeStrategyHost, scratch_table_config_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, scratch_table_run_, "the memory of the run");
+PF_SAVED_NOT(NativeStrategyHost, report_mode_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, optional_report_mode_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, max_output_series_, "a setting");
+PF_SAVED_NOT(NativeStrategyHost, runtime_contexts_, "the host of the script brings them back, with its other requests");
 
 using Driver = NativeExecutionConsumer;
 PF_SAVED(Driver::ScriptBucket, key, interval, agg, has_data, first_open_ms, first_source_time_ms, latest_close_ms,
@@ -250,8 +255,8 @@ PF_SAVED(Driver::TickVolume, units, sum, compensation, divisor, decimal_places, 
 PF_SAVED(Driver::AppendDigest, h, count);
 PF_SAVED(Driver::ClosedTradePrefix, base, rows_digest, source_gains, source_losses, pnl);
 
-PF_SAVED(Driver, requests_, next_timeline_ordinal_, decision_floor_ms_, has_floor_, day_labels_, batch_script_tail_,
-         input_mode_, next_interval_index_, next_script_index_, current_input_open_, last_accepted_input_,
+PF_SAVED(Driver, requests_, next_timeline_ordinal_, decision_floor_ms_, has_floor_, day_labels_, early_days_,
+         batch_script_tail_, input_mode_, next_interval_index_, next_script_index_, current_input_open_, last_accepted_input_,
          last_tick_sequence_, has_tick_sequence_, uneven_lots_, script_, subscription_warmup_inputs_,
          auxiliary_appended_, auxiliary_appended_digest_, pumped_last_index_, pumped_last_label_,
          forming_tick_volume_, partial_tick_volume_, forming_, has_forming_, last_price_, has_last_price_, last_print_time_ms_,
@@ -262,21 +267,24 @@ PF_SAVED(Driver, requests_, next_timeline_ordinal_, decision_floor_ms_, has_floo
          closed_trade_prefix_, closed_trade_seal_bar_, precommit_digest_, partial_, partial_has_, calculating_bar_,
          calculating_bar_has_, partial_script_open_ms_,
          point_epoch_, recalc_epoch_, recalc_epoch_count_, recalculations_, recalculations_skipped_, issued_ranges_,
-         time_said_, told_ms_);
-PF_SAVED_BY_HAND(Driver, state_, current_frame_, active_bar_views_, orders_);
+         time_said_, told_ms_, inside_day_);
+PF_SAVED_BY_HAND(Driver, state_, current_frame_, active_bar_views_, orders_, clock_);
+PF_SAVED_BY_HAND(Driver::RunClock, input); // of a run that takes the labels of its bars as they stand
+PF_SAVED_NONE(Driver::RunClock, "answers of the calendar that are kept to spare a question", script, script_before,
+              traded_from_ms, traded_until_ms, asked, spare);
 PF_SAVED_BY_HAND(Driver::FrameSlot, own_, frame_);
 PF_SAVED_BY_HAND(Driver::CurrentExecutionFrame, point, acceptance_cutoff);
 PF_SAVED_NOT(Driver::CurrentExecutionFrame, held, "a run is saved while no frame is held");
 PF_SAVED_BY_HAND(Driver::BarViewBinding, chart_labels, chart_only);
-PF_SAVED_NONE(Driver::BarViewBinding, "from the start: the series that a host has lent", descriptors, slots,
-              lower_path, lower_segment, lower_count);
+PF_SAVED_NONE(Driver::BarViewBinding, "from the start: the series and the days that a host has lent", descriptors,
+              slots, trading_days, days_across_bars, lower_path, lower_segment, lower_count);
 // The driver's own orders. A run that has one is refused, so only its money and its limits
 // have moved.
 PF_NEVER_SAVED(NativeOrderLink::Desk, "the machine that it is made from is saved; it adds nothing of the run");
 PF_SAVED_BY_HAND(NativeOrderLink, machine_, account_, limits_);
 PF_SAVED_NOT(NativeOrderLink, spared_, "only spares a look at the limits, and a load forgets it");
-PF_SAVED_NONE(NativeOrderLink, "from the start: the rules of the run", market_, lowers_, money_at_call_,
-              market_on_the_way_, way_on_from_distance_, tolerance_, own_, queue_);
+PF_SAVED_NONE(NativeOrderLink, "from the start: the rules of the run", market_, lowers_, smaller_bars_, touch_,
+              money_at_call_, market_on_the_way_, way_on_from_distance_, tolerance_, own_, queue_);
 PF_SAVED_NONE(NativeOrderLink, "of orders that a program sends; a run with these is refused", lost_, rosters_,
               rosters_of_, rosters_due_, rosters_of_due_, listed_, latest_decision_, activations_);
 PF_SAVED_NONE(NativeOrderLink, "where the way over a bar stands for such orders; the next bar begins it anew",
@@ -291,11 +299,13 @@ PF_SAVED_NOT(Driver, list_limits_, "a setting");
 PF_SAVED_NOT(Driver, run_failure_, "a run that has failed is not saved");
 PF_SAVED_NOT(Driver, setup_failure_pending_, "a run that has failed is not saved");
 PF_SAVED_NOT(Driver, script_period_, "counted again over the history");
+PF_SAVED_NOT(Driver, left_out_dates_, "from the start");
 PF_SAVED_NOT(Driver, downcast_host_, "from the start");
 PF_SAVED_NOT(Driver, running_spec_, "from the start");
 PF_SAVED_NOT(Driver, running_undetected_, "from the start");
 PF_SAVED_NOT(Driver, running_tolerant_labels_, "from the start");
 PF_SAVED_NOT(Driver, running_raw_labels_, "from the start");
+PF_SAVED_NOT(Driver, fill_asks_, "from the start");
 PF_SAVED_NOT(Driver, cache_policy_config_, "a setting");
 PF_SAVED_NOT(Driver, cache_policy_run_, "a setting");
 PF_SAVED_NOT(Driver, trade_cache_config_, "a setting");
@@ -331,10 +341,13 @@ PF_SAVED_NOT(Driver, draining_notifications_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, watch_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, walk_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, published_point_, "nothing between two inputs");
+PF_SAVED_NOT(Driver, heard_at_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, called_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, passed_plain_, "only the bars of a history are asked for it, each behind the one before");
 PF_SAVED_NOT(Driver, applied_notifications_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, notification_head_, "nothing between two inputs");
+PF_SAVED_NOT(Driver, fill_passed_, "nothing between two inputs");
+PF_SAVED_NOT(Driver, passed_fill_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, processing_input_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, subscriptions_, "a program with series of other timeframes is not saved yet");
 PF_SAVED_NOT(Driver, subscription_input_bars_, "nothing between two inputs");
@@ -347,6 +360,14 @@ PF_SAVED_NOT(Driver, begin_bars_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, begin_n_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, begin_is_stream_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, run_is_stream_, "from the start");
+PF_SAVED_NOT(Driver, hours_alone_, "from the start");
+PF_SAVED_NOT(Driver, inside_until_, "answers of the calendar that are kept to spare a question");
+PF_SAVED_NOT(Driver, left_out_, "from the start");
+PF_SAVED_NOT(Driver, load_bars_, "nothing between two inputs");
+PF_SAVED_NOT(Driver, load_n_, "nothing between two inputs");
+PF_SAVED_NOT(Driver, dated_unit_, "from the start");
+PF_SAVED_NOT(Driver, dated_rows_, "the begin alone reads them, and a load dates its history anew");
+PF_SAVED_NOT(Driver, kept_rows_, "the begin alone reads them, and a load finds them anew");
 PF_SAVED_NOT(Driver, pump_bars_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, pump_n_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, session_day_memo_, "answers of the calendar that are kept to spare a question");
@@ -356,7 +377,6 @@ PF_SAVED_NOT(Driver, session_point_next_, "answers of the calendar that are kept
 PF_SAVED_NOT(Driver, certified_cycles_, "answers of the calendar that are kept to spare a question");
 PF_SAVED_NOT(Driver, certified_cycle_next_, "answers of the calendar that are kept to spare a question");
 PF_SAVED_NOT(Driver, certified_cycle_last_, "answers of the calendar that are kept to spare a question");
-PF_SAVED_NOT(Driver, clock_, "answers of the calendar that are kept to spare a question");
 PF_SAVED_NOT(Driver, report_every_look_, "from the start");
 PF_SAVED_NOT(Driver, report_entry_fee_when_paid_, "from the start");
 PF_SAVED_NOT(Driver, fills_raise_position_peaks_, "from the start");
@@ -404,7 +424,6 @@ PF_SAVED_NOT(Driver, host_state_, "what the host keeps here comes with the host'
 PF_SAVED_NOT(Driver, selected_has_window_input_, "a run over a chosen window is not saved");
 PF_SAVED_NOT(Driver, selected_first_open_, "a run over a chosen window is not saved");
 PF_SAVED_NOT(Driver, selected_last_close_, "a run over a chosen window is not saved");
-PF_SAVED_NOT(Driver, calc_group_, "a run with named streams is not saved");
 PF_SAVED_NOT(Driver, host_cleanup_owner_, "from the program");
 PF_SAVED_NOT(Driver, input_hooks_, "from the program");
 PF_SAVED_NOT(Driver, presentation_sink_equity_written_, "a run over a chosen window is not saved");

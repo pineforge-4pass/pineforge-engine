@@ -108,12 +108,11 @@ std::string NativeExecutionConsumer::save_run(const BacktestEngine& engine, save
         refuse(!running_state || running_state->phase != NativeRunPhase::Realtime || !engine.last_error_.empty(),
                "only a live run that is under way is saved");
         refuse(in_callback_ || processing_input_ || draining_notifications_ || consuming_request_ || in_attempt_call_
-                   || !applied_notifications_.empty() || current_frame_.has_value(),
+                   || traded_here() || current_frame_.has_value(),
                "a run is saved between two inputs, and here one is under way");
     };
     const auto check = [&] {
         refuse(selected_epoch_tracked() || active_bar_views_.lower_path, "a run over a chosen window is not saved");
-        refuse(calc_group_.has_value(), "a run with named streams is not saved");
         refuse(!subscriptions_.empty(), "a program with series of other timeframes is not saved yet");
         refuse(engine.report_sink_state_.enabled || closed_trade_report_,
                "a run that writes its report into a file is not saved yet");
@@ -139,6 +138,13 @@ std::string NativeExecutionConsumer::save_run(const BacktestEngine& engine, save
         save::write(out, orders_->account_);
         save::write(out, orders_->limits_);
         save::write(out, *requests_.instance_->windows);
+        // A run that takes the labels of its bars as they stand reads the calendar's interval for the
+        // one instant that its clock holds, and for any other a point without a length. In every
+        // other run the clock only spares questions.
+        if (uses_raw_label_partition()) save::write(out, clock_.input);
+        // How the driver stands now. The state number has it as it was at the last calculation.
+        out.number(continuation_hash());
+        requests_.rethrow_book_read_failure(); // of an order on the disk that this number reads
     };
     const auto write_engine = [&](Writer& out) {
         engine.take_points(); // the last ones may still wait for somebody who asks
@@ -206,8 +212,19 @@ std::string NativeExecutionConsumer::load_run(BacktestEngine& engine, const Bar*
     if (!history || n < 1) return "a live run begins with a history, and here is none";
     // The start takes the settings in and makes room for the run. One bar is enough
     // for that: all that a longer history would leave behind comes from the file.
-    if (!engine.stream_begin(history, 1, input_tf, script_tf))
-        return "the run that the state is loaded into did not begin: " + engine.last_error_;
+    // It finds out which rows of the whole history the run leaves out or joins (date_rows).
+    load_bars_ = history;
+    load_n_ = n;
+    const bool begun = engine.stream_begin(history, 1, input_tf, script_tf);
+    load_bars_ = nullptr;
+    load_n_ = 0;
+    if (!begun) return "the run that the state is loaded into did not begin: " + engine.last_error_;
+    detail::ScratchArray<Bar> kept;
+    if (left_out_ != 0 || !kept_rows_.empty()) {
+        kept.swap(kept_rows_);
+        history = kept.data();
+        n = static_cast<int>(kept.size());
+    }
     const auto read_rows = [](Reader& in, auto& rows, const char* what) {
         if (in.count() != rows.size()) throw Refused(std::string("the script has another number of ") + what);
         for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -216,6 +233,8 @@ std::string NativeExecutionConsumer::load_run(BacktestEngine& engine, const Bar*
             rows.set(i, row);
         }
     };
+    native_calendar::IntervalStretch held; // by the clock of the saved run
+    std::uint64_t stood = 0;               // the number of its driver
     const auto read_driver = [&](Reader& in) {
         if (in.number<std::uint64_t>() != native_run_spec_digest(std::get<NativeRunning>(state_).spec))
             throw Refused("the run has other settings or other listed days than when it was saved");
@@ -229,6 +248,8 @@ std::string NativeExecutionConsumer::load_run(BacktestEngine& engine, const Bar*
         save::read(in, orders_->limits_);
         orders_->spared_.reset(); // of the limits as the start had them
         save::read(in, *requests_.instance_->windows);
+        if (uses_raw_label_partition()) save::read(in, held);
+        stood = in.number<std::uint64_t>();
         clock_.clear();
     };
     auto& stores = row_stores();
@@ -273,6 +294,15 @@ std::string NativeExecutionConsumer::load_run(BacktestEngine& engine, const Bar*
     std::string reason;
     within_run(engine, [&] {
         reason = reason_of([&] {
+            // A run that joins rows of days or longer reads each one at the opening that its stamp
+            // stands for. The start has done so with its one row, and here the whole history follows.
+            std::vector<Bar> dated;
+            if (dated_unit_ != CalendarPeriod::NONE) {
+                const auto& symbol = engine.syminfo_;
+                const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+                dated = internal::dated_rows(history, static_cast<std::size_t>(n), dated_unit_, symbol.timezone,
+                                             symbol.session);
+            }
             file.part("curve", [&](Reader& in) {
                 stores.equity.reset(engine.equity_curve_.points_, stores.bytes);
                 add_rows(in, stores.equity, engine.equity_curve_.points_);
@@ -280,12 +310,19 @@ std::string NativeExecutionConsumer::load_run(BacktestEngine& engine, const Bar*
             file.part("driver", read_driver);
             file.part("engine", read_engine);
             file.part("host", [&](Reader& in) {
-                if (!engine.load_host_state(in, history, n))
+                if (!engine.load_host_state(in, dated.empty() ? history : dated.data(), n))
                     throw Refused("only the run of a script is loaded, and this is a program");
             });
             file.part("script", [&](Reader& in) {
                 if (!engine.load_script_state(in)) throw Refused("the script does not tell what it keeps");
             });
+            // Last, because the host's part clears the clock where it counts the dates of the chart.
+            if (uses_raw_label_partition()) clock_.input = held;
+            // The state number can't tell right here whether the driver came back wrong: its part of
+            // that number is the one of the last calculation, and this comes out of the file, too.
+            const auto stands = continuation_hash();
+            requests_.rethrow_book_read_failure();
+            if (stands != stood) throw Refused("the loaded run does not stand where the saved one stood");
         });
     });
     return reason;

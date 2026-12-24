@@ -98,6 +98,10 @@ std::vector<Row> rows() {
     all.push_back({"a child before a half", 0,
                    {{tx(1, "buy")}, {flat("child"), Stop, -4, 0, true}, {half("half"), Stop, -4}}, {0, -5},
                    {{"buy", 0, 1, 0}, {"child", 1, 0, -5}}, 0});
+    // It has that place also where it trades at its entry's price: 0 + 1 - 1 + 1 = 1.
+    all.push_back({"a child between two purchases", 0,
+                   {{tx(1, "buy")}, {flat("child"), Order::AtMarket, 0, 0, true}, {tx(1, "second")}}, {0},
+                   {{"buy", 0, 1, 0}, {"child", 1, 0, 0}, {"second", 0, 1, 0}}, 1});
     // Two units are held. Half of them is one, and the other close takes the
     // rest, 2 - 1 = 1. It doesn't matter which price lies farther away.
     for (double near_by : {-3.0, -4.0}) {

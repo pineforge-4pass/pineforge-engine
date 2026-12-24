@@ -11,7 +11,7 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 from native_live_chart_input_e2e import (
-    actions, checked, config_args, config_for, oracle_command, require_refusal, write_events,
+    NOTICE, actions, checked, config_args, config_for, oracle_command, require_refusal, write_events,
 )
 from native_live_report_e2e import action_key, equal, write_csv
 
@@ -484,27 +484,33 @@ def prove_weekend_close(root, runner, library):
         assert metrics["source_timestamp_ms"] == closing, (timeframe, closing, metrics)
 
 
-def prove_parts_of_listed_days(root, runner, library):
+def prove_parts_of_listed_days(root, runner, oracle, library):
     # A chart bar that is cut out of 15-minute bars ends with the last one that the listed days
     # leave in it, not with the next day's first: the reports are those of whole chart bars, at the
     # short day's end and at the feed's. The 14th ends at 12:00 and the 15th has no bars. The 17th is
     # listed as off, too, and trades all the same, with a pause: nobody knows there which bar is the last.
     # The last run learns of the days at its second start. Until then the 14th's last chart bar has
     # to wait, and the strategy gets it with the next input, also in the replay of the third start.
+    # A backtest over the 15-minute bars has the same chart bars and trades, and so have trades that
+    # make the days behind a history of daily bars.
+    # expectation corrected: on the daily chart a bar for the 17th and one for the 20th -> one bar of
+    # both, because docs/pages/timeframes.md gives trading on a date that is off to the next trading date.
     config = dict(symbol="TEST:EXAMPLE", timezone="America/New_York", chart_timezone="UTC", session="0930-1600",
                   inputs=[], overrides=[])
     lists = [["session_corrections", "20250114=0930-1200"], ["session_holidays", "20250115"],
              ["session_holidays", "20250117"]]
     parts = []
     for day, quarters in ((13, range(26)), (14, range(10)), (16, range(26)), (17, [*range(4), *range(8, 12)]),
-                          (20, range(26))):
+                          (20, range(26)), (21, range(26))):
         opening = datetime(2025, 1, day, 9, 30, tzinfo=ZoneInfo(config["timezone"]))
         parts.append([dict(ts_open=int((opening + index * timedelta(minutes=15)).timestamp() * 1000),
                            o=100 + index, h=102 + index, l=99 + index, c=101 + index, v=1000)
                       for index in quarters])
-    for timeframe, width in (("60", 4), ("D", 26)):
+    for timeframe, width, trading_days in (("60", 4, parts),
+                                           ("D", 40, [*parts[:3], parts[3] + parts[4], parts[5]])):
         whole = [[dict(day[start], h=group[-1]["h"], c=group[-1]["c"], v=1000 * len(group))
-                  for start in range(0, len(day), width) for group in [day[start:start + width]]] for day in parts]
+                  for start in range(0, len(day), width) for group in [day[start:start + width]]]
+                 for day in trading_days]
         reports = []
         for input_tf, days, known in ((timeframe, whole, lists), ("15", parts, lists), ("15", parts, [])):
             target = root / f"listed-parts-{timeframe}-{input_tf}-{len(known)}"
@@ -519,6 +525,38 @@ def prove_parts_of_listed_days(root, runner, library):
                 reports.append(checked([runner, "report", "--ledger", ledger])["report"])
         equal(reports[:3], reports[3:6], f"{timeframe} chart bars whole/in parts")
         equal(reports[1:3], reports[7:], f"{timeframe} chart bars, days listed from the start/later")
+
+        def bars_and_trades(report):
+            assert report["trades_len"] > 0, (timeframe, report)
+            return {name: report[name] for name in ("script_bars_processed", "equity_curve", "trades")}
+
+        target = root / f"listed-parts-{timeframe}-backtest"
+        target.mkdir(parents=True, exist_ok=True)
+        listed = dict(config, script_tf=timeframe, syminfo=lists)
+        config_path, full = target / "config.json", target / "full.csv"
+        config_path.write_text(json.dumps(listed))
+        write_csv(full, sum(parts, []))
+        backtest = checked([oracle, library, full, timeframe, target / "actions.jsonl", "--input-tf", "15",
+                            "--distribution", "3", "--config", config_path])
+        equal(bars_and_trades(backtest), bars_and_trades(reports[2]), f"{timeframe} chart bars backtest/live")
+        if timeframe != "D":
+            continue
+        # The time is said at each day's close, also on the 17th. That bar goes on with the 20th.
+        trades, sequence = [], 0
+        for day in parts[3:]:
+            for bar in day:
+                for index, price in enumerate("ohlc"):
+                    sequence += 1
+                    trades.append(dict(type="tick", ts=bar["ts_open"] + index * 240000, seq=sequence,
+                                       price=bar[price], qty=250))
+            trades.append(dict(type="time", ts=day[0]["ts_open"] + 26 * 900000))
+        warmup, feed, ledger = target / "warmup.csv", target / "feed.jsonl", target / "run.sqlite"
+        write_csv(warmup, sum(whole[:3], []))
+        write_events(feed, trades)
+        checked([runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
+                 "--mode", "ticks"] + config_args(listed))
+        report = checked([runner, "report", "--ledger", ledger])["report"]
+        equal(bars_and_trades(backtest), bars_and_trades(report), "D chart bars backtest/live trades")
 
 
 def prove_first_days(root, runner, library):
@@ -564,6 +602,9 @@ def prove_listed_days(root, runner, oracle, library):
     # bar by the clock of the exchange, and the fields that take such days.
     # 2025-01-13 is a Monday. The 14th ends at 12:00 and the 15th has no bars.
     # A list excuses missing bars. One that comes behind the 14th's end is taken.
+    # On a chart of an hour the bar of 11:30 has ended there. So those of 12:00 and
+    # 12:15 are in no chart bar, and that of 13:00 makes one of its own. A notice
+    # names the first one.
     missing = (": the first missing bar opens at 2025-01-14 12:00 (America/New_York). If the market was closed, call "
                "stream_advance_time with the opening time of your next bar, or add a day off to the run's "
                "session_holidays, or a short day with its hours to its session_corrections.")
@@ -574,21 +615,31 @@ def prove_listed_days(root, runner, oracle, library):
                       o=100, h=102, l=99, c=101, v=1000) for index in range(count)]
     late = [dict(rows[26], ts_open=rows[26]["ts_open"] + index * 900000) for index in (10, 11, 14)]
     known = [["session_corrections", "20250114=0930-1200"], ["session_holidays", "20250115"]]
-    for name, session, lists, bars in (("listed", "0930-1600", known, rows),
-                                       ("late-bars", "0930-1600:23456", known, rows[:36] + late + rows[36:]),
-                                       ("not-listed", "0930-1600", [], rows)):
+    beside = rows[:36] + late + rows[36:]
+    for name, session, lists, bars, timeframe, charts in (
+            ("listed", "0930-1600", known, rows, "15", len(rows)),
+            ("late-bars", "0930-1600:23456", known, beside, "15", len(beside)),
+            ("late-bars-by-hour", "0930-1600:23456", known, beside, "60", 7 + 3 + 1 + 7),
+            ("not-listed", "0930-1600", [], rows, "15", None)):
         target = root / f"days-{name}"
         target.mkdir(parents=True, exist_ok=True)
-        config = dict(symbol="TEST:EXAMPLE", script_tf="15", timezone="America/New_York", chart_timezone="UTC",
+        config = dict(symbol="TEST:EXAMPLE", script_tf=timeframe, timezone="America/New_York", chart_timezone="UTC",
                       session=session, syminfo=lists, inputs=[], overrides=[])
         warmup, feed, ledger = target / "warmup.csv", target / "feed.jsonl", target / "run.sqlite"
         write_csv(warmup, bars[:26])
         write_events(feed, [dict(type="bar", bar=bar) for bar in bars[26:]])
         command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
-                   "--ledger", ledger, "--mode", "bars"] + config_args(config)
+                   "--ledger", ledger, "--mode", "bars", "--input-tf", "15"] + config_args(config)
         if lists:
-            summary = checked(command)
+            result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+            assert result.returncode == 0, (name, result.stdout, result.stderr)
+            named = [line for line in result.stderr.splitlines() if line.startswith(NOTICE + "the bar of ")]
+            assert len(named) == (timeframe == "60"), (name, result.stderr)
+            assert all(" 2025-01-14 12:00 (America/New_York) " in line for line in named), (name, result.stderr)
+            summary = json.loads(result.stdout)
             assert summary["inputs_processed"] == summary["inputs_committed"] == len(bars) - 26, (name, summary)
+            report = checked([runner, "report", "--ledger", ledger])["report"]
+            assert report["input_bars_processed"] == charts, (name, report["input_bars_processed"])
             continue
         config_path = target / "config.json"
         config_path.write_text(json.dumps(config))
@@ -653,7 +704,7 @@ def main():
         prove_confirmed_runner(root, args.runner, args.oracle, args.library)
         prove_weekend_bars(root, args.runner, args.library)
         prove_weekend_close(root, args.runner, args.library)
-        prove_parts_of_listed_days(root, args.runner, args.library)
+        prove_parts_of_listed_days(root, args.runner, args.oracle, args.library)
         prove_first_days(root, args.runner, args.library)
         prove_listed_days(root, args.runner, args.oracle, args.library)
         (root / "matrix.json").write_text(json.dumps(receipts, indent=2))

@@ -149,6 +149,7 @@ public:
                 _exit(126);
             close(intake[0]); close(intake[1]);
             close(stdout_pipe[0]); close(stdout_pipe[1]); close(error_fd);
+            if (measure_rss) kept_pages::stay_on_one_processor();
             execve(argv[0], argv.data(), environment.empty() ? environ : environment.data());
             _exit(127);
         }

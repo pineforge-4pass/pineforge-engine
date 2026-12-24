@@ -673,9 +673,9 @@ int main() {
         named("forty lots, two of them at once and then one by one", [&] { one_lot_goes_by_its_count(side); });
         // Units: the older entry, the next one and the sale.
         const double large[][3] = {
-            {13'812'498.7, 9'189'606.8, 283'723.0},
-            {48'767'574.0, 57'168'805.3, 2'513'084.7},
-            {14'884'056.1567, 10'884'916.6963, 1'277'402.5402},
+            {12'000'000.1, 9'000'000.1, 250'000.1},
+            {45'000'000.1, 52'000'000.1, 3'000'000.1},
+            {12'000'000.2345, 9'500'000.1357, 1'250'000.9753},
         };
         for (const auto& units : large)
             for (const bool reads : {false, true}) {

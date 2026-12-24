@@ -147,9 +147,9 @@ public:
     bool terminal_source_bar() const noexcept {
         return source_bar_count_ == expected_source_bars_;
     }
-    // At the known input end and on each later close, reprice the open lots.
+    // At the known input end, none before some live runs, and on each later close, reprice the open lots.
     bool at_or_after_source_end() const noexcept {
-        return expected_source_bars_ > 0 && source_bar_count_ >= expected_source_bars_;
+        return (expected_source_bars_ > 0 || retained_.is_stream) && source_bar_count_ >= expected_source_bars_;
     }
     int chart_prefix_bars() const noexcept { return chart_prefix_bars_; }
     // The script runs on the chart's last bars alone, and they are still ahead.
@@ -179,10 +179,9 @@ private:
     };
 
     // Gives the driver the dates that trade, where the chart's bars of days are joined by
-    // them, else null. `first_ms` is the time of the first row: it moves to the opening of
-    // the bar that a live run begins inside.
+    // them, else null. A bar that opens before `first_ms` is none of the chart's.
     std::shared_ptr<TimeframeAggregator::PeriodSource> count_chart_dates(
-        PineStrategyHost&, std::int64_t& first_ms) const;
+        PineStrategyHost&, std::int64_t first_ms) const;
     void publish_series(const Bar&, PineStrategyHost&);
     void update_source_series(const Bar&);
     bool before_chart_origin(std::int64_t open_ms) const noexcept {
@@ -204,17 +203,6 @@ private:
     void publish_calculation(const Bar&, PineStrategyHost&);
     void begin_history_calculation(const Bar&, bool first, bool closing, PineStrategyHost&);
     void finish_history_calculation(const Bar&, bool closing, PineStrategyHost&);
-
-    struct DeferredBoundaryInput {
-        Bar bar{};
-        std::int64_t next_input_ms = 0;
-        std::int64_t prior_script_open_ms = 0;
-        bool calling_bar_complete = false;
-        bool active = false;
-        std::uint64_t input_caller = 0;
-        std::uint64_t release_after_body = 0;
-        std::uint64_t chart_caller = 0;
-    };
 
     // Derived completion lookup over retained_.bars. Repeated or backward
     // input indices are answered by the cursor's last result or a rescan.
@@ -254,7 +242,6 @@ private:
     std::size_t input_script_size_ = 0;
     bool uses_aux_security_feed_ = false;
     bool input_is_observed_ticks_ = false;
-    DeferredBoundaryInput deferred_boundary_input_{};
     // The retired-row compaction: running digests of the consumed input prefix -- the bars,
     // their script completions and their boundary completions -- each element
     // folded once, the first time the state hash reads past it (the v2

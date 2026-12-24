@@ -15,9 +15,17 @@ using no::Trail;
 constexpr Setup slips{false, false, false, 2};
 constexpr Setup one_tick_through{false, false, false, 0, 1};
 constexpr Setup tenths{false, false, false, 0, 0, 0.1};
+constexpr Setup one_tick_through_in_fives{false, false, false, 0, 1, 1, false, true};
 // Up by a tick of 0.1 and down by two. A tick of 0.1 is no double: 1001 of them are not 100.1.
 const Prices around{{100, 100, 100, 100}, {100.2, 100.2, 100.2, 100.2}, {100.2, 100.3, 100, 100.2},
                     {100.2, 100.2, 100.2, 100.2}};
+// Five smaller bars for each bar of the chart. One of the third bar's goes up to 121.
+const Prices fives = [] {
+    Prices bars;
+    for (const double price : {100.0, 110.0, 120.0, 130.0}) bars.insert(bars.end(), 5, {price, price, price, price});
+    bars[11][1] = 121;
+    return bars;
+}();
 
 // Bar 2 goes from 120 to 121, down to 109 and up to 118. In `falls` it goes from 120 to 121, down
 // to 119 and back to 120, and bar 3 from 115 to 116, down to 90 and up to 100.
@@ -149,6 +157,11 @@ const std::vector<Scene> scenes{
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) h.send("own", Host::reduce(1, Limit{115}));
     }, "1 a 0/3@110, 2 own 1/0@120, holds 2, 1 a 110>120 own 2=10"},
+    // Only an order at market trades on the close at which it is sent.
+    {"a limit that the close has reached waits for the next open", on_close, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) h.send("own", Host::reduce(1, Limit{105}));
+    }, "0 a 0/3@100, 2 own 1/0@120, holds 2, 1 a 100>120 own 2=20"},
 
     // The best price of these is 121.
     {"a trail without a start", fifo, paths, [](Host& h, int bar) {
@@ -221,6 +234,11 @@ const std::vector<Scene> scenes{
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) h.send("own", Host::reduce(1, StopLimit{115, 118}));
     }, "1 a 0/3@110, 2 own 1/0@118, holds 2, 1 a 110>118 own 2=8"},
+    // Nor on a chart with smaller bars.
+    {"a limit that smaller bars only touch", one_tick_through_in_fives, fives, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) h.send("own", Host::reduce(1, Limit{121}));
+    }, "1 a 0/3@110, 2 own 1/0@121, holds 2, 1 a 110>121 own 2=11"},
 
     {"half of what is left at a limit", fifo, paths, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 4);
@@ -259,6 +277,12 @@ const std::vector<Scene> scenes{
         if (bar == 1) { h.send("take", Host::in_group(Host::reduce(1, Limit{121}), 1, no::GroupEffect::Reduce));
                         h.send("stop", Host::in_group(Host::reduce(3, Stop{115}), 2, no::GroupEffect::Reduce)); }
     }, "1 a 0/4@110, 2 take 1/0@121, 2 stop 2/0@115, holds 1, 1 a 110>121 take 2=11, 2 a 110>115 stop 2=10"},
+    // Both stops are met on the way down. The one that loses units goes on waiting for its limit.
+    {"a stop-limit lowered between its stop and its limit", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 4);
+        if (bar == 1) { h.send("one", Host::in_group(Host::reduce(1, StopLimit{114, 116}), 1, no::GroupEffect::Reduce));
+                        h.send("two", Host::in_group(Host::reduce(3, StopLimit{115, 117}), 2, no::GroupEffect::Reduce)); }
+    }, "1 a 0/4@110, 2 one 1/0@116, 2 two 2/0@117, holds 1, 1 a 110>116 one 2=6, 2 a 110>117 two 2=14"},
     {"two cohorts at market", fifo, steps, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) { h.send("one", Host::in_group(Host::reduce(1), 1));

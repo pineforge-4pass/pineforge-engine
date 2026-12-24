@@ -52,30 +52,6 @@ void* operator new[](std::size_t n, const std::nothrow_t& tag) noexcept { return
 void operator delete(void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
 void operator delete[](void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
 
-namespace pineforge::source {
-struct RequestTextTestAccess {
-    static void caller_text() {
-        PineStrategyHost::RequestCallerIds ids;
-        const std::string suffix = std::string(8000, 'a') + '\0' + 'z';
-        for (std::int64_t site = 0; site < 10000; ++site) {
-            PineStrategyHost::RequestCallerKey key;
-            key.first = site;
-            auto borrowed = site == 5000 ? suffix : std::string{};
-            key.text = borrowed;
-            ids.emplace(key, site + 1);
-        }
-        assert(ids.resident_runs() <= CacheDefaults::NativeWindows{}.caller_window_runs);
-        std::size_t visited = 0;
-        ids.for_each([&](const auto& key, auto, auto caller) {
-            // A suffix outlives the insertion buffer and keeps its original position.
-            assert(key.text == (visited == 5000 ? std::string_view(suffix) : std::string_view{}));
-            assert(caller == ++visited);
-        });
-        assert(visited == 10000);
-    }
-};
-}
-
 namespace {
 namespace cs = pineforge::checked_settings;
 
@@ -537,7 +513,6 @@ int main(int argc, char** argv) {
     calendar_inputs();
     offset_slices();
     sink_configuration();
-    pineforge::source::RequestTextTestAccess::caller_text();
     trade_windows();
     array_window();
     clock_keys();

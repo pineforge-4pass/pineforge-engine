@@ -41,22 +41,27 @@ calls, the settings and the events of a program.
 4. **The turn.** At each price the orders that it has reached have their turns
    (rule 13). A script's orders go by their kind: the buys at market and the buy
    stops, then the sells, then the limits one by one. A program's orders go one
-   after the other, as they were sent, unless it puts some into one batch.
+   after the other, as they were sent, unless it puts some into one batch or gives
+   its orders at market ranks.
 5. **The last question.** A script's order is tested for money at its call. At its
-   turn its price is tested once more, a limit's only at an opening (rule 20). A
-   program's order that would open is asked at its turn for the money, the caps of
-   the run and the risk limits, and the program can refuse the fill itself
-   (`validate_execution_precommit`). An order that is refused here ends without a
-   trade.
-6. **The fill.** An order trades all its units at once. It first closes lots of the
-   other side, and what is left opens a new lot (rules 15 and 16). A close for more
-   than is held takes what is held, also when it names more than the book can count.
+   turn its price is tested once more, a limit's only where it gets the price of the
+   print and not its own, as at an opening (rule 20). A program's order that would
+   open is asked at its turn for the money, the caps of the run and the risk limits,
+   and the program can refuse the fill itself (`validate_execution_precommit`). An
+   order that is refused here ends without a trade.
+6. **The fill.** An order trades all its units at once. Only a program's close that
+   names its lots can trade again, when more of them open. An order first closes lots
+   of the other side, and what is left opens a new lot (rules 15 and 16). A close for
+   more than is held takes what is held, also when it names more than the book can
+   count.
 7. **What follows.** Settlement books the fill. The others of its group end or lose
    units (rule 14), the orders that waited for this one start, and a new lot gets
    its exits. Then the next order has its turn.
 8. **The look of the account.** After each lot that a fill has booked, and behind the
    orders of an opening, an extreme or a close, the account looks for missing money
-   (rule 21). When a risk limit is reached, rule 22 says what still trades.
+   (rule 21). A program's account looks behind the whole fill, unless the run has
+   `looks_after_each_lot`. When a risk limit is reached, rule 22 says what still
+   trades.
 
 ## At what price
 
@@ -86,13 +91,15 @@ it. Behind the closing calculation that is the next opening, unless the order or
 run asks for a trade at that close (rule 3a).
 
 - **A script** calculates at the close of every bar. With `calc_on_order_fills` it
-  also calculates at an opening or an extreme, once for all the fills up to there.
-  It then reads the whole bar: high, low, close and volume are the final ones, even
-  at the opening (rule 23). With `calc_on_every_history_tick` it calculates at every
-  opening, extreme and close, and the bar shows only what has been so far (rule 24).
+  also calculates at an opening or an extreme, once for all the fills up to there,
+  and at the close of a smaller bar (rule 3). It then reads the whole bar: high, low,
+  close and volume are the final ones, even at the opening (rule 23). With
+  `calc_on_every_history_tick` it calculates at every opening, extreme and close, and
+  the bar shows only what has been so far (rule 24).
 - **A program** says in `NativeRunSpec::calculation` what it calculates on: the
   close alone, each fill, each halt of the way that had fills, or each point. It
-  hears of every fill in `on_native_applied`, before the next order has its turn,
+  hears of every fill in `on_native_applied`, before the next order has its turn, or
+  with `fills_told_at_next_price` at the opening, the extreme or the close behind it,
   and `native_events()` tells what became of each order. A hook inside a bar gets
   the whole bar; `current_partial_bar()` answers the bar so far.
 
@@ -112,10 +119,11 @@ program's with `native_working_requests()`.
 | Turning the position | `strategy.entry` adds the units that the other side holds (rule 4). | `Transact` closes first and opens with the rest. `ReverseTo` names the position that it leaves. |
 | Exits | `strategy.exit` covers every lot of its entry, later ones too, with an order for each lot (rules 9 and 10). | A child of the entry, a bracket, or a close that names its lots: one order for all of them. |
 | A close whose lot another fill of the same round has taken | It keeps its units and can open the other side (rule 13). | `Reduce` and `Flatten` never open. A `Transact` of the same units does. |
+| An exit whose lot an earlier fill has cut | It gets the units that are left and goes behind the orders that wait (rule 11a). | A close keeps its place and takes what is left at its turn. `reprice` at the same price, called in the notice of that fill, sends it behind them from then on. |
 | Slippage of a limit | None. | Like that of a stop, but never beyond its level, unless the order has `fill_through`. |
 | Margin call | It waits for the next round and trades there like an order at market (rule 21). | It trades at the price at which the account finds it. |
 | A limit of the account is reached | Everything is closed, and new calls don't trade (rule 22). | New openings are refused. With `FlattenAndBlock` everything is closed too. |
-| Trading behind the closing calculation | A close with `immediately`, and every order with `process_orders_on_close`. | Orders at market, with `NativeCloseExecution::AfterCalculation`. Those at a price as well in a run of prints, or with `priced_orders_on_close`. |
+| Trading behind the closing calculation | A margin call that waits, a close with `immediately`, and every order with `process_orders_on_close` (rule 3a). | Orders at market, with `NativeCloseExecution::AfterCalculation`. Those at a price as well in a run of prints, or with `priced_orders_on_close`. |
 | An order at market that is sent inside a bar | It trades at the opening or the extreme at which the script has calculated (rule 2). | It waits for the next opening, or for the round behind the closing calculation. With `market_trades_on_the_way` it trades where the price stands. |
 | The chart's own open and close, where its smaller bars have other prices | Orders trade at both (rule 1). | No order trades at either, unless the run has `chart_open_and_close_trade`. |
 

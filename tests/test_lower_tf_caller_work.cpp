@@ -48,17 +48,16 @@ struct Probe final : source::PineStrategyHost {
         callers.push_back(request_delivery_stack_.back().body_caller);
     }
 
-    // The table names for each slot the caller that it was delivered with.
+    // The table names the caller that the newest slot was delivered with.
     void on_source_bar(const Bar&) override {
         ++bodies;
-        std::size_t slots = 0;
-        request_caller_ids_.for_each([&](const auto& key, std::int64_t slot, std::uint64_t caller) {
-            if (key.kind != 5) return;
-            assert(slot == static_cast<std::int64_t>(slots) && slots < callers.size());
-            assert(caller == callers[slots]);
-            ++slots;
-        });
-        assert(slots == callers.size());
+        std::size_t rows = 0;
+        for (const auto& [key, caller] : request_caller_ids_.rows()) {
+            if (key.kind != 5) continue;
+            assert(key.second == static_cast<std::int64_t>(callers.size()) - 1 && caller == callers.back());
+            ++rows;
+        }
+        assert(rows == 1);
     }
 
     const char* requested_tf;
@@ -203,15 +202,13 @@ void lower_tf_caller_work_controls() {
     assert(fine.lookups == coarse.lookups && fine.insertions == coarse.insertions);
     assert(fine.lookups > 0 && fine.lookups <= 4 * chart_bars);
     // expectation corrected: insertions <= lookups -> insertions <= 3 per chart
-    // bar, because the lookups now count ordered searches only and a row that
-    // is placed from the last position needs none. The three rows are the
-    // chart caller, the input caller and the first slot of the group.
+    // bar, because the lookups count ordered searches only and a row that is
+    // asked for again needs none.
     assert(fine.insertions > 0 && fine.insertions <= 3 * chart_bars);
 
     // expectation corrected: one more insert per chart -> none more, because
-    // slots share a row as long as every chart bar takes as many of them and as
-    // many ids as the one before (the comment on RequestCallerIds). The chart
-    // and input ids share one stretch at both lengths.
+    // the input and the request each keep one row and write their next turn
+    // into it (the comment on RequestCallerIds).
     const Work longer = measure("1", 240, 2 * chart_bars);
     if (longer.lookups != fine.lookups || longer.insertions != fine.insertions)
         print_work("8 against 16 chart bars", fine, longer);

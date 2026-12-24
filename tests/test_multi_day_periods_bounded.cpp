@@ -42,12 +42,12 @@
  * the closed form of the rule gives (a day count from the year's first), the
  * reference's, and within the window.
  *
- * F16/F17: increasing gap stamps around New York's November 2025 offset
- * change resolve to decreasing trading dates through session_covered_instant_ms.
- * The chart and auxiliary witnesses require the same differential even when
- * planning returns null (the host then keeps nominal aggregation). These are
- * expected RED on 14da9f0d82 (the bounded merge refused the feed) and GREEN
- * from the rescan fallback; the UTC monotone control is GREEN on both.
+ * F16/F17: two gap stamps beside New York's November 2025 offset change cover
+ * the same session: the trading date does not go back. The chart and auxiliary
+ * witnesses require the same differential even when planning returns null (the
+ * host then keeps nominal aggregation). A feed whose dates do go back is
+ * planned by rescans. No run takes one, so those witnesses hand the planner
+ * bars that are out of order, and compare it with the same reference.
  */
 
 #include <pineforge/pineforge.h>
@@ -644,26 +644,24 @@ void run_scenario(const Scenario& sc, int days, bool exchange, bool expect_parti
     CHECK_CTX(most <= source::kMultiDayWindow, ctx + " holds a bounded window");
 }
 
-// ─── F16/F17: a decreasing resolved date on an increasing feed ────────────────
+// ─── F16/F17: two stamps beside a clock change ───────────────────────────────
 
 // The UTC midnight is derived from test_native_calendar.cpp's independent
 // 2025-11-02 00:00 EDT oracle (1762056000000), less its four-hour UTC offset.
 // The raw instants are 2025-11-01 23:59Z and 2025-11-02 00:00Z, one minute
 // apart. In New York both are November 1, 19:59/20:00 EDT, in the gap after
-// 1930-1945. The legacy coverage clock samples the UTC day's noon, retaining
-// its tm_isdst when resolving midnight: its offset changes from +4h to +5h
+// 1930-1945. The offset at the UTC day's noon changes from +4h to +5h
 // at this UTC midnight, before the actual 06:00Z fall-back.
 //
-// Consequently the first stamp covers November 2's 19:30 EST session open
-// (November 3 00:30Z), but the second covers November 1's 19:30 EDT open
-// (November 1 23:30Z). session_day_at resolves ordinals 20394 then 20393.
-// Both opens are unique civil times; no historical same-isdst fold is used.
-Scenario date_order_fixture(const char* name, bool decreasing, bool auxiliary) {
+// Both stamps cover November 2's 19:30 EST session open (November 3 00:30Z),
+// ordinal 20394: the noon offset must not send the second one a day back.
+// The opens are unique civil times; no historical same-isdst fold is used.
+Scenario date_order_fixture(const char* name, bool clock_change, bool auxiliary) {
     constexpr std::int64_t midnight = 1762056000000LL - 4 * kHour;
     Scenario sc;
     sc.name = name;
-    sc.tz = decreasing ? "America/New_York" : "UTC";
-    sc.session = decreasing ? "1930-1945" : "24x7";
+    sc.tz = clock_change ? "America/New_York" : "UTC";
+    sc.session = clock_change ? "1930-1945" : "24x7";
     sc.input_tf = "1";
     sc.chart.push_back(bar_at(midnight - kMinute, 0));
     sc.chart.push_back(bar_at(midnight, 1));
@@ -672,14 +670,13 @@ Scenario date_order_fixture(const char* name, bool decreasing, bool auxiliary) {
         sc.chart.clear();
         sc.input_tf = "5";
         sc.aux_tf = "1";
-        // One chart bar is sufficient; the decreasing pair is wholly inside
-        // the aux lane, not an artificial chart-to-aux concatenation decrease.
+        // One chart bar is sufficient; the pair is wholly inside the aux lane.
         sc.chart.push_back(bar_at(midnight - 5 * kMinute, 0));
     }
     return sc;
 }
 
-void run_date_order_case(const Scenario& sc, bool decreasing) {
+void run_date_order_case(const Scenario& sc, bool clock_change) {
     constexpr int days = 2;
     NativeDayPartitionScope nominal(nullptr);
 
@@ -702,7 +699,7 @@ void run_date_order_case(const Scenario& sc, bool decreasing) {
     CHECK_CTX(calendar.has_value(), sc.name + " calendar is supported");
     if (!calendar) return;  // A failed prerequisite, never a skipped pass.
     const std::vector<Bar>& input = input_of(sc);
-    CHECK_CTX(input.size() == 2, sc.name + " smallest decreasing-pair input");
+    CHECK_CTX(input.size() == 2, sc.name + " smallest input: one pair");
     if (input.size() != 2) return;
     const std::int64_t covered_first =
         session_covered_instant_ms(input[0].timestamp, sc.tz, sc.session);
@@ -719,14 +716,15 @@ void run_date_order_case(const Scenario& sc, bool decreasing) {
                     static_cast<long long>(first->next_origin_ms));
         CHECK_CTX(!first->holds(input[1].timestamp),
                   sc.name + " intraday/aux cycle shortcut must resolve the second bar too");
-        if (decreasing) {
+        if (clock_change) {
             CHECK_CTX(covered_first == civil(2025, 11, 3) * kDay + 30 * kMinute,
                       sc.name + " first covers Nov 2 19:30 EST = Nov 3 00:30Z");
-            CHECK_CTX(covered_second == civil(2025, 11, 1) * kDay + 23 * kHour + 30 * kMinute,
-                      sc.name + " second covers Nov 1 19:30 EDT = Nov 1 23:30Z");
+            // expectation corrected: Nov 1 19:30 EDT and trading date Nov 1 -> those of the first
+            // stamp, because "A stamp in the inter-session gap rolls forward to the next session
+            // open" (session_covered_instant_ms, timeframe.hpp). Nov 1 opened before the stamp.
+            CHECK_CTX(covered_second == covered_first, sc.name + " second covers the same open");
             CHECK_CTX(first->ordinal == civil(2025, 11, 2), sc.name + " first trading date");
-            CHECK_CTX(second->ordinal == civil(2025, 11, 1), sc.name + " second trading date");
-            CHECK_CTX(second->ordinal < first->ordinal, sc.name + " resolved trading date decreases");
+            CHECK_CTX(second->ordinal == first->ordinal, sc.name + " trading date does not go back");
         } else {
             CHECK_CTX(covered_first == input[0].timestamp && covered_second == input[1].timestamp,
                       sc.name + " UTC 24x7 coverage is identity");
@@ -739,14 +737,14 @@ void run_date_order_case(const Scenario& sc, bool decreasing) {
     for (const bool exchange : {false, true}) run_scenario(sc, days, exchange, true, true);
 }
 
-void test_f16_f17_chart_decreasing_dates() {
-    std::printf("test_f16_f17_chart_decreasing_dates (expected RED on 14da9f0d82)\n");
-    run_date_order_case(date_order_fixture("f16-f17-chart-decreasing", true, false), true);
+void test_f16_f17_chart_beside_a_clock_change() {
+    std::printf("test_f16_f17_chart_beside_a_clock_change\n");
+    run_date_order_case(date_order_fixture("f16-f17-chart-clock-change", true, false), true);
 }
 
-void test_f16_f17_aux_decreasing_dates() {
-    std::printf("test_f16_f17_aux_decreasing_dates (expected RED on 14da9f0d82)\n");
-    run_date_order_case(date_order_fixture("f16-f17-aux-decreasing", true, true), true);
+void test_f16_f17_aux_beside_a_clock_change() {
+    std::printf("test_f16_f17_aux_beside_a_clock_change\n");
+    run_date_order_case(date_order_fixture("f16-f17-aux-clock-change", true, true), true);
 }
 
 void test_f16_f17_monotone_control() {
@@ -788,11 +786,31 @@ Scenario extended_date_order_fixture(const char* name, std::int64_t from, std::i
     return sc;
 }
 
+// A feed whose dates go back: the bar of each weekday in `late` stands behind
+// the next weekday's.
+Scenario unordered_fixture(const char* name, std::int64_t from, std::int64_t to,
+                           const std::vector<std::int64_t>& late) {
+    Scenario sc = extended_date_order_fixture(name, from, to, {});
+    for (const std::int64_t d : late) {
+        const auto open = at_local(sc.tz, d, 19, 30), next = at_local(sc.tz, d + 1, 19, 30);
+        const auto bar = std::find_if(sc.chart.begin(), sc.chart.end(),
+                                      [&](const Bar& at) { return at.timestamp == open; });
+        if (bar == sc.chart.end() || bar + 1 == sc.chart.end() || (bar + 1)->timestamp != next)
+            die("a late date of the fixtures has no next weekday");
+        std::swap(*bar, *(bar + 1));
+    }
+    return sc;
+}
+
+// The same bars, in order.
 Scenario date_order_control(const Scenario& unordered) {
     Scenario sc = unordered;
     sc.name += "-UTC-control";
     sc.tz = "UTC";
     sc.session = "24x7";
+    std::sort(sc.chart.begin(), sc.chart.end(), [](const Bar& a, const Bar& b) {
+        return a.timestamp < b.timestamp;
+    });
     return sc;
 }
 
@@ -808,52 +826,47 @@ bool check_date_order_references(const Scenario& sc) {
 }
 
 // Reachability only, not an alternative stamp oracle: replay the reference's
-// intraday shortcut and pin every decreasing resolution to the hand-derived
-// pair. In particular, a long prefix must not skip either witness bar.
-std::size_t check_date_order_walk(const Scenario& sc,
-                                 const std::vector<std::int64_t>& fall_backs) {
+// intraday shortcut and pin every date that goes back to the two bars that the
+// fixture swapped. In particular, a long prefix must not skip either of them.
+std::size_t check_date_order_walk(const Scenario& sc, const std::vector<std::int64_t>& late) {
     const auto calendar = native_calendar::parse_session(sc.session, sc.tz);
     CHECK_CTX(calendar.has_value(), sc.name + " supported calendar");
     if (!calendar) return 0;
     std::optional<native_calendar::NativeSessionDay> cycle;
     std::optional<std::int64_t> previous;
     std::int64_t previous_ms = 0;
-    std::int64_t previous_covered = 0;
     std::size_t decreases = 0;
     std::size_t distinct_after = 0;
     for (std::size_t i = 0; i < sc.chart.size(); ++i) {
         const std::int64_t ms = sc.chart[i].timestamp;
-        if (i > 0) CHECK_CTX(sc.chart[i - 1].timestamp < ms, sc.name + " strict UTC order");
+        if (i > 0 && late.empty())
+            CHECK_CTX(sc.chart[i - 1].timestamp < ms, sc.name + " strict UTC order");
         if (cycle && cycle->holds(ms)) continue;
         const std::int64_t covered = session_covered_instant_ms(ms, sc.tz, sc.session);
         cycle = native_calendar::session_day_at(*calendar, covered);
         CHECK_CTX(cycle.has_value(), sc.name + " covered instant resolves");
         if (!cycle) continue;
         if (previous && cycle->ordinal < *previous) {
-            CHECK_CTX(decreases < fall_backs.size(), sc.name + " no extra decrease");
-            if (decreases < fall_backs.size()) {
-                const std::int64_t d = fall_backs[decreases];
-                CHECK_CTX(previous_ms == d * kDay - kMinute && ms == d * kDay,
-                          sc.name + " both consecutive gap stamps were resolved");
-                CHECK_CTX(*previous == d && cycle->ordinal == d - 1,
-                          sc.name + " covered trading dates decrease by one");
-                CHECK_CTX(previous_covered == (d + 1) * kDay + 30 * kMinute,
-                          sc.name + " first covers fall-back date 19:30 EST");
-                CHECK_CTX(covered == (d - 1) * kDay + 23 * kHour + 30 * kMinute,
-                          sc.name + " second covers previous date 19:30 EDT");
+            CHECK_CTX(decreases < late.size(), sc.name + " no extra decrease");
+            if (decreases < late.size()) {
+                const std::int64_t d = late[decreases];
+                CHECK_CTX(previous_ms == at_local(sc.tz, d + 1, 19, 30)
+                              && ms == at_local(sc.tz, d, 19, 30),
+                          sc.name + " both swapped bars were resolved");
+                CHECK_CTX(*previous == d + 1 && cycle->ordinal == d,
+                          sc.name + " trading dates decrease by one");
             }
             ++decreases;
         }
-        if (!fall_backs.empty() && ms > fall_backs.back() * kDay
-            && cycle->ordinal > fall_backs.back()
+        // The dates behind the last swapped pair.
+        if (!late.empty() && cycle->ordinal > late.back() + 1
             && (!previous || cycle->ordinal != *previous)) {
             ++distinct_after;
         }
         previous = cycle->ordinal;
         previous_ms = ms;
-        previous_covered = covered;
     }
-    CHECK_CTX(decreases == fall_backs.size(), sc.name + " exact number of resolved decreases");
+    CHECK_CTX(decreases == late.size(), sc.name + " exact number of resolved decreases");
     return distinct_after;
 }
 
@@ -912,40 +925,36 @@ void compare_extended_date_order(const Scenario& sc) {
     }
 }
 
-void run_extended_date_order(const Scenario& sc, const std::vector<std::int64_t>& fall_backs) {
+void run_extended_date_order(const Scenario& sc, const std::vector<std::int64_t>& late) {
     NativeDayPartitionScope nominal(nullptr);
     const Scenario control = date_order_control(sc);
     if (!check_date_order_references(sc) || !check_date_order_references(control)) return;
     check_date_order_walk(control, {});
     compare_extended_date_order(control);  // Same timestamps, same N, ordered dates.
-    check_date_order_walk(sc, fall_backs);
+    check_date_order_walk(sc, late);
     compare_extended_date_order(sc);
 }
 
 void test_f16_f17_regression_far_from_start() {
     std::printf("test_f16_f17_regression_far_from_start\n");
     NativeDayPartitionScope nominal(nullptr);
-    const auto fall_back = civil(2025, 11, 2);
-    const Scenario sc = extended_date_order_fixture("f16-f17-late-regression",
-        civil(2025, 1, 1), civil(2026, 2, 1), {fall_back});
+    const auto late = civil(2025, 11, 4);  // a Tuesday
+    const Scenario sc = unordered_fixture("f16-f17-late-regression",
+        civil(2025, 1, 1), civil(2026, 2, 1), {late});
     if (!check_date_order_references(sc)) return;
-    const auto pair = std::lower_bound(sc.chart.begin(), sc.chart.end(), fall_back * kDay - kMinute,
-        [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
-    CHECK_CTX(pair - sc.chart.begin() > 200, sc.name + " months before the regression");
-    CHECK_CTX(sc.chart.end() - pair > 50, sc.name + " bars after the regression");
-    run_extended_date_order(sc, {fall_back});
+    const auto open = at_local(sc.tz, late, 19, 30);
+    const auto bar = std::find_if(sc.chart.begin(), sc.chart.end(),
+                                  [&](const Bar& at) { return at.timestamp == open; });
+    CHECK_CTX(bar - sc.chart.begin() > 200, sc.name + " months before the regression");
+    CHECK_CTX(sc.chart.end() - bar > 50, sc.name + " bars after the regression");
+    run_extended_date_order(sc, {late});
 }
 
 void test_f16_f17_two_regressions() {
     std::printf("test_f16_f17_two_regressions\n");
-    // March 2026's noon-sampled offset changes +5h -> +4h, moving the
-    // coverage clock forward. Use two fall-backs: November 2, 2025 and
-    // November 1, 2026 each change +4h -> +5h at UTC midnight. For the latter
-    // pair, covered opens are November 2 00:30Z then October 31 23:30Z:
-    // ordinals civil(2026,11,1) -> civil(2026,10,31), again a 25h reversal.
-    const auto first = civil(2025, 11, 2);
-    const auto second = civil(2026, 11, 1);
-    const Scenario sc = extended_date_order_fixture("f16-f17-two-fall-backs",
+    const auto first = civil(2025, 11, 4);  // two Tuesdays, a year apart
+    const auto second = civil(2026, 11, 3);
+    const Scenario sc = unordered_fixture("f16-f17-two-regressions",
         civil(2025, 1, 1), civil(2027, 2, 1), {first, second});
     run_extended_date_order(sc, {first, second});
 }
@@ -1023,17 +1032,18 @@ UnorderedHeap date_order_heap(const Scenario& sc, bool exchange,
 void test_f16_f17_long_unordered_feed_memory() {
     std::printf("test_f16_f17_long_unordered_feed_memory\n");
     NativeDayPartitionScope nominal(nullptr);
-    const auto fall_back = civil(2025, 11, 2);
-    const Scenario shorter = extended_date_order_fixture("f16-f17-unordered-short",
-        fall_back - 1, fall_back + 2 * kWindowDays, {fall_back});
-    const Scenario longer = extended_date_order_fixture("f16-f17-unordered-long",
-        fall_back - 1, fall_back + 10 * kWindowDays, {fall_back});
+    const auto late = civil(2025, 11, 4);  // a Tuesday
+    const Scenario shorter = unordered_fixture("f16-f17-unordered-short",
+        late - 1, late + 2 * kWindowDays, {late});
+    const Scenario longer = unordered_fixture("f16-f17-unordered-long",
+        late - 1, late + 10 * kWindowDays, {late});
     // Count actual held weekday dates after the pair, independently of a
     // source's reported size. Both tapes exceed the entire 366-day window.
+    const auto pair = at_local(shorter.tz, late + 1, 19, 30);
     const auto held_after = [&](const Scenario& sc) {
         std::size_t count = 0;
         for (const Bar& bar : sc.chart)
-            if (bar.timestamp > fall_back * kDay) ++count;
+            if (bar.timestamp > pair) ++count;
         return count;  // One session-open bar per distinct weekday date.
     };
     for (const bool ordered : {true, false}) {
@@ -1041,9 +1051,9 @@ void test_f16_f17_long_unordered_feed_memory() {
         const Scenario large = ordered ? date_order_control(longer) : longer;
         if (!check_date_order_references(small) || !check_date_order_references(large)) continue;
         const auto small_dates = check_date_order_walk(small, ordered ? std::vector<std::int64_t>{}
-            : std::vector<std::int64_t>{fall_back});
+            : std::vector<std::int64_t>{late});
         const auto large_dates = check_date_order_walk(large, ordered ? std::vector<std::int64_t>{}
-            : std::vector<std::int64_t>{fall_back});
+            : std::vector<std::int64_t>{late});
         CHECK(held_after(small) > static_cast<std::size_t>(kWindowDays));
         CHECK(held_after(large) > 4 * held_after(small));
         if (!ordered) {
@@ -1273,7 +1283,8 @@ void test_hours_that_end_leave_a_final_period() {
 void test_no_period_outside_the_calendar() {
     std::printf("test_no_period_outside_the_calendar\n");
     for (const Scenario& sc : {crypto_daily("ordered", civil(2020, 1, 1), 40),
-                               date_order_fixture("rescanned", true, false)}) {
+                               unordered_fixture("rescanned", civil(2025, 11, 3), civil(2025, 11, 8),
+                                                 {civil(2025, 11, 4)})}) {
         const Partition partition = make_partition(sc, 2, false);
         CHECK_CTX(partition != nullptr, sc.name);
         if (!partition) return;
@@ -1628,16 +1639,18 @@ void compare_date_order_host(const Scenario& sc) {
 void test_f16_f17_host_path() {
     std::printf("test_f16_f17_host_path\n");
     const auto fall_back = civil(2025, 11, 2);
-    // Identical unordered feed to regression_far_from_start, now through
+    // More than a year of weekdays with the pair beside the clock change, through
     // scheduler_prepare_security_sequence's factory and conditional install.
-    const Scenario sc = extended_date_order_fixture("f16-f17-host-late-regression",
+    // A host takes no unordered feed.
+    const Scenario sc = extended_date_order_fixture("f16-f17-host-clock-change",
         civil(2025, 1, 1), civil(2026, 2, 1), {fall_back});
     const Scenario control = date_order_control(sc);
     NativeDayPartitionScope nominal(nullptr);
     if (!check_date_order_references(sc) || !check_date_order_references(control)) return;
     check_date_order_walk(control, {});
     compare_date_order_host(control);
-    check_date_order_walk(sc, {fall_back});
+    // expectation corrected: one date that goes back -> none (run_date_order_case).
+    check_date_order_walk(sc, {});
     compare_date_order_host(sc);
 }
 
@@ -1662,8 +1675,8 @@ int main(int argc, char** argv) {
         {"partition", test_generation_ignores_the_chart_partition},
         {"partition", test_host_installs_the_generated_partition},
         {"date_order", test_f16_f17_monotone_control, "f16_f17_monotone_control"},
-        {"date_order", test_f16_f17_chart_decreasing_dates, "f16_f17_chart_decreasing_dates"},
-        {"date_order", test_f16_f17_aux_decreasing_dates, "f16_f17_aux_decreasing_dates"},
+        {"date_order", test_f16_f17_chart_beside_a_clock_change, "f16_f17_chart_beside_a_clock_change"},
+        {"date_order", test_f16_f17_aux_beside_a_clock_change, "f16_f17_aux_beside_a_clock_change"},
         {"date_order", test_f16_f17_regression_far_from_start, "f16_f17_regression_far_from_start"},
         {"date_order", test_f16_f17_two_regressions, "f16_f17_two_regressions"},
         {"f16_f17_long_unordered_feed_memory", test_f16_f17_long_unordered_feed_memory},

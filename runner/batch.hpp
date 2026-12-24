@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -152,6 +153,7 @@ struct Options {
     int sink_fd = -1, output = -1;
     int share_fd = -1; // the program that watches a report channel reads its share of the container here
     std::shared_ptr<SinkWriter> private_writer;
+    string totals, finer_feed, finer_input_tf, magnifier_chart;
     bool contained() const { return container_auto || container_limit; }
     bool process_limited() const { return process_limit_auto || process_limit; }
     bool limited() const { return process_limited() || contained(); }
@@ -205,7 +207,18 @@ struct Bars {
     }
     const int64_t* ends() const { return static_cast<const int64_t*>(closes.get()); }
 };
-struct Feed { string frame; Bars bars; };
+// Named columns of a CSV file, one value for each row. An empty cell is an absent value, NaN.
+struct Columns {
+    string where, time;  // how a refusal begins; the column with the times, if one is read
+    vector<string> names;
+    vector<int64_t> times;
+    vector<vector<double>> values;
+    vector<std::size_t> places;
+    void find(const vector<string_view>& header, std::size_t rows);
+    void add(const vector<string_view>& row, int64_t line);
+};
+struct Feed { string frame; Bars bars; std::unique_ptr<Columns> extras; };
+struct Recorded { string key; Columns rows; string raw_digest; };
 struct Instrument { string key; Value facts; vector<Feed> feeds; };
 struct FeedInputError : std::runtime_error {
     const char* reason;
@@ -218,6 +231,9 @@ struct Inputs {
     vector<Instrument> instruments;
     vector<Feed> own_feeds;
     Value window;
+    Bars aux_security_finer;
+    vector<Recorded> recorded;
+    Bars magnifier_chart;
     Value price_step; // for the report: what note_price_step has said, else null
     std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
     std::size_t rows_of(const string& path) const {
@@ -230,8 +246,10 @@ struct Inputs {
 };
 // expected: the rows of a CSV file if they are counted, else 0. The array for the bars gets that much room.
 Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
-               const string& frame = {}, bool raw_hash = false);
-Bars load_aux_security_bars(const string& path, std::size_t expected);
+               const string& frame = {}, bool raw_hash = false, Columns* extras = nullptr);
+Bars load_aux_security_bars(const string& path, std::size_t expected, bool finer = false);
+Bars load_magnifier_chart(const string& path, std::size_t expected);
+Recorded load_recorded(const string& key, const string& path, std::size_t expected);
 string bar_digest(const Bars& bars, bool auxiliary);
 string timeframe(string frame);
 int convert(int argc, char** argv);
@@ -291,7 +309,7 @@ struct Report {
     Column trades, equity;
     // The lists of the recorded outputs come behind the end, each with the text after it.
     vector<std::pair<Column, string>> lists;
-    std::optional<int64_t> closed; // trades, without those still open at the end
+    std::optional<int64_t> closed; // trades, those still open only where the engine's totals count them
     Value sink; // what it says about its result file, whose last block says the same
     // The bars, the library and the run, for a list whose rows are still with the engine. The
     // last one is freed first.
@@ -304,12 +322,14 @@ struct Report {
 struct Capture {
     string primary, companion;
     std::shared_ptr<SinkWriter> writer;
-    bool own_primary = false, own_companion = false; // files of this program on a disk
-    std::array<int, 2> in_memory{{-1, -1}};          // or in memory, where they last while they are open
+    bool own_primary = false, own_companion = false; // a file of ours that still has its name
+    std::array<int, 2> nameless{{-1, -1}};           // those two without one, as long as they are open
+    std::unique_ptr<SinkWriter> totals;              // the engine writes to it until the strategy is freed
     Capture() = default;
     Capture(const Capture&) = delete;
     ~Capture();
     void configure(const Options&, const Library&, pf_strategy_t, bool body, const string& origin);
+    void check_totals(const pf_report_t&) const;
     // Adds the report and the last block to a result file, and lets go of it.
     void finish(Report& report);
 };
@@ -329,8 +349,23 @@ struct Replay {
     string binding;
     explicit Replay(const string& dir) : trades(dir), equity(dir) {}
     void verify(const string&, const Options&, const Library&, pf_strategy_t);
+    void compare(const Library&, pf_strategy_t) const; // the scalars with those of the engine
     void join_trade(Value& trade, std::size_t index);
     void join_equity(Value& point, std::size_t index);
+};
+// The replay's file beside the report's, in one pass over both: with each row the library takes one of its
+// lines. Here a fault only throws. Replay::verify has the words for it and starts from the beginning.
+class ReplayLines {
+    std::ifstream stream_;
+    Sha256 hash_;
+    string text_; // of whole lines and the start of one; those up to used_ are taken
+    std::size_t used_ = 0, trades_ = 0, points_ = 0;
+    bool read();
+public:
+    ReplayLines(const string& path, const string& identity);
+    void give(pf_report_rows_v1& rows);
+    void taken(const pf_report_rows_v1& rows);
+    void finish(Replay& replay, const Library&, pf_strategy_t); // behind the last row
 };
 class Outputs;
 struct Rows {
@@ -338,6 +373,8 @@ struct Rows {
     Replay* replay;
     Outputs* outputs;
     Value reference;
+    // A native run can have the engine's totals count a trade that is still open. Then these count it, too.
+    bool open_counts = false;
     int64_t closed = 0, wins = 0, losses = 0;
     double best = 0, worst = 0, cumulative = 0, peak = 0, drawdown = 0;
     bool early = false;

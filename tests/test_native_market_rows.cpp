@@ -58,10 +58,11 @@ auto every_field(const order_machine::Order::Target& close) {
     return std::tuple(close.enters(), close.has_value(), id, set, closed_by, complete, bound);
 }
 auto every_field(const order_machine::Order& order) {
-    const auto& [terms, side, steps, price, close, place, armed, margin, team, first_leg, no_side, lowered,
-                 sent, seed, joined, looked] = order;
+    const auto& [terms, side, steps, price, close, place, armed, margin, start_ahead, team, first_leg, no_side,
+                 lowered, sent, seed, joined, looked, began] = order;
     return std::tuple(every_field(terms), side, steps, every_field(price), every_field(close), place, armed,
-                      margin, team, first_leg, no_side, lowered, every_field(sent), seed, joined, looked);
+                      margin, start_ahead, team, first_leg, no_side, lowered, every_field(sent), seed, joined, looked,
+                      began);
 }
 
 // A short row that is written out is the whole row that its call would have made, field by
@@ -99,7 +100,8 @@ void as_the_call_makes_it() {
         CHECK(every_field(kept.state().orders[i]) == every_field(whole.state().orders[i]));
 }
 
-// An exit can wait for an order that opens, whichever row that one has.
+// An exit can wait for an order that opens, whichever row that one has. It names the order by its number: an exit
+// without a name counts on no order that goes by a number before that has traded (docs/order-machine.md, rule 9).
 void an_exit_waits_for_it() {
     using order_machine::Price;
     using order_machine::Side;
@@ -107,7 +109,7 @@ void an_exit_waits_for_it() {
         Alone machine;
         REQUIRE(machine.wait_at_market(1, 1, Side::Buy, 1, order_machine::State::AtMarket::Plain, {}));
         if (whole) machine.write_out();
-        machine.protect({{"exit", "exit"}, {}, QuantityIntent::all(), {{Price::Limit, 110}}});
+        machine.protect({{"exit", "exit"}, {order_machine::Name(1)}, QuantityIntent::all(), {{Price::Limit, 110}}});
         CHECK(machine.cover().size() == 1 && machine.orders().size() == 1);
         CHECK(machine.jump(100).size() == 1 && machine.lots().size() == 1);
         CHECK(machine.point(110).size() == 1 && machine.lots().empty());

@@ -188,7 +188,7 @@ double path_at(double t, double p0, double p1, double p2, double p3,
 // ─── the finer bars that a coarse one stands for ─────────────────────────────
 
 #ifndef NDEBUG
-namespace internal { thread_local std::uint64_t child_time_quotients_for_test = 0; }
+namespace internal { thread_local std::uint64_t lower_tf_syntheses_for_test = 0, child_time_quotients_for_test = 0; }
 #endif
 
 namespace {

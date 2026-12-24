@@ -97,6 +97,52 @@ bool check(const Row& row, const Way& way) {
               << "; got " << taken << " of " << bars.size() << " bars, '" << host.last_error() << "'\n";
     return false;
 }
+
+// Hours in one piece that name no days leave the weekend out, too. A market that trades on a Sunday all the
+// same can hand its bars to a live run, and a declared series of days gives that date a day of its own, as in a
+// run over history. Monday is still a day like the others: a bar that is missing there is a gap.
+class DayHost final : public NativeStrategyHost {
+public:
+    std::vector<std::pair<Stamp, double>> days;  // the opening of each day, and how many bars it has
+
+private:
+    void on_native_timeframe_bar(const Bar& bar, const NativeTimeframeBarContext&) override {
+        days.emplace_back(bar.timestamp, bar.volume);
+    }
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+};
+
+bool check_a_sunday_that_trades(NativeSlotLabelPolicy labels, bool live) {
+    constexpr double whole = 26;
+    std::vector<Bar> bars;
+    std::vector<std::pair<Stamp, double>> want;
+    for (const int date : {Fri12, Sun14, Mon15}) {
+        want.emplace_back(at(date, 930), whole);
+        for (auto time = at(date, 930); time < at(date, 1600); time += 15 * minute)
+            bars.push_back({100, 100, 100, 100, 1, time});
+    }
+    const Way way{live ? "live" : "over history", live, labels};
+    auto spec = spec_of({"a Sunday that trades", "0930-1600", {}}, way);
+    NativeTimeframeSubscription daily;
+    daily.tf = "D";
+    spec.subscriptions.push_back(daily);
+    DayHost host;
+    bool taken = host.configure_native(spec).status == NativeSetupStatus::Applied;
+    if (taken && live) {
+        constexpr int friday_bars = 26;
+        taken = host.stream_begin(bars.data(), friday_bars, "15", "15");
+        host.days.clear();
+        want.erase(want.begin());
+        for (std::size_t i = friday_bars; taken && i < bars.size(); ++i) taken = host.stream_push_bar(bars[i]);
+    } else if (taken) {
+        host.run(bars.data(), static_cast<int>(bars.size()));
+    }
+    if (taken && host.last_error().empty() && host.days == want) return true;
+    std::cerr << "FAIL a Sunday that trades, " << way.name << ": expected " << want.size() << " days of 26 bars; got";
+    for (const auto& [opened, count] : host.days) std::cerr << ' ' << opened << " with " << count;
+    std::cerr << ", '" << host.last_error() << "'\n";
+    return false;
+}
 }  // namespace
 
 int main() {
@@ -119,6 +165,10 @@ int main() {
          {friday_before_evening, {at(Fri12, 1500), at(Fri12, 2000)}, {at(Fri12, 2030), at(Sat13, 445)},
           monday_by_day},
          at(Fri12, 2030)},
+        {"a bar missing on the Monday behind a Sunday that trades", "0930-1600",
+         {{at(Fri12, 930), at(Fri12, 1545)}, {at(Sun14, 930), at(Sun14, 1545)}, {at(Mon15, 930), at(Mon15, 1000)},
+          {at(Mon15, 1030), at(Mon15, 1545)}},
+         at(Mon15, 1030)},
     };
     const Way ways[] = {
         {"as history", false, NativeSlotLabelPolicy::Canonical},
@@ -128,5 +178,8 @@ int main() {
     bool ok = true;
     for (const auto& row : rows)
         for (const auto& way : ways) ok &= check(row, way);
+    ok &= check_a_sunday_that_trades(NativeSlotLabelPolicy::Canonical, false);
+    ok &= check_a_sunday_that_trades(NativeSlotLabelPolicy::Canonical, true);
+    ok &= check_a_sunday_that_trades(NativeSlotLabelPolicy::FeedTolerant, true);
     return ok ? 0 : 1;
 }

@@ -151,15 +151,16 @@ void the_close_plays_no_part(const char* surface, End (*play)(double, const Bar&
 //
 // Red before: what the last corner had reached already was passed over. The order traded at the
 // close, or not in that bar.
-enum class Sent { WithThirdInput, WithSeriesBar, OnTheNextDay };
+//
+// An order that is sent at the first input behind the bar comes too late for it, also where that
+// input is the one that shows that the bar is over (test_cut_bar_ends_first.cpp).
+enum class Sent { WithThirdInput, WithSeriesBar };
 
 struct Late final : Host {
     Sent sent = Sent::WithThirdInput;
     no::Request order;
-    // The bar of a day is closed by the first input of the next one.
     void on_native_input(const Bar&, const NativeInputContext& at) override {
-        if (sent != Sent::WithSeriesBar && at.input_index == (sent == Sent::OnTheNextDay ? 3 : 2))
-            put(*this, order);
+        if (sent == Sent::WithThirdInput && at.input_index == 2) put(*this, order);
     }
     // A bar of two inputs comes with the second of them.
     void on_native_timeframe_bar(const Bar&, const NativeTimeframeBarContext&) override {
@@ -179,26 +180,21 @@ struct Way {
 void the_last_way_begins_with_a_look(const Way& way, Sent sent, int side) {
     char name[120];
     std::snprintf(name, sizeof(name), "%s%s%s", way.name,
-                  sent == Sent::WithSeriesBar ? ", sent with a bar of a series"
-                      : sent == Sent::OnTheNextDay ? ", sent with the next day's first input" : "",
+                  sent == Sent::WithSeriesBar ? ", sent with a bar of a series" : "",
                   side > 0 ? "" : ", mirrored");
     test(name, [&] {
-        const bool day = sent == Sent::OnTheNextDay;
         const auto at = [&](double price) { return side > 0 ? price : 200 - price; };
         auto setup = spec("order-in-a-later-input");
-        setup.input_tf = day ? "60" : "1";
-        setup.script_tf = day ? "D" : "3";
-        if (day) setup.session = "0900-1200";
+        setup.input_tf = "1";
+        setup.script_tf = "3";
         if (sent == Sent::WithSeriesBar) setup.subscriptions.push_back({"2", {}, false, false});
         const double corner = at(way.corner), last_corner = at(way.last_corner), close = at(way.close);
         setup.path_order = last_corner > corner ? NativePathOrder::LowFirst : NativePathOrder::HighFirst;
 
         // The first input goes the whole way, the others stand at the close.
-        const std::int64_t step = day ? 3600000 : 60000, first = day ? T + 9 * step : T;
         std::vector<Bar> bars;
-        bars.push_back({at(way.open), std::max(corner, last_corner), std::min(corner, last_corner), close, 1, first});
-        for (int later : {1, 2}) bars.push_back({close, close, close, close, 1, first + later * step});
-        if (day) bars.push_back({close, close, close, close, 1, first + 24 * step});
+        bars.push_back({at(way.open), std::max(corner, last_corner), std::min(corner, last_corner), close, 1, T});
+        for (int later : {1, 2}) bars.push_back({close, close, close, close, 1, T + later * 60000});
 
         Late host;
         host.sent = sent;
@@ -230,7 +226,7 @@ int main() {
             the_close_plays_no_part("C", in_c, units, close);
         }
     for (int side : {1, -1}) {
-        for (Sent sent : {Sent::WithThirdInput, Sent::WithSeriesBar, Sent::OnTheNextDay})
+        for (Sent sent : {Sent::WithThirdInput, Sent::WithSeriesBar})
             the_last_way_begins_with_a_look(
                 {"a stop that the last corner and the close have passed", 102, 99, 105, 103, 1, true, 98}, sent, side);
         the_last_way_begins_with_a_look(

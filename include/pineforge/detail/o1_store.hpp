@@ -155,6 +155,10 @@ struct Shape {
   // Otherwise passed through; ScratchStore's workspace sizing never reads them.
   std::uint32_t journal_slots = 8;
   std::uint32_t index_slots = 8;
+  // EXT: plain_bytes below are set aside for this store alone, as its pages are.
+  // bytes_resident has all of them from the start, and what the run keeps alive
+  // has none of them.
+  bool plain_apart = false;
   // EXT: maximum live objects in the current transaction; 0 is unbounded.
   // Positive limits are exact, including UINT64_MAX. Native embedders/tests
   // set this field; there is no CLI, environment or JSON ingress.
@@ -172,6 +176,7 @@ static_assert(std::is_standard_layout<LiveObjectLimit>::value);
 static_assert(std::is_trivially_copyable<LiveObjectLimit>::value);
 static_assert(sizeof(Shape) == 40);
 static_assert(alignof(Shape) == 8);
+static_assert(offsetof(Shape, plain_apart) == 20);
 static_assert(offsetof(Shape, max_live_objects) == 24);
 static_assert(offsetof(Shape, plain_bytes) == 32);
 static_assert(std::is_standard_layout<Shape>::value);
@@ -182,7 +187,8 @@ static_assert(std::is_trivially_copyable<Shape>::value);
 // compiled with the headers of the engine it is linked against.
 struct Stats {
   std::uint64_t bytes_live = 0;     // logical bytes held by live ids
-  std::uint64_t bytes_resident = 0; // fixed ScratchStore workspace + Store read cache
+  // fixed ScratchStore workspace + Store read cache, and plain memory that is set aside
+  std::uint64_t bytes_resident = 0;
   std::uint64_t pages_spilled = 0;  // backing pages currently allocated
   std::uint64_t bytes_backing = 0;  // file growth, never charged as resident
   std::uint64_t max_live_handles = 0; // caller high-water, finished handles included

@@ -73,7 +73,7 @@ static std::optional<std::string> compiled_account_currency(const BacktestEngine
     return std::string(declared_currency(currency->value));
 }
 
-static bool compiled_account_uses_quote(const BacktestEngine& host, const std::string& quote) {
+static bool compiled_account_uses_quote(const BacktestEngine& host, std::string_view quote) {
     const auto account = compiled_account_currency(host);
     return account && account_uses_quote(*account, quote);
 }

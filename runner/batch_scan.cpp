@@ -7,6 +7,7 @@ namespace pineforge::batch {
 Wire scan(const string& path, const string& schema, const string& identity,
           const std::function<void(char, Value&&)>& consume, const TakeLines& take) {
     std::ifstream stream(path, std::ios::binary);
+    stream.seekg(0); // on macOS the path of a descriptor goes on where the last reader stopped
     Wire result;
     Sha256 hash;
     string line;

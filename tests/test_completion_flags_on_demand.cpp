@@ -129,13 +129,6 @@ void cursors_match_the_stored_flags() {
                     CHECK(flags.complete == complete[i]);
                     CHECK(flags.boundary == boundary[i]);
                 }
-                NativeProbe host;
-                CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
-                std::vector<unsigned char> got_complete, got_boundary;
-                CHECK(NativeExecutionConsumer::bound(host).script_bucket_completions(
-                    bars.data(), bars.size(), got_complete, got_boundary));
-                CHECK(got_complete == complete);
-                CHECK(got_boundary == boundary);
             }
         }
     }

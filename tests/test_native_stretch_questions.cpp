@@ -73,12 +73,14 @@ void write(Words& out, const native_calendar::NativeInterval& slot) {
     out(slot.open_ms, slot.eligible_open_ms, slot.last_traded_close_ms, slot.next_period_open_ms,
         slot.next_input_open_ms);
 }
-void write(Words& out, const NativeDecisionContext& context) {
-    const auto& at = context.coordinate;
+void write(Words& out, const NativeCoordinate& at) {
     out(at.ordinal, at.interval_index, at.input_interval_index, at.open_ms, at.eligible_open_ms,
         at.last_traded_close_ms, at.next_period_open_ms, at.next_input_open_ms,
         at.effective_time_ms, at.source_price_time_ms, at.provenance, at.path_phase,
         at.completion, at.distribution_point);
+}
+void write(Words& out, const NativeDecisionContext& context) {
+    write(out, context.coordinate);
     write(out, context.input_interval);
     write(out, context.script_interval);
     const auto& counts = context.driver_statistics;
@@ -294,7 +296,13 @@ private:
         case Ask::Drawdown: out(open_trade_max_drawdown(0)); break;
         case Ask::DrawdownPercent: out(open_trade_max_drawdown_percent(0)); break;
         case Ask::Events:
-            for (const auto& row : native_events(0)) out(row.kind, row.ordinal);
+            for (const auto& row : native_events(0)) {
+                out(row.kind, row.ordinal);
+                if (!row.driver) continue;
+                write(out, row.driver->coordinate);
+                out(row.driver->raw_price, row.driver->sequence.has_value(), row.driver->matching,
+                    row.driver->excursion);
+            }
             break;
         case Ask::OrderEvents:
             for (const auto& row : native_order_events(0)) out(row.kind, row.ordinal);
@@ -691,9 +699,13 @@ void run_all() {
     folding.spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
     folding.folds = true;
     cases.push_back(folding);
+    // A run that keeps every event has a row for each price, and one that keeps commands none.
     s = quiet_spec("full-journal");
     s.event_retention = NativeEventRetention::Full;
-    cases.push_back({"full-journal", s, &few, false, false});
+    cases.push_back({"full-journal", s, &few});
+    s = quiet_spec("commands");
+    s.event_retention = NativeEventRetention::Commands;
+    cases.push_back({"commands", s, &few});
     s = quiet_spec("host-recorded");
     s.report_policy = NativeReportPolicy::HostRecorded;
     cases.push_back({"host-recorded", s, &few});
@@ -713,6 +725,25 @@ void run_all() {
     s.identity.session_key = "short-of-money-waits";
     s.order_rules.account_closes_wait = true;
     cases.push_back({"short-of-money-waits", s, &few, false, false});
+    // And where what a calculation sends trades right behind it, in a round on the close.
+    s.identity.session_key = "short-on-the-close";
+    s.close_execution = NativeCloseExecution::AfterCalculation;
+    cases.push_back({"short-on-the-close", s, &few, false, false});
+    // That round is there at every bar, for the orders at market or for all.
+    s = quiet_spec("on-the-close");
+    s.close_execution = NativeCloseExecution::AfterCalculation;
+    cases.push_back({"on-the-close", s, &few});
+    s.identity.session_key = "all-on-the-close";
+    s.order_rules.priced_orders_on_close = true;
+    cases.push_back({"all-on-the-close", s, &few});
+    // Its number lies between a calculation and the next opening, and both are told to a program.
+    s = quiet_spec("opening-on-the-close");
+    s.close_execution = NativeCloseExecution::AfterCalculation;
+    cases.push_back({"opening-looks-on-the-close", s, &few, false, true, 1.0, false, Opening::Looks});
+    cases.push_back({"opening-asks-on-the-close", s, &few, false, true, 1.0, false, Opening::Asks});
+    s = series_spec("series-on-the-close", {"60"});
+    s.close_execution = NativeCloseExecution::AfterCalculation;
+    cases.push_back({"series-on-the-close", s, &few});
 
     // One question after the other, on every second bar, every third and so on.
     Program::Questions all, reads;
@@ -756,8 +787,11 @@ void run_all() {
         (void)same(run, taken_back, 1, 1);
         // Most bars go by together where they can. Else this test looks at nothing.
         CHECK(!run.rests || stretched - before > size);
-        // So does a bar on whose way something has traded, from the corner behind it on.
-        if (run.rests && !run.trails && run.opening != Opening::Asks) CHECK(kept * 4 > traded * 3);
+        // So does a bar on whose way something has traded, from the corner behind it on. What trades
+        // on a close has left another place behind it, and there the next bar goes the ordinary way.
+        if (run.rests && !run.trails && run.opening != Opening::Asks
+            && run.spec.close_execution == NativeCloseExecution::NextEligiblePoint)
+            CHECK(kept * 4 > traded * 3);
     }
     // Each question alone, so that no other one has written anything down before it.
     const Case alone{"alone", quiet_spec("alone"), &few};
@@ -835,6 +869,56 @@ void sent_anew() {
         // Only a library with assertions counts its work. The steps of the orders show whether this
         // one does.
         CHECK(work.order_bars == (work.journal_steps ? 97U : 0U));
+    }
+}
+
+// It says that it has no notice of its fills, and it has no other hook either. So nobody but the
+// orders is there on the way of a bar, and it sees at the next close what has traded. At every third
+// it can send a stop and a goal, so near that the price often comes to them inside a bar.
+struct Unheard : Program {
+    static inline bool guards = false;
+    void on_native_run_begin() override {
+        Program::on_native_run_begin();
+        NativeExecutionConsumer::bound(*this).declare_hook(NativeExecutionConsumer::HostHook::Applied, false);
+    }
+    void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
+        Program::on_native_bar(bar, context);
+        if (!guards || bars % 3) return;
+        (void)cancel_all();
+        (void)submit({no::Flatten{}, "stop", "", no::Stop{bar.close - .04}});
+        (void)submit({no::Flatten{}, "goal", "", no::Limit{bar.close + .04}});
+    }
+};
+
+// It buys at every bar, and each order trades at the next one's opening. So every bar is walked up
+// to there or to the corner behind it, and from that price on it goes by, with the order of its own
+// call. The second one keeps its digest whole, as on the ordinary way, and the 97 behind it by what
+// is new. If the program hears of no fill, the 98 are walked for the orders alone, also with limits
+// of the run that are far away. Every fill is one of an opening, and the context stands there
+// already or isn't written: none moves it.
+void trades_at_every_bar() {
+    const auto level = level_bars();
+    const auto trades = [&](Program& program, bool heard, const std::optional<NativeRiskLimits>& risk) {
+        program.asks = {{Ask::Market}};
+        auto s = quiet_spec("trades-at-every-bar");
+        s.risk = risk;
+        order_action::TradeWork work;
+        auto* const before = std::exchange(order_action::TradeWork::active, &work);
+        play(program, {"trades-at-every-bar", s, &level}, 1);
+        order_action::TradeWork::active = before;
+        CHECK(program.native_state().kind == NativeLifecycleKind::Completed);
+        CHECK(program.bars == 100 && program.together == 98 && program.still == 97);
+        CHECK(work.order_bars == (work.journal_steps ? 97U : 0U));
+        CHECK(work.unheard_bars == (work.journal_steps && !heard ? 98U : 0U));
+        CHECK(NativeExecutionConsumer::bound(program).fill_work().moved == 0);
+    };
+    NativeRiskLimits far;
+    far.max_drawdown = far.max_intraday_loss = NativeLossLimit{50.0, true};
+    for (const auto& risk : {std::optional<NativeRiskLimits>{}, std::optional<NativeRiskLimits>{far}}) {
+        Program program;
+        trades(program, true, risk);
+        Unheard unheard;
+        trades(unheard, false, risk);
     }
 }
 
@@ -923,6 +1007,138 @@ void hears_again() {
     CHECK(program.bars == 100 && program.inputs == 98);
 }
 
+// It asks in the notice of each fill as well, ahead of its own orders there and behind them. The
+// bar before is over then, whatever it still owes, and this one stands at its opening or on its way.
+struct Noticer : Program {
+    static inline Ask noticed = Ask::Count; // nothing
+    void on_native_applied(const no::ExecutionAppliedEvent& event,
+                           const NativeDecisionContext& context) override {
+        ask(noticed, current_bar_);
+        Program::on_native_applied(event, context);
+        ask(noticed, current_bar_);
+    }
+};
+
+// Where every bar trades, one walked bar follows the other. Each question comes in a notice there,
+// and in the program's own call ahead of an order and behind one.
+void asks_where_bars_trade() {
+    const auto always = [](std::int64_t) { return true; };
+    const auto minutes = feed(90, T + kDay - 60 * kMinute, kMinute, always);
+    const auto two_days = feed(70, T + kDay - 30 * kMinute, kMinute, always);
+    auto margin = quiet_spec("trades-margin");
+    margin.fee_kind = NativeFeeKind::Percent;
+    margin.fee_value = .05;
+    margin.margin = NativeMarginModel{.25, .25, .2, .2, 1.0};
+    auto own = quiet_spec("trades-own-curve");
+    own.report_policy = NativeReportPolicy::HostRecorded;
+    auto journal = quiet_spec("trades-full-journal");
+    journal.event_retention = NativeEventRetention::Full;
+    // The twelfth fill of a day closes everything, and nothing opens before the next day. So does a
+    // day's loss of 12, and each fill costs a half.
+    auto fills = quiet_spec("trades-most-fills");
+    fills.risk = NativeRiskLimits{};
+    fills.risk->action = NativeRiskAction::FlattenAndBlock;
+    auto loss = fills;
+    loss.identity.session_key = "trades-most-loss";
+    fills.risk->max_fills_per_day = 12;
+    loss.risk->max_intraday_loss = NativeLossLimit{.12, true};
+    // Both once more: that close can wait for its turn, and the loss can be asked at each price.
+    auto waiting = fills, at_each_price = loss;
+    waiting.identity.session_key = "trades-fills-wait";
+    waiting.order_rules.account_closes_wait = true;
+    at_each_price.identity.session_key = "trades-loss-at-each-price";
+    at_each_price.order_rules.day_loss_at_each_price = true;
+    // Where orders trade on the close, a close that waits can have its turn among them.
+    auto on_close = waiting;
+    on_close.identity.session_key = "trades-on-the-close";
+    on_close.close_execution = NativeCloseExecution::AfterCalculation;
+    // There is money for two units, and it buys more. The margin calls wait, and none covers its own
+    // cost. So one can still be there at the next opening.
+    auto poor = quiet_spec("trades-short-of-money");
+    poor.initial_capital = 130;
+    poor.fee_value = .01;
+    poor.margin = NativeMarginModel{0, 0, .5, .5, 1.0};
+    poor.margin->margin_call_covers_cost = false;
+    poor.order_rules.account_closes_wait = true;
+    // The program hears of a bar's fills at the bar's next price, and the account looks there. Once more
+    // where money is short and the loss of a day is limited, so that such a look has something to find.
+    auto later = quiet_spec("trades-told-later"), short_later = poor;
+    short_later.identity.session_key = "trades-told-later-short-of-money";
+    short_later.risk = loss.risk;
+    later.order_rules.fills_told_at_next_price = short_later.order_rules.fills_told_at_next_price = true;
+    const Case cases[] = {
+        {"trades", quiet_spec("trades"), &minutes},
+        {"trades-margin", margin, &minutes},
+        {"trades-own-curve", own, &minutes},
+        {"trades-full-journal", journal, &minutes},
+        {"trades-series", series_spec("trades-series", {"30"}), &minutes},
+        {"trades-most-fills", fills, &two_days},
+        {"trades-most-loss", loss, &two_days},
+        {"trades-fills-wait", waiting, &two_days},
+        {"trades-loss-at-each-price", at_each_price, &two_days},
+        {"trades-on-the-close", on_close, &two_days},
+        {"trades-short-of-money", poor, &minutes},
+        {"trades-told-later", later, &minutes},
+        {"trades-told-later-short-of-money", short_later, &two_days},
+        {"trades-trail", quiet_spec("trades-trail"), &minutes, false, true, 1.0, true},
+    };
+    const auto look = [](const Case& run, const Program::Questions& asks) {
+        if (!compare<Noticer>(run, asks, 0, 1))
+            std::printf("  in a notice: question %d, in the call: %d\n", static_cast<int>(Noticer::noticed),
+                        static_cast<int>(asks.front().front()));
+    };
+    for (const auto& run : cases) {
+        for (int i = 0; i < static_cast<int>(Ask::Count); ++i) {
+            const Ask what = static_cast<Ask>(i);
+            // An order in a notice brings another notice, and so on.
+            const bool sends = what >= kFirstOrder && what < Ask::Acknowledge;
+            Noticer::noticed = sends ? Ask::Count : what;
+            look(run, {{Ask::Market}});
+            look(run, {{Ask::Market}, {Ask::Resend}, {}});
+            Noticer::noticed = Ask::Count;
+            look(run, {{Ask::Market, what}});
+            look(run, {{what, Ask::Market}});
+            look(run, {{Ask::Market}, {Ask::Market, what}, {what}, {Ask::Market}, {}});
+        }
+    }
+    // The same program without a notice. What it asks comes in its own call alone.
+    for (const auto& run : cases) {
+        if (run.trails) continue; // its exits come in its notices
+        for (const bool guards : {false, true}) {
+            Unheard::guards = guards;
+            for (int i = 0; i < static_cast<int>(Ask::Count); ++i) {
+                const Ask what = static_cast<Ask>(i);
+                const Program::Questions now_and_then{{Ask::Market}, {what, Ask::Market}, {what},
+                                                      {Ask::Market}, {}};
+                if (!compare<Unheard>(run, {{Ask::Market, what}}, 0, 1)
+                    || !compare<Unheard>(run, now_and_then, 0, 1))
+                    std::printf("  nobody hears of the fills, guards %d: question %d\n", guards, i);
+            }
+        }
+    }
+    Unheard::guards = false;
+}
+
+// A report point has room for so many orders. The first one that finds none is mixed at once, where
+// all others wait for a reader. In a run with a higher series the lots lie in the same room, and
+// here it is full at a late bar, one that only the orders hear of. Each of these runs asks for the
+// digest of the last point once, at another one of the late bars.
+void outgrows_its_room() {
+    const auto minutes = feed(160, T + kDay - 60 * kMinute, kMinute, [](std::int64_t) { return true; });
+    const Case run{"outgrows-its-room", series_spec("outgrows-its-room", {"30"}), &minutes};
+    Unheard program;
+    program.asks = {{Ask::Market, Ask::Submit}};
+    play(program, run, 1);
+    CHECK(program.native_state().kind == NativeLifecycleKind::Completed);
+    // The point behind the last bar is mixed for the report.
+    CHECK(NativeExecutionConsumer::bound(program).mixed_digests() > 1);
+    for (std::size_t late = 140; late < minutes.size(); ++late) {
+        Program::Questions asks(late + 1, {Ask::Market, Ask::Submit});
+        asks.back() = {Ask::Broker};
+        CHECK(compare<Unheard>(run, asks, 0, 1));
+    }
+}
+
 struct Short {
     // The name of each fill, its bar, and the units that it opens and closes.
     std::vector<std::tuple<std::string, int, double, double>> fills;
@@ -989,15 +1205,132 @@ void short_at_the_close() {
             CHECK(calm.together == 97 && ordinary.together == 0);
         }
 }
+
+// The price climbs a tick a bar for 200 bars and then falls three a bar. A band of the limits, drawn
+// at the bottom, holds the whole climb, and the drawdown counts from the top that is made inside of
+// it: two units may lose 10.01, so 5.005 a unit. The first close beyond that is the one behind 167
+// bars of 3 ticks, 5.01 from the top.
+void falls_behind_a_climb() {
+    for (const int side : {1, -1}) {
+        std::vector<Bar> bars;
+        int ticks = 0;
+        const auto price = [&] { return (10000 + side * ticks) / 100.; };
+        for (int i = 0; i < 400; ++i) {
+            const double from = price();
+            ticks += i < 200 ? 1 : -3;
+            const double to = price();
+            bars.push_back({from, std::max(from, to), std::min(from, to), to, 1., T + i * kMinute});
+        }
+        auto spec = quiet_spec("climb");
+        spec.risk = NativeRiskLimits{};
+        spec.risk->max_drawdown = NativeLossLimit{10.01, false};
+        spec.risk->action = NativeRiskAction::FlattenAndBlock;
+        Program program;
+        program.way = side;
+        program.room = 50; // no price comes to its exits
+        play(program, {"climb", spec, &bars}, 1);
+        CHECK(program.together > 350);
+        REQUIRE(program.trade_count() == 1);
+        const auto trade = program.get_trade(0);
+        CHECK(trade.exit_bar_index == 199 + 167);
+        CHECK(trade.exit_price == (10000 + side * (200 - 501)) / 100.);
+    }
+}
+
+// Where the account's closes wait, there is one more look behind each call that asked something. Where
+// every price asks for the loss of a day, that look takes the limits' own band away. The bars go by the
+// one that was kept, though one that is drawn at their opening wouldn't hold them.
+void by_a_kept_band(const char* name, const std::vector<Bar>& bars, double most) {
+    Case run{name, quiet_spec(name), &bars};
+    run.spec.risk = NativeRiskLimits{};
+    run.spec.risk->max_drawdown = NativeLossLimit{most, false};
+    run.spec.order_rules.day_loss_at_each_price = run.spec.order_rules.account_closes_wait = true;
+    run.room = 5; // no price comes to its exits
+    const int before = stretched;
+    for (const int every : {1, 2, 3}) (void)same(run, {{Ask::Broker}}, 1, every);
+    CHECK(stretched - before > 4 * 90); // the last of them plays twice
+}
+
+// Ten bars fall a tick each. Every bar behind them opens a tick above the last close and gains one
+// more, so soon each opening brings a new highest equity.
+void opens_at_a_new_top() {
+    std::vector<Bar> bars;
+    for (int i = 0, close = 10000; i < 100; ++i) {
+        const int from = i < 10 ? close : close + 1, to = i < 10 ? from - 1 : from + 1;
+        bars.push_back({from / 100., std::max(from, to) / 100., std::min(from, to) / 100., to / 100., 1.,
+                        T + i * kMinute});
+        close = to;
+    }
+    by_a_kept_band("new-top", bars, 40);
+}
+
+// Two units may lose 4 here, so 200 ticks. Each bar opens 60 ticks above the last close and falls 110 from
+// there. At its opening half of what can still be lost goes to the way down, and that is less.
+void falls_far_from_its_opening() {
+    std::vector<Bar> bars;
+    for (int i = 0; i < 100; ++i) bars.push_back({100.6, 100.7, 99.5, 100., 1., T + i * kMinute});
+    by_a_kept_band("far-fall", bars, 4);
+}
+
+// At every eighth call it sends a trail that starts at the very price of that call, and it asks nothing
+// there. Two calls later it takes it back, so that the next bars are quiet again.
+struct Trailer : Program {
+    std::optional<no::RequestHandle> trail;
+    const NativeExecutionConsumer* consumer = nullptr;
+    int alike = 0; // bars of such a call that go by together with others all the same
+
+    void on_native_run_begin() override {
+        Program::on_native_run_begin();
+        consumer = static_cast<const NativeExecutionConsumer*>(&execution_consumer());
+        trail.reset();
+        alike = 0;
+    }
+
+    void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
+        Program::on_native_bar(bar, context);
+        if (bars % 8 == 0) {
+            trail = submit({no::Flatten{}, "trail", "", no::Trail{5., bar.close}}).handle;
+            alike += NativeExecutionConsumerProbe::still_goes_by(*consumer);
+        } else if (bars % 8 == 2 && trail) {
+            (void)cancel(*trail);
+        }
+    }
+};
+
+// Where the account looks at halts, the way halts where it first comes to the start of a trail. One that
+// is sent at its very start has been there when its call is over. The price rises and never comes back,
+// so a trail that still waited for its start would show in the digests that the next call asks for.
+void starts_a_trail_at_its_call() {
+    std::vector<Bar> bars;
+    for (int i = 0, close = 10000; i < 100; ++i, close += 8)
+        bars.push_back({(close + 3) / 100., (close + 9) / 100., (close + 2) / 100., (close + 8) / 100., 1.,
+                        T + i * kMinute});
+    Case run{"trail-at-its-call", quiet_spec("trail-at-its-call"), &bars};
+    auto& rules = run.spec.order_rules;
+    rules.account_closes_wait = rules.looks_after_each_lot = rules.trail_counts_call = true;
+    run.room = 50; // no price comes to its exits
+    (void)compare<Trailer>(run, {{Ask::Broker, Ask::Continuation}}, 8, 8);
+    Trailer program;
+    program.room = run.room;
+    play(program, run, 1);
+    CHECK(program.alike > 8);
+}
 }  // namespace
 
 int main() {
     test("sent anew", sent_anew);
+    test("trades at every bar", trades_at_every_bar);
     test("reads its position", reads_its_position);
     test("over three days", over_three_days);
     test("joins an hour", joins_an_hour);
     test("hears again", hears_again);
     test("short at the close", short_at_the_close);
+    test("asks where bars trade", asks_where_bars_trade);
+    test("outgrows its room", outgrows_its_room);
+    test("falls behind a climb", falls_behind_a_climb);
+    test("opens at a new top", opens_at_a_new_top);
+    test("falls far from its opening", falls_far_from_its_opening);
+    test("starts a trail at its call", starts_a_trail_at_its_call);
     test("questions", run_all);
     std::printf("%d checks, %d failures, %d bars went by together\n", checks, failures, stretched);
     return failures != 0;

@@ -145,8 +145,7 @@ struct Book {
 
     // Fills `target` for `units` at one print, with committed facts. Answers the
     // applied event's id.
-    no::EventId fill(const no::RequestHandle& target, double units,
-                     const no::PositionIdentity& before) {
+    no::EventId fill(const no::RequestHandle& target, double units) {
         // A driver point past every ordinal the core has committed: every
         // request already accepted is born before it.
         no::ExecutionProposal proposal;
@@ -155,7 +154,6 @@ struct Book {
         proposal.raw_price = 100;
         proposal.resolved_price = 100;
         proposal.physical_action = no::Transact{units};
-        proposal.pre_fill = before;
         proposal.inspected_opened_units = units;
         proposal.inspected_current_ticket = 1;
         no::CommittedExecutionFacts facts;
@@ -222,8 +220,6 @@ ChainResult run_chain(std::size_t population) {
                 ++folded;
             }
         };
-        const no::PositionIdentity flat = no::PositionFlat{};
-        const no::PositionIdentity long_book = no::PositionNonflat{1, no::Side::Long};
 
         const no::RequestHandle parent = b.submit(deferred_parent(7));
         no::Request child_request{no::Reduce{no::OwnerOpenedUnits{}}, "child", ""};
@@ -237,7 +233,7 @@ ChainResult run_chain(std::size_t population) {
             no::Request source = limit(delta, 60.0, "source");
             source.group = no::Member{7, 1, no::GroupEffect::Reduce};
             const no::RequestHandle filler = b.submit(source);
-            const auto cause = b.fill(filler, delta, i == 0 ? flat : long_book);
+            const auto cause = b.fill(filler, delta);
             b.effect(cause, parent);
             links.push_back(b.core.last_ordinal());
             causes.push_back(cause.ordinal);
@@ -326,7 +322,7 @@ ChainResult run_chain(std::size_t population) {
         CHECK(sized->pending_total == sum);
         CHECK(sized->effective_deduction == sum);
         CHECK(std::get<no::RemainingProjectionUnits>(sized->remaining_after).q == left);
-        const no::EventId parent_fill = b.fill(parent, left, long_book);
+        const no::EventId parent_fill = b.fill(parent, left);
         const auto arm_start = b.core.history_end();
         b.arm(parent_fill, child);
         const auto* bound = std::get_if<no::QuantityBoundEvent>(&b.core.history_at(arm_start));
@@ -371,7 +367,6 @@ void kinds_round_trip() {
     kernel->request = limit(1.0, 10.0, "kernel");
     kernel->origin = no::RequestOrigin::KernelLiquidation;
     const no::RequestHandle stranger{no::RunIdentity{"o1-e2-other", 9}, 5};
-    const no::PositionIdentity long_book = no::PositionNonflat{1, no::Side::Long};
     // Long enough that most of the journal is outside the heap whatever the
     // resident bound of the pages is (a few tens of thousands of events).
     constexpr std::size_t kFarWindow = 24000;
@@ -399,7 +394,7 @@ void kinds_round_trip() {
         CHECK(b.core.cancel(a, b.ord).status == no::CancelStatus::NotWorking);
         CHECK(b.core.cancel(stranger, b.ord).status == no::CancelStatus::InvalidHandle);
         // A fill, a kernel margin call and a risk event.
-        (void) b.fill(c, 2.0, i == 0 ? no::PositionIdentity{no::PositionFlat{}} : long_book);
+        (void) b.fill(c, 2.0);
         no::MarginCallEvent margin;
         margin.definition = kernel;
         margin.applied = no::EventId{b.run, 1};
@@ -452,8 +447,7 @@ void kinds_round_trip() {
 // each drain empties the retained range.
 void receipt_log_survives_a_drain() {
     Book b;
-    const no::PositionIdentity long_book = no::PositionNonflat{1, no::Side::Long};
-    constexpr std::size_t kLinks = 150;     // past the log's resident tail, so keys are written out
+    constexpr std::size_t kLinks = 150;    // past the log's resident tail, so keys are written out
     std::vector<std::uint64_t> causes;      // cause ordinal of each key, by absolute index
     std::vector<std::uint64_t> outcomes;    // outcome ordinal of each key
     for (std::uint64_t group = 1; group <= 2; ++group) {
@@ -465,7 +459,7 @@ void receipt_log_survives_a_drain() {
             no::Request source = limit(0.5, 60.0, "source");
             source.group = no::Member{group, 1, no::GroupEffect::Reduce};
             const no::RequestHandle filler = b.submit(source);
-            const auto cause = b.fill(filler, 0.5, long_book);
+            const auto cause = b.fill(filler, 0.5);
             b.effect(cause, parent);
             causes.push_back(cause.ordinal);
             outcomes.push_back(b.core.last_ordinal());
@@ -485,7 +479,7 @@ void receipt_log_survives_a_drain() {
         CHECK(mismatches == 0);
         // Each source filled half a unit before the parent's size was known.
         b.install(b.core.apply_terms(parent, evaluation_at(b.ord + 1), terms_for(1000.0), b.ord));
-        const no::EventId parent_fill = b.fill(parent, 1000.0 - 0.5 * kLinks, long_book);
+        const no::EventId parent_fill = b.fill(parent, 1000.0 - 0.5 * kLinks);
         b.arm(parent_fill, child);
         CHECK(b.core.retire_history(b.core.last_ordinal()) > 0);
         CHECK(b.core.group_effect_receipt_base() == b.core.group_effect_receipt_count());

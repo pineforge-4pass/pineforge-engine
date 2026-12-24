@@ -60,11 +60,11 @@ void a_trade_keeps_every_digit() {
     };
     for (const auto& size : sizes) {
         std::vector<Shape> shapes{{{size.units}, {size.units}}};
-        // Three lots closed by one order, by its number, by their sum and by a turn. And
-        // one lot closed by three orders. Each trade books what it would book alone.
+        // Three lots closed by one order, by its number, by their sum and by a turn. Each
+        // trade books what it would book alone.
         if (size.units == .1)
             shapes.insert(shapes.end(), {{{.1, .1, .1}, {.3}}, {{.1, .1, .1}, {.1 + .1 + .1}},
-                                         {{.1, .1, .1}, {.6}}, {{.3}, {.1, .1, .1}}});
+                                         {{.1, .1, .1}, {.6}}});
         for (const auto& shape : shapes) {
             for (const int fee : {0, 1, 2}) {
                 for (const double side : {1., -1.}) {
@@ -92,6 +92,164 @@ void a_trade_keeps_every_digit() {
                 }
             }
         }
+    }
+}
+
+// The trades of a few orders: their sizes, their fees, and the profits of what was bought at
+// the first price and of what was sold there. A lot that stays open bears the fee `left`.
+struct Booked {
+    NativeFeeKind kind;
+    double fee;
+    std::vector<double> opens, closes, sizes, fees, longs, shorts;
+    double left = 0, first = low, last = high;
+};
+
+void books(const Booked& orders) {
+    for (const double side : {1., -1.}) {
+        auto setup = account(100000);
+        setup.fee_kind = orders.kind;
+        setup.fee_value = orders.fee;
+        Previewed host;
+        trade(host, setup, orders.first, orders.last, side, orders.opens, orders.closes);
+        const auto& profits = side > 0 ? orders.longs : orders.shorts;
+        REQUIRE(host.rows().size() == profits.size());
+        CHECK(host.profits == profits);
+        double net = 0;
+        for (std::size_t i = 0; i < profits.size(); ++i) {
+            const auto row = host.rows()[i];
+            CHECK(row.qty == orders.sizes[i]);
+            CHECK(row.commission == orders.fees[i]);
+            CHECK(row.pnl == profits[i]);
+            net += profits[i];
+        }
+        CHECK(host.net() == net);
+        const auto held = host.native_open_lots(orders.last);
+        REQUIRE(held.size() == (orders.left ? 1u : 0u));
+        if (orders.left) CHECK(held[0].entry_commission == orders.left);
+    }
+}
+
+void a_cut_leaves_the_rest_of_the_fee() {
+    // Three orders close a lot of three units. Each takes its part of what the lot still bears
+    // of the fee at its opening, and the rest keeps what is left. So 1.16.0 booked them.
+    books({NativeFeeKind::Percent, .075, {3}, {1, 1, 1}, {1, 1, 1},
+           {.15766759259175001, .15766759259175001, .15766759259175001},
+           {9.865789196408258, 9.865789196408258, 9.865789196408258},
+           {-10.181124381591758, -10.181124381591758, -10.181124381591758}});
+    books({NativeFeeKind::CashPerUnit, .7, {3}, {1, 1, 1}, {1, 1, 1},
+           {1.3999999999999999, 1.3999999999999999, 1.3999999999999999},
+           {8.6234567890000076, 8.6234567890000076, 8.6234567890000076},
+           {-11.423456789000008, -11.423456789000008, -11.423456789000008}});
+    books({NativeFeeKind::CashPerExecution, 7, {3}, {1, 1, 1}, {1, 1, 1},
+           {9.3333333333333321, 9.3333333333333339, 9.3333333333333339},
+           {.69012345566667577, .69012345566667399, .69012345566667399},
+           {-19.35679012233334, -19.356790122333344, -19.356790122333344}});
+    // Of a lot of 0.3 the first trade is 1.16.0's. Behind it 0.2 are left, where 1.16.0 had
+    // 0.19999999999999998, so the second and the third follow the page: a close "takes its
+    // part of what the lot still bears, and the rest keeps what remains".
+    // expectation corrected for these two at a tenth of a percent: 0.021022345678900003 ->
+    // 0.0210223456789, because a cut no longer goes by the fee and the size at the opening.
+    books({NativeFeeKind::Percent, 0, {.3}, {.1, .1, .1}, {.1, .1, .1}, {0, 0, 0},
+           {1.0023456789000009, 1.0023456789000009, 1.0023456789000009},
+           {-1.0023456789000009, -1.0023456789000009, -1.0023456789000009}});
+    books({NativeFeeKind::Percent, .1, {.3}, {.1, .1, .1}, {.1, .1, .1},
+           {.021022345678900003, .0210223456789, .0210223456789},
+           {.98132333322110088, .98132333322110088, .98132333322110088},
+           {-1.023368024578901, -1.023368024578901, -1.023368024578901}});
+    books({NativeFeeKind::CashPerUnit, .0123456789, {.3}, {.1, .1, .1}, {.1, .1, .1},
+           {.0024691357800000003, .0024691357800000003, .0024691357800000003},
+           {.99987654312000096, .99987654312000096, .99987654312000096},
+           {-1.0048148146800009, -1.0048148146800009, -1.0048148146800009}});
+}
+
+void an_order_shares_its_fee_out() {
+    // One order closes all lots, turns the position, or closes a part of the last lot. A fee in
+    // percent or per unit is worked out for each lot that it closes or opens and added up. The
+    // lots share this sum, or the one fee per order, by units, and the last one takes what is
+    // left. So 1.16.0 booked them.
+    books({NativeFeeKind::Percent, .075, {1, 2, 3}, {6}, {1, 2, 3},
+           {.15449999999999997, .30899999999999994, .46350000000000002},
+           {5.8455000000000004, 11.691000000000001, 17.5365},
+           {-6.1544999999999996, -12.308999999999999, -18.4635}, 0, 100, 106});
+    books({NativeFeeKind::Percent, .075, {1, 2, 3}, {8.5}, {1, 2, 3},
+           {.1545, .309, .46350000000000002},
+           {5.8455000000000004, 11.691000000000001, 17.5365},
+           {-6.1544999999999996, -12.308999999999999, -18.4635}, .19874999999999993, 100, 106});
+    books({NativeFeeKind::Percent, .075, {1, 2, 4}, {5}, {1, 2, 2},
+           {.1545, .309, .30899999999999994},
+           {5.8455000000000004, 11.691000000000001, 11.691000000000001},
+           {-6.1544999999999996, -12.308999999999999, -12.308999999999999}, .14999999999999999, 100, 106});
+    books({NativeFeeKind::CashPerUnit, 1.1, {1, 2, 3}, {6}, {1, 2, 3},
+           {2.2000000000000002, 4.4000000000000004, 6.5999999999999996},
+           {3.7999999999999998, 7.5999999999999996, 11.4},
+           {-8.1999999999999993, -16.399999999999999, -24.600000000000001}, 0, 100, 106});
+    books({NativeFeeKind::CashPerUnit, .7, {1, 2, 3}, {8.5}, {1, 2, 3},
+           {1.3999999999999999, 2.7999999999999998, 4.1999999999999993},
+           {4.5999999999999996, 9.1999999999999993, 13.800000000000001},
+           {-7.4000000000000004, -14.800000000000001, -22.199999999999999}, 1.7499999999999991, 100, 106});
+    books({NativeFeeKind::CashPerUnit, .7, {1.5, 2.25}, {2.625}, {1.5, 1.125},
+           {2.0999999999999996, 1.5750000000000002},
+           {6.9000000000000004, 5.1749999999999998},
+           {-11.1, -8.3249999999999993}, .78749999999999998, 100, 106});
+    books({NativeFeeKind::CashPerExecution, 7, {1, 1, 1}, {3}, {1, 1, 1},
+           {9.3333333333333321, 9.3333333333333321, 9.3333333333333339},
+           {-3.3333333333333321, -3.3333333333333321, -3.3333333333333339},
+           {-15.333333333333332, -15.333333333333332, -15.333333333333334}, 0, 100, 106});
+    books({NativeFeeKind::CashPerExecution, 7, {1, 3}, {6.5}, {1, 3},
+           {8.0769230769230766, 10.230769230769232},
+           {-2.0769230769230766, 7.7692307692307683},
+           {-14.076923076923077, -28.230769230769234}, 2.6923076923076921, 100, 106});
+    books({NativeFeeKind::CashPerExecution, 7, {1, 2, 3}, {4.5}, {1, 2, 1.5},
+           {8.5555555555555554, 10.111111111111111, 5.8333333333333339},
+           {1.4679012334444526, 9.9358024668889051, 9.2018518501666779},
+           {-18.579012344555565, -30.158024689111127, -20.868518516833348}, 3.5});
+    // The shares of 0.1, 0.2 and 0.4 go by the sum of these doubles, a last bit above 0.7. The
+    // first two trades are 1.16.0's. It closed 0.39999999999999991 of the last lot, so the third
+    // one follows the page: "the last one takes what is left".
+    books({NativeFeeKind::CashPerExecution, 7, {.1, .2, .4}, {.7}, {.1, .2, .4}, {8, 9, 11},
+           {-6.9976543210999989, -6.9953086421999977, -6.9906172843999963},
+           {-9.0023456789000011, -11.004691357800002, -15.009382715600005}});
+}
+
+void a_question_shares_the_fee_that_it_names() {
+    // Lots of 1, 2 and 3 units are held, and a program asks what its account would be behind
+    // one order the other way, for a fee of 7 and for a rebate of 7. An order for 10 units turns
+    // the position, and its new lot bears what the closed ones leave of that fee. An order for
+    // 4.5 leaves half of the last lot. 1.16.0 gave these answers.
+    struct Asking final : Host {
+        using Host::project_native_settlement_v1;
+    };
+    struct Answer {
+        double side, units, fee, balance, open_fees, equity;
+    };
+    const Answer answers[] = {{1, 10, 7, 100055.490290734, 2.7999999999999994, 100052.690290734},
+                              {1, 10, -7, 100063.89029073399, -2.7999999999999994, 100066.690290734},
+                              {1, 4.5, 7, 100037.7677180505, .11261249999999999, 100052.690290734},
+                              {1, 4.5, -7, 100051.7677180505, .11261249999999999, 100066.690290734},
+                              {-1, 10, 7, 99935.208809265998, 2.7999999999999994, 99932.408809265995},
+                              {-1, 10, -7, 99943.608809266007, -2.7999999999999994, 99946.408809266009},
+                              {-1, 4.5, 7, 99947.556606949496, .11261249999999999, 99932.408809265995},
+                              {-1, 4.5, -7, 99961.556606949496, .11261249999999999, 99946.408809265995}};
+    for (const auto& answer : answers) {
+        auto setup = account(100000);
+        setup.fee_kind = NativeFeeKind::Percent;
+        setup.fee_value = .075;
+        Asking host;
+        int asked = 0;
+        host.calculation = [&](Host& book) {
+            if (book.calculations == 1)
+                for (const double units : {1., 2., 3.}) put(book, tx(answer.side * units));
+            if (book.calculations != 3) return;
+            const order_action::Transact order{-answer.side * answer.units};
+            const auto seen = host.project_native_settlement_v1(order, {high, "ask", "", 0, answer.fee});
+            CHECK(seen.realized_balance == answer.balance);
+            CHECK(seen.remaining_entry_cost == answer.open_fees);
+            CHECK(seen.marked_equity == answer.equity);
+            ++asked;
+        };
+        run(host, setup, {low, low, high});
+        completed(host);
+        CHECK(asked == 1);
     }
 }
 
@@ -498,6 +656,9 @@ void the_value_belongs_to_the_run() {
 
 int main() {
     test("a trade keeps every digit", a_trade_keeps_every_digit);
+    test("a cut leaves the rest of the fee", a_cut_leaves_the_rest_of_the_fee);
+    test("an order shares its fee out", an_order_shares_its_fee_out);
+    test("a question shares the fee that it names", a_question_shares_the_fee_that_it_names);
     test("a run can count money in ten digits", a_run_can_count_money_in_ten_digits);
     test("a profit is less both fees", a_profit_is_less_both_fees);
     test("a whole fee has the digits of its shares", a_whole_fee_has_the_digits_of_its_shares);

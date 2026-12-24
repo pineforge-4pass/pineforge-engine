@@ -21,7 +21,7 @@ constexpr int peer_site = 8;
 constexpr std::int64_t minute = 60'000;
 constexpr std::int64_t origin = 1'704'067'200'000;
 using Row = std::tuple<std::uint8_t, std::int64_t, std::int64_t, std::int64_t,
-                       std::uint64_t, std::string, std::uint64_t>;
+                       std::uint64_t, std::uint64_t>;
 using Callers = std::pair<std::uint64_t, std::uint64_t>;
 struct Chart {
     std::vector<double> closes;
@@ -99,9 +99,8 @@ struct Probe final : source::PineStrategyHost {
             std::exit(EXIT_FAILURE);
         }
         chart.next_id = request_next_caller_;
-        request_caller_ids_.for_each([&](const auto& key, std::int64_t slot, std::uint64_t caller) {
-            chart.catalog.emplace_back(key.kind, key.first, slot, key.third, key.occurrence, key.text, caller);
-        });
+        for (const auto& [key, caller] : request_caller_ids_.rows())
+            chart.catalog.emplace_back(key.kind, key.first, key.second, key.third, key.occurrence, caller);
         snapshots.push_back(std::move(chart));
         chart = {};
     }

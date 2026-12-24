@@ -10,21 +10,17 @@
 namespace pineforge::detail {
 
 // P0 is a POLICY admission tier, not a measured bound or a proof that a
-// strategy fits. Counts include historical keys and internally generated
-// successors. The finite-batch replacement reserve deliberately scales with
-// input bars; actual exhaustion must fail, never grow or fall back to disk.
+// strategy fits. Only the roots of replaced orders take room; their count
+// includes internally generated successors. The finite-batch replacement
+// reserve deliberately scales with input bars; actual exhaustion must fail,
+// never grow or fall back to disk.
 inline ScratchManifest default_scratch_manifest(std::uint64_t bars) {
     if (bars > std::numeric_limits<std::uint64_t>::max() / 2)
         throw ScratchCapacityError(ScratchResource::layout,
                                    "default scratch replacement reserve overflow");
-    return {
-        0, 0, // K_q/B_q retained in the descriptor; the q store is removed.
-        262144, 25165824,
-        32768, 4227072,
-        0, 0, // The retired table keeps its descriptor fields but owns no bytes.
-        27, 6912,
-        2 * bars,
-    };
+    ScratchManifest manifest; // The other tables are removed; their fields stay, at zero.
+    manifest.R = 2 * bars;
+    return manifest;
 }
 
 // A stream without a declared lifetime bar count has its own fixed policy

@@ -82,6 +82,7 @@ struct Case {
     const char* name;
     std::vector<Step> steps;
     After refused, filled;
+    int most = 0; // the limit on the position, if there is one
 };
 
 // Five units on the other side, closed again, with 3 on the side at 0 in the
@@ -133,7 +134,22 @@ const Case cases[] = {
      {0, 8, 1}, {0, 8, 1}},
     {"close all of 3 on the side at 0", {held, closing, three, {2, Call::CloseAll, "", 0}},
      {0, 8, 1}, {0, 8, 1}},
+    // Recorded: units below zero open on the side at 0 where the minimum move is even, too. Under
+    // a limit of 1 the second entry has 1 - 3 units. It takes the place of the first, which would
+    // have closed the 3 and opened 1. The list books it against the 3 as a trade of -2 units, so
+    // the closed ones add up to 5 - 2.
+    {"entry of 1 - 3 units", {{0, Call::Plain, "held", -5}, closing, {1, Call::Plain, "new", 3},
+      {2, Call::Entry, "less", -1}, {2, Call::Entry, "less", -1}}, {5, 3, 1}, {5, 3, 1}, 1},
 };
+
+// Recorded: at 400 the 3800 units that would stay cost more than the 1000000 at the margin of the
+// entry's own side. That is asked first where the side at 0 is shut, too, so the second entry has
+// no units, and the first one goes as well. At 0.40 the money is there, and the closed ones add up
+// to 2400 - 1400.
+const Case too_dear{"entry of 1000 - 2400 units, too dear",
+                    {{0, Call::Plain, "held", -2400}, closing, {1, Call::Plain, "new", 2400},
+                     {2, Call::Entry, "less", -1}, {2, Call::Entry, "less", -1}},
+                    {2400, 2400, 0}, {3800, 1000, 1}, 1000};
 
 // Recorded: with an equity below zero nothing is asked of the side at 0. Its orders fill
 // where the minimum move is even, too, from flat and beside 3 units held there. The other
@@ -155,7 +171,7 @@ const Case below_zero[] = {
 
 struct Script final : source::PineStrategyHost {
     Script(const Symbol& symbol, const Case& called, int free_side, double fee)
-        : steps(called.steps), side(free_side),
+        : steps(called.steps), most(called.most), side(free_side),
           tick(symbol.scale ? symbol.move / symbol.scale : symbol.move) {
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -178,6 +194,7 @@ struct Script final : source::PineStrategyHost {
     }
 
     void on_source_bar(const Bar& bar) override {
+        if (most) set_pine_risk_max_position_size(most);
         for (const auto& step : steps) {
             if (step.bar != pine_bar_index()) continue;
             const bool buy = side * step.units > 0;
@@ -201,6 +218,7 @@ struct Script final : source::PineStrategyHost {
     }
 
     const std::vector<Step>& steps;
+    const int most;
     const int side; // 1 has the long side at 0, -1 the short side
     const double tick;
     int waiting = -1;
@@ -284,6 +302,9 @@ void free_side(int side) {
     // Recorded: at exactly zero, here behind two fees of 500000, the order fills as well.
     for (const auto* symbol : {&even, &odd})
         check(*symbol, below_zero[0], side, around(40), below_zero[0].filled, 500'000);
+
+    check(even, too_dear, side, around(40), too_dear.refused);
+    check(odd, too_dear, side, around(40), too_dear.filled); // at 0.40 the money is there
 
     native_account(side);
 }

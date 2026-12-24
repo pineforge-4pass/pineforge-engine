@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
+#include <new>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -154,11 +156,62 @@ public:
     View view(const std::vector<T>& tail) const { return {*this, tail}; }
 };
 
+// The last points of a curve while the book is flat. They are all alike, so only their times are
+// kept, and bars that follow each other without a gap are one entry. The engine's vector does
+// without these points until somebody reads it (EquityCurve).
+class FlatPoints {
+    struct Bars {
+        std::int64_t first;
+        std::size_t count;
+    };
+    static constexpr std::size_t kMost = 4096; // entries, so 64 KiB
+    std::vector<Bars> bars_;
+    std::size_t count_ = 0;   // of all of them
+    std::int64_t length_ = 0; // from one bar to the next
+    double equity_ = 0.0;
+public:
+    std::size_t size() const noexcept { return count_; }
+    double equity() const noexcept { return equity_; }
+    void clear() noexcept { bars_.clear(); count_ = 0; }
+    // So many more. Not if they are unlike those before them, or if there were too many gaps.
+    bool add(std::int64_t first, std::int64_t length, std::size_t count, double equity) noexcept {
+        if (count_ && (length != length_ || std::memcmp(&equity, &equity_, sizeof equity))) return false;
+        if (count_ && bars_.back().first + static_cast<std::int64_t>(bars_.back().count) * length == first) {
+            bars_.back().count += count;
+        } else {
+            if (bars_.size() == kMost) return false;
+            try {
+                bars_.push_back({first, count});
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
+        }
+        count_ += count;
+        length_ = length;
+        equity_ = equity;
+        return true;
+    }
+    bool add(const pf_equity_point_t& point) noexcept {
+        constexpr double flat = 0.0;
+        return count_ && !std::memcmp(&point.open_profit, &flat, sizeof flat)
+            && add(point.time_ms, length_, 1, point.equity);
+    }
+    template<class Visit>
+    void visit(Visit visit_row) const {
+        pf_equity_point_t point{0, equity_, 0.0};
+        for (const auto& bars : bars_) {
+            point.time_ms = bars.first;
+            for (auto left = bars.count; left; --left, point.time_ms += length_) visit_row(point);
+        }
+    }
+};
+
 struct RowStores {
     std::size_t bytes = std::numeric_limits<std::size_t>::max();
     RowPrefix<pf_equity_point_t> equity;
     RowPrefix<std::uint64_t> hashes;
     RowPrefix<std::int64_t> opens, ends;
+    FlatPoints flat; // behind the engine's vector
 };
 
 } // namespace pineforge::internal

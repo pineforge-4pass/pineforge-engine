@@ -4,7 +4,7 @@
 A completeness guard that cannot fail is decoration. The first cases are the
 ways the COVERAGE block in native_c_api.h can drift from the public surface
 of NativeStrategyHost; the rest (R5 lane E15) are the ways its BASE-CLASS
-SEAMS list can drift from the BacktestEngine members engine.hpp marks
+SEAMS list can drift from the members of the host and its parts that are marked
 `@host-seam`. Each is driven against copies of the real headers, so the guard
 is exercised exactly as CI runs it.
 """
@@ -113,7 +113,8 @@ class SurfaceGuardTests(unittest.TestCase):
         # The second line of each declaration opens with a type and a
         # function-pointer parameter: neither `void` nor `bool` is a member.
         host = (
-            "class NativeStrategyHost : public BacktestEngine {\n"
+            "class NativeStrategyHost : public StrategyHandle,\n"
+            "                           public StrategyTrades {\n"
             "public:\n"
             "    NativeCurrentExecutionPreview visit_current_execution_profits("
             "const NativeCurrentExecution&,\n"
@@ -220,6 +221,37 @@ class SurfaceGuardTests(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn('C_V1_EXCLUSIONS["replace_options"]: the C++ declaration', err)
 
+    def test_a_new_run_spec_field_without_a_c_word_fails(self) -> None:
+        saved = guard.INCLUDE
+        self.addCleanup(setattr, guard, "INCLUDE", saved)
+        copy = Path(self.c_api.parent, "include")
+        shutil.copytree(saved, copy)
+        spec = copy / "native_run_spec.hpp"
+        text = spec.read_text(encoding="utf-8")
+        field = "    std::string session_kind;\n"
+        self.assertEqual(text.count(field), 1)
+        spec.write_text(text.replace(field, field + "    bool brand_new_setting = false;\n", 1),
+                        encoding="utf-8")
+        guard.INCLUDE = copy
+        code, err = self.run_guard()
+        self.assertEqual(code, 1, err)
+        self.assertIn("NativeRunSpec::brand_new_setting can't be set from C", err)
+
+    def test_a_run_spec_field_that_c_sets_retires_its_row(self) -> None:
+        saved = guard.C_HOST
+        self.addCleanup(setattr, guard, "C_HOST", saved)
+        copy = Path(self.c_api.parent, "native_c_host.cpp")
+        text = saved.read_text(encoding="utf-8")
+        line = "    out.session = in.session;\n"
+        self.assertEqual(text.count(line), 1)
+        copy.write_text(text.replace(line, line + "    out.session_kind = in.kind;\n", 1),
+                        encoding="utf-8")
+        guard.C_HOST = copy
+        code, err = self.run_guard()
+        self.assertEqual(code, 1, err)
+        self.assertIn('C_V1_EXCLUSIONS["session_kind"]: src/native_c_host.cpp sets '
+                      "NativeRunSpec::session_kind", err)
+
     def page_with(self, old: str, new: str) -> None:
         saved = guard.DOC_C_BOUNDARY
         self.addCleanup(setattr, guard, "DOC_C_BOUNDARY", saved)
@@ -254,21 +286,32 @@ class SurfaceGuardTests(unittest.TestCase):
 
     def test_a_marked_seam_without_a_row_fails(self) -> None:
         declaration = "    double marked_equity(double price) const;"
-        self.assertIn(declaration, ENGINE_TEXT)
-        self.engine.write_text(
-            ENGINE_TEXT.replace(declaration, MARK + declaration, 1), encoding="utf-8")
+        self.assertIn(declaration, HOST_TEXT)
+        self.host.write_text(
+            HOST_TEXT.replace(declaration, MARK + declaration, 1), encoding="utf-8")
         code, err = self.run_guard()
         self.assertEqual(code, 1)
-        self.assertIn("marked BacktestEngine seams with neither a C spelling nor an exclusion: "
+        self.assertIn("marked seams with neither a C spelling nor an exclusion: "
                       "marked_equity", err)
 
-    def test_a_seam_row_for_an_unmarked_member_fails(self) -> None:
-        self.assertIn(MARK + SEAM_DECLARATION, ENGINE_TEXT)
+    def test_a_marked_seam_of_a_part_without_a_row_fails(self) -> None:
+        declaration = "    void output_constant(int index, double value);"
+        self.assertIn(MARK + declaration, ENGINE_TEXT)
         self.engine.write_text(
-            ENGINE_TEXT.replace(MARK + SEAM_DECLARATION, SEAM_DECLARATION, 1), encoding="utf-8")
+            ENGINE_TEXT.replace(declaration, "    void output_other(int index, double value);", 1),
+            encoding="utf-8")
         code, err = self.run_guard()
         self.assertEqual(code, 1)
-        self.assertIn("BASE-CLASS SEAMS rows naming members engine.hpp does not mark "
+        self.assertIn("marked seams with neither a C spelling nor an exclusion: "
+                      "output_other", err)
+
+    def test_a_seam_row_for_an_unmarked_member_fails(self) -> None:
+        self.assertIn(MARK + SEAM_DECLARATION, HOST_TEXT)
+        self.host.write_text(
+            HOST_TEXT.replace(MARK + SEAM_DECLARATION, SEAM_DECLARATION, 1), encoding="utf-8")
+        code, err = self.run_guard()
+        self.assertEqual(code, 1)
+        self.assertIn("BASE-CLASS SEAMS rows naming members that no header marks "
                       "@host-seam: declare_opened_lot_entry_bar_mask", err)
 
     def test_a_seam_spelling_that_names_nothing_fails(self) -> None:
@@ -294,17 +337,17 @@ class SurfaceGuardTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("COVERAGE rows naming members that no longer exist: "
                       "declare_opened_lot_entry_bar_mask", err)
-        self.assertIn("marked BacktestEngine seams with neither a C spelling nor an exclusion: "
+        self.assertIn("marked seams with neither a C spelling nor an exclusion: "
                       "declare_opened_lot_entry_bar_mask", err)
 
-    def test_a_marker_outside_the_class_fails(self) -> None:
+    def test_a_marker_outside_the_classes_fails(self) -> None:
         self.engine.write_text(
-            ENGINE_TEXT.replace("class BacktestEngine {",
-                                "// @host-seam\nclass BacktestEngine {", 1),
+            ENGINE_TEXT.replace("class StrategyPosition {",
+                                "// @host-seam\nclass StrategyPosition {", 1),
             encoding="utf-8")
         code, err = self.run_guard()
         self.assertEqual(code, 1)
-        self.assertIn("outside class BacktestEngine", err)
+        self.assertIn("outside the host and its parts", err)
 
     def test_a_marker_on_a_data_member_fails(self) -> None:
         member = "    LotExcursionHook lot_excursion_hook_;"

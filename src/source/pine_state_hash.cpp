@@ -121,7 +121,7 @@ void source::PineRuntimeSecurityCursor::hash_request_state(BrokerStateHashSink& 
         f.s("runtime-request-row/v1");
         f.u(next_row);
     }
-    if (gaps_on && lookahead_on && slot_chart != std::numeric_limits<std::int64_t>::min()) {
+    if (gaps_on && slot_chart != std::numeric_limits<std::int64_t>::min()) {
         f.s("runtime-request-slot-chart/v1");
         f.i(slot_chart);
     }
@@ -265,20 +265,21 @@ void source::PineScheduler::fold_consumed_digests() const noexcept {
             folded = 0;
             digest = 1469598103934665603ULL;
         }
-        for (; folded < upto; ++folded) {
-            BrokerStateHashSink g;
-            g.h = digest;
-            element(g, folded);
-            digest = g.h;
-        }
+        // Every bar of a script's run comes through here, whether anybody asks
+        // for the hash or not, so each number goes in as one word and not byte
+        // by byte. The digest depends on the bars alone and not on when it is
+        // made: bar by bar, at the end of a run or when somebody reads a state.
+        // The bars and their flags are counted apart, because the flags can
+        // end before the bars do.
+        for (; folded < upto; ++folded) digest = element(digest, folded);
     };
     extend(consumed_bars_folded_, consumed_bars_digest_, consumed,
-        [&](BrokerStateHashSink& g, std::size_t index) {
+        [&](std::uint64_t digest, std::size_t index) {
             // owned is just the stream's backing for bars, not an additional
-            // broker fact: either storage folds the same bar bytes once.
-            const auto& bar = retained_.is_stream ? retained_.owned[index] : retained_.bars[index];
-            g.d(bar.open); g.d(bar.high); g.d(bar.low); g.d(bar.close); g.d(bar.volume);
-            g.i(bar.timestamp);
+            // broker fact: either storage folds the same bar once.
+            const auto& bar = retained_.is_stream
+                ? retained_.owned[index] : retained_.bars[index];
+            return detail::with_bar(digest, bar);
         });
     const std::size_t completion_prefix = std::min(input_script_size_, consumed);
     // Fold both flags here, before release_batch_input clears the caller span.
@@ -291,17 +292,16 @@ void source::PineScheduler::fold_consumed_digests() const noexcept {
         consumed_boundaries_digest_ = 1469598103934665603ULL;
         if (consumed_script_cursor_) consumed_script_cursor_->reset();
     }
+    // Each of the two flags has a digest of its own.
     extend(consumed_completes_folded_, consumed_completes_digest_, completion_prefix,
-        [&](BrokerStateHashSink& g, std::size_t index) {
+        [&](std::uint64_t digest, std::size_t index) {
             const auto flags = consumed_script_cursor_
                 ? consumed_script_cursor_->next(retained_.bars[index])
                 : ScriptBucketCursor::Flags{};
-            g.u(flags.complete);
-            BrokerStateHashSink boundary;
-            boundary.h = consumed_boundaries_digest_;
-            boundary.u(flags.boundary);
-            consumed_boundaries_digest_ = boundary.h;
+            consumed_boundaries_digest_ =
+                detail::with_word(consumed_boundaries_digest_, flags.boundary);
             consumed_boundaries_folded_ = index + 1;
+            return detail::with_word(digest, flags.complete);
         });
 }
 
@@ -311,7 +311,7 @@ void source::PineScheduler::hash_state(BrokerStateHashSink& f) const {
     // would rewind all three digests and change every post-run hash (F8).
     const std::size_t consumed = std::min(
         retained_n_, static_cast<std::size_t>(std::max(source_bar_count_, 0)));
-    f.s("pineforge-pine-scheduler/v4");
+    f.s("pineforge-pine-scheduler/v5");
     if (history_mode_) {
         f.s("pine-history-transaction/v1"); f.b(history_checkpoint_valid_);
         f.i(history_bodies_); f.u(history_point_ordinal_);
@@ -359,22 +359,6 @@ void source::PineScheduler::hash_state(BrokerStateHashSink& f) const {
     f.u(boundary_prefix); f.u(consumed_boundaries_digest_);
     f.b(uses_aux_security_feed_);
     if (retained_.is_stream) f.b(input_is_observed_ticks_);
-    f.d(deferred_boundary_input_.bar.open); f.d(deferred_boundary_input_.bar.high);
-    f.d(deferred_boundary_input_.bar.low); f.d(deferred_boundary_input_.bar.close);
-    f.d(deferred_boundary_input_.bar.volume); f.i(deferred_boundary_input_.bar.timestamp);
-    f.i(deferred_boundary_input_.next_input_ms);
-    f.i(deferred_boundary_input_.prior_script_open_ms);
-    f.b(deferred_boundary_input_.calling_bar_complete);
-    f.b(deferred_boundary_input_.active);
-    // Folded only when set, so unused request state keeps its prior digest.
-    if (deferred_boundary_input_.input_caller != 0
-        || deferred_boundary_input_.release_after_body != 0
-        || deferred_boundary_input_.chart_caller != 0) {
-        f.s("deferred-boundary-request/v1");
-        f.u(deferred_boundary_input_.input_caller);
-        f.u(deferred_boundary_input_.release_after_body);
-        f.u(deferred_boundary_input_.chart_caller);
-    }
 }
 
 namespace {
@@ -630,6 +614,11 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
         f.u(held->next.size());
         for (const auto& edit : held->next) edit(&f);
     }
+    if (unused_rates_) {
+        f.s("unused-rates/v1");
+        f.d(unused_rates_->first);
+        f.u(native_fx_curve_digest(unused_rates_->second));
+    }
     f.b(config_.process_orders_on_close); f.b(config_.calc_on_order_fills);
     if (config_.calc_on_every_history_tick) {
         f.s("pine-history-declaration/v1"); f.i(static_cast<int>(config_.varip_storage));
@@ -731,6 +720,7 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
             f.b(pine.calling_open_latches_first);
             f.b(pine.first_bucket_published);
             f.i(pine.slice_open_label);
+            f.i(pine.chart_row_ms);
             f.i(pine.last_published_label);
             f.u(pine.deferred_aux.size());
             for (const auto& held : pine.deferred_aux) {
@@ -738,33 +728,37 @@ void source::PineStrategyHost::hash_host_extension(BrokerStateHashSink& f) const
                 f.d(held.bar.close); f.d(held.bar.volume); f.i(held.bar.timestamp);
                 f.i(held.next_input_ms.value_or(0));
                 f.b(held.calling_bar_complete);
-                if (held.input_caller != 0 || held.release_after_body != 0
-                    || held.chart_caller != 0) {
-                    f.s("deferred-aux-request/v1");
+                if (held.input_caller != 0 || held.chart_caller != 0) {
+                    f.s("deferred-aux-request/v2");
                     f.u(held.input_caller);
-                    f.u(held.release_after_body);
                     f.u(held.chart_caller);
                 }
             }
             hash_request_delivery(f, pine.last_request_delivery, "security-last-request/v2");
         }
     }
-    if (!request_caller_ids_.empty() || !request_chart_callers_.empty()
-        || request_next_runtime_instance_ != 1) {
+    if (request_next_caller_ != 1 || request_next_runtime_instance_ != 1) {
         f.s(kSourceSecurityDomain);
-        f.s("pineforge-source-request-callers/v2");
+        f.s("pineforge-source-request-callers/v3");
         f.u(request_next_caller_);
         f.u(request_next_runtime_instance_);
-        request_caller_ids_.hash(f);
-        const auto& prefix = request_chart_prefix_;
-        const auto& bars = request_caller_ids_.bars();
-        f.u((bars ? bars->retired_charts() : 0) + prefix.count + request_chart_callers_.size());
-        if (bars) bars->apply_charts(f);
-        prefix.walk([&](const auto* rows, std::size_t n) {
-            for (std::size_t i = 0; i < n; ++i) hash_chart_caller(f, rows[i]);
-            return true;
-        });
-        for (const auto& row : request_chart_callers_) hash_chart_caller(f, row);
+        f.u(request_caller_ids_.rows().size());
+        for (const auto& [key, caller] : request_caller_ids_.rows()) {
+            f.i(key.kind);
+            f.i(key.first);
+            f.i(key.second);
+            f.i(key.third);
+            f.u(key.occurrence);
+            f.u(caller);
+        }
+        f.u(request_chart_callers_.size());
+        for (const auto& row : request_chart_callers_) {
+            f.i(row.open_ms);
+            f.u(row.caller);
+            f.i(row.interval_index);
+            f.i(row.input_interval_index);
+            f.i(row.close_ms);
+        }
     }
     // The rates of pairs of currencies decide the script's conversions. Only
     // when handed in, so a host without them keeps the hash it had.

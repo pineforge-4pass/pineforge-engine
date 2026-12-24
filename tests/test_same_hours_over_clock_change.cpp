@@ -50,7 +50,7 @@ public:
         set_syminfo_timezone(hours.zone);
         set_syminfo_session(hours.text);
     }
-    // time_close of the chart's bar at `time`, as the variable and as the call with bars_back.
+    // The close that the hours give the chart's bar at `time`, and time_close as the call with bars_back.
     Stamp closes(Stamp time) const { return chart_bar_close_ms(time); }
     Stamp closes_by_count(Stamp time) const { return pine_time_offset(time, 0, chart_tf, "", "", 0, true); }
 
@@ -93,7 +93,11 @@ bool check(const Hours& hours) {
         const auto opening = pine_time(time, chart_tf, hours.text, hours.zone, chart_tf, "Etc/UTC", "24x7");
         const auto close = pine_time_close(time, chart_tf, hours.text, hours.zone, chart_tf, "Etc/UTC", "24x7");
         expect("time_close", time, close, chart.closes(time));
-        expect("time_close with bars_back", time, close, chart.closes_by_count(time));
+        // expectation corrected: na -> the bar's own end on a bar outside the hours, because time_close is the
+        // end of the chart's bar there, too. Recorded on TradingView for bars of 15 minutes before the open and
+        // behind the close of a chart with early and late hours (tests/test_time_close_outside_the_hours.cpp).
+        // These hours open on a quarter hour, so they cut none short. The argument has no bar there.
+        expect("time_close with bars_back", time, is_na(close) ? time + step : close, chart.closes_by_count(time));
         expect("time(session.regular)", time, opening,
                pine_time(time, chart_tf, "regular", "", chart_tf, hours.zone, hours.text));
         expect("time_close(session.regular)", time, close,

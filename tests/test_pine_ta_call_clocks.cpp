@@ -196,8 +196,46 @@ void whole_bars() {
               [](const BarSite& s) { return dmi(s, 3, 2); });
     play_bars("supertrend", [] { return Trend{}; },
               [](const BarSite& s) { return supertrend(s, 2.0, 2); });
-    play_bars("sar", [] { return source::PineSar(0.02, 0.02, 0.2); },
-              [](const BarSite& s) { return fields(sar(s, 0.02, 0.02, 0.2)); });
+    const auto make = [] { return source::PineSar(0.02, 0.02, 0.2); };
+    const auto line = [](const BarSite& s) { return fields(sar(s, 0.02, 0.02, 0.2)); };
+    play_bars("sar", make, line);
+    // Recorded on TradingView with these holes: the rule gives each of its values.
+    play_bars("sar", make, line, {{"the recorded holes", true, true, reached_from_the_start()}});
+}
+
+// The same rule in whole numbers. Each bar lies 10 above the one before, and from bar 4 on
+// the line would go up to the last high at once. A low of the two bars before holds it back.
+void sar_over_skipped_bars() {
+    struct Row {
+        long long bar;
+        double line;
+    };
+    const Row rows[]{
+        {0, kMissing},
+        {1, 0.0},
+        {2, 0.0},
+        {4, 20.0},    // bar 3 was skipped: it shows the low of bar 2, like bar 2 itself
+        {7, 40.0},    // two bars were skipped: both show the low of bar 4
+        {12, 70.0},   // four bars: the last two of them show the low of bar 7
+        {13, 70.0},   // bar 12 has a low of 120, but bar 11 was skipped and shows that of bar 7
+        {14, 120.0},  // the two calls before
+    };
+    for (const bool rises : {true, false}) {
+        const char* const way = rises ? "rising" : "falling";
+        // The falling chart is the mirror image, and there the highs hold the line back.
+        const auto side = [rises](double price) { return rises ? price : 1000.0 - price; };
+        source::PineSar once(0.8, 0.2, 1.0), again(0.8, 0.2, 1.0);
+        for (const Row& row : rows) {
+            const pineforge::ta::BarContextScope chart(row.bar, 0);
+            const double low = side(10.0 * row.bar), high = side(10.0 * row.bar + 2.0);
+            const Quote at{std::max(low, high), std::min(low, high), side(10.0 * row.bar + 1.0)};
+            const Call call{row.bar, at.close};
+            check("sar", way, "one call", call, once.compute(at.high, at.low, at.close), side(row.line));
+            again.compute(at.high + 7.0, at.low - 5.0, at.close + 3.0);
+            check("sar", way, "called again", call, again.recompute(at.high, at.low, at.close),
+                  side(row.line));
+        }
+    }
 }
 
 // The functions below never look at the bars. Their volume, their high and
@@ -314,6 +352,7 @@ int main() {
     lengths_with_the_call();
     pivots_by_strengths();
     whole_bars();
+    sar_over_skipped_bars();
     by_calls();
     sums_of_a_day();
     return result();

@@ -14,7 +14,7 @@
 #include <utility>
 
 namespace pineforge {
-inline namespace engine_script_run_v23 { class BacktestEngine; }
+inline namespace engine_script_run_v23 { class NativeStrategyHost; }
 
 // Successful write traffic per batch for independent bounded disk files.
 // Run scratch is temporary: its pooled spill has no durability barrier.
@@ -296,6 +296,9 @@ struct CacheDefaults {
     // The same for a run that streams its report. Each page is taken when a file first needs it,
     // so a small run never has them all.
     static constexpr std::size_t streamed_spill_bytes = 4 * 1024 * 1024;
+    // A run that returns its report begins with this much and goes up to the default when it
+    // reads a file back again and again, or when it can't write one.
+    static constexpr std::size_t first_spill_bytes = 256 * 1024;
     static constexpr std::size_t default_history_bytes = default_history_owner_bytes + default_spill_bytes;
     inline static const std::size_t ta_default_pages = CacheCapacity{default_history_bytes}.lines(ta_page_bytes);
     CacheCapacity ta_history_pages{default_history_bytes};
@@ -353,10 +356,9 @@ struct CacheDefaults {
         std::size_t feed_window_bytes = 64 * 1024;
         std::size_t site_window_bytes = 64 * 1024;
         std::size_t delivery_window_bytes = 64 * 1024;
-        std::size_t caller_window_runs = 1024;
         std::size_t calendar_window_bytes = 64 * 1024;
     };
-    void apply_native(BacktestEngine& engine, const NativeWindows& windows) const;
+    void apply_native(NativeStrategyHost& engine, const NativeWindows& windows) const;
 
     // Per-run source link windows. As for NativeWindows, keep the settings
     // outside the published CacheDefaults layout and freeze them at begin.
@@ -370,7 +372,7 @@ struct CacheDefaults {
         std::size_t intent_window_bytes = default_order_bytes;
         std::size_t partition_cache_bytes = 256 * 1024;
     };
-    void apply_link(BacktestEngine& engine, const LinkWindows& windows) const;
+    void apply_link(NativeStrategyHost& engine, const LinkWindows& windows) const;
 
     // Native admission must invoke this on its frozen per-run policy copy.
     // No conversion of an omitted LedgerCachePolicy into a finite row cap.

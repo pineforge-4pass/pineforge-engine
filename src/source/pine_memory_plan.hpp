@@ -19,8 +19,6 @@ struct PineMemoryPlan {
     static order_machine::Machine* book(void* host) noexcept;
 
 private:
-    // Bytes of one row in the lists of past callers, which lie on disk.
-    static std::uint64_t past_caller_row() noexcept;
     // The settings of this run let the script calculate once for each bar.
     static bool one_calculation(const PineStrategyHost& host) noexcept;
     // `labels_made`: the script puts a label together, so none is the longest.

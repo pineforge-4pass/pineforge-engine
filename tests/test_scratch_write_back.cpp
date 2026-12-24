@@ -1,4 +1,12 @@
+#include <cstddef>
+
+// Counts the looks at pages in memory, in this executable only.
+namespace page_looks {
+std::size_t count = 0;
+}
+#define PF_SCRATCH_LINE_WORK() ((void)++page_looks::count)
 #include <pineforge/detail/scratch_file.hpp>
+#undef PF_SCRATCH_LINE_WORK
 #include <pineforge/engine.hpp>
 #include <pineforge/trade_ledger.hpp>
 
@@ -66,6 +74,31 @@ void check_file(const ScratchFile& file, const Bytes& expected) {
     require(n == static_cast<ssize_t>(expected.size()) && actual == expected, "file bytes");
 }
 
+// A piece that a store appends lies behind its end, where no page of it is in memory. So
+// nobody looks for one there, although the run holds another page of the store.
+void appended_pieces() {
+    ScratchRun::Scope scope(std::make_shared<ScratchRun>(budget));
+    ScratchFile file;
+    file.open("appended");
+    Bytes image;
+    const auto append = [&](std::size_t bytes) {
+        const auto at = image.size();
+        while (image.size() < at + bytes) image.push_back(static_cast<unsigned char>(image.size() * 31 >> 3));
+        file.write_positional(at, image.data() + at, bytes);
+    };
+    append(page); // this one stays in memory
+    spill(budget);
+    while (image.size() < 65 * page) append(2 * page); // now it has room for 128 pages
+    page_looks::count = 0;
+    for (int piece = 0; piece < 16; ++piece) append(2 * page);
+    const auto looks = page_looks::count;
+    append(page + 100);
+    append(2 * page); // begins and ends within a page
+    check(file, image);
+    std::fprintf(stderr, "appended pieces: %zu looks at pages for 16 of them\n", looks);
+    require(looks == 0, "an appended piece looked for its pages in memory");
+}
+
 void count_writes() {
     constexpr std::size_t records = 4096, row = 48, field = 8;
     constexpr auto length = records * row;
@@ -111,7 +144,8 @@ void count_writes() {
     require(writes.calls != 0, "NOT COMPARED wrapper: calls 0/expected >0");
     require(during <= evicted && writes.calls <= evicted + retained, "too many page writes");
     require(pages_during <= sent && writes.pages <= sent + retained, "pages sent too often");
-    require(held.resident_payload_bytes == frames * page &&
+    // Before the first page only the name of the folder for scratch files counts, if it is a long one.
+    require(held.resident_payload_bytes == before.resident_payload_bytes + frames * page &&
             held.resident_bytes() == before.resident_bytes() + sizeof(ScratchFile) + frames * frame,
             "resident frame charge");
 }
@@ -553,6 +587,7 @@ int main() {
     try {
         closed_rows();
         count_writes();
+        appended_pieces();
         mixed_bytes(2 * frame * 8);
         mixed_bytes(pineforge::CacheDefaults::default_history_bytes);
         lend_bytes();

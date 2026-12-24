@@ -167,7 +167,6 @@ test_design_inventory_registry	0.24
 test_design_inventory_source_lists	2.31
 test_dev_na_recompute	0.00
 test_disk_id_table	1.71
-test_disk_id_table_ram	0.61
 test_dmi_parity	0.01
 test_doc_anchor_table_rows	0.09
 test_docs_doxygen_retry	4.04
@@ -208,10 +207,8 @@ test_hma_na_recompute	0.00
 test_htf_bucket_real_end	0.01
 test_htf_session_close_completion	0.02
 test_id_cohort_storage	0.01
-test_id_pair_ordered_fold	52.30
 test_id_pair_scratch_query_names_candidate	0.00
 test_id_pair_store	1.77
-test_id_pair_store_ram	11.16
 test_id_table_cache_cold	8.34
 test_id_table_cache_policy	66.34
 test_indivisible_hour_completion	0.01
@@ -268,8 +265,6 @@ test_live_report_accumulator_equivalence	5.34
 test_live_report_accumulator_growth	1.97
 test_local_time_fields	0.01
 test_local_time_lock_free_hit	0.01
-test_lower_tf_parse_extra	0.01
-test_lower_tf_seconds_suffix	0.01
 test_magnifier	0.02
 test_magnifier_endpoints4	3.28
 test_magnifier_ordered_sampler	1.07
@@ -306,8 +301,6 @@ test_native_bar_open_hook	7.38
 test_native_bar_views_guard_l15a	0.52
 test_native_bar_views_l15a	0.01
 test_native_batch_log_presize	1.14
-test_native_calc_identity	0.01
-test_native_calc_plan	0.02
 test_native_calc_timing	0.03
 test_native_calendar	0.03
 test_native_calendar_driver_contract	0.02
@@ -592,12 +585,10 @@ test_private_fixture_guards	2.65
 test_private_fixture_reads	4.99
 test_private_fixture_reads_controls	149.92
 test_private_marker_rows_registration	3.72
-test_privmoves_compare_fold	8.98
 test_privmoves_compare_openings	0.14
 test_privmoves_compare_roots	0.02
 test_privmoves_compare_tables	1.94
 test_privmoves_directory	0.06
-test_privmoves_jail_fold	8.42
 test_privmoves_jail_openings	0.17
 test_privmoves_jail_roots	0.04
 test_privmoves_jail_tables	1.79

@@ -15,8 +15,8 @@ public:
         // Whether the kept day answers for this time. A listed date goes ahead of it.
         bool holds(std::int64_t timestamp) const noexcept;
     };
-    // The session that an instant belongs to by the hours. session.isfirstbar asks
-    // here, and the daily limits go by that flag. `day` keeps the last answer.
+    // The session that an instant belongs to by the hours. session.isfirstbar asks here, and so do
+    // the daily limits on a date that the hours leave out. `day` keeps the last answer.
     static std::int64_t session_day_key(std::int64_t timestamp, const std::string& session,
                                         const std::string& timezone, DayCursor* day = nullptr);
 private:

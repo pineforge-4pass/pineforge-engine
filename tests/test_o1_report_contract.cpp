@@ -95,7 +95,6 @@ void report_free(pf_report_t* report) {
 #else
 #error "O1 report visitor declarations absent (round-2 report_pages.hpp required)"
 #endif
-#include <pineforge/metrics_stream.hpp>
 #include <type_traits>
 
 // expectation corrected: 7 -> 8, because the native callback table lost two slots.
@@ -119,28 +118,9 @@ static_assert(FillsEnvelope<decltype(&pineforge::BacktestEngine::fill_report_env
 static_assert(std::is_same<pineforge::report::TradeVisitorV1,
                           bool (*)(void*, std::uint64_t, pineforge::report::TradeRowV1)>::value,
               "trade callbacks must receive detached row values");
-static_assert(std::is_same<pineforge::report::EquityVisitorV1,
-                          bool (*)(void*, std::uint64_t, pf_equity_point_t)>::value,
-              "point callbacks must receive detached point values");
 static_assert(std::is_same<decltype(std::declval<const pineforge::report::TradeSourceV1&>().at(0)),
                           pineforge::report::TradeRowV1>::value,
               "indexed trade reads must return values");
-static_assert(std::is_same<decltype(std::declval<const pineforge::report::EquityPointSourceV1&>().at(0)),
-                          pf_equity_point_t>::value,
-              "indexed point reads must return values");
-
-using PointStatsV1 = pf_equity_stats_t (*)(
-    const pineforge::report::EquityPointSourceV1&, std::int64_t, double,
-    const std::string&, double, double, std::int64_t, double);
-using SelectedPointStatsV1 = pf_equity_stats_t (*)(
-    const pineforge::report::EquityPointSourceV1&, std::int64_t, double,
-    const std::string&, double, double, std::int64_t, double, std::int64_t);
-static_assert(std::is_same<decltype(static_cast<PointStatsV1>(
-                              &pineforge::metrics::compute_equity_stats)), PointStatsV1>::value,
-              "ordinary metrics must accept the report point provider");
-static_assert(std::is_same<decltype(static_cast<SelectedPointStatsV1>(
-                              &pineforge::metrics::compute_equity_stats)), SelectedPointStatsV1>::value,
-              "selected metrics must keep observations separate from points");
 
 namespace {
 using namespace pineforge::report;
@@ -238,26 +218,6 @@ private:
     const std::array<std::string, 4> texts_{{std::string("e\0id", 4), "entry", "exit", "done"}};
 };
 
-class MockPointSource final : public EquityPointSourceV1 {
-public:
-    explicit MockPointSource(std::vector<pf_equity_point_t> rows) : rows_(std::move(rows)) {}
-    LogicalIndexV1 size() const override { return rows_.size(); }
-    pf_equity_point_t at(LogicalIndexV1 index) const override {
-        if (index >= size()) throw std::out_of_range("mock point index");
-        return rows_[static_cast<std::size_t>(index)];
-    }
-    std::size_t read_page(LogicalIndexV1 from, pf_equity_point_t* out,
-                          std::size_t capacity) const override {
-        return copy_page(rows_, from, out, capacity);
-    }
-    VisitResultV1 visit(LogicalIndexV1 from, LogicalIndexV1 count,
-                        void* context, EquityVisitorV1 visitor) const override {
-        return visit_values(rows_, from, count, context, visitor);
-    }
-private:
-    std::vector<pf_equity_point_t> rows_;
-};
-
 double from_bits(std::uint64_t bits) {
     double value;
     static_assert(sizeof(value) == sizeof(bits), "fixture requires binary64");
@@ -289,12 +249,6 @@ void same_trade(TradeRowV1 actual, TradeRowV1 expected) {
     same_double(a.max_drawdown, e.max_drawdown);
     same_double(a.qty, e.qty);
     same_double(a.commission, e.commission);
-}
-
-void same_point(pf_equity_point_t actual, pf_equity_point_t expected) {
-    require(actual.time_ms == expected.time_ms, "point coordinate must be exact");
-    same_double(actual.equity, expected.equity);
-    same_double(actual.open_profit, expected.open_profit);
 }
 
 struct TradeVisit {
@@ -445,85 +399,6 @@ void check_trade_readers() {
         "null positive-capacity text buffer must throw");
     same_trade(backward.rows[0], expected[3]); // Earlier values survive subsequent page/text reads.
 }
-
-struct PointVisit {
-    std::vector<LogicalIndexV1> indices;
-    std::vector<pf_equity_point_t> rows;
-    bool keep_going = true;
-};
-
-bool collect_point(void* context, LogicalIndexV1 index, pf_equity_point_t point) {
-    auto& seen = *static_cast<PointVisit*>(context);
-    seen.indices.push_back(index);
-    seen.rows.push_back(point);
-    return seen.keep_going;
-}
-
-void check_point_readers() {
-    const std::vector<pf_equity_point_t> expected{
-        {100, 1000.0, -0.0}, {200, 950.25, from_bits(UINT64_C(0x7ff8000000000456))},
-        {300, 975.5, -2.25}, {400, 1010.75, 3.5}
-    };
-    PointVisit seen;
-    HeldEquityPointV1 held{};
-    {
-        MockPointSource provider(expected);
-        const EquityPointSourceV1& source = provider;
-        require(source.size() == 4, "mock must contain four points before reader checks");
-        for (LogicalIndexV1 i = 0; i < source.size(); ++i) same_point(source.at(i), expected[i]);
-        auto detached = source.at(0);
-        detached.equity = -1.0;
-        same_double(detached.equity, -1.0);
-        same_point(source.at(0), expected[0]);
-        auto result = source.visit(0, 4, &seen, collect_point);
-        require(result.complete && result.visited == 4, "point pass must consume four points");
-        require(seen.indices == std::vector<LogicalIndexV1>({0, 1, 2, 3}),
-                "point pass must preserve report order");
-        std::array<pf_equity_point_t, 2> page{};
-        require(source.read_page(2, page.data(), 2) == 2, "point page must respect capacity");
-        same_point(page[0], expected[2]);
-        same_point(page[1], expected[3]);
-        require(source.read_page(3, page.data(), 2) == 1, "last point page must be short");
-        require(source.read_page(4, nullptr, 0) == 0, "empty point page permits a null buffer");
-        PointVisit stopped;
-        stopped.keep_going = false;
-        result = source.visit(1, 3, &stopped, collect_point);
-        require(!result.complete && result.visited == 1
-                    && stopped.indices == std::vector<LogicalIndexV1>({1}),
-                "false point callback must stop after the delivered point");
-        PointVisit empty;
-        result = source.visit(4, 0, &empty, collect_point);
-        require(result.complete && result.visited == 0 && empty.rows.empty(),
-                "empty point range must be complete without callbacks");
-        require_throws<std::out_of_range>([&] { source.at(4); }, "point at(size) must throw");
-        require_throws<std::out_of_range>(
-            [&] { source.read_page(5, page.data(), 1); }, "point page beyond end must throw");
-        require_throws<std::out_of_range>([&] {
-            source.visit(1, std::numeric_limits<LogicalIndexV1>::max(), &empty, collect_point);
-        }, "overflowing point range must throw before callbacks");
-        require_throws<std::invalid_argument>(
-            [&] { source.read_page(4, nullptr, 1); }, "null point buffer must throw");
-        require_throws<std::invalid_argument>(
-            [&] { source.visit(4, 0, nullptr, nullptr); }, "null point visitor must throw");
-        require(empty.rows.empty(), "invalid point range must invoke no callbacks");
-        held = {source.size() - 1, source.at(source.size() - 1), true};
-    }
-    require(seen.rows.size() == 4, "callback copies must survive provider destruction");
-    for (std::size_t i = 0; i < expected.size(); ++i) same_point(seen.rows[i], expected[i]);
-    require(held.present && held.index == 3, "held point is one detached final logical value");
-    same_point(held.value, expected[3]);
-    const HeldEquityPointV1 absent{};
-    require(!absent.present && absent.index == 0, "an absent held point must be explicit");
-    same_point(absent.value, pf_equity_point_t{});
-    MockPointSource no_points(std::vector<pf_equity_point_t>{});
-    PointVisit empty;
-    require(no_points.size() == 0, "empty captured provider must explicitly have zero points");
-    const auto result = no_points.visit(0, 0, &empty, collect_point);
-    require(result.complete && result.visited == 0 && empty.rows.empty(),
-            "empty point provider has a valid complete pass");
-    require_throws<std::out_of_range>(
-        [&] { no_points.at(0); }, "empty point provider has no point zero");
-}
 } // namespace
 
 int main() {
@@ -561,10 +436,9 @@ int main() {
         require(report.equity_curve[7].time_ms == bars.back().timestamp,
                 "curve must finish at the last script coordinate");
         check_trade_readers();
-        check_point_readers();
         pineforge::BacktestEngine::free_report(&report);
         std::puts("PASS O1 report contract: bars=8 trades=3 equity_points=8; "
-                  "legacy arrays preserved; mock_rows=4 mock_points=4; "
+                  "legacy arrays preserved; mock_rows=4; "
                   "value/index/page/forward/backward visitors checked");
         return 0;
     } catch (const std::exception& error) {

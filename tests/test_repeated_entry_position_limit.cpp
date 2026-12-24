@@ -318,23 +318,25 @@ int main() {
         // Derived, not recorded: 3 held and an older order of -4 are 7 apart.
         {"5 opposite, 9, closed, 9, 3 held, 9",
          {{0, "other", -5}, {1, "A", 9}, {2, "other", 0}, {3, "A", 9}, {4, "held", 3}, {5, "A", 9}}, 6, 3},
-        // The steps of a limit are counted in 64 bits with a sign. Recorded on TradingView with
-        // steps of 0.001: 2^63 units are a limit of 192, and 2^63 - 1024 units one of -808. 1e100
-        // units are a limit of 0, and so are 1e308: no entry opens anything.
-        {"limit 2^63: 1000", {{0, "A", 1000}}, 192, 0, 0x1p63, 0.001},
-        {"limit 2^63 - 1024: 5", {{0, "A", 5}}, -808, 0, 0x1p63 - 1024, 0.001},
-        {"limit 1e100: 5", {{0, "A", 5}}, 0, 0, 1e100, 0.001},
-        {"limit 1e308: 5", {{0, "A", 5}}, 0, 0, 1e308, 0.001},
+        // The steps of a limit are counted in 64 bits with a sign. That rule was recorded on
+        // TradingView, the limits here are made up. On steps of 0.01 the count of 2^64 units
+        // comes back as a limit of 384 units, because their shortest decimal is
+        // 18446744073709552000, and that of 2^64 - 2048 units as one of -1616. 1e62 units are a
+        // limit of 0, and so are 1e200: no entry opens anything.
+        {"limit 2^64: 1000", {{0, "A", 1000}}, 384, 0, 0x1p64, 0.01},
+        {"limit 2^64 - 2048: 5", {{0, "A", 5}}, -1616, 0, 0x1p64 - 2048, 0.01},
+        {"limit 1e62: 5", {{0, "A", 5}}, 0, 0, 1e62, 0.01},
+        {"limit 1e200: 5", {{0, "A", 5}}, 0, 0, 1e200, 0.01},
         // Derived from these limits. Against an opposite position the closing part comes on top.
         // A plain order opens that position: the limit cuts an entry on either side.
-        {"limit 2^63 - 1024: 5 opposite by a plain order, 15",
-         {{0, "plain", -5}, {1, "A", 15}}, -808, -5, 0x1p63 - 1024, 0.001},
-        // 808 units cost 80,800. The call is refused whole and the position stays.
-        {"limit 2^63 - 1024: 5 opposite by a plain order, 15 with too little money",
-         {{0, "plain", -5}, {1, "A", 15}}, -5, -5, 0x1p63 - 1024, 0.001, 2, 50'000},
-        // 1e60 units are -2^63 steps, the lowest count there is. Nobody can pay for them.
-        {"limit 1e60: 12 by a plain order, 5",
-         {{0, "plain", 12}, {1, "A", 5}}, 12, 12, 1e60, 0.001},
+        {"limit 2^64 - 2048: 5 opposite by a plain order, 15",
+         {{0, "plain", -5}, {1, "A", 15}}, -1616, -5, 0x1p64 - 2048, 0.01},
+        // 1616 units cost 161,600. The call is refused whole and the position stays.
+        {"limit 2^64 - 2048: 5 opposite by a plain order, 15 with too little money",
+         {{0, "plain", -5}, {1, "A", 15}}, -5, -5, 0x1p64 - 2048, 0.01, 2, 100'000},
+        // 1e61 units are -2^63 steps, the lowest count there is. Nobody can pay for them.
+        {"limit 1e61: 12 by a plain order, 5",
+         {{0, "plain", 12}, {1, "A", 5}}, 12, 12, 1e61, 0.01},
         // On steps of 1 nothing comes back, so this limit is above every size.
         {"limit 1e100 on whole units: 5", {{0, "A", 5}}, 5, 0, 1e100},
     };

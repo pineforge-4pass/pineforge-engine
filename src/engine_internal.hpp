@@ -3,15 +3,12 @@
  * engine_internal.hpp — RUNTIME-PRIVATE header. Lives in src/, not in
  * include/pineforge/, so external consumers cannot reach these symbols.
  *
- * Declares the path-resolution + lower-TF emulation helpers shared
- * between the runtime's translation units after the phase-7 split:
+ * Declares the path-resolution helpers shared between the runtime's
+ * translation units after the phase-7 split:
  *
  *   engine_path_resolve.cpp  - definitions of path::* helpers
- *   engine_lower_tf.cpp      - definitions of lower-TF helpers
  *   native_execution_consumer.cpp - request matching (uses path helpers)
  *   engine_orders.cpp        - execute_market_* (uses path helpers)
- *   engine_security.cpp      - uses lower-TF helpers
- *   engine_run.cpp           - uses lower-TF helpers
  *
  * The pineforge::internal namespace makes the helpers cross-TU visible
  * without exposing them to external consumers (-fvisibility=hidden on
@@ -82,6 +79,11 @@ void build_calendar_day_partition(
     NativeDayPartition& out, const std::string& tz, const std::string& session,
     const SessionDates& days,
     std::size_t projection_cache_bytes, const std::string& scratch_directory);
+
+// The same for one day alone. Few ask for its date, its week and its month, so these are
+// worked out when something first reads the day while it is the active partition.
+void set_lone_day(NativeDayPartition& out, const std::string& tz, const std::string& session,
+                  const SessionPeriod& day);
 
 // A transaction spends the booked close first. Whole steps already
 // account for the entire order. In continuous units the low part of the
@@ -196,33 +198,22 @@ void set_direct_endpoints(bool enabled) noexcept;
 // call by the path it took; disabled, stops counting.
 void count_endpoint_paths(bool enabled) noexcept;
 EndpointPathCounts endpoint_path_counts() noexcept;
-// ── Finer-timeframe sub-bar synthesis (defined in engine_lower_tf.cpp) ──
-// Generic primitives: a fixed intraday timeframe parser, the integer
-// input : requested ratio, and sub-bars sampled evenly along one input
-// bar's path. A source language's own admission rules for such a request
-// live with its evaluator, not here.
-
-
-bool is_fixed_intraday_minute_tf(const std::string& tf);
-
-
-bool supports_lower_tf_emulation(const std::string& input_tf,
-                                        const std::string& requested_tf,
-                                        int* out_ratio,
-                                        int* out_requested_seconds);
-
-
 #ifndef NDEBUG
+// The bars that were split into finer ones (RuntimeChildren).
 extern thread_local std::uint64_t lower_tf_syntheses_for_test;
 #endif
-std::vector<Bar> synthesize_lower_tf_bars(const Bar& input_bar,
-                                                 int ratio,
-                                                 int requested_seconds);
 // Days, weeks and months are cut by the calendar, not by length. A trading day holds two bars of
 // 1440 minutes when its session has two parts, or when a holiday's trading counts for the day
 // after it. So bars in minutes are never the days themselves.
 inline bool joined_by_calendar(const std::string& requested_tf, const std::string& bar_tf) {
     return tf_is_daily_or_higher(requested_tf) && !tf_is_daily_or_higher(bar_tf);
+}
+// Is a requested bar put together from rows of `bar_tf`? Shorter rows are, also where they don't
+// divide it, such as five days and a week. A row of its own timeframe is the requested bar itself.
+inline bool joins_rows(const std::string& requested_tf, const std::string& bar_tf) {
+    const int ratio = tf_ratio(bar_tf, requested_tf), row = tf_to_seconds(bar_tf);
+    return ratio == -1 || (row > 0 && row < tf_to_seconds(requested_tf))
+        || (ratio == 1 && joined_by_calendar(requested_tf, bar_tf));
 }
 // ── Fused settlement (the compact context reads, defined in engine_execution.cpp) ──
 // A settlement call that a book of at most one lot settles in one pass
@@ -405,6 +396,15 @@ inline bool counts_agree(const std::string& timeframe) {
 // wrote itself. Such a text counts its own days: neither the symbol's hours nor its
 // holidays touch them (session_time.cpp).
 bool writes_own_hours(const std::string& session, const std::string& tz);
+
+// Whether the symbol's hours behind the word "regular" hold an instant, as time() tells a
+// script: not on a day off, nor behind an early close. Every instant from it on that lies
+// before `until` has the same answer. Where that isn't known, `until` is the instant itself.
+struct HeldHours {
+    bool held;
+    int64_t until;
+};
+HeldHours regular_hours_at(int64_t ms, const std::string& tz, const std::string& session);
 
 // The native instrument vocabulary distinguishes continuous quotes from
 // listed sessions. Compare it as ASCII without copying the run's string.

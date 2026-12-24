@@ -121,8 +121,7 @@ struct Book {
     }
 
     // Executes one request at a point past every ordinal the core has committed.
-    no::EventId fill(const no::RequestHandle& target, double units,
-                     const no::PositionIdentity& before) {
+    no::EventId fill(const no::RequestHandle& target, double units) {
         const std::uint64_t at = ord + 1;
         no::ExecutionProposal proposal;
         proposal.cursor.point.ordinal = at;
@@ -130,7 +129,6 @@ struct Book {
         proposal.raw_price = 100;
         proposal.resolved_price = 100;
         proposal.physical_action = no::Transact{units};
-        proposal.pre_fill = before;
         proposal.inspected_opened_units = units;
         proposal.inspected_current_ticket = 1;
         no::CommittedExecutionFacts facts;
@@ -326,7 +324,7 @@ void exercise_book(std::size_t population) {
     check_book("after cancel");
     {
         const no::RequestHandle target = handles[s4];
-        (void) b.fill(target, 1.0, no::PositionFlat{});
+        (void) b.fill(target, 1.0);
         CHECK(b.core.find_live(target) == nullptr);                   // a terminal fill leaves
         erase_handle(order, target);
     }
@@ -350,7 +348,7 @@ void exercise_book(std::size_t population) {
     // Ownership: the parent fills, its fill arms each waiting child -- rows the
     // heap does not hold -- and the children leave the wait.
     {
-        const no::EventId parent_fill = b.fill(parent, 1000.0, no::PositionFlat{});
+        const no::EventId parent_fill = b.fill(parent, 1000.0);
         erase_handle(order, parent);
         CHECK(b.core.find_live(parent) == nullptr);
         const auto opened = std::get<no::ExecutionAppliedEvent>(*b.core.event_at(parent_fill));

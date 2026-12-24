@@ -91,6 +91,7 @@ public:
 
     struct Piece {
         double open, high, low, close;
+        double volume = 0; // so far, in a run that calculates at every price
     };
 
     // The chart supplies the date, number and risk day for every piece.
@@ -101,6 +102,7 @@ public:
         int index;            // the bar number every fill of this bar gets
         std::int64_t day;     // another value when another day of the risk limits begins
         std::vector<Piece> pieces{};
+        double volume = 0;    // the chart bar's own
     };
 
     // A chart bar may arrive one price at a time. The first open() of
@@ -152,9 +154,9 @@ public:
     // host's lot. Both are zero for a trade the machine has already closed;
     // its row gets its own figures together with the fill.
     ClosedLotExcursion excursion(std::uint64_t opening, double units, double fee) const;
-    // The same for the lot at this place of the host's list. Nothing if the
+    // One side of it for the lot at this place of the host's list. Nothing if the
     // machine has closed it or never had it, or if it has seen no price yet.
-    std::optional<ClosedLotExcursion> excursion_at(std::size_t index, double units) const;
+    std::optional<double> excursion_at(std::size_t index, double units, bool gain) const;
 
     // Names, wishes and legs borrow from the run until its next change or its next
     // calculation. A caller can stop at one row without copying the book or allocating strings.
@@ -205,6 +207,9 @@ private:
     bool pending_order(int index, StandingOrder& row) const;
     PineExitLevels definition_prices(const StandingOrder& row) const;
     void label_opening(std::size_t index, std::string& entry_id) const;
+    // What a script reads as the size of the lot at this place of the host's list, on the lot's own side, if it
+    // has more than 2^53 steps below zero. Any other lot is read from the size in the list, `units`.
+    std::optional<double> large_size_at(std::size_t index, double units) const;
     // The short Pine call has no written site token.
     void close(const std::string& entry_id, const std::string& comment, double qty,
                double percent, bool immediately);
@@ -227,7 +232,7 @@ private:
 
     // Settlement notifies the host before the walk leaves the piece.
     int source_index() const;
-    std::int64_t fill_bar_open(int index) const;
+    std::int64_t fill_bar_open(const int& index, std::int64_t filled) const;
     const Bar* first_source_bar(const NativeDecisionContext&, const Bar* fallback) const;
     // During Calculate, so_far.close gives the price. Equal prices can
     // still belong to different points of the chart walk.

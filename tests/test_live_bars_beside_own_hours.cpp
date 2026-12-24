@@ -14,9 +14,9 @@
 // The hours of a single date say which bars may stay away on it. A bar that comes beside
 // them, where the usual hours trade, is taken: behind an early close, before a late opening
 // and in a break. A live run then tells the chart bars of the run over all bars, each input
-// in one of them. Only a chart bar that these hours cut short has ended at the cut, and a live
-// run refuses what would still lie in it. A bar of the date's own hours that stays away is
-// still a gap, and no bar comes twice. The dates and prices are made up.
+// in one of them. Only a chart bar that these hours cut short has ended at the cut, and what
+// would still lie in it is in none. A bar of the date's own hours that stays away is still a
+// gap, and no bar comes twice. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -94,8 +94,8 @@ private:
     }
 };
 
-// The numbers of the first bar and of the one behind the last that a chart bar would hold which
-// has ended. Zero twice: there is none.
+// The numbers of the first bar and of the one behind the last that would still lie in a chart bar
+// which has ended. Zero twice: there is none.
 using Ended = std::pair<std::size_t, std::size_t>;
 
 template <class Host>
@@ -135,20 +135,24 @@ bool check(const char* program, const Row& row, const char* refused, const char*
             return fail(from + " to refuse bar " + std::to_string(last) + " with '" + refused + "'", live,
                         std::to_string(taken) + " bars");
         }
-        // expectation corrected: taken -> refused, because "a chart's bar ends when the time that the
-        // run has been told reaches the end of its trading" (docs/pages/native-engine.md, "The end of
-        // a chart's bar in a live run"). A bar of the history can still lie behind the cut.
-        if (known < ended.second) {
-            const auto late = std::max(known, ended.first);
-            if (taken == late && live.last_error().find("off the input grid: ") != std::string::npos) continue;
-            return fail(from + " to refuse bar " + std::to_string(late) + ", for its chart bar has ended", live,
-                        std::to_string(taken) + " bars");
-        }
         if (taken != tape.size() || !live.stream_end(false))
             return fail(from + " to take all " + std::to_string(tape.size()) + " bars", live, std::to_string(taken));
-        if (live.bars == whole.bars) continue;
-        return fail(from + " to tell the chart bars of the run over all bars", live,
-                    std::to_string(live.bars.size()) + " beside " + std::to_string(whole.bars.size()));
+        // expectation corrected: the bars behind the cut refused -> taken, and in no chart bar, because
+        // "what still comes for an ended bar is in none of the chart" and beside a date's own hours "a
+        // confirmed bar is taken as well, so that no such day ends the run" (docs/pages/native-engine.md,
+        // "The end of a chart's bar in a live run"). A bar of the history can still lie behind the cut.
+        auto told = whole.bars;
+        if (known < ended.second) {
+            const auto missing = static_cast<double>(ended.second - std::max(known, ended.first));
+            for (auto& bar : told) {
+                if (bar[2] != static_cast<double>(ended.second)) continue;  // it doesn't close with the last of them
+                bar[2] -= missing;
+                bar[3] -= missing;
+            }
+        }
+        if (live.bars == told) continue;
+        return fail(from + " to tell the chart bars of the run over all bars, without what came for an ended one",
+                    live, std::to_string(live.bars.size()) + " beside " + std::to_string(told.size()));
     }
     return true;
 }

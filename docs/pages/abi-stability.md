@@ -61,19 +61,19 @@ need to know the script host's layout.
 
 | Scenario | Outcome |
 | --- | --- |
-| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:3186`); probe a newer symbol with `dlsym` first. |
+| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:1821`); probe a newer symbol with `dlsym` first. |
 | A 2.0.0 consumer loads a strategy library stamped 7, the stamp of 1.16.0. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | Consumer and library from different majors, or from different 0.x minors. | **No guarantee.** Check `pf_abi_version()` and rebuild. |
 | A generated strategy or native host is compiled with headers from one release and linked with the archive from another. | **Not supported.** The host's private layout can change between releases. Rebuild the C++ object with the headers that match the archive. |
 
-`pineforge-live` opens the module (`runner/main.cpp:738`), checks the C ABI,
-and requires `strategy_stream_api_version()` to return 1 (`runner/main.cpp:744-749`).
+`pineforge-live` (`runner/main.cpp`) opens the module, checks the C ABI,
+and requires `strategy_stream_api_version()` to return 1.
 Before creating a strategy, it compares the module's optional layout stamp
-with `PF_STREAM_ENGINE_LAYOUT_VERSION` (`runner/main.cpp:754-758`).
+with `PF_STREAM_ENGINE_LAYOUT_VERSION`.
 A different nonzero stamp is refused. If the stamp is absent or zero, the
-runner uses the module's C report function (`runner/main.cpp:1165`).
+runner uses the module's C report function.
 A matching stamp lets the runner read the engine base and its execution
 consumer directly. Build the module and runner from the same release for
 that path: the runner trusts the module's declaration of its layout.
@@ -92,7 +92,7 @@ Four layers:
 2. **Visibility hygiene** — `libpineforge.a` is built with
    `-fvisibility=hidden -fvisibility-inlines-hidden`. Only symbols
    tagged `PF_API` (visibility=default) appear in any final `.so` that
-   links it. Internal C++ classes (`BacktestEngine`, `ta::*`,
+   links it. Internal C++ classes (`NativeStrategyHost`, `ta::*`,
    `pineforge::internal::*`) stay hidden.
 
 3. **CI check** — `scripts/check_c_abi_runtime.py` pins the exported name
@@ -114,7 +114,7 @@ compares the commits of a pull request. It fails a change that adds, removes or
 alters one of the first layer's size, offset or alignment assertions on a
 `pf_*` type, or the members of a `pf_*` struct or union in
 `include/pineforge/pineforge.h`, without strictly raising `PF_ABI_VERSION`. It
-also fails a change that alters the layout of `BacktestEngine`, of
+also fails a change that alters the layout of `NativeStrategyHost`, of
 `NativeExecutionConsumer` or of a kernel type either class reaches, without
 strictly raising `PF_STREAM_ENGINE_LAYOUT_VERSION`. Each stamp is judged alone,
 and neither may fall. The stage reads declarations, not sizes: a member that is
@@ -213,7 +213,7 @@ name.
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
 `request_currency_rate` and `request_bar_in_currency` share the
-`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:5350`). For two
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:4990`). For two
 different currencies it reads the pair as the call names it, else the pair
 turned round, whose rate it divides by, at the chart bar's open; a request with
 `currency =` reads at the open of the requested bar. The lookup never makes a
@@ -241,8 +241,7 @@ code of the receipt.
 
 The handle retains the supplied FX for reuse. The broker-state hash
 distinguishes a supplied scalar from the default and, when the broker leaves
-FX unused in `account_fx_identity_` mode (`src/engine_state_hash.cpp:150`),
-includes the mode and the retained scalar and curve. It also distinguishes the
+FX unused, includes the retained scalar and curve. It also distinguishes the
 pairs that were handed in by name.
 
 The scalar setter adds no C struct and changes neither existing C layouts nor the
@@ -330,7 +329,7 @@ not the complete inventory:
 | `strategy_report_pointvalue` | Effective replay pointvalue |
 | `strategy_set_report_replay_v1` | Separate opt-in replay companion configuration |
 | `strategy_set_trade_totals_fd_v1` | Trade totals in report order |
-| `pf_report_rows_take_v1` | Rows and recorded values of a report file as JSON text (`report_sink.h`) |
+| `pf_report_rows_take_v1` | Rows and recorded values of a report file as JSON text, with those of a replay's file (`report_sink.h`) |
 | `strategy_memory_plan_v1` | Bytes a run needs, read before it starts (`memory_plan.h`, @ref memory_before) |
 | `pf_bar_csv_read_v1` | Bars out of CSV text (`bar_csv.h`) |
 
@@ -597,8 +596,8 @@ gained `entry_commission_paid`, `entry_commission_count`, `entry_commission_book
 consumer move to `engine_script_run_v23` and the host capability macro to
 `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V23`; `..._V20` stays defined beside it. Rebuild every C++ object that
 includes an engine header against the 2.0.0 headers and library.
-`test_engine_epoch_reject` uses the same member declaration in both
-epochs. It requires the live caller to link and the linker to reject the
+`test_engine_epoch_reject` declares the same member in both
+epochs, each with the class of its time. It requires the live caller to link and the linker to reject the
 previous caller on its `BacktestEngine::broker_state_hash` symbol. It
 needs no frozen headers or receipts and runs neither caller.
 
@@ -610,7 +609,7 @@ from 1.x do not match.
 
 2.0.0 renames the setting for the size of a margin call, because it now
 always counts. `NativeMarginModel::shortfall_multiple` and the C field
-`margin_shortfall_multiple` are both `margin_call_multiple`. In 1.16.0 the
+`margin_shortfall_multiple` are both called `margin_call_multiple` now. In 1.16.0 the
 multiple counted only with `sizing` set to `ShortfallMultiple`; `sizing` and
 its C field `margin_sizing` are gone. A program written for 1.16.0 does not
 compile under the old name. What to write instead:
@@ -711,7 +710,7 @@ differ from those for 17 only in their stamp row.
 Stream layout 25 also stores `session_kind` in `SymInfo` and `NativeRunSpec`.
 No release has this layout; 1.16.0 has 20. The C structures
 and setter signatures are unchanged.
-2.0.0 uses ABI 10 and stream layout 35, which takes unused members out of `NativeExecutionConsumer` and adds `margin_call_covers_cost` to `NativeMarginModel`. Layout 34 keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar, and `BacktestEngine` loses a member that no run set: the class is 8 bytes smaller, and the members behind it sit 8 bytes earlier. Layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
+2.0.0 uses ABI 10 and stream layout 36, in which `NativeStrategyHost` is made of a `StrategyHandle` and nine parts with fields of their own and has no class below it. Layout 35 takes unused members out of `BacktestEngine` and `NativeExecutionConsumer` and adds `margin_call_covers_cost` to `NativeMarginModel`. Layout 34 keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar. Layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
 
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after
@@ -777,17 +776,16 @@ smaller bar that traded nothing at one price is one point, as in 1.16.0.
 `NativeRunSpec` gains `order_rules`, a `NativeOrderRules`, right behind
 `walk_still_sub_bars`. The members behind it move. It holds one `bool` for each rule,
 all off by default. Each folds into the spec digest and the continuation hash only
-when it is on; `free_side_shut` only where one side
-alone has a margin. In C it is the last word of the seventh layout, behind
+when it is on; for `free_side_shut` one side alone must have a margin as well. In C it
+is the last word of the seventh layout, behind
 `margin_call_covers_cost`, with one `pf_native_order_rule_e` bit for each rule, read
 under `PF_NATIVE_SPEC_EXT_ORDER_RULES`. A C caller built before the tail keeps every
 rule off.
 
 `NativeRunSpec` gains `series_on_chart_grid`, a `bool` right behind
 `order_rules`, and `calculate_unfinished_period`, a `bool` right behind
-`report_entry_fee_when_paid`; no size or offset moves with them. The first folds
-into the spec digest only when it is `true`, and never under
-`KernelRecordedAtHostMarks`. The second is in no spec digest: the continuation
+`report_entry_fee_when_paid`. The first folds into the spec digest only when it is
+`true`. The second is in no spec digest: the continuation
 hash tells of it in a batch whose bars end inside a chart period. In C they are
 the bits `PF_NATIVE_SPEC_OPTIONAL_SERIES_ON_CHART_GRID` and
 `PF_NATIVE_SPEC_OPTIONAL_CALCULATE_UNFINISHED_PERIOD` of `optional_mask`. Without
@@ -850,7 +848,8 @@ header bytes. The active transition control is deliberately narrower and
 executable: callers compiled against `host-fc7aad6` v18 link to its archive,
 callers compiled against live v23 link to the live archive, and both v18→v23
 and v23→v18 links must reject the exact epoch-qualified
-`BacktestEngine::broker_state_hash` symbol. Settlement, script-host, and
+`broker_state_hash` symbol of the strategy's class, `BacktestEngine` in v18 and
+`NativeStrategyHost` in v23. Settlement, script-host, and
 aggregate controls each exercise that pair; no caller executable is run. The
 `host-ab9714b` v16 archive stays the runtime-budget baseline
 (`scripts/check_runtime_budget.py`) and a historical input.
@@ -863,7 +862,7 @@ The 1.8.0 module rebuild requirement advances the C ABI independently.
 callback. A host without its own version needs no declaration, and a C host makes it by leaving `on_bar_open` unset.
 `declare_native_tick_hook(bool)` does the same for `on_native_tick`, in C by
 leaving `on_tick` unset. No size or offset moves with it.
-The C host always uses the kernel's fill admission.
+A C host without `on_precommit` takes the kernel's own fill admission.
 
 The shared-library export change adds four `BacktestEngine` virtuals inside v19, beside
 `set_aux_security_feed`: `set_symbol_feed`, `set_symbol_feed_column`,
@@ -917,10 +916,11 @@ pending-row POD is checked separately. Preparation never overwrites an
 existing provider directory or substitutes a symbol stub for a real archive.
 
 The values of a cancellation (`pineforge::order_cancellation_v1`), of an
-exit's legs (`pineforge::exit_legs::lifecycle_v1`), of a growing reservation
-(`reservation_expansion_v1`) and of an order's birth have been removed with their
+exit's legs (`pineforge::exit_legs::lifecycle_v1`) and of a growing reservation
+(`reservation_expansion_v1`) have been removed with their
 headers, and so have the admission values and their journal,
-`pineforge::admission`.
+`pineforge::admission`. Of an order's birth only `OrderBirthCause` is left, in
+`<pineforge/order_birth.hpp>`.
 Authenticated unshipped pre-version headers are draft-only negative controls,
 not definitions that existed in shipped cc0. Inline accessors always require
 matching headers. Standalone
@@ -949,8 +949,8 @@ The current integrated representation uses generic broker fingerprint domain
 `pineforge-broker-state/v22` and stream fingerprint version 20; the source
 extension begins with `pineforge-source-adapter/v6`. Native consumer identity
 is `native-consumer/v14`, driver values own `native_driver_v5`, and run specs own
-`native_run_spec_v4`. Consumer v13 removes the cursors of their own that generated
-bars and calculations for intervals without prints: such bars now follow from the
+`native_run_spec_v4`. Consumer v13 keeps no cursors any more for the bars and
+calculations that it makes for intervals without prints: such bars now follow from the
 last accepted input. The timezone-content identity change
 bumped the consumer identity v7 -> v8: the
 continuation digest's *recipe* changed, because the timezone identity entered
@@ -980,19 +980,23 @@ and broker-state digests move once more, while no trade moves.
 
 Broker v20 folds the new continuation and host extension and drops two
 net profit roundoff values. Stream 20 folds that broker hash. Consumer v11
-includes fill priority and stretch, quantity remainders and
+includes fill priority, quantity remainders and
 position margin. Adapter v5 includes the order book and its projections,
 claims and reservations, loss limits by unit, session dates and intrabar
 array requests. It drops two receipt counters that were always zero.
 Values from before this change are not comparable with the new hashes.
 
-Broker v22, consumer v14, adapter v6, version 4 of the scheduler, version 5
-of the order link and version 9 of the request sites move every continuation,
+Broker v22, consumer v14, adapter v6, version 5 of the scheduler, version 5
+of the order link, version 9 of the request sites and version 3 of the request
+callers move every continuation,
 broker-state, stream and recorded value once more, while no trade moves. They
 leave out what no decision reads: words that were always the same, second copies,
-the ten input bars that a stream kept, stores that a run left empty, old switches,
+the ten input bars that a stream kept, the numbers that requests had on bars gone
+by, stores that a run left empty, old switches,
 and a limit rule that the driver held for scripts and never asked. Each order rule
 that is on, a session kind that is given and money in ten digits add their own word.
+The scheduler takes each number of the bars that a run has used as one word,
+not byte by byte.
 `native_run_spec_digest` moves only for a spec with `ten_digit_money`, which
 1.16.0 did not have.
 

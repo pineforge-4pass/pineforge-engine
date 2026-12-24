@@ -117,10 +117,10 @@ void before_the_position_grows(bool fifo) {
 
 // What is held at a look counts by the units that the money takes, "cut to whole steps by their
 // decimal digits. In a very large position the last step can stay behind" (docs/order-machine.md,
-// "The margin call"). Recorded on TradingView.
-//   3230000000.0005 units: 32,300,000,000,005 steps of 0.0001 come to 3230000000.0004997. One stays.
-//   3230000000.0004 units: one step fewer comes to 3230000000.0004001, and none stays.
-//   124179356717 units:    steps of one unit come to 124179356716.99998. One stays.
+// "The margin call"). That rule was recorded on TradingView, the positions here are made up.
+//   4150000000.0018 units: 41,500,000,000,018 steps of 0.0001 come to 4150000000.0017996. One stays.
+//   4150000000.0017 units: one step fewer comes to 4150000000.0017004, and none stays.
+//   210000000008 units:    steps of one unit come to 210000000007.99997. One stays.
 struct Large {
     const char* name;
     double step, units;
@@ -128,9 +128,9 @@ struct Large {
 };
 
 const Large large[] = {
-    {"steps of 0.0001", 0.0001, 3'230'000'000.0005, 32'300'000'000'005, 1},
-    {"one step fewer", 0.0001, 3'230'000'000.0004, 32'300'000'000'004, 0},
-    {"steps of one unit", 1, 124'179'356'717, 124'179'356'717, 1},
+    {"steps of 0.0001", 0.0001, 4'150'000'000.0018, 41'500'000'000'018, 1},
+    {"one step fewer", 0.0001, 4'150'000'000.0017, 41'500'000'000'017, 0},
+    {"steps of one unit", 1, 210'000'000'008, 210'000'000'008, 1},
 };
 
 // 60 a unit carry the opening at 100 on half margin. At the extreme 70 a unit are lost, and the
@@ -158,8 +158,8 @@ void everything_held(const Large& row, Side side, bool fifo) {
 // times that is 2.4. Behind C only as many units as A had are held, and nothing is missing. The
 // call takes them all, with the last step.
 void fewer_than_at_the_look(Side side, bool fifo) {
-    constexpr double units = 3'230'000'000.0005, three_times = 9'690'000'000.0015;
-    constexpr Steps steps = 32'300'000'000'005;
+    constexpr double units = 4'150'000'000.0018, three_times = 12'450'000'000.0054;
+    constexpr Steps steps = 41'500'000'000'018;
     const double start = side == Side::Buy ? 10 : 200;
     Desk d({120 * units, 1, 0.5, 0.5, Terms::Percent, 0, fifo}, 0.0001);
     d.machine.jump(start);

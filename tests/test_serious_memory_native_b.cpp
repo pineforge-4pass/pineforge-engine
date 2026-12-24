@@ -50,23 +50,24 @@ void receipt_window() {
     require(next.incarnation == priority + 1, "the priority did not consume a number");
     const auto cohort = core.cohort_open();
     core.cohort_add(cohort, {handle.run, priority});
-    require(core.cohort_receipts().back().status == no::CohortReceiptStatus::UnknownOrigin,
+    const auto receipts = core.cohort_receipt_view();
+    require(receipts.back().status == no::CohortReceiptStatus::UnknownOrigin,
             "a priority was mistaken for a terminal request");
     core.cancel(handle, ordinal);
     core.cohort_add(cohort, handle);
-    require(core.cohort_receipts().back().status == no::CohortReceiptStatus::TerminalOrigin,
+    require(receipts.back().status == no::CohortReceiptStatus::TerminalOrigin,
             "an ended request was mistaken for an unknown origin");
     const auto& issued = core.issued_incarnations();
     require(issued.size() == 2 && issued.front().second == handle.incarnation
             && issued.back().first == next.incarnation, "priority became an issued handle");
     const auto limit = core.tail_window_config().receipt_rows;
     for (std::size_t i = 0; i < limit; ++i) core.cohort_add(cohort, next);
-    require(core.retire_cohort_receipts(2) == 2 && core.cohort_receipts().size() == limit
-            && core.cohort_receipts().front().origin == next, "lost the pending receipt suffix");
+    require(core.retire_cohort_receipts(2) == 2 && receipts.size() == limit
+            && receipts.front().origin == next, "lost the pending receipt suffix");
     const auto total = core.cohort_receipt_count();
     require(core.retire_cohort_receipts(total) == limit && core.cohort_receipt_base() == total
-            && core.cohort_receipts().empty(), "receipt retirement lost its position");
-    require(core.cohort_receipt_view().capacity() <= limit, "empty receipt window kept the entire burst");
+            && receipts.empty(), "receipt retirement lost its position");
+    require(receipts.capacity() <= limit, "empty receipt window kept the entire burst");
     core.cohort_remove(cohort, next);
     require(core.cohort_receipt_count() == total + 1 && !core.cohort_contains(cohort, next),
             "receipt after retirement did not commit");
@@ -121,8 +122,7 @@ void roster_window() {
         core.cohort_remove(cohort, members.back());
         members.pop_back();
     }
-    const auto rosters = core.nonempty_cohorts();
-    const auto& retained = rosters.at(cohort.value).origins;
+    const auto retained = core.cohort_origins(cohort);
     require(retained == members && core.cohort_contains(cohort, members.front()),
             "retirement removed a terminal member");
     require(retained.capacity() <= limit, "one member pinned the whole roster allocation");
@@ -247,7 +247,7 @@ bool events(Host& host, EventCheck& check) {
 
 bool folded(const no::WorkingRequestCore& core, NativeEventRetention retention) {
     std::vector<std::uint64_t> members;
-    for (const auto& roster : core.cohorts()) {
+    for (const auto& roster : core.cohort_lookup()) {
         members.push_back(roster.handle.value);
         members.push_back(roster.origins.size());
         for (const auto& root : roster.origins) members.push_back(root.incarnation);

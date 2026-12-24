@@ -67,9 +67,6 @@ struct Fixture {
     }
 
     no::EventId fill(const no::RequestHandle& handle, double units) {
-        const no::PositionIdentity before = nonflat
-            ? no::PositionIdentity{no::PositionNonflat{1, no::Side::Long}}
-            : no::PositionIdentity{no::PositionFlat{}};
         no::ExecutionProposal proposal;
         proposal.cursor.point.ordinal = point = std::max(point, ord) + 1;
         proposal.cursor.point.effective_time_ms = 1000;
@@ -77,7 +74,6 @@ struct Fixture {
         proposal.raw_price = 100;
         proposal.resolved_price = 100;
         proposal.physical_action = no::Transact{units};
-        proposal.pre_fill = before;
         proposal.inspected_opened_units = units;
         proposal.inspected_current_ticket = 1;
         no::CommittedExecutionFacts facts;

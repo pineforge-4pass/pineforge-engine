@@ -2,11 +2,11 @@
 
 @tableofcontents
 
-**ABI v4** was the version that appended 25 exports and two `pf_report_t`
-fields for a host that runs a strategy live by recomputing `run_backtest_full`
-over its accumulated bars. They were written for the earlier Python `pineforge-live`
-runtime, which is retired; the native runner in `runner/` replaces it.
-ABI v4 shipped in v1.0.0; v0.13.1, the last 0.x release, had ABI 3.
+**ABI v4** was the version that appended 24 of the 25 exports below and two
+`pf_report_t` fields for a host that runs a strategy live by recomputing
+`run_backtest_full` over its accumulated bars. They were written for the earlier
+Python `pineforge-live` runtime, which is retired; the native runner in `runner/`
+replaces it. ABI v4 shipped in v1.0.0, `strategy_initial_capital` in 1.8.0; v0.13.1, the last 0.x release, had ABI 3.
 The current `PF_ABI_VERSION` is 10. Rebuild strategy libraries and
 include `entry_commission` at the end of each `pf_trade_t` mirror. Every one
 of the 25 symbols is
@@ -30,7 +30,7 @@ these recomputation controls.
 | Symbol | Purpose | Default | Changes history when off? |
 | --- | --- | --- | --- |
 | `strategy_request_abort` | Set a cooperative abort flag, consumed by the run in progress, checked at the top of the batch run's ordinary and aggregated paths. | N/A — an action, not configuration; cleared at `run()` entry. | No |
-| `strategy_last_run_status` | `0` completed, `1` `NOT_COMPLETED` (failed, aborted, or void setter failure), `-1` if `s` is `NULL`. A zero status alone does not establish success; read `strategy_get_last_error` and `strategy_get_last_error_code` after every start. | N/A — read-only. | No |
+| `strategy_last_run_status` | `0` completed, `1` `NOT_COMPLETED` (failed, aborted, or void setter failure outside a run or stream), `-1` if `s` is `NULL`. A zero status alone does not establish success; read `strategy_get_last_error` and `strategy_get_last_error_code` after every setter and every start. | N/A — read-only. | No |
 | `strategy_set_realtime_tail` | Mark the array's last bar as a still-forming tail (§3.1 semantics below). | Off (`on == 0`). | No |
 | `strategy_set_probe_suppress_tail_logic` | Skip the ordinary script calculation on the last script bar. The broker still matches orders and the adapter still runs its close checks, including any margin call due on that bar (§3.2 below). | Off (`on == 0`). | No |
 | `strategy_set_path_order` | Force the intrabar leg order used by every OHLC-path helper (§3.3 below). | `0` AUTO (the unchanged TV-emulator "nearer-to-open" rule). | No |
@@ -40,7 +40,7 @@ these recomputation controls.
 | `strategy_pending_orders_len` | Count of pending rows. Each exit on a lot has one row, even with two working prices. `0` if `s` is `NULL`. | N/A — read-only. | No |
 | `strategy_pending_order_get` | Copy the *i*-th row into a `pf_pending_order_v1_t` snapshot (see [The pending-order mirror](#live_surface_pending_mirror)). | N/A — read-only. | No |
 | `strategy_pending_order_layout` | The field table (`pf_field_desc_t[]`: name, type, offset, size) of `pf_pending_order_v1_t` as this runtime compiled it. Static storage, no handle needed. | N/A — static. | No |
-| `strategy_pending_order_fill_qty` | `qty` is the number of contracts the book shows the *i*-th resting order would open at the time of the read, after the market calls already made on this bar; a later fill can differ. The call also returns the sizing rule (`EXPLICIT` 0, `FROZEN_PLACEMENT` 1, or `AT_FILL` 3) and a `close_only` flag. A pure stop entry placed flat with percent-of-equity default sizing and no explicit quantity reports partition 1 when its frozen quantity and the fill price are finite and positive. `DEFAULT_STOP_PLACEMENT` (2) is reserved for ABI compatibility; the native engine never writes it. Returns `0` on success; `1` — with `qty` NaN, `close_only` 0, `partition` -1 — when the order is an EXIT (its fill qty is decided against the live position at the fill); `-1` with nothing written when `s` is `NULL`, `index` is out of range, or any out-pointer is `NULL`. | N/A — read-only. | No |
+| `strategy_pending_order_fill_qty` | `qty` is the number of contracts that the *i*-th resting order opens when it fills, as of the read ([how it is counted](#live_surface_pending_mirror)); a later call, cancellation or fill can change it. The price handed in changes nothing. The call also returns the sizing rule (`EXPLICIT` 0, `FROZEN_PLACEMENT` 1, or `AT_FILL` 3) and a `close_only` flag. A default size in percent of equity or in cash reports 1, with the units it gave at the call. `DEFAULT_STOP_PLACEMENT` (2) is reserved for ABI compatibility; the native engine never writes it. Returns `0` on success; `1` — with `qty` NaN, `close_only` 0, `partition` -1 — when the order is an exit, a close or a margin call (its fill qty is decided against the live position at the fill); `-1` with nothing written when `s` is `NULL`, `index` is out of range, or any out-pointer is `NULL`. | N/A — read-only. | No |
 | `strategy_pending_order_level_resolved` | `1` when the *i*-th order's `from_entry`-relative offsets resolve now (entries/plain orders/empty-`from_entry` exits: always; a bound exit: only once that entry has filled in the current cycle). `-1` if `s` is `NULL` or `index` is out of range. | N/A — read-only. | No |
 | `strategy_pending_order_effective_levels` | The *i*-th order's resolved `stop`/`limit`/`trail_activation` price levels, as the fill path resolves them. `NaN` for an unset/unresolvable leg. Returns `0`; `-1` with nothing written under the same three conditions as `strategy_pending_order_fill_qty` (`s` `NULL`, `index` out of range, or any out-pointer `NULL`). | N/A — read-only. | No |
 | `strategy_trail_best_price` | The best price since the position was opened, its opening fill included: the highest for a long, the lowest for a short. It is the position's and needs no trail; an exit trail counts its own best price from its own start. `NaN` if `s` is `NULL` or no position is open. | N/A — read-only. | No |
@@ -84,7 +84,8 @@ configuration**, not one-shot: it stays in effect until a caller passes
    for trading on a listed holiday, whose end no list gives. No bar comes after the
    forming bar, so that one is last only where it reaches the end of its day.
 
-   `session.islastbar_regular` keeps to the regular hours by the same rule. Without
+   `session.islastbar_regular` keeps to the regular hours by the same rule: those of the
+   run, or its `regular_hours` where the kind is `extended`. Without
    a list it is on the last regular bar of every day, also with early and late bars.
    After a comma a window is a session of its own and ends on schedule, also without
    a list. In a historical run a separate print at the scheduled close takes both
@@ -92,7 +93,8 @@ configuration**, not one-shot: it stays in effect until a caller passes
 
    A chart has early and late bars when the host sets its `session_kind` to `extended`, or
    once the run has shown one of them; a print at the close is neither. They run from the start
-   to the end of `extended_hours`, or from 04:00 to 20:00 local time without them. A request reads
+   to the end of `extended_hours`. Without them they take the run's own hours where these stand beside
+   `regular_hours`, else 04:00 to 20:00 local time. A request reads
    the facts of its own symbol. Hours past midnight or around the clock have no such bars.
 3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
    With a positive horizon, `last_bar_time` is exact when the horizon bar is in the
@@ -136,7 +138,9 @@ override. Both are true on the same bars if that day's supplied interval
 is 09:30 to 13:00 UTC. The override also applies to covered regular
 intraday bars in historical runs. It does not add dated intervals to
 `NativeRunSpec`, change the kernel's close or seal decisions or gap
-acceptance, or add missing bars.
+acceptance, or add missing bars. Nor does it move the bars of a chart that
+the run joins from shorter ones: a day that opens at another time needs its
+hours in `session_corrections` as well (@ref timeframes).
 
 With the tail flag off (`on == 0`, the default), the run keeps the ordinary
 historical batch semantics.
@@ -278,12 +282,12 @@ existed.
 
 `strategy_request_abort(s)` sets an atomic flag from any thread, consumed
 by the run in progress and cleared at `run()` entry (a no-op when idle),
-checked at the top of every batch path and stream input loop.
+checked at the top of every batch path and stream input loop. A request that comes while the script calculates counts behind that calculation: what it closes at once and what it orders for its own close still trade.
 `strategy_last_run_status(s)` (an append-only status accessor) reports
 whether the handle is complete (`0`) or `NOT_COMPLETED` (`1`, for a failed
-or aborted run or a void setter failure); `-1` if `s` is `NULL`. A zero
+or aborted run, or a void setter failure outside a run or stream); `-1` if `s` is `NULL`. A zero
 status alone does not establish success, so read `strategy_get_last_error`
-and `strategy_get_last_error_code` after every start. The CTest row `test_live_flags_off_identity` pins
+and `strategy_get_last_error_code` after every setter and every start. The CTest row `test_live_flags_off_identity` pins
 **"abort before run → run completes"**: requesting an abort before a run
 starts must not prevent that run from completing, since the flag is
 cleared fresh at `run()` entry.
@@ -291,8 +295,8 @@ cleared fresh at `run()` entry.
 ## String lifetimes and id conventions {#live_surface_strings}
 
 `strategy_closed_trade_entry_id` / `_exit_id` / `_exit_comment` return
-pointers valid **until the next `run()` (or stream call) on this handle** —
-the same lifetime contract as `strategy_get_last_error`. `NULL` on a `NULL`
+pointers valid **until the next run or stream begins on this handle**, or the
+handle is freed. Further reads and stream calls leave them valid. `NULL` on a `NULL`
 handle or an out-of-range trade index.
 
 `strategy_closed_trade_exit_id` returns the exit name shown in the trade list:
@@ -348,6 +352,11 @@ covered lot, even when several lots share an entry ID. Its limit and stop
 appear together, or in a row each when a group has left them different units.
 A trailing stop shares the stop's place; the effective levels
 include the trail activation price when known.
+A program can read the rows in the notice of a fill, too. An order that has yet
+to trade at that price still has its row there, at its place in the queue.
+If the fill has reached a risk limit, the limit's close has a row behind them.
+Its `qty` is `NaN`: the account makes the close behind the last order of that
+price, for all that is held by then, and makes none if nothing is.
 
 For an exit, `quantity_intent_*` records the requested units, fraction or
 whole lot; `requested_partial` describes the request and
@@ -403,25 +412,19 @@ self-described by `strategy_pending_order_layout`, so an FFI consumer
 builds its struct from that table instead of a hand-typed copy —
 the mirror can grow (append-only) without breaking it.
 
-`strategy_pending_order_fill_qty` reports the opening quantity the book shows
-at the time of the read, after the market calls already made on this bar;
-a later fill can differ. The report is made before the fill and does not
-account for checks the fill makes at fill time against equity, price and margin
-(for example, an entry the account cannot afford in whole units). In those
-cases the fill can differ from the report. The report also does not model a
-margin-call surplus, the close quantity a reversal keeps when a margin call was
-booked after the script, a refused signal price, or other competing fills
-outside the market closes described below. An entry that names its own
-quantity, or a row whose request cannot be read (a row held in the source's
-shadow queue), is reported by the prior-cycle rule alone.
+`strategy_pending_order_fill_qty` reports what an entry or a plain order opens
+when it fills, as of the read: its units less those that cover the other side.
+A market order covers the position that it meets at its turn. The buys trade
+first, then the sells, each side in the order of the queue, and a waiting market
+close takes its turn among them. An order with a limit or a stop price covers
+the position after the market calls already made on this bar. `close_only` is 1
+when nothing is left to open. An order in an OCA group is reported alike. The
+function's comment in `include/pineforge/pineforge.h` gives examples.
 
-For a `strategy.order` facing an opposite position, including an order in an
-OCA cancel group, `qty` is what remains to open after covering that position
-in the book. With `close_entries_rule = "ANY"`, the book applies a named close
-to its own lot first, then to other lots if needed.
-`close_only` is 1 when the planned fill has no opening leg. A remainder within
-the fill's quantity tolerance counts as flat.
-The plan does not predict other races with staged or conditional closes.
+The report is made before the fill, so the fill can differ: where it is checked
+against equity, price or margin (for example, an entry the account cannot afford
+in whole units), where a margin call or the close of a risk limit comes in
+between, and where an order or an exit with a price trades before this one.
 
 ## Evidence {#live_surface_evidence}
 

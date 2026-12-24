@@ -5,7 +5,6 @@
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 #include "id_table_cache_workload.hpp"
-#include "standalone_tree_slab.hpp"
 
 #include <algorithm>
 #include <csignal>
@@ -259,7 +258,7 @@ void bypass_ignores_tags() {
     path.read(0, &actual, 1, false);
     require(actual == expected && reads.finish()[sc412::ids].read_requests == 1
             && global_allocation::allocations == allocations,
-            "arena/slab bypass neither probes existing tags nor allocates a cache");
+            "arena bypass neither probes existing tags nor allocates a cache");
 }
 void backend_reads(Tree& tree, Minima& minima, Cycles& cycles) {
     const auto at = tree.insert("id", 17).first;
@@ -269,23 +268,9 @@ void backend_reads(Tree& tree, Minima& minima, Cycles& cycles) {
     for (int n = 0; n < 32; ++n)
         require(tree.get(at) == 17 && minima.lookup("id", "from") == 23
                 && cycles.lookup("exit\x1f" "id") == -31,
-                "slab/arena key read returns all original bytes");
+                "arena key read returns all original bytes");
     require(global_allocation::allocations == allocations,
-            "slab/arena reads allocate neither shared cache nor transfer storage");
-}
-void slab_bypass() {
-    ScratchManifest manifest;
-    manifest.U = manifest.K_e = manifest.K_c = 4;
-    manifest.B_U = manifest.B_e = manifest.B_c = 64;
-    auto slab = std::make_shared<cohort_fixture::TreeSlab>(manifest);
-    Tree tree(Policy{257, 32});
-    Minima minima(Policy{257, 32});
-    Cycles cycles(Policy{257, 32});
-    tree.bind_scratch(slab, ScratchResource::cohort);
-    minima.bind_scratch_tables(slab, ScratchResource::erased_data, ScratchResource::erased_index);
-    cycles.bind_scratch_tables(slab, ScratchResource::consumed_data, ScratchResource::consumed_index);
-    backend_reads(tree, minima, cycles);
-    require(tree.bounded_cohorts() && descriptor(tree) == -1, "bounded slab remains its own backend");
+            "arena reads allocate neither shared cache nor transfer storage");
 }
 struct Arena {
     int fd = -1;
@@ -708,7 +693,7 @@ int main() {
         allocation_bypass({512, 32}, 0); // Larger shared block fails.
         allocation_bypass({8192, 32}, 1); // Shared block succeeds; wide workspace fails.
         bypass_ignores_tags();
-        slab_bypass(); arena_bypass(false); arena_bypass(true);
+        arena_bypass(false); arena_bypass(true);
         capacity_sweep();
         nonlocal_cold_probes();
         cold_route_errors();

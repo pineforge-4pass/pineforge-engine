@@ -91,10 +91,13 @@ void Output::wait_writable() {
     if (ready.revents & (POLLERR | POLLHUP)) io_error("stream peer closed", EPIPE);
 }
 
+// A file that no name leads to is gone with the program that holds it open. Nobody can miss
+// it after that, so it goes through the page cache and no write waits for the disk.
 void Output::uncached() {
     struct stat info{};
     if (::fstat(descriptor, &info) != 0) io_error("stat failed", errno);
     if (!S_ISREG(info.st_mode)) io_error("requires a disk-backed regular file", EINVAL);
+    nameless = info.st_nlink == 0;
 #if defined(__linux__)
     struct statfs filesystem{};
     if (::fstatfs(descriptor, &filesystem) != 0) io_error("filesystem query failed", errno);
@@ -103,12 +106,15 @@ void Output::uncached() {
         if (detail::work_files_in_memory()) return;
         io_error("requires disk backing, not tmpfs or ramfs", EINVAL);
     }
+    if (nameless) return;
     const int flags = ::fcntl(descriptor, F_GETFL);
     if (flags < 0 || ::fcntl(descriptor, F_SETFL, flags | O_DIRECT) < 0)
         io_error("uncached I/O setup failed", errno);
 #elif defined(__APPLE__)
+    if (nameless) return;
     if (::fcntl(descriptor, F_NOCACHE, 1) < 0) io_error("uncached I/O setup failed", errno);
 #else
+    if (nameless) return;
     io_error("uncached I/O is unavailable", ENOTSUP);
 #endif
 }
@@ -130,7 +136,8 @@ void Output::put(std::string_view bytes, bool hashed) {
 
 void Output::flush() {
     if (!used) return;
-    const auto aligned = (used + io_alignment - 1) & ~(io_alignment - 1);
+    // Only direct I/O asks for whole blocks.
+    const auto aligned = nameless ? used : (used + io_alignment - 1) & ~(io_alignment - 1);
     std::memset(buffer + used, 0, aligned - used);
     std::size_t written = 0;
     const auto extent = borrowed ? used : admit(aligned);
@@ -156,17 +163,19 @@ void Output::flush() {
         used = 0;
         return;
     }
-    if (::ftruncate(descriptor, offset + used) != 0) io_error("truncate failed", errno);
-    // Direct I/O bypasses data cache; a returned pwrite has released the
-    // window, so reuse needs no sync. No buffered fallback or eviction.
-    unsynced = true;
+    if (!nameless) {
+        if (::ftruncate(descriptor, offset + used) != 0) io_error("truncate failed", errno);
+        // Direct I/O bypasses data cache; a returned pwrite has released the
+        // window, so reuse needs no sync. No buffered fallback or eviction.
+        unsynced = true;
+    }
     if (used == io_window) { offset += used; used = 0; }
     // Keep a partial window for an aligned rewrite on the next append;
     // padding never appears inside the logical stream.
 }
 
-// One fdatasync (fsync on other systems) makes every written window and the
-// file size durable; write_trailer and abandon call it before they return.
+// One fdatasync (fsync on other systems) makes every written window and the size
+// of a file with a name durable; write_trailer and abandon call it before they return.
 void Output::synchronize() {
     if (!unsynced) return;
     int status;

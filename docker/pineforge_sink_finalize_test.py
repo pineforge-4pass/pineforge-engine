@@ -186,6 +186,7 @@ sys.path.insert(0, str(DOCKER.parent / "tests"))
 import pf_sink
 import pineforge_sink_finalize as finalizer
 import test_run_json_sink as fixtures
+from kept_pages import on_one_processor
 
 
 def trade(number=1):
@@ -1404,9 +1405,10 @@ def measure_stream_rss(tmp_path, stdout_mode, record_property, capfd, *,
                 command.append(str(launcher))
                 if not retain_big:
                     command.append("none")
-            result = subprocess.run(
-                command,
-                stdin=subprocess.DEVNULL, capture_output=True, cwd=tmp_path)
+            with on_one_processor():  # the probe's child stays there, too
+                result = subprocess.run(
+                    command,
+                    stdin=subprocess.DEVNULL, capture_output=True, cwd=tmp_path)
             assert result.returncode == 0, (
                 f"rss probe '{sample}' pair={pair_number} failed "
                 f"(rc={result.returncode}): {result.stderr.decode()}")

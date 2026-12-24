@@ -64,8 +64,8 @@ the host used the jailed profile and native arena admission succeeded;
 unjailed runs report `false` even with an attached arena.
 
 In the jailed profile, `--limit-live-order-ids N` sets an optional maximum
-for simultaneously active order IDs. Zero removes the separate live-ID
-limit; the historical ID count and byte budgets still apply. To keep the
+for simultaneously active order IDs. Zero removes
+this limit. To keep the
 former live limit, pass `--limit-live-order-ids 4096`. Passing this option,
 including zero, requires a strategy library that exports
 `strategy_set_scratch_live_order_ids_limit_v1`. Omitting it uses the library's
@@ -91,14 +91,29 @@ sizes keep six significant digits and can differ from the chart. Give the
 instrument's step in the `--syminfo` JSON file, for example `{"mincontract":0.001}`
 or `{"mincontract":1}` for whole units. An explicit `qty_step` takes precedence.
 
+`symbol_facts_by_default` appears once if a Pine run uses any symbol defaults.
+`args.facts` names only the missing facts and their values, and `args.hint` says
+how to give them. For example,
+`{"session":"24x7","mintick":0.01}` means the run used round-the-clock hours
+and a price step of 0.01. Give `session`, `timezone`, `mintick`, `pointvalue`
+and `currency` in the `--syminfo` JSON file. An explicit default counts too.
+For the price step you can also give `pricescale` and `minmove` together or
+a `variable_tick_size` table.
+
 `bars_outside_named_hours` appears once if an intraday chart bar opens
 outside the session on a trading day. `args.session` gives the hours the
 run used. A chart with bars before the open or after the close gives
 `session` in the `--syminfo` JSON file the hours the chart covers and sets
 `session_kind` to `extended`, for example
-`{"session":"0400-2000","session_kind":"extended"}`: a day then begins with
-the first early bar, and early and late bars count in a requested daily
-value. Setting `extended_hours` alone does not do this.
+`{"session":"0400-2000","session_kind":"extended","regular_hours":"0930-1600"}`:
+a day then begins with the first early bar. A requested day, week or month and
+`session.ismarket` go by the `regular_hours`, as do `session.ispremarket`,
+`session.ispostmarket`, `session.isfirstbar_regular` and
+`session.islastbar_regular`. Without them every bar counts as a regular one.
+Setting `extended_hours` alone does not do this.
+A chart of days, weeks or months that is joined from shorter bars leaves out the bars
+outside the session. The warning then also has `args.bars`, how many of them there were,
+and `args.hint`. With `session_kind` `extended` the chart holds every bar.
 
 The marker records the checked host profile and successful native admission.
 It is not independent OS jail proof or a fresh backend query at report time;
@@ -605,7 +620,8 @@ with other hours. For a US share over November and December 2025:
 ```
 
 Give both lists for all of the run, or neither. Without a list a day ends with
-its last bar; on the types `"crypto"`, `"forex"` and `"cfd"` a day that stops early
+its last bar; on the types `"crypto"`, `"forex"` and `"cfd"`, and in hours without a
+close between two days, such as `1700-1700`, a day that stops early
 shows its daily value with the first bar of the next trading day instead.
 A list is a timetable: the days that it names end at their own
 time, and all others at the usual one. A short day that the list leaves out
@@ -1174,9 +1190,24 @@ read-only mounts; the image performs no network I/O at run time.
       "max_runup":    846.48,
       "max_drawdown": 17.42
     }
-  ]
+  ],
+  "diagnostics": {
+    "warnings": [
+      {
+        "code": "symbol_facts_by_default",
+        "args": {
+          "facts": {"session": "24x7", "timezone": "UTC", "mintick": 0.01, "pointvalue": 1, "currency": "USD"},
+          "hint":  "give them in the --syminfo file, or before the run with the strategy_set_syminfo functions"
+        }
+      }
+    ]
+  }
 }
 ```
+
+This run was given a strategy and a price file and nothing else. So it warns that it
+took the facts of the symbol by default. Name them (`PINEFORGE_SYMINFO`), and the
+warning is gone.
 
 ## Backtest fingerprint
 

@@ -64,8 +64,7 @@ void check_windows(const no::WorkingRequestCore& core, std::size_t bytes) {
             "missing event or cancellation measurements");
     for (const auto& peak : {peaks.accounts, peaks.drivers, peaks.notifications,
             peaks.seeds, peaks.due,
-            peaks.provenance, peaks.named, peaks.all,
-            peaks.candidates, peaks.series,
+            peaks.provenance, peaks.named, peaks.all, peaks.series,
             peaks.feeds, peaks.projection, peaks.ranges, peaks.warnings}) {
         if (peak.rows)
             require(peak.width && peak.rows <= std::max<std::size_t>(1, bytes / peak.width),

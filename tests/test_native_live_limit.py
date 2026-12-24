@@ -22,7 +22,7 @@ import tempfile
 import threading
 import time
 
-from kept_pages import compares_memory
+from kept_pages import compares_memory, on_one_processor
 from test_batch_process_memory import STARTER
 from test_native_live_memory import (
     MIB, MINUTE, START, bar_input, clean, command, counted, history, peak, rows, turns)
@@ -102,8 +102,9 @@ def finished(line, work, inputs, settings=()):
     feed.write_text("".join(inputs), encoding="ascii")
     with feed.open("rb") as source, tempfile.TemporaryFile() as output, \
             tempfile.TemporaryFile() as errors:
-        subprocess.run(watched(line, end), stdin=source, stdout=output, stderr=errors,
-                       env=clean(dict(settings)), check=True)
+        with on_one_processor():
+            subprocess.run(watched(line, end), stdin=source, stdout=output, stderr=errors,
+                           env=clean(dict(settings)), check=True)
         output.seek(0)
         errors.seek(0)
         code, used = seen(end)
@@ -116,8 +117,9 @@ class Run:
 
     def __init__(self, line, settings=()):
         self.errors = tempfile.TemporaryFile()
-        self.child = subprocess.Popen(line, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                      stderr=self.errors, env=clean(dict(settings)))
+        with on_one_processor():
+            self.child = subprocess.Popen(line, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                          stderr=self.errors, env=clean(dict(settings)))
 
     def __enter__(self):
         return self

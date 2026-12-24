@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -106,6 +107,14 @@ uint64_t BacktestEngine::stream_state_hash() const {
         integer(state.eval_partial_count); bar_hash(state.current_bar);
         bar_hash(state.aggregator.current());
         integer(state.aggregator.has_pending_partial());
+    }
+    // The requests that a program makes while it runs, with all that they keep. Without them
+    // nobody would see that one came back wrong in a run that was loaded.
+    if (runtime_contexts().history_enabled()) {
+        std::optional<uint64_t> requests;
+        NativeExecutionConsumer::bound(*this).within_run(const_cast<BacktestEngine&>(*this),
+            [&] { requests = runtime_contexts().state_number(); });
+        if (requests) integer(*requests);
     }
     return hash;
 }

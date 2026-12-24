@@ -105,6 +105,8 @@ struct Book : Machine {
 // "The distance that a limit needs is counted in ticks from the level's tick." That is 99.50.
 // "A trail's best price takes its nearest tick with `HalfUp` and the next one on its favourable
 // side with `Directional`." 102.10 is 102.00 there, or 102.25. The stop lies 0.50 behind it.
+// "With `order_rules.trail_meets_at_best` the best price is the price itself, and only the stop
+// goes to a tick." 0.50 behind 102.10 is 101.60, and as a sale's stop that is 101.50 in both.
 // "A print counts at its nearest tick with `HalfUp`, and with `Directional` at the next one up or
 // down, as its order needs." 100.375 lies halfway and is 100.50, and so is all beyond 100.25.
 void where_a_level_counts() {
@@ -114,14 +116,14 @@ void where_a_level_counts() {
     struct Row {
         const char* way;
         TickGrid levels;
-        Edge stop, limit, start, trail;
+        Edge stop, limit, start, trail, trail_as_it_is;
     };
     const Row rows[] = {
-        {"as written", {}, {100.29, 100.30}, {99.66, 99.65}, {101.09, 101.10}, {101.61, 101.60}},
+        {"as written", {}, {100.29, 100.30}, {99.66, 99.65}, {101.09, 101.10}, {101.61, 101.60}, {101.61, 101.60}},
         {"on the nearest tick", {0.25, true},
-         {100.37, 100.375}, {99.625, 99.62}, {101.12, 101.125}, {101.625, 101.62}},
+         {100.37, 100.375}, {99.625, 99.62}, {101.12, 101.125}, {101.625, 101.62}, {101.625, 101.62}},
         {"on the tick that it asks for", {0.25, false},
-         {100.25, 100.26}, {99.75, 99.74}, {101.00, 101.01}, {102.00, 101.99}}};
+         {100.25, 100.26}, {99.75, 99.74}, {101.00, 101.01}, {102.00, 101.99}, {101.75, 101.74}}};
     for (const Row& row : rows) {
         Market market{1, 0, 0, 0.25};
         market.levels = row.levels;
@@ -141,17 +143,21 @@ void where_a_level_counts() {
         };
         play({Price::Stop, 100.30}, [&](Book&, auto&& trades) { counts("a stop", row.stop, trades); });
         play({Price::Limit, 99.90}, [&](Book&, auto&& trades) { counts("a limit", row.limit, trades); });
-        play({}, [&](Book& book, auto&& trades) {
-            book.jump(100);
-            book.start();
-            book.place_price({"trail", "trail"}, Side::Sell, {Price::Trail, 101.10, 0.50}, 0, Scope{}, true);
-            counts("a trail's start", row.start, [&](double print) {
-                book.point(print);
-                return !book.orders().empty() && book.orders().front().armed;
+        for (const bool as_it_is : {false, true}) {
+            market.trail_meets_at_best = as_it_is;
+            play({}, [&](Book& book, auto&& trades) {
+                book.jump(100);
+                book.start();
+                book.place_price({"trail", "trail"}, Side::Sell, {Price::Trail, 101.10, 0.50}, 0, Scope{}, true);
+                counts("a trail's start", row.start, [&](double print) {
+                    book.point(print);
+                    return !book.orders().empty() && book.orders().front().armed;
+                });
+                book.point(102.10);
+                if (as_it_is) counts("the stop behind a best price that is no tick", row.trail_as_it_is, trades);
+                else counts("a trail's stop", row.trail, trades);
             });
-            book.point(102.10);
-            counts("a trail's stop", row.trail, trades);
-        });
+        }
     }
 }
 

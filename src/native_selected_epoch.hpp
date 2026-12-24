@@ -11,10 +11,12 @@ inline namespace selected_window_plan_v1 {
 
 // A selected batch already owns its inputs. Count its callbacks using the
 // admitted start for pre-roll, without requiring a grid-aligned feed plan.
-// The days off and short days of `symbol` can end the last one, as in the run.
+// The days off and short days of `symbol` can end the last one, as in the run, and a list of all
+// `trading_days` can open a week or a month later.
 SelectedRetainedCount count_selected_batch(const Bar* rows, std::size_t count,
                                             const SelectedRetainedRequest& request,
-                                            const SymInfo* symbol = nullptr);
+                                            const SymInfo* symbol = nullptr,
+                                            const SessionDates* trading_days = nullptr);
 
 }  // inline namespace selected_window_plan_v1
 

@@ -37,8 +37,6 @@ struct GapHost final : Host {
         calculations_at_next = calculations;
         trades_at_next = closed_trade_count();
     }
-
-    NativeExecutionConsumer& consumer() { return as_native_consumer(execution_consumer()); }
 };
 
 void gap(bool replay) {
@@ -55,24 +53,6 @@ void gap(bool replay) {
     REQUIRE(host.stream_begin(&warmup, 1, "1", "1"));
 
     if (replay) {
-        using namespace native_calc;
-        const Event trace[] = {{EventKind::WarmupBar, T},
-                               {EventKind::Tick, old_prints[0].timestamp},
-                               {EventKind::Tick, old_prints[1].timestamp},
-                               {EventKind::Tick, next_prints[0].timestamp},
-                               {EventKind::Tick, next_prints[1].timestamp},
-                               {EventKind::AdvanceTime, next_open + minute}};
-        host.consumer().calc_group_enable();
-        const auto plan = host.consumer().calc_schedule_apply(kCadenceBarClose, trace, 6);
-        REQUIRE(plan.status == native_calc::Status::Ok);
-        // Source: derived: rules :224, warmup + O + N = three closes and no gap calculations.
-        CHECK(plan.count == 3);
-        // Source: derived: rules :224, keys 0, 1, 2 for the three real bars.
-        CHECK(plan.after.last_bar_key == 2);
-        // Source: derived: rules :224, O (key 1) is confirmed by N's first delivery (event index 3).
-        CHECK(plan.points.size() == 3 && plan.points[1].event_index == 3
-              && plan.points[1].bar_key == 1 && plan.points[1].phase == native_calc::Phase::Pre
-              && plan.points[1].finality == Finality::Confirmed);
         REQUIRE(host.stream_push_ticks(old_prints, 2));
     } else {
         for (const auto& tick : old_prints) REQUIRE(host.stream_push_tick(tick));

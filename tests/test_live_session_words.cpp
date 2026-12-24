@@ -27,17 +27,18 @@ void append(std::vector<Bar>& bars, Stamp start, Stamp end) {
 // Both runs see the very same bars. At a pause the host says that nothing
 // traded up to the next opening, without making a bar for the quiet time.
 template<class Reader>
-bool play(Reader& reader, const std::vector<Bar>& bars, std::size_t warmup, Stamp resume) {
+bool play(Reader& reader, const std::vector<Bar>& bars, std::size_t warmup, Stamp resume,
+          const char* chart = "15") {
     bool ok = reader.set_syminfo_string("tickerid", "TEST:LIGHT");
     if (ok && warmup) {
-        ok = reader.stream_begin(bars.data(), static_cast<int>(warmup), "15", "15");
+        ok = reader.stream_begin(bars.data(), static_cast<int>(warmup), "15", chart);
         for (auto i = warmup; ok && i < bars.size(); ++i) {
             if (bars[i].timestamp == resume) ok = reader.stream_advance_time(resume);
             if (ok) ok = reader.stream_push_bar(bars[i]);
         }
         ok = ok && reader.stream_end(false);
     } else if (ok) {
-        reader.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+        reader.run(bars.data(), static_cast<int>(bars.size()), "15", chart);
         ok = !reader.last_run_status();
     }
     const auto& rows = reader.rows;
@@ -57,39 +58,49 @@ bool play(Reader& reader, const std::vector<Bar>& bars, std::size_t warmup, Stam
     return true;
 }
 
-constexpr const char* frames[]{"15", "60"};
-
-struct Requests final : source::PineStrategyHost {
-    struct Reading {
-        Stamp open = 0;
-        std::string flags;
-    };
-    struct Row {
-        Stamp time;
-        std::array<Reading, 4> shown;
-    };
-    std::vector<Row> rows;
-    std::array<Reading, 4> shown{};
-    std::array<std::optional<source::PineRuntimeSecurityCursor>, 2> cursors;
-
-    Requests() {
+struct Words : source::PineStrategyHost {
+    Words() {
         attach_pine_execution_adapter();
         configure_pine_strategy(source::PineStrategyConfig{});
         set_syminfo_timezone("UTC");
         set_syminfo_session("0900-1600");
     }
+    // Whether the bar at hand is the first and the last one, then both for the regular hours. Then
+    // the opening of the bar before it, as time("", 1) names it.
+    std::string words(const Bar& bar) {
+        std::string text;
+        for (bool flag : {bool(session_isfirstbar_), bool(session_islastbar_),
+                          bool(session_isfirstbar_regular_), bool(session_islastbar_regular_)})
+            text += flag ? '1' : '0';
+        return words(text, pine_time_offset(bar.timestamp, 1, "", "", "", 0, false));
+    }
+    static std::string words(const std::string& flags, Stamp before) {
+        return flags + " behind " + std::to_string(before);
+    }
+};
+
+constexpr const char* frames[]{"15", "60"};
+
+struct Requests final : Words {
+    struct Reading {
+        Stamp open = 0;
+        std::string words;
+    };
+    struct Row {
+        Stamp time;
+        std::array<Reading, 5> shown;  // two registered requests, two made at run time, the chart
+    };
+    std::vector<Row> rows;
+    std::array<Reading, 5> shown{};
+    std::array<std::optional<source::PineRuntimeSecurityCursor>, 2> cursors;
+
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         for (int i = 0; i < 2; ++i)
             register_security_eval(i, frames[i], input_tf_, false, false);
     }
     void evaluate_security(int id, const Bar& bar, bool complete) override {
-        if (!complete) return;
-        std::string flags;
-        for (bool flag : {bool(session_isfirstbar_), bool(session_islastbar_),
-                          bool(session_isfirstbar_regular_), bool(session_islastbar_regular_)})
-            flags += flag ? '1' : '0';
-        shown[id] = {bar.timestamp, flags};
+        if (complete) shown[id] = {bar.timestamp, words(bar)};
     }
     void on_source_bar(const Bar& bar) override {
         const auto index = static_cast<std::uint64_t>(rows.size());
@@ -101,6 +112,7 @@ struct Requests final : source::PineStrategyHost {
                 evaluate_security(i + 2, requested, complete);
             }, [] {});
         }
+        shown[4] = {bar.timestamp, words(bar)};
         rows.push_back({bar.timestamp, shown});
     }
 };
@@ -117,10 +129,11 @@ bool late_open() {
     if (!play(history, bars, 0, late) || !play(live, bars, warmup, late)) return false;
     bool ok = true;
     for (std::size_t site = 0; site < history.shown.size(); ++site) {
-        const char* kind = site < 2 ? "registered" : "runtime";
-        // Both requests start at 11:00. Without lookahead the hourly bar
-        // first appears at the close of its fourth quarter hour.
+        const char* kind = site < 2 ? "registered" : site < 4 ? "runtime" : "chart";
+        // All of them start at 11:00, behind the last bar of the day before. Without lookahead
+        // the hourly bar first appears at the close of its fourth quarter hour.
         const auto first = warmup + (site % 2 ? 3 : 0);
+        const auto opens = Words::words("1010", at(2, 16) - (site % 2 ? 4 * step : step));
         for (std::size_t i = 0; i < bars.size(); ++i) {
             const auto& want = history.rows[i].shown[site];
             const auto& got = live.rows[i].shown[site];
@@ -131,15 +144,58 @@ bool late_open() {
                 return false;
             }
             // The first print opens both sessions and ends neither.
-            if (want.flags == got.flags && (i != first || want.flags == "1010")) continue;
+            if (want.words == got.words && (i != first || want.words == opens)) continue;
             std::cerr << "FAIL " << kind << ' ' << frames[site % 2] << " at " << bars[i].timestamp
-                      << ": first/last and regular first/last, history " << want.flags << ", live "
-                      << got.flags << (i == first ? ", expected 1010" : "") << '\n';
+                      << ": first/last, regular first/last and the bar before, history " << want.words
+                      << ", live " << got.words << (i == first ? ", expected " + opens : "") << '\n';
             ok = false;
             break;
         }
     }
     return ok;
+}
+
+// request.security_lower_tf. The elements of a chart bar come one after the other, once it is over.
+struct Elements final : Words {
+    struct Row {
+        Stamp time;
+        std::string words;
+    };
+    std::vector<Row> rows;
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_lower_tf_eval(0, "15", input_tf_);
+    }
+    void evaluate_security(int, const Bar& bar, bool) override { rows.push_back({bar.timestamp, words(bar)}); }
+    void on_source_bar(const Bar&) override {}
+};
+
+// Two weeks on a weekly chart, the second one live. Its Tuesday begins at 11:00, inside a chart bar.
+bool late_element() {
+    std::vector<Bar> bars;
+    const auto late = at(8, 11);
+    std::size_t warmup = 0;
+    for (int date = 0; date < 12; ++date) {
+        if (date == 7) warmup = bars.size();
+        if (date % 7 < 5) append(bars, date == 8 ? late : at(date, 9), at(date, 16));
+    }
+
+    Elements history, live;
+    if (!play(history, bars, 0, late, "W") || !play(live, bars, warmup, late, "W")) return false;
+    for (std::size_t i = 0; i < bars.size(); ++i) {
+        const auto time = bars[i].timestamp;
+        const bool first = time == late || time % day == at(0, 9) % day;
+        const bool last = (time + step) % day == at(0, 16) % day;
+        const auto want = Words::words(first ? "1010" : last ? "0101" : "0000",
+                                       i ? bars[i - 1].timestamp : na<Stamp>());
+        const auto &before = history.rows[i].words, &got = live.rows[i].words;
+        if (before == want && got == want) continue;
+        std::cerr << "FAIL element " << time << " on a weekly chart: first/last, regular first/last and the "
+                  << "bar before, history " << before << ", live " << got << ", expected " << want << '\n';
+        return false;
+    }
+    return true;
 }
 
 struct Nights final : source::PineStrategyHost {
@@ -219,6 +275,7 @@ bool listed_day_off() {
 
 int main() {
     bool ok = late_open();
+    ok &= late_element();
     ok &= listed_day_off();
     return ok ? 0 : 1;
 }

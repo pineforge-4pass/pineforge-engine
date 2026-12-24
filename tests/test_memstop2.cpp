@@ -2,9 +2,6 @@
 #include "../src/engine_settlement_stage.hpp"
 #include "command_scratch_cache_run_fixture.hpp"
 #include <pineforge/native_toolkit.hpp>
-#if __has_include("../src/native_query_snapshot.hpp")
-#include "../src/native_query_snapshot.hpp"
-#endif
 
 #include <array>
 #include <cstring>
@@ -97,41 +94,6 @@ void feed_table() {
     }
 }
 
-void query_snapshots() {
-    constexpr std::size_t count = 1000, budget = 32;
-    const std::string name(500, 'x');
-#if __has_include("../src/native_query_snapshot.hpp")
-    using Snapshot = detail::NativeQuerySnapshot<pf_native_working_v1>;
-    const auto capture = [&](std::size_t bytes) {
-        Snapshot snapshot;
-        snapshot.capture(bytes, [&](auto emit) {
-            for (std::size_t i = 0; i < count; ++i) {
-                pf_native_working_v1 row{};
-                row.incarnation = i;
-                const auto comment = std::to_string(i);
-                emit(row, name, comment);
-            }
-        }, &pf_native_working_v1::label, &pf_native_working_v1::comment);
-        return snapshot;
-    };
-    const auto a = capture(budget), b = capture(4 * 1024 * 1024);
-    // xnat-383/387: the combined row and string allowance also covers empty caches.
-    require(a.resident_bytes() <= budget && a.size() == count && a.size() == b.size(),
-            "query snapshot charge");
-    const char* first = a[0].label;
-    for (auto i = count; i-- > 0;) {
-        // D4: indexed reads preserve all projected fields and pointer lifetimes.
-        require(a[i].incarnation == b[i].incarnation && !std::strcmp(a[i].label, b[i].label)
-                && !std::strcmp(a[i].comment, b[i].comment) && first == name, "snapshot copy");
-    }
-#else
-    std::vector<NativeOpenLot> lots(count);
-    for (auto& lot : lots) lot.entry_label = name;
-    // xnat-387: the base C cache keeps an owning row per lot.
-    require(lots.capacity() * sizeof(NativeOpenLot) <= budget, "query snapshot charge");
-#endif
-}
-
 template<class View, class Visit>
 auto walk(View v, Visit visit, int) -> decltype(v.visit(visit)) {
     return v.visit(visit);
@@ -204,7 +166,6 @@ void key_chunks() {
 
 void profit_rows() {
     constexpr std::size_t count = 4097, budget = 16;
-#if __has_include("../src/native_query_snapshot.hpp")
     NativePrecommitView view;
     NativeCurrentExecutionPreview query;
     detail::ScratchArray<double> a;
@@ -221,12 +182,6 @@ void profit_rows() {
     require(view.closed_row_pnl.capacity() == 0 && a.resident_bytes() <= budget
             && !std::memcmp(a.data(), query.closed_row_pnl.data(), count * sizeof(double)),
             "profit span");
-#else
-    NativePrecommitView view;
-    view.closed_row_pnl.resize(count);
-    // xnat-650: the original reusable profit vector retains all rows.
-    require(view.closed_row_pnl.capacity() * sizeof(double) <= budget, "profit span");
-#endif
 }
 
 template<class H>
@@ -625,7 +580,7 @@ void journal_members() {
 
 int main() {
     const struct Case { const char* name; void (*run)(); } cases[] = {
-        {"feed_table", feed_table}, {"query_snapshots", query_snapshots},
+        {"feed_table", feed_table},
         {"spanning_payload", spanning_payload}, {"journal_members", journal_members},
         {"book_walks", book_walks}, {"key_chunks", key_chunks}, {"profit_rows", profit_rows},
         {"shared_spec", shared_spec}, {"event_suffix", event_suffix},

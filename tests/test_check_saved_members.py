@@ -88,8 +88,8 @@ class Desk : public om::Machine, Listener { int pending_ = 0; };
 }
 namespace pineforge { namespace detail { class Motor { int turns_; }; }
 inline namespace engine_script_run_v23 {
-class Engine { double price_, room_[2]; void (*free_)(void*) noexcept = nullptr; int used_; Engine& self_;
-               std::unique_ptr<detail::Motor> motor_; };
+class Part { std::unique_ptr<detail::Motor> motor_; };
+class Engine : public Part { double price_, room_[2]; void (*free_)(void*) noexcept = nullptr; int used_; Engine& self_; };
 class Nobody { int asks_for_it_; };
 struct Other { int told_; };
 Other::Other() try : told_(1) {} catch (...) { throw; }

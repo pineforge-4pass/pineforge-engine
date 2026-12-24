@@ -4,7 +4,6 @@
 // with scratch storage in 3.8:902-909 and selected observations in 3.6:745-773.
 // Existing array entry points in metrics.hpp remain unchanged.
 #include <pineforge/metrics.hpp>
-#include <pineforge/report_pages.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -166,33 +165,6 @@ pf_equity_stats_t compute_equity_stats(
     std::int64_t bars_in_market, double net_profit,
     std::int64_t observation_count, const EquityExtremes* path,
     const double* closing_equity, const FirstFill* fill = nullptr);
-
-// Report-point provider overloads: declarations only.
-// FULL/STREAMED can reread captured final points in the same two ordered
-// walks through visit()/bounded pages. n counts points, observation_count
-// counts observations (selected M+1 points, M observations). Preserve every
-// formula, float operation grouping, calendar/NaN guard and presented value.
-// Source/read failures propagate; never adapt by materializing an array.
-//
-// F3: SUMMARY_ONLY does not create a captured provider or a private curve tape.
-// These overloads only read captured points; they never dispatch a replay.
-// When a second pass is needed:
-// The host runs EquityMetricsSecondPass and calls install_equity_ratio_result().
-// Until then, reports carry NaN Sharpe/Sortino ratios, monthly and per-bar.
-// BacktestEngine::equity_summary_ratios_ready() is false until installation.
-// A host that never runs that pass must not present those four ratio fields.
-// Release the non-recursive timezone guard before execution dispatch.
-pf_equity_stats_t compute_equity_stats(
-    const report::EquityPointSourceV1& curve, std::int64_t n,
-    double initial_capital, const std::string& chart_tz,
-    double first_open, double last_close, std::int64_t bars_in_market,
-    double net_profit);
-
-pf_equity_stats_t compute_equity_stats(
-    const report::EquityPointSourceV1& curve, std::int64_t n,
-    double initial_capital, const std::string& chart_tz,
-    double first_open, double last_close, std::int64_t bars_in_market,
-    double net_profit, std::int64_t observation_count);
 
 } // namespace metrics
 } // namespace pineforge

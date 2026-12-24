@@ -7,7 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from test_run_json_sink_summary import *  # noqa: F401,F403,E402
 
 
-def test_paid_open_entry_summary():
+@pytest.mark.parametrize("counted", [1, 2])  # by the engine's totals: a native run can have the open one count, too
+def test_paid_open_entry_summary(counted):
     from types import SimpleNamespace
 
     report = run_json.ReportC()
@@ -17,15 +18,15 @@ def test_paid_open_entry_summary():
     rows[1].entry_commission = 1.0
     report.trades, report.trades_len, report.total_trades = rows, 2, 2
     report.net_profit = 5.0
-    report.metrics.all.num_trades = 1
+    report.metrics.all.num_trades = counted
     array = run_json.build_report_dict(report, Path("case.csv"), 2, 0, 60000, 0, {}, {})
-    summary = run_json.ReportSinkSummaryC(count_t=2, wins=1, complete=1)
+    summary = run_json.ReportSinkSummaryC(count_t=2, wins=counted, complete=1)
     summary.open_count = 1
     sink = SimpleNamespace(fd_mode=True, counts={"T": 2}, summary=summary)
     for result in (array["summary"], run_json._sink_summary(report, sink)):
-        assert result["total_trades"] == result["wins"] == 1
+        assert result["total_trades"] == result["wins"] == counted
         assert result["losses"] == 0 and result["win_rate_pct"] == 100
-        assert result["net_pnl"] == result["avg_trade"] == 5
+        assert result["net_pnl"] == 5 and result["avg_trade"] == 5 / counted
 
 
 @pytest.mark.parametrize("route", ["array", "sink", "fd"])

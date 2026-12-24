@@ -117,18 +117,18 @@
 //   pine_engine_invariant(const char* english)
 //       -> engine_invariant {}
 //
-//   note_run_failure(BacktestEngine&, const char* entrypoint,
+//   note_run_failure(NativeStrategyHost&, const char* entrypoint,
 //                    const std::exception&)
 //       the generated wrapper's catch: writes "<entrypoint>: <what()>" (the
 //       text it writes today) with the exception's code;
-//   note_run_failure_unknown(BacktestEngine&, const char* entrypoint)
+//   note_run_failure_unknown(NativeStrategyHost&, const char* entrypoint)
 //       its catch (...): "<entrypoint>: unknown C++ exception",
 //       engine_unclassified_error;
-//   note_run_failure(BacktestEngine&, std::string text, RunFailureCode,
+//   note_run_failure(NativeStrategyHost&, std::string text, RunFailureCode,
 //                    const RunFailureArgs&)
 //       a latched setter refusal: setting_rejected with its entrypoint and
 //       reason;
-//   note_run_failure(BacktestEngine&, std::string text,
+//   note_run_failure(NativeStrategyHost&, std::string text,
 //                    const RunFailureValue&)
 //       the same refusal with the value its RunFailureInfo holds.
 //
@@ -167,7 +167,7 @@
 namespace pineforge {
 
 inline namespace engine_script_run_v23 {
-class BacktestEngine;
+class NativeStrategyHost;
 }
 class OwnedStorage;  // include/pineforge/owned_storage.hpp
 
@@ -351,27 +351,27 @@ public:
         : Base(what), RunFailureInfo(std::move(value)) {}
 };
 
-// The record beside BacktestEngine::last_error(): writes the text and the
+// The record beside NativeStrategyHost::last_error(): writes the text and the
 // code together, so they never disagree. Defined with the execution consumer
 // that stores the record (src/run_failure.cpp).
-void note_run_failure(BacktestEngine& engine, std::string text, RunFailureCode code,
+void note_run_failure(NativeStrategyHost& engine, std::string text, RunFailureCode code,
                       const RunFailureArgs& args = {});
 // The same for a literal text (preferred for one): taken by address.
-void note_run_failure(BacktestEngine& engine, const char* text, RunFailureCode code,
+void note_run_failure(NativeStrategyHost& engine, const char* text, RunFailureCode code,
                       const RunFailureArgs& args = {});
-void note_run_failure(BacktestEngine& engine, std::string text, const RunFailureValue& value);
-void note_run_failure(BacktestEngine& engine, const char* entrypoint,
+void note_run_failure(NativeStrategyHost& engine, std::string text, const RunFailureValue& value);
+void note_run_failure(NativeStrategyHost& engine, const char* entrypoint,
                       const std::exception& error);
-void note_run_failure_unknown(BacktestEngine& engine, const char* entrypoint);
-void clear_run_failure(BacktestEngine& engine) noexcept;
+void note_run_failure_unknown(NativeStrategyHost& engine, const char* entrypoint);
+void clear_run_failure(NativeStrategyHost& engine) noexcept;
 
 /// The getters' answers (strategy_get_last_error_code / _args): the stored code
 /// while its text is the engine's last error; engine_unclassified_error for a
 /// non-empty error no coded site wrote; "" when there is no failure.
-const char* run_failure_code_of(const BacktestEngine& engine) noexcept;
-const char* run_failure_args_of(const BacktestEngine& engine) noexcept;
+const char* run_failure_code_of(const NativeStrategyHost& engine) noexcept;
+const char* run_failure_args_of(const NativeStrategyHost& engine) noexcept;
 /// The recorded value under the same rule (none when there is no failure).
-RunFailureValue run_failure_value_of(const BacktestEngine& engine) noexcept;
+RunFailureValue run_failure_value_of(const NativeStrategyHost& engine) noexcept;
 
 // ---------------------------------------------------------------------------
 // The generated-code helpers (the codegen contract above; src/run_failure.cpp).

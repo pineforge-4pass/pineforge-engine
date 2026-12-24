@@ -137,9 +137,9 @@ def index_peak(keys: int) -> int:
 
 def fold_opened_segments(rows: int, record_bytes: int,
                         off_max: int = (1 << 63) - 1) -> int:
-    """Lazy IdPairFoldFile regions, id_pair_ordered_fold.hpp:59-89.
+    """Lazy regions of the removed ordered fold, whose allowance the bound keeps.
 
-    off_max is explicit for the existing reduced-offset fixture. Production
+    off_max is explicit for the reduced-offset test. Production
     uses signed 64-bit off_t. No per-record padding is added at a boundary.
     """
     rows = _integer(rows, "fold rows")
@@ -154,11 +154,11 @@ def fold_opened_segments(rows: int, record_bytes: int,
 def ordered_fold_bytes(keys: int, component_bytes: int) -> int:
     """Distinct-EVER joined keys, including tombstones and staged appends.
 
-    id_pair_ordered_fold.hpp:161-184 pins Leaf=136, Branch=2088 (including
-    its 2056-byte map), Snapshot=2096. Its binary splits reuse the old leaf
-    and add at most one leaf/branch per new key (:282-336). Thus leaves<=Q,
-    branches<=Q-1. Pivots strictly increase (:101-102); the joined key has
-    <=2L+1 bytes. The saved mutation path includes its final leaf (:247-258).
+    The fold is removed; the bound keeps its allowance: Leaf=136, Branch=2088
+    (including its 2056-byte map), Snapshot=2096. Its binary splits reused the
+    old leaf and added at most one leaf/branch per new key. Thus leaves<=Q,
+    branches<=Q-1. Pivots strictly increased; the joined key has
+    <=2L+1 bytes. The saved mutation path includes its final leaf.
     """
     keys = _integer(keys, "fold keys")
     component_bytes = _integer(component_bytes, "fold component bytes")

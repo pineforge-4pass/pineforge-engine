@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from kept_pages import compares_memory
+from kept_pages import compares_memory, on_one_processor
 
 START = 1_577_836_800_000
 MINUTE = 60_000
@@ -21,7 +21,8 @@ MIB = 1 << 20
 FLAG = "--memory-limit"
 VARIABLE = "PINEFORGE_MEMORY_LIMIT_BYTES"
 # The number docs/pages/memory-management.md gives its readers.
-SMALLEST = 437_888
+# expectation corrected: 437,888 -> 437,664, because the numbers of requests need no store any more.
+SMALLEST = 437_664
 # What one more bar of history and one more closed trade may add to the peak of
 # a start. A bar has 48 bytes. The engine makes its own copy of the history for
 # a Pine strategy, so both are there while such a run starts.
@@ -81,8 +82,9 @@ def live(command, inputs, settings):
     """The digest of every line of a run, and the most memory it had used when
     its last input was committed. A report line follows the commit."""
     with tempfile.TemporaryFile() as errors:
-        child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=errors, env=clean(settings))
+        with on_one_processor():
+            child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=errors, env=clean(settings))
         try:
             lines = []
             for text in inputs:

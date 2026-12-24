@@ -257,10 +257,7 @@ std::uint64_t request_places(const BacktestEngine& host) {
 void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts& parts) {
     const auto& host = *static_cast<const PineStrategyHost*>(owner);
     const auto sites = memory_sites(host, !one_calculation(host));
-    // Three lists of past callers keep up to 256 rows each in memory, and the one that
-    // grows as many again. A read can bring 64 KiB before and after them along.
     parts.fixed = plus(parts.fixed, sizeof(PineStrategyHost), sizeof(OrderLink::Run),
-                       times(3 + 1, plus(times(256, past_caller_row()), 2 * 64 * 1024)),
                        native_calendar::kept_calendar_bytes(kSessionChars, sites.session_texts_made));
     if (sites.session_texts_made) parts.open |= OpenPlace::session_texts;
     parts.pattern_bytes = sites.longest_pattern;
@@ -277,7 +274,7 @@ void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts&
         parts.bar_text = bar.text;
         parts.bar_rows = plus(bar.rows, bar.text);
     }
-    parts.fixed = plus(parts.fixed, PineStrategyHost::RequestCallerIds::bytes_beside_window(request_places(host)));
+    parts.fixed = plus(parts.fixed, PineStrategyHost::RequestCallerIds::bytes(request_places(host)));
 }
 
 bool PineMemoryPlan::one_calculation(const PineStrategyHost& host) noexcept {
@@ -389,14 +386,15 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
         ? std::min(limit, plus(sites.entries, sites.orders, sites.closes)) : made);
     const auto closing = sites.stated && !sites.made_closes ? sites.closes : waiting;
     // With each order go its level and its places in the table that finds the orders of a
-    // name. One price can reach the stops of all that have a limit too, and lists them. An
-    // order and an exit can each be the member of a group. Until the calculation that placed
-    // the order is over, its request stands beside it, with a row in a list.
-    const auto member = order_machine::Machine::member_bytes();
+    // name. One price can reach the stops of all that have a limit too, and lists them. A fill
+    // that ends a lot lists the closes that it has to ask. An order and an exit can each be the
+    // member of a group. Until the calculation that placed the order is over, its request
+    // stands beside it, with a row in a list.
     const auto orders = plus(
         times(growing_slots(waiting), order_machine::OrderQueue::row_bytes + sizeof(order_machine::Band)
-                                          + 3 * sizeof(std::size_t) + sizeof(void*)),
-        times(waiting, plus(member, sizeof(native_order::RequestDefinition) + 20 * sizeof(void*))));
+                                          + 4 * sizeof(std::size_t) + sizeof(void*)),
+        times(waiting, plus(order_machine::Machine::member_bytes(),
+                            sizeof(native_order::RequestDefinition) + 20 * sizeof(void*))));
     const auto order_names = plus(times(times(waiting, 4), name), times(times(closing, 2), close_name));
 
     // Pyramiding is checked when an entry is placed, so a full position can
@@ -446,7 +444,8 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
         // the one list that grows.
         times(plus(lots, 1), plus(times(on_lot, 2 * sizeof(order_machine::Exit)), LiveMemory::head_bytes)),
         times(growing_slots(parts.made_exits), sizeof(order_machine::Exit)),
-        times(standing, member),
+        // An exit works at two prices at most, a limit and a stop.
+        times(standing, order_machine::Machine::member_bytes(2)),
         times(growing_slots(terms), sizeof(order_machine::Cover)),
         // A table finds the rows of a name. It has at most four places a row, for a
         // moment the old table beside it, and the next row of each.
@@ -525,6 +524,13 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
     }
     for (const auto& one : host.symbol_feeds_) // named once more while a run starts
         parts.fixed = plus(parts.fixed, sizeof(one), heap_bytes(one.instrument), heap_bytes(one.tf));
+    // The curve that the last run went without. The next one can take it, with as many
+    // copies as the kernel counts of its own.
+    if (host.unused_rates_) {
+        const auto& curve = host.unused_rates_->second;
+        feed = plus(feed, heap_bytes(curve.effective_from_ms), heap_bytes(curve.account_per_quote),
+                    times(times(curve.effective_from_ms.size(), 4), sizeof(std::int64_t) + sizeof(double)));
+    }
 
     // Trading days are pairs of times. A list at rest has under two slots a day.
     constexpr std::uint64_t day = 2 * sizeof(SessionDates::value_type);
@@ -596,13 +602,17 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
 
 void PineMemoryPlan::requests(const PineStrategyHost& host, const MemoryRun& run,
                               MemoryParts& parts) {
-    // Only a chart with rows of its own reads ahead: the run's input, or, where a
-    // second feed stands beside a finer input, the chart's own bars.
+    // Only a chart with rows of its own reads ahead: the run's input, or, where they
+    // stand beside a finer input, the chart's own bars.
     const auto input = internal::native_feed_period(run.input_tf);
     const auto script = internal::native_feed_period(run.script_tf);
     if (input && script && input != script) {
-        if (!host.scheduler_uses_aux_security_feed()) return;
-        parts.chart_rows = host.chart_bars_.size();
+        if (host.chart_bars_.empty()) return;
+        // Without a second feed the requests have a copy of them, with those that the run makes
+        // from its input: at most one for each bar of it.
+        if (!host.scheduler_uses_aux_security_feed())
+            parts.feed = plus(parts.feed, times(plus(host.chart_bars_.size(), run.bars), sizeof(Bar)));
+        else parts.chart_rows = host.chart_bars_.size();
     }
     if (!run.bars) return;
     const auto document = stated(host, "strategy_capabilities",

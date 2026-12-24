@@ -86,12 +86,14 @@ struct NativeRowPrefix {
         if (tail.size() == tail.capacity() || bytes < held + line_bytes) return false;
         return buffer && buffer->lease.attached() ? buffer->lease.bytes() >= held : !StoreMemory::current();
     }
+    // True if a full tail has gone to the file and, with `defer`, still stands in memory: the
+    // caller counts it and clears it once it may.
     template<class T>
-    void prepare(std::vector<T>& tail, std::size_t bytes, bool defer = false) {
-        if (!fits(tail, bytes)) make_room(tail, bytes, defer);
+    bool prepare(std::vector<T>& tail, std::size_t bytes, bool defer = false) {
+        return !fits(tail, bytes) && make_room(tail, bytes, defer);
     }
     template<class T>
-    void make_room(std::vector<T>& tail, std::size_t bytes, bool defer) {
+    [[gnu::noinline]] bool make_room(std::vector<T>& tail, std::size_t bytes, bool defer) {
         if (count >= tail.max_size() - tail.size())
             throw std::length_error("native sequence capacity exhausted");
         const auto grow = tail.size() == tail.capacity();
@@ -102,12 +104,13 @@ struct NativeRowPrefix {
             if (buffer) file.attribute(buffer->id);
             grouped = !file.run_owned() && bytes >= 2 * line_bytes;
             file.write_positional(offset<T>(count), tail.data(), tail.size() * sizeof(T));
-            if (defer) return;
+            if (defer) return true;
             count += tail.size();
             tail.clear();
         }
         if (tail.size() == tail.capacity())
             tail.reserve(std::min(limit, std::max<std::size_t>(1, tail.size() * 2)));
+        return false;
     }
     template<class T>
     T read(std::size_t index) const {

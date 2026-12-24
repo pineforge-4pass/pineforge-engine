@@ -15,6 +15,8 @@ import sys
 import tempfile
 from types import SimpleNamespace
 
+from kept_pages import on_one_processor
+
 ROOT = Path(__file__).resolve().parents[1]
 ROWS = 2_000_000
 START = 1_577_836_800_000
@@ -104,8 +106,9 @@ def native_peak(road, path, runner, work, look=peak):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("PINEFORGE_", "PF_"))}
     env.update(PF_BATCH_TEST_LOAD="1", PF_BATCH_DIAGNOSTIC_FD=str(writer))
-    child = subprocess.Popen([runner, "--so", "unused", "--ohlcv", chart, *options,
-                              "--spill-dir", work], env=env, pass_fds=[writer])
+    with on_one_processor():
+        child = subprocess.Popen([runner, "--so", "unused", "--ohlcv", chart, *options,
+                                  "--spill-dir", work], env=env, pass_fds=[writer])
     os.close(writer)
     try:
         said = os.read(reader, 10)
@@ -161,8 +164,9 @@ def measure(road, rows, runner, library, work):
     with (piped(path) if road.endswith("_pipe") else contextlib.nullcontext(path)) as source:
         if road.startswith("native"):
             return native_peak(road, source, runner, work)
-        said = subprocess.run([sys.executable, "-B", __file__, "--read", road, source, *library],
-                              stdout=subprocess.PIPE, check=True).stdout
+        with on_one_processor():
+            said = subprocess.run([sys.executable, "-B", __file__, "--read", road, source, *library],
+                                  stdout=subprocess.PIPE, check=True).stdout
         return int(said.split()[-1])
 
 

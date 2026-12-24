@@ -39,6 +39,14 @@ inline void require_security_timeframe(const std::string& tf, const char* functi
         refuse_security_timeframe(tf, function);
 }
 
+// A chart bar shows what a request has read by its end, so the run needs its own timeframe.
+inline void require_input_timeframe(const std::string& input_tf) {
+    if (input_tf.empty())
+        throw coded<std::runtime_error>(
+            RunFailureCode::run_options_rejected, {{"option", "input_timeframe"}},
+            "request.security cannot infer input timeframe; pass input_tf explicitly");
+}
+
 inline void require_order_id(const std::string& id, const char* function, const char* code) {
     if (id.empty())
         throw coded<std::runtime_error>(

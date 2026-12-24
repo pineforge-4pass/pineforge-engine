@@ -1,7 +1,6 @@
 #pragma once
 
 #include <pineforge/detail/read_through_cache.hpp>
-#include <pineforge/detail/store_memory.hpp>
 
 #include <cstddef>
 #include <limits>
@@ -36,14 +35,6 @@ struct CacheCapacity {
     // the inclusive host allowance. Common-cache adapters use for_page().
     std::size_t payload_bytes(std::size_t page_size) const noexcept {
         return lines(page_size) * page_size;
-    }
-    CacheCapacity reserve_lines(detail::StoreLease& lease, detail::Store id,
-                                std::size_t page_size) const noexcept {
-        if (!detail::StoreMemory::current()) return *this;
-        const auto line = detail::ReadThroughCache::line_bytes(page_size);
-        if (!line) return {};
-        const auto bytes = lease.resize(id, lines(page_size) * line);
-        return {lease.resize(id, bytes - bytes % line)};
     }
 };
 

@@ -21,16 +21,16 @@ ownership rule unchanged.
 The proportional rule applies to **cagr**, and reaches calmar through it;
 **sharpe_bar and sortino_bar** keep one formula on every span. The complete
 annualized-field inventory of `compute_equity_stats`
-(`src/engine_metrics.cpp:937-943`), with exact public paths and reason keys, is
+(`src/engine_metrics.cpp:957-963`), with exact public paths and reason keys, is
 below. No field other than `cagr` and `calmar` receives an annualization
 reason, and `calmar` carries the same reason as the `cagr` it was computed from.
 
 In the table `E` is the closing equity when supplied, otherwise the last
-equity-curve mark (`ending` at `src/engine_metrics.cpp:997`). `E0` is the
+equity-curve mark (`ending` at `src/engine_metrics.cpp:1056`). `E0` is the
 initial capital. The kernel measures `span_years` from the first and last
-curve times (`src/engine_metrics.cpp:991-995`), dividing milliseconds by
+curve times (`src/engine_metrics.cpp:995-999`), dividing milliseconds by
 `365.25 * 86400 * 1000`. It computes `cagr` when `span_years`, `E0` and `E`
-are all positive (`ratio` at `src/engine_metrics.cpp:998-999`).
+are all positive (`ratio` at `src/engine_metrics.cpp:1057-1058`).
 
 | Field (public wire key) | Path | C ABI field | Rule | Reason key path | Reason value |
 | --- | --- | --- | --- | --- | --- |
@@ -72,7 +72,7 @@ native metric walk; the public report writer, which ships as one file, keeps a
 copy of the same bound, and a test pins the two together. No field list exists
 in either copy: no span makes a metric null.
 
-The measured span (`src/engine_metrics.cpp:458`) is
+The measured span (`src/engine_metrics.cpp:996`) is
 `span_ms = equity_curve[-1].time_ms - equity_curve[0].time_ms`: the last
 equity-curve point's time minus the first point's time. These are the
 script-bar OPEN timestamps in UTC epoch milliseconds, including the selected
@@ -152,22 +152,22 @@ cases or to any other field; in particular `sharpe_bar` and `sortino_bar` have
 none on any span. If `cagr` took its compounded form,
 `diagnostics.annualization` is absent, whatever `calmar` is.
 
-`_annualization_diagnostics` (`docker/run_json.py:4803`) derives `span_ms`
-from the same first and last curve times (`docker/run_json.py:4829-4831`).
+`_annualization_diagnostics` (`docker/run_json.py:3616`) derives `span_ms`
+from the same first and last curve times (`docker/run_json.py:3642-3644`).
 For a positive span under one day a finite `cagr` is enough. From one day
 on the writer adjusts the last equity mark by the difference between
 `metrics.equity.open_pl` and the last point's `open_profit` to recover
-closing equity (`final` at `docker/run_json.py:4851`). It reports overflow
-when the `compounded` result is not finite (`docker/run_json.py:4856-4861`).
+closing equity (`final` at `docker/run_json.py:3664`). It reports overflow
+when the `compounded` result is not finite (`docker/run_json.py:3669-3674`).
 When the library exports `strategy_initial_capital`, the writer reads it
-through `_read_strategy_initial_capital` (`docker/run_json.py:9249-9255`)
+through `_read_strategy_initial_capital` (`docker/run_json.py:8400-8406`)
 and uses a finite positive result as `E0`.
 That export removes the proof requirement from the selected-window anchor and
 ordinary first mark. An older library without `strategy_initial_capital`, or a
 library that returns a nonfinite or nonpositive value, keeps the proof-based
 fallback: the first mark must be the selected-window anchor or an ordinary
 mark with no open profit and no trade entered at or before bar 0
-(`window_anchor` at `docker/run_json.py:4844-4847`). An unproven first mark
+(`window_anchor` at `docker/run_json.py:3657-3660`). An unproven first mark
 therefore retains the old gap for that compatibility path: when a run of one
 day or more has a nonfinite compounded form, the reported `cagr` is still the
 simple proportional value computed by the kernel, but
@@ -181,7 +181,7 @@ reason stays there; metrics, summary, trade and curve keys remain unchanged.
 The digest still has exactly 135 scalar leaves.
 The public writer's canonical-result validation and selected-window placement
 checks retain their existing scopes; `report_shape` is unchanged. The native
-runner's `native_report_json` (`runner/report.hpp:89`) exposes the separate
+runner's `native_report_json` (`runner/report.hpp:135`) exposes the separate
 native report format and has no existing diagnostics object designated
 outside this digest. It keeps undefined metrics as the string "NaN" in its
 own format, outside revision 3. The runner and C ABI carry no named reason;

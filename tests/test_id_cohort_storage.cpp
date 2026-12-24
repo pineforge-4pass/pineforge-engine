@@ -26,9 +26,9 @@ void empty_rosters_are_flat_and_reusable() {
         const auto high = global_allocation::live_bytes;
         require(high <= low + 4096, "empty cohort rosters grow per distinct id");
         require(first.value == 1 && last.value == 10000, "handle numbering changed");
-        require(core.cohorts().size() == 10000, "logical roster count changed");
+        require(core.cohort_lookup().size() == 10000, "logical roster count changed");
         std::uint64_t expected = 1;
-        for (const auto& roster : core.cohorts()) {
+        for (const auto& roster : core.cohort_lookup()) {
             require(roster.handle.value == expected++ && roster.origins.empty(), "empty roster view");
         }
         std::uint64_t incarnation = 1;
@@ -42,15 +42,15 @@ void empty_rosters_are_flat_and_reusable() {
         core.cohort_remove(first, origin);
         require(!core.cohort_contains(first, origin), "empty roster dropped after remove");
         core.cohort_remove(first, origin);
-        require(core.cohort_receipts().back().status == no::CohortReceiptStatus::Applied,
+        require(core.cohort_receipt_view().back().status == no::CohortReceiptStatus::Applied,
                 "removing from dropped empty roster is still Applied");
         core.cohort_add(first, origin);
         no::WorkingRequestCore moved(std::move(core));
         require(moved.cohort_contains(first, origin), "move keeps active roster");
         moved.reset({"id-storage", 2});
-        require(moved.cohorts().empty(), "reset clears logical roster count");
+        require(moved.cohort_lookup().size() == 0, "reset clears logical roster count");
         moved.cohort_add(first, origin);
-        require(moved.cohort_receipts().back().status == no::CohortReceiptStatus::InvalidHandle,
+        require(moved.cohort_receipt_view().back().status == no::CohortReceiptStatus::InvalidHandle,
                 "old handle invalid after reset");
     }
     global_allocation::recording = false;

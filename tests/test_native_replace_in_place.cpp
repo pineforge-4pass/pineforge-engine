@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // An order that is sent anew with nothing new but its price keeps its definition, and the call
 // is written over it. So is each reprice() of an order but the first, which leaves it another
-// definition. Nobody can tell. Each event says what the order said at its time, however
-// late in the bar it is read: that of a call, of an acceptance, of a binding or of a refusal.
-// Whoever has seen a definition keeps the words that he saw, and nobody else has it any longer
-// than before.
+// definition, and so is the price that a child gets from the fill of its entry. Nobody can tell.
+// Each event says what the order said at its time, however late in the bar it is read: that of a
+// call, of an acceptance, of a binding or of a refusal. Whoever has seen a definition keeps the
+// words that he saw, and nobody else has it any longer than before.
 //
 // So a run whose calls are written over each other tells the same as one in which somebody has
 // seen each definition before the next call, which then gets a place of its own. It also tells
@@ -113,13 +113,17 @@ void limit_memory(Host& host) {
 }
 
 // The events of a bar go when it is over, unless the run keeps them all.
-void play(Host& host, int bars, NativeEventRetention keeps = NativeEventRetention::Window) {
+void play_bars(NativeStrategyHost& host, int bars, NativeEventRetention keeps = NativeEventRetention::Window) {
     auto s = spec("replace-in-place");
     s.event_retention = keeps;
     REQUIRE(host.configure_native(s).status == NativeSetupStatus::Applied);
     std::vector<Bar> prices;
     for (int i = 0; i < bars; ++i) prices.push_back({100, 100, 100, 100, 1, T + i * 60000});
     host.run(prices.data(), bars);
+}
+
+void play(Host& host, int bars, NativeEventRetention keeps = NativeEventRetention::Window) {
+    play_bars(host, bars, keeps);
     completed(host);
 }
 
@@ -334,6 +338,78 @@ void keeps_what_was_seen(bool by_price) {
     CHECK(seen == std::size(ways));
 }
 
+// Each bar sends an entry with a stop fifty points below its fill. Of every third stop the
+// program has read what it says before the next opening gives it its price.
+void a_child_keeps_what_was_seen() {
+    Host host;
+    const auto& core = NativeExecutionConsumer::bound(host).request_core();
+    no::RequestHandle stop;
+    no::DefinitionRef held;
+    std::uint64_t places = 0;
+    int seen = 0;
+    host.calculation = [&](Host& h) {
+        // Counted from the first look on. A stop that was seen gets another definition.
+        if (h.calculations > 3) CHECK(core.call_work().places - places == (held ? 1u : 0u));
+        if (held) {
+            ++seen;
+            CHECK(held->handle == stop && std::holds_alternative<no::FromOwnerFill>(held->request.anchor));
+            CHECK(std::get<no::Stop>(held->request.trigger).price == 0);
+            const auto now = h.native_working_request(stop);
+            REQUIRE(now);
+            CHECK(std::holds_alternative<no::Absolute>(now->definition->request.anchor));
+            CHECK(std::get<no::Stop>(now->definition->request.trigger).price == 50);
+        }
+        held.reset();
+        auto child = with(reduce(1, "stop"), no::Stop{});
+        child.owner = no::WaitForApplied{put(h, tx(1))};
+        child.anchor = no::FromOwnerFill{-50};
+        stop = put(h, child);
+        if (h.calculations % 3 == 0) held = h.native_working_request(stop)->definition;
+        places = core.call_work().places;
+    };
+    play(host, 20);
+    CHECK(seen == 6);
+}
+
+// At each turn of a close the program says how many units it has, and is shown there what the
+// order says. It hears of no fill. The close trades the lot that is on its roster and waits for
+// more. Another lot joins on every third bar. That call looks at the orders itself, so the close
+// gets another price behind it, whose words only its turn shows, and one more two bars later.
+struct Answering final : NativeStrategyHost {
+    mutable std::vector<std::pair<no::DefinitionRef, std::uint64_t>> shown;
+    no::CohortHandle roster;
+    no::RequestHandle close;
+    int bars = 0;
+
+    no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+        auto terms = NativeStrategyHost::resolve_execution_terms(facts);
+        if (facts.target != close) return terms;
+        shown.emplace_back(facts.definition, words_of(*facts.definition));
+        if (!std::holds_alternative<no::RemainingUnits>(facts.remaining)) terms.units = 100;
+        return terms;
+    }
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
+        if (++bars == 1) roster = cohort_open();
+        if (bars % 3 == 1) cohort_add(roster, submit(tx(1)).handle.value());
+        if (bars == 1) {
+            no::Request all{no::HostSized{no::HostSizedKind::Close, std::nullopt}, "all", ""};
+            all.trigger = no::Limit{50};
+            all.owner = no::BindCohort{roster};
+            close = submit(all).handle.value();
+        }
+        if (bars % 3 != 2) CHECK(reprice(close, 50 + bars).status == no::ReplaceStatus::Replaced);
+        for (const auto& [definition, words] : shown) CHECK(words_of(*definition) == words);
+    }
+};
+
+void keeps_what_its_turn_has_shown() {
+    Answering host;
+    play_bars(host, 20);
+    CHECK(host.last_error().empty());
+    REQUIRE(host.shown.size() > 2);
+    CHECK(host.shown.front().first != host.shown.back().first);
+}
+
 } // namespace
 
 int main() {
@@ -343,6 +419,8 @@ int main() {
     test("a row from the bar before a new price", [] { a_kept_row_says_the_old_price(true); });
     test("a definition that was seen", [] { keeps_what_was_seen(false); });
     test("a definition that was seen before a new price", [] { keeps_what_was_seen(true); });
+    test("a child that was seen before its price", a_child_keeps_what_was_seen);
+    test("an order that its turn has shown", keeps_what_its_turn_has_shown);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -11,11 +11,12 @@
 
 // time_close of a bar is the end of its last trading: by the hours, and on a day
 // that the run lists by that day's own hours. A day that no list names keeps the
-// usual end. Inside a request it is the requested bar's own. It is the same
-// instant as time_close(<the bar's own timeframe>), and the next bar reads it one
-// bar back. A live run gives what the run over all bars gives. A chart of several
-// days, weeks or months goes the same way, also when the run joins its bars from
-// shorter ones. The dates, hours and prices are made up.
+// usual end, and so does a day off that trades, also where the list of all trading
+// days joins it with the next date. Inside a request it is the requested bar's own.
+// It is the same instant as time_close(<the bar's own timeframe>), and the next bar
+// reads it one bar back. A live run gives what the run over all bars gives. A chart
+// of several days, weeks or months goes the same way, also when the run joins its
+// bars from shorter ones. The dates, hours and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -36,10 +37,12 @@ constexpr Hours by_day{"0930-1600", 570, 960};
 constexpr Hours overnight{"1700-1600", -420, 960};  // Monday opens on Sunday evening
 
 // A day without trading, or one that trades until 13:00. The bars leave out what
-// did not trade, whether a list names the day or not.
+// did not trade, whether a list names the day or not. Or a day off that trades as
+// on any other day: only the lists tell it apart.
 struct Special {
-    enum Kind { None, Off, Short } kind = None;
+    enum Kind { None, Off, Short, Traded } kind = None;
     Stamp date = 0;
+    bool leaves_a_hole() const { return kind == Off || kind == Short; }
 };
 
 struct Row {
@@ -57,7 +60,7 @@ constexpr const char* list_names[]{"no list", "hours of single dates", "days off
 
 bool names_day(Lists lists, const Special& special) {
     return lists == AllDays || (lists == OwnHours && special.kind == Special::Short)
-        || (lists == DaysOff && special.kind == Special::Off);
+        || (lists == DaysOff && (special.kind == Special::Off || special.kind == Special::Traded));
 }
 
 enum Way { OnChart, Joined, Requested, Lookahead };
@@ -160,7 +163,12 @@ bool give(Reader& host, const Row& row, Lists lists) {
             && (!named || host.add_session_holiday(key(row.special.date)));
     if (lists == NoList) return true;
     std::vector<std::pair<Stamp, Stamp>> days;
-    for (const auto date : dates_of(row)) days.push_back(session_of(row, date));
+    for (const auto date : dates_of(row)) {
+        const auto session = session_of(row, date);
+        // Trading on a day off belongs to the next date: one long day.
+        if (row.special.kind == Special::Traded && date == row.special.date + 1) days.back().second = session.second;
+        else days.push_back(session);
+    }
     return host.set_symbol_calendar(days);
 }
 
@@ -169,7 +177,7 @@ bool check(const Row& row, Lists lists, Way way, bool live) {
     auto bars = bars_of(row, input);
     // A live run asks the hours and the first two lists whether a bar is missing. With
     // the list of all days it ends before the hole behind the special day.
-    if (live && lists == AllDays && row.special.kind != Special::None)
+    if (live && lists == AllDays && row.special.leaves_a_hole())
         while (bars.back().timestamp >= row.listed) bars.pop_back();
 
     Reader host(row, way);
@@ -212,7 +220,7 @@ bool check_all(const std::vector<Row>& rows, std::initializer_list<Way> ways) {
                 ok &= check(row, lists, way, false);
                 // A live run takes no hole that no list explains, and no chart of months. Charts of
                 // several periods are compared over all bars alone.
-                const bool explained = row.special.kind == Special::None || names_day(lists, row.special);
+                const bool explained = !row.special.leaves_a_hole() || names_day(lists, row.special);
                 const std::string timeframe = row.timeframe;
                 const bool several = timeframe.size() > 1 && timeframe.back() > '9';
                 if (explained && !(way < Requested && (several || timeframe == "M")))
@@ -250,6 +258,14 @@ const std::vector<Row> rows{
      at(on(7, 18), 930), at(on(7, 18), 1330), at(on(7, 18), 1300)},
     {"a short day", "D", by_day, {Special::Short, on(7, 18)}, on(7, 14), on(7, 23),
      at(on(7, 18), 930), at(on(7, 18), 1600), at(on(7, 18), 1300)},
+    // Wednesday is a day off that trades. 15:30 + 1:00 = 16:30, 13:30 + 4:00 = 17:30 and
+    // 13:00 + 4:00 = 17:00. The hours end at 16:00, on Wednesday as on any other day.
+    {"the last hour of a day off that trades", "60", by_day, {Special::Traded, on(7, 16)}, on(7, 14), on(7, 23),
+     at(on(7, 16), 1530), at(on(7, 16), 1600), at(on(7, 16), 1600)},
+    {"the last four hours of a day off that trades", "240", by_day, {Special::Traded, on(7, 16)}, on(7, 14),
+     on(7, 23), at(on(7, 16), 1330), at(on(7, 16), 1600), at(on(7, 16), 1600)},
+    {"the last four hours of a day off that trades", "240", overnight, {Special::Traded, on(7, 16)}, on(7, 14),
+     on(7, 23), at(on(7, 16), 1300), at(on(7, 16), 1600), at(on(7, 16), 1600)},
 };
 
 // Two days count from the year's first trading date, 1 January: 7 January is the

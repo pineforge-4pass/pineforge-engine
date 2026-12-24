@@ -50,13 +50,13 @@ struct Row {
 };
 
 // "N the whole number nearest to (k × step) / 1e-8", "each result on the way as a double", and
-// from 2^51 on the quotient itself is N (docs/order-machine.md).
+// from 2^51 on the quotient itself is N (docs/order-machine.md). That was recorded on
+// TradingView. The sizes here are made up, and what they come to follows from it.
 constexpr Row rows[] = {
-    // Recorded on TradingView: a script that holds this position reads 124179356716.99998.
-    // expectation corrected, the size in the report's row: 124179356717.00002 -> 124179356717,
-    // because "the rows of the report write the whole steps as a decimal" (the same page). That is
-    // the size as the script named it, and 1.16.0 wrote that, too.
-    {"recorded", 1, 124'179'356'717, 124'179'356'716.99998, 124'179'356'717},
+    // A script that holds these 210000000008 units reads a last bit less. "The rows of the report
+    // write the whole steps as a decimal" (the same page), which is the size as the script named
+    // it.
+    {"a last bit less", 1, 210'000'000'008, 210'000'000'007.99997, 210'000'000'008},
     // The quotient is 2370886150920000.5 and stays. Rounded it would read 23708861.50920001.
     {"above 2^51", 0.0001, 23'708'861.5092, 23'708'861.509200007, 23'708'861.5092},
     // The quotient is 2251799812910000.25. Left alone it would read 22517998.129100002.
@@ -122,8 +122,8 @@ bool check(const Row& row, bool is_long) {
 }
 
 // strategy.default_entry_qty answers in the same units, with a declared size and with the units
-// that the declared cash buys at the price of 8. Recorded on TradingView for 3,000 very large
-// sizes: each one is the whole units over 1e-8, not rounded, times 1e-8.
+// that the declared cash buys at the price of 8. The rule was recorded on TradingView: a very
+// large size is the whole units over 1e-8, not rounded, times 1e-8.
 struct Quoter final : Script {
     Quoter(const Row& row, QtyType kind)
         : Script(row.step, kind, kind == QtyType::CASH ? row.order * 8 : row.order) {}
@@ -148,13 +148,14 @@ bool quotes(const Row& row) {
     return good;
 }
 
-// Recorded on TradingView, on a step of 0.0001: a script holds so many steps and orders its own
-// position and one unit more. The size is cut to whole steps by its digits, so what fills
-// shows the last digit of the position: 1.0027999999999999, 1.0009000000000001 and 1.0003.
+// On a step of 0.0001 a script holds so many steps and orders its own position and one unit more.
+// The size is cut to whole steps by its digits, so what fills shows the last digit of the position:
+// 1.0047, 1.0089000000000001 and 1.0038. The rule was recorded on TradingView, these
+// counts are made up. A position read as the double nearest to 1.0089 would fill 20,088 steps.
 struct NextOrder {
     int held, fills; // steps
 };
-constexpr NextOrder next_orders[] = {{10'028, 20'027}, {10'009, 20'009}, {10'003, 20'003}};
+constexpr NextOrder next_orders[] = {{10'047, 20'046}, {10'089, 20'089}, {10'038, 20'038}};
 
 struct Follower final : Script {
     explicit Follower(int held) : Script(step), held(held) {}
@@ -183,7 +184,8 @@ bool check(const NextOrder& row) {
 }
 
 // Below ten million units the position and the report's rows have the same bits, so an ordinary
-// script reads and reports what it did when both went by the count alone.
+// script reads and reports what it did when both went by the count alone. N worked out by its
+// definition (above) says that number as well.
 bool ordinary() {
     std::size_t compared = 0;
     for (const double step : {1e-8, 1e-6, 1e-5, 0.0001, 0.001, 0.01, 0.1, 0.25, 1.0, 5.0, 100.0}) {
@@ -191,10 +193,11 @@ bool ordinary() {
         for (Steps count = 1; static_cast<double>(count) * step < 1e7; count += 1 + count / 1000) {
             const double booked = order_machine::book_units(count, grid);
             const double read = order_machine::money_units(count, grid, grid.arithmetic());
+            const double defined = std::round(static_cast<double>(count) * step / 1e-8) * 1e-8;
             ++compared;
-            if (read == booked) continue;
+            if (read == booked && read == defined) continue;
             std::cerr << "ordinary FAIL: " << count << " steps of " << step << " read " << read << '/'
-                      << booked << '\n';
+                      << booked << ", by the definition " << defined << '\n';
             return false;
         }
     }

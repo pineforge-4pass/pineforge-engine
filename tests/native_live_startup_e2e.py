@@ -246,6 +246,10 @@ def opaque_report_proof(probe):
             # Identity includes the module binary and varies across toolchains.
             # Rebind only that identity in the golden; actual bytes stay intact.
             expected = expected.replace(reference_deployment, deployment.encode('ascii'))
+            # expectation corrected: a trade row without -> with entry_commission, because "every scalar and
+            # array of pf_report_t is exported" (runner/README.md). The pinned main had no such field, and
+            # this module leaves it at 0. The ledger's rows are texts within a text.
+            expected = re.sub(rb'(\\?")entry_price\1:', rb'\1entry_commission\1:0,\1entry_price\1:', expected)
             assert actual == expected, f'opaque fill_report bytes differ from main: {key}'
     print('opaque layout: changing fill_report bytes match main; K=2 has no ratio marker')
 
@@ -293,6 +297,14 @@ with tempfile.TemporaryDirectory(prefix='pineforge-native-startup-') as raw:
     ledger = root / 'bad-json.sqlite3'
     p = invoke(base_cmd(stub, warmup5, ledger, bad_cfg), success=False)
     assert 'JSON' in p.stderr
+    assert not ledger_bound(ledger)
+
+    # For a file that the system can't load, the refusal gives the system's reason, which begins with the file.
+    broken = root / 'broken.so'
+    broken.write_text('no library')
+    ledger = root / 'broken.sqlite3'
+    p = invoke(base_cmd(str(broken), warmup5, ledger, cfg), success=False)
+    assert f'cannot load compiled strategy library: {broken}: ' in p.stderr, p.stderr
     assert not ledger_bound(ledger)
 
     # Unknown contract never binds a ledger.

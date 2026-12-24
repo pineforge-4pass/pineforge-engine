@@ -327,12 +327,17 @@ protected:
         om::storage::move_to(withdrawals_, pool);
         om::storage::move_to(first_ticket_, pool);
     }
+    // The book notes who opened its own lots. The list of trades can open one alone and says it
+    // for that one, while it takes the fill.
+    void note_opener(const om::Fill& fill) { records_.lots.set(fill.place, sender(fill)); }
     // Whoever still held a lot after it left the book lets go of it.
     void release_lot(Ticket lot) { departed_lots_.push_back(lot); }
 
     void requeued(Ticket old, Ticket place) override;
     void executed(const om::Fill&) override;
     void rested() override { delivery_.clear(); }
+    std::uint64_t sends_in() const override { return batch; }
+    bool limits_bind_orders() const override { return false; }
 
 private:
     om::Instruction instruction(const Call& call) const {
@@ -514,7 +519,8 @@ inline Desk::Results Desk::exit(const Call& call, om::Scope scope, Wish wish,
             next.terms.batch = cover()[find_call(scope, [ticket](const om::Cover& c) {
                 return c.number == ticket;
             })].terms.batch;
-        if (auto same = repeated(ticket, next)) {
+        // One with other prices is a call of the batch that is sent now.
+        if (auto same = repeated(ticket, next, next.terms.batch == batch)) {
             repeats_ = true;
             return {std::move(*same)};
         }

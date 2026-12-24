@@ -210,10 +210,7 @@ bool check(const Row& row, List list) {
         const auto &want = chart.reads[i], &got = reader.reads[i];
         compare("request", want.known, got.known);
         compare("request chosen at run time", want.chosen, got.chosen);
-        // With gaps it isn't told the next bar. A list of sessions then ends a day with
-        // its last whole bar, so two bars of 240 minutes are not compared there.
-        if (list != List::Sessions || row.width != 240)
-            compare("request chosen at run time, with gaps", want.with_gaps, got.with_gaps);
+        compare("request chosen at run time, with gaps", want.with_gaps, got.with_gaps);
         compare("timeframe.change", want.change, got.change);
     }
     return ok;

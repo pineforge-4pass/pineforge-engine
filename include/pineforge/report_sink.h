@@ -19,7 +19,10 @@ extern "C" {
 /** Path sink descriptor.
  *  struct_size is sizeof(pf_report_sink_v1), version is 1. The setter copies
  *  the strings. The engine creates or truncates path, writes the version-1
- *  header at run begin, and writes checked, buffered records.
+ *  header at run begin, and writes checked, buffered records. The trailer
+ *  returns once the whole file has reached the disk. A file without a name,
+ *  opened by its creator, removed, and given as "/dev/fd/N", is written
+ *  through the page cache and waits for no disk: it is gone with the process.
  *  NULL run_id means ""; NULL scratch_dir means the directory of path.
  *  Report scratch files are engine-private and live until
  *  #strategy_release_run_results_v1, the next run, or handle destruction.
@@ -301,14 +304,23 @@ PF_API int strategy_report_sink_summary_v1(pf_strategy_t, pf_report_sink_summary
  *  entry_commission. Each object has a comma behind it.
  *  An O line gives one value to each of the lists that the caller asks for.
  *  If it asks for none, these lines stay with it.
+ *  The file of strategy_set_report_replay_v1 has a line for each point and for
+ *  each trade, in the same order. If the caller hands them over too, a row gets
+ *  their values at its end: a point settlement_count, net_profit_sum,
+ *  equity_basis, equity_term and open_fee_sum, a trade settlement_index and
+ *  recut. Then no row is taken without its line there.
  *
  *  The text of a value goes over as it stands. It isn't read, so it isn't
  *  checked either: whether these are the lines that the engine wrote says the
- *  digest over them, which the caller compares with the receipt.
+ *  digest over them, which the caller compares with the receipt. The digest of
+ *  the replay's lines is in the trailer of their file. Only the profits of the
+ *  closed trades are read, and only with a replay: gains + losses or profit is
+ *  the net profit of its S line, unless the program has given a closed trade
+ *  another profit.
  *  Nothing is opened, nothing is kept between two calls, no strategy is needed.
  *
  *  struct_size is sizeof(pf_report_rows_v1), version is 1. Expected LP64 sizes
- *  are 32 for a list and 120, without implicit padding. */
+ *  are 32 for a list and 168, without implicit padding. */
 typedef struct pf_report_list_v1 {
     uint32_t    value;        /**< its place among the header's fields: 1 is open_ms, 3 is v0 */
     uint32_t    whole;        /**< 1: whole numbers, shown without their ".0" */
@@ -328,6 +340,8 @@ typedef struct pf_report_rows_v1 {
     uint64_t    trades_room;
     pf_report_list_v1* lists; /**< for the values of O lines, in the order of these values */
     uint64_t    list_count;
+    const char* replay;       /**< NULL, or lines of the replay's file: the next one of a row first */
+    uint64_t    replay_size;
     /* Results: */
     uint64_t    text_used;    /**< bytes of the lines taken */
     uint64_t    equity_size;  /**< bytes written */
@@ -335,14 +349,20 @@ typedef struct pf_report_rows_v1 {
     uint64_t    trades_size;
     uint64_t    trades_rows;
     uint64_t    list_rows;    /**< O lines taken; each list has so many values more */
+    uint64_t    replay_used;  /**< bytes of the replay's lines taken, one line for each row */
+    /* Sums over all calls, 0 before the first: each call adds the closed trades that it takes. */
+    double      gains;
+    double      losses;       /**< 0 or below */
+    double      profit;       /**< both in one sum */
 } pf_report_rows_v1;
 
 /* What pf_report_rows_take_v1 returns. */
 #define PF_REPORT_ROWS_TAKEN 0       /* every whole line is taken; what is left is the start of one */
-#define PF_REPORT_ROWS_OTHER_LINE 1  /* the next line is of another kind, a trade without a quantity, or an O
-                                        line without a value that a list asks for */
+#define PF_REPORT_ROWS_OTHER_LINE 1  /* the next line is of another kind, a trade without a quantity, an O line
+                                        without a value that a list asks for, or a row for which the replay
+                                        has a line of another one */
 #define PF_REPORT_ROWS_NO_ROOM 2     /* the next row may not fit; one always fits into 1024 bytes, a value of a
-                                        list into 64 */
+                                        list into 64. Or its line of the replay isn't there to its end */
 #define PF_REPORT_ROWS_INVALID (-1)  /* the arguments make no sense; nothing is taken */
 
 PF_API int pf_report_rows_take_v1(pf_report_rows_v1*);

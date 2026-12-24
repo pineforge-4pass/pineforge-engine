@@ -85,14 +85,20 @@ def csv_tape(path, shape):
 
 class ArrayLibrary:
     """Only hide the old primary-sink feature probe; every call remains native."""
+    hidden = ("pf_report_sink_version", "strategy_set_report_sink_v1", "strategy_report_sink_receipt_v1")
+
     def __init__(self, library):
         self.library = library
 
     def __getattr__(self, name):
-        if name in ("pf_report_sink_version", "strategy_set_report_sink_v1",
-                    "strategy_report_sink_receipt_v1"):
+        if name in self.hidden:
             raise AttributeError(name)
         return getattr(self.library, name)
+
+
+class ReadingLibrary(ArrayLibrary):
+    """Hide the function that joins the rows of both files, so that the program reads each record itself."""
+    hidden = ("pf_report_rows_take_v1",)
 
 
 def invoke(tmp_path, monkeypatch, shape="fifo", *, route="sink", replay=True,
@@ -149,7 +155,8 @@ def invoke(tmp_path, monkeypatch, shape="fifo", *, route="sink", replay=True,
             })
             release(state)
         lib.strategy_free = observed_free
-        return ArrayLibrary(lib) if route == "array" else lib
+        wrapper = {"array": ArrayLibrary, "read": ReadingLibrary}.get(route)
+        return wrapper(lib) if wrapper else lib
 
     out, err = io.StringIO(), io.StringIO()
     with monkeypatch.context() as patch:

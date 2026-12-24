@@ -36,13 +36,14 @@ using namespace internal;
 // The live reader pins the sink's four reserved doubles. Keep their type
 // and offset. The last word records two independent facts: a live bar can
 // have a pending lot while the preceding point still needs its close.
-auto BacktestEngine::curve_marks() const -> CurveMarks {
+auto StrategyReport::curve_marks() const -> CurveMarks {
+    (void)equity_curve_.size(); // the last of quiet bars that are over sets the closing equity
     const auto& slot = report_sink_state_.selected_released_extremes;
     const auto occupied = static_cast<unsigned>(slot[3]);
     return {slot[0], slot[1], slot[2], (occupied & 1u) != 0, (occupied & 2u) != 0};
 }
 
-void BacktestEngine::set_curve_marks(const CurveMarks& marks) const {
+void StrategyReport::set_curve_marks(const CurveMarks& marks) const {
     auto& slot = report_sink_state_.selected_released_extremes;
     slot[0] = marks.lot_equity;
     slot[1] = marks.lot_open;
@@ -50,36 +51,11 @@ void BacktestEngine::set_curve_marks(const CurveMarks& marks) const {
     slot[3] = (marks.pending ? 1u : 0u) | (marks.sampled_lot ? 2u : 0u);
 }
 
-const double* BacktestEngine::closing_equity() const {
+const double* StrategyReport::closing_equity() const {
     return curve_marks().sampled_lot ? &report_sink_state_.selected_released_extremes[2] : nullptr;
 }
 
-auto BacktestEngine::closing_mark(bool fee_when_paid, double rate) const -> ClosingMark {
-    const auto* account = trade_account();
-    const auto* book = trade_book();
-    ClosingMark mark;
-    mark.average = position_entry_price_;
-    mark.signed_units = position_side_ == PositionSide::SHORT ? -position_qty_ : position_qty_;
-    mark.point_value = syminfo_.pointvalue;
-    mark.rate = rate;
-    mark.tick = account && !account->marks_on_tick() ? 0.0 : syminfo_.mintick;
-    mark.unit = book ? book->price_steps().unit : 0.0;
-    // The parts of reported_equity(). Losses that hold these fees have them in the base.
-    mark.base = fee_when_paid ? closed_equity() : current_equity();
-    mark.fees = fee_when_paid && !losses_hold_open_fees() ? open_entry_fee_total_ : 0.0;
-    mark.held = position_side_ != PositionSide::FLAT;
-    return mark;
-}
-
-auto BacktestEngine::closing_value() const -> ClosingValue {
-    const auto& driver = NativeExecutionConsumer::bound(*this);
-    // A flat book has no use for the rate.
-    const double rate = position_side_ == PositionSide::FLAT ? 1.0 : active_account_currency_fx();
-    return closing_mark(driver.report_entry_fee_when_paid(), rate)
-        .at(driver.calculation_price(current_bar_.close));
-}
-
-pf_equity_point_t BacktestEngine::sample_equity_point(int64_t script_bar_ts, ClosingValue close) {
+pf_equity_point_t StrategyReport::sample_equity_point(int64_t script_bar_ts, ClosingValue close) {
     // The account at the close is still needed for annualization. Only
     // the return series samples the last lot, once per script bar.
     pf_equity_point_t last{};
@@ -96,10 +72,79 @@ pf_equity_point_t BacktestEngine::sample_equity_point(int64_t script_bar_ts, Clo
     return last;
 }
 
-void BacktestEngine::take_waiting_points() const noexcept {
-    const auto* const end = equity_curve_.data() + equity_curve_.size();
-    for (auto* row = end - std::exchange(taken_.waiting, 0); row != end; ++row)
-        take_equity(row->equity);
+void StrategyReport::take_waiting_points() const noexcept {
+    if (taken_.closes) return taken_.closes->make_points();
+    // Those of a flat book are all alike, so one of them does for all.
+    const std::size_t alike = equity_curve_.owes_ ? equity_curve_.count_owed() : 0;
+    const std::size_t waiting = std::exchange(taken_.waiting, 0);
+    const auto& rows = equity_curve_.points_;
+    for (std::size_t left = waiting > alike ? waiting - alike : 0; left; --left)
+        take_equity(rows[rows.size() - left].equity);
+    if (waiting && alike) take_equity(equity_curve_.owes_->row_stores().flat.equity());
+}
+
+void StrategyReport::fold_closing_equity(double equity) {
+    take_points();
+    take_equity(equity);
+}
+
+void BacktestEngine::record_equity_point(int64_t script_bar_ts, ClosingValue close) {
+    take_rows();
+    if (!point_is_a_row()) return record_equity_point_by_mode(script_bar_ts, close);
+    add_equity_row(script_bar_ts, close);
+}
+
+bool BacktestEngine::owes_closing_point(int64_t script_bar_ts, ClosingValue close) noexcept {
+    if (!point_is_a_row() || !equity_curve_.owes_too({script_bar_ts, close.equity, close.open})) {
+        equity_curve_.made();
+        return false;
+    }
+    ++taken_.waiting;
+    report_sink_state_.selected_released_extremes[2] = close.equity;
+    metrics_streaming_.receipt_final = false;
+    if (position_side_ != PositionSide::FLAT) ++bars_in_market_;
+    return true;
+}
+
+// Of a flat book only the times of its points are kept. Any others go into the list, behind all
+// that it lacks.
+void BacktestEngine::add_equity_rows(const Bar* bars, std::size_t count, int64_t length,
+                                     ClosingMark mark) noexcept {
+    auto& closing_equity = report_sink_state_.selected_released_extremes[2];
+    metrics_streaming_.receipt_final = false;
+    taken_.waiting += count;
+    if (!mark.held && length) {
+        closing_equity = mark.at(bars->close).equity;
+        if (equity_curve_.owes_->row_stores().flat.add(bars->timestamp, length, count, closing_equity))
+            return;
+    }
+    equity_curve_.make_owed();
+    order_action::count_work(&order_action::TradeWork::curve_rows, count);
+    for (const Bar* const end = bars + count; bars != end; ++bars) {
+        const auto close = mark.at(bars->close);
+        equity_curve_.points_.push_back({bars->timestamp, close.equity, close.open});
+    }
+    closing_equity = equity_curve_.points_.back().equity;
+}
+
+// Every step from a close to the equity keeps the order of two closes, or turns it. So if
+// neither the lowest nor the highest one moves an extreme, none between them does. With one
+// close or two there is none between, so each is taken as it comes.
+void StrategyReport::take_closes(const Bar* bars, std::size_t count,
+                                 const ClosingMark& mark) const noexcept {
+    taken_.closes = nullptr;
+    taken_.waiting = 0;
+    if (!mark.held) count = 1; // with a flat book each of them gives the same equity
+    if (count > 2 && !std::isfinite(window_low_)) {
+        double low = std::numeric_limits<double>::infinity(), high = -low;
+        for (std::size_t i = 0; i < count; ++i) {
+            low = std::min(low, bars[i].close);
+            high = std::max(high, bars[i].close);
+        }
+        order_action::count_work(&order_action::TradeWork::running_values, 2);
+        if (!moves_extremes(mark.at(low).equity) && !moves_extremes(mark.at(high).equity)) return;
+    }
+    for (std::size_t i = 0; i < count; ++i) take_equity(mark.at(bars[i].close).equity);
 }
 
 void BacktestEngine::record_closing_point_by_mode(int64_t script_bar_ts, ClosingValue close) {
@@ -748,7 +793,7 @@ bool BacktestEngine::report_entry_fee_when_paid() const {
     return consumer && consumer->report_entry_fee_when_paid();
 }
 
-internal::ProfitSums BacktestEngine::counted_profit_sums(const ReportC* presented) const {
+internal::ProfitSums StrategyTrades::counted_profit_sums(const ReportC* presented) const {
     auto sums = closed_profit_rewritten() ? report_closed_profit_sums() : closed_profit_sums();
     if (!range_end_trades_.counted()) return sums;
     if (!presented || !presented->trades) {
@@ -780,7 +825,7 @@ double BacktestEngine::report_net_profit(const ReportC* presented) const {
     return report_closed_net_profit();
 }
 
-internal::ProfitSums BacktestEngine::report_closed_profit_sums() const {
+internal::ProfitSums StrategyTrades::report_closed_profit_sums() const {
     // A script can ask for these on every bar, so the list adds them up with each close.
     const auto& fold = trades_.percent_fold();
     return {fold.gains, fold.losses, fold.pnl_sum, arithmetic()};
@@ -1025,8 +1070,11 @@ void BacktestEngine::fill_metrics_section(ReportC* out) const {
         return;
     }
     const auto& stores = NativeExecutionConsumer::bound(*this).row_stores();
-    const auto recorded = stores.equity.view(equity_curve_);
-    const auto n = static_cast<int64_t>(recorded.size());
+    // A full report takes the points of a flat book from where they are kept. The folds of
+    // the other modes walk the list.
+    if (report_mode_ != ReportMode::FULL) equity_curve_.made();
+    const auto n = static_cast<int64_t>(stores.equity.disk_rows() + equity_curve_.size());
+    const auto recorded = stores.equity.view(equity_curve_.points_);
     if (report_mode_ != ReportMode::FULL) {
         // O1 R13: no owning copy of the recorded points. The metric folds walk
         // the recorded sequence in place, in the same order and grouping the
@@ -1051,6 +1099,7 @@ void BacktestEngine::fill_metrics_section(ReportC* out) const {
     internal::ReportArray<pf_equity_point_t> rows(n, stores.bytes, report_scratch_directory(),
                                                 scratch_io_policy_for_run());
     rows.append_range(recorded, 0, recorded.size());
+    stores.flat.visit([&](const pf_equity_point_t& point) { rows.append(point); });
     out->equity_curve = rows.finish();
     present_report_equity_tail(out);
     compute_report_metrics(out->metrics, out->trades, out->trades_len,
@@ -1131,7 +1180,7 @@ void BacktestEngine::fill_trace_section(ReportC* out) const {
     }
 }
 
-void BacktestEngine::free_report(ReportC* report) {
+void StrategyHandle::free_report(ReportC* report) {
     if (report && report->trades) {
         ReportTradeRows::release(report->trades);
         report->trades = nullptr;
@@ -1417,7 +1466,7 @@ void BacktestEngine::output_event(int output, double value, const std::string& m
     record_output_event(output, value, &message);
 }
 
-struct BacktestEngine::RecordedEvents::State {
+struct StrategyOutputs::RecordedEvents::State {
     // The C getter and sink read the message in place. The C++ caller gets a copy.
     detail::OutputColumn<detail::OutputEventRow> rows;
     RecordedText messages;
@@ -1426,11 +1475,11 @@ struct BacktestEngine::RecordedEvents::State {
     }
 };
 
-auto BacktestEngine::RecordedEvents::edit(const BacktestEngine& engine) -> State& {
+auto StrategyOutputs::RecordedEvents::edit(const NativeStrategyHost& host) -> State& {
     if (!state || !state.unique()) {
-        const NativeExecutionConsumer::Unmoved run(engine);
+        const NativeExecutionConsumer::Unmoved run(host);
         auto copy = std::make_shared<State>(run.cache_policy_for_run().output_cache_bytes,
-                                            engine.report_scratch_directory(),
+                                            run.report_scratch_directory(host),
                                             run.scratch_io_policy_for_run());
         for (std::size_t i = 0; i < count; ++i) {
             auto row = state->rows[i];
@@ -1442,18 +1491,18 @@ auto BacktestEngine::RecordedEvents::edit(const BacktestEngine& engine) -> State
     return *state;
 }
 
-void BacktestEngine::RecordedEvents::append(const BacktestEngine& engine,const OutputEvent& e,
-                                           std::string_view message) {
-    auto& s = edit(engine);
+void StrategyOutputs::RecordedEvents::append(const NativeStrategyHost& host,const OutputEvent& e,
+                                            std::string_view message) {
+    auto& s = edit(host);
     const auto text = e.has_message ? s.messages.append(message) : TextExtent{};
     s.rows.push_back({e.sequence,e.output_index,e.bar_index,e.bar_open_ms,e.bar_close_ms,
         e.ordinal_in_bar,e.phase,e.confirmed,e.value,e.message_hash64,e.has_message,text});
     ++count;
 }
 
-void BacktestEngine::RecordedEvents::rollback(const BacktestEngine& engine,uint64_t sequence) {
+void StrategyOutputs::RecordedEvents::rollback(const NativeStrategyHost& host,uint64_t sequence) {
     if (!count || state->rows[count-1].sequence <= sequence) return;
-    auto& s = edit(engine);
+    auto& s = edit(host);
     auto n = count;
     std::optional<std::size_t> rewind;
     while (n) {
@@ -1467,12 +1516,12 @@ void BacktestEngine::RecordedEvents::rollback(const BacktestEngine& engine,uint6
     count = n;
 }
 
-std::size_t BacktestEngine::output_event_resident_bytes() const noexcept {
+std::size_t StrategyOutputs::output_event_resident_bytes() const noexcept {
     if (!output_events_.state) return 0;
     return output_events_.state->rows.resident_bytes();
 }
 
-bool BacktestEngine::output_event_view(int index,OutputEvent& fields,std::string_view& text) const {
+bool StrategyOutputs::output_event_view(int index,OutputEvent& fields,std::string_view& text) const {
     if (index < 0 || index >= output_events_len()) return false;
     const auto& s = *output_events_.state;
     const auto row = s.rows[static_cast<std::size_t>(index)];
@@ -1524,7 +1573,7 @@ void BacktestEngine::record_output_event(int output, double value, const std::st
     output_ordinals_.set(output,event.ordinal_in_bar + 1);
 }
 
-void BacktestEngine::output_constant(int index, double value) {
+void StrategyOutputs::output_constant(int index, double value) {
     if (!outputs_enabled_) return;
     if (!output_run_begun_) refuse_output("output_constant before any output_run_begin");
     if (index < 0 || index >= outputs_constants_)
@@ -1572,7 +1621,7 @@ bool BacktestEngine::output_series_copy(int slot, int64_t from_bar, double* out,
     return true;
 }
 
-std::optional<BacktestEngine::OutputEvent> BacktestEngine::output_event_at(int index) const {
+std::optional<StrategyOutputs::OutputEvent> StrategyOutputs::output_event_at(int index) const {
     OutputEvent event;
     std::string_view text;
     if (!output_event_view(index, event, text)) return std::nullopt;
@@ -1594,7 +1643,7 @@ void BacktestEngine::output_events_clear() {
     output_cleared_sequence_ = std::max(output_cleared_sequence_, output_sequence_);
     output_events_.clear();
 }
-double BacktestEngine::output_constant_value(int index) const {
+double StrategyOutputs::output_constant_value(int index) const {
     if (index < 0 || index >= output_constants_count()) return kUnwrittenOutput;
     const size_t at = static_cast<size_t>(index);
     return output_constant_written_[at] ? output_constants_[at] : kUnwrittenOutput;
@@ -1648,9 +1697,9 @@ bool fd_identity_matches(int fd, const BorrowedFdIdentity& expected,
 
 }  // namespace
 
-BacktestEngine::ReportSinkState::ReportSinkState() { report::initialize_replay_registry(); }
-BacktestEngine::ReportSinkState::~ReportSinkState() { report::erase_replay(this); }
-BacktestEngine::ReportSinkState::ReportSinkState(const ReportSinkState& other)
+StrategyReport::ReportSinkState::ReportSinkState() { report::initialize_replay_registry(); }
+StrategyReport::ReportSinkState::~ReportSinkState() { report::erase_replay(this); }
+StrategyReport::ReportSinkState::ReportSinkState(const ReportSinkState& other)
     : enabled(other.enabled), trade_history_streamable(other.trade_history_streamable),
       blocks(other.blocks), more(other.more), trade_totals_fd(other.trade_totals_fd),
       path(other.path), run_id(other.run_id), scratch_dir(other.scratch_dir), fd(other.fd),
@@ -1659,8 +1708,8 @@ BacktestEngine::ReportSinkState::ReportSinkState(const ReportSinkState& other)
     std::copy_n(other.selected_released_extremes, 4, selected_released_extremes);
     report::copy_replay(&other, this);
 }
-BacktestEngine::ReportSinkState&
-BacktestEngine::ReportSinkState::operator=(const ReportSinkState& other) {
+StrategyReport::ReportSinkState&
+StrategyReport::ReportSinkState::operator=(const ReportSinkState& other) {
     if (this != &other) *this = ReportSinkState(other);
     return *this;
 }
@@ -1679,7 +1728,7 @@ int BacktestEngine::report_sink_setter_status() const {
     return 0;
 }
 
-void BacktestEngine::release_report_scratch() noexcept {
+void StrategyReport::release_report_scratch() noexcept {
     auto& sink = report_sink_state_;
     sink.equity_scratch.reset();
     sink.equity_tail_stored = false;
@@ -2194,7 +2243,7 @@ void BacktestEngine::write_report_sink_trades(const TradeC* open_rows, int count
     }
 }
 
-void BacktestEngine::stage_report_sink_equity_point(const pf_equity_point_t& point) const {
+void StrategyReport::stage_report_sink_equity_point(const pf_equity_point_t& point) const {
     auto& sink = report_sink_state_;
     if (sink.equity_tail_stored) {
         sink.equity_scratch->replace_last(point);
@@ -2466,7 +2515,7 @@ void sequence_fold_text(std::uint64_t& digest, std::string_view text) {
 
 }  // namespace
 
-void BacktestEngine::reset_optional_sequence_witness() {
+void StrategyReport::reset_optional_sequence_witness() {
     sequence_witness_ = report_sequence::OptionalSequenceSummary{};
     sequence_hash_folded_ = 0;
     sequence_hash_folded_leaf_ = 0;
@@ -3060,7 +3109,7 @@ thread_local std::optional<std::int64_t> output_series_refused_max;
 }
 }  // namespace
 
-int BacktestEngine::set_output_series_limit_checked(
+int StrategyOutputs::set_output_series_limit_checked(
         const std::int64_t* maximum, char* error, std::size_t capacity) noexcept {
     return checked_settings::boundary(error, capacity, [&] {
         checked_settings::require(!maximum || *maximum >= 0,
@@ -3071,14 +3120,14 @@ int BacktestEngine::set_output_series_limit_checked(
     });
 }
 
-int BacktestEngine::output_series_limit_failure(std::int64_t* maximum) noexcept {
+int StrategyOutputs::output_series_limit_failure(std::int64_t* maximum) noexcept {
     if (!maximum) return -1;
     if (!output_series_refused_max) return 0;
     *maximum = *output_series_refused_max;
     return 1;
 }
 
-std::optional<std::int64_t> BacktestEngine::default_output_series_limit() noexcept {
+std::optional<std::int64_t> StrategyOutputs::default_output_series_limit() noexcept {
     return output_series_default;
 }
 }  // namespace pineforge

@@ -57,13 +57,14 @@ bool BacktestEngine::set_account_currency_fx_series(
     }
     return write_setting("account_currency_fx_series", [this](auto stamps, auto values) {
         if (!execution_consumer().stage_account_currency_fx_series(stamps, values)) return false;
-        account_currency_fx_timestamps_ = std::move(stamps);
-        account_currency_fx_rates_ = std::move(values);
+        const auto supplied = supplied_rates();
+        supplied.timestamps = std::move(stamps);
+        supplied.rates = std::move(values);
         return true;
     }, std::move(next_timestamps), std::move(next_rates));
 }
 
-double BacktestEngine::supplied_account_currency_fx_at(int64_t timestamp_ms) const {
+double StrategyAccount::supplied_account_currency_fx_at(int64_t timestamp_ms) const {
     if (account_currency_fx_timestamps_.empty()) {
         return account_currency_fx_;
     }
@@ -78,11 +79,10 @@ double BacktestEngine::supplied_account_currency_fx_at(int64_t timestamp_ms) con
     return account_currency_fx_rates_[index];
 }
 
-int64_t BacktestEngine::account_currency_fx_until(int64_t timestamp_ms) const {
+int64_t StrategyAccount::account_currency_fx_until(int64_t timestamp_ms) const {
     const auto& points = account_currency_fx_timestamps_;
     const auto next = std::upper_bound(points.begin(), points.end(), timestamp_ms);
-    const bool stays = account_fx_identity_ || next == points.end();
-    return stays ? std::numeric_limits<int64_t>::max() : *next;
+    return next == points.end() ? std::numeric_limits<int64_t>::max() : *next;
 }
 
 int64_t BacktestEngine::active_fx_time() const {
@@ -123,12 +123,14 @@ void BacktestEngine::reset_run_state() {
     max_contracts_held_long_ = 0.0;
     max_contracts_held_short_ = 0.0;
     equity_curve_.points_.clear();   // retain capacity (handle-reuse sweep pattern)
+    equity_curve_.owes_ = nullptr;
     bars_in_market_ = 0;
     first_bar_open_ = std::numeric_limits<double>::quiet_NaN();
     broker_state_hashes_.clear();    // ABI v4 task 6: retain capacity like equity_curve_
     if (execution_consumer_slot_.ptr) {
         auto& rows = as_native_consumer(*execution_consumer_slot_.ptr).row_stores();
         rows.equity.reset(equity_curve_.points_, rows.bytes);
+        rows.flat.clear();
         rows.hashes.reset(broker_state_hashes_, rows.bytes);
     }
     reset_optional_sequence_witness();  // Fixed witnesses reset with their arrays
@@ -144,7 +146,7 @@ void BacktestEngine::reset_run_state() {
     // multi-timeframe run() (prepare_chart_day_partition); a run that never
     // builds one must not report a stale one.
     chart_day_partition_ = NativeDayPartition{};
-    account_currency_fx_broker_rate_ = account_fx_identity_ ? 1.0 : account_currency_fx_;
+    account_currency_fx_broker_rate_ = account_currency_fx_;
 
     // A normal run starts a new lifecycle. stream_warmup_mode_ is deliberately
     // preserved: stream_begin sets it before delegating to run() so historical
@@ -202,25 +204,25 @@ T parse_numeric_input(const std::string& key, const std::string& text, const cha
 
 }  // namespace
 
-double BacktestEngine::get_input_double(const std::string& key, double default_val) const {
+double StrategySettings::get_input_double(const std::string& key, double default_val) const {
     const auto it = inputs_.find(key);
     return it == inputs_.end() ? default_val
                               : parse_numeric_input<double>(key, it->second, "a finite number");
 }
 
-int BacktestEngine::get_input_int(const std::string& key, int default_val) const {
+int StrategySettings::get_input_int(const std::string& key, int default_val) const {
     const auto it = inputs_.find(key);
     return it == inputs_.end() ? default_val
                               : parse_numeric_input<int>(key, it->second, "an integer");
 }
 
-int64_t BacktestEngine::get_input_int64(const std::string& key, int64_t default_val) const {
+int64_t StrategySettings::get_input_int64(const std::string& key, int64_t default_val) const {
     const auto it = inputs_.find(key);
     return it == inputs_.end() ? default_val
                               : parse_numeric_input<int64_t>(key, it->second, "a 64-bit integer");
 }
 
-bool BacktestEngine::get_input_bool(const std::string& key, bool default_val) const {
+bool StrategySettings::get_input_bool(const std::string& key, bool default_val) const {
     const auto it = inputs_.find(key);
     if (it == inputs_.end()) return default_val;
     const std::string& v = it->second;
@@ -230,13 +232,13 @@ bool BacktestEngine::get_input_bool(const std::string& key, bool default_val) co
 }
 
 
-std::string BacktestEngine::get_input_string(const std::string& key, const std::string& default_val) const {
+std::string StrategySettings::get_input_string(const std::string& key, const std::string& default_val) const {
     auto it = inputs_.find(key);
     if (it != inputs_.end()) return it->second;
     return default_val;
 }
 
-void BacktestEngine::visit_input_string(const std::string& key, std::string_view default_val,
+void StrategySettings::visit_input_string(const std::string& key, std::string_view default_val,
         const std::function<void(std::string_view)>& emit, std::size_t window) const {
     if (!window) throw std::invalid_argument("empty settings window");
     window = std::min(window, CacheDefaults::TextWindows::chunk_bytes);
@@ -256,7 +258,7 @@ void BacktestEngine::visit_input_string(const std::string& key, std::string_view
 // needs host data asks has_account_currency_fx_at() first.
 bool BacktestEngine::install_account_currency_fx_scalar(double rate) noexcept {
     const bool valid = std::isfinite(rate) && rate > 0.0;
-    account_currency_fx_ = valid ? rate : 1.0;
+    supplied_rates().scalar = valid ? rate : 1.0;
     account_currency_fx_scalar_supplied_ = valid;
     return valid;
 }

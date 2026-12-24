@@ -138,15 +138,9 @@ public:
     void on_native_bar(const Bar&, const NativeDecisionContext&) override { ++bar_calls; }
 };
 
-// NativeStrategyHost itself is intentionally noncopyable. Exercise the
-// inherited engine copy policy through a plain engine subobject instead.
-class CopyProbe final : public BacktestEngine {
-public:
-    CopyProbe() : BacktestEngine(NativeConsumerBindTag{}) {}
-    explicit CopyProbe(const BacktestEngine& other) : BacktestEngine(other) {}
-    void on_bar(const Bar&) override {}
-    bool has_run_owner() const { return static_cast<bool>(scratch_tables_for_run()); }
-};
+// The slab of a run has one owner: nobody can copy or assign an engine (native_host.hpp).
+static_assert(!std::is_copy_constructible_v<BacktestEngine> && !std::is_copy_assignable_v<BacktestEngine>
+              && !std::is_move_constructible_v<BacktestEngine> && !std::is_move_assignable_v<BacktestEngine>);
 
 void descriptor_layout_and_idle_setter() {
     static_assert(std::is_standard_layout<pf_scratch_tables_v1>::value, "C POD descriptor");
@@ -247,7 +241,7 @@ void active_batch_and_stream_refusals() {
     same_config(stream, {});
 }
 
-void allocation_precedes_provider_and_copies_drop_ownership() {
+void allocation_precedes_provider() {
     InspectionHost host;
     auto config = descriptor();
     require(setter(handle(host), &config) == 0, "select bounded memory");
@@ -271,13 +265,6 @@ void allocation_precedes_provider_and_copies_drop_ownership() {
         require(std::all_of(bytes.begin(), bytes.end(), [](std::uint8_t byte) { return byte == 0; }),
                 "complete slab is zero before provider mutation");
     }
-    CopyProbe copied(static_cast<const BacktestEngine&>(host));
-    same_config(copied, expected);
-    require(!copied.has_run_owner(), "engine copy discards active slab ownership");
-    CopyProbe assigned;
-    assigned = copied;
-    same_config(assigned, expected);
-    require(!assigned.has_run_owner(), "engine assignment discards active ownership");
     require(setter(handle(host), nullptr) == 0, "idle reset after provider refusal");
     same_config(host, {});
     require(host.has_run_owner(), "changing policy preserves old readers until the next begin");
@@ -315,7 +302,7 @@ int main() {
     try {
         descriptor_layout_and_idle_setter();
         active_batch_and_stream_refusals();
-        allocation_precedes_provider_and_copies_drop_ownership();
+        allocation_precedes_provider();
         invalid_layouts_precede_provider_mutation();
         return 0;
     } catch (const std::exception& error) {

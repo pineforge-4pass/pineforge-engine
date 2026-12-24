@@ -30,6 +30,7 @@
 #include "engine_internal.hpp"
 #include "source/counted_dates.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -138,6 +139,7 @@ pineforge::SelectedPlanRequest planner_request_of(const pf_selected_plan_request
     planner.session = request.session;
     planner.feed_tolerant = request.feed_tolerant != 0u;
     planner.restart_periods_each_year = true;  /* as a compiled strategy's run counts */
+    planner.hours_alone = true;                /* and as it takes its rows */
     return planner;
 }
 
@@ -172,7 +174,11 @@ bool days_valid(const pf_selected_plan_days_v1* days) noexcept {
 pineforge::SymInfo symbol_of(const pineforge::SelectedPlanRequest& request,
                              const pf_selected_plan_days_v1& days) {
     pineforge::SymInfo symbol;
-    if (*days.symbol_type != '\0') symbol.type = days.symbol_type;
+    /* "stock;extended": the type, and the kind of session behind it. */
+    const std::string text = days.symbol_type;
+    const auto kind = std::min(text.find(';'), text.size());
+    if (kind != 0) symbol.type = text.substr(0, kind);
+    if (kind != text.size()) symbol.session_kind = text.substr(kind + 1);
     symbol.timezone = request.engine_timezone.empty() ? "UTC" : request.engine_timezone;
     symbol.session = request.session.empty() ? "24x7" : request.session;
     if (days.holiday_count != 0)
@@ -214,11 +220,14 @@ pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanReque
     namespace nc = pineforge::native_calendar;
     namespace source = pineforge::source;
     using Bars = std::shared_ptr<pineforge::TimeframeAggregator::PeriodSource>;
-    const pineforge::SymInfo symbol = symbol_of(request, listed);
+    pineforge::SymInfo symbol = symbol_of(request, listed);
     const pineforge::SessionDates trading_days = trading_days_of(listed);
+    const auto input = nc::parse_timeframe(request.input_tf);
+    // As the run counts its dates (PineStrategyHost::prepare_native_begin).
+    if (input && input->is_fixed() && trading_days.empty())
+        pineforge::internal::TradingCalendarScope::drop_traded_evenings(symbol, rows, count);
     pineforge::SelectedPlanDays days{symbol, trading_days, {}};
 
-    const auto input = nc::parse_timeframe(request.input_tf);
     const auto chart = nc::parse_timeframe(request.script_tf);
     const auto hours = nc::parse_session(symbol.session, symbol.timezone, nc::as_written);
     if (input && chart && chart->unit() == nc::TimeframeUnit::Day && chart->count() >= 2
@@ -238,6 +247,7 @@ pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanReque
             feeds.session = symbol.session;
             feeds.exchange_calendar = n != 0 && trading_days.empty()
                 && pineforge::internal::trades_in_listed_sessions(symbol.type)
+                && !(hours && nc::fills_the_day(*hours))
                 && source::held_dates_count(feeds, symbol, request.input_tf);
             Bars ordinary = source::make_multi_day_period_source(feeds);
             if (!ordinary) return nullptr;

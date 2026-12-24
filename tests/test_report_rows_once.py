@@ -2,7 +2,9 @@
 """The rows of a report go from the engine's file into the report as they stand: both programs go through
 that file one time and take none of its rows apart. The report is, to the byte, the one of a library that
 leaves the rows to the program, and so are the words for a file that isn't as the engine wrote it.
-With --outputs that holds for the lists of the recorded values too.
+With --outputs that holds for the lists of the recorded values too, and with --report-replay for the file of
+the replay: it is gone through beside the report's, and its values stand at the end of the rows. On every way
+the summary of the trades is the one of the engine's totals.
 
 usage: test_report_rows_once.py <runner> <the library that counts allocations>
            <strategy library> <the same without pf_report_rows_take_v1>
@@ -10,6 +12,7 @@ usage: test_report_rows_once.py <runner> <the library that counts allocations>
 """
 from collections import Counter
 from functools import partial
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +24,7 @@ import tempfile
 from test_batch_aux_security import HEADER, MINUTE, START
 DOCKER = Path(__file__).resolve().parents[1] / "docker"
 sys.path.insert(0, str(DOCKER))
+import pf_sink
 import run_json
 
 RUNNER, COUNTER, LIBRARY, WITHOUT, *RECORDING = (str(Path(given).resolve()) for given in sys.argv[1:])
@@ -48,13 +52,17 @@ def run(program, given, **more):
     return result.returncode, VARIES.sub(b"", result.stdout)
 
 
-def watched(given, change=lambda text: text):
+def watched(given, change=lambda text: text, replay=False):
     """A run of run_json.py in this process, and beside its result what it reads of the engine's file, how
-    many rows it takes apart and which recorded lines it adds one by one. The file gets its text through
+    many rows it takes apart and which recorded lines it adds one by one, and how often it opens the file of
+    the replay and which of its lines it parses. The file, or with `replay` that one, gets its text through
     `change` before the program opens it."""
-    seen = {"size": 0, "read": 0, "rows": 0, "single": Counter()}
+    seen = {"size": 0, "read": 0, "rows": 0, "single": Counter(), "replay": Counter()}
     opens, each, begins, adds = (run_json._open_uncached_sink, run_json._bulk_equity_records,
                                  run_json._UncachedSinkFile.__init__, run_json._ReportSink._append_output_record)
+    lines = pf_sink.ReplaySinkReader
+    starts, parses = lines.__init__, lines.__next__
+    folder = Path(given[given.index("--spill-dir") + 1])
 
     class Reads:
         def __init__(self, libc):
@@ -70,9 +78,9 @@ def watched(given, change=lambda text: text):
 
     def open_file(path, **more):
         if not seen["size"]:
-            text = change(Path(path).read_bytes())
-            Path(path).write_bytes(text)
-            seen["size"] = len(text) or 1
+            changed, = folder.glob("pineforge-report-replay-*") if replay else [Path(path)]
+            changed.write_bytes(change(changed.read_bytes()))
+            seen["size"] = Path(path).stat().st_size or 1
         return opens(path, **more)
 
     def begin(file, *more):
@@ -88,11 +96,21 @@ def watched(given, change=lambda text: text):
         seen["single"][record.tag] += 1
         adds(sink, record)
 
-    path = Path(given[given.index("--spill-dir") + 1]) / "report.json"
+    def start(reader, *path, **more):
+        seen["replay"]["opened"] += 1
+        starts(reader, *path, **more)
+
+    def parse(reader):
+        record = parses(reader)
+        seen["replay"][record.tag] += 1
+        return record
+
+    path = folder / "report.json"
     sys.stdout.flush()
     output = os.dup(1)
     run_json._open_uncached_sink, run_json._bulk_equity_records = open_file, records
     run_json._UncachedSinkFile.__init__, run_json._ReportSink._append_output_record = begin, add
+    lines.__init__, lines.__next__ = start, parse
     try:
         with path.open("wb") as file:
             os.dup2(file.fileno(), 1)
@@ -103,6 +121,7 @@ def watched(given, change=lambda text: text):
         os.close(output)
         run_json._open_uncached_sink, run_json._bulk_equity_records = opens, each
         run_json._UncachedSinkFile.__init__, run_json._ReportSink._append_output_record = begins, adds
+        lines.__init__, lines.__next__ = starts, parses
     return (code, VARIES.sub(b"", path.read_bytes())), seen
 
 
@@ -115,19 +134,22 @@ def allocations(work, given):
     return count
 
 
-def steps(work):
+def steps(work, *more):
     for count, hold in ((4_000, 1), (20_000, 20_000)):  # a trade for every bar, and one that never ends
         path = chart(work, count)
-        (code, text), seen = watched(options(LIBRARY, path, hold))
+        (code, text), seen = watched(options(LIBRARY, path, hold, *more))
         rows = text.count(b'"open_profit":') + text.count(b'"entry_time":')
         assert code == 0 and rows >= (1.9 * count if hold == 1 else count), f"NOT COMPARED: {code}, {rows} rows"
-        passes = seen["read"] / seen["size"]
+        passes, replay = seen["read"] / seen["size"], dict(seen["replay"])
         assert 1 <= passes < 1.1, f"run_json.py reads the engine's file {passes:.2f} times"
         assert not seen["rows"], f"run_json.py takes {seen['rows']} of {rows} rows apart"
+        # Of the replay's file only the line with the three sums is no row.
+        assert replay == ({"opened": 1, "S": 1} if more else {}), f"run_json.py reads the replay's file: {replay}"
 
         # The runner makes several values of a row that it takes apart. All its other work is in both numbers.
-        few, many = (allocations(work, options(library, path, hold)) for library in (LIBRARY, WITHOUT))
-        print(f"hold {hold}: {rows} rows, {passes:.3f} times through the file, {few} allocations, not {many}")
+        few, many = (allocations(work, options(library, path, hold, *more)) for library in (LIBRARY, WITHOUT))
+        print(f"hold {hold} {more}: {rows} rows, {passes:.3f} times through the file, {few} allocations, "
+              f"not {many}")
         assert many - few > 4 * rows, f"the runner takes rows apart: {few} allocations, not less than {many}"
 
 
@@ -150,12 +172,17 @@ def recorded(work):
 
 def same(work, libraries, runs, limits, *more):
     path, ends = chart(work, 1000), set()
+    named = ["--report-sink", str(work / "rows.ndjson")]
+    if "--report-replay" in more:
+        named += ["--report-replay-sink", str(work / "replay.ndjson")]
     for program in PROGRAMS:
         for hold, shape in runs:
-            for sink in ((), ("--report-sink", str(work / "rows.ndjson"))):
+            for sink in ([], named):
                 one, other = (run(program, options(library, path, hold, *more, *sink), **shape)
                               for library in libraries)
                 assert one[0] == 0 and one == other, (program, hold, shape, sink, one[0], other[0])
+    if not limits:
+        return
     # A limit for the work files ends both ways at the same row, or neither. Few trades keep the runs short.
     path = chart(work, 30_000)
     for program in PROGRAMS:
@@ -166,6 +193,44 @@ def same(work, libraries, runs, limits, *more):
             ends.add((program, one[0], b'"stage":"assembly"' in one[1]))
     for program in PROGRAMS:
         assert {(program, 0, False), (program, 1, True)} <= ends, f"NOT COMPARED: {sorted(ends)}"
+
+
+def totals(work):
+    """The summary counts the trades that the engine's own totals count, on every way to a report. A native
+    program can have them count the position that is still open at the end. The numbers are those that 1.16.0
+    prints for this program."""
+    sink, printed = work / "rows", work / "printed.json"
+    named, stream = ["--report-sink", str(sink)], ["--report-sink-fd", "99"]  # 5 is kept for the scratch area
+    ways = [(library, more) for library in (LIBRARY, WITHOUT) for more in ([], ["--report-replay"])]
+    ways += [(LIBRARY, more) for more in (named, [*named, "--report-sink-format", "2"], stream)]
+    again = [sys.executable, "-B", str(DOCKER / "pineforge_sink_to_json.py"), "--in", str(sink),
+             "--stdout-json", str(printed), "--out", "-", "--max-bytes", "1000000"]
+    # Turned over every seven bars, each closed trade ends even. The open one wins, or it loses.
+    for count, trades, won, lost, net in ((300, 43, 1, 0, 4.25), (293, 42, 0, 1, -2.25)):
+        path = chart(work, count)
+        wanted = {"total_trades": trades, "wins": won, "losses": lost, "win_rate_pct": round(won / trades * 100, 4),
+                  "net_pnl": net, "avg_trade": net / trades, "best_trade": max(net, 0), "worst_trade": min(net, 0)}
+        for program, command in PROGRAMS.items():
+            for library, more in ways:
+                sink.unlink(missing_ok=True)
+                reader, writer = os.pipe()  # it has room for all rows
+                os.dup2(writer, 99)
+                result = subprocess.run([*command, *options(library, path, 7, *more)], stdout=subprocess.PIPE,
+                                        pass_fds=[99], env={**os.environ, "TEST_OPEN_COUNTS": "yes"})
+                for end in (reader, writer, 99):
+                    os.close(end)
+                report = json.loads(result.stdout)
+                assert result.returncode == 0, (program, library, more, report)
+                summary, engine = report["summary"], report["metrics"]["all"]
+                counted = tuple(engine[name] for name in ("num_trades", "num_wins", "num_losses", "net_profit"))
+                assert counted == (trades, won, lost, net), f"NOT COMPARED: {counted}"
+                assert {name: summary[name] for name in wanted} == wanted, (program, library, more, summary)
+                if more is named:  # the rows in the file and what was printed make the whole report again
+                    printed.write_bytes(result.stdout)
+                    made = subprocess.run(again, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    whole = json.loads(made.stdout)
+                    both = whole["summary"], whole["metrics"]["all"]
+                    assert both == (summary, engine), (program, both, made.stderr)
 
 
 def replaced(lines, place, *new):
@@ -228,19 +293,74 @@ def recorded_damages(text):
     }
 
 
+def replay_damages(text):
+    """The same for the lines of a replay's file."""
+    lines = text.splitlines(keepends=True)
+    point, trade = (3 + next(i for i, line in enumerate(lines) if line.startswith(tag)) for tag in (b'["Q"', b'["R"'))
+    end, last, put = len(lines) - 1, lines[-1], partial(replaced, lines)
+    sums = lines[end - 1]
+    other = re.sub(rb"^((?:[^,]*,){2})[^,]*", rb"\g<1>7.0", sums)
+    fresh = hashlib.sha256(b"".join([*lines[:end - 1], other])).hexdigest().encode("ascii")
+    return {
+        # Only the engine itself has the word against these sums, for the digest is theirs.
+        "other sums and their digest": b"".join([*lines[:end - 1], other, re.sub(
+            rb'("sha256":")[^"]*', rb"\g<1>" + fresh, last, count=1)]),
+        "another number of a point": put(point, lines[point].replace(b'["Q",3,', b'["Q",4,')),
+        "another time": put(point, re.sub(rb"^((?:[^,]*,){2})[^,]*", rb"\g<1>7", lines[point])),
+        "another value of a point": put(point, lines[point].replace(b"]", b"1]")),
+        "a value in another spelling": put(point, lines[point].replace(b"]", b"0]")),
+        "a value less": put(point, lines[point][:lines[point].rindex(b",")] + b"]\n"),
+        "a value more": put(point, lines[point].replace(b"]", b",0.0]")),
+        "another trade": put(trade, lines[trade].replace(b'["R",4,', b'["R",5,')),
+        "another place of a trade": put(trade, lines[trade].replace(b'["R",4,3,', b'["R",4,2,')),
+        "a trade that is still open": put(trade, lines[trade].replace(b'["R",4,3,', b'["R",4,null,')),
+        "a part of a trade": put(trade, b'["R",4,3,"7",0,2,[],1,2.0,4.0,1.0,1.0,1.0,1.0,null,null]\n'),
+        "a missing point": put(point),
+        "a missing trade": put(trade),
+        "a point twice": put(point, lines[point], lines[point]),
+        "an empty line": put(point, b"\n", lines[point]),
+        "half a point": put(point, lines[point][:20] + b"\n"),
+        "other sums": put(end - 1, sums.replace(b'["S",', b'["S",1')),
+        "sums twice": put(end - 1, sums, sums),
+        "no sums": put(end - 1),
+        "another count": put(end, last.replace(b'"Q":', b'"Q":1', 1)),
+        "another digest": put(end, re.sub(rb'("sha256":")[^"]*', rb"\g<1>" + b"0" * 64, last, count=1)),
+        "another report": put(end, re.sub(rb'("base_sha256":")[^"]*', rb"\g<1>" + b"0" * 64, last)),
+        "no end": put(end),
+        "half an end": put(end, last[:40]),
+        "an end without its line end": put(end, last[:-1]),
+        "something behind the end": put(end, last, b"\n"),
+        "another run": put(0, lines[0].replace(b'"one"', b'"two"')),
+        "no names": put(0),
+        "no names of rows": put(0, re.sub(rb',\{"type":"Q".*\}\]\}', b"]}", lines[0])),
+        "nothing": b"",
+    }
+
+
 def refusals(work, libraries, wrong, *more):
-    path, names = chart(work, 300), {}
+    path, names, replay = chart(work, 300), {}, wrong is replay_damages
 
     def look(text):
         names.update((name, changed != text) for name, changed in wrong(text).items())
         return text
 
-    (code, _), _ = watched(options(libraries[0], path, 40, *more), look)
+    (code, _), _ = watched(options(libraries[0], path, 40, *more), look, replay)
     assert code == 0 and names and all(names.values()), f"NOT COMPARED: exit code {code}, {names}"
     for name in names:
-        one, other = (watched(options(library, path, 40, *more), lambda text: wrong(text)[name])[0]
+        one, other = (watched(options(library, path, 40, *more), lambda text: wrong(text)[name], replay)[0]
                       for library in libraries)
         assert one == other and one[0] == 1, (name, one, other)
+
+
+def other_profits(work):
+    """The rows of a program that changes them behind the account's back are no exact replay. run_json.py
+    refuses them, though every line is as the engine wrote it."""
+    path = chart(work, 300)
+    for program in PROGRAMS:
+        one, other = (run(program, options(library, path, 40, "--report-replay"), TEST_OTHER_PROFIT="1")
+                      for library in (LIBRARY, WITHOUT))
+        assert one == other, (program, one, other)
+        assert program != "run_json.py" or (one[0] == 1 and b"replay mismatch" in one[1]), one
 
 
 if __name__ == "__main__":
@@ -249,7 +369,12 @@ if __name__ == "__main__":
         steps(folder)
         same(folder, (LIBRARY, WITHOUT), [(hold, {}) for hold in (1, 40, 1000)],
              range(1_500_000, 12_000_000, 1_500_000))
+        totals(folder)
         refusals(folder, (LIBRARY, WITHOUT), damages)
+        steps(folder, "--report-replay")
+        same(folder, (LIBRARY, WITHOUT), [(hold, {}) for hold in (1, 40, 1000)], (), "--report-replay")
+        refusals(folder, (LIBRARY, WITHOUT), replay_damages, "--report-replay")
+        other_profits(folder)
         if RECORDING:
             recorded(folder)
             same(folder, RECORDING, [(1, shape) for shape in (

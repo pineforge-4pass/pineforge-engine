@@ -457,7 +457,7 @@ StoreImpl::StoreImpl(const Shape& shape, ScratchBacking& backing, ScratchOpenMod
   if (store_->status() != ScratchStatus::ok)
     throw_status("open", store_->status());
   if (shape.plain_bytes >= kPlainMinimum)
-    plain_.reset(new PlainObjects<StoreImpl>(*this, shape.plain_bytes));
+    plain_.reset(new PlainObjects<StoreImpl>(*this, shape.plain_bytes, shape.plain_apart));
 }
 
 void StoreImpl::recover_objects(Id next_id) {
@@ -920,7 +920,8 @@ Stats StoreImpl::stats() const {
   const ScratchStoreStats scratch = store_->stats();
   Stats out;
   out.bytes_live = bytes_live_;
-  out.bytes_resident = scratch.resident_bytes + sizeof(read_cache_);
+  out.bytes_resident =
+      scratch.resident_bytes + sizeof(read_cache_) + (plain_ ? plain_->apart() : 0);
   out.pages_spilled = scratch.backing_pages;
   out.bytes_backing = scratch.backing_bytes;
   out.max_live_handles = tx_pool_->max_live_handles();

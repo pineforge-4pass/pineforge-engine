@@ -676,7 +676,7 @@ void LineWriter::write_h(std::uint64_t hash) {
 // The way back: the lines from above as the rows of a report in JSON.
 namespace {
 
-static_assert(sizeof(void*) != 8 || (sizeof(pf_report_rows_v1) == 120 && sizeof(pf_report_list_v1) == 32));
+static_assert(sizeof(void*) != 8 || (sizeof(pf_report_rows_v1) == 168 && sizeof(pf_report_list_v1) == 32));
 
 constexpr std::size_t wide = 32; // no number and no name with its signs is longer
 
@@ -752,15 +752,75 @@ public:
     }
 };
 
-// A report says "missing" for a value that isn't finite, but it can't do so for a quantity.
-bool has_quantity(const char* at, const char* stop) noexcept {
+// The replay's file has a line for each row of a kind, in the same order. The line names the row again,
+// by its time or its number, and behind that stand the values that the row gets at its end.
+template<std::size_t Values>
+class ReplayKind {
+    std::array<RowKey, Values> keys_;
+    const std::string_view tag_, rest_, more_;
+    std::size_t room_; // for the longest values
+public:
+    // rest is what the line has behind these values, more is what the row has behind them.
+    ReplayKind(std::string_view tag, const char* const (&names)[Values], std::string_view rest, std::string_view more)
+        : tag_(tag), rest_(rest), more_(more), room_(more.size() + wide + 2) {
+        for (std::size_t i = 0; i < Values; ++i) {
+            keys_[i].name(names[i], false);
+            room_ += keys_[i].size + wide;
+        }
+    }
+    // The last row was made of the report's line; that is given from behind its tag's comma.
+    int take(const char*& at, const char* end, const char* line, RowText& rows) const noexcept {
+        const auto* stop = static_cast<const char*>(std::memchr(at, '\n', static_cast<std::size_t>(end - at)));
+        if (!stop || static_cast<std::size_t>(rows.end - rows.at) < room_) return PF_REPORT_ROWS_NO_ROOM;
+        std::string_view text(at, static_cast<std::size_t>(stop - at));
+        const auto starts = [&](std::string_view with) {
+            if (text.substr(0, with.size()) != with) return false;
+            text.remove_prefix(with.size());
+            return true;
+        };
+        const auto* name_end = static_cast<const char*>(std::memchr(line, ',', wide + 1));
+        if (!starts(tag_)) return PF_REPORT_ROWS_OTHER_LINE;
+        if (tag_[2] == 'Q') text.remove_prefix(text.find(',') + 1); // the point's number
+        if (!starts({line, static_cast<std::size_t>(name_end + 1 - line)})) return PF_REPORT_ROWS_OTHER_LINE;
+        char* to = rows.at - 2; // the row's own end
+        for (std::size_t i = 0; i < Values; ++i) {
+            if (i) text.remove_prefix(1);
+            const auto size = std::min(text.find(','), text.size() - 1); // a bracket stands behind the last one
+            if (size - 1 >= wide) return PF_REPORT_ROWS_OTHER_LINE;
+            std::memcpy(to, keys_[i].text.data(), wide);
+            to = put(to + keys_[i].size, text.data(), size, end);
+            text.remove_prefix(size);
+        }
+        if (text != rest_) return PF_REPORT_ROWS_OTHER_LINE;
+        to = std::copy(more_.begin(), more_.end(), to);
+        *to++ = '}';
+        *to++ = ',';
+        rows.at = to;
+        at = stop + 1;
+        return PF_REPORT_ROWS_TAKEN;
+    }
+};
+
+// Where a trade's quantity stands. A report says "missing" for a value that isn't finite, but it can't do so
+// for a quantity: then nowhere.
+const char* quantity(const char* at, const char* stop) noexcept {
     static_assert(trade_columns[6].field == std::string_view("qty"));
     for (int i = 0; i < 6; ++i) {
         at = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(stop - at)));
-        if (!at) return false;
+        if (!at) return nullptr;
         ++at;
     }
-    return *at != 'n';
+    return *at != 'n' ? at : nullptr;
+}
+
+// Adds the profit behind a trade's quantity to the three sums.
+void add_profit(const char* at, const char* stop, pf_report_rows_v1& piece) noexcept {
+    static_assert(trade_columns[7].field == std::string_view("pnl"));
+    at = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(stop - at))) + 1;
+    double profit = std::nan(""); // stays so for "null"
+    std::from_chars(at, stop, profit);
+    (profit > 0 ? piece.gains : piece.losses) += profit;
+    piece.profit += profit;
 }
 
 // How much of a value a list shows: of a whole number not its ".0". Nothing of what isn't one.
@@ -807,9 +867,10 @@ int take_values(const char* at, const char* stop, const char* end, pf_report_row
 
 int take_rows(pf_report_rows_v1& piece) noexcept {
     piece.text_used = piece.equity_size = piece.equity_rows = piece.trades_size = piece.trades_rows = 0;
-    piece.list_rows = 0;
+    piece.list_rows = piece.replay_used = 0;
     if ((piece.text_size && !piece.text) || (piece.equity_room && !piece.equity)
-        || (piece.trades_room && !piece.trades) || (piece.list_count && !piece.lists))
+        || (piece.trades_room && !piece.trades) || (piece.list_count && !piece.lists)
+        || (piece.replay_size && !piece.replay))
         return PF_REPORT_ROWS_INVALID;
     for (std::uint64_t i = 0; i < piece.list_count; ++i) {
         piece.lists[i].text_size = 0;
@@ -817,18 +878,42 @@ int take_rows(pf_report_rows_v1& piece) noexcept {
     }
     const RowKind<2, std::size(equity_columns)> equity_kind(equity_columns);
     const RowKind<16, std::size(trade_columns)> trade_kind(trade_columns);
+    const ReplayKind<5> equity_replay(
+        "[\"Q\",", {"settlement_count", "net_profit_sum", "equity_basis", "equity_term", "open_fee_sum"}, "]", "");
+    const ReplayKind<1> trade_replay(
+        "[\"R\",", {"settlement_index"},
+        ",null,null,null,null,null,null,null,null,null,null,null,null,null]", ",\"recut\":null");
     RowText equity(piece.equity, piece.equity_room), trades(piece.trades, piece.trades_room);
     const char* at = piece.text;
     const char* const end = at + piece.text_size;
+    const char* replay = piece.replay;
+    // A row, and the replay's values behind it. Neither is taken without the other.
+    const auto take = [&](const auto& kind, const auto& kind_replay, const char* stop, RowText& rows) {
+        char* const before = rows.at;
+        int taken = kind.take(at + 5, stop, end, rows);
+        if (taken != PF_REPORT_ROWS_TAKEN || !replay) return taken;
+        taken = kind_replay.take(replay, piece.replay + piece.replay_size, at + 5, rows);
+        if (taken != PF_REPORT_ROWS_TAKEN) {
+            rows.at = before;
+            --rows.rows;
+        }
+        return taken;
+    };
     int result = PF_REPORT_ROWS_TAKEN;
     while (at != end) {
         const auto* stop = static_cast<const char*>(std::memchr(at, '\n', static_cast<std::size_t>(end - at)));
         if (!stop) break;
         result = PF_REPORT_ROWS_OTHER_LINE;
         if (stop - at > 5 && at[0] == '[' && at[1] == '"' && at[3] == '"' && at[4] == ',') {
-            if (at[2] == 'E') result = equity_kind.take(at + 5, stop, end, equity);
-            else if (at[2] == 'T' && has_quantity(at + 5, stop)) result = trade_kind.take(at + 5, stop, end, trades);
-            else if (at[2] == 'O') result = take_values(at + 5, stop, end, piece);
+            if (at[2] == 'E') result = take(equity_kind, equity_replay, stop, equity);
+            else if (at[2] == 'T') {
+                const char *const units = quantity(at + 5, stop), *const line = replay;
+                if (units) result = take(trade_kind, trade_replay, stop, trades);
+                // Of a trade that is still open the replay says null behind its number.
+                if (line && result == PF_REPORT_ROWS_TAKEN
+                    && static_cast<const char*>(std::memchr(line + 5, ',', wide))[1] != 'n')
+                    add_profit(units, stop, piece);
+            } else if (at[2] == 'O') result = take_values(at + 5, stop, end, piece);
         }
         if (result != PF_REPORT_ROWS_TAKEN) break;
         at = stop + 1;
@@ -838,6 +923,7 @@ int take_rows(pf_report_rows_v1& piece) noexcept {
     piece.equity_rows = equity.rows;
     piece.trades_size = static_cast<std::uint64_t>(trades.at - trades.begin);
     piece.trades_rows = trades.rows;
+    piece.replay_used = static_cast<std::uint64_t>(replay - piece.replay);
     return result;
 }
 

@@ -18,9 +18,7 @@ the eligibility and completion requirements below.
 The single C++ reader/visitor family lives in `<pineforge/report_pages.hpp>`,
 which includes `report_mode.h`; `engine.hpp` includes both. Its namespace is
 `pineforge::report`. It adds no mode enum, envelope version, feature probe or
-C export. The completed-row and presented-point provider contracts share the
-ledger and equity-metric boundaries. Reader declarations alone do not
-establish provider availability.
+C export. A declared reader alone does not mean that something provides it.
 
 The envelope contains `metadata` followed by `report`, the unchanged
 `ReportC` / `pf_report_t` payload introduced in ABI 4. Do not append fields to
@@ -114,8 +112,8 @@ but no implementation must not be reported as supporting any new mode.
   target folds finalized rows/points in order without retaining report
   sequences in RAM or a private curve tape; no curve file, tmpfs, memfd or
   allocate-then-free array qualifies.
-  Exact internal historical trade reads required by a script remain the
-  ledger lane's responsibility; they are not report capture. A configured
+  Exact internal historical trade reads required by a script belong to the
+  trade ledger; they are not report capture. A configured
   sequence sink conflicts with this mode. Recording/trace switches remain
   independent of the returned report shape; configure their retention
   explicitly rather than inferring it from an empty returned array.
@@ -165,8 +163,8 @@ this contract introduces no second sink file format.
 Summary reports may keep metadata bounded by the immutable script definition,
 such as per-security-site counters, manifests and run constants. No metadata
 table may grow with observed bars, trades, events or distinct dynamic keys.
-Dynamic trace names in STREAMED require the sequences lane's exact external
-dictionary/lifetime solution; an unbounded resident intern table is not
+Dynamic trace names in STREAMED require an exact external dictionary with a
+defined lifetime; an unbounded resident intern table is not
 covered by calling it metadata.
 
 ## Envelope fields and sequence capture
@@ -322,43 +320,18 @@ folds; a per-trial scratch curve is never the SUMMARY_ONLY implementation.
 ## Value, page and visitor readers {#o1_report_readers_v1}
 
 Include `<pineforge/report_pages.hpp>` for `LogicalIndexV1` (`uint64_t`),
-`TradeRowV1`, `TradeTextV1`, `VisitResultV1`, `TradeVisitorV1`,
-`EquityVisitorV1`, `TradeSourceV1`, `EquityPointSourceV1` and
-`HeldEquityPointV1`. The four engine methods below are planned entry points
-for `<pineforge/engine.hpp>`; they are not declared on `BacktestEngine`.
-Their signatures, lifetime and mode rules below remain the planned contract:
+`TradeRowV1`, `TradeTextV1`, `VisitResultV1`, `TradeVisitorV1` and
+`TradeSourceV1`.
 
-| Native method | Logical population and availability |
-| --- | --- |
-| `completed_trade_source_v1()` | **planned: provider owed by the ledger lane.** Exact semantic completed rows, excluding report-only range-end rows. Available in every mode at a committed script callback boundary and after execution. Its `size()` counts the whole history, including retired rows. |
-| `report_trade_source_v1()` | **planned: provider owed by the ledger lane.** Frozen final report rows: completed rows followed by range-end rows, in exactly the existing report order. Available when trades were captured in FULL/STREAMED. Its `size()` equals `metadata.trades.logical_count`, not `report.trades_len`. SUMMARY_ONLY fails explicitly. |
-| `report_equity_source_v1()` | **planned: provider owed by the metrics lane.** Frozen final presented points, including the selected anchor. Available when equity was captured in FULL/STREAMED. Its `size()` equals `metadata.equity_curve.logical_count`, not the resident array length. SUMMARY_ONLY and an uncaptured curve fail explicitly. |
-| `held_report_equity_point_v1()` | **planned: provider owed by the metrics lane.** One detached final presented point in every mode, including SUMMARY_ONLY; explicitly absent for zero logical points. It is not a captured curve. |
+`<pineforge/trade_text_source.hpp>` has the two sources of trades.
+`EngineReportTradeSourceV1` reads the finished report of an engine: the
+closed rows, then the range-end rows, in the existing report order.
+`LedgerTradeSourceV1` reads the closed rows of a `TradeLedger`.
 
-Source accessors return `std::unique_ptr<const ...>` **by value**. The caller
-owns only a fixed-size reader adapter, never a row/page/sequence allocation.
-Its engine context is borrowed until the next execution/configuration mutation
-and only while the engine lives; read-cache refills keep the same logical
-generation. Do not call a reader after either boundary; destroying an
-adapter does not free a report payload or its engine. The engine must not
-retain an ever-growing list of readers. Reader backing windows and indexes
-have a population-independent bound fixed before bar zero. FULL may read its
-existing owning storage; STREAMED reads the exact external captured source,
-without constructing a second output tape or a resident sequence. Explicit
-STREAMED support includes that bounded readback provider; the legacy sink's
-write callback alone does not establish support for these declarations.
-
-Successful source acquisition always returns a non-null adapter.
-Report source/tail acquisition before validated completion throws
-`std::logic_error`. A requested uncaptured report sequence also throws
-`std::logic_error`, never an empty provider, implicit FULL allocation or
-execution replay. A captured empty sequence is valid and has a zero-size
-provider. Completed-history reads outside a committed boundary fail
-explicitly; they must not expose a partially amended row. Callbacks must not
-mutate, run or recursively dispatch the engine. These lifetime rules do not
-permit returning a reference or pointer into backing pages. Detached rows,
-points and caller-buffer bytes remain valid after refills, retirement and
-adapter destruction.
+A source borrows its engine or ledger. Use it only while that one lives and
+nothing changes it. Callbacks must not mutate, run or recursively dispatch
+the engine. No source returns a reference or pointer into backing pages, so
+detached rows and caller-buffer bytes remain valid when the source is gone.
 
 `TradeRowV1.value` is the exact `pf_trade_t` value: timestamps, prices, PnL,
 percentages, side, excursions, quantity, commission, bar indices and
@@ -367,7 +340,7 @@ signed zero; object padding is not a new wire format. The additional
 `entry_incarnation` is exact; `close_cause` uses the existing resolved
 `pf_close_cause_t` classification, while `exit_from_bracket` separately
 preserves the raw 0/1 source label. Completed rows have `open_at_end=0`;
-the report provider also covers its terminal suffix. Do not synthesize close
+the source of the report also has the range-end rows. Do not synthesize close
 causes from IDs or reinterpret a margin row as a bracket row. The
 `entry_incarnation` identifies an accepted request record; a definition
 superseded before submission has none.
@@ -380,26 +353,21 @@ only with zero capacity, even at the end. Capacity is a transfer size, never
 an admission cap or a reason to truncate the run.
 
 `visit(from,count,context,visitor)` selects the logical interval
-`[from,from+count)` and makes one forward ordered pass. Trades additionally
-provide `visit_backward(from,count,context,visitor)` over **that same
-interval**, starting at `from+count-1` and finishing at `from`. The full
-newest-first position-tail scan is therefore:
+`[from,from+count)` and makes one forward ordered pass.
+`visit_backward(from,count,context,visitor)` goes over **that same
+interval**, starting at `from+count-1` and finishing at `from`. All rows of
+a report, the newest first, are therefore:
 
 ```cpp
-auto rows = engine.completed_trade_source_v1(); // planned: provider owed by the ledger lane
-auto result = rows->visit_backward(0, rows->size(), context, visitor);
+const pineforge::report::EngineReportTradeSourceV1 rows(engine);
+const auto result = rows.visit_backward(0, rows.size(), context, visitor);
 ```
 
 Backward order reverses logical indices, never a fresh sort by exit time.
-Preserve ties, nonmonotonic times, side/origin/ID/margin filtering, the first
-too-old exit-time barrier and the exact newest-first additions. The visitor
-can stop at that barrier by returning false; it must not skip the barrier
-and continue to earlier indices. No forward subtotal replaces that scan.
-Neither provider traversal may accumulate a row list or restart execution
-per row. Caller-owned copies remain the caller's explicit output storage.
+No traversal accumulates a row list or restarts execution per row.
+Caller-owned copies remain the caller's explicit output storage.
 
-`TradeVisitorV1` takes `(void*, LogicalIndexV1, TradeRowV1)` and
-`EquityVisitorV1` takes `(void*, LogicalIndexV1, pf_equity_point_t)`, with
+`TradeVisitorV1` takes `(void*, LogicalIndexV1, TradeRowV1)`, with
 **by-value callback arguments**. A callback may retain its own copy; it cannot
 edit the source. A false return stops after the delivered item:
 `VisitResultV1.visited` includes it and `complete=false`, even when that was
@@ -424,35 +392,10 @@ Offsets/capacities are bytes, so a chunk may split UTF-8. The page end/buffer
 rules also apply to text; `byte_offset>text_size()` is out of range. One long
 ID/comment must not force a whole-string allocation in a row/page reader.
 
-### Equity points, held tail and metric input
+### Equity points
 
-Each `EquityPointSourceV1` value is the exact final presented
-`pf_equity_point_t` (`time_ms`, equity bits, open-profit bits). Repeated
-forward visits preserve point order and the selected anchor; point count
-and observation count remain distinct. `<pineforge/metrics_stream.hpp>`
-declares the ordinary and explicit-observation-count `compute_equity_stats`
-overloads for this source. Their planned implementation must walk captured FULL/STREAMED
-points in the existing five ordered folds through fixed buffers. It must
-neither build an array adapter nor change arithmetic, calendar behavior or
-terminal presentation.
-
-SUMMARY_ONLY does not acquire an `EquityPointSourceV1` or create a private
-curve tape. Internally the metrics owner sends finalized points to the same
-`EquityVisitorV1` family during the fixed ordered execution/replay passes
-described above. Keep the editable last point and its pre-tail fold snapshot
-until successor/terminal/selected presentation makes the value final; do not
-publish or fold a still-amendable value twice. All replay witnesses and the
-timezone-lock rule still apply. Public report/held-point reads consume frozen
-values and never trigger execution.
-
-After validated completion, `HeldEquityPointV1.present=true` means `value` is
-that one final presented point and `index=logical_point_count-1`. With zero
-logical points, `present=false`, `index=0` and `value` is zero-initialized.
-The flag does not certify completion or sequence capture:
-SUMMARY_ONLY still has `equity_curve.captured=0`, `external=0` and a NULL/0
-resident curve. A selected anchor-only result has one point at index zero,
-not zero observations disguised as an absent point. Returning the held point
-does not authorize a historical point lookup in summary mode.
+The library has no source of equity points. A FULL report holds them in its
+`equity_curve`, and a STREAMED one writes them to its sink.
 
 ## JSON envelope and fingerprint
 
@@ -610,69 +553,28 @@ owner must update the runtime file-header inventory, public declarations,
 documentation together. Do not add a declaration-only PF_API probe or treat
 the C-compatible envelope as an already exported function.
 
-Batch-B already supplies sink-v1 logical trade totals/NULL arrays,
+The engine already supplies sink-v1 logical trade totals/NULL arrays,
 scratch-backed ordinary/selected curve access, ordered streaming pieces
-and sealed trade folds. These address parts of inventory
-R01/R03/R04/R06/R07/R09/R11/R13/R14/R15/R17/R20/R21/R22; they do not establish
-summary replay or a general resident bound. R05 and R10's exact fixed-state
-folds are reused. This B3 slice changes the contract for R02/R04/R13/R14/R15/
-R16/R17/R18/R20/R21/R22 and documents the R01/R03 replay dependency. It does
-not claim to remove any runtime allocation.
+and sealed trade folds. They do not establish summary replay or a general
+resident bound. This contract does not claim to remove any runtime allocation.
 
-Round 2 adds the R07/R11/R13 row-reader and R01/R03/R04 point-reader contracts
-on top of that B3 work. On the round-1 tree these declarations are absent;
-the legacy row APIs still return references into resident storage. The new
-contract requires detached values, bounded transfer buffers and full logical
-history with both scan directions. It changes no legacy method or backing
-container in this lane. The runtime resident bound and old-reader migration
-remain implementation-lane acceptance work; no new durable execution state
-or hash waiver is introduced here.
+The legacy row APIs still return references into resident storage. The
+readers above return detached rows through bounded transfer buffers, over the
+full logical history and in both directions.
 
 Acceptance must include a real populated FULL fixture, refusal of SUMMARY_ONLY
 on an unsupported provider with the diagnostic above, successful SUMMARY_ONLY
 with all metrics/scalars compared to FULL, counts/capture checks, STREAMED
 receipt/order equivalence, replay-side-effect/mismatch tests and charged-memory
-growth tests in the implementation lanes. An unsupported provider cannot
+growth tests. An unsupported provider cannot
 count as successful SUMMARY_ONLY coverage.
 
-Round 2 extends `test_o1_report_contract` with TEST-ONLY vector providers
+`test_o1_report_contract` has TEST-ONLY vector providers
 implementing the abstract reader interfaces. Four explicit completed rows
 exercise by-index values, bounded pages, forward/backward passes, ties and
 nonmonotonic exit times, the tail barrier, exact double bits, callback
 cancellation and invalid/overflowing ranges. Four points exercise ordered
 visits, bounded copies and detached value lifetimes. These are declaration
 and consumer-behavior checks, not a storage/memory or runtime-support claim.
-Against the round-1 header closure the unit must fail to compile because
-`report_pages.hpp`/its visitors do not exist. Record the actual first compiler
-diagnostic remotely as described in the fixture README. No RED or GREEN
-receipt has been executed by this lane.
-
-## Appendix: a1ctr names -> contract names {#a1ctr_names_to_contract_names}
-
-No round-1 name is renamed. The stopped a1ctr draft is an older-base reference,
-not an alternate public contract or a compatibility alias header.
-
-| a1ctr draft name | Contract name / disposition |
-| --- | --- |
-| `<pineforge/report_output.hpp>` | `<pineforge/report_mode.h>` for modes/envelope; `<pineforge/report_pages.hpp>` for C++ value/page/visitor readers; `<pineforge/engine.hpp>` for native entry points. No `report_output.hpp` is installed. |
-| `PINEFORGE_HAS_REPORT_OUTPUT_V1` | Not adopted. Header/macro presence must not advertise runtime support; negotiate the implemented `pineforge-report/v1` provider. |
-| `OutputModeV1::LegacyOwningArrays` | `ReportMode::FULL` / `PF_REPORT_MODE_FULL` (`0`). |
-| `OutputModeV1::Summary` | `ReportMode::SUMMARY_ONLY` / `PF_REPORT_MODE_SUMMARY_ONLY` (`1`). |
-| `OutputModeV1::Paged` | `ReportMode::STREAMED` / `PF_REPORT_MODE_STREAMED` (`2`), requiring the bounded external sink/readback contract. Pages are a transfer interface, never a fourth mode. |
-| `OutputOptionsV1`, `set_report_output_v1(options)` | `BacktestEngine::set_report_mode_v1(ReportMode)`. The mode word is the sole policy selector; the accepted mode appears in envelope metadata. |
-| `OutputOptionsV1.version`, `SummaryV1.version` | `PF_REPORT_ENVELOPE_VERSION` (`1`) and initialized `metadata.struct_size` / `metadata.version`; not an additional options/summary version. |
-| `HistoryDeliveryV1::{Omit,External}`, optional-history fields of `OutputOptionsV1` | The selected mode's capture policy plus existing recording switches and sink-v1 configuration. SUMMARY_ONLY always omits report histories; no separate per-history mode vocabulary is adopted. |
-| `StorageKindV1`, `StorageActionV1`, `StorageEventV1`, `StorageObserverV1`, `storage_context`, `storage_observer` | Not adopted as report-policy API. Allocation instrumentation belongs to the implementation lanes' allocation and growth tests; no substitute public names or new durable state are introduced here. |
-| `SummaryV1`, `report_summary_v1()`, `visit_report_summary_v1(...)`, `SummaryVisitorV1` | `ReportEnvelopeV1` / `pf_report_envelope_v1`, read with `fill_report_envelope_v1(...)`. Reuse its frozen payload/metadata; no second summary type or summary visitor. |
-| `SummaryV1.mode`, `total_trades`, `equity_point_count`, optional sequence counts | `metadata.mode`, `metadata.trades.logical_count` (and `report.total_trades`), `metadata.equity_curve.logical_count`, and the corresponding five optional sequence `logical_count` fields. |
-| `SummaryV1.completed_trades` | **planned: provider owed by the ledger lane.** `completed_trade_source_v1()->size()`, excluding the report-only suffix; no second count is added to the 128-byte metadata. |
-| Other `SummaryV1` report counters, timeframe fields, `net_profit`, `metrics` | Existing `envelope.report` fields, with the exact round-1 field table above. |
-| `SummaryV1.summary_avg_trade`, `summary_best_trade`, `summary_worst_trade`, `summary_max_drawdown` | Existing JSON `summary.avg_trade`, `summary.best_trade`, `summary.worst_trade`, `summary.max_drawdown`, respectively; no additional C POD. Drawdown stays the trade-PnL-prefix fold. |
-| `LogicalIndexV1`, `TradeTextV1`, `TradeRowV1`, `VisitResultV1`, `TradeSourceV1`, `EquityPointSourceV1` | Same names under `pineforge::report`, declared in `report_pages.hpp`. Indexed rows/points remain values. |
-| `TradeVisitorV1`, `EquityVisitorV1` | Same names, but callbacks take detached row/point **values**, replacing the old draft's const-reference arguments. |
-| `completed_trade_source_v1()`, `report_trade_source_v1()`, `report_equity_source_v1()` | **planned: provider owed by the ledger lane for each trade source and by the metrics lane for the point source.** Same method names; return caller-owned `std::unique_ptr<const ...>` adapters by value, replacing borrowed reference returns. No resident page/row pointer is exposed. |
-| `metrics::compute_equity_stats(const report::EquityPointSourceV1&, ...)` | Same overload names, declared in `metrics_stream.hpp`, using the sole point family and unchanged point/observation denominators. |
-
-`TradeSourceV1::visit_backward(...)`, `HeldEquityPointV1` and the planned
-`BacktestEngine::held_report_equity_point_v1()` (planned: provider owed by the
-metrics lane) are round-2 additions with no a1ctr or round-1 name replaced.
+Against headers without `report_pages.hpp` and its visitors the test must fail
+to compile.

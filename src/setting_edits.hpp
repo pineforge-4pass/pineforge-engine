@@ -267,5 +267,13 @@ void BacktestEngine::assign_setting(const char* name, T& field, Value&& value) {
     }, std::forward<Value>(value));
 }
 
+template<class T>
+void BacktestEngine::assign_symbol_fact(const char* name, T& field, const T& value, bool& supplied) {
+    write_setting(name, [&field, &supplied](const T& next) {
+        field = next;
+        supplied = true;
+    }, value);
+}
+
 } // inline namespace engine_script_run_v23
 } // namespace pineforge

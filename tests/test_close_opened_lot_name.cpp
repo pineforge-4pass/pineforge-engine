@@ -146,7 +146,8 @@ struct CloseAfterCancel final : source::PineStrategyHost {
         const auto action = stream_order_action_at(actions - 1);
         const auto actual = open_trade_entry_comment(0);
         if (action.is_entry && action.order_id == id && action.comment == text
-            && open_trade_entry_id(0) == id && actual == text && open_trade_entry_comment(na<int>()) == text)
+            && open_trade_entry_id(0) == id && actual == text && open_trade_entry_comment(na<int>()) == text
+            && open_trade_entry_id_text(0) == id && open_trade_entry_comment_text(0) == text)
             return true;
         std::cerr << "FAIL " << units << " units: expected " << id << " / " << text << ", got "
                   << open_trade_entry_id(0) << " / " << actual << ", action " << action.order_id
@@ -270,6 +271,7 @@ bool terminal(const Case& input, const char* order, const char* label, int count
         }
         expect(route, "open trade", host.open_trade_entry_id(0), order);
         expect(route, "entry id", row.entry_id, input.name);
+        expect(route, "entry comment", row.entry_comment, text);
         const auto& borrowed = host.materialize_report_trade(index);
         expect(route, "borrowed id", borrowed.entry_id, input.name);
         expect(route, "borrowed comment", borrowed.entry_comment, text);

@@ -1,2 +1,7 @@
 list(APPEND TEST_SOURCES test_report_rows)
 pineforge_add_unit_test(test_report_rows)
+if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    list(APPEND TEST_SOURCES test_nameless_report_file)
+    pineforge_add_unit_test(test_nameless_report_file)
+    set_tests_properties(test_nameless_report_file PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

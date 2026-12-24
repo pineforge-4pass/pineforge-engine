@@ -123,6 +123,17 @@ def main():
     # SHA-256 independently covers the literal header/record framing plus both LFs.
     assert trailer["sha256"] == hashlib.sha256(b"".join(lines[:2])).hexdigest()
 
+    # With one bar less the run ends while the lot is open. Its blank entry comment shows the entry id, too.
+    first_bar = root / "first-bar.jsonl"
+    first_bar.write_text(feed.read_text(encoding="utf-8").splitlines(keepends=True)[0], encoding="utf-8")
+    held = command("held.sqlite3", "--trade-text", str(root / "held.jsonl"))
+    held[held.index("--feed") + 1] = str(first_bar)
+    held_id = json.loads(checked(held).stdout)["deployment"] + ":1"
+    report = json.loads(checked([runner, "report", "--ledger", str(root / "held.sqlite3")]).stdout)["report"]
+    assert [trade["open_at_end"] for trade in report["trades"]] == [1], report["trades"]
+    _, row, _ = (root / "held.jsonl").read_bytes().splitlines()
+    assert json.loads(row) == ["T", held_id, 0, 1, "L", "", "L", ""], row
+
     # Full and delta modes must also retain every existing stdout byte.
     for mode in ("--report-jsonl=full", "--report-jsonl=delta"):
         name = mode.split("=")[1]

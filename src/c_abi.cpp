@@ -206,11 +206,8 @@ int configure_native_fx_curve_cabi(
         pf_native_fx_curve_error_t* error, std::uint64_t* index) noexcept {
     return pf_cabi_int(s, [&] {
         if (!s) return -1;
-        auto* engine = pineforge::as_strategy(s);
-        if (!engine->native_bound()) return -1;
-        auto* host = dynamic_cast<pineforge::NativeStrategyHost*>(engine);
-        if (!host) return -1;
-        pineforge::clear_native_c_host_refusal_error(engine);
+        auto* host = pineforge::as_strategy(s);
+        pineforge::clear_native_c_host_refusal_error(host);
         if (!curve) return -1;
         if (curve->struct_size != sizeof(pf_native_fx_curve_v1)) return -1;
         if (curve->n > 0 && (!curve->effective_from_ms || !curve->account_per_quote)) return -1;
@@ -1273,11 +1270,8 @@ PF_API double strategy_initial_capital(pf_strategy_t s) {
 PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spec_v1* spec) {
     try {
         if (!s) return -1;
-        auto* engine = pineforge::as_strategy(s);
-        if (!engine->native_bound()) return -1;
-        auto* host = dynamic_cast<pineforge::NativeStrategyHost*>(engine);
-        if (!host) return -1;
-        pineforge::clear_native_c_host_refusal_error(engine);
+        auto* host = pineforge::as_strategy(s);
+        pineforge::clear_native_c_host_refusal_error(host);
         if (!spec) return -1;
         constexpr uint32_t kV1LegacySize =
             static_cast<uint32_t>(offsetof(pf_native_run_spec_v1, limit_fill_penetration_ticks));
@@ -1285,7 +1279,7 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
             static_cast<uint32_t>(sizeof(pf_native_run_spec_v1));
         if (spec->struct_size != kV1LegacySize && spec->struct_size != kV1CurrentSize
             && spec->struct_size != offsetof(pf_native_run_spec_v1, country)) return -1;
-        if (pineforge::native_c_host_in_postrun_hook_frame(engine)) return -1;
+        if (pineforge::native_c_host_in_postrun_hook_frame(host)) return -1;
         /* A reentrant configure must be refused at the C layer. The C++
          * configure contract would latch a Running host Failed, changing the
          * run from inside a hook that only asked for an invalid operation. */

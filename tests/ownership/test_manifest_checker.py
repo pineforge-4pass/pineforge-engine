@@ -329,7 +329,7 @@ class ManifestCheckerTests(unittest.TestCase):
              "double BacktestEngine::execution_ticket(",
              "execution_ticket", "order_ticket", "other_ticket"),
             ("engine.src/engine_report.cpp.risk", "src/engine_report.cpp",
-             "pf_equity_point_t BacktestEngine::sample_equity_point(",
+             "pf_equity_point_t StrategyReport::sample_equity_point(",
              "sample_equity_point", "set_curve_marks", "forget_marks"),
             ("engine.src/engine_execution.cpp.settlement", "src/engine_execution.cpp",
              "execution::Status BacktestEngine::prepare_native_settlement_commit(",
@@ -365,7 +365,7 @@ class ManifestCheckerTests(unittest.TestCase):
         cases = (
             ("src/engine_execution.cpp", "double BacktestEngine::execution_ticket(",
              "fee", "fee.commission"),
-            ("src/engine_report.cpp", "pf_equity_point_t BacktestEngine::sample_equity_point(",
+            ("src/engine_report.cpp", "pf_equity_point_t StrategyReport::sample_equity_point(",
              "risk", "risk.equity"),
             ("src/engine_execution.cpp", "execution::Status BacktestEngine::prepare_native_settlement_commit(",
              "settlement", "settlement.row"),

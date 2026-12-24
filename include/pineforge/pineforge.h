@@ -893,7 +893,7 @@ typedef struct pf_stream_order_action {
  *  in-session bars fail. Calendar-closed intervals may be skipped. No padding.
  *  The bar tells the time of its own end: an aggregate whose trading is over by
  *  then is complete, also where the close cuts it short. A bar stamped at the
- *  close itself needs the setting `closing_prints`.
+ *  usual close itself needs the setting `closing_prints`.
  *  Returns 0/-1. On ANY input-processing failure discard/recover the instance:
  *  the operation is not transactional and can have advanced native state. */
 PF_API int strategy_stream_push_bar(pf_strategy_t s, const pf_bar_t* bar);
@@ -1113,9 +1113,9 @@ typedef enum pf_scratch_table_backend_e {
 /** Version 1 scratch-table admission maxima, in keys/rows and key bytes.
  *  Set struct_size = sizeof(pf_scratch_tables_v1), version = 1, reserved = 0.
  *  K_q/B_q are reserved zero; q's two region descriptors remain empty.
- *  Each other K/B pair includes all distinct ever-stored keys, including erased
- *  keys. U/B_U are retained but allocate no storage. V/B_V cover all exit-rank IDs (V <= 27), and R
- *  all rooted successors, including internally generated replacements.
+ *  A run writes only the rows of R: all rooted successors, including internally
+ *  generated replacements. The tables of the other fields are removed. Leave these at
+ *  zero: K_e/B_e, K_c/B_c and V/B_V (V <= 27) still reserve bytes, U/B_U reserve none.
  *  Counts and UTF-8/binary key-byte totals are admitted maxima supplied by
  *  the host, not estimates inferred from the number of bars.
  *  Bounded mode reserves one fixed slab before run preparation; exceeding
@@ -1158,9 +1158,9 @@ PF_API int strategy_set_scratch_tables_v1(pf_strategy_t s,
 
 /** Request cooperative abort of the run in progress (see c_abi.cpp). */
 PF_API void strategy_request_abort(pf_strategy_t s);
-/** 1 = NOT_COMPLETED (failed/aborted run or void setter failure); -1 = NULL handle.
- *  A zero status alone does not establish success: also read
- *  #strategy_get_last_error and #strategy_get_last_error_code after every start. */
+/** 1 = NOT_COMPLETED (failed/aborted run, one that a refused setter ended, or void setter failure
+ *  outside a run or stream); -1 = NULL handle. A zero status alone does not establish success:
+ *  read #strategy_get_last_error and #strategy_get_last_error_code after every setter and start. */
 PF_API int  strategy_last_run_status(pf_strategy_t s);
 /** Live-runtime tail semantics (spec §3.1): the LAST bar of the array fed to
  *  every subsequent run() is a still-forming bar, not the chart's rightmost
@@ -1779,7 +1779,8 @@ PF_API void strategy_set_syminfo_session(pf_strategy_t s, const char* session);
 /** Set the instrument class (``syminfo.type``: "forex", "stock", "crypto", "futures", "index",
  *  "fund", "cfd", ...; default "crypto"). Scripts branch on it for instrument conventions (e.g. the
  *  forex pip size). Without a list of trading days it says whether an early end completes a requested bar:
- *  no for "forex", "cfd", "crypto". `NULL` / empty ignored. Call before #run_backtest / #run_backtest_full. */
+ *  no for "forex", "cfd", "crypto". Hours without a close between two days, such as 1700-1700, let none end
+ *  early. `NULL` / empty ignored. Call before #run_backtest / #run_backtest_full. */
 PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
 
 /** Set one of the texts of ``syminfo`` by Pine member
@@ -1872,7 +1873,7 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
  *  For each i from 0 to N - 1, set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch
  *  ms. The Pine host installs the ascending, nonoverlapping intervals at run begin.
  *  `closing_prints` set to 1 says that the feed of a live run sends one more bar, or trades,
- *  stamped at the close itself.
+ *  stamped at the close itself. A feed that trades on behind an early close must not set it.
  *  Instrument facts written during a run wait for the next one. Terminal
  *  report quotes belong to the report being sealed. */
 PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
@@ -1885,9 +1886,10 @@ PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
  *  rate through the close, including smaller bars. In a native run each price
  *  takes the rate of its own moment, unless `account_fx_at_bar_open` is set.
  *  Before the first point the broker uses the scalar `account_currency_fx`
- *  metadata fallback. A Pine strategy whose compiled account currency matches
- *  the chart's quote currency (including omitted currency or currency.NONE)
- *  uses no broker FX. For a different currency the curve selects conversion
+ *  metadata fallback. A Pine strategy skips conversion if it names no account
+ *  currency (omitted or currency.NONE) or the host names the same currency for
+ *  the symbol. The default symbol currency never cancels a supplied rate. For a
+ *  different currency the curve selects conversion
  *  even before its first point. Arrays are copied. Timestamps must be strictly
  *  increasing and rates positive and finite. Pass `n == 0` to clear the curve
  *  and restore scalar behavior. A percentage commission keeps the rate it was
@@ -1915,9 +1917,9 @@ PF_API int strategy_set_account_currency_fx_series(
  *  fills, and @c bar_index never advance from @p bars, which advance only
  *  request.security evaluators. @p input_tf divides the chart's timeframe, or
  *  a day on a chart of months. Every auxiliary bar inside the chart must map
- *  to exactly one chart bar, otherwise the run fails closed via
- *  #strategy_get_last_error. A chart bar without auxiliary bars counts whole.
- *  Arrays are copied. Pass @p n == 0 to clear the auxiliary feed.
+ *  to exactly one chart bar, otherwise the run fails closed via #strategy_get_last_error. A chart
+ *  bar without auxiliary bars counts whole. Arrays are copied; pass @p n == 0 to clear the feed.
+ *  Historical runs only: stream_begin() fails closed while the feed is installed.
  *
  *  @return 0 on success, -1 for a null strategy or invalid input. */
 PF_API int strategy_set_aux_security_feed(pf_strategy_t s,
@@ -1943,7 +1945,9 @@ PF_API int strategy_set_aux_security_feed(pf_strategy_t s,
  *  fills and bar_index. A "W" / "M" request with no feed of its own reads
  *  the daily feed's bars aggregated per week / month (TradingView builds its
  *  W/M bars from the native daily bars, never from intraday prints), keyed by
- *  the period's first session-day. A completed bucket with no native bar
+ *  the period's first session-day. Such a week or month isn't over before the
+ *  last chart bar that its native bars cover, also on a Saturday that the
+ *  hours leave out. A completed bucket with no native bar
  *  keeps its aggregate (counted, not fatal). Bars must be strictly
  *  increasing; arrays are copied; pass @p n == 0 to clear the feed for
  *  @p timeframe. Historical runs only: stream_begin() fails closed while a
@@ -2091,12 +2095,12 @@ PF_API int strategy_set_chart_bars(pf_strategy_t s, const pf_bar_t* bars, int n)
  *  Returns an empty string when no error text was recorded, or `NULL`
  *  only when `s` itself is `NULL`. The pointer is owned by the engine
  *  and remains valid until an operation replaces or clears the error.
- *  A void setter failure during setup survives the next refused run start;
- *  the following start clears it before proceeding normally.
- *  The failed setter did not apply its value, so retrying the start without
- *  reapplying the setter uses the previous value.
- *  The recorded text begins "Error before the first bar: " (or
- *  "Error on bar N: " when a bar is being executed).
+ *  A void setter failure during setup survives the next refused run start; the following start
+ *  clears it. The failed setter did not apply its value, so retrying the start without reapplying
+ *  the setter uses the previous value. The text begins "Error before the first bar: ", or
+ *  "Error on bar N: " in another handle's bar; in a run or an open stream it is the reason alone.
+ *  A failed setter of a generated strategy (#strategy_set_input, #strategy_set_override or
+ *  #strategy_set_magnifier_volume_weighted) names itself first and refuses every later start.
  *
  *  The runtime catches every `std::exception` derivative inside the
  *  engine's run loop so the C ABI never unwinds a C++ exception across
@@ -2452,10 +2456,10 @@ PF_API int strategy_set_symbol_feed_borrowed_v1(
 
 /** Feature probe for the borrowed setter of the finer feed. */
 #define PINEFORGE_HAS_AUX_SECURITY_FEED_BORROWED_V1 1
-/** Install the feed of #strategy_set_aux_security_feed without copying it.
- *  The engine reads the rows where they are: the caller keeps @p bars alive
- *  and unchanged until the feed is replaced or cleared, or #strategy_free.
- *  Validation and return values match #strategy_set_aux_security_feed. */
+/** Install the feed of #strategy_set_aux_security_feed without copying it. The engine reads the
+ *  rows where they are: the caller keeps @p bars alive and unchanged until the feed is replaced or
+ *  cleared, or #strategy_free. Validation and return values match #strategy_set_aux_security_feed.
+ *  Historical runs only: stream_begin() fails closed while the feed is installed. */
 PF_API int strategy_set_aux_security_feed_borrowed_v1(
     pf_strategy_t s, const pf_bar_t* bars, int n, const char* input_tf);
 
@@ -2467,12 +2471,14 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
 /* Layout 29 changed the sizes of BacktestEngine and NativeExecutionConsumer; 30 changes DrawingFile, DrawingLabelSource and DrawingSlot. */
 /* Layout 31 adds the run-memory stores to BacktestEngine. */
 /* Layout 32 passes the bar magnifier switch through the run virtuals as an int; 33 adds the regular and extended hours of a symbol. */
-/* It also keeps the bounds on a program's lists behind one pointer of NativeExecutionConsumer. Layout 34 keeps up to 1,024 values of a series in one block and stores in the consumer how far a run has come on its calendar. It also takes a member out of BacktestEngine that no run set. */
-/* Layout 35 takes unused members out of NativeExecutionConsumer. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 35u
+/* It also keeps the bounds on a program's lists behind one pointer of NativeExecutionConsumer. Layout 34 keeps up to 1,024 values of a series in one block and stores in the consumer how far a run has come on its calendar. */
+/* Layout 35 takes unused members out of BacktestEngine and NativeExecutionConsumer. */
+/* Layout 36 makes NativeStrategyHost of a StrategyHandle and nine parts with fields of their own; there is no class below it. */
+/* Layout 37 keeps in the consumer the rows that a joined chart reads where others lie outside the hours. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 37u
 
 /** Optional module declaration that its strategy handles point directly to
- *  a BacktestEngine with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
+ *  a NativeStrategyHost with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.
  *  The engine runtime exports this with its streaming implementation.
  *  Modules with opaque or wrapped handles must omit it or return 0.
  *  Absence or 0 requires using #strategy_stream_fill_report. A nonzero
@@ -2545,7 +2551,7 @@ PF_API int pf_matrix_elements_limit_set_checked(const int64_t* maximum,
  *  Install the host's scalar account-currency rate: account-currency units per
  *  one unit of the symbol's quote currency. The broker uses it when the
  *  currencies differ and no point of #strategy_set_account_currency_fx_series
- *  is in effect. A compiled same-currency strategy books directly in quote units.
+ *  is in effect. A default symbol currency does not establish a match.
  *
  *  A finite positive @p rate is installed and marked as supplied by the host,
  *  1.0 included: an explicit 1.0 is host data, the default 1.0 is not. Only a

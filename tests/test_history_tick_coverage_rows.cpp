@@ -18,6 +18,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -43,6 +44,8 @@ struct EveryTick final : PineStrategyHost {
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
     }
     void snapshot_script_state() override {}
     void restore_script_state() override {}
@@ -298,6 +301,105 @@ bool refused_run() {
     return false;
 }
 
+// A market that trades round the clock is closed behind the early end of a date with hours of
+// its own, on a day off, and at a weekend that its hours leave out. No bar is missing there.
+// The first one behind such a time is, when it has no bar.
+bool closed_time() {
+    constexpr std::int64_t hour = 3'600'000;
+    // The bars are hours from Thursday, 1 January 1970, on. None opens from `from` until `until`.
+    struct Case { const char *name, *hours; bool lists; int from, until; };
+    const Case cases[]{
+        {"an early end and a day off", "24x7", true, 13, 48},
+        {"a weekend", "24x7:23456", false, 48, 96},
+    };
+    bool ok = true;
+    for (const auto& c : cases)
+        for (const int lost : {0, 1}) {
+            std::vector<Bar> bars;
+            for (int i = 0; i < c.until + 24; ++i)
+                if (i < c.from || i >= c.until + lost) bars.push_back({100, 102, 96, 99, 10, i * hour});
+            EveryTick host;
+            host.set_syminfo_session(c.hours);
+            const bool told = !c.lists || (host.add_session_correction(19700101, "0000-1300")
+                                           && host.add_session_holiday(19700102));
+            if (told) host.run(bars.data(), static_cast<int>(bars.size()), "60", "60", false);
+            const std::string code = run_failure_code_of(host), facts = run_failure_args_of(host);
+            const auto stamp = [&](int i) { return std::to_string(i * hour); };
+            const std::string missing = R"(\"missing_from_ms\":)" + stamp(c.until) + R"(,\"missing_to_ms\":)"
+                + stamp(c.until + 1) + ',';
+            if (told && (lost ? code == "run_options_rejected" && host.calculations == 0
+                                    && facts.find(missing) != std::string::npos
+                              : host.last_error().empty()
+                                    && host.calculations == 4 * static_cast<int>(bars.size()))) continue;
+            std::cerr << "FAIL " << c.name << (lost ? ", without the bar behind it: expected a refusal with " + missing
+                                                    : ": expected a run without an error")
+                      << (told ? "" : ", but the lists were refused") << "; got code " << code << ", error '"
+                      << host.last_error() << "', " << host.calculations << " calculations, arguments\n  "
+                      << facts << '\n';
+            ok = false;
+        }
+    return ok;
+}
+
+// Hours can pause inside a bar of the chart, and their close can count for a moment longer than the
+// inputs go. An input is due for each bar of its own timeframe that trades, so none is due there.
+// The first one behind a pause is. Where its bar opens in the pause, it has the time of that opening
+// or of the first trade.
+bool paused_hours() {
+    constexpr std::int64_t minute = 60'000;
+    struct Case {
+        const char *name, *hours;
+        int step;                                    // the minutes of an input
+        const char* chart;
+        std::vector<std::pair<int, int>> stretches;  // a day's inputs, from one time until before another
+        int bars;                                    // of the chart, on each day
+        int lost, from, until;                       // without this input, this time is missing
+    };
+    constexpr char pause[] = "1000-1200U1245-1500", longer[] = "0845-1345E0845-1346";
+    const Case cases[]{
+        {"a pause inside a bar of the chart", "0930-1200U1300-1600", 15, "240",
+         {{930, 1200}, {1300, 1600}}, 2, 1300, 1300, 1315},
+        {"an input whose bar opens in the pause", pause, 30, "240",
+         {{1000, 1200}, {1230, 1500}}, 2, 1230, 1245, 1300},
+        {"the same input with the time of the first trade", pause, 30, "240",
+         {{1000, 1200}, {1245, 1246}, {1300, 1500}}, 2, 1245, 1245, 1300},
+        {"a bar of the chart that opens in the pause", pause, 30, "120",
+         {{1000, 1200}, {1230, 1500}}, 3, 1230, 1245, 1300},
+        {"a minute that belongs to the last input", longer, 1, "15", {{845, 1345}}, 20, 1344, 1344, 1346},
+        {"the same minute with an input of its own", longer, 1, "15", {{845, 1346}}, 20, 1343, 1343, 1344},
+    };
+    const auto minutes_of = [](int clock) { return clock / 100 * 60 + clock % 100; };
+    bool ok = true;
+    for (const auto& c : cases)
+        for (const bool lost : {false, true}) {
+            // Thursday, 1 January 1970, and the Friday behind it, which loses the input.
+            std::vector<Bar> bars;
+            for (const int day : {0, 1})
+                for (const auto& stretch : c.stretches)
+                    for (int at = minutes_of(stretch.first); at < minutes_of(stretch.second); at += c.step)
+                        if (!lost || day == 0 || at != minutes_of(c.lost))
+                            bars.push_back({100, 102, 96, 99, 10, (day * 1440 + at) * minute});
+            EveryTick host;
+            host.set_syminfo_session(c.hours);
+            host.run(bars.data(), static_cast<int>(bars.size()), std::to_string(c.step), c.chart, false);
+            const std::string code = run_failure_code_of(host), facts = run_failure_args_of(host);
+            const auto stamp = [&](int clock) { return std::to_string((1440 + minutes_of(clock)) * minute); };
+            const std::string missing = R"(\"missing_from_ms\":)" + stamp(c.from) + R"(,\"missing_to_ms\":)"
+                + stamp(c.until) + ',';
+            const int calculations = lost ? 0 : 4 * 2 * c.bars;
+            if (host.calculations == calculations
+                && (lost ? code == "run_options_rejected" && facts.find(missing) != std::string::npos
+                         : host.last_error().empty())) continue;
+            std::cerr << "FAIL " << c.name << (lost ? ", without an input: expected a refusal with " + missing
+                                                    : ": expected a run without an error")
+                      << ", " << calculations << " calculations; got code " << code << ", error '"
+                      << host.last_error() << "', " << host.calculations << " calculations, arguments\n  "
+                      << facts << '\n';
+            ok = false;
+        }
+    return ok;
+}
+
 // Without a folder for scratch every script run is refused at its start. The
 // coverage rows change nothing about that.
 bool run_without_folder() {
@@ -326,7 +428,11 @@ int main(int argc, char** argv) {
     if (row == "text") return whole_text() ? 0 : 1;
     if (row == "pieces") return text_in_pieces() ? 0 : 1;
     if (row == "refused") return refused_run() ? 0 : 1;
+    if (row == "closed") {
+        const bool days = closed_time(), pauses = paused_hours();
+        return days && pauses ? 0 : 1;
+    }
     if (row == "no_folder") return run_without_folder() ? 0 : 1;
-    std::cerr << "usage: test_history_tick_coverage_rows held|highest|text|pieces|refused|no_folder\n";
+    std::cerr << "usage: test_history_tick_coverage_rows held|highest|text|pieces|refused|closed|no_folder\n";
     return 1;
 }

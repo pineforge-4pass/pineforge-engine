@@ -144,7 +144,6 @@ void margin_receipt_origin() {
     proposal.cursor = point.cursor;
     proposal.raw_price = proposal.resolved_price = 100;
     proposal.physical_action = pineforge::order_action::Reduce{2};
-    proposal.pre_fill = held;
     proposal.inspected_closed_units = 2;
     proposal.inspected_current_ticket = 1;
     CommittedExecutionFacts facts;

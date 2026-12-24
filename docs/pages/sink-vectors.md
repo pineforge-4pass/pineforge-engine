@@ -33,15 +33,15 @@ fields from the writer and the sink request:
 
 | Header field | Meaning and source |
 | --- | --- |
-| `schema` | Format identifier `"pf-report-sink"` (`src/report_sink_writer.cpp:227`, `docker/pf_sink.py:179`). |
-| `version` | Wire version `1` (`src/report_sink_writer.cpp:227`, `docker/pf_sink.py:181`). |
-| `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:6007`, `docker/run_json.py:7310`, `src/report_sink_writer.cpp:228`). |
-| `engine` | Compiled `PINEFORGE_VERSION_STRING` (`src/report_sink_writer.cpp:262`); the reader validates it as a string (`docker/pf_sink.py:183`). |
-| `records` | Ordered descriptors for record kinds enabled in that run (`src/report_sink_writer.cpp:230`, `docker/pf_sink.py:188`). |
-| `records[].type` | One-character record kind (`tables` at `src/report_sink_format.hpp:108-116`, `docker/pf_sink.py:190`). |
-| `records[].fields` | Positional column names (`src/report_sink_writer.cpp:244`, `docker/pf_sink.py:205`). |
-| `records[].types` | Matching wire types, including nullable `?` suffixes (`src/report_sink_writer.cpp:244`, `docker/pf_sink.py:205`). |
-| `records[].units` | Matching column units, or empty strings when unspecified (`src/report_sink_writer.cpp:244`, `docker/pf_sink.py:205`). |
+| `schema` | Format identifier `"pf-report-sink"` (`src/report_sink_writer.cpp:349`, `docker/pf_sink.py:189`). |
+| `version` | Wire version `1` (`src/report_sink_writer.cpp:349`, `docker/pf_sink.py:191`). |
+| `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:5046`, `docker/run_json.py:6454`, `src/report_sink_writer.cpp:349`). |
+| `engine` | Compiled `PINEFORGE_VERSION_STRING` (`src/report_sink_writer.cpp:247`); the reader validates it as a string (`docker/pf_sink.py:193`). |
+| `records` | Ordered descriptors for record kinds enabled in that run (`src/report_sink_writer.cpp:250`, `docker/pf_sink.py:198`). |
+| `records[].type` | One-character record kind (`tables` at `src/report_sink_format.hpp:108-116`, `docker/pf_sink.py:200`). |
+| `records[].fields` | Positional column names (`src/report_sink_writer.cpp:262`, `docker/pf_sink.py:219`). |
+| `records[].types` | Matching wire types, including nullable `?` suffixes (`src/report_sink_writer.cpp:262`, `docker/pf_sink.py:219`). |
+| `records[].units` | Matching column units, or empty strings when unspecified (`src/report_sink_writer.cpp:262`, `docker/pf_sink.py:219`). |
 
 A foreign reader parses `valid.pfsink` and compares its result with
 `valid.expected.parse.json`: the header, records in order (tag, field names
@@ -103,7 +103,7 @@ version string, and the header's `run_id` and `engine` as written. Capture
 passes a fixed `--run-id` and verifies it was preserved, recording
 `run_id_deterministic: true`. Readers must treat `run_id` as opaque and
 must not depend on that particular value. The tests freeze `time.time`
-inside their own harness (`tests/test_run_json_sink_fd.py:1289`); there is
+inside their own harness (`tests/test_run_json_sink_fd.py:1288`); there is
 no fixed-clock CLI option in `run_json.py`, so this direct subprocess leaves
 the clock unchanged. Its elapsed time is stdout metadata, outside the sink.
 

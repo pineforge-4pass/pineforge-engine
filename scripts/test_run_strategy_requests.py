@@ -34,6 +34,7 @@ from pathlib import Path
 from unittest import mock
 
 import run_strategy as rs
+from program_route import FACT_KEYS
 from run_strategy import (
     REQUESTS_ROOT_ENV,
     RequestsManifestError,
@@ -432,6 +433,16 @@ class InstallRequests(unittest.TestCase):
         self.assertEqual([f for f in self._installed_facts(doc) if f[1].endswith("_hours")],
                          [("SYN:DXY", "regular_hours", regular),
                           ("SYN:DXY", "extended_hours", extended)])
+
+    def test_the_program_is_handed_every_fact_a_request_can_hold(self) -> None:
+        doc = _manifest()
+        doc["symbols"]["SYN:DXY"]["facts"].update(
+            tradingHours="1700-1600", regularHours="0930-1600", extendedHours="0400-2000",
+            pointvalue=7)
+        installed = {field for _, field, _ in self._installed_facts(doc)}
+        # A pinned calendar adds the symbol's days (test_run_strategy_request_calendars).
+        installed.add("session_calendar")
+        self.assertEqual(sorted(installed - set(FACT_KEYS)), [])
 
     def test_missing_path_setter_keeps_the_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -761,6 +761,242 @@ void two_sales_on_one_tick(double side) {
     }
 }
 
+// Does an order take the print or its own level? Its terms are told the kind of the price.
+struct Telling final : Host {
+    mutable std::vector<no::NativeCandidatePriceKind> kinds; // one for each fill
+    no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+        kinds.push_back(facts.price_kind);
+        return Host::resolve_execution_terms(facts);
+    }
+};
+
+using Told = no::NativeCandidatePriceKind;
+
+// The last of so many fills.
+void last_fill(const Telling& host, std::size_t count, double raw, double price, Told kind) {
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == count && host.kinds.size() == count);
+    near(fills.back().raw_price, raw);
+    near(fills.back().resolved_price, price);
+    CHECK(host.kinds.back() == kind);
+}
+
+// The bar turns at the very price from which an order counts: 100.125 for a level of 100.10, the last
+// price below 99.875 for one of 99.90. The program sends the order at that turn, so it is due where the
+// next stretch begins, and nothing is crossed: "a crossing books the level itself while a point already
+// inside the region (a gap open) books that print" (docs/pages/native-engine.md). The print is nearest
+// to the next tick, the level to 100.00. With `limit_level_at_start` "the limit trades at its own price"
+// there, and so does each order that waits while the way comes to that turn. A bound holds a limit at
+// the tick of its level in any case. Without a grid an order counts from its level itself, and only the
+// kind of the price tells the two apart.
+//
+// Version 1.16.0 has the same in each row but those with the word. It lets an order that is sent at a
+// corner wait for the bar's last way, so this bar turns at its last corner.
+enum class Meets { ThePrint, ItsOwnPrice, TheWay };
+
+struct Due {
+    const char* name;
+    Kind kind;
+    bool bound;
+    double limit; // of a stop-limit
+};
+
+void an_order_due_where_the_way_turns(double side, const Due& row, Meets meets, bool on_ticks) {
+    const double up = (row.kind == Kind::Limit) == (side > 0) ? -1 : 1; // the way that comes to its level
+    const double level = 100 + up * 0.10, back = 100 - up * 0.05;
+    const double turn = !on_ticks ? level : up > 0 ? 100.125 : std::nextafter(99.875, 0.);
+    auto order = priced(row.kind, side, level, 100 + up * row.limit);
+    if (auto* limit = std::get_if<no::Limit>(&order.trigger)) limit->fill_through = !row.bound;
+    Telling host;
+    bool sent = false;
+    host.calculation = [&](Host& h) {
+        const auto here = h.current_execution_point();
+        if (sent || !here || (meets != Meets::TheWay && here->price != turn)) return;
+        sent = true;
+        put(h, order);
+    };
+    auto setup = settings(0.25, on_ticks ? Grid::QuantizeFillsAndTriggers : Grid::None, Rounding::HalfUp);
+    setup.calculation = NativeCalculationTrigger::EachPoint;
+    setup.order_rules.limit_level_at_start = meets == Meets::ItsOwnPrice;
+    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+    // The nearer extreme comes first.
+    const Bar bars[] = {{100, 100, 100, 100, 1, T},
+                        {100, std::max(turn, back), std::min(turn, back), 100, 1, T + 60000}};
+    host.run(bars, 2);
+    const bool print = meets == Meets::ThePrint;
+    const double raw = print ? turn : level;
+    const bool next_tick = print || (row.kind == Kind::Limit && row.bound);
+    // The way of a stop-limit's limit begins where its stop is met.
+    last_fill(host, 1, raw, !on_ticks ? raw : next_tick ? 100 + up * 0.25 : 100,
+              print || row.kind == Kind::StopLimit ? Told::PointPrice : Told::TriggerLevel);
+}
+
+// "A price at the best price leaves it alone; the first price beyond it ends the ride, at the best price."
+// So the stop of a trail without a distance can have its turn at the first price of a stretch, and the way
+// crosses it there.
+void a_trail_without_a_distance(double side, bool on_ticks) {
+    Telling host;
+    host.beginning = [side](Host& h) { put(h, tx(side, "held")); };
+    host.calculation = [side](Host& h) {
+        if (h.calculations == 1) put(h, priced(Kind::Trail, -side, 0));
+    };
+    REQUIRE(host.configure_native(settings(0.25, on_ticks ? Grid::QuantizeFillsAndTriggers : Grid::None,
+                                           Rounding::HalfUp)).status == NativeSetupStatus::Applied);
+    const double best = 100 + side, worst = 100 - side * 1.50;
+    const Bar bars[] = {{100, 100, 100, 100, 1, T},
+                        {100, std::max(best, worst), std::min(best, worst), worst, 1, T + 60000}};
+    host.run(bars, 2);
+    last_fill(host, 2, best, best, Told::TriggerLevel);
+}
+
+// The way of a child begins at the price at which its entry trades. So it crosses nothing there, also if
+// that price is its own level.
+void a_child_at_its_entrys_price(double side, Kind kind, bool on_ticks) {
+    const double level = 100 + side * 0.50, end = 100 + side;
+    Telling host;
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 1) return;
+        auto child = priced(kind, -side, level, 0, true);
+        child.owner = no::WaitForApplied{put(h, priced(Kind::Stop, side, level))};
+        put(h, child);
+    };
+    REQUIRE(host.configure_native(settings(0.25, on_ticks ? Grid::QuantizeFillsAndTriggers : Grid::None,
+                                           Rounding::HalfUp)).status == NativeSetupStatus::Applied);
+    const Bar bars[] = {{100, 100, 100, 100, 1, T},
+                        {100, std::max(100., end), std::min(100., end), end, 1, T + 60000}};
+    host.run(bars, 2);
+    last_fill(host, 2, level, level, Told::PointPrice);
+}
+
+// A price that falls comes to the tick of 100.125 right behind it. The entry trades at 100.125 all the
+// same, and "that is the price for its children". Its child at 100.10 counts from that very price, which is
+// nearest to 100.25. The level is nearest to 100.00. A stop has no bound, this limit has none either, and
+// that of the stop-limit lies farther on.
+void a_child_of_an_entry_between_two_ticks(Kind entry, Kind kind) {
+    const double side = entry == Kind::Limit ? 1 : -1; // the way that falls comes to its level
+    Telling host;
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 1) return;
+        auto child = priced(kind, -side, 100.10, 100.60, true);
+        if (auto* limit = std::get_if<no::Limit>(&child.trigger)) limit->fill_through = true;
+        child.owner = no::WaitForApplied{put(h, priced(entry, side, 100.125))};
+        put(h, child);
+    };
+    REQUIRE(host.configure_native(settings(0.25, Grid::QuantizeFillsAndTriggers, Rounding::HalfUp)).status
+            == NativeSetupStatus::Applied);
+    const Bar bars[] = {{101, 101, 101, 101, 1, T}, {101, 101, 100, 100, 1, T + 60000}};
+    host.run(bars, 2);
+    last_fill(host, 2, 100.125, 100.25, Told::PointPrice);
+}
+
+// A stop-limit with one price, 100.10. From 100.125 on, half a tick past 100.00, the nearest tick is 100.25: "an
+// order's level is reached by a print whose tick is the level's tick or lies past it" (docs/pages/native-engine.md).
+// That meets the stop and not the limit. Only where the way crosses the stop is the price 100.10 itself, which is
+// good for both (`rows`). Here a print meets the stop, or an order before it has given the price of that place, or
+// the stop is met on the very stretch on which it was sent. So the limit waits, also at a low of exactly 100.125,
+// and trades at its own level as soon as the price falls farther.
+enum class Ahead { Nothing, AStop, AStopLimit, ATrail, AFill };
+
+constexpr double half = 0.125; // 100.125, and for a sale the last price below 99.875
+
+struct OnItsStop {
+    const char* name;
+    Ahead ahead;       // a stop, a stop-limit and a trail stand at 100.20, which counts from 100.125 as well
+    bool at_the_turn;  // it is sent where the bar turns at that price, and not behind the first bar
+    double bars[4][4]; // as in Child
+    int bar;           // where the limit trades
+};
+
+const OnItsStop on_its_stop[] = {
+    {"sent where the price turns and comes back", Ahead::Nothing, true,
+     {{0, 0, 0, 0}, {0, half, -0.05, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}, 1},
+    {"sent where the price turns and goes on", Ahead::Nothing, true,
+     {{0.5, 0.5, 0.5, 0.5}, {0.5, 0.55, half, 0.5}, {0.5, 0.5, half, 0.5}, {0.5, 0.5, 0.05, 0.05}}, 3},
+    {"passed by an opening", Ahead::Nothing, false,
+     {{0, 0, 0, 0}, {0.5, 0.5, 0.5, 0.5}, {0.5, 0.5, half, 0.5}, {0.5, 0.5, 0.05, 0.05}}, 3},
+    {"behind a stop", Ahead::AStop, false,
+     {{0, 0, 0, 0}, {0, 1, 0, 1}, {1, 1, half, 1}, {1, 1, 0.05, 0.05}}, 3},
+    {"behind another stop-limit", Ahead::AStopLimit, false,
+     {{0, 0, 0, 0}, {0, 1, 0, 1}, {1, 1, half, 1}, {1, 1, 0.05, 0.05}}, 3},
+    {"behind the start of a trail", Ahead::ATrail, false,
+     {{0, 0, 0, 0}, {0, 1, 0, 1}, {1, 1, half, 1}, {1, 1, 0.05, 0.05}}, 3},
+    {"sent on the way", Ahead::AFill, false,
+     {{-0.5, -0.5, -0.5, -0.5}, {-0.5, 1, -0.5, 1}, {1, 1, half, 1}, {1, 1, 0.05, 0.05}}, 3},
+};
+
+void a_limit_on_its_stop(double side, const OnItsStop& row) {
+    const auto at = [side](double distance) {
+        return distance == half && side < 0 ? std::nextafter(99.875, 0.) : 100 + side * distance;
+    };
+    const auto order = priced(Kind::StopLimit, side, at(0.10), at(0.10));
+    Telling host;
+    bool sent = false;
+    host.beginning = [&](Host& h) {
+        if (row.ahead == Ahead::ATrail) put(h, tx(side, "held"));
+    };
+    host.calculation = [&](Host& h) {
+        const auto here = h.current_execution_point();
+        if (sent || !here || (row.at_the_turn && here->price != at(half))) return;
+        sent = true;
+        if (row.ahead == Ahead::AStop) put(h, priced(Kind::Stop, side, at(0.20)));
+        if (row.ahead == Ahead::AStopLimit) put(h, priced(Kind::StopLimit, side, at(0.20), at(-5)));
+        if (row.ahead == Ahead::ATrail) {
+            auto trail = priced(Kind::Trail, -side, 0, 50);
+            std::get<no::Trail>(trail.trigger).arm_price = at(0.20);
+            put(h, trail);
+        }
+        put(h, row.ahead == Ahead::AFill ? priced(Kind::Stop, side, at(-0.25)) : order);
+    };
+    host.notification = [&](Host& h, const no::ExecutionAppliedEvent&) {
+        if (row.ahead == Ahead::AFill && h.notified.size() == 1) put(h, order);
+    };
+    auto setup = settings(0.25, Grid::QuantizeFillsAndTriggers, Rounding::HalfUp);
+    if (row.at_the_turn) setup.calculation = NativeCalculationTrigger::EachPoint;
+    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+    std::vector<Bar> bars;
+    for (const auto& [open, best, worst, close] : row.bars)
+        bars.push_back({at(open), std::max(at(best), at(worst)), std::min(at(best), at(worst)), at(close), 1,
+                        T + std::int64_t(bars.size()) * 60000});
+    host.run(bars.data(), static_cast<int>(bars.size()));
+    // A stop ahead of it trades, and so does what holds the position of the trail.
+    const bool another = row.ahead != Ahead::Nothing && row.ahead != Ahead::AStopLimit;
+    last_fill(host, another ? 2 : 1, at(0.10), 100, Told::TriggerLevel);
+    CHECK(events<no::ExecutionAppliedEvent>(host).back().interval_index() == row.bar);
+}
+
+void play_prints_and_levels(double side) {
+    const Due due[] = {
+        {"a stop", Kind::Stop, true, 0},
+        {"a limit", Kind::Limit, true, 0},
+        {"a limit without a bound", Kind::Limit, false, 0},
+        {"a stop-limit", Kind::StopLimit, true, 0.60},
+        {"a stop-limit with one price", Kind::StopLimit, true, 0.10},
+    };
+    const struct { const char* name; Meets meets; } turns[] = {
+        {" sent where the way turns", Meets::ThePrint},
+        {" sent there, at its own price", Meets::ItsOwnPrice},
+        {" waiting where the way turns", Meets::TheWay},
+    };
+    for (const bool on_ticks : {false, true}) {
+        const auto say = [&](const std::string& name, const auto& row) {
+            test(((side > 0 ? "buy, " : "sale, ") + name + (on_ticks ? ", levels, nearest tick" : ", no grid"))
+                     .c_str(), row);
+        };
+        for (const auto& row : due)
+            for (const auto& turn : turns) {
+                if (turn.meets == Meets::ItsOwnPrice && row.kind != Kind::Limit) continue;
+                // That print meets the stop and not the limit (`on_its_stop`).
+                if (turn.meets == Meets::ThePrint && row.limit == 0.10 && on_ticks) continue;
+                say(row.name + std::string(turn.name),
+                    [&] { an_order_due_where_the_way_turns(side, row, turn.meets, on_ticks); });
+            }
+        say("a trail without a distance", [&] { a_trail_without_a_distance(side, on_ticks); });
+        say("a limit at its entry's price", [&] { a_child_at_its_entrys_price(side, Kind::Limit, on_ticks); });
+        say("a stop at its entry's price", [&] { a_child_at_its_entrys_price(side, Kind::Stop, on_ticks); });
+    }
+}
+
 // 240949 ticks of 0.01 lie one last bit above 2409.49. A sale at a limit written so is shown
 // that price, and a host may answer with it.
 struct Answering final : Host {
@@ -834,6 +1070,9 @@ int main() {
         test((order + "a stop beside a limit that needs ticks").c_str(),
              [&] { a_stop_beside_a_limit_that_needs_ticks(side); });
         test((order + "two closes on one tick").c_str(), [&] { two_sales_on_one_tick(side); });
+        play_prints_and_levels(side);
+        for (const auto& row : on_its_stop)
+            test((order + "a stop-limit with one price, " + row.name).c_str(), [&] { a_limit_on_its_stop(side, row); });
     }
     for (const auto& edge : edges) {
         test(edge.name, [&] {
@@ -841,6 +1080,11 @@ int main() {
             compare(paid(edge, Rounding::Directional), edge.directional);
         });
     }
+    test("a limit of a purchase between two ticks",
+         [] { a_child_of_an_entry_between_two_ticks(Kind::Limit, Kind::Limit); });
+    test("a stop of a sale between two ticks", [] { a_child_of_an_entry_between_two_ticks(Kind::Stop, Kind::Stop); });
+    test("a stop-limit of a sale between two ticks",
+         [] { a_child_of_an_entry_between_two_ticks(Kind::Stop, Kind::StopLimit); });
     test("a stop below zero", a_stop_below_zero);
     for (const auto& row : below_zero) test(row.name, [&] { trade(row); });
     test("two orders on one tick below zero", two_orders_on_one_tick_below_zero);

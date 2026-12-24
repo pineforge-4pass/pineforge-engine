@@ -89,8 +89,8 @@ class NativeVersions(unittest.TestCase):
 
     def test_current_cause_and_selected_hash_coverage(self):
         for fold in ('f.u(value.openings.size());', 'hash_cohort_handle(f, value.cohort);',
-                     'f.u(selected->incarnations.size());', 'f.d(point.price);',
-                     'f.u(point.quote_origin_ordinal);', 'f.u(current_frame_->acceptance_cutoff);',
+                     'f.d(point.price);', 'f.u(point.quote_origin_ordinal);',
+                     'f.u(current_frame_->acceptance_cutoff);',
                      'f.u(notification.ordinal);', 'f.u(queued - notification_head_);',
                      'windows->notifications.at(applied_notifications_, i)',
                      ' + (windows ? windows->notifications.count : 0)'):
@@ -320,11 +320,11 @@ class NativeVersions(unittest.TestCase):
             ('if (value.scope != native_order::NativeArmScope::OwnerLot) {', 'if (true) {'),
             ('f.u(static_cast<uint64_t>(value.scope));', ''),
             ('place_installed(engine, *ok.result.handle, 0, std::move(quoted));', ''),
-            ('place_installed(engine, *ok.result.successor, target.incarnation, std::move(quoted));',
-             'place_installed(engine, *ok.result.successor, 0, std::move(quoted));'),
-            ('orders_->place(requests_.live_.back(), previous, quoted);', ''),
-            ('                orders_->place(*armed);\n', ''),
-            ('                orders_->show_opening(child.incarnation, traded_at);\n', ''),
+            ('place_installed(engine, *ok.result.successor, target.incarnation, std::move(quoted), goes_on);',
+             'place_installed(engine, *ok.result.successor, 0, std::move(quoted), goes_on);'),
+            ('orders_->place(requests_.live_.back(), previous, quoted, goes_on);', ''),
+            ('                orders_->place(*waiting);\n', ''),
+            ('                orders_->show_opening(child.incarnation, traded_at, booked_at);\n', ''),
         ):
             with self.subTest(before=before, after=after):
                 self.reject(FILES[10], before, after)
@@ -344,7 +344,7 @@ class NativeVersions(unittest.TestCase):
                     'enum class MissingExecutionGridPolicy : std::uint8_t {')
         self.reject(FILES[0],
                     'ExecutionGridPolicy grid_policy = ExecutionGridPolicy::SnapToGrid;', '')
-        self.reject(FILES[10], 'f.u(static_cast<uint64_t>(terms.grid_policy));', '')
+        self.reject(FILES[10], 'f.u(static_cast<uint64_t>(payload.grid_policy));', '')
         self.reject(FILES[10], 'std::optional<native_order::MatchRejectReason> execution_terms_refusal(',
                     'std::optional<native_order::MatchRejectReason> removed_execution_terms_refusal(')
 
@@ -534,8 +534,8 @@ class NativeVersions(unittest.TestCase):
                     "} struct NativeRunSpec {")
         self.reject(FILES[6], "struct NativeCoordinate {",
                     "} struct NativeCoordinate {")
-        self.reject(FILES[8], "class NativeStrategyHost : public BacktestEngine {",
-                    "} class NativeStrategyHost : public BacktestEngine {")
+        self.reject(FILES[8], "class NativeStrategyHost : public StrategyHandle,",
+                    "} class NativeStrategyHost : public StrategyHandle,")
 
     def test_command_event_alias_moved_outside_owner(self):
         self.reject(
@@ -648,8 +648,8 @@ class NativeVersions(unittest.TestCase):
         self.reject(FILES[8], "struct NativeStateView {", "} struct NativeStateView {")
         self.reject(FILES[8], "struct NativeFailure {", "} struct NativeFailure {")
         self.reject(FILES[8], "struct NativeFailureContext {", "} struct NativeFailureContext {")
-        self.reject(FILES[9], "class NativeExecutionConsumer final : public NativeRunDispatch {",
-                    "} class NativeExecutionConsumer final : public NativeRunDispatch {")
+        self.reject(FILES[9], "class NativeExecutionConsumer final : public IExecutionConsumer {",
+                    "} class NativeExecutionConsumer final : public IExecutionConsumer {")
         self.reject(
             FILES[8],
             "native_order::SubmitResult submit(const native_order::Request& request);",

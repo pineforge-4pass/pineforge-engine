@@ -49,7 +49,6 @@ void allocation_bypass() {
     proposal.raw_price = proposal.resolved_price = 100.0;
     proposal.physical_action = no::Transact{0.25};
     proposal.scope = ex::Book{};
-    proposal.pre_fill = no::PositionFlat{};
     proposal.inspected_opened_units = 0.25;
     proposal.inspected_current_ticket = 3.0;
     no::CommittedExecutionFacts facts;

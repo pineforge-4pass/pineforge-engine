@@ -9,6 +9,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <pineforge/lent_text.hpp>
 
 namespace pineforge {
 struct CacheCapacity;
@@ -21,7 +23,8 @@ namespace report { class TradeSourceV1; }
 // The 1.11 public layout change updates the shared engine epoch once.
 // This SIDE source deliberately does not perform a separate local bump.
 inline namespace engine_script_run_v23 {
-class BacktestEngine;
+class NativeStrategyHost;
+class StrategyTrades;
 
 // Exact global row space. base() is the publication/fold boundary; an
 // unsealed exit-time group can have arbitrary length and cannot be retired.
@@ -37,7 +40,8 @@ class BacktestEngine;
 // Owning Trade values still belong to readers.
 //
 // Reads own their values. No reference or contiguous pointer into an
-// evictable page escapes. Iteration visits [base(),size()) as before, now
+// evictable page escapes. The rows that Front counts are in no such page:
+// their texts are lent where they lie. Iteration visits [base(),size()) as before, now
 // by value; read()/visit()/previous() also read the sealed history, except
 // when a sink run explicitly admits physical history retirement.
 class TradeLedger {
@@ -195,13 +199,13 @@ public:
     size_type cache_size() const;
     void clear();
     void reserve(size_type);
-    size_type size() const;
+    size_type size() const { return state_.front().end; }
     size_type base() const;
     // Cached fixed descriptors plus explicitly materialized legacy values.
     // No retained string payload belongs to the normal descriptor window.
     size_type resident_size() const;
     size_type resident_base() const;
-    bool empty() const;
+    bool empty() const { return size() == 0; }
 
     // read()/at()/[] span the retained source, including sealed rows on a
     // non-retiring ledger. An explicitly retiring ledger refuses reads below
@@ -298,7 +302,7 @@ public:
     };
     using ProjectText = TextProjection (*)(const TradeLedger&, size_type, ReportText);
     void set_text_projection(ProjectText project);
-    static const char* report_text(const BacktestEngine& engine, int index, ReportText field);
+    static const char* report_text(const NativeStrategyHost& engine, int index, ReportText field);
 
     // Publication still requires a sink and streamable policy, returned
     // applied notifications, finalized phase/money folds and old exit times.
@@ -319,10 +323,11 @@ public:
     bool exit_comment_matches(int index, std::string_view rhs) const;
 
 private:
-    friend class BacktestEngine;
+    friend class StrategyTrades;
     friend class NativeExecutionConsumer;
     friend class NativeStrategyHost;
     friend struct detail::TradeLedgerStorageProbe;
+    struct State;
     // The exit time of a row where it lies, without a decoded copy.
     std::int64_t seal_time(size_type global) const;
     // A row on its way into the report. A ledger that gives its rows up hands each one
@@ -355,6 +360,94 @@ private:
     };
     static Numbers numbers_of(const Trade& row, double outstanding = 0.0) noexcept;
     static Trade trade_of(const Numbers& numbers);
+    // The numbers of a row for a caller whose index need not be a row's: then null. The same
+    // refusals as at(), and good until the ledger is read again or changes.
+    const Numbers* numbers(int index) const;
+
+    struct StringExtent { std::uint64_t offset = 0, length = 0; };
+    // A row as its file has it: its numbers, and where its texts lie among those of all rows.
+    struct Record : Numbers {
+        StringExtent entry_id, entry_comment, exit_comment, exit_id;
+    };
+    // Packed owning string bytes, rather than std::strings whose capacities
+    // could exceed the advertised bound. Record retains exact numeric bits
+    // and four string lengths; offsets remain scratch-only metadata.
+    struct CacheEntry {
+        Record record{};
+        size_type global = 0, generation = 0;
+        std::array<char, kCacheStringBytes> strings{};
+        // Bits 0..7: strings_valid and min(entry_id.length,127) << 1.
+        // Bits 8..9: bounded replacement rank. Generations step by 1024.
+        [[gnu::always_inline]] bool strings_valid() const { return (generation & size_type{1}) != 0; }
+    };
+    // One text of a row whose texts are valid. They lie one behind the other.
+    [[gnu::always_inline]] static std::string_view text_in(const CacheEntry& entry, ReportText field) noexcept {
+        const auto& row = entry.record;
+        const char* text = entry.strings.data();
+        auto length = row.entry_id.length;
+        if (field != ReportText::EntryId) {
+            text += length;
+            length = row.entry_comment.length;
+            if (field != ReportText::EntryComment) {
+                text += length;
+                length = row.exit_comment.length;
+                if (field != ReportText::ExitComment) {
+                    text += length;
+                    length = row.exit_id.length;
+                }
+            }
+        }
+        return {text, static_cast<size_type>(length)};
+    }
+
+    // The hidden state begins with this, so that a script finds a row at hand without a call: it
+    // may read every row on every bar.
+    struct Front {
+        size_type end = 0; // the number of rows
+        // So many of the newest rows are at hand: each lies in the cache at its own number, and stays
+        // there while a page of further rows is booked. So this falls to zero a page before the rows
+        // no longer fit there one for one. Where rows are given up it is always zero.
+        mutable size_type at_hand = 0;
+        mutable CacheEntry** cache = nullptr; // the pages of rows
+        size_type direct_trades = 0; // rows the host booked itself; their count travels with the rows
+    };
+    // Owns the hidden state.
+    class Hidden {
+        Front* front_;
+
+    public:
+        explicit Hidden(std::unique_ptr<State> state) noexcept;
+        ~Hidden();
+        Hidden(const Hidden&) = delete;
+        Hidden& operator=(const Hidden&) = delete;
+        void swap(Hidden& other) noexcept { std::swap(front_, other.front_); }
+        const Front& front() const noexcept { return *front_; }
+        inline State& operator*() const noexcept;
+        inline State* operator->() const noexcept;
+    };
+    // An index below zero lies far behind the last row.
+    [[gnu::always_inline]] bool at_hand(size_type row) const noexcept {
+        const auto& front = state_.front();
+        return front.end - 1 - row < front.at_hand;
+    }
+    // Reading one is no look into the cache, so the counters leave it out.
+    [[gnu::always_inline]] const CacheEntry& row_at_hand(size_type row) const noexcept {
+        return state_.front().cache[row / kCachePageSlots][row % kCachePageSlots];
+    }
+    // Sixteen visits at about 7 ns each give about 112 ns of lead time,
+    // roughly two cache-miss latencies.
+    static constexpr size_type kSendAhead = 16;
+    // Who goes through all trades finds the next rows ready: this sends for the same part of a row
+    // some places on. Behind a page's last row that names memory that isn't the ledger's, and to
+    // ask for that does nothing.
+    [[gnu::always_inline]] static void send_for_next(const void* part) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        __builtin_prefetch(reinterpret_cast<const void*>(
+            reinterpret_cast<std::uintptr_t>(part) + kSendAhead * sizeof(CacheEntry)));
+#endif
+    }
+    // A text of any row that may be read: where it lies in a row at hand, else a copy.
+    LentText lend(size_type global, ReportText field) const;
     struct PercentFold {
         // Keep the signed list sum with the ordered percentage sums so a
         // seal or a rewind preserves the exact sequence of additions.
@@ -381,6 +474,10 @@ private:
 
     // A row's four texts, read where their owners keep them.
     struct Texts { std::string_view entry_id, entry_comment, exit_comment, exit_id; };
+    // The place in the window where the next row will stay, for a caller that can build its
+    // numbers there. append() then has nothing to copy. The ledger counts the row only once it
+    // is appended. Null if a row with these texts has to go straight to its files.
+    Numbers* room(const Texts& texts);
     void append(const Numbers& numbers, const Texts& texts);
 
     // Run-begin policy and non-public storage census; neither changes this
@@ -408,8 +505,7 @@ private:
     std::array<std::uint64_t, 4> retained_history_bytes() const;
     std::unique_ptr<report::TradeSourceV1> retained_trade_source() const;
     class Source;
-    struct State;
-    std::unique_ptr<State> state_;
+    Hidden state_;
 };
 
 } // inline namespace engine_script_run_v23

@@ -69,13 +69,19 @@ BookConfig scenario(int index) {
 
 constexpr int kScenarios = 6;
 
+// expectation corrected (kPins, 6 of 6 rows), because the engine that wrote them made other trades
+// than 1.16.0. The second and the fifth book have 1.16.0's trades again, the first has all but one
+// price. In the first, fourth and sixth an order that comes into being on a bar's way also trades
+// where another order has just traded; 1.16.0 passed it by until the next corner. In the third a
+// trail with a distance of zero trades at its best price; 1.16.0 gave it the price of the order
+// before it (CHANGELOG.md).
 const Pin kPins[kScenarios] = {
-    {313, 0x37038e09708142c0ull, 3081, 0x7e9bacfb3d799278ull, 659, 148, 439},
-    {245, 0x3bb36f55d84cbdbbull, 3064, 0x1e8a9fb69237d44cull, 705, 241, 338},
-    {359, 0x2affd00a9c3911c2ull, 2990, 0xaa1c614bdd510509ull, 713, 105, 461},
-    {348, 0x86b851e70ad9fbefull, 3473, 0xebce7d93f68d26a4ull, 920, 144, 463},
-    {293, 0x95ce8653b693a722ull, 2891, 0x7da82d5a473696baull, 640, 122, 408},
-    {440, 0x570282697b6f1447ull, 3528, 0x114fb582a82bdeacull, 944, 99, 559},
+    {282, 0xa2d83b80de4efbd2ull, 2649, 0x2db1fc95587df838ull, 545, 182, 381},
+    {228, 0x41ed3cd6464ccec4ull, 3140, 0x5f496f2dde9b321dull, 719, 490, 308},
+    {408, 0x6d0f3d684fcc09ebull, 3272, 0xcf6c20be6109bef4ull, 819, 141, 532},
+    {456, 0x56630f70ed268f44ull, 6009, 0x1e95aab8eeffdbf4ull, 1592, 864, 636},
+    {274, 0xc018a4493f223c35ull, 2768, 0xed7b7d6a4a586c17ull, 632, 175, 396},
+    {567, 0xf37f5aa632315ddaull, 4138, 0x26fabe58f0cae29full, 1137, 130, 734},
 };
 
 namespace no = pineforge::native_order;

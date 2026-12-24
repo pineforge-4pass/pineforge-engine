@@ -14,23 +14,29 @@
 //      an order that waits as they were:
 //      entries of three kinds, two entries in a group, a position with and
 //      without its exits, a trail, two trails that name units, a bracket behind
-//      an entry that never fills, and one whose entry has filled and of which a
-//      leg moves each bar, exits sent anew each bar under texts of every length.
-//      Once more with a limit of the account, whose words come behind the lots,
-//      once with a higher series beside it, which few runs have, and whose words
-//      are written at each point, and with a curve of rates, once exchanged
-//      halfway. The orders that the way to a bar's close
-//      has run past have words of their own there, beside a lot and without one.
-//      They are gone at the next price, also where nobody has a turn at it.
+//      an entry that never fills, one whose entry has filled and of which a leg
+//      moves each bar, one whose legs wait while the entry moves, and one at each
+//      bar whose legs get their prices from the fill, exits sent anew each bar
+//      under texts of every length. Such a price, like that of a call, can be
+//      written over what the last point has kept of the order. Once more with a
+//      limit of the account, whose words come behind the lots, once with a higher
+//      series beside it, which few runs have, and whose words are written at each
+//      point, and with a curve of rates, once exchanged halfway. The orders that
+//      the way to a bar's close has run past have words of their own there,
+//      beside a lot and without one. They are gone at the next price, also where
+//      nobody has a turn at it. Where trails go by where they began, one that
+//      closes and has no lot yet has a word for that, and so has one that goes on
+//      under its handle.
 //   3. A run that nobody asks mixes its last value alone, and 5,000 bars on
 //      which nothing happens write no more words than 1,250, with rates or
 //      without, and also while entries wait. An order's number has no digits
 //      until somebody asks, and its request no words: orders sent anew each bar
 //      cost the same under a long comment as without one, and few beyond it. The
 //      request is held once and not beyond the next point. An exit that waits is
-//      bound to the position by an event of its run, and a leg to its entry, and
-//      the run's name is not spelled for either: where another order changes each
-//      bar, a bar costs the same under a long name as under a short one. Thousands
+//      bound to the position by an event of its run, and a leg to its entry, also
+//      while that one waits itself, and the run's name is not spelled for any of
+//      them: where another order changes each bar, a bar costs the same under a
+//      long name as under a short one. Thousands
 //      of orders in memory are kept like a few, and the plan of the run counts the
 //      memory for them.
 //   4. A book with more orders than the run keeps in memory has some of them in
@@ -117,8 +123,11 @@ private:
 };
 
 // What few runs have: a curve of rates, a higher series and a limit of the
-// account beside it, or a way that doesn't see a level of 0.
-enum class With { Nothing, Limits, Rates, Everything, UnseenZero };
+// account beside it, or a way that doesn't see a level of 0. Window: the
+// events of a bar go with it, where the other books keep them all. TrailsAtBest:
+// a trail can meet its stop at its best price, and the one that began first has
+// its turn first.
+enum class With { Nothing, Limits, Rates, Everything, UnseenZero, Window, TrailsAtBest };
 
 // Bar 1 opens at 0.25, turns at -3 and at 4 and closes at -1. The others stand still.
 void across_zero(std::vector<Bar>& bars) {
@@ -145,6 +154,8 @@ void drive(Host& host, const BookConfig& config, With with = With::Nothing,
     if (!session.empty()) spec.identity.session_key = session;
     spec.report_policy = policy;
     spec.order_rules.zero_level_unseen = with == With::UnseenZero;
+    spec.order_rules.trail_meets_at_best = with == With::TrailsAtBest;
+    if (with == With::Window) spec.event_retention = NativeEventRetention::Window;
     if (with == With::Everything) spec.subscriptions.push_back({"30", {}, false, false});
     if (with == With::Limits || with == With::Everything)
         spec.risk.emplace().max_drawdown = NativeLossLimit{1.0e8, false};
@@ -219,12 +230,14 @@ void busy_books() {
 // ---------------------------------------------------------------------------
 
 enum class Still {
-    Nothing, Entries, Group, Position, Exits, Trail, Bracket, Renewed, Beside, Listed, Units, Legs
+    Nothing, Entries, Group, Position, Exits, Trail, Bracket, Renewed, Beside, Listed, Units, Legs, Ahead,
+    Priced
 };
 constexpr const char* kNames[] = {
     "no order", "entries", "entries in a group", "a position", "exits", "a trail", "a bracket",
     "exits sent anew", "exits beside an entry sent anew", "an exit for a list of openings",
-    "trails that name units", "the legs of an entry, one of them moved",
+    "trails that name units", "the legs of an entry, one of them moved", "legs behind an entry that moves",
+    "legs that a fill gives their prices",
 };
 
 // No price of the tape comes near these.
@@ -285,17 +298,35 @@ struct Quiet : NativeStrategyHost {
             send(below);
             send(above);
         }
-        if (now == 0 && (still == Still::Bracket || still == Still::Legs)) {
+        if (now == 0 && (still == Still::Bracket || still == Still::Legs || still == Still::Ahead)) {
             no::Trigger at = no::Limit{kLow};
             if (still == Still::Legs) at = no::Market{};
             no::WaitForApplied behind;
-            behind.parent = send(order(no::Transact{1.0}, at));
+            behind.parent = entry = send(order(no::Transact{1.0}, at));
             auto take = order(no::Reduce{no::ExplicitUnits{1.0}}, no::Limit{kHigh});
             auto loss = order(no::Reduce{no::ExplicitUnits{1.0}}, no::Stop{kLow / 2});
             take.owner = behind;
             loss.owner = behind;
             target = send(take);
             send(loss);
+        }
+        // Each bar ends what the last one has opened. No price comes near the legs.
+        if (still == Still::Priced) {
+            if (now > 0) {
+                CHECK(cancel(target).status == no::CancelStatus::Cancelled);
+                CHECK(cancel(stop).status == no::CancelStatus::Cancelled);
+                send(order(no::Flatten{}, no::Market{}));
+            }
+            no::WaitForApplied behind;
+            behind.parent = send(order(no::Transact{1.0}, no::Market{}));
+            auto take = order(no::Reduce{no::OwnerOpenedUnits{}}, no::Limit{});
+            auto loss = order(no::Reduce{no::OwnerOpenedUnits{}}, no::Stop{});
+            take.owner = behind;
+            loss.owner = behind;
+            take.anchor = no::FromOwnerFill{kHigh};
+            loss.anchor = no::FromOwnerFill{-kHigh};
+            target = send(take);
+            stop = send(loss);
         }
         // The position stands from the second bar on.
         if (now == 1 && still == Still::Trail) {
@@ -339,13 +370,15 @@ struct Quiet : NativeStrategyHost {
         }
         if (now > 0 && still == Still::Legs)
             CHECK(reprice(target, kHigh + step).status == no::ReplaceStatus::Replaced);
+        if (now > 0 && still == Still::Ahead)
+            CHECK(reprice(entry, kLow + step).status == no::ReplaceStatus::Replaced);
     }
 };
 
 void still_books() {
     std::uint64_t seed = 2401;
     for (const Path path : {Path::None, Path::Synthesized, Path::Lower}) {
-        for (int still = 0; still <= static_cast<int>(Still::Legs); ++still) {
+        for (int still = 0; still <= static_cast<int>(Still::Priced); ++still) {
             BookConfig config;
             config.seed = seed++;
             config.bars = 40;
@@ -353,6 +386,10 @@ void still_books() {
             for (const With with : {With::Nothing, With::Limits, With::Everything})
                 every_moment<Quiet>(static_cast<Still>(still), config, kNames[still],
                                     Ending::Whole, with);
+            // Only a journal that nobody reads leaves a definition to be written over.
+            if (still >= static_cast<int>(Still::Renewed))
+                every_moment<Quiet>(static_cast<Still>(still), config, kNames[still],
+                                    Ending::Whole, With::Window);
         }
     }
     BookConfig config;
@@ -403,6 +440,37 @@ void orders_run_past() {
         };
         CHECK(last(false) == last(true));
     }
+}
+
+// Trails that never come to their start, and nothing beside them. `closes`: each bar sends one that would
+// close a position, and there is none, so it has yet to begin. The other kind would open: a trail began with
+// its call and keeps that under its handle, where it stands behind all others with each replace.
+struct Began : Quiet {
+    explicit Began(bool close) : Quiet(Still::Nothing), closes(close) {}
+
+    const bool closes;
+
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {
+        no::Trail trail;
+        trail.offset = 50.0 + bar;
+        trail.arm_price = kHigh;
+        const auto request = order(closes ? no::OrderIntent{no::Flatten{}} : no::OrderIntent{no::Transact{-1.0}},
+                                   trail);
+        if (bar++ == 0 || closes) {
+            target = send(request);
+        } else {
+            no::ReplaceOptions options;
+            options.keep_handle = true;
+            CHECK(replace(target, request, options).status == no::ReplaceStatus::Replaced);
+        }
+    }
+};
+
+void trails_that_began_elsewhere() {
+    BookConfig config;
+    config.bars = 6;
+    every_moment<Began>(true, config, "a trail without a lot", Ending::Whole, With::TrailsAtBest);
+    every_moment<Began>(false, config, "a trail that keeps its handle", Ending::Whole, With::TrailsAtBest);
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +534,7 @@ void nobody_asks() {
                 plain.words, remarked.words);
     // The run's own name is written once for the whole run, so a hundred bars
     // more show what a bar costs.
-    for (const Still still : {Still::Beside, Still::Legs}) {
+    for (const Still still : {Still::Beside, Still::Legs, Still::Ahead}) {
         const auto hundred_bars = [still](const std::string& session) {
             return written(still, 200, With::Nothing, {}, session).words
                 - written(still, 100, With::Nothing, {}, session).words;
@@ -703,6 +771,7 @@ int main() {
     busy_books();
     still_books();
     orders_run_past();
+    trails_that_began_elsewhere();
     nobody_asks();
     a_large_book();
     orders_in_the_file();

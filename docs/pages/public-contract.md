@@ -190,9 +190,9 @@ site whose requested timeframe is indivisible by its evaluator feed under
 `native_calendar::compatibility`, with `input_tf`, `requested_tf` and integer
 `sec_id` arguments. Compatible pairings and lower-timeframe-array sites remain
 silent. Give finer bars that divide the request, in a stream as the run's input; the
-periods are then exact. They do not change a request on another symbol. A request that
-is longer than the chart's timeframe and stands inside a request chosen during the run
-reads no auxiliary feed.
+periods are then exact, also those of a request inside another one. They do not change
+a request on another symbol, whose bars come whole from the feed that was installed
+for them (#strategy_set_symbol_feed).
 `request_bars_not_loaded` names a request, value or array, that is finer than every
 bar the run was given: the value is `na` and the array is empty. Its arguments are
 `symbol`, `requested_tf`, `input_tf` (the finest bars given), integer `sec_id` and
@@ -226,6 +226,18 @@ order's size does not affect this warning. Supply the instrument's step as
 Leave `qty_step` out if you don't know it. A step of 0 also turns
 `mincontract` off.
 
+`symbol_facts_by_default` appears once at site -1 when a historical or live
+Pine run uses any of the symbol's defaults. Its argument `facts` lists
+just those defaults, in this order: `session` (`"24x7"`), `timezone` (`"UTC"`),
+`mintick` (`0.01`), `pointvalue` (`1`) and `currency` (`"USD"`). Its argument
+`hint` says how to give them. For example,
+`"facts":{"session":"24x7","mintick":0.01}` means the run was given the
+other three facts. Trading hours and the price step can change which orders fill.
+Supplying a value counts even when it equals the default. A price step can also
+come from `pricescale` and `minmove` together or from a table of price steps. A
+C++ program that hands `run()` a whole `SymInfo` supplies all five facts.
+When all five facts are supplied, this warning is absent.
+
 `request_ended_next_day` names a `request.security` site whose bar was still open
 after the chart's last bar of a day, so that its value came with the first bar of
 the next day. Its arguments are the integer `days`, on how many days that happened,
@@ -244,15 +256,46 @@ days off (#strategy_add_syminfo_session_holiday).
 `bars_outside_named_hours` appears once per historical or live run,
 on the first intraday chart bar that opens outside every window of the
 run's `session` on a trading day. Its only argument, `session`, is the
-string the run used. Daily and longer charts and sessions that cover the
+string the run used. A chart of days, weeks or months that the run joins from
+shorter bars leaves such bars out and raises it at its start, with two more
+arguments: `bars`, how many of the history it left out, and `hint`, how to count
+them. Charts whose own bars last a day or longer and sessions that cover the
 whole day do not raise it. `time("D")` and `timeframe.change("D")` begin
 the day with the first bar inside the session. A chart with bars before
 the open or after the close gives the run's `session` the hours the chart
 covers and sets `session_kind` to `extended`: a day then begins with the
-first early bar, and early and late bars count in a requested daily
-value. (In a script `syminfo.session` is the kind, `regular` or
-`extended`, not the hours.) Setting `extended_hours` alone does not change
-the session.
+first early bar, and early and late bars count in a requested day, week
+or month if the run has no `regular_hours`. With them `session.ismarket` and
+the other words for the regular session go by these hours, too; without them
+every bar is in the market (@ref mtf). (In a script `syminfo.session`
+is the kind, `regular` or `extended`, not the hours.) Setting
+`extended_hours` alone does not change the session.
+
+`days_stamped_at_a_close` appears once per historical or live run, at site -1, when the
+chart's own daily, weekly or monthly bars are stamped at a close that is followed by an
+opening on the same date, such as 17:00 beside `1800-1700`; a weekly bar on Friday at 17:00
+is one. Each such bar counts for the period that ends at its stamp. Its arguments are
+`session`, the string the run used, and `hours_to_give`, the hours for a file whose bars
+begin at their stamps, such as `1700-1700`.
+
+`bars_on_unnamed_day` appears once per historical or live run, at site -1, when a chart
+bar opens inside the hours on a date that these don't name and the script requests a day
+or several days. Its arguments are `first_day` (`yyyy-mm-dd`), the first such date, `hint`
+and `session`. The date counts as a trading day, or for the next one where a night stands apart
+from the day (@ref mtf). A date in the list of single dates
+(#strategy_add_syminfo_session_correction) does not raise it.
+
+`chart_bars_from_usual_opening` appears once per historical or live run, at site -1, when the
+list of all trading days (`symbol_calendar_days`) opens a day at another time than the hours
+and the run joins its chart's bars from shorter ones, none of which opens then. They count from
+the usual opening on that day (@ref timeframes). Its arguments are `first_day` (`yyyy-mm-dd`),
+the first such day, and `hint`. A date in the list of single dates does not raise it.
+
+`bars_in_no_chart_bar` appears once per live run, at site -1, when a bar or a trade comes for a
+bar of the chart that has been calculated at the end of its date's own hours
+(#strategy_add_syminfo_session_correction). It is in no bar of the chart then (@ref streaming),
+while a run over history has it in that one. Its arguments are `first_day` (`yyyy-mm-dd`) and
+`first_time` (`hh:mm`), the first of them by the clock of the exchange, and `hint`.
 
 The accessor returns
 `[]` before a run and after a later
@@ -297,8 +340,8 @@ The selected-window path is **PUBLIC for walk-forward use** through the
 A walk-forward driver such as the HPO native layer may submit successive
 non-overlapping windows over one chart, for example `[T0, T1)` followed by
 `[T1, T2)`. Each window is one independent request. The CLI creates a fresh
-strategy state for its request in `_make_state` (`docker/run_json.py:5698`)
-inside `_selected_run` (`docker/run_json.py:5601`).
+strategy state for its request in `_make_state` (`docker/run_json.py:4618`)
+inside `_selected_run` (`docker/run_json.py:4513`).
 
 ### Public request and capability surface
 
@@ -306,22 +349,22 @@ These are the selected-window options declared by the CLI:
 
 | Option | Contract | Declaration |
 | --- | --- | --- |
-| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:6149`) |
-| `--window-start-ms` | Start T in Unix milliseconds. A bar cut by T counts as warm-up. | `add_argument` (`docker/run_json.py:6152`) |
-| `--window-end-ms` | End E in Unix milliseconds; T < E. The bar that opens last before E is whole. | `add_argument` (`docker/run_json.py:6154`) |
-| `--preroll-bars` | Requested warm-up N in script bars, zero or more. | `add_argument` (`docker/run_json.py:6156`) |
-| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:6158`) |
-| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:6160`) |
-| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:6163`) |
-| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:6166`) |
-| `--request-feed-inventory` | Accepted and not read: a range works with every request. | `add_argument` (`docker/run_json.py:6169`) |
-| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:6172`) |
-| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:6174`) |
-| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:6177`) |
+| `--report-policy selected-window/v1` | Opt into the selected-window report policy. | `add_argument` (`docker/run_json.py:5054`) |
+| `--window-start-ms` | Start T in Unix milliseconds. A bar cut by T counts as warm-up. | `add_argument` (`docker/run_json.py:5057`) |
+| `--window-end-ms` | End E in Unix milliseconds; T < E. The bar that opens last before E is whole. | `add_argument` (`docker/run_json.py:5059`) |
+| `--preroll-bars` | Requested warm-up N in script bars, zero or more. | `add_argument` (`docker/run_json.py:5061`) |
+| `--fed-start-ms` | Frozen start F of the supplied primary feed; F <= T. | `add_argument` (`docker/run_json.py:5063`) |
+| `--capabilities-json` | With `--so LIB`, report runtime support without reading OHLCV or running a strategy. | `add_argument` (`docker/run_json.py:5065`) |
+| `--validate-window-only` | Validate and plan the request; return `report_window` with `applied: false`, without executing a strategy. | `add_argument` (`docker/run_json.py:5068`) |
+| `--run-phase-fd` | Inherited AF_UNIX SOCK_STREAM descriptor N >= 3 for phase transport v1. | `add_argument` (`docker/run_json.py:5071`) |
+| `--request-feed-inventory` | Accepted and not read: a range works with every request. | `add_argument` (`docker/run_json.py:5074`) |
+| `--report-shape` | This build offers `full/v1` for selected-window requests. | `add_argument` (`docker/run_json.py:5077`) |
+| `--curve-point-budget` | Refused by this build, which does not offer a compact shape. | `add_argument` (`docker/run_json.py:5079`) |
+| `--results-digest` | Refused by this build, which does not offer a results digest. | `add_argument` (`docker/run_json.py:5082`) |
 
 An execution request supplies the policy, all four window arguments and
 explicit `--input-tf` and `--script-tf` values, as checked by
-`validate_request` (`docker/selected_window_report.py:201`), together with the
+`validate_request` (`docker/selected_window_report.py:200`), together with the
 strategy library and the chart. The selected interval is
 `[T, E)`; preroll precedes T, as the configuration header documents.
 
@@ -375,7 +418,7 @@ is absent. TradingView's cap is 15,000. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2535`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2643`)
 before creating the strategy.
 
 The arrays, matrices and maps of a converted script end where TradingView's
@@ -388,11 +431,11 @@ variables, the C functions and the errors.
 
 Before relying on the CLI path, probe the library with
 `docker/run_json.py --so LIB --capabilities-json`. The probe is
-`_capabilities_main` (`docker/run_json.py:5584`); its support decision is
-`_runtime_supports_selected_window` (`docker/run_json.py:5555`), which checks
+`_capabilities_main` (`docker/run_json.py:4484`); its support decision is
+`_runtime_supports_selected_window` (`docker/run_json.py:4455`), which checks
 the selected-window ABI, execution observer, phase transport and planner.
 The capability record is built by
-`capabilities_record` (`docker/selected_window_report.py:772`).
+`capabilities_record` (`docker/selected_window_report.py:764`).
 Require `capabilities.selected_window_wire_version == 1`,
 `capabilities.report_policy == "selected-window/v1"`, `full/v1` in
 `capabilities.report_shapes`, and a
@@ -401,7 +444,7 @@ understands. This tree declares `["1.3"]` on a supported runtime and `[]`
 otherwise; see the [capability table](../../docker/README.md#selected-window-contract-revision)
 for revision history. The revision is declared in the probe, not in each
 report. The probe also sets `selected_window_bars_bin_version`
-(`docker/run_json.py:5597`) to 1 when a range takes a binary chart, and to 0
+(`docker/run_json.py:4499`) to 1 when a range takes a binary chart, and to 0
 otherwise.
 
 ### Options that 2.0.0 removed {#removed_options}
@@ -489,15 +532,15 @@ The policy and report shape follow the [report schema](report-schema.md),
 including its [revision 3.1 clarification](../design/selected-window-wire-v1.3-revision-3.1.md).
 The report carries the window bounds and coverage, feed identity, and requested,
 available, used and trimmed preroll with its timestamps and shortfall, assembled
-by `build_report_window` (`docker/selected_window_report.py:475`). These warm-up
+by `build_report_window` (`docker/selected_window_report.py:465`). These warm-up
 bars precede the window and are counted separately. The lookback declaration
 is `unknown` in this build, so the requested preroll is not a proof of sufficient
 warm-up. The same `report_window` appears at the top level, in `applied_runtime`
 and in `fingerprint.provenance.runtime`, held by
-`check_report_placements` (`docker/selected_window_report.py:723`).
+`check_report_placements` (`docker/selected_window_report.py:715`).
 The selected curve has one anchor at T with initial capital and zero open
 profit, then one point per window script bar, held by
-`check_selected_curve` (`docker/selected_window_report.py:625`).
+`check_selected_curve` (`docker/selected_window_report.py:615`).
 
 An executed success is a complete report with `report_window.applied: true`
 and harness exit status 0. A validation-only plan has `applied: false` and
@@ -505,7 +548,7 @@ does not establish execution success. Request or execution failures have a
 nonzero harness status and the typed `code` / `args` failure line described in
 @ref run_failure_codes. If stdout cannot take a whole report, the harness
 returns 1 with the reason on stderr and no second JSON document, as enforced by
-`_write_report` (`docker/run_json.py:5501`).
+`_write_report` (`docker/run_json.py:4401`).
 
 **Functions and flags are append-only.** No published function or flag above
 is removed or renamed within a major version; new ones are added. The C layout rules above
@@ -534,8 +577,8 @@ the arguments #strategy_get_last_error_args answers (@ref run_failure_codes).
 | --- | --- | --- |
 | `engine_invariant` | `reason` (vocab) | `order_key_hash_collision` |
 
-The reason identifies refusal of two live order keys whose 64-bit hashes
-collide. Other invariant failures keep `{}`, and the English is unchanged.
+Versions before 2.0 gave this reason where the 64-bit hashes of two live order
+keys collided. From 2.0 on no run gives it; other invariant failures keep `{}`.
 
 - **A code is never removed, renamed or reused.** A code that is no longer
   raised stays in the catalog, marked `deprecated` with the codes that replace
@@ -565,7 +608,6 @@ collide. Other invariant failures keep `{}`, and the English is unchanged.
 The native C++ API is the kernel's host surface: `<pineforge/native_host.hpp>`,
 `<pineforge/native_run_spec.hpp>`, `<pineforge/native_fx_curve.hpp>`,
 `<pineforge/native_order.hpp>`, `<pineforge/native_calendar.hpp>`,
-`<pineforge/native_calc_point.hpp>` (new in 1.5.0),
 `<pineforge/market_driver.hpp>`, `<pineforge/order_action.hpp>`,
 `<pineforge/execution.hpp>`, the header-only `<pineforge/native_toolkit.hpp>`
 and `<pineforge/native_module.hpp>` (@ref native_engine).
@@ -605,7 +647,7 @@ Its fills and its order levels stay as they are unless the run declares a
   (layout stamp 20), `Trade` gained `exit_intent`, separate entry and exit
   commissions, `cumulative_pnl` and `closes_before_entry`. `PyramidEntry`
   gained `entry_commission_paid`, `entry_commission_count`, `entry_commission_booked`, `entry_commission_size`, `uncounted` and `closes_before_entry`. The inline namespace of
-  `BacktestEngine`, `NativeStrategyHost` and the execution consumer puts the
+  `NativeStrategyHost` and the execution consumer puts the
   epoch in their symbols so the linker can reject an old caller before it
   reads the new layout. `PINEFORGE_HAS_NATIVE_STRATEGY_HOST_V23` announces
   this epoch; `..._V20` stays defined beside it. The domain tags below are independent of the namespace name.
@@ -621,7 +663,8 @@ Its fills and its order levels stay as they are unless the run declares a
   `test_aggregate_cpp_versions_runtime` require the frozen v18 headers
   (`host-fc7aad6`) and prepared receipts. They check both matching pairs
   and require both mismatches to name the epoch-qualified
-  `BacktestEngine::broker_state_hash` symbol. The public CTest row
+  `broker_state_hash` symbol of the strategy's class: `NativeStrategyHost`,
+  and `BacktestEngine` in the frozen headers. The public CTest row
   `test_engine_epoch_reject` needs only the public tree and the built
   library. It requires the live declaration to link and the same declaration
   in the previous release's namespace to be rejected on that symbol. It
@@ -662,7 +705,8 @@ COVERAGE block, a named `ENUM_TWINS` exclusion, or a `C_V1_EXCLUSIONS` row of
 `scripts/check_native_c_api_surface.py`. The checker fails when a public
 `NativeStrategyHost` member has no COVERAGE row, when a C enumeration is
 neither twinned to its kernel enumeration nor declared C-only, when a
-`C_V1_EXCLUSIONS` row's C++ declaration goes or its C spelling appears, and
+`C_V1_EXCLUSIONS` row's C++ declaration goes or its C spelling appears, when
+a field of `NativeRunSpec` can't be set from C and has no such row, and
 when that table cites a `C_V1_EXCLUSIONS` row once too few or too many.
 Four of its rows were planned for 1.1.0; none of 1.1.0, 1.2.0 and 1.3.0
 includes them: a non-mutating execution preview, the origin and label of an

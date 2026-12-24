@@ -16,7 +16,7 @@ using sc412::require;
 using namespace pineforge::detail;
 using Tree = DiskIdTable<std::uint64_t>;
 using Minima = IdPairStore<std::uint64_t>;
-using Cycles = IdPairStore<std::int64_t, true>;
+using Cycles = IdPairStore<std::int64_t>;
 using PairKey = std::pair<std::string, std::optional<std::string>>;
 
 // Named namespace: explicit Access instantiations must have external linkage.
@@ -149,12 +149,6 @@ Result workload(Capacity capacity) {
                     "cycle walk has no duplicates");
         }
         require(observed_cycles == cycle_rows, "all consumed cycles match independent map");
-        pineforge::BrokerStateHashSink actual, reference;
-        cycles.fold_sorted(actual);
-        reference.u(cycle_rows.size());
-        for (const auto& row : cycle_rows) { reference.s(row.first); reference.i(row.second); }
-        require(actual.h == reference.h, "consumed fold keeps its exact ordered spelling");
-        out.word(actual.h);
         for (const auto& row : cycle_rows) {
             const auto value = cycles.lookup(row.first);
             require(value == row.second, "every consumed cycle is readable");

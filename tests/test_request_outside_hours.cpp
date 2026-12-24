@@ -13,7 +13,9 @@
 // that neither the hours nor the list of trading days name. Such a bar lasts as long as its
 // timeframe says, but not beyond the next opening of the hours: an hourly bar of 9:00 ends at
 // 9:30. A request reads there what has closed by then, as on any other chart bar and however
-// the bars came in. The hours, the dates and the prices are made up.
+// the bars came in. In front of a break that the hours count, a bar keeps its full length, too,
+// and reads what closes in the break up to its end. The hours, the dates and the prices are
+// made up.
 
 namespace {
 using namespace pineforge;
@@ -32,9 +34,21 @@ const std::vector<Stretch> hours{{800, 900}, {900, 930}, {930, 1030}, {1530, 160
 // the Friday alone.
 const std::vector<Stretch> weekend{{6130, 6400}, {8130, 8430}};
 constexpr std::int64_t friday = midnight + 48 * 60 * minute;
+// A day with a break. The hourly bar of 11:30 trades until 12:00 and ends at 12:30.
+const std::vector<Stretch> paused{{930, 1200}, {1330, 1600}};
+// Friday's last bars, and a Saturday that nobody names, on hours that pause from 12:00 to 12:15. There
+// the hourly bar of 11:30 ends at 12:15, where the hours open again and the next one with them.
+const std::vector<Stretch> saturday{{6215, 6400}, {8130, 8400}, {8415, 8715}};
+const std::vector<Stretch> around_saturday{{5600, 6600}, {8000, 9000}};
+// Wednesday is a short day, and its last hourly bar ends with it. Then the first one of Thursday.
+const std::vector<Stretch> shortened{{930, 1300}, {3330, 3430}};
 // The bars that an exchange gives itself, and those of another symbol, begin before the
-// chart and go on behind it.
-const std::vector<Stretch> traded{{800, 1130}, {1530, 1800}};
+// chart, trade in its breaks and go on behind it.
+const std::vector<Stretch> traded{{800, 1800}};
+// Hourly bars of a day without a trade from 14:30 to the close at 16:00. Late ones follow, and the
+// first ones of Thursday. The exchange's own bars of that day are those of its hours.
+const std::vector<Stretch> thin{{930, 1430}, {1630, 1830}, {3330, 3630}};
+const std::vector<Stretch> by_hours{{930, 1600}, {3330, 4000}};
 
 // Bars of so many minutes. The price of each is the time of day at which it closes, so the
 // value that a chart bar reads tells up to when it reads.
@@ -56,7 +70,7 @@ std::string text(const Bar& bar) { return std::to_string(static_cast<int>(bar.cl
 int count(const std::vector<Bar>& bars) { return static_cast<int>(bars.size()); }
 
 enum class Ask {
-    Official,    // bars of the exchange itself, finer than the chart's
+    Official,    // bars of the exchange itself
     Array,       // request.security_lower_tf
     OtherValue,  // another symbol
     OtherArray,  // an array of another symbol
@@ -78,6 +92,8 @@ struct Row {
     const std::vector<Stretch>& bars;  // of the chart
     std::vector<Way> ways;
     std::vector<std::string> reads;  // of each chart bar, the elements of an array one by one
+    const char* session = "0930-1600:23456";
+    bool extended = true;  // the chart has early and late bars
 };
 
 // What generated code builds for a request that is known only during the run.
@@ -101,7 +117,7 @@ struct Host final : source::PineStrategyHost {
     explicit Host(const Row& asked)
         : row(asked), array(asked.ask == Ask::Array || asked.ask == Ask::OtherArray) {
         set_syminfo_timezone("UTC");
-        set_syminfo_session("0930-1600:23456");
+        set_syminfo_session(row.session);
         if (row.ask == Ask::Chosen || row.ask == Ask::Inside) runtime_contexts().enable_history();
     }
     void configure_security_evaluators() override {
@@ -140,12 +156,15 @@ struct Host final : source::PineStrategyHost {
 };
 
 bool hand_in(Host& host, const Row& row) {
-    if (!host.set_syminfo_string("tickerid", "TEST:A") || !host.set_syminfo_string("session_kind", "extended")
-        || !host.set_syminfo_string("extended_hours", "0400-2000")) return false;
+    if (!host.set_syminfo_string("tickerid", "TEST:A")) return false;
+    if (row.extended && (!host.set_syminfo_string("session_kind", "extended")
+                         || !host.set_syminfo_string("extended_hours", "0400-2000"))) return false;
     if (&row.bars == &weekend
         && !host.set_symbol_calendar({{friday + 570 * minute, friday + 960 * minute}})) return false;
+    if (&row.bars == &shortened && !host.add_session_correction(20300102, "0930-1300")) return false;
     const int width = std::stoi(row.timeframe);
-    const auto bars = bars_of(width, traded);
+    const auto bars = bars_of(width, &row.bars == &thin ? by_hours
+        : &row.bars == &saturday ? around_saturday : traded);
     if (row.ask == Ask::Official) return host.set_native_security_feed(row.timeframe, bars.data(), count(bars));
     if (row.ask != Ask::OtherValue && row.ask != Ask::OtherArray) return true;
     std::vector<std::int64_t> closes;
@@ -189,6 +208,8 @@ int main() {
     // The time at which each chart bar ends.
     const std::vector<std::string> quarter_ends{"915", "930", "945", "1000", "1545", "1600", "1615", "1630"};
     const std::vector<std::string> hour_ends{"900", "930", "1030", "1600", "1700"};
+    const std::vector<std::string> paused_ends{"1030", "1130", "1230", "1430", "1530", "1600"};
+    constexpr const char* breaks = "0930-1200U1330-1600:23456";
 
     const std::vector<Row> rows{
         {"official bars of 5 minutes", Ask::Official, "5", "15", quarters, {Way::Chart}, quarter_ends},
@@ -196,6 +217,11 @@ int main() {
         {"official bars of 10 minutes", Ask::Official, "10", "15", quarters, {Way::Chart},
          {"910", "930", "940", "1000", "1540", "1600", "1610", "1630"}},
         {"official half hours", Ask::Official, "30", "60", hours, {Way::Chart}, hour_ends},
+        // Longer than the chart's bars and no multiple of them. The last one closes at 16:00, and the
+        // first late bar shows it. A live run stops before that bar: it misses the ones without a trade.
+        {"official bars of 90 minutes", Ask::Official, "90", "60", thin, {Way::Chart, Way::Joined},
+         {"", "1100", "1230", "1230", "1400", "1600", "1600", "1600", "3500", "3630"},
+         "0930-1600:23456", false},
         {"another symbol", Ask::OtherValue, "15", "60", hours, {Way::Chart}, hour_ends},
         {"an array of another symbol", Ask::OtherArray, "5", "15", quarters, {Way::Chart, Way::Joined},
          {"905 910 915", "920 925 930", "935 940 945", "950 955 1000", "1535 1540 1545", "1550 1555 1600",
@@ -207,6 +233,16 @@ int main() {
         {"chosen during the run, a day off the list", Ask::Chosen, "60", "60", weekend,
          {Way::Chart, Way::Joined, Way::Live}, {"6230", "6330", "6400", "8230", "8330", "8430"}},
         {"inside another request", Ask::Inside, "15", "15", quarters, {Way::Chart}, quarter_ends},
+        {"official quarters over a break", Ask::Official, "15", "60", paused, {Way::Chart},
+         paused_ends, breaks, false},
+        {"another symbol over a break", Ask::OtherValue, "15", "60", paused, {Way::Chart, Way::Joined},
+         paused_ends, breaks, false},
+        {"another symbol over a break on a day that nobody names", Ask::OtherValue, "15", "60", saturday,
+         {Way::Chart, Way::Joined}, {"6315", "6400", "8230", "8330", "8415", "8515", "8615", "8715"},
+         "0930-1200,1215-1600:23456", false},
+        // On Thursday the last bar of Wednesday is still the last one.
+        {"another symbol on a date with hours of its own", Ask::OtherValue, "15", "60", shortened,
+         {Way::Chart, Way::Joined}, {"1030", "1130", "1230", "1300", "1800"}},
     };
     bool ok = true;
     for (const auto& row : rows)

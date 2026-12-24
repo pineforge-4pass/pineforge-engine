@@ -29,8 +29,15 @@ struct Behind {
 // A program says whether it called.
 using Program = std::function<bool(Host&)>;
 
+// It hears its inputs as well. Of such a run no bars go by together: each is asked for by itself,
+// and behind each there are two prices.
+struct Ordinary : Host {
+    int inputs = 0; // an empty function could be taken for the engine's own
+    void on_native_input(const Bar&, const NativeInputContext&) override { ++inputs; }
+};
+
 std::vector<Behind> play(const NativeRunSpec& s, const std::vector<Bar>& bars, const Program& program) {
-    Host host;
+    Ordinary host;
     std::vector<Behind> out;
     host.calculation = [&](Host& h) {
         const bool called = program(h);
@@ -195,6 +202,35 @@ void a_new_highest_equity() {
     CHECK(host.rows()[0].exit_price == 97.9);
 }
 
+// While bars go by together nobody asks for each of them, and the same two prices hold. This
+// program hears of its bars alone, and its run keeps every event. One unit is held from 100, with
+// its stop at 90 and its target at 110. The eighth bar stays between them, the ninth comes to one.
+void bars_that_go_by() {
+    for (const double price : {90.0, 110.0}) {
+        Host host;
+        std::vector<std::size_t> held;
+        host.calculation = [&](Host& h) {
+            if (h.calculations == 1) put(h, tx(1));
+            if (h.calculations == 2) {
+                put(h, at(reduce(1, "stop"), no::Stop{90}));
+                put(h, at(reduce(1, "target"), no::Limit{110}));
+            }
+            held.push_back(h.lots().size());
+        };
+        std::vector<Bar> bars(12, Bar{100, 100, 100, 100, 1, 0});
+        bars[7].low = 90.1;
+        bars[7].high = 109.9;
+        (price < 100 ? bars[8].low : bars[8].high) = price;
+        for (std::size_t i = 0; i < bars.size(); ++i) bars[i].timestamp = T + int64_t(i) * 60000;
+        REQUIRE(host.configure_native(settings()).status == NativeSetupStatus::Applied);
+        host.run(bars.data(), int(bars.size()));
+        completed(host);
+        CHECK((held == std::vector<std::size_t>{0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0}));
+        REQUIRE(host.rows().size() == 1);
+        CHECK(host.rows()[0].exit_price == price);
+    }
+}
+
 // The same numbers on every machine.
 struct Dice {
     std::uint64_t state;
@@ -316,6 +352,7 @@ int main() {
     test("worked out by hand", by_hand);
     test("a limit of the run", a_loss_limit);
     test("a new highest equity", a_new_highest_equity);
+    test("bars that go by together", bars_that_go_by);
     test("random programs", [] { random_programs(Scarce::Nothing); });
     test("random programs with little money", [] { random_programs(Scarce::Money); });
     test("random programs with limits", [] { random_programs(Scarce::Losses); });

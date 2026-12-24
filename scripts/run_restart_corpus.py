@@ -8,7 +8,7 @@ name of the script. At the end both ledgers, both reports and both saved states 
 same: the comparisons are those of tests/test_native_live_saved_run.py.
 
   python3 scripts/run_restart_corpus.py build/bin/pineforge-live --subset
-  python3 scripts/run_restart_corpus.py build/bin/pineforge-live --libraries DIR [PROBE ...]
+  python3 scripts/run_restart_corpus.py --libraries DIR build/bin/pineforge-live [PROBE ...]
 
 Every script gets one line, and the table at the end counts the outcomes:
 

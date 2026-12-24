@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // A script buys more than eight million units at a time, sells a part of its oldest entry and
-// closes everything. As doubles the parts don't add up: 13812498.7 less 283723 is off by its
-// last bit, and the close would leave 0.0000000019 units of the last entry. That rest would be a
-// trade of its own, and pyramiding would refuse the entry that comes later. Recorded on
-// TradingView with sizes like these: that entry fills. The book counts whole steps, so
-// nothing stays.
+// closes everything. As doubles the parts don't add up: 12000000.1 and 9000000.1 less 250000.1
+// come to 20750000.099999998, and a close for that would leave 0.0000000019 units of the last
+// entry. That rest would be a trade of its own, and pyramiding would refuse the entry that comes
+// later. On TradingView such an entry fills (recorded). The sizes here are made up. The book
+// counts whole steps, so nothing stays.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -26,12 +26,14 @@ struct Row {
 };
 
 const Row rows[] = {
-    {"thirteen and nine million units", 0.1, {13'812'498.7, 9'189'606.8}, {283'723.0}, 3},
-    {"forty-eight and fifty-seven million units", 0.1, {48'767'574.0, 57'168'805.3}, {2'513'084.7}, 3},
-    {"a step of 0.0001", 0.0001, {14'884'056.1567, 10'884'916.6963}, {1'277'402.5402}, 3},
-    // The second sale takes the 13528775.7 units left of the first entry and 1471224.4 of the next.
-    {"three entries and two unlike sales", 0.1, {13'812'498.7, 9'189'606.8, 10'884'916.7},
-     {283'723.0, 15'000'000.1}, 5},
+    {"twelve and nine million units", 0.1, {12'000'000.1, 9'000'000.1}, {250'000.1}, 3},
+    // As doubles the last bit is on the other side here, and in the next row: the close would ask
+    // for more than the lots hold.
+    {"forty-five and fifty-two million units", 0.1, {45'000'000.1, 52'000'000.1}, {3'000'000.1}, 3},
+    {"a step of 0.0001", 0.0001, {12'000'000.2345, 9'500'000.1357}, {1'250'000.9753}, 3},
+    // The second sale takes the 11750000 units left of the first entry and 1250000.2 of the next.
+    {"three entries and two unlike sales", 0.1, {12'000'000.1, 9'000'000.1, 10'500'000.7},
+     {250'000.1, 13'000'000.2}, 5},
 };
 
 // One order on each bar, and it fills at the close of that bar: the entries, the sales, the

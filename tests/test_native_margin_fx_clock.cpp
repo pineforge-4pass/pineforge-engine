@@ -1483,16 +1483,18 @@ void one_marked_equity_implementation() {
     REQUIRE(paths.size() >= 40);
     std::size_t definitions = 0;       // out-of-line `X::marked_equity_at(` heads
     std::size_t twins = 0;             // any rate-explicit spelling on a non-engine owner
-    std::size_t declarations = 0;      // engine.hpp's one member declaration
+    std::size_t declarations = 0;      // native_host.hpp's one member declaration
     std::string engine_execution, consumer;
     for (const auto& path : paths) {
         const std::string code = code_of(read_text(path));
         REQUIRE(!code.empty());
         const std::string flat = squeezed(code);
         definitions += occurrences(code, "::marked_equity_at(");
+        // Source: strategy_handle.hpp, BacktestEngine is another name of NativeStrategyHost.
         twins += occurrences(flat, "marked_equity_at(constBacktestEngine&");
+        twins += occurrences(flat, "marked_equity_at(constNativeStrategyHost&");
         twins += occurrences(flat, "NativeExecutionConsumer::marked_equity_at");
-        if (ends_with(path, "/include/pineforge/engine.hpp")) {
+        if (ends_with(path, "/include/pineforge/native_host.hpp")) {
             declarations += occurrences(flat, "doublemarked_equity_at(doubleprice,doublefx)const;");
         }
         if (ends_with(path, "/src/engine_execution.cpp")) engine_execution = code;
@@ -1728,10 +1730,11 @@ void submitting_touches_no_clock() {
     }
 
     // The machine's own picking of lots takes the engine const as well.
+    // Source: strategy_handle.hpp, BacktestEngine is another name of NativeStrategyHost.
     const struct { const std::string& source; const char* head; const char* reads_only; } inspection[] = {
         {engine_execution, "BacktestEngine::inspect_native_settlement_scoped_at(", ")const"},
-        {consumer, "NativeExecutionConsumer::what_if(", "(constBacktestEngine&engine,"},
-        {consumer, "NativeExecutionConsumer::stage_cuts(", "constBacktestEngine&host,"},
+        {consumer, "NativeExecutionConsumer::what_if(", "(constNativeStrategyHost&engine,"},
+        {consumer, "NativeExecutionConsumer::stage_cuts(", "constNativeStrategyHost&host,"},
         {engine_execution, "BacktestEngine::finish_native_settlement_stage(", ")const"},
         {engine_execution, "BacktestEngine::quote_execution_commissions(", ")const"},
         {engine_execution, "BacktestEngine::inspect_native_settlement_stage(", ")const"},

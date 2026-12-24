@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <pineforge/cache_policy.hpp>
+#include <pineforge/lent_text.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/script_string.hpp>
 
@@ -30,6 +31,7 @@ struct StrFormatValue {
     }
     StrFormatValue(bool value) : kind(Kind::Text), text(value ? "true" : "false") {}
     StrFormatValue(const std::string& value) : kind(Kind::Text), text(value) {}
+    StrFormatValue(const LentText& value) : kind(Kind::Text), text(value) {}
     StrFormatValue(const char* value) : kind(Kind::Text), text(value) {}
 };
 

@@ -246,6 +246,11 @@ void OrderLink::Run::publish_orders(order_machine::Ticket previous) {
     }
 }
 
+// The machine holds its own order in the queue meanwhile, so no other may come in.
+void OrderLink::Run::call_issued(order_machine::Ticket number) {
+    NativeExecutionConsumer::bound(host).tell_inside_step([&] { host.margin_call_issued(number); });
+}
+
 void OrderLink::Run::activated(const order_machine::Instruction& terms, order_machine::Ticket place,
         order_machine::Trigger trigger, double price, order_machine::Side side, order_machine::Steps steps,
         order_machine::Ticket owner) {
@@ -312,9 +317,10 @@ NativeCoordinate OrderLink::Run::point_of(const order_machine::Instruction& term
     return point;
 }
 
-// A live fill uses the settling calculation or print's effective time.
+// A live fill has the time of a trade: the one at which it happens or, behind a calculation, the
+// last one before it. The calculation itself stands at the nominal end of its bar.
 std::int64_t OrderLink::Run::written_at(const NativeCoordinate& point) const {
-    return host.scheduler_.input_is_observed_ticks() ? point.effective_time_ms : bar.time_ms;
+    return host.scheduler_.input_is_observed_ticks() ? point.source_price_time_ms : bar.time_ms;
 }
 
 native_order::ExecutionAppliedEvent OrderLink::Run::execution_event(
@@ -434,6 +440,17 @@ void OrderLink::label_opening(std::size_t index, std::string& entry_id) const {
     run_->label_opening(index, entry_id);
 }
 
+// Without a comment an action shows the name that its lot has in the list of open trades. It gets that as the lot is
+// listed: when the host hears of the fill, others can have traded since, and the lot can be gone.
+void OrderLink::Run::name_action() {
+    const auto& lot = host.pyramid_entries_.raw().back();
+    if (!lot.entry_comment.empty()) return;
+    auto name = lot.entry_id;
+    label_opening(entry_lots.size() - 1, name);
+    auto& actions = host.stream_order_actions_;
+    if (name != lot.entry_id) actions.comment(actions.size() - 1, name);
+}
+
 native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::Fill& fill,
                                                            pine::orders::Sender sender) {
     const Note margin{Note::MarginCall, {}, order_machine::margin_call_comment};
@@ -485,7 +502,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
     }
     part.incarnation = event.definition ? event.handle().incarnation : last_opening + 1;
     const auto result = write_rows(fill, {part, exit_id, intent, note.kind == Note::Exit,
-                                          written_at(event.cursor.point)});
+                                          written_at(event.cursor.point), bar.index});
     event.closed_units = result.closed_units;
     event.current_ticket = result.current_ticket;
     if (result.opened_lot_incarnation) {
@@ -498,7 +515,7 @@ native_order::ExecutionAppliedEvent OrderLink::Run::settle(const order_machine::
 
 execution::Result OrderLink::Run::write_rows(const order_machine::Fill& fill, const Words& words) {
     const auto& part = words.part;
-    const execution::PhysicalExecutionContext context{words.time, bar.index, std::nullopt, rate};
+    const execution::PhysicalExecutionContext context{words.time, words.bar, std::nullopt, rate};
 
     using order_machine::book_units;
     using order_machine::Steps;
@@ -522,7 +539,7 @@ execution::Result OrderLink::Run::write_rows(const order_machine::Fill& fill, co
     for (; opened && cuts < rows.size(); ++cuts) {
         const auto cut = rows[cuts];
         if (cut.side == fill.side) break;
-        opened = order_machine::difference(opened, cut.units());
+        opened = order_machine::wrapped_difference(opened, cut.units());
     }
     stage.closes = cuts > 0;
     stage.prepare(host, cuts);
@@ -548,7 +565,7 @@ execution::Result OrderLink::Run::write_rows(const order_machine::Fill& fill, co
         auto& lot = entry_lots[at];
         const Steps count = cut.units();
         if (count > lot.steps) require_applied(Status::InvalidQuantity, action, part.incarnation);
-        lot.steps = order_machine::difference(lot.steps, count);
+        lot.steps = order_machine::wrapped_difference(lot.steps, count);
         stage.closing_indices.push_back(at);
         stage.closing_quantities.push_back(count == fill.steps ? whole : book_units(count, market.step));
         auto left = pineforge::detail::StagedLot::capture(at, host.pyramid_entries_[at]);
@@ -564,7 +581,7 @@ execution::Result OrderLink::Run::write_rows(const order_machine::Fill& fill, co
     stage.order_cuts();
     stage.untouched = entry_lots.size() - cuts;
     stage.opening = opened == fill.steps ? whole : book_units(opened, market.step);
-    stage.closed = opened ? book_units(order_machine::difference(fill.steps, opened), market.step) : whole;
+    stage.closed = opened ? book_units(order_machine::wrapped_difference(fill.steps, opened), market.step) : whole;
 
     // The script reads the position as the account has it behind this fill: in the units
     // that its money takes, at its average price. The lots keep their sizes. A fill that
@@ -585,8 +602,8 @@ execution::Result OrderLink::Run::write_rows(const order_machine::Fill& fill, co
     const auto cycle = host.position_cycle_seq_;
     const auto result = stage.commit_staged(host, part, context);
     require_applied(result.status, action, part.incarnation);
-    if (fill_bar_opens.emplace(bar.index, bar.time_ms)) {
-        fill_bar_digest.i(bar.index);
+    if (fill_bar_opens.emplace(words.bar, bar.time_ms)) {
+        fill_bar_digest.i(words.bar);
         fill_bar_digest.i(bar.time_ms);
     }
     closed += result.closed_trade_count;
@@ -617,6 +634,8 @@ execution::Result OrderLink::Run::write_rows(const order_machine::Fill& fill, co
     last_opening = part.incarnation;
     // The machine and the list need not both open a lot. Either names it by the order.
     if (place || fill.opened) openings.set(fill.place, {last_opening, place, fill.opened != 0});
+    if (place && !fill.opened) machine.note_opener(fill);
+    if (place && host.stream_observe_actions_) name_action();
     if (!gone.empty()) requests.link->lost_openings(gone, part.incarnation);
     // The report's buying and holding starts at the run's first opening.
     if (cycle != 1 && host.position_cycle_seq_ == 1)

@@ -174,6 +174,7 @@ public:
         line += static_cast<int64_t>(piece.lines);
         return result;
     }
+    bool has_row() const { return !input_.empty() || !end_; }
     bool more() {
         if (end_) return false;
         fill();
@@ -367,15 +368,20 @@ int64_t time_cell(string_view cell, std::optional<bool>& dated) {
     return (static_cast<int64_t>(local) - (offset && text[19] == '-' ? -ahead : ahead)) * 1000;
 }
 
-enum class CsvMode { Values, Snapshot, AuxSecurity };
+enum class CsvMode { Values, Snapshot, AuxSecurity, AuxSecurityFiner, MagnifierChart };
 
-Bars csv_bars(const string& path, std::size_t expected, const string& frame, CsvMode mode) {
+Bars csv_bars(const string& path, std::size_t expected, const string& frame, CsvMode mode,
+              Columns* extras = nullptr) {
     const bool aux = !frame.empty();
-    const bool security = mode == CsvMode::AuxSecurity;
-    const string label = security ? "--aux-security-feed: " : aux ? "--symbol-feeds: " : "--ohlcv: ";
+    const bool finer = mode == CsvMode::AuxSecurityFiner;
+    const bool daily = mode == CsvMode::MagnifierChart;
+    const bool security = finer || daily || mode == CsvMode::AuxSecurity;
+    const string label = finer ? "--aux-security-finer-feed: " : daily ? "--magnifier-chart: "
+                       : security ? "--aux-security-feed: " : aux ? "--symbol-feeds: " : "--ohlcv: ";
+    const bool whole = mode != CsvMode::Values || extras; // also the digest of the file itself
     Sha256 raw;
     Csv csv(path);
-    csv.begin(mode == CsvMode::Values ? nullptr : &raw, aux || security);
+    csv.begin(whole ? &raw : nullptr, aux || security);
     const auto& header = csv.next();
     const char* names[] = {"open","high","low","close","volume","timestamp","time_close"};
     std::array<std::size_t, 7> index{};
@@ -389,6 +395,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         if (aux && k != 4 && k != 6 && index[k] == string::npos)
             throw Failure(string("no column ") + names[k], "symbol_feeds_refused",
                           object({{"reason","feed_columns_missing"}}));
+    if (extras) extras->find(header, expected);
     Array<pf_bar_t> rows(expected);
     Array<int64_t> closes(aux ? expected : 0);
     auto hash = identity(aux);
@@ -412,7 +419,8 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         piece.column[k] = index[k] > INT_MAX || (k == 6 && !aux) ? -1 : static_cast<int32_t>(index[k]);
     // Without a first column no row is read here, each goes the way below: a `time` column has rules
     // of its own, and only a feed can do without a volume.
-    if (by_time || (!aux && index[4] == string::npos)) piece.column[0] = -1;
+    // Read extra cells together with their bar, including rows the bulk reader would take.
+    if (extras || by_time || (!aux && index[4] == string::npos)) piece.column[0] = -1;
     std::optional<bool> dated;  // whether a `time` column holds dates
     for (;;) {
         piece.bars = rows.end();
@@ -471,6 +479,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
             bad_row(bad.why);
         }
         rows.push(b);
+        if (extras) extras->add(row, csv.line);
         if (rows.size - hashed >= 4096) flush();
     }
     if (rows.size > INT_MAX) throw FeedInputError("too many bars", "count");
@@ -481,7 +490,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
         bars.closes = closes.keep();
         validate_feed(bars);
     }
-    if (mode != CsvMode::Values) bars.raw_digest = raw.hex_digest();
+    if (whole) bars.raw_digest = raw.hex_digest();
     bars.digest = hash.hex_digest();
     return bars;
 }
@@ -570,25 +579,110 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
 }
 } // namespace
 
-Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected, const string& frame, bool raw_hash) {
+Bars load_bars(const string& path, bool binary, bool verify, std::size_t expected,
+               const string& frame, bool raw_hash, Columns* extras) {
     const unsigned one = 1;
     if (*reinterpret_cast<const unsigned char*>(&one) != 1) throw Unsupported("big-endian bar layout");
     return binary ? binary_bars(path, verify, !frame.empty())
-                  : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values);
+                  : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values, extras);
 }
 
-Bars load_aux_security_bars(const string& path, std::size_t expected) {
+Bars load_aux_security_bars(const string& path, std::size_t expected, bool finer) {
     // Same-symbol requests take chart-shaped rows, without a close-time column.
+    const string option = finer ? "--aux-security-finer-feed: " : "--aux-security-feed: ";
     Bars bars;
     try {
-        bars = csv_bars(path, expected, {}, CsvMode::AuxSecurity);
+        bars = csv_bars(path, expected, {}, finer ? CsvMode::AuxSecurityFiner : CsvMode::AuxSecurity);
     } catch (const std::runtime_error& error) {
-        throw Failure(error.what(), "security_feed_refused", object({{"reason","aux_feed_shape"}}));
+        // The words for a file that cannot be read name only the file.
+        const bool unnamed = finer && dynamic_cast<const FeedInputError*>(&error);
+        throw Failure((unnamed ? option : "") + error.what(), "security_feed_refused",
+                      object({{"reason","aux_feed_shape"}}));
     }
     if (!bars.count)
-        throw Failure("--aux-security-feed: " + path + ": no bars", "security_feed_refused",
+        throw Failure(option + path + ": no bars", "security_feed_refused",
                       object({{"reason","aux_feed_shape"}}));
     return bars;
+}
+
+Bars load_magnifier_chart(const string& path, std::size_t expected) {
+    const string option = "--magnifier-chart: ";
+    Bars bars;
+    try {
+        bars = csv_bars(path, expected, {}, CsvMode::MagnifierChart);
+    } catch (const FeedInputError& error) {
+        const string reason = error.reason;
+        throw Failure(option + error.what(), "chart_bars_unreadable",
+                      object({{"reason", reason == "feed_unreadable" ? string("io") : reason}}));
+    }
+    if (!bars.count)
+        throw Failure(option + path + ": no bars", "chart_bars_unreadable", object({{"reason","empty"}}));
+    return bars;
+}
+
+void Columns::find(const vector<string_view>& header, std::size_t rows) {
+    auto wanted = names;
+    if (!time.empty()) wanted.insert(wanted.begin(), time);
+    string missing;
+    for (const auto& name : wanted) {
+        // Of two columns with one name the last is read, as for the bars.
+        auto place = header.size();
+        for (std::size_t i = 0; i < header.size(); ++i) if (header[i] == name) place = i;
+        if (place == header.size()) missing += (missing.empty() ? "" : ", ") + name;
+        places.push_back(place);
+    }
+    if (!missing.empty())
+        throw Failure(where + ": no column " + missing, "symbol_feeds_refused",
+                      object({{"reason","feed_columns_missing"}}));
+    if (!time.empty()) times.reserve(rows);
+    values.resize(names.size());
+    for (auto& column : values) column.reserve(rows);
+}
+void Columns::add(const vector<string_view>& row, int64_t line) {
+    auto place = places.begin();
+    const auto cell = [&] {
+        if (*place >= row.size()) throw std::invalid_argument("the row ends before this column");
+        return row[*place++];
+    };
+    try {
+        if (!time.empty()) {
+            const auto stamp = cell();
+            if (stamp.find('_') != stamp.npos) throw std::invalid_argument("expected a decimal timestamp");
+            times.push_back(number<int64_t>(stamp));
+        }
+        for (auto& column : values) {
+            const auto text = trim(cell());
+            column.push_back(text.empty() ? std::numeric_limits<double>::quiet_NaN() : number<double>(text));
+        }
+    } catch (const std::invalid_argument&) {
+        throw Failure(where + " line " + std::to_string(line) + ": not a number", "symbol_feeds_refused",
+                      object({{"reason","feed_value_not_number"}}));
+    }
+}
+
+Recorded load_recorded(const string& key, const string& path, std::size_t expected) {
+    Recorded series{key, {}, {}};
+    auto& rows = series.rows;
+    rows.where = "--symbol-feeds: recorded " + key + " (" + path + ")";
+    rows.time = "chart_open_ms";
+    rows.names = {"value"};
+    try {
+        Sha256 raw;
+        Csv csv(path);
+        csv.begin(&raw, true);
+        rows.find(csv.next(), expected);
+        while (csv.has_row()) {
+            const auto& row = csv.next();
+            if (!row.empty()) rows.add(row, csv.line);
+        }
+        if (rows.times.size() > INT_MAX) throw FeedInputError("too many rows", "count");
+        series.raw_digest = raw.hex_digest();
+    } catch (const FeedInputError& error) {
+        // Its words begin with the path.
+        throw Failure(rows.where + string(error.what()).substr(path.size()), "symbol_feeds_refused",
+                      object({{"reason",error.reason}}));
+    }
+    return series;
 }
 
 string bar_digest(const Bars& bars, bool auxiliary) {

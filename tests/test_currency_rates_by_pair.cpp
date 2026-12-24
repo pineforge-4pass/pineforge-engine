@@ -75,6 +75,10 @@ public:
         config.default_qty_value = 10.0;
         configure_pine_strategy(config);
         qty_step_ = 0.0001;
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1);
         CHECK(strategy_set_syminfo_string(handle(), "currency", chart_code) == 0);
     }
 

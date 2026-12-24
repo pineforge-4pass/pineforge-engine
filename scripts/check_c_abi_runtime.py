@@ -230,12 +230,13 @@ EXPECTED_NATIVE_MODULE_IMPLEMENTATIONS = 9
 EXPECTED_OPTIONAL_MODULE_DECLARATIONS = 1
 
 # Runtime setters whose data a stream cannot take: the source host refuses
-# stream_begin() while any of them holds data (the native daily feed since its
-# lane, lane XSYM-D's five symbol-data setters, and the chart's own bars). Each
-# declaration's own doc comment in pineforge.h must say so, so the contract
-# cannot drop out of the header while the refusal stays in the host (or the
-# other way round unnoticed): the phrase is pinned below.
+# stream_begin() while any of them holds data (the native daily feed, the five
+# symbol-data setters, the chart's own bars and the feed beside them). Each declaration's own doc comment in pineforge.h must say so, so
+# the contract cannot drop out of the header while the refusal stays in the host
+# (or the other way round unnoticed): the phrase is pinned below.
 HISTORICAL_ONLY_RUNTIME = frozenset({
+    "strategy_set_aux_security_feed",
+    "strategy_set_aux_security_feed_borrowed_v1",
     "strategy_set_native_security_feed",
     "strategy_set_symbol_feed",
     "strategy_set_symbol_feed_borrowed_v1",

@@ -1,5 +1,5 @@
 // Raw-argument overflow through real source command doors.
-// Written before the checked header / adapter changes; expectations come
+// Written before the adapter changes; expectations come
 // from revision 3 section 4. The supervisor builds and runs these rows.
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/pineforge.h>
@@ -7,14 +7,12 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "order_link_replay.hpp"
-#include "../src/source/pine_checked_arith.hpp"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <string>
 
 using namespace pineforge;
@@ -562,32 +560,7 @@ void quantity_rows() {
     CHECK(packed.probe_fill_qty(0, price, &contracts, &close_only, &partition) == -1);
 }
 
-void checked_helper_rows() {
-    row = "checked_finite_overflow";
-    CHECK(!source::checked_mul(kMax, 2.0));
-    CHECK(!source::checked_div(kMax, 0.5));
-    CHECK(!source::checked_add(kMax, kMax));
-    CHECK(!source::checked_add(-kMax, -kMax));
-
-    row = "checked_near_boundary_bits";
-    const double below = std::nextafter(kMax / 2.0, 0.0);
-    const auto mul = source::checked_mul(below, 2.0);
-    const auto div = source::checked_div(below, 0.5);
-    const auto add = source::checked_add(below, below);
-    CHECK(mul && same_bits(*mul, below * 2.0));
-    CHECK(div && same_bits(*div, below / 0.5));
-    CHECK(add && same_bits(*add, below + below));
-    const auto zero = source::checked_mul(-0.0, 2.0);
-    CHECK(zero && same_bits(*zero, -0.0 * 2.0));
-
-    row = "nonfinite_input_is_not_overflow";
-    const auto inf = source::checked_mul(kInf, 2.0);
-    const auto nan = source::checked_div(kNaN, 0.5);
-    const auto opposite = source::checked_add(kInf, -kInf);
-    CHECK(inf && *inf == kInf);
-    CHECK(nan && std::isnan(*nan));
-    CHECK(opposite && std::isnan(*opposite));
-
+void absent_price_row() {
     row = "na_price_absence";
     PriceHost absence(Door::EntryLimit, kNaN, 0.01);
     run_price(absence);
@@ -600,6 +573,6 @@ int main() {
     price_rows();
     trail_rows();
     quantity_rows();
-    checked_helper_rows();
+    absent_price_row();
     return failures == 0 ? 0 : 1;
 }

@@ -16,9 +16,13 @@ struct When {
     bool every_point = false;  // at every point
     bool on_close = false;     // orders of the closing calculation trade at the print
     // At the prices of a made bar the host looks for the account itself, in Host::passed(). What
-    // it sends where a way begins or halts has a look there before the way goes on. The way to a
-    // bar's close ends in a point like any other. Behind it the host makes the closing calculation
-    // itself, and asks the machine for the round there (Machine::after_close).
+    // it sends where a way begins or halts has a look there before the way goes on. Without this the
+    // way from one price of the bar to the next is one step: the account looks where it ends, and a
+    // host that hears of the fills there sends its orders from that price.
+    //
+    // For a program's own bars either way to a bar's close ends in a point like any other. Behind it
+    // the host makes the closing calculation itself, and asks the machine for the round there
+    // (Machine::after_close).
     bool host_looks = false;
     bool priced_on_close = true;    // in the round of on_close orders at a price have a turn, too
     bool market_on_the_way = false; // at a halt of Run::way() a market order has a turn, too
@@ -31,6 +35,12 @@ public:
     // too. At the print it comes a second time, as the last thing of all.
     // True when it sent orders. It calls start() itself before sending.
     virtual bool passed(double price) = 0;
+    // The account has looked at a single trade (Run::print), and some have their turn behind that look. What the
+    // look has found is told ahead of them. passed() comes behind them.
+    virtual void looked(double) {}
+    // The same where the way to a single trade, or that trade itself, has come to the start of a trail for the
+    // first time: the account has looked at this start. What it sends has its turn at that trade.
+    virtual void looked_at_start(double) {}
     // The machine's start() has been called, but not behind print() and
     // carried_open(). Nothing trades while the script runs.
     virtual void calculate(double price, bool closing) = 0;
@@ -75,17 +85,19 @@ public:
     // modeled move only in a run with `decides`.
     virtual std::optional<double> halts_at(double) { return {}; }
 
-    // Run::way() alone asks the next three, without `decides` too.
+    // Run::way() asks the next three always, a modeled move only in a run with `decides`.
     //
     // The way has come to this price, and the round there is next. `walks`: from another one.
     // `ends`: it goes no farther. Where it ends, the trails that run see the price behind the
-    // orders there. False if they don't: a host can show them the prices of the way itself.
+    // orders there. False if they don't: a host can show them the prices of the way itself. In a
+    // move that only says that the host goes along from halt to halt.
     virtual bool arrives(double, bool /*walks*/, bool /*ends*/) { return true; }
     // Has a fill of that round sent the way back to its own price? What the fill has brought
     // has a round there, and the way goes on from it.
     virtual bool goes_back() { return false; }
     // The round of a halt is over. True if the way stops there, for a look at what the host
-    // has sent.
+    // has sent. A move asks it where it begins and ends, too, and behind a yes has that look itself:
+    // one more round, for an order of the account at the start of a trail.
     virtual bool halted(double) { return false; }
 };
 
@@ -119,8 +131,10 @@ public:
     // With `decides` the host has a say in each turn, see Host::at_turn().
     Run(Machine& machine, When when, Host& host, bool decides = false);
     Run(const Run&) = delete; // what the machine asks points here
-    // From the next round on as with `decides`: the host has got an order to decide on.
+    // From the next round on as with `decides`: the host has got an order to decide on, or it hears of
+    // each fill before the next order trades.
     void ask();
+    bool decides() const noexcept { return static_cast<bool>(trades_here_); }
     // Called from Host::filled(): the host hears at once of the other fills of that round.
     void tell_rest();
     // A run can suspend and resume its fill trigger, but cannot add one.
@@ -157,23 +171,39 @@ public:
     // way at a halt. The same call goes on from there. With When::host_looks this is the way of
     // move(). In passed() the host can call it with the price where the way has ended: a look for
     // what it has sent there. What the way has run past unseen (State::run_past) has no turn at
-    // such a look.
-    bool way(double price);
+    // such a look without `onward`.
+    // `onward`: the bar goes on from where it stands, to this price behind a look at `price`. So what
+    // has been run past unseen has its turn there: behind the round of a halt, or where the next
+    // stretch begins, in one round with all that is new there. `began`: the present stretch has begun
+    // there. With it a halt on the tick of its end is that end already, unless a trail starts there.
+    bool way(double price, std::optional<double> onward = {}, std::optional<double> began = {});
 
     // Each calculation walks only the newly exposed prices. A margin call that waits
     // trades at the first of them, at its place among the orders there. If the price has
     // stood still, it does so only at a new state of the chart. The end of a bar is one.
+    // `before`: the last ticket given before the previous print. For a limit that keeps its price as it was
+    // sent (Instruction::as_sent) and came later, this print is the first.
     struct Quote { double price, high, low; };
-    void prices(Quote previous, Quote current, bool new_state = false);
+    void prices(Quote previous, Quote current, bool new_state = false,
+                Ticket before = std::numeric_limits<Ticket>::max());
     // The first trade of a live bar, behind open(): it ends like the leg of any other trade.
     void leave_opening(double price);
     // A print of a live bar, then a point. The first of its bar (`opens`) trades
     // what it reaches at its own price, a later one is one jump from the last
     // price. Either ends the first leg of the limits that wait on. With `quiet`
     // nobody has a turn there or on the way to it, and no round opens.
+    // Where the account looks at the start of a trail (Machine::halts_at_starts), it
+    // does so at each one that the way from the last price comes past for the first
+    // time, ahead of the orders here. One at this very price is a pause: behind the
+    // orders the account looks, and a second round follows for what it sends, for the
+    // stop of that trail and for what wakes there.
     // Behind the orders the account looks (Machine::look), whoever the host is. One
     // whose own orders don't wait only gets the price there. What it has to sell
-    // trades at once, so its host looks in passed().
+    // trades at once, so its host looks in passed(). What the price has run past
+    // unseen (State::run_past) has its turn behind that look, and so has the stop of
+    // a trail that the price has moved to itself (Machine::leave_leg). Then the host
+    // looks in Host::looked() ahead of them. If one of them brings a lot whose trail
+    // starts at this very price, that is a pause as well.
     void print(double price, bool opens = false, bool quiet = false);
     // A print of a made bar, then a point. Nothing lies between it and the last price, so an order
     // that it jumps over trades at this price. The first opens the bar. `quiet`: as at a live one.
@@ -186,12 +216,15 @@ public:
     void made_print(double price, bool opens, bool leaves, std::uint64_t unasked, const AtTurn& at_turn,
                     const TradesHere& trades_here) {
         deliver(machine_.jump(price, std::cref(at_turn), std::cref(trades_here), announced(), opens, unasked,
-                              leaves));
+                              leaves, /*made=*/true));
         point(price);
     }
+    // The end of a way on which nobody has a turn, then a point.
+    void quiet_way(double price);
     // The chart's own close, where its smaller bars end at another price: a print of a made bar
-    // without a calculation. Only with `trades` have the orders a turn at it.
-    void made_quote(double price, bool trades);
+    // without a calculation. Only with `trades` have the orders a turn at it. `quiet`: they would have
+    // had one, but none is due.
+    void made_quote(double price, bool trades, bool quiet = false);
     // An interval without a print opens at the last price. Market orders and limits
     // trade there. Stops and trails wait for a print, and so does the first leg of a
     // limit. Only a fill brings a calculation. `quiet` and the account's look: as at a print.
@@ -263,6 +296,10 @@ private:
     } telling_;
 
     bool quiet(double price); // nobody has another turn at the price where the walk stands
+    void quiet_print(double price);
+    void look_at_start(double start); // see Host::looked_at_start()
+    void pass_starts(double price); // the account looks at those on the way to this print
+    void pause_at_starts(double price); // and here at those that stand at it
     void deliver(const Fills& fills);
     void prices(double price, Machine::Visit visit);
     template<class LegAt>
@@ -270,10 +307,12 @@ private:
     void leave(const Machine::PriceLeg& leg); // a live one
     std::optional<std::uint64_t> announced(); // only a run with `decides` asks the host
     void travel(double price); // move() with When::host_looks
-    // The same way. `onward`: the bar goes on from where it stands, to this price behind a look at
-    // `price`. So what has been run past unseen has its turn there: behind the round of a halt, or
-    // where the next stretch begins, in one round with all that is new there.
-    bool way(double price, std::optional<double> onward);
+    void reply(NativePathPhase next, std::optional<double> onward); // the way goes on to that price
+    bool arrive(double price, bool walks, bool ends); // the way has come to this price, see Host::arrives()
+    // What a host with a say has where a round of a move is over, before it goes on to that price: a
+    // round at the price to which a fill has sent the way back, and one for each halted(). True if the
+    // way has gone back.
+    bool rounds_behind(double onward);
     void point(double price); // on the way to the close
     void pass(double price); // the host's part of a point, before the calculation
     void call(double price, bool closing); // and the calculation itself

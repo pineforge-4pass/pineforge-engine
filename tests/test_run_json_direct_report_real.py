@@ -52,7 +52,8 @@ MIB = 1024 * 1024
 ARENA_BYTES = 128 * MIB
 # The smallest total docs/pages/memory-management.md names. Without a total the
 # engine's own caches fill with the trades, up to their fixed sizes.
-SMALLEST_LIMIT = 437_888
+# expectation corrected: 437,888 -> 437,664, because the numbers of requests need no store any more.
+SMALLEST_LIMIT = 437_664
 ELAPSED = re.compile(rb'"elapsed_seconds":[0-9.]+')
 
 

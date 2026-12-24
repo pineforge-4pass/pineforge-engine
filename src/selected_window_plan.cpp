@@ -11,7 +11,9 @@
 // away while others are kept: it replays the same walk, from a fresh memo and
 // so the same answers, up to the first row of the first kept group. Auxiliary
 // storage is a fixed set of scalars, the last row's two intervals, the parsed
-// calendar and the memo's bounded tables; no row or bar is copied or kept.
+// calendar and the memo's bounded tables. Rows of days or longer that the run
+// joins are read as the run reads them (read_rows), from a copy where a stamp
+// moves; no other row or bar is copied or kept.
 //
 // The retained count (count_selected_retained_primary) is pass 1 alone over rows
 // the caller has already retained: the same clock admission (admit_clock) and
@@ -43,6 +45,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace pineforge {
 inline namespace selected_window_plan_v1 {
@@ -75,11 +78,24 @@ struct Clock {
     bool passthrough = false;
     bool tolerant = true;
     const SymInfo* symbol = nullptr;         // its days off and short days, or null
+    const SessionDates* trading_days = nullptr;  // the list of all of them, or null
     const SelectedPlanDays* days = nullptr;  // null without the market's own days
     // The bars of a chart that the trading dates count, and the first row of the
     // run: a bar that opens before it is no chart bar.
     std::shared_ptr<TimeframeAggregator::PeriodSource> periods;
     std::int64_t first_ms = std::numeric_limits<std::int64_t>::min();
+    nc::EarlyDays early;  // the chart's bars that open or end with a listed day off
+    // The caller's rows, and the same ones as the run reads them (read_rows).
+    const Bar* supplied = nullptr;
+    const Bar* read = nullptr;
+    // The caller's own stamp of a row that is read.
+    std::int64_t stamp(const Bar& row) const { return supplied[&row - read].timestamp; }
+    // Where every row is a chart bar: those that the run joins to the bar before them
+    // (native_calendar::rows_behind_close), by their places. They are inputs, but no chart bars.
+    std::vector<std::size_t> joined;
+    bool joins(const Bar& row) const {
+        return std::binary_search(joined.begin(), joined.end(), static_cast<std::size_t>(&row - read));
+    }
 };
 
 // The native session, timezone and timeframe grammar and the pairing. Both
@@ -129,6 +145,59 @@ std::optional<SelectedPrimaryPlan> admit_clock(const Request& request, Clock& cl
     }
 }
 
+// The rows as the run reads them (NativeExecutionConsumer::date_rows). Where it joins them, one of days or
+// longer has the opening of the session that its stamp stands for. Where each is a chart bar, one within
+// the day that opens behind a close has the opening of the bar that it belongs to. `clock.read` points at
+// them. Gives the copy, which the caller keeps, or nothing where every row has that stamp already.
+std::vector<Bar> read_rows(Clock& clock, const Bar* rows, std::size_t count) {
+    clock.supplied = clock.read = rows;
+    if (clock.tolerant && clock.passthrough && clock.input_tf.is_fixed()) {
+        SymInfo market;
+        if (clock.symbol) market = *clock.symbol;
+        market.timezone = clock.calendar.timezone();
+        market.session = clock.calendar.literal();
+        const auto behind = nc::rows_behind_close(rows, count, clock.input_tf, market);
+        if (!behind) return {};
+        std::vector<Bar> read(rows, rows + count);
+        for (const auto& [place, open] : behind->places) {
+            if (place && rows[place - 1].timestamp >= open) clock.joined.push_back(place);
+            read[place].timestamp = open;
+        }
+        clock.read = read.data();
+        return read;
+    }
+    if (!clock.tolerant || clock.passthrough || clock.input_tf.is_fixed()) return {};
+    const internal::TradingCalendarScope dates(nullptr, nullptr, clock.symbol);
+    auto dated = internal::dated_rows(rows, count, calendar_period_for(clock.input_tf.literal()),
+                                      clock.calendar.timezone(), clock.calendar.literal());
+    if (!dated.empty()) clock.read = dated.data();
+    return dated;
+}
+
+// The rows of a request with hours_alone (NativeExecutionConsumer::date_rows). Gives them, which the
+// caller keeps, and points `clock.read` at them. Nothing where they are all of the rows. Rows out of
+// order stay together: the walk refuses them by name.
+std::optional<std::vector<Bar>> rows_that_count(Clock& clock, const Bar* rows, std::size_t count) {
+    if (!clock.tolerant || clock.passthrough || !clock.input_tf.is_fixed() || !clock.script_tf.is_calendar()
+        || std::adjacent_find(rows, rows + count, [](const Bar& one, const Bar& next) {
+               return next.timestamp <= one.timestamp;
+           }) != rows + count) return std::nullopt;
+    const tz_util::ZoneRestoreScope zone_scope;  // keeps the calendar's answers for all of the rows
+    SymInfo usual;
+    usual.timezone = clock.calendar.timezone();
+    usual.session = clock.calendar.literal();
+    const SymInfo& symbol = clock.symbol ? *clock.symbol : usual;
+    static const SessionDates none;
+    const SessionDates& trading_days = clock.days ? clock.days->trading_days : none;
+    const auto stay = internal::rows_in_hours(rows, count, internal::tf_to_clock_seconds(clock.input_tf.literal()),
+                                              symbol, trading_days, clock.calendar, /*closing_prints=*/false);
+    if (!stay) return std::nullopt;
+    std::optional<std::vector<Bar>> kept(std::in_place, stay->count);
+    stay->copy(rows, kept->data());
+    clock.supplied = clock.read = kept->data();
+    return kept;
+}
+
 // The consumer's timestamp_partition: no duration is known, every boundary is
 // the row's own timestamp.
 nc::NativeInterval raw_partition(std::int64_t timestamp) noexcept {
@@ -157,15 +226,22 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
         script = raw_partition(input.open_ms);
         return true;
     }
-    std::optional<nc::NativeInterval> held = nc::interval_containing(clock.calendar, clock.input_tf,
-        nc::named_opening(clock.calendar, clock.input_tf, timestamp, memo), memo);
+    const auto at = nc::named_opening(clock.calendar, clock.input_tf, timestamp, memo);
+    std::optional<nc::NativeInterval> held;
+    if (clock.passthrough)
+        held = nc::early_day(clock.calendar, clock.script_tf, clock.input_tf, clock.early, at, memo);
+    else if (nc::weeks_or_months(clock.script_tf))
+        held = nc::row_beside_left_out(clock.calendar, clock.input_tf, clock.early, clock.trading_days, at, memo);
+    if (!held) held = nc::interval_containing(clock.calendar, clock.input_tf, at, memo);
     if (!held && clock.tolerant) held = raw_partition(timestamp);
     if (!held) return false;
     input = *held;
     if (clock.periods) {
         held = counted_bar(clock, memo, input.open_ms);
     } else {
-        held = nc::chart_for_input(clock.calendar, clock.script_tf, clock.input_tf, input.open_ms, memo);
+        held = nc::early_day(clock.calendar, clock.script_tf, clock.input_tf, clock.early, input.open_ms, memo);
+        if (!held) held = nc::chart_for_input(
+            clock.calendar, clock.script_tf, clock.input_tf, input.open_ms, memo);
         if (!held && clock.tolerant) held = raw_partition(input.open_ms);
     }
     if (!held) return false;
@@ -178,13 +254,29 @@ void learn_own_hours(const Clock& clock, nc::SessionDayMemo& memo) {
     if (clock.symbol) memo.own_hours(clock.calendar, clock.symbol->session_corrections);
 }
 
+// Look in these rows for trading on a day off, as the run does at its begin, and for a night that
+// counts for a later day. The rows show such a night also without the market's own days.
+void learn_early_days(Clock& clock, const Bar* rows, std::size_t count) {
+    SymInfo hours;
+    hours.timezone = clock.calendar.timezone();
+    hours.session = clock.calendar.literal();
+    nc::SessionDayMemo memo;
+    learn_own_hours(clock, memo);
+    clock.early = nc::early_days(clock.calendar, clock.symbol ? *clock.symbol : hours, clock.input_tf,
+                                 clock.script_tf, rows, count, memo, clock.trading_days, true);
+}
+
 // The time that a chart bar shows, by the first of its rows, as the consumer
-// labels it (first_day_labels).
+// labels it (first_day_labels). The evening that its rows show is for the run of a script.
 std::int64_t bar_label(const Clock& clock, nc::SessionDayMemo& memo, const nc::NativeInterval& bar,
                        std::int64_t first_row_ms) {
-    if (clock.periods || !nc::joins_days(clock.input_tf, clock.script_tf)) return bar.open_ms;
-    return nc::first_day_open(clock.calendar, clock.symbol, bar,
-                              nc::named_opening(clock.calendar, clock.input_tf, first_row_ms, memo));
+    const bool evenings = clock.tolerant && nc::shows_evening(clock.calendar, clock.input_tf, clock.script_tf);
+    const bool several_days = nc::joins_days(clock.input_tf, clock.script_tf);
+    if (clock.periods || !(several_days || evenings)) return bar.open_ms;
+    const auto first = nc::named_opening(clock.calendar, clock.input_tf, first_row_ms, memo);
+    const auto open = several_days
+        ? nc::first_day_open(clock.calendar, clock.symbol, bar, first, clock.trading_days) : bar.open_ms;
+    return evenings ? nc::evening_by_row(clock.calendar, open, first, memo) : open;
 }
 
 // Whether `bar`, which shows the time `opens`, is without trading: the market lists that
@@ -221,8 +313,9 @@ std::optional<std::pair<std::int64_t, std::int64_t>> openings_around(
     if (clock.days && clock.days->chart_bars && !clock.periods) return std::nullopt;
 
     const auto period_at = [&](std::int64_t ms) {
-        return clock.periods ? counted_bar(clock, memo, ms)
-                             : nc::interval_containing(clock.calendar, tf, ms, memo);
+        if (clock.periods) return counted_bar(clock, memo, ms);
+        const auto early = nc::early_day(clock.calendar, tf, clock.input_tf, clock.early, ms, memo);
+        return early ? early : nc::interval_containing(clock.calendar, tf, ms, memo);
     };
     const auto held = period_at(at);
     if (!held) return std::nullopt;
@@ -237,7 +330,7 @@ std::optional<std::pair<std::int64_t, std::int64_t>> openings_around(
         const auto first = row == rows + count ? bar.next_period_open_ms : row->timestamp;
         // The chart's own weeks and months come with the opening of their first trading day.
         return own_bars && several_days
-            ? nc::first_day_open(clock.calendar, clock.symbol, bar, first)
+            ? nc::first_day_open(clock.calendar, clock.symbol, bar, first, clock.trading_days)
             : bar_label(clock, memo, bar, first);
     };
     const auto no_bar = [&](const nc::NativeInterval& bar) {
@@ -254,7 +347,11 @@ std::optional<std::pair<std::int64_t, std::int64_t>> openings_around(
     if (opens(*before) == at) return std::nullopt;
     auto behind = held;
     while (opens(*behind) < at || no_bar(*behind)) {
-        const auto later = period_at(behind->next_period_open_ms);
+        auto later = period_at(behind->next_period_open_ms);
+        // Days off without trading can lie between two weeks or months. They count for the first.
+        if (later && later->open_ms == behind->open_ms)
+            later = nc::interval_containing(clock.calendar, tf, behind->next_period_open_ms, memo);
+        if (later && later->open_ms == behind->open_ms) later = period_at(later->next_period_open_ms);
         if (!later || later->open_ms <= behind->open_ms) return std::nullopt;
         behind = later;
     }
@@ -318,9 +415,12 @@ public:
     // pump_batch's closing rule (final_script_session_closed): the final input,
     // the row at `at`, reaches the pending group's last traded close, or it is
     // the print at the close, or the market's own days leave no trading behind
-    // it. Any other pending group is never sealed.
+    // it. The row ends where it ends itself, not where its slot does. Any other
+    // pending group is never sealed.
     void finish(const Clock& clock, std::int64_t at, nc::SessionDayMemo& memo) {
-        if (open_ && (trading_ends(clock, at, memo) || ends_by_own_days(clock))) seal();
+        if (!open_) return;
+        input_ = nc::ended_with_row(input_, at, clock.input_tf, clock.calendar, clock.symbol);
+        if (trading_ends(clock, at, memo) || ends_by_own_days(clock)) seal();
     }
 
     std::uint64_t opened_before() const noexcept { return opened_before_; }
@@ -403,22 +503,25 @@ std::optional<SelectedPrimaryPlan> walk_rows(const Bar* rows, std::size_t count,
     std::int64_t last_fed_ms = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const std::int64_t at = rows[i].timestamp;
-        if (i != 0 && !(at > rows[i - 1].timestamp)) {
-            return refusal(Status::RowsUnordered, "rows", -1, at, rows[i - 1].timestamp);
+        // The caller's own stamps have to be in order and in the range.
+        const std::int64_t stamp = clock.stamp(rows[i]);
+        if (i != 0 && !(stamp > clock.stamp(rows[i - 1]))) {
+            return refusal(Status::RowsUnordered, "rows", -1, stamp, clock.stamp(rows[i - 1]));
         }
-        if (floor_ms && at < *floor_ms) {
-            return refusal(Status::FeedRangeInvalid, "rows", 2, at, *floor_ms, end_ms);
+        if (floor_ms && stamp < *floor_ms) {
+            return refusal(Status::FeedRangeInvalid, "rows", 2, stamp, *floor_ms, end_ms);
         }
+        if (clock.joins(rows[i])) continue;
         nc::NativeInterval input;
         nc::NativeInterval script;
         if (!resolve_row(clock, memo, at, input, script)) {
-            return refusal(Status::CalendarUnsupported, "rows", -1, at);
+            return refusal(Status::CalendarUnsupported, "rows", -1, stamp);
         }
         walk.feed(input, script, clock, memo, at, i + 1 < count ? &rows[i + 1] : nullptr);
         // The bar that opens last before the end is whole, so its rows can lie
         // at or after the end.
-        if (at >= end_ms && walk.opened_label() >= end_ms) {
-            return refusal(Status::FeedRangeInvalid, "rows", 1, at, floor_ms.value_or(0), end_ms);
+        if (stamp >= end_ms && walk.opened_label() >= end_ms) {
+            return refusal(Status::FeedRangeInvalid, "rows", 1, stamp, floor_ms.value_or(0), end_ms);
         }
         last_fed_ms = at;
         if (first_window_row == count && walk.opened_label() >= start_ms) first_window_row = i;
@@ -468,6 +571,7 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
         BucketWalk again(start_ms, clock.first_ms);
         bool found = false;
         for (std::size_t i = 0; i < count && !found; ++i) {
+            if (clock.joins(rows[i])) continue;
             const std::int64_t at = rows[i].timestamp;
             nc::NativeInterval input;
             nc::NativeInterval script;
@@ -511,16 +615,16 @@ SelectedPrimaryPlan plan_rows(const Bar* rows, std::size_t count, const Selected
         plan.preroll_last_bar_ms = walk.last_before_label();
     }
     if (count != 0) {
-        plan.supplied_first_data_ms = rows[0].timestamp;
-        plan.supplied_last_data_ms = rows[count - 1].timestamp;
+        plan.supplied_first_data_ms = clock.stamp(rows[0]);
+        plan.supplied_last_data_ms = clock.stamp(rows[count - 1]);
     }
     if (trim_index < count) {
-        plan.fed_first_data_ms = rows[trim_index].timestamp;
-        plan.fed_last_data_ms = rows[count - 1].timestamp;
+        plan.fed_first_data_ms = clock.stamp(rows[trim_index]);
+        plan.fed_last_data_ms = clock.stamp(rows[count - 1]);
     }
     if (first_window_input < count) {
-        plan.window_first_data_ms = rows[first_window_input].timestamp;
-        plan.window_last_data_ms = rows[count - 1].timestamp;
+        plan.window_first_data_ms = clock.stamp(rows[first_window_input]);
+        plan.window_last_data_ms = clock.stamp(rows[count - 1]);
     }
     plan.shortfall = available < request.preroll_bars;
     // A pre-T group nothing seals is completed once at T from its own retained
@@ -549,10 +653,13 @@ SelectedPrimaryPlan plan_listed_rows(const Bar* rows, std::size_t count,
     const auto& days = *clock.days;
     internal::EarlyOpenings openings;
     openings.hours = &clock.calendar;
+    openings.days = &days.trading_days;
+    openings.unit = calendar_period_for(request.input_tf);
     openings.evenings = nc::opens_both_evenings(clock.calendar)
         && internal::tf_is_shorter_than_day(request.input_tf);
     internal::TradingCalendarScope::find_early_openings(days.symbol, rows, count, openings);
     const internal::TradingCalendarScope in_force(nullptr, &days.trading_days, &days.symbol, &openings);
+    learn_early_days(clock, rows, count);
     // Rows out of order are refused by the walk, which names them.
     if (days.chart_bars
         && std::adjacent_find(rows, rows + count, [](const Bar& one, const Bar& next) {
@@ -561,7 +668,7 @@ SelectedPrimaryPlan plan_listed_rows(const Bar* rows, std::size_t count,
         clock.periods = days.chart_bars(rows, count);
         if (count != 0) {
             if (!clock.periods)
-                return refusal(SelectedPlanStatus::CalendarUnsupported, "rows", -1, rows[0].timestamp);
+                return refusal(SelectedPlanStatus::CalendarUnsupported, "rows", -1, clock.stamp(rows[0]));
             clock.first_ms = rows[0].timestamp;
         }
     }
@@ -616,7 +723,7 @@ SelectedPrimaryPlan plan_listed(const Bar* rows, std::size_t count, const Select
                && nc::session_day_ordinal(clock.calendar, rows[begins - 1].timestamp, memo) == date) --begins;
         first = begins != first ? begins : first - 1;
     }
-    return refusal(Status::CalendarUnsupported, "rows", -1, rows[whole.trim_index].timestamp);
+    return refusal(Status::CalendarUnsupported, "rows", -1, clock.stamp(rows[whole.trim_index]));
 }
 
 SelectedRetainedCount retained_refusal(SelectedPlanStatus status, const char* option) {
@@ -657,6 +764,35 @@ SelectedRetainedCount count_rows(const Bar* rows, std::size_t count,
     return counted;
 }
 
+// A plan over `kept`, the rows that count, in the numbers of all the rows that the caller hands over: these
+// are places in its own list. The times of the range stay those of rows that count.
+SelectedPrimaryPlan over_all_rows(SelectedPrimaryPlan plan, const Bar* rows, std::size_t count,
+                                  const std::vector<Bar>& kept, std::int64_t start_ms) {
+    if (plan.status != SelectedPlanStatus::Ok) return plan;
+    const auto place = [&](std::int64_t at) {
+        return static_cast<std::size_t>(std::lower_bound(rows, rows + count, at,
+            [](const Bar& row, std::int64_t ms) { return row.timestamp < ms; }) - rows);
+    };
+    // What isn't trimmed begins with the caller's first row.
+    const std::size_t first = plan.trim_index == 0 ? std::size_t{0}
+        : plan.trim_index < kept.size() ? place(kept[plan.trim_index].timestamp) : count;
+    const std::size_t window = std::max(first, place(start_ms));
+    plan.supplied_input_bars = count;
+    plan.trim_index = first;
+    plan.fed_input_bars = count - first;
+    plan.preroll_input_bars = window - first;
+    plan.window_input_bars = count - window;
+    if (count != 0) {
+        plan.supplied_first_data_ms = rows[0].timestamp;
+        plan.supplied_last_data_ms = rows[count - 1].timestamp;
+    }
+    if (first < count) {
+        plan.fed_first_data_ms = rows[first].timestamp;
+        plan.fed_last_data_ms = rows[count - 1].timestamp;
+    }
+    return plan;
+}
+
 SelectedPrimaryPlan plan_primary(const Bar* rows, std::size_t count, const SelectedPlanRequest& request,
                                  const SelectedPlanDays* days) {
     using Status = SelectedPlanStatus;
@@ -687,9 +823,20 @@ SelectedPrimaryPlan plan_primary(const Bar* rows, std::size_t count, const Selec
         return std::move(*refused);
     }
     clock.days = days;
-    if (days) clock.symbol = &days->symbol;
+    if (days) {
+        clock.symbol = &days->symbol;
+        clock.trading_days = &days->trading_days;
+    }
     try {
-        return days ? plan_listed(rows, count, request, clock) : plan_rows(rows, count, request, clock);
+        if (const auto kept = request.hours_alone ? rows_that_count(clock, rows, count) : std::nullopt) {
+            auto plan = days ? plan_listed(clock.read, kept->size(), request, clock)
+                             : plan_rows(clock.read, kept->size(), request, clock);
+            return over_all_rows(std::move(plan), rows, count, *kept, start_ms);
+        }
+        const auto dated = read_rows(clock, rows, count);
+        if (days) return plan_listed(clock.read, count, request, clock);
+        learn_early_days(clock, clock.read, count);
+        return plan_rows(clock.read, count, request, clock);
     } catch (const std::bad_alloc&) {
         throw;
     } catch (...) {
@@ -715,7 +862,7 @@ namespace {
 // Share request and clock admission between the retained count and batch execution.
 SelectedRetainedCount count_retained(const Bar* rows, std::size_t count,
                                      const SelectedRetainedRequest& request, bool unbounded_end,
-                                     const SymInfo* symbol) {
+                                     const SymInfo* symbol, const SessionDates* trading_days = nullptr) {
     using Status = SelectedPlanStatus;
 
     if (!nc::parse_timeframe(request.script_tf)) {
@@ -739,8 +886,11 @@ SelectedRetainedCount count_retained(const Bar* rows, std::size_t count,
         return retained_refusal(*refused);
     }
     clock.symbol = symbol;
+    clock.trading_days = trading_days;
     try {
-        return count_rows(rows, count, request, clock, unbounded_end);
+        const auto dated = read_rows(clock, rows, count);
+        learn_early_days(clock, clock.read, count);
+        return count_rows(clock.read, count, request, clock, unbounded_end);
     } catch (const std::bad_alloc&) {
         throw;
     } catch (...) {
@@ -757,8 +907,8 @@ SelectedRetainedCount count_selected_retained_primary(const Bar* rows, std::size
 
 SelectedRetainedCount count_selected_batch(const Bar* rows, std::size_t count,
                                             const SelectedRetainedRequest& request,
-                                            const SymInfo* symbol) {
-    return count_retained(rows, count, request, /*unbounded_end=*/true, symbol);
+                                            const SymInfo* symbol, const SessionDates* trading_days) {
+    return count_retained(rows, count, request, /*unbounded_end=*/true, symbol, trading_days);
 }
 
 }  // inline namespace selected_window_plan_v1

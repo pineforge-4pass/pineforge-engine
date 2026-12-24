@@ -7,9 +7,9 @@
 #include <vector>
 
 // time with a bar offset reads the symbol's hours where the run holds no bar: ahead of
-// its last one, and in a live run for each bar after those it began with. A day that the
-// run lists as off has no bar there, and a short day only those of its own hours. The
-// dates, hours and prices are made up.
+// its last one, and in a live run for each bar after those it began with but the two last.
+// A day that the run lists as off has no bar there, and a short day only those of its own
+// hours. The dates, hours and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -52,10 +52,13 @@ public:
 private:
     void on_source_bar(const Bar& bar) override {
         if (bar.timestamp == row_.last) ahead = pine_time_offset(bar.timestamp, -1, "", "", "", 0, false);
-        if (bar.timestamp == row_.next) back = pine_time_offset(bar.timestamp, 1, "", "", "", 0, false);
+        // Asked one bar later: a live run knows the bar right before the one at work.
+        if (before_ == row_.next) back = pine_time_offset(bar.timestamp, 2, "", "", "", 0, false);
+        before_ = bar.timestamp;
     }
 
     const Row& row_;
+    Stamp before_ = 0;
 };
 
 // Half hours from Tuesday to the next Monday, as the market trades them.

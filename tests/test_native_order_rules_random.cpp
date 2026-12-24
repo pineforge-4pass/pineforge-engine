@@ -5,14 +5,21 @@
 //
 // NativeOrderRules in include/pineforge/native_run_spec.hpp
 //
-// There are six families: orders that come alone or in groups, one position after the other with its
-// exits, the same with a trail that mostly has no distance, orders that take all the money, orders under
-// limits for the risk, and both at once. The prices are made up, in ticks from 0.0001 to 0.25. Where the two
-// differ, the test cuts the run down to what the difference needs and prints it as bars and calls for a row
-// by hand, which then belongs into test_native_order_rules.cpp.
+// There are seven families: orders that come alone or in groups, one position after the other with its
+// exits, the same with a trail that mostly has no distance, the same with a trail and hardly any money to spare,
+// orders that take all the money, orders under limits for the risk, and both at once. The prices are made up, in
+// ticks from 0.0001 to 0.25, and lie around 400 ticks or around 0. Where the two differ, the test cuts the run down
+// to what the difference needs and prints it as bars and calls for a row by hand, which then belongs into
+// test_native_order_rules.cpp. What isn't drawn has its reason beside it.
+//
+// Every program is played twice: it hears of its fills at the bar's next price (fills_told_at_next_price), and it
+// hears of them at once. Where the script calculates behind its fills, a program that sends as it hears of them at the
+// next price has to trade like the script as well. And with any of the other words off, a program that only calculates
+// trades alike in both ways.
 //
 // Red before: there were no such words. Only a script's run had these values. For the trails: a stop that an
-// opening had moved to itself traded there at once.
+// opening had moved to itself traded there at once, and a program's account didn't look where the way first came
+// to the start of one. For what a program sends as it hears: it heard of each fill where that had traded.
 #include "order_rules_fixture.hpp"
 #include <pineforge/order_machine.hpp>
 
@@ -158,9 +165,9 @@ void set_times(Plan& plan) {
         plan.setting.own[i].timestamp = plan.bars[i * wide].timestamp;
 }
 
-// The market, the costs and the price grid of a run, around the price of so many ticks. `own`: a chart can open
-// and close at other prices than its smaller bars. `even`: a tick is an even number of price steps.
-Plan some_run(Dice& dice, int middle, bool own = false, bool even = false) {
+// The market, the costs and the price grid of a run, around the price of so many ticks. A chart can open and
+// close at other prices than its smaller bars. `even`: a tick is an even number of price steps.
+Plan some_run(Dice& dice, int middle, bool even = false) {
     Plan plan;
     auto& setting = plan.setting;
     setting.config.slippage = dice.below(3);
@@ -195,7 +202,7 @@ Plan some_run(Dice& dice, int middle, bool own = false, bool even = false) {
     const auto made = [&](const Steps& bar) {
         return ohlc(price(bar.open), price(bar.high), price(bar.low), price(bar.close));
     };
-    const bool apart = own && plan.wide() > 1 && dice.one_in(2);
+    const bool apart = plan.wide() > 1 && dice.one_in(2);
     int last = middle * plan.move;
     for (int i = 0; i < chart_bars; ++i) {
         Steps whole{};
@@ -261,9 +268,8 @@ void send_orders(Dice& dice, Plan& plan, const Size& size, int closing, bool gro
             const int old = orders.empty() ? -1 : dice.below(static_cast<int>(orders.size()));
             const int what = dice.below(10);
             if (what < 4 && old >= 0) {
-                // One call for a name is enough in a calculation.
                 Call& last = orders[static_cast<std::size_t>(old)];
-                if (last.bar == bar || (closes && last.market())) continue;
+                if (closes && last.market()) continue;
                 last.bar = bar;
                 if (what == 0) {
                     plan.calls.push_back(last);
@@ -303,11 +309,8 @@ void send_orders(Dice& dice, Plan& plan, const Size& size, int closing, bool gro
 
 // Orders alone or in groups, without a margin.
 Plan plain_orders(Dice& dice) {
-    // A limit at 0 that the way has run past trades at its own level. In a program's run an order that such a
-    // fill lowers goes on from there, so no group meets one here.
     const bool grouped = dice.one_in(2);
-    const int middle = grouped || dice.one_in(2) ? 400 : 0;
-    Plan plan = some_run(dice, middle, /*own=*/true);
+    Plan plan = some_run(dice, dice.one_in(2) ? 400 : 0);
     auto& config = plan.setting.config;
     config.backtest_fill_limits_assumption = dice.below(3);
     set_moments(dice, plan, 4);
@@ -325,10 +328,9 @@ Plan plain_orders(Dice& dice) {
 // One position after the other, each with one or two exits. These go out with their entry or as soon as the
 // position is seen, and some of their stops are moved later.
 Plan one_position(Dice& dice) {
-    Plan plan = some_run(dice, 400);
-    auto& config = plan.setting.config;
-    config.backtest_fill_limits_assumption = dice.below(3);
-    config.calc_on_order_fills = dice.one_in(6);
+    Plan plan = some_run(dice, dice.one_in(3) ? 0 : 400);
+    plan.setting.config.backtest_fill_limits_assumption = dice.below(3);
+    set_moments(dice, plan, 6);
     int number = 0;
     for (int bar = 0, next; bar < chart_bars - 2; bar = next) {
         next = bar + 3 + dice.below(6);
@@ -358,11 +360,7 @@ Plan one_position(Dice& dice) {
             const int up = 1 + dice.below(8), down = 1 + dice.below(8);
             if (prices != 1) call.limit = level(dice, plan, from + side * up);
             if (prices != 0) call.stop = level(dice, plan, from - side * down);
-            // One that is sent with its entry begins at the price of that fill, and a script's run sees the
-            // slippage in it. A limit has none. The best price of a script's trail can lie between two ticks.
-            const bool slips = config.slippage != 0 && std::isnan(entry.limit);
-            const bool trails = parts == 1 && dice.one_in(3) && !plan.bars_between;
-            if (trails && !(together && slips)) {
+            if (dice.one_in(parts == 1 ? 3 : 2)) { // a trail
                 if (dice.one_in(2)) call.limit = call.stop = none;
                 const int ahead = dice.below(9) - 2;
                 call.start = level(dice, plan, from + side * ahead);
@@ -388,11 +386,8 @@ Plan one_position(Dice& dice) {
 // limit for a part of the position stands beside it. Half of the runs calculate behind their fills. The next
 // entry is due soon, so there it often goes out behind the fill that has closed the last position.
 Plan trailed_positions(Dice& dice) {
-    Plan plan;
-    do plan = some_run(dice, 400, /*own=*/true);
-    while (plan.bars_between); // the best price of a script's trail can lie between two ticks
-    auto& config = plan.setting.config;
-    config.calc_on_order_fills = dice.one_in(2);
+    Plan plan = some_run(dice, dice.one_in(3) ? 0 : 400);
+    plan.setting.config.calc_on_order_fills = dice.one_in(2);
     int number = 0;
     for (int bar = 0, next; bar < chart_bars - 2; bar = next) {
         next = bar + 1 + dice.below(3);
@@ -407,9 +402,7 @@ Plan trailed_positions(Dice& dice) {
 
         Call call;
         call.kind = Call::Leave;
-        // With its entry only where that has no slippage, see one_position().
-        const bool slips = config.slippage != 0 && std::isnan(entry.limit);
-        call.bar = !slips && dice.one_in(2) ? bar : -1;
+        call.bar = dice.one_in(2) ? bar : -1;
         call.number = entry.number;
         call.start = level(dice, plan, here + side * (dice.below(9) - 2));
         call.ticks = dice.one_in(4) ? 1 + dice.below(3) : 0;
@@ -427,19 +420,74 @@ Plan trailed_positions(Dice& dice) {
     return plan;
 }
 
+// One position after the other under a trail, each for nearly all that the money reaches. A side needs a quarter, a
+// half or all of the worth, or in every second run any part up to four times that. The trails start up to six ticks
+// to either side of the price at their call, so many of them run when the way first comes to their start. One of
+// four has no distance, and some get another one later.
+Plan margined_positions(Dice& dice) {
+    Plan plan = some_run(dice, 400);
+    auto& config = plan.setting.config;
+    const double tick = plan.setting.tick;
+    set_moments(dice, plan, 3);
+    // The fee is that of money_orders().
+    if (config.commission_type != static_cast<int>(CommissionType::PERCENT)) config.commission_value = 2 * tick;
+    const int worth = 4 + dice.below(37);
+    config.initial_capital = worth * 400 * tick;
+    const auto margin = [&] {
+        constexpr int percents[]{25, 50, 100};
+        return dice.one_in(2) ? 101 + dice.below(300) : percents[dice.below(3)];
+    };
+    const int longs = margin(), shorts = margin();
+    config.margin_long = longs;
+    config.margin_short = shorts;
+    int number = 0;
+    for (int bar = 0, next; bar < chart_bars - 2; bar = next) {
+        next = bar + 2 + dice.below(5);
+        const int side = dice.one_in(2) ? 1 : -1, here = plan.here(bar);
+        const int fit = worth * 100 / (side > 0 ? longs : shorts);
+        Call entry;
+        entry.kind = Call::Enter;
+        entry.bar = bar;
+        entry.number = number++;
+        entry.units = side * std::max(1, fit - dice.below(2 + fit / 8));
+        if (dice.one_in(4)) set_prices(dice, plan, entry, here, false);
+        plan.calls.push_back(entry);
+
+        Call call;
+        call.kind = Call::Leave;
+        call.bar = dice.one_in(2) ? bar : -1;
+        call.number = entry.number;
+        call.start = level(dice, plan, here + side * dice.around(6));
+        call.ticks = dice.one_in(4) ? 0 : 1 + dice.below(6);
+        plan.calls.push_back(call);
+        for (int later = bar + 1; later < std::min(next, chart_bars - 1); ++later) {
+            if (!dice.one_in(6)) continue;
+            call.bar = later;
+            call.ticks = dice.below(7);
+            plan.calls.push_back(call);
+        }
+        if (dice.one_in(4)) plan.calls.push_back({Call::CloseAll, next});
+    }
+    return plan;
+}
+
 // Orders that take a part of the money, all of it or more, with a margin on both sides or on one alone.
 Plan money_orders(Dice& dice) {
     // The side without a margin is shut where the tick is an even number of price steps, and open elsewhere.
     const bool one_side = dice.one_in(2);
-    Plan plan = some_run(dice, 400, /*own=*/true, /*even=*/one_side && dice.one_in(3));
+    const int middle = dice.one_in(4) ? 0 : 400;
+    Plan plan = some_run(dice, middle, /*even=*/one_side && dice.one_in(3));
     auto& config = plan.setting.config;
     const double tick = plan.setting.tick;
     config.backtest_fill_limits_assumption = dice.one_in(3) ? 1 + dice.below(2) : 0;
     set_moments(dice, plan, 6);
-    // A fee is worth two ticks of a unit, as 0.5 percent of 400 are. The capital is worth so many units.
-    if (config.commission_type != static_cast<int>(CommissionType::PERCENT)) config.commission_value = 2 * tick;
+    // The capital is worth so many units, at 400 ticks or around 0 at ten, and a fee two ticks of a unit, as
+    // 0.5 percent of 400 are, or a quarter of one.
+    const int price = middle ? middle : 10;
+    if (config.commission_type != static_cast<int>(CommissionType::PERCENT))
+        config.commission_value = (middle ? 2 : 0.25) * tick;
     const int worth = 2 + dice.below(7);
-    config.initial_capital = worth * 400 * tick;
+    config.initial_capital = worth * price * tick;
     constexpr int percents[]{100, 50, 25};
     int margins[2];
     for (int& margin : margins) margin = percents[dice.below(3)];
@@ -461,7 +509,7 @@ Plan money_orders(Dice& dice) {
 
 // Orders under limits for the risk, over some days and without a margin.
 Plan limited_orders(Dice& dice) {
-    Plan plan = some_run(dice, 400, /*own=*/true);
+    Plan plan = some_run(dice, dice.one_in(3) ? 0 : 400);
     auto& setting = plan.setting;
     const double tick = setting.tick;
     set_moments(dice, plan, 6);
@@ -541,6 +589,8 @@ struct Closes {
     bool turned = false;      // one has opened a lot
     bool sent_turned = false; // and that was one the script has sent, not the account
     bool beside_call = false; // that of the lost days has traded at one opening with a margin call
+    // An exit has opened a lot, too, and so many trades had been closed when the bar of that lot began.
+    std::optional<std::ptrdiff_t> before_exit_turned;
 };
 
 Closes closes_of(const NativeStrategyHost& script) {
@@ -549,10 +599,13 @@ Closes closes_of(const NativeStrategyHost& script) {
     const std::string a_call = order_machine::margin_call_comment;
     Closes closes;
     std::set<int> calls, days; // the bars in which they have traded
+    std::set<int> by_exit;     // and those in which an exit has opened a lot
     const auto opened = [&](int bar, const std::string& id, const std::string& comment) {
         closes.turned |= id.empty() || id.front() != 'o';
         closes.sent_turned |= id == of_script && comment != a_call;
         if (id == of_days) days.insert(bar);
+        // The name of an exit is that of its entry and a letter.
+        if (!id.empty() && id.front() == 'o' && (id.back() < '0' || id.back() > '9')) by_exit.insert(bar);
     };
     for (int i = 0; i < script.trade_count(); ++i) {
         const Trade trade = script.get_trade(i);
@@ -563,6 +616,11 @@ Closes closes_of(const NativeStrategyHost& script) {
     for (const auto& lot : script.native_open_lots(none))
         opened(lot.entry_bar_index, lot.entry_label, lot.entry_comment);
     for (const int bar : days) closes.beside_call |= calls.count(bar) != 0;
+    if (!by_exit.empty()) {
+        int trades = 0;
+        while (trades < script.trade_count() && script.get_trade(trades).exit_bar_index < *by_exit.begin()) ++trades;
+        closes.before_exit_turned = trades;
+    }
     return closes;
 }
 
@@ -622,6 +680,7 @@ Played of_script(const Plan& plan) {
     Script script(plan.setting, Caller{plan.calls});
     run_script(script, plan.setting, plan.bars);
     auto spec = taken_over(script, plan.setting, plan.bars);
+    spec.event_retention = NativeEventRetention::Full; // see refused_call()
     spec.price_grid = plan.grid;
     if (plan.levels_between) spec.grid_rounding = NativeGridRounding::Directional;
     return {outcome(script), std::move(spec), closes_of(script), corner_of(plan, script)};
@@ -631,31 +690,74 @@ Played of_script(const Plan& plan) {
 struct Sent {
     bool beside_nothing = false; // an order at market with nothing held, beside a close that has no lots
     bool poor_close = false;     // a close with an account at 0 or below
+    bool refused_call = false;   // see refused_call()
+    bool answers = false;        // it has sent as it heard of a fill
 };
 
-Outcome of_program(const Plan& plan, const NativeRunSpec& spec, Sent* sent = nullptr) {
-    Program program(Caller{plan.calls});
+// How a program goes along with its fills: it hears of them at the next price of the bar
+// (NativeOrderRules::fills_told_at_next_price) or at once, and it only calculates or sends as it hears (Answering).
+struct Way {
+    bool later = true, answers = false;
+    const char* name = "";
+};
+constexpr Way hears_later{true, false, "hear of their fills at the next price"};
+constexpr Way hears_at_once{false, false, "hear of their fills at once"};
+constexpr Way sends_later{true, true, "send as they hear, at the next price"};
+constexpr Way sends_at_once{false, true, "send as they hear, at once"};
+
+// Has a margin call beside an exit come too dear at its turn? It trades nothing then.
+bool refused_call(const Plan& plan, const NativeStrategyHost& program) {
+    const auto leaves = [](const Call& call) { return call.kind == Call::Leave; };
+    if (std::none_of(plan.calls.begin(), plan.calls.end(), leaves)) return false;
+    for (const auto& row : program.native_events(0)) {
+        const auto* refused = row.command ? std::get_if<no::MatchRejectedEvent>(&*row.command) : nullptr;
+        if (refused && refused->request().comment == order_machine::margin_call_comment) return true;
+    }
+    return false;
+}
+
+Outcome run_of(Program& program, const Plan& plan, const NativeRunSpec& spec, Sent* sent) {
     run_program(program, spec, plan.setting.own.empty() ? plan.bars : plan.setting.own);
     auto all = outcome(program);
     if (program.left_waiting) all.trades += ", and an order at market has been left waiting";
-    if (sent) *sent = {program.beside_nothing > 0, program.poor_closes > 0};
+    if (sent) *sent = {program.beside_nothing > 0, program.poor_closes > 0, refused_call(plan, program), false};
     return all;
 }
 
-// One difference has a name. With an account at 0 or below a program can't send a close that opens the other side:
-// a market order would be refused for its money, and a `Reduce` never opens. Nobody asks a script's close for money,
-// so that one does open it where another order has closed its units before.
-enum class Difference { None, PoorClose, Other };
+Outcome of_program(const Plan& plan, NativeRunSpec spec, const Way& way = hears_later, Sent* sent = nullptr) {
+    spec.order_rules.fills_told_at_next_price = way.later;
+    if (!way.answers) {
+        Program program(Caller{plan.calls});
+        return run_of(program, plan, spec, sent);
+    }
+    Answering program(Caller{plan.calls});
+    auto all = run_of(program, plan, spec, sent);
+    if (sent) sent->answers = program.answers > 0;
+    return all;
+}
+
+// One difference has a name: what a margin call leaves behind. A script's exits rest until it has sold from their lot,
+// and if it comes too dear, they rest on. An exit that trades behind it at the same price keeps its units and opens the
+// other side with those that it has sold. Up to that bar the trades are the same. So does a script's close with an
+// account at 0 or below, where a program's market order would be refused for its money. A program's close never rests
+// and never opens.
+enum class Difference { None, BehindCall, Other };
 
 Difference compare(const Played& script, const Outcome& program, const Sent& sent) {
     if (program == script.outcome) return Difference::None;
-    return script.closes.sent_turned && sent.poor_close ? Difference::PoorClose : Difference::Other;
+    // The closed trades come first, each with eight numbers.
+    const auto& all = script.outcome.numbers;
+    const auto differs = std::mismatch(all.begin(), all.end(), program.numbers.begin(), program.numbers.end()).first;
+    const auto& trades = script.closes.before_exit_turned;
+    const bool exit = sent.refused_call || (trades && differs - all.begin() >= 8 * *trades);
+    const bool close = script.closes.sent_turned && sent.poor_close;
+    return exit || close ? Difference::BehindCall : Difference::Other;
 }
 
-Difference compare(const Plan& plan) {
+Difference compare(const Plan& plan, const Way& way) {
     const auto script = of_script(plan);
     Sent sent;
-    const auto program = of_program(plan, script.spec, &sent);
+    const auto program = of_program(plan, script.spec, way, &sent);
     return compare(script, program, sent);
 }
 
@@ -676,10 +778,12 @@ Plan one_bar_less(Plan plan, bool first) {
     return plan;
 }
 
-// Leaves out the calls that this difference doesn't need, and then the bars at both ends.
-Plan smallest(Plan plan, Difference difference) {
-    const auto take = [&plan, difference](Plan part) {
-        const bool enough = compare(part) == difference;
+// Leaves out the calls that a difference doesn't need, and then the bars at both ends. `differs` says of a smaller
+// plan whether it still has it.
+template<class Differs>
+Plan smallest(Plan plan, const Differs& differs) {
+    const auto take = [&plan, &differs](Plan part) {
+        const bool enough = differs(part);
         if (enough) plan = std::move(part);
         return enough;
     };
@@ -768,14 +872,14 @@ void show(const Plan& plan) {
         const auto when = call.bar < 0 ? "a position is seen" : "bar == " + std::to_string(call.bar);
         std::printf("  if (%s) %s;\n", when.c_str(), line(call).c_str());
     }
-    const auto script = of_script(plan);
-    const auto program = of_program(plan, script.spec);
-    std::printf("  the script  \"%s\"\n  the program \"%s\"\n", script.outcome.trades.c_str(), program.trades.c_str());
-    if (script.outcome.trades != program.trades) return;
-    for (std::size_t i = 0; i < std::min(script.outcome.numbers.size(), program.numbers.size()); ++i)
-        if (script.outcome.numbers[i] != program.numbers[i])
-            std::printf("  number %d is %.17g and %.17g\n", static_cast<int>(i), script.outcome.numbers[i],
-                        program.numbers[i]);
+}
+
+void show(const char* one, const Outcome& its, const char* other, const Outcome& theirs) {
+    std::printf("  %s \"%s\"\n  %s \"%s\"\n", one, its.trades.c_str(), other, theirs.trades.c_str());
+    if (its.trades != theirs.trades) return;
+    for (std::size_t i = 0; i < std::min(its.numbers.size(), theirs.numbers.size()); ++i)
+        if (its.numbers[i] != theirs.numbers[i])
+            std::printf("  number %d is %.17g and %.17g\n", static_cast<int>(i), its.numbers[i], theirs.numbers[i]);
 }
 
 // The calls without their numbers. Two differences of one kind tell the same.
@@ -792,19 +896,107 @@ struct Word {
     const char* name;
 };
 
+#define WORD(name) {&NativeOrderRules::name, #name}
+constexpr Word every_word[]{
+    WORD(zero_level_unseen), WORD(levels_wrap), WORD(limit_without_slippage), WORD(limit_distance_at_opening),
+    WORD(limit_distance_with_smaller_bars), WORD(limit_level_at_start), WORD(trail_counts_call),
+    WORD(zero_start_is_none), WORD(trail_meets_at_best), WORD(group_ends_other_side), WORD(free_side_shut),
+    WORD(looks_after_each_lot), WORD(account_closes_wait), WORD(margin_call_without_level),
+    WORD(margin_call_whole_unit), WORD(day_loss_needs_equity), WORD(risk_limits_stop_calls), WORD(money_at_call),
+    WORD(limit_distance_behind_stop), WORD(day_loss_at_each_price), WORD(drawdown_behind_closes),
+    WORD(loss_days_count_open), WORD(market_trades_on_the_way), WORD(chart_open_and_close_trade),
+    WORD(priced_orders_on_close), WORD(way_on_from_distance), WORD(fills_told_at_next_price)};
+#undef WORD
+static_assert(std::size(every_word) == sizeof(NativeOrderRules), "a word is missing here");
+
+// One of three words is off. But the account of a run with a margin or a limit looks within each fill, and its
+// orders wait. Else it would look behind the fills of a halt, and that look is gone where a program hears later.
+NativeOrderRules some_words(Dice& dice, const Setting& setting) {
+    NativeOrderRules rules;
+    for (const auto& word : every_word) rules.*word.word = !dice.one_in(3);
+    if (setting.config.margin_long != 0 || setting.config.margin_short != 0 || setting.risk)
+        rules.looks_after_each_lot = rules.account_closes_wait = true;
+    return rules;
+}
+
 // So many programs of a family have had this among them.
 struct Counts {
     int beside_nothing = 0, two = 0, stop_and_limit = 0, order_and_call = 0;
-    int turned = 0, days_and_call = 0, poor_closes = 0;
+    int turned = 0, days_and_call = 0;
+};
+
+constexpr int most_shown = 12, most_cut = 100; // of the programs that differ in one way
+
+// The programs of a family that go one way, beside the script.
+struct Beside {
+    Way way;
+    int played = 0, different = 0, behind_call = 0;
+    int answers = 0, sends_early = 0; // have sent as they heard, and would trade otherwise if they heard at once
+    std::set<std::string> kinds = {};
+
+    // Does this one trade like its script? If not, it is cut down and shown.
+    bool alike(const char* family, int seed, const Plan& plan, const Played& script, Counts& counts) {
+        ++played;
+        Sent sent;
+        const auto program = of_program(plan, script.spec, way, &sent);
+        if (way.later && !way.answers) counts.beside_nothing += sent.beside_nothing;
+        answers += sent.answers;
+        const auto difference = compare(script, program, sent);
+        if (difference == Difference::None) return true;
+        // One of those with a name is enough to see.
+        const bool named = difference == Difference::BehindCall;
+        if (named ? behind_call++ > 0
+                  : ++different > most_cut || kinds.size() >= static_cast<std::size_t>(most_shown)) return false;
+        const Plan part = smallest(plan, [&](const Plan& less) { return compare(less, way) == difference; });
+        if (!named && !kinds.insert(kind_of(part)).second) return false;
+        std::printf(" %s, program %d of those that %s%s:\n", family, seed, way.name,
+                    named ? ", what a margin call leaves behind" : "");
+        show(part);
+        const auto its = of_script(part);
+        show("the script ", its.outcome, "the program", of_program(part, its.spec, way));
+        return false;
+    }
+    void sum_up(const char* family) const {
+        std::printf(" %s: %d of %d programs that %s differ from the script, and %d more in what a margin call leaves "
+                    "behind\n", family, different, played, way.name, behind_call);
+        CHECK(different == 0);
+        CHECK(played > 0 && 20 * behind_call < played);
+    }
+};
+
+// Whatever the other words say, a program that only calculates trades alike, whenever it hears of its fills.
+struct AnyWords {
+    int played = 0, different = 0;
+    std::set<std::string> kinds = {};
+
+    void play(const char* family, int seed, const Plan& plan, const NativeRunSpec& spec,
+              const NativeOrderRules& rules) {
+        const auto both = [&rules](const Plan& part, NativeRunSpec own) {
+            own.order_rules = rules;
+            return std::make_pair(of_program(part, own, hears_later), of_program(part, own, hears_at_once));
+        };
+        const auto differ = [](const std::pair<Outcome, Outcome>& two) { return !(two.first == two.second); };
+        ++played;
+        if (!differ(both(plan, spec)) || ++different > most_cut
+            || kinds.size() >= static_cast<std::size_t>(most_shown)) return;
+        const Plan part = smallest(plan, [&](const Plan& less) { return differ(both(less, of_script(less).spec)); });
+        if (!kinds.insert(kind_of(part)).second) return;
+        std::printf(" %s, program %d trades otherwise if it hears of its fills later, without\n ", family, seed);
+        for (const auto& word : every_word)
+            if (!(rules.*word.word)) std::printf(" %s", word.name);
+        std::printf("\n");
+        show(part);
+        const auto two = both(part, of_script(part).spec);
+        show("later  ", two.first, "at once", two.second);
+    }
 };
 
 Counts compare_all(const char* family, Plan (*make)(Dice&), const std::vector<Word>& words,
                    int many = programs) {
-    constexpr int most_shown = 12, most_cut = 100;
     std::vector<int> asked(words.size()), needed(words.size());
-    std::set<std::string> kinds;
     Counts counts;
-    int different = 0;
+    Beside later{hears_later}, at_once{hears_at_once}, sending{sends_later};
+    AnyWords any;
     for (int seed = 1; seed <= many; ++seed) {
         Dice dice{static_cast<std::uint64_t>(seed) * 0x9E3779B97F4A7C15ULL};
         const Plan plan = make(dice);
@@ -814,30 +1006,31 @@ Counts compare_all(const char* family, Plan (*make)(Dice&), const std::vector<Wo
         counts.two += script.corner.two;
         counts.stop_and_limit += script.corner.stop_and_limit;
         counts.order_and_call += script.corner.order_and_call;
-        Sent sent;
-        const auto program = of_program(plan, script.spec, &sent);
-        counts.beside_nothing += sent.beside_nothing;
-        const auto difference = compare(script, program, sent);
-        if (difference != Difference::None) {
-            // One of those with the name is enough to see.
-            const bool named = difference == Difference::PoorClose;
-            if (named ? counts.poor_closes++ > 0 : ++different > most_cut || kinds.size() >= most_shown) continue;
-            const Plan part = smallest(plan, difference);
-            if (!named && !kinds.insert(kind_of(part)).second) continue;
-            std::printf(" %s, program %d%s:\n", family, seed, named ? ", a close of an account at 0 or below" : "");
-            show(part);
-            continue;
-        }
+        bool alike = later.alike(family, seed, plan, script, counts);
+        alike = at_once.alike(family, seed, plan, script, counts) && alike;
+        if (plan.setting.config.calc_on_order_fills && sending.alike(family, seed, plan, script, counts))
+            sending.sends_early += !(of_program(plan, script.spec, sends_at_once) == script.outcome);
+        if (seed % 2 == 0) any.play(family, seed, plan, script.spec, some_words(dice, plan.setting));
+        if (!alike) continue;
         // One word off, each in its turn.
         const auto i = static_cast<std::size_t>(seed) % words.size();
         script.spec.order_rules.*words[i].word = false;
         ++asked[i];
         needed[i] += !(of_program(plan, script.spec) == script.outcome);
     }
-    std::printf(" %s: %d of %d programs differ from the script, and %d more where a close of an account at 0 or "
-                "below opens a lot. In %d a close opens a lot, and in %d a margin call trades beside the close of the "
-                "lost days\n", family, different, many, counts.poor_closes, counts.turned, counts.days_and_call);
-    CHECK(different == 0);
+    later.sum_up(family);
+    at_once.sum_up(family);
+    if (sending.played > 0) { // a script of this family calculates behind its fills
+        sending.sum_up(family);
+        std::printf("  %d of these have sent as they heard, and %d trade otherwise if they hear at once\n",
+                    sending.answers, sending.sends_early);
+        CHECK(sending.answers > 0 && sending.sends_early > 0);
+    }
+    std::printf("  %d of %d programs with any words trade otherwise if they hear of their fills later\n", any.different,
+                any.played);
+    CHECK(any.different == 0);
+    std::printf("  in %d a close opens a lot, and in %d a margin call trades beside the close of the lost days\n",
+                counts.turned, counts.days_and_call);
     int all = 0, part = 0;
     for (std::size_t i = 0; i < words.size(); ++i) {
         std::printf("  %d of %d need %s\n", needed[i], asked[i], words[i].name);
@@ -884,6 +1077,15 @@ int main() {
                     {{&Rules::trail_counts_call, "trail_counts_call"},
                      {&Rules::trail_meets_at_best, "trail_meets_at_best"},
                      {&Rules::market_trades_on_the_way, "market_trades_on_the_way"}},
+                    2 * programs);
+    });
+    test("one position with a trail and a margin", [] {
+        compare_all("one position with a trail and a margin", margined_positions,
+                    {{&Rules::looks_after_each_lot, "looks_after_each_lot"},
+                     {&Rules::account_closes_wait, "account_closes_wait"},
+                     {&Rules::margin_call_whole_unit, "margin_call_whole_unit"},
+                     {&Rules::trail_counts_call, "trail_counts_call"},
+                     {&Rules::trail_meets_at_best, "trail_meets_at_best"}},
                     2 * programs);
     });
     test("all the money", [] {

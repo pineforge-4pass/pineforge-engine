@@ -39,7 +39,12 @@ struct Script final : source::PineStrategyHost {
         config.pyramiding = 2;
         config.margin_long = config.margin_short = margin;
         configure_pine_strategy(config);
+        // Every fact of the symbol but the quantity step, so no other warning joins the two below.
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
         set_syminfo_mintick(1e-7);
+        set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
     }
 
     void on_source_bar(const Bar&) override { calls(*this, pine_bar_index()); }

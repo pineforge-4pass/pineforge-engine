@@ -230,6 +230,9 @@ struct BacktestEngine::NativeSettlementStage {
     // What the open lots have paid at their entries, behind a fill that opens one. A preview
     // leaves it out.
     double after_fees = 0.0;
+    // The account that has booked the fill, borrowed too. Its youngest lot is the one that the
+    // fill opens and has its share of the fee. Without it that lot takes its share by size.
+    const order_machine::Account* booked_by = nullptr;
     // The account-currency rate this stage's quoted charges and inspected
     // notional convert at, handed in by whoever staged it.
     double fx = 0.0;
@@ -248,7 +251,15 @@ struct BacktestEngine::NativeSettlementStage {
     // A staged fill can open a lot with units below zero.
     bool opens() const { return opening > 0.0 || opening < 0.0; }
 
-    double booked_profit(const BacktestEngine&, std::size_t cut, const TradeLedger::Numbers&) const;
+    // The fee of a fill at this price, to be shared out among its lots as its account will do it. A
+    // question and a preview ask for it, see order_action::order_fee() for `named` and the lots.
+    static order_action::OrderFee order_fee(const BacktestEngine&, const order_action::CommissionBasis& ticket,
+                                            double price, double fx, bool named, double opening,
+                                            const double* closing, std::size_t closes);
+    order_action::OrderFee order_fee(const BacktestEngine& engine, const execution::Fill& fill) const {
+        return order_fee(engine, ticket, fill.price, fx, fill.commission_account.has_value(), opening,
+                         closing_quantities.data(), closing_quantities.size());
+    }
 
     void prepare(const BacktestEngine& engine, std::size_t cuts) {
         prepare(engine, cuts, engine.cache_policy_for_run().lot_cache_bytes);
@@ -356,6 +367,7 @@ struct BacktestEngine::NativeSettlementStage::OneLot {
     double uncounted = 0.0;
     const order_machine::CutRows<order_machine::Account::Posted>* booked_cuts = nullptr;
     double after_fees = 0.0;
+    const order_machine::Account* booked_by = nullptr;
 
     // Whether this stage takes the one pass: the test switch, then the shape.
     // The probe counts the answer.
@@ -393,8 +405,10 @@ struct BacktestEngine::NativeSettlementStage::OneLot {
 
 private:
     static void count(internal::SettlementEntry entry, bool fused) noexcept;
+    // `named`: the program has named the fee of its question.
     TradeLedger::Numbers close_row(const BacktestEngine& engine, const detail::FillView& fill,
-                                   const execution::PhysicalExecutionContext& context) const;
+                                   const execution::PhysicalExecutionContext& context,
+                                   bool named = false) const;
     execution::Status prepare(const BacktestEngine& engine) const;
     // settle() behind its closed row, which the ledger reads where it stands.
     execution::Result book(BacktestEngine& engine, const detail::FillView& fill,

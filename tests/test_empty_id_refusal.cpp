@@ -66,16 +66,23 @@ struct Probe final : Host {
 
 struct ExitRow {
     const char* name;
-    int units;
+    int units;             // held when the exit is called
+    bool stops;            // the exit stops the run
+    bool waits = false;    // the exit comes right behind its entry, which still waits
+    const char* of = "L";  // the entry that the exit names
 };
 
 constexpr ExitRow exits[] = {
     // Recorded on TradingView (P15 reading).
-    {"exit_flat", 0},
+    {"exit_flat", 0, false},
     // Recorded on TradingView (P15 reading).
-    {"exit_long", 1},
+    {"exit_long", 1, true},
     // Recorded on TradingView (P15 reading).
-    {"exit_short", -1},
+    {"exit_short", -1, true},
+    // Recorded on TradingView (eix1): nothing is held, and the entry that the exit names waits.
+    {"exit_waiting", 0, true, true},
+    // Recorded on TradingView (eix2): a lot is open, but nothing of the name that the exit gives.
+    {"exit_other", 1, false, false, "M"},
 };
 
 struct ExitProbe final : Host {
@@ -88,40 +95,44 @@ struct ExitProbe final : Host {
             strategy_entry("L", row.units > 0);
             return;
         }
-        if (last_bar != (row.units == 0 ? 0 : 1)) return;
+        if (last_bar != exit_bar()) return;
+        if (row.waits) strategy_entry("L", true);
         before = live_position_size();
         pending = pending_order_count();
         prior_fills = fills.size();
-        strategy_exit("", "L", 105, 95);
+        strategy_exit("", row.of, 105, 95);
         returned = true;
     }
+
+    int exit_bar() const { return row.units == 0 ? 0 : 1; }
 
     bool check() {
         const Bar bars[] = {flat(0, 100), flat(1, 100)};
         run(bars, 2, "1", "1");
         const std::size_t lots = row.units == 0 ? 0 : 1;
-        if (before != row.units || pending != 0 || prior_fills != lots) {
+        if (before != row.units || pending != row.waits || prior_fills != lots) {
             std::cerr << "NOT COMPARED " << row.name << ": position before exit " << before
-                      << '/' << row.units << ", pending " << pending << "/0, fills "
+                      << '/' << row.units << ", pending " << pending << '/' << row.waits << ", fills "
                       << prior_fills << '/' << lots << ", error '" << last_error() << "'\n";
             return false;
         }
         const std::string code = pineforge::run_failure_code_of(*this);
         const std::string args = pineforge::run_failure_args_of(*this);
-        const bool outcome = row.units == 0
+        const bool outcome = !row.stops
             ? returned && last_run_status() == 0 && native_state().kind == NativeLifecycleKind::Completed
                 && last_error().empty() && code.empty() && args.empty()
             : !returned && last_run_status() == 1 && native_state().kind == NativeLifecycleKind::Failed
                 && code == "pine_invalid_argument"
                 && args == R"({"argument":"RE10130","function":"strategy.exit","rule":"unsupported_combination"})";
-        if (outcome && callbacks == 2 && last_bar == 1 && fills.size() == prior_fills
-            && closed_trade_count() == 0 && pending_order_count() == 0
+        const int last = row.stops ? exit_bar() : 1;
+        if (outcome && callbacks == last + 1 && last_bar == last && fills.size() == prior_fills
+            && closed_trade_count() == 0 && (row.waits || pending_order_count() == 0)
             && live_position_size() == row.units && physical_position().lot_count == lots
             && (!lots || (open_trade_entry_id(0) == "L" && open_trade_size(0) == row.units)))
             return true;
-        std::cerr << "FAIL " << row.name << ": expected " << (lots ? "RE10130" : "completion")
-                  << ", got '" << code << "' " << args << ", callbacks " << callbacks
-                  << "/2, fills " << fills.size() << '/' << prior_fills << ", position "
+        std::cerr << "FAIL " << row.name << ": expected " << (row.stops ? "RE10130" : "completion")
+                  << ", got '" << code << "' " << args << ", callbacks " << callbacks << '/' << last + 1
+                  << ", fills " << fills.size() << '/' << prior_fills << ", position "
                   << live_position_size() << '/' << row.units << ", closed " << closed_trade_count()
                   << "/0, pending " << pending_order_count() << "/0, error '" << last_error() << "'\n";
         return false;
@@ -142,7 +153,7 @@ int main(int argc, char** argv) {
         for (const auto& row : exits)
             if (std::string_view(argv[1]) == row.name) return ExitProbe(row).check() ? 0 : 1;
     }
-    std::cerr << "NOT COMPARED: expected one of entry, order, exit_flat, exit_long, exit_short; got "
+    std::cerr << "NOT COMPARED: expected one of entry, order, exit_flat, exit_long, exit_short, exit_waiting, exit_other; got "
               << (argc == 2 ? argv[1] : "wrong argument count") << '\n';
     return 2;
 }

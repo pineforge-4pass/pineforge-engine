@@ -31,7 +31,11 @@ struct Script final : source::PineStrategyHost {
         source::PineStrategyConfig config;
         config.calc_on_every_history_tick = history_ticks;
         configure_pine_strategy(config);
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
         set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
     }
 
     int calculations = 0;

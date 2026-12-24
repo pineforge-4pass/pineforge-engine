@@ -24,14 +24,12 @@ Set `struct_size=sizeof(pf_scratch_tables_v1)`, `version=1`, and `reserved=0`.
 The targeted ABI size is 104 bytes, with the first maximum at byte 16.
 The setter copies the values and retains no pointer into a ctypes temporary.
 
-`K` counts distinct ever-stored keys across the single-key and exact-pair
-domains; `B` counts their total stored key bytes, including embedded NULs and
-both pair components. Erasure does not reclaim this historical budget.
-`U/B_U` cover historical cohort IDs and their bytes; `V/B_V` cover exit-rank
-IDs and bytes, with `V<=27`; `R` covers rooted replacement successors,
-including internally generated replacements. The q store is being removed:
-its descriptor fields remain for compatibility, and the default sets both to
-zero. No descriptor field is a measured occupancy or a live-book count.
+A run writes only the rows that `R` counts: rooted replacement successors,
+including internally generated replacements. The tables of the other fields
+are removed. Those fields remain for compatibility, and a host leaves them at
+zero: the slab still reserves the bytes that `K_e`, `B_e`, `K_c`, `B_c`, `V`
+(at most 27) and `B_V` declare. No descriptor field is a measured occupancy or
+a live-book count.
 
 The return value is 0 on success, -1 for a null handle or invalid
 size/version/backend/reserved/V, -2 during a stream, or -3 during a batch
@@ -47,10 +45,8 @@ this default. Layout arithmetic must fit `uint64_t`, `size_t` and `off_t`
 before allocation; actual allocation failure remains `out_of_memory`.
 
 Use #strategy_set_scratch_live_order_ids_limit_v1 on an idle handle to set
-a separate maximum for simultaneously active Pine order IDs. Zero (the
-default on a new handle) removes this limit; the historical `U/B_U` budgets
-and the 64-byte limit on each cohort ID still apply. A positive value
-counts each active ID once; closing or cancelling the last order or exposure
+a maximum for simultaneously active Pine order IDs. Zero (the default on a
+new handle) removes this limit. A positive value counts each active ID once; closing or cancelling the last order or exposure
 for that ID frees its live slot. The setting applies at each bounded-memory
 begin on the handle until changed, and disk scratch ignores it. It does not
 resize the slab or change the v1 scratch-table descriptor. A finite live-ID
@@ -65,13 +61,11 @@ not measured bounds**, and do not prove that an arbitrary strategy fits.
 The Python host mirrors this tier explicitly, so its fresh-handle wiring does
 not depend on the engine's all-zero expansion.
 
+A run writes only the roots, so only they take room.
+
 | Maximum | P0 value |
 | --- | ---: |
-| `K_q`, `B_q` | 0, 0 (q removed) |
-| `K_e`, `B_e` | 262,144 keys, 25,165,824 key bytes |
-| `K_c`, `B_c` | 32,768 keys, 4,227,072 key bytes |
-| `U`, `B_U` | 65,536 IDs, 4,194,304 ID bytes |
-| `V`, `B_V` | 27 IDs, 6,912 ID bytes |
+| `K_q`, `B_q`, `K_e`, `B_e`, `K_c`, `B_c`, `U`, `B_U`, `V`, `B_V` | 0 (tables removed) |
 | `R` for a finite batch | `2*bars`, with checked multiplication |
 | `R` without a declared stream lifetime bar count | 65,536 |
 
@@ -82,56 +76,42 @@ lifetime bar count: even with warmup bars, the all-zero stream
 default is 65,536. A caller with a finite stream envelope supplies an explicit
 manifest for the whole admitted lifetime.
 
-The key/byte choices split a 64 MiB budget (65,536 IDs of up to 64 bytes) and
-refuse a single ID longer than 64 bytes before any store mutation; they are
-otherwise aggregate descriptor limits. Two roots per input bar is an allowance, not an
-orders-per-bar bound. Repeated intrabar replacements or loops can exhaust it.
-For larger permitted workloads, the host must admit a larger representable
-manifest before execution and charge the corresponding memory.
+Two roots per input bar is an allowance, not an orders-per-bar bound. Repeated
+intrabar replacements or loops can exhaust it. For larger permitted workloads,
+the host must admit a larger representable manifest before execution and charge
+the corresponding memory.
 
 ### Hand arithmetic (4096-byte pages)
 
 Define `Q(0)=0`; for positive K, `Q(K)=pow2ceil(max(64,2*K))`.
-Data bytes are `40*K+B`, index bytes `16*Q(K)`, cohort bytes
-`1+96*U+B_U`, rank bytes `1+60*V+B_V`, and root bytes `16*R`.
-Empty cohort/rank populations reserve zero. Round each region separately:
-`page(x)=4096*ceil(x/4096)`, `page(0)=0`; the slab is at least one page.
+Data bytes are `40*K+B`, index bytes `16*Q(K)`, rank bytes `1+60*V+B_V`,
+and root bytes `16*R`. An empty rank population reserves zero. Round each
+region separately: `page(x)=4096*ceil(x/4096)`, `page(0)=0`; the slab is at
+least one page.
 
-| Region | Unrounded P0 bytes | Pages |
-| --- | ---: | ---: |
-| Sequence data / index (q) | 0 / 0 | 0 / 0 |
-| Erased data (e) | `40*262144+25165824 = 35,651,584` | 8,704 |
-| Erased index (e) | `16*524288 = 8,388,608` | 2,048 |
-| Consumed data (c) | `40*32768+4227072 = 5,537,792` | 1,352 |
-| Consumed index (c) | `16*65536 = 1,048,576` | 256 |
-| Cohorts | `1+96*65536+4194304 = 10,485,761` | 2,561 |
-| Exit rank | `1+60*27+6912 = 8,533` | 3 |
-| Successor roots | `16*(2*bars) = 32*bars` | `ceil(bars/128)` |
-
-The fixed portion is `8704+2048+1352+256+2561+3 = 14924` pages, or 61,128,704
+Under the default the roots are the only region: `16*(2*bars) = 32*bars`
 bytes. The following totals are hand-derived policy reservations, not an
 allocation/RSS measurement:
 
-| Input bars | Root bytes | Root pages | Total slab pages | Slab bytes |
-| ---: | ---: | ---: | ---: | ---: |
-| 1,000 | 32,000 | 8 | 14,932 | 61,161,472 |
-| 100,000 | 3,200,000 | 782 | 15,706 | 64,331,776 |
-| 1,000,000 | 32,000,000 | 7,813 | 22,737 | 93,130,752 |
-| 100,000,000 | 3,200,000,000 | 781,250 | 796,174 | 3,261,128,704 |
+| Input bars | Root bytes | Slab pages | Slab bytes |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 32,000 | 8 | 32,768 |
+| 100,000 | 3,200,000 | 782 | 3,203,072 |
+| 1,000,000 | 32,000,000 | 7,813 | 32,002,048 |
+| 100,000,000 | 3,200,000,000 | 781,250 | 3,200,000,000 |
 
-The stream tier reserves 1,048,576 root bytes (256 pages), for a total of
-15,180 pages / 62,177,280 bytes. Region descriptors, shared-owner metadata,
-the existing 1,024-byte root tail, live rows/strings, allocator overhead,
-OHLCV, strategy heap and reports are additional. Page padding is not extra
-admitted capacity. Concurrent HPO trials charge the sum of their slabs;
+The stream tier reserves 1,048,576 root bytes (256 pages). Region descriptors,
+shared-owner metadata, the existing 1,024-byte root tail, live rows/strings,
+allocator overhead, OHLCV, strategy heap and reports are additional. Page
+padding is not extra admitted capacity. Concurrent HPO trials charge the sum of their slabs;
 retiring readers can keep a preceding slab alive too.
 
 ## Native request journal residency
 
 The native core's unbound request journal holds up to 2,048 events in memory
-in 32-event chunks (`kMaxResident`, `src/native_order.cpp:2236-2238`).
+in 32-event chunks (`kMaxResident`, `src/native_order.cpp:1993-1995`).
 If an append would exceed the cap, `make_room` spills the oldest events
-until the append fits or none remain (`src/native_order.cpp:2617-2625`), even
+until the append fits or none remain (`src/native_order.cpp:2730-2738`), even
 within one bar when that bar exceeds the cap before retirement. Each transfer
 carries up to 32,768 bytes of events plus an 8-byte seal. A larger event
 occupies one page spanning multiple transfers. The decoded cache has four slots.
@@ -139,7 +119,7 @@ The bound `CommandScratchStore` codec instead uses its configured workspace.
 Its owning diagnostic decoder throws typed `out_of_memory` on allocation
 failure; the nonowning validation scan retains its `noexcept` status contract.
 
-A raw native journal append (`append_journal_record`, `src/native_order.cpp:2884`)
+A raw native journal append (`append_journal_record`, `src/native_order.cpp:3012`)
 checks each request definition's own session key and run number against the
 destination. A replacement must match in both definition slots. The check
 applies to the caller's input and to the bytes staged for commit. A mismatch
@@ -262,14 +242,13 @@ and HPO drivers are in other repositories; their integration is **planned**.
 Capacity resources are `layout`, `sequence_data`, `sequence_index`,
 `erased_data`, `erased_index`, `consumed_data`, `consumed_index`, `cohort`,
 `exit_rank`, `successor_roots`, `cohort_ids_total`, and `cohort_orders_live`.
-q names remain in the wire vocabulary. `cohort_ids_total` identifies the
-historical distinct-ID count or aggregate ID-byte budget (`U/B_U`, default
-65,536 IDs / 4,194,304 bytes); `cohort_orders_live` identifies a breach of an
-explicit live-ID limit. `cohort` remains for the 64-byte single-ID refusal,
-generic cohort-region capacity and a nonzero generic Store live-object policy.
+The names of the removed tables (q, erased, consumed, `exit_rank` and
+`cohort_ids_total`) remain in the wire vocabulary; a run no longer reports
+them. `cohort_orders_live` identifies a breach of an explicit live-ID limit.
+`cohort` remains for a nonzero generic Store live-object policy.
 The former capped default is now 0 (unbounded); native Store limits are exact, and finite refusals omit the approved-maximum clause.
 The parameter is native-embedder/tests only; scripts need recompilation with new headers for the default.
-The slab region and `report_sink_failed`'s `store=cohort` retain their existing identities.
+`report_sink_failed`'s `store=cohort` retains its existing identity.
 The implemented bounded-memory checks cover the entire operation's count and
 byte workset before its first semantic mutation, with no grow/rehash/fallback.
 Physical allocator failure stays `out_of_memory`; it is not relabeled as a
@@ -341,4 +320,4 @@ this coverage; it does not certify their jailed execution or storage bounds.
 
 Release wording for implemented bounded-memory tables; remote disk/RAM identity and jailed proof remain pending:
 
-> Scratch tables use a single allocation before the run, with enforced count and byte capacities and typed failure on exhaustion. Historical distinct IDs, ID pairs, consumed-exit combinations and replacement successors consume that budget; the default replacement reserve depends on input-bar count. This is not a guarantee that only OHLCV memory scales.
+> Scratch tables use a single allocation before the run, with an enforced capacity and typed failure on exhaustion. Replacement successors consume that budget; the default replacement reserve depends on input-bar count. This is not a guarantee that only OHLCV memory scales.

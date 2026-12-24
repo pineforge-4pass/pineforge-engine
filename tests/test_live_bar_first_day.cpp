@@ -158,8 +158,17 @@ const std::vector<Row> rows{
 
     {"a week that begins with trading on a day off", by_day, "W", {20010115},
      {at(2001, 1, 8), at(2001, 1, 15), at(2001, 1, 22), at(2001, 1, 29)}},
+    // The page's sentence below: the trading on the 12th belongs to Monday the 15th, and the
+    // trading on the 31st to the 1st of February.
+    {"a week that begins with trading on Friday, a day off", by_day, "W", {20010112},
+     {at(2001, 1, 8), at(2001, 1, 12), at(2001, 1, 22), at(2001, 1, 29)}},
+    {"a month that begins with trading on a day off before it", by_day, "M", {20010131},
+     {at(2001, 1, 1), at(2001, 1, 31), at(2001, 3, 1), at(2001, 4, 2)}},
+    // expectation corrected: a bar for the 10th and one for the 11th -> one bar for both, because
+    // docs/pages/timeframes.md says: "Trading on any other date that is off belongs to the next
+    // trading date." The bar of the 12th comes behind it.
     {"trading on a day off", by_day, "D", {20010110},
-     {at(2001, 1, 8), at(2001, 1, 9), at(2001, 1, 10), at(2001, 1, 11), at(2001, 1, 12)}},
+     {at(2001, 1, 8), at(2001, 1, 9), at(2001, 1, 10), at(2001, 1, 12), at(2001, 1, 15)}},
     {"weeks with their first trade on Wednesday", by_day, "W", {},
      {at(2001, 1, 8), at(2001, 1, 15), at(2001, 1, 22), at(2001, 1, 29)}, {}, 2 * 1440 * minute},
     {"a month that begins on a Sunday", by_day, "M", {},

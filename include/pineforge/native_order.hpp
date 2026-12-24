@@ -47,12 +47,16 @@ struct NativeWindowStats {
     NativeWindowPeak event_export;
     NativeWindowPeak working_snapshot, lot_snapshot, owner_handles;
     NativeWindowPeak seeds, due, provenance;
-    NativeWindowPeak named, all, candidates;
+    NativeWindowPeak named, all;
     NativeWindowPeak series, feeds, projection, ranges, warnings;
     std::size_t span_rows = 0;
     std::size_t book_transfer = 0;
 };
 struct ReadThroughCacheStats;
+// The value of a member that nobody gives one. An object made from braces is cleared whole
+// before it is written if some of its members are constants. The answer of a function is none.
+template<class Member, class Value = Member>
+inline Member by_default() noexcept { return Value{}; }
 }
 // The matcher (src/native_execution_consumer.hpp) is declared in the engine
 // epoch, as run_failure.hpp and execution_consumer.hpp declare epoch classes,
@@ -271,9 +275,9 @@ struct TrailTicks {
 /// the stop, it rides the best price: a price there leaves it alone, the first one beyond trades.
 /// The call refuses an offset below 0 or a nonfinite one with InvalidTrigger. A trail only closes,
 /// and is one for all its lots.
-/// arm_price absent means the trail is already armed and starts at the first price after its
-/// call, a child at the price where its owner trades, whatever that fill books. Under a
-/// FromOwnerFill anchor it means the owner's fill supplies the threshold: absent is the
+/// arm_price absent means the trail is already armed and starts at the first price after its call, a
+/// child at the price where its owner trades, or at the booked one (NativeOrderRules::trail_counts_call).
+/// Under a FromOwnerFill anchor it means the owner's fill supplies the threshold: absent is the
 /// anchored spelling, 0.0 is the equivalent placeholder kept legal for hosts that already
 /// write it, and any other written level is refused because the arm would overwrite it.
 ///
@@ -478,9 +482,10 @@ private:
 /// Freeze and canonicalize a same-run, unique stream. Uses bounded workspace
 /// and an exclusive unlinked file; failure leaves out unchanged (an allocation
 /// failure throws typed out_of_memory). Only creation of the fixed-size owner allocates.
+/// An empty directory leaves the file where TMPDIR points.
 detail::ScratchStatus freeze_openings(
     const RunIdentity&, const OpeningReadback&,
-    std::shared_ptr<const OpeningReadback>& out);
+    std::shared_ptr<const OpeningReadback>& out, const std::string& directory = {});
 
 std::uint64_t opening_count(const std::vector<RequestHandle>&,
                            const OpeningReadback*) noexcept;
@@ -540,24 +545,24 @@ struct Request {
     OrderIntent intent{};
     std::string label{};
     std::string comment{};
-    Trigger trigger = Market{};
-    Capacity capacity = ImmediateRemaining{};
-    Owner owner = Independent{};
-    Group group = NoGroup{};
-    TriggerAnchor anchor = Absolute{};
+    Trigger trigger = detail::by_default<Trigger, Market>();
+    Capacity capacity = detail::by_default<Capacity, ImmediateRemaining>();
+    Owner owner = detail::by_default<Owner, Independent>();
+    Group group = detail::by_default<Group, NoGroup>();
+    TriggerAnchor anchor = detail::by_default<TriggerAnchor, Absolute>();
     // Lower market priorities run first across sides. Equal priorities
     // (including the default zeros) go by batch.
     struct FillPointPriority {
         std::uint64_t open = 0; // in the round of an opening
         std::uint64_t path = 0; // in every other round
-    } fill_priority{};
+    } fill_priority = detail::by_default<FillPointPriority>();
     /// Host call number for attribution. The live queue breaks ties.
-    std::uint64_t call_ordinal = 0;
+    std::uint64_t call_ordinal = detail::by_default<std::uint64_t>();
     /// Orders with the same number are one batch: they have their turn
     /// together, the lowest number first. Zero: a batch of its own, with the
     /// number of its call. A later order joins it by naming that number, the
     /// event_ordinal of the submit or the replace.
-    std::uint64_t batch = 0;
+    std::uint64_t batch = detail::by_default<std::uint64_t>();
 
     /// Its place in a group, or null.
     const Member* group_member() const noexcept { return std::get_if<Member>(&group); }
@@ -908,7 +913,7 @@ enum class RequestRejectReason : std::uint8_t {
     InvalidQuantityBasis = 5,
     InvalidGroup = 6,
     /// An opening whose size or money is asked at the call (NativeOrderRules::money_at_call) is not
-    /// admitted there, or a risk limit stops every call (NativeOrderRules::risk_limits_stop_calls).
+    /// admitted there, or a risk limit stops the call (NativeOrderRules::risk_limits_stop_calls).
     PlacementAdmission = 7,
 };
 
@@ -1551,7 +1556,6 @@ struct ExecutionProposal {
     /// The membership that authorized this match. The fill receipt reports
     /// the lots the close order settles against.
     ExecutionScope scope = execution::Book{};
-    PositionIdentity pre_fill = PositionFlat{};
     double inspected_closed_units = 0.0;
     double inspected_opened_units = 0.0;
     double inspected_current_ticket = 0.0;
@@ -1662,12 +1666,6 @@ private:
     std::size_t count_ = 0;
 };
 
-struct CohortRoster {
-    CohortHandle handle{};
-    /// Canonical origin handles in increasing incarnation order.
-    std::vector<RequestHandle> origins;
-};
-
 enum class CohortReceiptOperation : std::uint8_t { Add = 0, Remove = 1 };
 enum class CohortReceiptStatus : std::uint8_t {
     Applied = 0,
@@ -1727,7 +1725,6 @@ enum class TailWindowKind { successor_roots, receipts, chain_segments };
 
 class WorkingRequestCore {
 public:
-    class CohortView;
     class JournalView;
     class LiveView;
     explicit WorkingRequestCore(RunIdentity identity);
@@ -1809,19 +1806,13 @@ public:
     std::size_t retire_history(uint64_t through_ordinal);
     /// The ordinal of the newest retired event, 0 while none is.
     uint64_t retired_through() const noexcept { return retired_through_; }
-    /// Logical roster sequence in allocation order, including empty rosters
-    /// whose members have been removed. Empty rows are synthesized from
-    /// the dense handle sequence. Each row owns its list of members.
-    CohortView cohorts() const noexcept;
     /// Borrow one ordered member range until the next cohort edit.
     CohortOrigins cohort_origins(CohortHandle handle) const;
-    /// The retained cohort-receipt window, in command order. Its absolute
-    /// positions are [cohort_receipt_base(), cohort_receipt_count()). A
-    /// standalone core retains all rows until its reader retires them; the
-    /// Window consumer retires each row after folding it into its digest.
-    /// The caller owns the list. Use the view to read scratch one row
-    /// at a time and handle read failures.
-    std::vector<CohortReceipt> cohort_receipts() const noexcept;
+    /// The retained cohort-receipt window, in command order, read one row at a
+    /// time. Its absolute positions are [cohort_receipt_base(),
+    /// cohort_receipt_count()). A standalone core retains all rows until its
+    /// reader retires them; the Window consumer retires each row after folding
+    /// it into its digest.
     class CohortReceiptView {
     public:
         struct const_iterator {
@@ -1923,6 +1914,12 @@ public:
     std::shared_ptr<const LiveRequest> hold_live(const RequestHandle& handle) const;
     /// hold_live for the run's own steps, as look_up is find_live for them.
     std::shared_ptr<const LiveRequest> look_up_held(const RequestHandle& handle) const;
+    /// The same for an order of this run by its number. Mostly it is in memory.
+    std::shared_ptr<const LiveRequest> look_up_held(uint64_t incarnation) const {
+        const LiveRequest* const row = live_.find(incarnation);
+        return row ? std::shared_ptr<const LiveRequest>(std::shared_ptr<const LiveRequest>(), row)
+                   : look_up_spilled(incarnation);
+    }
     /// Where a working request stands in the book (LiveRequest::priority), 0 for one that
     /// has ended. No spilled row is read back for it.
     uint64_t place_in_book(const RequestHandle& handle) const;
@@ -1959,6 +1956,7 @@ public:
         std::uint64_t texts = 0;    // labels and comments written into a definition
         std::uint64_t whole = 0;    // definitions that got all words of a call
         std::uint64_t places = 0;   // definitions that got a place of their own
+        std::uint64_t checked = 0;  // calls whose words were checked one by one
     };
     CallWork call_work() const noexcept;
     const CommandEvent* event_at(const EventId& id) const;
@@ -2025,7 +2023,8 @@ public:
                                               uint64_t& next_timeline_ordinal);
     /// The order machine has found that the order may trade at this price and that the price has
     /// reached its level. Neither is asked again.
-    /// `buys` says of a close on a roster whether it buys; any other order says so itself.
+    /// `buys` says of a close whether it buys now. Without it the side of its call counts. Any other
+    /// order says so itself.
     /// `grid` carries the run's activation grid (ActivationGrid); the default is the raw
     /// rule, so every existing caller keeps its meaning.
     Preparation<Installed> apply_trigger(const RequestHandle& target,
@@ -2075,6 +2074,17 @@ public:
                                      const RequestHandle& child,
                                      std::optional<double> units,
                                      std::optional<double> level,
+                                     uint64_t& next_timeline_ordinal) {
+        auto row = look_up_held(child);
+        if (!row) return NoChange{NoChangeReason::NotWorking};
+        return arm_child(fill, row, units, level, next_timeline_ordinal);
+    }
+    /// The same for a child as the caller has just looked it up. Afterwards `child` is the row
+    /// that stands in the book.
+    Preparation<Installed> arm_child(const ExecutionAppliedEvent& fill,
+                                     std::shared_ptr<const LiveRequest>& child,
+                                     std::optional<double> units,
+                                     std::optional<double> level,
                                      uint64_t& next_timeline_ordinal);
     /// Ends a child that waits for its parent, or a close whose lots are gone. `cause` is
     /// the event that ended the parent or took the lots.
@@ -2086,12 +2096,10 @@ public:
                                   uint64_t& next_timeline_ordinal);
 
     /// The side on which a request trades, where the journal knows it: the one that it
-    /// names, or the one against the position that it is bound to.
+    /// names, or the one against the position that it is bound to, as that was then.
     static std::optional<Side> known_side(const LiveRequest& live) noexcept;
-    /// Copy populated rosters in handle order. Walks use cohort_lookup.
-    std::map<std::uint64_t, CohortRoster> nonempty_cohorts() const noexcept;
-    /// Walk every handle, including empty ones, without copying its members.
-    /// Lookup by key accepts only populated handles.
+    /// Every handle in the order in which it was given, including empty ones, each with
+    /// its members, which are read and not copied.
     class CohortLookup {
     public:
         struct Row {
@@ -2120,7 +2128,6 @@ public:
         std::size_t size() const noexcept { return core_->next_cohort_handle_ - 1; }
         const_iterator begin() const noexcept { return {core_, 1}; }
         const_iterator end() const noexcept { return {core_, core_->next_cohort_handle_}; }
-        Row at(std::uint64_t handle) const;
     private:
         friend class WorkingRequestCore;
         explicit CohortLookup(const WorkingRequestCore* core) : core_(core) {}
@@ -2196,12 +2203,15 @@ private:
                                                    const CommandContext&, uint64_t ordinal,
                                                    RequestRejectReason);
     EventRange refuse_target(TargetKind, RequestHandle&& target, uint64_t ordinal);
-    // apply_price() for an order whose last call was such a one as well: this call is written
-    // over that one, unless somebody needs its words. The time is that of a CommandContext.
-    // Answers the number of its event. 0: nothing has happened, and apply_price() has the call.
-    uint64_t move_price(TargetKind, std::size_t live_index, double price, int64_t decision_time_ms,
-                        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal);
-    // Another price for the order that working_target() has found. It keeps its handle, whom
+    // Finds the order for apply_price(), which has the call if this answers 0: nothing has
+    // happened then. An order whose last call was such a one as well gets its price here, and
+    // this call is written over that one, unless somebody needs its words. The answer is the
+    // number of its event. The caller has asked due() already, and the time is that of a
+    // CommandContext.
+    uint64_t move_price(const RequestHandle&, TargetKind&, std::size_t& live_index, double price,
+                        int64_t decision_time_ms, uint64_t& next_order_incarnation,
+                        uint64_t& next_timeline_ordinal);
+    // Another price for the order that move_price() has found. It keeps its handle, whom
     // it belongs to, what is left of it and what its group has taken; a price that has met it
     // counts no more. Refused is a price that is no number, and an order without one price of
     // its own. The context is that of the call; no size and no lot of it is read.
@@ -2223,6 +2233,17 @@ private:
                            const ReplaceOptions&);
     // An accepted definition that nobody else has yet, so it can still be written.
     using NewDefinition = std::shared_ptr<RequestDefinition>;
+    // apply_submit() for an order at market for itself (native_matching::alone_at_market), whose
+    // units have been counted already, with their sign. Then nothing is left to be asked of it.
+    // The time of the call and the size as asked for are those of a CommandContext. Answers the
+    // number of its event.
+    uint64_t apply_alone(const Request&, double units, double asked_units, CommandSurface,
+                         int64_t decision_time_ms, uint64_t& next_order_incarnation,
+                         uint64_t& next_timeline_ordinal);
+    // The event of a new order that has its numbers, and its row, which `row` makes of the
+    // definition.
+    template <class Row>
+    inline EventRange accept(NewDefinition&&, CommandSurface, const Row& row);
     // Puts one in the place of a living order's. `begin` writes the rest of the row, which is
     // the last one behind this. Without a new one the order keeps its own, and this call is
     // written `over` it.
@@ -2323,6 +2344,9 @@ private:
     /// seal_direct, so this cannot throw. A re-price that kept its handle issued
     /// none: the number it took is its priority, and its chain is unchanged.
     void index_committed(const RequestDefinition& issued) noexcept;
+    /// The incarnation alone. Answers the newest one before it.
+    uint64_t note_issued(uint64_t incarnation) noexcept;
+    void begin_issued(uint64_t incarnation) noexcept;
     /// The head of every live deferred group-adjustment chain: the lowest
     /// ordinal retire_history must keep, or nullopt when no chain is live.
     std::optional<uint64_t> pending_chain_floor() const;
@@ -2391,9 +2415,11 @@ private:
     void append_made(uint64_t ordinal, const Make& make);
     // An accepted or replaced order and the binding of a close mostly only leave a note of
     // their row. Whoever reads such a row, and whatever takes a definition from an order
-    // without a note or a last event to keep it, makes the events first.
+    // without a note or a last event to keep it, makes the events first. So does a fill that
+    // ends its order (book_fill), with the order's definition in its note.
     void append_note(std::size_t kind, uint64_t ordinal, uint64_t order, DefinitionRef&& before,
                      CommandSurface surface) noexcept;
+    void write_accepted(const NewDefinition&, uint64_t ordinal, CommandSurface);
     void append_replaced(LiveRequest& live, const NewDefinition& next, uint64_t ordinal,
                          CommandSurface surface);
     void write_replaced(LiveRequest& live, const NewDefinition& next, uint64_t ordinal,
@@ -2403,28 +2429,28 @@ private:
     template <class Event>
     Installed end_direct(std::size_t live_index, Event&& event);
     // An ExecutionProposal for a caller that has its parts already: they are read where they
-    // stand, and the receipt takes the scope over.
+    // stand, and the receipt takes the scope over. What traded is what the settlement says.
     struct FillProposal {
         const MatchCursor& cursor;
         const ExecutionPlan& physical_action;
         ExecutionScope& scope;
         double raw_price;
         double resolved_price;
-        double inspected_closed_units;
-        double inspected_opened_units;
-        double inspected_current_ticket;
         bool counts_lots; // the book had a count in the declared step
         bool spent;       // the order ends where a lot ends, whatever its own count says
         int64_t waits;    // the steps that wait for the next lots of a roster
+        bool read;        // somebody reads the receipt right behind the fill
     };
     // apply_execution in two halves, for a caller that holds the order. Ahead of the trade
     // the order comes into the book and the journal makes room for the receipt, so nothing
-    // fails for want of room behind it. Nobody writes into the core between the two.
+    // fails for want of room behind it. In between a trail can start that the trade has given its
+    // units, and the receipt keeps its room beside that row. A fill issues no number and leaves
+    // no group receipt.
     void make_room_for_fill(HeldRow& row);
-    InstallResult book_fill(HeldRow& row,
-                            const FillProposal& proposal,
-                            const CommittedExecutionFacts& facts,
-                            uint64_t next_timeline_ordinal);
+    void book_fill(HeldRow& row,
+                   const FillProposal& proposal,
+                   const CommittedExecutionFacts& facts,
+                   uint64_t next_timeline_ordinal);
 
     // The journal, group-effect keys and long chains' id lists keep a fixed
     // resident part and spill the rest to run-owned scratch on demand. The
@@ -2457,7 +2483,8 @@ private:
     bool promote_book_row(uint64_t incarnation, std::size_t* index);
     const LiveRequest* spilled_row(uint64_t incarnation) const;
     std::shared_ptr<LiveRequest> spilled_held(uint64_t incarnation) const;
-    const LiveRequest* find_resident(const RequestHandle& handle) const noexcept;
+    // The same for a number that is not in memory. Mostly nothing is spilled.
+    std::shared_ptr<const LiveRequest> look_up_spilled(uint64_t incarnation) const;
     // Somebody outside the run can have each definition that stands now. A later call leaves
     // such a one as it is and gives its order another.
     void shows() const noexcept;
@@ -2465,6 +2492,11 @@ private:
     // compare, and nobody outside sees what that looks up.
     uint64_t shown() const noexcept;
     void shown(uint64_t newest) const noexcept;
+    // Behind the end of a run several threads can read it. So no reader has anything left to
+    // write then: its last events are made, and all of them count as read and shown.
+    void leave_to_readers() const noexcept;
+    // The fill in this row of the journal, for the run's own steps. Nobody outside gets to see it.
+    const ExecutionAppliedEvent& look_up_fill(std::size_t absolute) const;
     BookCursor book_begin() const;
     bool book_done(const BookCursor& cursor) const noexcept;
     bool book_next_spilled(const BookCursor& cursor) const noexcept;
@@ -2526,6 +2558,7 @@ private:
     void reserve_successor_root();
     // `newest` is the last number that was issued before this order.
     void index_successor_root(const RequestDefinition& issued, uint64_t newest) noexcept;
+    void end_successor_turn(uint64_t newest) noexcept;
     std::optional<uint64_t> successor_root(uint64_t incarnation) const;
     // Only the last range can grow. A number spent on priority leaves a gap.
     IssuedView::value_type issued_open_{};
@@ -2538,7 +2571,6 @@ private:
     std::shared_ptr<ReceiptStore> receipt_store_;
     std::uint64_t next_cohort_handle_ = 1;
     friend class CohortOrigins;
-    CohortRoster cohort_roster(CohortHandle handle) const;
     void edit_cohort(CohortHandle handle, RequestHandle root, CohortReceiptOperation operation);
     // The directory and its vectors share one allowance. Once they spill,
     // the journal's ordered table holds both the counts and the members.
@@ -2552,59 +2584,6 @@ private:
     // Storage cursor only: the consumer hashes the lifetime count and every
     // receipt, independently of how many of their rows have been retired.
     std::size_t cohort_receipts_base_ = 0;
-};
-
-// Repeated dereferences share the same row until the iterator advances.
-// An indexed read returns a row that outlives the view.
-class WorkingRequestCore::CohortView {
-public:
-    class const_iterator {
-    public:
-        using iterator_category = std::input_iterator_tag;
-        using value_type = CohortRoster;
-        using difference_type = std::ptrdiff_t;
-        using pointer = const CohortRoster*;
-        using reference = const CohortRoster&;
-
-        const_iterator() noexcept = default;
-        reference operator*() const noexcept;
-        pointer operator->() const noexcept { return &**this; }
-        const_iterator& operator++() noexcept { ++index_; return *this; }
-        const_iterator operator++(int) {
-            auto previous = *this;
-            ++*this;
-            return previous;
-        }
-        friend bool operator==(const const_iterator& left, const const_iterator& right) noexcept {
-            return left.core_ == right.core_ && left.index_ == right.index_;
-        }
-        friend bool operator!=(const const_iterator& left, const const_iterator& right) noexcept {
-            return !(left == right);
-        }
-
-    private:
-        friend class CohortView;
-        const_iterator(const WorkingRequestCore* core, std::size_t index) noexcept
-            : core_(core), index_(index) {}
-        const WorkingRequestCore* core_ = nullptr;
-        std::size_t index_ = 0;
-        mutable CohortRoster row_{};
-    };
-
-    std::size_t size() const noexcept {
-        return static_cast<std::size_t>(core_->next_cohort_handle_ - 1);
-    }
-    bool empty() const noexcept { return size() == 0; }
-    const_iterator begin() const noexcept { return const_iterator(core_, 0); }
-    const_iterator end() const noexcept { return const_iterator(core_, size()); }
-    CohortRoster operator[](std::size_t index) const {
-        return core_->cohort_roster(CohortHandle{static_cast<std::uint64_t>(index) + 1});
-    }
-
-private:
-    friend class WorkingRequestCore;
-    explicit CohortView(const WorkingRequestCore* core) noexcept : core_(core) {}
-    const WorkingRequestCore* core_;
 };
 
 // A non-owning read view of the command journal's retained window

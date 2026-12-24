@@ -273,19 +273,12 @@ static ReadStatus freeze_openings_in_directory(
     return ReadStatus::ok;
 }
 
-static ReadStatus freeze_openings_checked(
-        const RunIdentity& run, const OpeningReadback& input,
-        std::shared_ptr<const OpeningReadback>& out, const std::string& directory) {
+ReadStatus freeze_openings(const RunIdentity& run, const OpeningReadback& input,
+                           std::shared_ptr<const OpeningReadback>& out,
+                           const std::string& directory) {
     return with_opening_failure([&] {
         return freeze_openings_in_directory(run, input, out, directory);
     });
-}
-
-ReadStatus freeze_openings(const RunIdentity& run, const OpeningReadback& input,
-                           std::shared_ptr<const OpeningReadback>& out) {
-    // Standalone readbacks use ScratchFile's TMPDIR policy. Core-owned
-    // freezes below also honor the core's explicitly configured directory.
-    return freeze_openings_checked(run, input, out, {});
 }
 
 std::uint64_t opening_count(const std::vector<RequestHandle>& owned,
@@ -304,26 +297,6 @@ ReadStatus opening_at(const std::vector<RequestHandle>& owned,
 
 namespace {
 
-template <class T>
-void reserve_n(std::vector<T>& values, std::size_t n) {
-    static_assert(std::is_nothrow_move_constructible_v<T>);
-    if (n == 0) return;
-    if (values.size() > values.max_size() - n) {
-        throw std::length_error("native working-request capacity exhausted");
-    }
-    const std::size_t required = values.size() + n;
-    if (required <= values.capacity()) return;
-    std::size_t cap = values.capacity() == 0 ? 1 : values.capacity();
-    while (cap < required) {
-        if (cap > values.max_size() / 2) {
-            cap = values.max_size();
-            break;
-        }
-        cap *= 2;
-    }
-    values.reserve(std::max(required, cap));
-}
-
 uint64_t event_ordinal(const CommandEvent& event) {
     return std::visit([](const auto& payload) { return payload.ordinal; }, event);
 }
@@ -333,6 +306,10 @@ template <class Event, std::size_t Kind = 0>
 constexpr std::size_t kind_of() noexcept {
     if constexpr (std::is_same_v<Event, std::variant_alternative_t<Kind, CommandEvent>>) return Kind;
     else return kind_of<Event, Kind + 1>();
+}
+
+uint64_t fill_reason(bool over, const std::optional<AppliedTerminalReason>& reason) noexcept {
+    return uint64_t{over} | (reason ? (static_cast<uint64_t>(*reason) + 1) << 8 : 0);
 }
 
 // The one thing an event says that leaves no trace in the book, the counters or the
@@ -345,8 +322,7 @@ uint64_t event_reason(const Event& event) noexcept {
     } else if constexpr (std::is_same_v<Event, CancelledEvent>) {
         return static_cast<uint64_t>(event.reason) | uint64_t{event.cause.has_value()} << 32;
     } else if constexpr (std::is_same_v<Event, ExecutionAppliedEvent>) {
-        const auto& reason = event.terminal_reason;
-        return uint64_t{event.terminal} | (reason ? (static_cast<uint64_t>(*reason) + 1) << 8 : 0);
+        return fill_reason(event.terminal, event.terminal_reason);
     } else if constexpr (std::is_same_v<Event, ActivatedEvent> || std::is_same_v<Event, NativeRiskEvent>) {
         return static_cast<uint64_t>(event.kind);
     } else {
@@ -446,19 +422,15 @@ RemainingUnits remaining_tail(const Remaining& before, double after, double dedu
 }
 
 // Spend the transaction slice once. Its opening is the unspent part after
-// closing, not another quantity to add back to the close. A proposal for
-// less than the slice is charged only for the legs it actually booked. Its type is the
-// core's own.
-template <class Proposal>
-double transact_filled_units(Transact action, const Proposal& proposal,
-                             const order_action::SizeStep& step) noexcept {
-    const double closed = proposal.inspected_closed_units;
-    const double opened = std::abs(proposal.inspected_opened_units);
+// closing, not another quantity to add back to the close. A fill of
+// less than the slice is charged only for the legs it actually booked.
+double transact_filled_units(Transact action, double closed, double opened, bool counts_lots,
+                             bool spent, const order_action::SizeStep& step) noexcept {
     const double units = std::abs(action.signed_units);
-    // An order that only opens, all of it: there are no two parts to count.
-    if (closed == 0.0 && opened == units) return units;
+    // An order that only opens or only closes, all of it: there are no two parts to count.
+    if (closed == 0.0 ? opened == units : opened == 0.0 && closed == units) return units;
     // A book on its declared steps counts these, and any other book its units.
-    const auto grid = proposal.counts_lots ? step
+    const auto grid = counts_lots ? step
         : order_action::SizeStep{order_action::quantity_unit, step.arithmetic()};
     // The machine can book both legs as whole steps. Compare the
     // remaining steps before adding two separately rounded quantities:
@@ -467,8 +439,7 @@ double transact_filled_units(Transact action, const Proposal& proposal,
         && (!order_action::StepBalance::count_pair(units, closed, grid)
             || order_action::StepBalance::difference(units, closed, grid) != opened))) {
         // An order that is spent here traded whole counts on both sides.
-        return proposal.spent ? order_action::StepBalance::sum(closed, opened, grid)
-                              : closed + opened;
+        return spent ? order_action::StepBalance::sum(closed, opened, grid) : closed + opened;
     }
     return units;
 }
@@ -563,7 +534,7 @@ void canonicalize_owner(Request& request, const RunIdentity& run, const std::str
         if (bind->external_openings) {
             if (!dynamic_cast<const FrozenOpenings*>(bind->external_openings.get())) {
                 std::shared_ptr<const OpeningReadback> frozen;
-                const auto status = freeze_openings_checked(
+                const auto status = freeze_openings(
                     run, *bind->external_openings, frozen, directory);
                 if (status != ReadStatus::ok)
                     throw detail::ScratchIoError(EIO, "native opening freeze");
@@ -1506,8 +1477,7 @@ void archive_external_openings(Ar& ar, std::shared_ptr<const OpeningReadback>& e
             return;
         }
         std::shared_ptr<const OpeningReadback> frozen;
-        if (freeze_openings_checked(run, *openings, frozen, {})
-            != ReadStatus::ok) {
+        if (freeze_openings(run, *openings, frozen) != ReadStatus::ok) {
             throw detail::ScratchIoError(EIO, "native opening freeze");
         }
         external = std::move(frozen);
@@ -1683,14 +1653,18 @@ constexpr std::size_t kBookMax = 4096;
 
 using native_matching::own_price;
 
-// Writes the texts of a call over those of another one, and says how many that took: one that
-// is the same stays.
-unsigned write_texts(Request& at, const Request& asked) {
-    const bool named = internal::same_text(at.label, asked.label);
-    const bool noted = internal::same_text(at.comment, asked.comment);
+[[gnu::noinline]] unsigned copy_texts(Request& at, const Request& asked, bool named, bool noted) {
     if (!named) at.label = asked.label;
     if (!noted) at.comment = asked.comment;
     return !named + !noted;
+}
+
+// Writes the texts of a call over those of another one, and says how many that took: one that
+// is the same stays. Mostly both are, so only the look at them stands in the callers.
+[[gnu::always_inline]] inline unsigned write_texts(Request& at, const Request& asked) {
+    const bool named = internal::same_text(at.label, asked.label);
+    const bool noted = internal::same_text(at.comment, asked.comment);
+    return named && noted ? 0 : copy_texts(at, asked, named, noted);
 }
 
 // The same for all that a call asks for. What is no text is sooner written than compared.
@@ -1793,11 +1767,19 @@ class DefinitionRoom {
     std::atomic<std::ptrdiff_t> left_{0};     // in use behind that
 
     DefinitionRoom() = default;
-    // The column of this order, or else that of the last one before it.
-    std::size_t nearest(std::uint64_t order) const noexcept {
+    // The column of this order. If that is empty, a program that makes the same calls again and
+    // again finds its words in the next one: there stood the order that has been gone longest.
+    // Its label tells at a glance, and is compared whole when the words are written. With
+    // another one it is the last order before this, whose place is sooner at hand.
+    std::size_t likely(std::uint64_t order, const std::string& label) const noexcept {
         const std::size_t at = order % most;
-        const std::uint64_t before = full_ << (most - 1 - at);
-        return before ? at - __builtin_clzll(before) : most - 1 - __builtin_clzll(full_);
+        // Turned so that this column comes first and the one before it last.
+        const std::uint64_t turned = full_ >> at | full_ << (-at % most);
+        const std::size_t oldest = (at + __builtin_ctzll(turned)) % most;
+        const std::string& had = ready_[oldest]->words.request.label;
+        if (oldest == at || (!label.empty() && had.size() == label.size() && had.front() == label.front()))
+            return oldest;
+        return (at + most - 1 - __builtin_clzll(turned)) % most;
     }
     void put(std::size_t at, Place* place) noexcept {
         ready_[at] = place;
@@ -1813,6 +1795,12 @@ class DefinitionRoom {
     void collect(Free* list) noexcept {
         for (; list; ++collected_) keep(static_cast<Place*>(std::exchange(list, list->next)));
     }
+    // None stands ready. Most calls find one, so this stands beside their way.
+    [[gnu::noinline]] void refill() {
+        if (back_.load(std::memory_order_relaxed))
+            collect(back_.exchange(nullptr, std::memory_order_acquire));
+        if (!full_) put(0, new Place);
+    }
     void leave() noexcept {
         this->~DefinitionRoom();
         detail::LiveMemory::give(this);
@@ -1827,13 +1815,11 @@ public:
     std::uint64_t taken() const noexcept { return taken_; }
     Alike& alike(std::uint64_t order) noexcept { return alike_[order % most]; }
     // A definition that nobody else has yet, for the order whose chain began with this number.
-    // It has the words of another one, mostly those that this order had before. They are
-    // written over now, so nothing is like them any more.
-    std::shared_ptr<RequestDefinition> take(std::uint64_t order) {
-        if (!full_ && back_.load(std::memory_order_relaxed))
-            collect(back_.exchange(nullptr, std::memory_order_acquire));
-        if (!full_) put(0, new Place);
-        const std::size_t at = nearest(order);
+    // It has the words of another one, mostly those that this order had before, or one with
+    // this label. They are written over now, so nothing is like them any more.
+    std::shared_ptr<RequestDefinition> take(std::uint64_t order, const std::string& label) {
+        if (!full_) refill();
+        const std::size_t at = likely(order, label);
         full_ ^= std::uint64_t{1} << at;
         ++out_;
         ++taken_;
@@ -1904,14 +1890,37 @@ struct WorkingRequestCore::JournalStore {
     CallWork work;
 
     DefinitionRoom& room() {
-        if (!definitions) definitions.reset(DefinitionRoom::make());
+        if (!definitions) open_room();
         return *definitions;
     }
+    [[gnu::noinline]] void open_room() { definitions.reset(DefinitionRoom::make()); }
     // What a call asks for, in a definition that nobody else has yet. The order's chain began
     // with this number.
     std::shared_ptr<RequestDefinition> define(std::uint64_t order, const Request& asked) {
-        auto definition = room().take(order);
+        auto definition = room().take(order, asked.label);
         work.texts += write_request(definition->request, asked);
+        ++work.whole;
+        return definition;
+    }
+    // The same for an order at market for itself, with its units as they were counted. Of all
+    // that it doesn't have the old words are only taken out.
+    std::shared_ptr<RequestDefinition> define_alone(std::uint64_t order, const Request& asked,
+                                                    double units) {
+        auto definition = room().take(order, asked.label);
+        auto& [intent, label, comment, trigger, capacity, owner, group, anchor, fill_priority,
+               call_ordinal, batch] = definition->request;
+        static_assert(std::variant_size_v<Capacity> == 1, "this order would have to say which");
+        if (const auto* flow = as_transact(asked.intent)) intent = Transact{units, flow->roundoff};
+        else if (as_flatten(asked.intent)) intent = Flatten{};
+        else intent = Reduce{ExplicitUnits{units}};
+        trigger = Market{};
+        if (owner.index()) owner = Independent{};
+        group = NoGroup{};
+        anchor = Absolute{};
+        fill_priority = {};
+        call_ordinal = asked.call_ordinal;
+        batch = 0;
+        work.texts += write_texts(definition->request, asked);
         ++work.whole;
         return definition;
     }
@@ -1923,7 +1932,7 @@ struct WorkingRequestCore::JournalStore {
         const std::uint64_t order = first_number(before), last = own_number(before);
         auto& alike = room().alike(order);
         const auto known = alike;
-        auto definition = room().take(order);
+        auto definition = room().take(order, asked.label);
         if (known.newer == last && known.older == own_number(*definition)) {
             work.texts += write_again(definition->request, asked);
         } else {
@@ -2111,6 +2120,9 @@ struct WorkingRequestCore::JournalStore {
     // Every position below this has its slot already. Appending and retiring rows only raise
     // the true number, which has_room looks up again; whatever lowers it sets this to 0.
     uint64_t fits = 0;
+    // A fill has a place from ahead of its trade until its row is there. A row that comes in between takes
+    // that place, so whoever asks for room meanwhile gets one place more.
+    std::size_t owed = 0;
     EventDigest digest;         // of every event up to there
 
     // The row of an accepted or replaced order, of a close's binding and of a child's arming goes
@@ -2118,8 +2130,8 @@ struct WorkingRequestCore::JournalStore {
     // empty until make_events makes the event: for whoever reads such a row, or before the
     // definition that it names goes where make_events doesn't look. A note takes over the
     // definition that a replaced order had or a child without its price, or the words of it that
-    // the call has written over. So a window of notes counts no reference and closes without
-    // touching a row.
+    // the call or the fill has written over. So a window of notes counts no reference and closes
+    // without touching a row.
     struct Note {
         uint64_t position = 0, ordinal = 0;
         uint64_t order = 0;     // the order's number behind this
@@ -2127,30 +2139,61 @@ struct WorkingRequestCore::JournalStore {
         DefinitionRef before;
         native_matching::CallWords said; // which said this then
         uint64_t cause = 0;     // where the fill stands that has armed the child
+        FromOwnerFill hung;     // how far from that fill the child was to stand,
+        bool priced = false;    // if its price was written into its definition
         std::size_t kind = 0;   // the event's, as kind_of counts them
         CommandSurface surface = CommandSurface::General;
     };
+    static constexpr bool arms(std::size_t kind) noexcept {
+        return kind == kind_of<QuantityBoundEvent>() || kind == kind_of<ArmedEvent>();
+    }
     static constexpr bool notable(std::size_t kind) noexcept {
         return kind == kind_of<AcceptedEvent>() || kind == kind_of<ReplacedEvent>()
-            || kind == kind_of<CloseBoundEvent>() || kind == kind_of<QuantityBoundEvent>()
-            || kind == kind_of<ArmedEvent>();
+            || kind == kind_of<CloseBoundEvent>() || arms(kind);
     }
+    // The same for a fill that ends its order: the numbers that its event is made of. It has the
+    // order's definition, so no other row has to be there for it.
+    struct FillNote {
+        uint64_t position = 0, ordinal = 0;
+        DefinitionRef definition;
+        double raw_price = 0, price = 0, ticket = 0;
+        std::size_t first_trade = 0, closed_trades = 0;
+        uint64_t opened_lot = 0;
+        double closed = 0, opened = 0, filled = 0;
+        Remaining before;       // what the order had left, and has behind it
+        RemainingUnits left;
+        AppliedTerminalReason reason = AppliedTerminalReason::WorkingUnitsSatisfied;
+        int64_t cycle_before = 0, cycle_after = 0;
+        execution::CloseScope scope;
+        MatchCursor cursor;
+        // The event takes the definition over.
+        ExecutionAppliedEvent make(ExecutionScope&& lots, bool goes_on);
+    };
     uint64_t filled = 0;        // where the newest fill stands
-    std::size_t noted = 0;
+    std::size_t noted = 0;      // without the fills
+    std::size_t fills_noted = 0;
     // The last window closed as a whole and nobody had read a notable row in it. Behind a
     // reader, also one of this window, they are made at once.
     bool unread = false;
     bool was_read = false;
+    // Fills have readers of their own, and the last window that had one counts.
+    bool fills_unread = false;
+    bool fill_read = false;
+    bool has_fill = false;
     // The closes among the notes were all bound by one opening, to one position.
     bool bound = false;
-    // An event of this window has the definition of an order that can live on.
-    bool named = false;
+    bool lent = false; // a note can hold a definition
+    // An event of this window can have the definition of an order up to this number that lives
+    // on. A fill has that of its own order alone. Behind any other such event it is each number.
+    uint64_t named = 0;
+    static constexpr uint64_t each_number = std::numeric_limits<uint64_t>::max();
     // Whoever stands outside the run can have any definition up to this number. Such a one
     // stays as it is.
     uint64_t shown = 0;
     PositionNonflat opening;
     MatchCursor bound_at;
     std::array<Note, 32> notes;
+    std::array<FillNote, 8> fills;
 
     TailLog<JournalPage, 16> pages;
     ExtFile data;
@@ -2277,12 +2320,15 @@ struct WorkingRequestCore::JournalStore {
         assert(event && "a noted row is made before it is read");
         return *event;
     }
+    std::size_t all_noted() const noexcept { return noted + fills_noted; }
     bool is_note(uint64_t position) const noexcept {
-        return noted && position >= first && !slot_at(position);
+        return all_noted() && position >= first && !slot_at(position);
     }
     // The number of a row in memory, which its note has too.
     uint64_t number_at(uint64_t position) const noexcept {
         if (const auto& event = slot_at(position)) return event_ordinal(*event);
+        for (std::size_t i = 0; i != fills_noted; ++i)
+            if (fills[i].position == position) return fills[i].ordinal;
         const Note* note = notes.data();
         while (note->position != position) ++note;
         return note->ordinal;
@@ -2317,7 +2363,21 @@ struct WorkingRequestCore::JournalStore {
         take_root(words);
     }
     bool free_to_write(const RequestDefinition& words) noexcept {
-        return takes_notes(1) && has_room(1) && !named && own_number(words) > shown;
+        const uint64_t number = own_number(words);
+        return takes_notes(1) && has_room(1) && number > named && number > shown;
+    }
+    // The fill of its parent gives a child the price that it was sent without. Can that be
+    // written into what the child says? The start of a trail is no price of its own.
+    bool prices_child(const RequestDefinition& words, double level) noexcept {
+        return free_to_write(words) && std::isfinite(level) && own_price(words.request.trigger)
+            && std::holds_alternative<FromOwnerFill>(words.request.anchor);
+    }
+    void price_child(RequestDefinition& words, double level) noexcept {
+        auto& row = notes[noted];
+        row.said = native_matching::call_words(words);
+        row.hung = std::get<FromOwnerFill>(words.request.anchor);
+        [[maybe_unused]] const bool priced = install_anchored_level(words.request, level);
+        assert(priced && "prices_child has said yes");
     }
     // The same for a call that names an order and its price alone (move_price). The order keeps
     // its handle, so the number of such a call is its priority. The last report point reads in
@@ -2334,10 +2394,13 @@ struct WorkingRequestCore::JournalStore {
         words.birth = birth;
         *own_price(words.request.trigger) = price;
     }
-    // What an order said before such a call, for an event that somebody reads.
-    DefinitionRef as_before(const RequestDefinition& now, const native_matching::CallWords& said) {
-        auto then = room().take(first_number(now));
+    // What an order said before such a call, or a child before that fill, for an event that
+    // somebody reads.
+    DefinitionRef as_before(const RequestDefinition& now, const Note& note) {
+        const auto& said = note.said;
+        auto then = room().take(first_number(now), now.request.label);
         *then = now;
+        if (arms(note.kind)) then->request.anchor = note.hung;
         (then->priority ? then->priority : then->handle.incarnation) = said.number;
         then->birth = said.birth;
         then->request.call_ordinal = said.call_ordinal;
@@ -2361,8 +2424,9 @@ struct WorkingRequestCore::JournalStore {
         return true;
     }
     // It adds to the digest what its event would, but for an order's new number (take_root).
-    void note(std::size_t kind, uint64_t ordinal, uint64_t order, DefinitionRef&& before,
-              CommandSurface surface) noexcept {
+    // This stands in its callers: each knows the kind, and most leave no definition.
+    [[gnu::always_inline]] void note(std::size_t kind, uint64_t ordinal, uint64_t order,
+                                     DefinitionRef&& before, CommandSurface surface) noexcept {
         take_kind(kind, ordinal, 0);
         if (kind == kind_of<CloseBoundEvent>()) bound = true;
         // Written at its place, field by field. No definition is left there (forget_notes).
@@ -2370,11 +2434,26 @@ struct WorkingRequestCore::JournalStore {
         row.position = end++;
         row.ordinal = ordinal;
         row.order = order;
-        if (kind != kind_of<AcceptedEvent>() && kind != kind_of<CloseBoundEvent>())
+        assert((!before || (kind != kind_of<AcceptedEvent>() && kind != kind_of<CloseBoundEvent>()))
+               && "only a replaced order and a child with its price leave a definition");
+        assert(!row.before && "a note has left its definition here");
+        if (before) {
             row.before.swap(before);
-        assert(!before && "only a replaced order and a child with its price leave a definition");
+            lent = true;
+        }
         row.kind = kind;
         row.surface = surface;
+    }
+    bool takes_fill() const noexcept {
+        return fills_unread && !fill_read && fills_noted != fills.size();
+    }
+    // The next fill's note has been written.
+    void note_fill() noexcept {
+        auto& row = fills[fills_noted++];
+        take_kind(kind_of<ExecutionAppliedEvent>(), row.ordinal, fill_reason(true, row.reason));
+        ++digest.fills;
+        has_fill = true;
+        filled = row.position = end++;
     }
     // Where this fill stands, if it is the newest one and its row is still here.
     std::optional<uint64_t> fill_row(uint64_t ordinal) const noexcept {
@@ -2421,13 +2500,19 @@ struct WorkingRequestCore::JournalStore {
                && digest.newest == one_by_one.newest && "several closes add something else than one by one");
     }
     void forget_notes() noexcept {
-        while (noted) notes[--noted].before.reset();
+        if (std::exchange(lent, false))
+            while (noted) notes[--noted].before.reset();
+        noted = 0;
+        while (fills_noted) fills[--fills_noted].definition.reset();
         bound = false;
     }
     // Every row of the window has gone.
     void window_closed() noexcept {
-        unread = !was_read && !codec && !extra_frames.limited();
-        was_read = named = false;
+        const bool in_memory = !codec && !extra_frames.limited();
+        unread = !was_read && in_memory;
+        if (has_fill) fills_unread = !fill_read && in_memory;
+        was_read = fill_read = has_fill = false;
+        named = 0;
     }
     // Does the whole window lie in the first chunk, and does nobody count its bytes?
     bool at_hand(uint64_t window) const noexcept {
@@ -2436,7 +2521,7 @@ struct WorkingRequestCore::JournalStore {
     // Lets such a window go. The next event begins the chunk again, in memory that is still at
     // hand. A note has left its slot empty.
     void drop_window() noexcept {
-        if (noted != end - first) {
+        if (all_noted() != end - first) {
             auto* slot = chunks.front()->slot.data() + (first - chunk0_base);
             for (const auto* const last = slot + (end - first); slot != last; ++slot) slot->reset();
         }
@@ -2455,15 +2540,20 @@ struct WorkingRequestCore::JournalStore {
         }
         // A cancelled or refused order is gone behind its event. Behind any other one an order
         // can live on, also with what a fill has left of it.
-        if constexpr (!ends_order<Event> || std::is_same_v<Event, ExecutionAppliedEvent>) named = true;
-        if constexpr (std::is_same_v<Event, ExecutionAppliedEvent>) filled = end;
+        if constexpr (!ends_order<Event>) named = each_number;
         auto& slot = slot_at(end);
         if constexpr (std::is_same_v<Event, CommandEvent>) {
             slot.emplace(std::move(words));
             take(*slot);
         } else {
             slot.emplace(std::in_place_type<Event>, std::move(words));
-            take(slot->index(), *std::get_if<Event>(&*slot));
+            const auto& event = *std::get_if<Event>(&*slot);
+            if constexpr (std::is_same_v<Event, ExecutionAppliedEvent>) {
+                filled = end;
+                has_fill = true;
+                named = std::max(named, own_number(*event.definition));
+            }
+            take(slot->index(), event);
         }
         if (extra_frames.limited()) {
             commit_payload += payload(*slot);
@@ -2530,7 +2620,7 @@ struct WorkingRequestCore::JournalStore {
             return;
         }
         if (new_first == end) forget_notes();
-        assert(!noted && "the rows that stay are made before others go");
+        assert(!all_noted() && "the rows that stay are made before others go");
         if (extra_frames.limited())
             for (auto position = first; position < new_first; ++position)
                 commit_payload -= payload(resident_at(position));
@@ -2633,6 +2723,7 @@ struct WorkingRequestCore::JournalStore {
     }
     // Do they fit in as it is? Then make_room has nothing to do.
     [[gnu::always_inline]] bool has_room(std::size_t incoming) noexcept {
+        incoming += owed;
         if (end + incoming <= fits) return true;
         if (codec || extra_frames.limited()) return false;
         fits = std::min<uint64_t>(first + limit, chunk0_base + chunks.size() * kChunk);
@@ -2642,6 +2733,7 @@ struct WorkingRequestCore::JournalStore {
     // pass its bound, then make sure the chunks that will hold them exist.
     void make_room(std::size_t incoming) {
         if (codec) return;
+        incoming += owed;
         // An append itself must not throw. Move a full payload to the
         // journal at the next reservation, before another command commits.
         if (incoming && payload_full())
@@ -2788,13 +2880,18 @@ struct WorkingRequestCore::JournalStore {
         slot.valid = true;
         return slot.events;
     }
+    // Behind the run's end several threads can read. Both marks stand then, and nobody writes them.
+    static void note_reader(bool& mark) noexcept {
+        if (!mark) mark = true;
+    }
     // The retained event at an absolute position.
     const CommandEvent& at(uint64_t position, std::optional<CommandEvent>* transfer = nullptr) {
         order_action::count_work(&order_action::TradeWork::events_read);
         if (codec) return codec_at(position, transfer);
         if (position >= first) {
             const auto& event = resident_at(position);
-            if (notable(event.index())) was_read = true;
+            if (notable(event.index())) note_reader(was_read);
+            if (event.index() == kind_of<ExecutionAppliedEvent>()) note_reader(fill_read);
             return event;
         }
         // A page already decoded answers without a look at the page table.
@@ -2890,7 +2987,8 @@ ReadStatus WorkingRequestCore::visit_journal_payload(std::size_t absolute, std::
     check_history_available();
     if (absolute < history_base() || absolute >= history_end()) return ReadStatus::not_found;
     if (journal_->is_note(absolute)) make_events();
-    journal_->was_read = true;
+    JournalStore::note_reader(journal_->was_read);
+    JournalStore::note_reader(journal_->fill_read);
     return journal_->visit_payload(absolute, {bytes, context, visitor});
 }
 
@@ -2986,7 +3084,7 @@ struct WorkingRequestCore::ChainSegments {
 };
 
 // Whoever hands out a row or an event says so here. Behind the run's end, where several threads
-// can read it, the number stands there already (EntryExitGuard) and nobody writes.
+// can read it, the number stands there already (leave_to_readers) and nobody writes.
 void WorkingRequestCore::shows() const noexcept {
     if (journal_ && journal_->shown != last_incarnation_) journal_->shown = last_incarnation_;
 }
@@ -2995,6 +3093,18 @@ uint64_t WorkingRequestCore::shown() const noexcept {
 }
 void WorkingRequestCore::shown(uint64_t newest) const noexcept {
     if (journal_) journal_->shown = newest;
+}
+
+void WorkingRequestCore::leave_to_readers() const noexcept {
+    shows();
+    if (!journal_ || journal_->released || journal_->first == journal_->end) return;
+    try {
+        if (journal_->all_noted()) make_events();
+    } catch (const std::exception&) {
+        return; // without memory for them the first reader makes them
+    }
+    JournalStore::note_reader(journal_->was_read);
+    JournalStore::note_reader(journal_->fill_read);
 }
 
 #include "native_order_book.hpp"
@@ -3123,11 +3233,6 @@ std::shared_ptr<LiveRequest> WorkingRequestCore::spilled_held(uint64_t incarnati
     return spill.keep(spill.read(*this, slot));
 }
 
-const LiveRequest* WorkingRequestCore::find_resident(const RequestHandle& handle) const noexcept {
-    shows();
-    return live_.find(handle.incarnation);
-}
-
 namespace {
 // A resident row in the held form hold_live answers: it owns nothing and is
 // valid, as a pointer find_live answers, until the next command.
@@ -3138,17 +3243,17 @@ std::shared_ptr<const LiveRequest> unowned_live(const LiveRequest& row) noexcept
 
 std::shared_ptr<const LiveRequest> WorkingRequestCore::hold_live(
         const RequestHandle& handle) const {
-    if (!names_run(handle, identity_)) return nullptr;
-    if (const LiveRequest* resident = find_resident(handle)) return unowned_live(*resident);
-    if (spilled_count() == 0) return nullptr;
-    return spilled_held(handle.incarnation);
+    shows();
+    return look_up_held(handle);
 }
 
 std::shared_ptr<const LiveRequest> WorkingRequestCore::look_up_held(const RequestHandle& handle) const {
-    const uint64_t known = shown();
-    auto row = hold_live(handle);
-    shown(known);
-    return row;
+    return names_run(handle, identity_) ? look_up_held(handle.incarnation) : nullptr;
+}
+
+std::shared_ptr<const LiveRequest> WorkingRequestCore::look_up_spilled(uint64_t incarnation) const {
+    if (spilled_count() == 0) return nullptr;
+    return spilled_held(incarnation);
 }
 
 bool WorkingRequestCore::carry_book_read_failure(std::exception_ptr failure) const noexcept {
@@ -3468,7 +3573,7 @@ void WorkingRequestCore::reserve(std::size_t expected_events) {
             const auto incoming = std::min<std::size_t>(
                 expected_events - (static_cast<std::size_t>(journal_->end) - history_base_),
                 available);
-            if (journal_->noted) make_events();
+            if (journal_->all_noted()) make_events();
             journal_->make_room(incoming);
         }
     }
@@ -3512,7 +3617,7 @@ WorkingRequestCore::EventBatch::EventBatch(WorkingRequestCore& core, std::size_t
     auto& journal = *core.journal_;
     // Evict the old prefix before taking the checkpoint. A batch larger
     // than the cache starts at a page boundary so no page straddles it.
-    if (journal.noted && !journal.has_room(expected)) core.make_events();
+    if (journal.all_noted() && !journal.has_room(expected)) core.make_events();
     journal.make_room(std::min(expected, journal.limit));
     pages_ = journal.pages.size();
     extent_ = journal.data.size();
@@ -3607,6 +3712,12 @@ void WorkingRequestCore::note_chain_birth(const CommandEvent& event) noexcept {
 }
 
 void WorkingRequestCore::note_chain_loss(const LiveRequest& row) noexcept {
+    // While there is no chain at all, nobody has to look into the order for one.
+    if (chain_floor_ == kNoChainFloor) {
+        assert(!chain_floor_exact_ || !std::holds_alternative<PendingDeferred>(row.pending)
+               || !std::get<PendingDeferred>(row.pending).count);
+        return;
+    }
     if (std::holds_alternative<PendingDeferred>(row.pending)) chain_floor_exact_ = false;
 }
 
@@ -3701,6 +3812,15 @@ static ArmedEvent armed_child(const EventId& armed, const DefinitionRef& child, 
 // The events of all rows that are only noted, each at its place, the newest first.
 void WorkingRequestCore::make_events() const {
     auto& journal = *journal_;
+    // The fills come first: one of the others can need the definition that a fill has taken.
+    while (journal.fills_noted) {
+        auto& fill = journal.fills[--journal.fills_noted];
+        order_action::count_work(&order_action::TradeWork::events_made);
+        journal.slot_at(fill.position).emplace(
+            std::in_place_type<ExecutionAppliedEvent>,
+            fill.make(std::visit([](const auto& lots) { return ExecutionScope(lots); }, fill.scope), false));
+    }
+    if (!journal.noted) return;
     auto* const notes = journal.notes.data();
     const auto* const end = notes + journal.noted;
     // What the order was behind a note: what the next note took from it, what it is now, or what
@@ -3718,12 +3838,16 @@ void WorkingRequestCore::make_events() const {
         }
         std::terminate(); // no order ends without such an event
     };
-    // A definition that a call has written over is put together again. That can fail, so it
-    // comes before the first row.
-    for (auto* note = notes + journal.noted; note != notes;)
-        if ((--note)->kind == kind_of<ReplacedEvent>() && !note->before)
-            note->before = journal.as_before(*definition(*note), note->said);
-    journal.named = true;
+    // A definition that a call or a fill has written over is put together again. That can fail,
+    // so it comes before the first row.
+    journal.lent = true;
+    for (auto* note = notes + journal.noted; note != notes;) {
+        --note;
+        if (JournalStore::arms(note->kind) ? note->priced
+                                           : note->kind == kind_of<ReplacedEvent>() && !note->before)
+            note->before = journal.as_before(*definition(*note), *note);
+    }
+    journal.named = JournalStore::each_number;
     for (const auto* note = end; note != notes;) {
         const DefinitionRef& order = definition(*--note);
         auto& row = journal.slot_at(note->position);
@@ -3763,7 +3887,7 @@ void WorkingRequestCore::make_events() const {
 
 [[gnu::always_inline]] inline EventRange WorkingRequestCore::finish_direct(std::size_t first) noexcept {
     order_action::count_work(&order_action::TradeWork::journal_steps);
-    bump_epoch();
+    ++epoch_;
     return EventRange{first, history_end() - first};
 }
 
@@ -3789,6 +3913,7 @@ Installed WorkingRequestCore::end_direct(std::size_t live_index, Event&& event) 
 
 [[gnu::always_inline]] inline WorkingRequestCore::TargetKind WorkingRequestCore::classify(
         const RequestHandle& handle, std::size_t* live_index) {
+    order_action::count_work(&order_action::TradeWork::order_searches);
     if (!names_run(handle, identity_)) return TargetKind::InvalidHandle;
     const TargetKind resident = classify_resident(handle, live_index);
     if (resident == TargetKind::Live || spilled_count() == 0) return resident;
@@ -3800,25 +3925,23 @@ Installed WorkingRequestCore::end_direct(std::size_t live_index, Event&& event) 
 
 WorkingRequestCore::TargetKind WorkingRequestCore::working_target(
         const RequestHandle& handle, std::size_t* live_index) {
+    order_action::count_work(&order_action::TradeWork::turns_sought);
     return due(handle) ? TargetKind::NotWorking : classify(handle, live_index);
 }
 
-// classify's lookup without the call to classify: every lookup the consumer
-// makes passes through here.
 const LiveRequest* WorkingRequestCore::find_live(const RequestHandle& handle) const {
+    shows();
+    return look_up(handle);
+}
+
+// classify's lookup without the call to classify.
+const LiveRequest* WorkingRequestCore::look_up(const RequestHandle& handle) const {
     if (!names_run(handle, identity_)) return nullptr;
-    const LiveRequest* resident = find_resident(handle);
+    const LiveRequest* resident = live_.find(handle.incarnation);
     if (resident || spilled_count() == 0) return resident;
     // A read cannot bring a row back: a copy of the spilled row is kept for
     // the caller (see BookSpill::stash).
     return spilled_row(handle.incarnation);
-}
-
-const LiveRequest* WorkingRequestCore::look_up(const RequestHandle& handle) const {
-    const uint64_t known = shown();
-    const LiveRequest* const row = find_live(handle);
-    shown(known);
-    return row;
 }
 
 uint64_t WorkingRequestCore::place_in_book(const RequestHandle& handle) const {
@@ -3858,6 +3981,19 @@ const CommandEvent& WorkingRequestCore::history_row(
     if (journal_->is_note(absolute)) make_events();
     shows();
     return journal_->at(absolute, transfer);
+}
+
+const ExecutionAppliedEvent& WorkingRequestCore::look_up_fill(std::size_t absolute) const {
+    // Mostly it has just been written and stands in memory. One that is only noted is made below.
+    if (journal_ && !journal_->codec && absolute >= history_base_ && absolute >= journal_->first
+        && absolute < journal_->end) {
+        const auto& row = journal_->slot_at(absolute);
+        if (const auto* const fill = row ? as_applied(*row) : nullptr) return *fill;
+    }
+    const uint64_t known = shown();
+    const CommandEvent& row = history_at(absolute);
+    shown(known);
+    return std::get<ExecutionAppliedEvent>(row);
 }
 
 WorkingRequestCore::JournalView WorkingRequestCore::history() const noexcept {
@@ -3927,8 +4063,8 @@ std::size_t WorkingRequestCore::retire_history(uint64_t through_ordinal) {
             }
         // The rows that stay are for somebody.
         if (limit < journal_->digest.newest) {
-            if (journal_->noted) make_events();
-            journal_->unread = false;
+            if (journal_->all_noted()) make_events();
+            journal_->unread = journal_->fills_unread = false;
         }
         const uint64_t cut = journal_->upper_bound_position(limit, history_base_);
         const std::size_t count = static_cast<std::size_t>(cut - history_base_);
@@ -4029,17 +4165,24 @@ void WorkingRequestCore::make_issued_room() {
     journal_->issued->make_room();
 }
 
+// A run's first number, or one that doesn't follow the last.
+[[gnu::noinline]] void WorkingRequestCore::begin_issued(uint64_t incarnation) noexcept {
+    if (issued_count_) journal_->issued->push({issued_open_.first, issued_open_.second});
+    issued_open_.first = incarnation;
+    ++issued_count_;
+}
+
 // This and the small ones that write an order's row stand in their callers.
+[[gnu::always_inline]] inline uint64_t WorkingRequestCore::note_issued(uint64_t incarnation) noexcept {
+    const uint64_t newest = issued_open_.second;
+    if (!issued_count_ || newest + 1 != incarnation) begin_issued(incarnation);
+    issued_open_.second = incarnation;
+    return newest;
+}
+
 [[gnu::always_inline]] inline void WorkingRequestCore::index_committed(
         const RequestDefinition& issued) noexcept {
-    const uint64_t incarnation = issued.handle.incarnation, newest = issued_open_.second;
-    if (!issued_count_ || newest + 1 != incarnation) {
-        if (issued_count_) journal_->issued->push({issued_open_.first, newest});
-        issued_open_.first = incarnation;
-        ++issued_count_;
-    }
-    issued_open_.second = incarnation;
-    index_successor_root(issued, newest);
+    index_successor_root(issued, note_issued(issued.handle.incarnation));
 }
 
 bool WorkingRequestCore::issued(const RequestHandle& handle) const {
@@ -4124,49 +4267,6 @@ CohortOrigins WorkingRequestCore::cohort_origins(CohortHandle handle) const {
         origins.count_ = found->second.size();
     }
     return origins;
-}
-
-WorkingRequestCore::CohortLookup::Row
-WorkingRequestCore::CohortLookup::at(std::uint64_t handle) const {
-    auto row = *const_iterator{core_, handle};
-    if (row.origins.empty()) throw std::out_of_range("map::at");
-    return row;
-}
-
-namespace {
-CohortRoster copy_roster(CohortHandle handle, const CohortOrigins& origins) {
-    CohortRoster row{handle, {}};
-    row.origins.reserve(origins.size());
-    for (const auto& origin : origins) row.origins.push_back(origin);
-    return row;
-}
-} // namespace
-
-CohortRoster WorkingRequestCore::cohort_roster(CohortHandle handle) const {
-    return copy_roster(handle, cohort_origins(handle));
-}
-
-std::map<std::uint64_t, CohortRoster>
-WorkingRequestCore::nonempty_cohorts() const noexcept {
-    std::map<std::uint64_t, CohortRoster> rows;
-    if (!journal_) return rows;
-    for (const auto& row : cohort_lookup()) {
-        if (!row.origins.empty())
-            rows.emplace_hint(rows.end(), row.handle.value, copy_roster(row.handle, row.origins));
-    }
-    return rows;
-}
-
-WorkingRequestCore::CohortView WorkingRequestCore::cohorts() const noexcept {
-    return CohortView(this);
-}
-
-WorkingRequestCore::CohortView::const_iterator::reference
-WorkingRequestCore::CohortView::const_iterator::operator*() const noexcept {
-    assert(core_ && index_ < core_->next_cohort_handle_ - 1);
-    const CohortHandle handle{static_cast<std::uint64_t>(index_) + 1};
-    if (row_.handle != handle) row_ = core_->cohort_roster(handle);
-    return row_;
 }
 
 bool WorkingRequestCore::cohort_exists(CohortHandle cohort) const noexcept {
@@ -4374,16 +4474,6 @@ std::size_t WorkingRequestCore::cohort_receipt_count() const noexcept {
 CohortReceipt WorkingRequestCore::cohort_receipt_at(std::size_t index) const {
     const auto& prefix = journal_->cohort_prefix;
     return prefix.at(cohort_receipts_, journal_->cohort_retired + index);
-}
-
-std::vector<CohortReceipt> WorkingRequestCore::cohort_receipts() const noexcept {
-    // A wholly resident window already has the requested representation.
-    if (!journal_ || !journal_->cohort_prefix.count) return cohort_receipts_;
-    const auto view = cohort_receipt_view();
-    std::vector<CohortReceipt> rows;
-    rows.reserve(view.size());
-    for (const auto& receipt : view) rows.push_back(receipt);
-    return rows;
 }
 
 std::size_t WorkingRequestCore::retire_cohort_receipts(std::size_t through) noexcept {
@@ -5057,8 +5147,8 @@ BookClose kept_book_close(const PositionNonflat& book, const MatchCursor& at,
 
 // Who an order is stands beside what it asks for. The words there were another one's, so all of
 // it is written. This is an order that replaces none:
-void name_first(RequestDefinition& next, RequestHandle issued, Birth birth,
-                RequestOrigin origin) noexcept {
+[[gnu::always_inline]] inline void name_first(
+        RequestDefinition& next, RequestHandle issued, Birth birth, RequestOrigin origin) noexcept {
     next.handle = std::move(issued);
     next.birth = birth;
     next.predecessor.reset();
@@ -5233,6 +5323,8 @@ std::optional<double> first_price(const Request& request, const CommandContext& 
 
 // For an empty constant between its braces the compiler clears the whole row first.
 PendingAdjustments first_pending() noexcept { return PendingNone{}; }
+TriggerState first_state() noexcept { return MarketReady{}; }
+std::optional<double> no_size() noexcept { return {}; }
 
 // Its row, made of all this where it stays.
 LiveRequest first_row(DefinitionRef&& definition, const CommandContext& context,
@@ -5266,6 +5358,47 @@ void begin_live(LiveRequest& live, const CommandContext& context, const EventId&
     live.sizing_scope = context.sizing_scope;
     live.sizing_price = first_price(request, context);
 }
+
+// The row of an order at market for itself (native_matching::alone_at_market): a trade, or a
+// close of so many units or of everything. Its own words say all that it begins with.
+LiveRequest first_row(DefinitionRef&& definition, double asked_units) noexcept {
+    const OrderIntent& intent = definition->request.intent;
+    const auto* flow = as_transact(intent);
+    const auto* part = flow ? nullptr : native_matching::named_units(intent);
+    const auto remaining = [&]() -> Remaining {
+        if (flow)
+            return RemainingUnits{std::abs(flow->signed_units),
+                                  flow->signed_units < 0.0 ? -flow->roundoff : flow->roundoff};
+        if (part) return RemainingUnits{*part};
+        return RemainingFlattenAll{};
+    };
+    const auto authority = [&]() -> Authority {
+        if (flow) return BookTransaction{};
+        return UnboundBookClose{};
+    };
+    std::uint8_t traits = 0;
+    if (!flow) traits = part ? order_trait::closes | order_trait::names_cut : order_trait::closes;
+    return LiveRequest{std::move(definition), remaining(), authority(), first_state(),
+                       first_pending(), no_size(), no_size(), no_size(), asked_units, traits};
+}
+
+#ifndef NDEBUG
+// Does the general way make the same row of this one's definition?
+bool begins_alike(const LiveRequest& row) {
+    CommandContext context;
+    context.asked_units = row.asked_units;
+    const LiveRequest other = first_row(DefinitionRef(row.definition), context, {}, nullptr);
+    const auto* left = std::get_if<RemainingUnits>(&row.remaining);
+    const auto* units = std::get_if<RemainingUnits>(&other.remaining);
+    return row.remaining.index() == other.remaining.index()
+        && (!left || (left->q == units->q && left->roundoff == units->roundoff))
+        && row.authority.index() == other.authority.index()
+        && row.trigger_state.index() == other.trigger_state.index()
+        && row.pending.index() == other.pending.index()
+        && row.sizing_units == other.sizing_units && row.sizing_scope == other.sizing_scope
+        && row.sizing_price == other.sizing_price && row.traits == other.traits;
+}
+#endif
 }  // namespace
 
 // A close trades against the position that it is bound to. Before that, and on a roster,
@@ -5302,6 +5435,7 @@ CommandInstalled<SubmitResult> WorkingRequestCore::apply_submit(
     auto definition = journal_->define(next_order_incarnation, request);
     RequestDefinition& words = *definition;
     Request& staged = words.request;
+    ++journal_->work.checked;
     auto reason = validate_request(staged, context, nullptr);
     if (!reason) reason = resolve_tick_spellings(staged, context);
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
@@ -5314,23 +5448,56 @@ CommandInstalled<SubmitResult> WorkingRequestCore::apply_submit(
     name_first(words, RequestHandle{identity_, incarnation},
                Birth{ordinal, context.decision_time_ms}, origin);
     SeveralLots lots(staged, context, accepted);
+    const EventRange events = accept(std::move(definition), context.surface, [&](DefinitionRef&& own) {
+        return first_row(std::move(own), context, accepted, lots.get());
+    });
+    return CommandInstalled<SubmitResult>{
+            SubmitResult{SubmitStatus::Accepted, ordinal, words.handle, std::nullopt}, events};
+}
+
+uint64_t WorkingRequestCore::apply_alone(
+        const Request& request, double units, double asked_units, CommandSurface surface,
+        int64_t decision_time_ms, uint64_t& next_order_incarnation,
+        uint64_t& next_timeline_ordinal) {
+    assert(native_matching::alone_at_market(request));
+    require_distinct_counters(next_order_incarnation, next_timeline_ordinal);
+    begin_direct();
+    NewDefinition definition = journal_->define_alone(next_order_incarnation, request, units);
+    const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
+    name_first(*definition, RequestHandle{identity_, usable_incarnation(next_order_incarnation)},
+               Birth{ordinal, decision_time_ms}, RequestOrigin::Host);
+    accept(std::move(definition), surface, [&](DefinitionRef&& own) {
+        return first_row(std::move(own), asked_units);
+    });
+    assert(begins_alike(live_.back()));
+    return ordinal;
+}
+
+// It stands in its callers, so nothing is handed over and taken back on the way.
+template <class Row>
+[[gnu::always_inline]] inline EventRange WorkingRequestCore::accept(
+        NewDefinition&& definition, CommandSurface surface, const Row& row) {
+    const RequestDefinition& words = *definition;
+    const uint64_t incarnation = words.handle.incarnation, ordinal = words.birth.acceptance_ordinal;
     seal_direct(1, true, false, incarnation);
     const std::size_t first = history_end();
     if (journal_->takes_notes(1)) {
-        append_note(kind_of<AcceptedEvent>(), ordinal, incarnation, {}, context.surface);
+        append_note(kind_of<AcceptedEvent>(), ordinal, incarnation, {}, surface);
     } else {
-        append_made<AcceptedEvent>(ordinal, [&] {
-            return AcceptedEvent{ordinal, definition, context.surface};
-        });
+        write_accepted(definition, ordinal, surface);
     }
-    index_committed(words);
-    live_.push_back(incarnation, incarnation, [&] {
-        return first_row(std::move(definition), context, accepted, lots.get());
-    });
+    // index_committed() for an order that replaces none.
+    assert(!words.root);
+    end_successor_turn(note_issued(incarnation));
+    live_.push_back(incarnation, incarnation, [&] { return row(std::move(definition)); });
     last_incarnation_ = incarnation;
-    return CommandInstalled<SubmitResult>{
-            SubmitResult{SubmitStatus::Accepted, ordinal, words.handle, std::nullopt},
-            finish_direct(first)};
+    return finish_direct(first);
+}
+
+// The event where a note won't do, because somebody reads it.
+[[gnu::noinline]] void WorkingRequestCore::write_accepted(
+        const NewDefinition& definition, uint64_t ordinal, CommandSurface surface) {
+    append_made<AcceptedEvent>(ordinal, [&] { return AcceptedEvent{ordinal, definition, surface}; });
 }
 
 // The call leaves everything as it was. Only its refusal goes into the journal.
@@ -5391,6 +5558,7 @@ CommandInstalled<ReplaceResult> WorkingRequestCore::apply_replace(
         return CommandInstalled<ReplaceResult>{
                 ReplaceResult{status, ordinal, std::nullopt, std::nullopt}, finish_direct(first)};
     }
+    ++journal_->work.checked;
     auto reason = validate_request(staged, context, live_[live_index].definition.get());
     if (!reason) reason = resolve_tick_spellings(staged, context);
     // A retained trigger state only describes the trigger alternative it came
@@ -5562,8 +5730,10 @@ template <class Begin>
 }
 
 uint64_t WorkingRequestCore::move_price(
-        TargetKind kind, std::size_t live_index, double price, int64_t decision_time_ms,
-        uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal) {
+        const RequestHandle& target, TargetKind& kind, std::size_t& live_index, double price,
+        int64_t decision_time_ms, uint64_t& next_order_incarnation, uint64_t& next_timeline_ordinal) {
+    assert(!due(target));
+    kind = classify(target, &live_index);
     if (kind != TargetKind::Live || !std::isfinite(price)) return 0;
     LiveRequest& order = live_[live_index];
     auto& words = const_cast<RequestDefinition&>(*order.definition); // no definition of a run is a constant
@@ -5701,14 +5871,21 @@ CancelResult WorkingRequestCore::cancel(const RequestHandle& target,
     return std::move(done.result);
 }
 
-Allowance WorkingRequestCore::evaluated_allowance(const LiveRequest& live,
-                                                  uint64_t point) noexcept {
-    const auto& remaining = live.remaining;
+// `left` says what is left of units that are known. It stands in its callers, so that the
+// answer is made where it stays: a copy waits for the words just written.
+template <class Left>
+[[gnu::always_inline]] static inline Allowance allowance_at(
+        const Remaining& remaining, uint64_t point, const Left& left) noexcept {
     if (const auto* units = std::get_if<RemainingUnits>(&remaining))
-        return AllowanceUnits{point, units->q, units->q};
+        return AllowanceUnits{point, units->q, left(units->q)};
     if (std::holds_alternative<RemainingFlattenAll>(remaining)) return AllowanceAllScope{point};
     if (std::holds_alternative<RemainingUnbound>(remaining)) return AllowanceUnset{};
     return AllowanceDeferred{point}; // its size comes with its lots, or at its turn
+}
+
+Allowance WorkingRequestCore::evaluated_allowance(const LiveRequest& live,
+                                                  uint64_t point) noexcept {
+    return allowance_at(live.remaining, point, [](double units) { return units; });
 }
 
 // A working order where it stands in the book, to be changed. A spilled one comes
@@ -5867,8 +6044,9 @@ Preparation<Installed> WorkingRequestCore::apply_trigger(
     if (std::holds_alternative<UnboundBookClose>(live.authority)) {
         return NoChange{NoChangeReason::NotEligible};
     }
-    const auto known = known_side(live);
-    const bool is_buy = known ? *known == Side::Long : buys.value_or(false);
+    // A close has the side that the queue says. The position can have turned since its call.
+    const auto named = declared_side(live.request().intent);
+    const bool is_buy = named || !buys ? known_side(live) == Side::Long : *buys;
     const native_matching::GridThreshold grid = matcher_grid(activation_grid);
     begin_direct();
 
@@ -6001,6 +6179,7 @@ Preparation<Installed> WorkingRequestCore::apply_no_effect(
     none.remaining = project_remaining(live.remaining);
     none.authority = live.authority;
     none.cursor = context.cursor;
+    journal_->owed = 0; // no fill comes any more
     return end_direct(live_index, std::move(none));
 }
 
@@ -6026,6 +6205,7 @@ Preparation<Installed> WorkingRequestCore::apply_match_rejected(
     rejected.authority = live.authority;
     rejected.cursor = context.cursor;
     rejected.attempted_terms = std::move(attempted_terms);
+    journal_->owed = 0; // no fill comes any more
     return end_direct(live_index, std::move(rejected));
 }
 
@@ -6211,20 +6391,30 @@ InstallResult WorkingRequestCore::apply_execution(
     require_identity(identity_);
     const LiveRequest* const live = change_live(target);
     if (!live) return InstallError::StalePreparation;
+    // The settlement has to have booked what was proposed.
+    const auto& booked = facts.result;
+    if (booked.status != execution::Status::Applied
+        || booked.closed_units != proposal.inspected_closed_units
+        || booked.opened_units != proposal.inspected_opened_units
+        || !internal::same_quote(booked.current_ticket, proposal.inspected_current_ticket))
+        return InstallError::WrongCoreOrRun;
     HeldRow row = unowned_live(*live);
     make_room_for_fill(row);
     ExecutionScope scope = proposal.scope;
     const FillProposal parts{proposal.cursor, proposal.physical_action, scope, proposal.raw_price,
-                             proposal.resolved_price, proposal.inspected_closed_units,
-                             proposal.inspected_opened_units, proposal.inspected_current_ticket,
-                             proposal.inspected_book_steps.has_value(), proposal.request_left == 0,
-                             proposal.request_left.value_or(0)};
-    return book_fill(row, parts, facts, next_timeline_ordinal);
+                             proposal.resolved_price, proposal.inspected_book_steps.has_value(),
+                             proposal.request_left == 0, proposal.request_left.value_or(0), false};
+    const std::size_t first = history_end();
+    book_fill(row, parts, facts, next_timeline_ordinal);
+    return Installed{EventRange{first, history_end() - first}};
 }
 
 void WorkingRequestCore::make_room_for_fill(HeldRow& row) {
     change_held(row);
+    require_epoch_room();
+    journal_->owed = 0;
     seal_direct(1, false, false);
+    journal_->owed = 1;
 }
 
 // What an order could not spend, with its rounding remainder. Few orders find less than
@@ -6237,21 +6427,15 @@ void WorkingRequestCore::make_room_for_fill(HeldRow& row) {
     return remaining_tail(before, left, spent, unit);
 }
 
-InstallResult WorkingRequestCore::book_fill(
+void WorkingRequestCore::book_fill(
         HeldRow& row,
         const FillProposal& proposal,
         const CommittedExecutionFacts& facts,
         uint64_t next_timeline_ordinal) {
-    // The settlement has to have booked what was proposed.
-    if (facts.result.status != execution::Status::Applied) return InstallError::WrongCoreOrRun;
-    if (facts.result.closed_units != proposal.inspected_closed_units
-        || facts.result.opened_units != proposal.inspected_opened_units
-        || !internal::same_quote(facts.result.current_ticket, proposal.inspected_current_ticket)) {
-        return InstallError::WrongCoreOrRun;
-    }
-    LiveRequest* const order = change_held(row);
-    if (!order) return InstallError::StalePreparation;
-    LiveRequest& live = *order;
+    // It lies in the book since make_room_for_fill.
+    assert(row && !row.use_count());
+    LiveRequest& live = const_cast<LiveRequest&>(*row);
+    const auto& traded = facts.result;
     const uint64_t ordinal = usable_ordinal(next_timeline_ordinal);
     const auto& step = instance_->quantity_step;
     ++instance_->execution_checks;
@@ -6261,9 +6445,10 @@ InstallResult WorkingRequestCore::book_fill(
     // One alone is the size that it is.
     const auto* plan_transact = std::get_if<order_action::Transact>(&proposal.physical_action);
     const auto* plan_reverse = std::get_if<execution::ReverseTo>(&proposal.physical_action);
-    const double closed = proposal.inspected_closed_units;
-    const double opened = std::abs(proposal.inspected_opened_units);
-    const double filled = plan_transact ? transact_filled_units(*plan_transact, proposal, step)
+    const double closed = traded.closed_units;
+    const double opened = std::abs(traded.opened_units);
+    const double filled = plan_transact
+            ? transact_filled_units(*plan_transact, closed, opened, proposal.counts_lots, proposal.spent, step)
         : closed == 0.0 || opened == 0.0 ? closed + opened
         : order_action::StepBalance::sum(closed, opened, internal::counted_step(step));
 
@@ -6286,33 +6471,70 @@ InstallResult WorkingRequestCore::book_fill(
 
     const std::size_t place = live_.at_priority(live.priority());
     const uint64_t number = live.handle().incarnation;
-    // The allowance counts the working request: the plan and filled_working have the collected
-    // slice when the target is smaller.
-    const Allowance allowance = evaluated_allowance(live, proposal.cursor.point.ordinal);
-    // The receipt is written where it stays. An order that ends here leaves it its definition.
-    const std::size_t first = history_end();
-    append_made<ExecutionAppliedEvent>(ordinal, [&] {
-        ExecutionAppliedEvent event{
-            ordinal, goes_on ? live.definition : std::move(live.definition),
-            proposal.raw_price, proposal.resolved_price,
-            proposal.inspected_current_ticket, facts.result.first_trade_index,
-            facts.result.closed_trade_count, facts.result.opened_lot_incarnation,
-            proposal.inspected_closed_units, proposal.inspected_opened_units, filled,
-            project_remaining(live.remaining), RemainingProjectionUnits{left.q, left.roundoff},
-            allowance, allowance, !goes_on,
-            goes_on ? std::nullopt : std::optional<AppliedTerminalReason>(reason),
-            facts.cycle_before, facts.cycle_after, std::move(proposal.scope), proposal.cursor};
-        if (flatten) event.remaining_after = RemainingProjectionFlattenAll{};
-        else if (auto* units = std::get_if<AllowanceUnits>(&event.allowance_after))
-            units->left = goes_on ? left.q : 0.0;
-        // The receipt lists the selected lots by their number.
-        if (auto* scope = std::get_if<SelectedExposure>(&event.scope))
-            std::sort(scope->incarnations.begin(), scope->incarnations.end());
-        return event;
-    });
+    // The numbers of the receipt are written once, where they stay if nobody reads them now.
+    auto& journal = *journal_;
+    journal.owed = 0;
+    const bool noted = !proposal.read && !goes_on && journal.takes_fill()
+        && !std::holds_alternative<SelectedExposure>(proposal.scope);
+    detail::Room<JournalStore::FillNote, /*apart=*/true> read;
+    auto& note = noted ? journal.fills[journal.fills_noted] : read.emplace();
+    assert(!note.definition && "a note has left its definition here");
+    note.ordinal = ordinal;
+    // An order that ends leaves it its definition.
+    if (goes_on) note.definition = live.definition;
+    else note.definition.swap(live.definition);
+    note.raw_price = proposal.raw_price;
+    note.price = proposal.resolved_price;
+    note.ticket = traded.current_ticket;
+    note.first_trade = traded.first_trade_index;
+    note.closed_trades = traded.closed_trade_count;
+    note.opened_lot = traded.opened_lot_incarnation;
+    note.closed = closed;
+    note.opened = traded.opened_units;
+    note.filled = filled;
+    note.before = live.remaining;
+    note.left = left;
+    note.reason = reason;
+    note.cycle_before = facts.cycle_before;
+    note.cycle_after = facts.cycle_after;
+    note.cursor = proposal.cursor;
+    if (noted) {
+        if (const auto* lot = std::get_if<execution::OpeningExposure>(&proposal.scope)) note.scope = *lot;
+        else note.scope = execution::Book{};
+        journal.note_fill();
+        instance_->peaks.journal.observe(journal.resident_count(), sizeof(std::optional<CommandEvent>));
+        last_ordinal_ = ordinal;
+    } else {
+        [this, &note, goes_on, &lots = proposal.scope]() __attribute__((noinline)) {
+            append_made<ExecutionAppliedEvent>(note.ordinal, [&] {
+                return note.make(std::move(lots), goes_on);
+            });
+        }();
+    }
     if (goes_on) live.remaining = left;
     else erase_live(place, number);
-    return Installed{finish_direct(first)};
+    finish_direct(0);
+}
+
+// An order that goes on has `left`, and keeps its definition as well.
+ExecutionAppliedEvent WorkingRequestCore::JournalStore::FillNote::make(ExecutionScope&& lots, bool goes_on) {
+    const bool flatten = as_flatten(definition->request.intent) != nullptr;
+    // The allowance counts the working request: the plan and filled_working have the collected
+    // slice when the target is smaller.
+    const uint64_t point = cursor.point.ordinal;
+    ExecutionAppliedEvent event{
+        ordinal, std::move(definition), raw_price, price, ticket, first_trade, closed_trades, opened_lot,
+        closed, opened, filled,
+        project_remaining(before), RemainingProjectionUnits{left.q, left.roundoff},
+        allowance_at(before, point, [](double units) { return units; }),
+        allowance_at(before, point, [&](double units) { return flatten ? units : goes_on ? left.q : 0.0; }),
+        !goes_on, goes_on ? std::nullopt : std::optional<AppliedTerminalReason>(reason),
+        cycle_before, cycle_after, std::move(lots), cursor};
+    if (flatten) event.remaining_after = RemainingProjectionFlattenAll{};
+    // The receipt lists the selected lots by their number.
+    if (auto* chosen = std::get_if<SelectedExposure>(&event.scope))
+        std::sort(chosen->incarnations.begin(), chosen->incarnations.end());
+    return event;
 }
 
 bool WorkingRequestCore::nothing_to_lower(const LiveRequest& live, GroupEffect effect) noexcept {
@@ -6434,7 +6656,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
 }
 
 Preparation<Installed> WorkingRequestCore::arm_child(
-        const ExecutionAppliedEvent& given, const RequestHandle& child,
+        const ExecutionAppliedEvent& given, HeldRow& child,
         std::optional<double> units, std::optional<double> level,
         uint64_t& next_timeline_ordinal) {
     require_identity(identity_);
@@ -6444,19 +6666,26 @@ Preparation<Installed> WorkingRequestCore::arm_child(
     detail::Room<ExecutionAppliedEvent> copy;
     const ExecutionAppliedEvent& fill = stays ? given : copy.emplace(given);
     const EventId applied{identity_, fill.ordinal};
-    std::size_t live_index = 0;
-    if (classify(child, &live_index) != TargetKind::Live) {
-        return NoChange{NoChangeReason::NotWorking};
-    }
-    LiveRequest& live = live_[live_index];
+    LiveRequest* const found = change_held(child);
+    if (!found) return NoChange{NoChangeReason::NotWorking};
+    LiveRequest& live = *found;
     begin_direct();
-    // The event, the live request and the match read one price.
+    // Its rows are only noted where the row of the fill says all that they do.
+    std::optional<uint64_t> cause;
+    const auto* const waits = std::get_if<WaitForApplied>(&live.request().owner);
+    const auto* const waiting = std::get_if<Wait>(&live.authority);
+    if (stays && waits && waiting && waiting->parent == waits->parent
+        && (!units || *units == std::abs(fill.opened_units)) && journal_->takes_notes(2))
+        cause = journal_->fill_row(fill.ordinal);
+    // The event, the live request and the match read one price. Mostly nobody else has the
+    // child's definition, and the price is written into it. Otherwise the child gets another one.
+    bool in_place = level && cause && journal_->prices_child(*live.definition, *level);
     DefinitionRef priced;
-    if (level) {
-        auto words = journal_->room().take(first_number(*live.definition));
+    if (level && !in_place) {
+        auto words = journal_->room().take(first_number(*live.definition), live.request().label);
         *words = *live.definition;
         if (!install_anchored_level(words->request, *level)) {
-            return PreparationError{CoreFailure::NonrepresentableQuantity, applied, child};
+            return PreparationError{CoreFailure::NonrepresentableQuantity, applied, live.handle()};
         }
         priced = std::move(words);
     }
@@ -6465,28 +6694,26 @@ Preparation<Installed> WorkingRequestCore::arm_child(
     if (units) {
         // The book counts whole steps, and so does the child.
         const auto counted = balance_after(*units, 0.0, instance_->quantity_step);
-        if (!counted) return PreparationError{CoreFailure::UnrepresentableReservation, applied, child};
+        if (!counted) return PreparationError{CoreFailure::UnrepresentableReservation, applied, live.handle()};
         held = counted->left;
     }
 
-    // Its rows are only noted where the row of the fill says all that they do. Otherwise a
-    // noted row can name the definition that goes, so it is made before anything changes.
-    std::optional<uint64_t> cause;
-    const auto* const waits = std::get_if<WaitForApplied>(&live.request().owner);
-    const auto* const waiting = std::get_if<Wait>(&live.authority);
-    if (stays && waits && waiting && waiting->parent == waits->parent
-        && (!units || *units == std::abs(fill.opened_units)) && journal_->takes_notes(2))
-        cause = journal_->fill_row(fill.ordinal);
+    // A noted row can name the definition that goes. Unless a note takes that over, the row is
+    // made before anything changes.
     if (priced && !cause && journal_->noted) make_events();
     seal_direct(units ? 2 : 1, false, false);
     const std::size_t first = history_end();
-    DefinitionRef before; // the one without the price
+    DefinitionRef before; // the one without the price, where the child gets another one
     if (priced) before = std::exchange(live.definition, std::move(priced));
+    // No definition of a run is a constant.
+    if (in_place) journal_->price_child(const_cast<RequestDefinition&>(*live.definition), *level);
     const EventId armed{identity_, units ? ordinal + 1 : ordinal};
     if (cause) {
         const auto note = [&](std::size_t kind, uint64_t number) {
-            append_note(kind, number, child.incarnation, std::move(before), CommandSurface::General);
-            journal_->notes[journal_->noted - 1].cause = *cause;
+            append_note(kind, number, live.handle().incarnation, std::move(before), CommandSurface::General);
+            auto& row = journal_->notes[journal_->noted - 1];
+            row.cause = *cause;
+            row.priced = std::exchange(in_place, false); // only the first one has the words
         };
         if (units) note(kind_of<QuantityBoundEvent>(), ordinal);
         note(kind_of<ArmedEvent>(), armed.ordinal);
@@ -6539,7 +6766,6 @@ struct WorkingRequestCore::SuccessorRootIndex {
         uint64_t root = 0;
     };
     static_assert(sizeof(Row) == 16, "successor root scratch rows are 16 bytes");
-    static constexpr std::size_t kTailRows = 64;
 
     // These are storage metadata, not additional broker state: the prefix
     // and tail partition the root sequence that the journal has added up. The slab,
@@ -6819,12 +7045,12 @@ detail::ReadThroughCacheStats WorkingRequestCore::tail_read_cache_stats(
 [[gnu::always_inline]] inline void WorkingRequestCore::seal_direct(
         std::size_t events, bool push_live, bool add_receipt,
         uint64_t issued_incarnation, bool chain_segment) {
-    require_epoch_room();
+    assert(epoch_ < std::numeric_limits<uint64_t>::max() - 1 && "the step has asked for both of its epochs");
     // The journal's room first: it may write its oldest resident events to an
     // external page, which is a logical no-op, so a later refusal below leaves
     // the core as it was. Mostly there is room for everything already.
     if (!journal_->has_room(events)) {
-        if (journal_->noted) make_events();
+        if (journal_->all_noted()) make_events();
         journal_->make_room(events);
     }
     if (add_receipt) {
@@ -6854,7 +7080,7 @@ detail::ReadThroughCacheStats WorkingRequestCore::tail_read_cache_stats(
     } else if (issued_incarnation) {
         live_.room_to_renumber(issued_incarnation);
     }
-    if (!bump_epoch()) refuse_epoch();
+    ++epoch_;
 }
 
 // Called after reset and before the first callback. Construct the fixed tail
@@ -6905,6 +7131,12 @@ void WorkingRequestCore::reserve_successor_root() {
             tail_window_config().successor_root_rows,
             tail_cache_capacity(TailWindowKind::successor_roots));
     successor_roots_->prepare_append(issued_open_.second);
+}
+
+// An order that replaces none has no part in the turns of those that do.
+[[gnu::always_inline]] inline void WorkingRequestCore::end_successor_turn(uint64_t newest) noexcept {
+    assert(successor_roots_ && "seal_direct makes it before a number is issued");
+    successor_roots_->end_turn(newest);
 }
 
 [[gnu::always_inline]] inline void WorkingRequestCore::index_successor_root(
@@ -6962,10 +7194,6 @@ bool reader_visible(const native_order::LiveRequest& live) noexcept {
     return !wait || wait->visibility != native_order::NativeArmVisibility::PendingUntilArmed
         || !std::holds_alternative<native_order::Wait>(live.authority);
 }
-NativeWorkingRequest reader_working_row(const native_order::LiveRequest& live,
-                                        native_order::TriggerState now) {
-    return {live.definition, native_order::project_remaining(live.remaining), std::move(now)};
-}
 }
 
 detail::ScratchStatus NativeStrategyHost::visit_native_working_requests(
@@ -6990,7 +7218,8 @@ detail::ScratchStatus NativeStrategyHost::visit_native_working_requests(
         queued += NativeExecutionConsumer::in_queue(live);
         if (!reader_visible(live)) continue;
         if (!visit_others(live.priority())) return detail::ScratchStatus::cancelled;
-        const auto row = reader_working_row(live, consumer.trail_now(live, ahead));
+        const NativeWorkingRequest row{live.definition, consumer.remaining_now(live, ahead),
+                                       consumer.trail_now(live, ahead)};
         if (!visitor(context, row)) return detail::ScratchStatus::cancelled;
     }
     return visit_others(std::numeric_limits<std::uint64_t>::max()) ? detail::ScratchStatus::ok
@@ -7016,7 +7245,7 @@ std::optional<NativeWorkingRequest> NativeStrategyHost::native_working_request(
     const auto live = consumer.request_core().hold_live(handle);
     if (live) {
         if (!reader_visible(*live)) return std::nullopt;
-        return reader_working_row(*live, consumer.trail_now(*live));
+        return NativeWorkingRequest{live->definition, consumer.remaining_now(*live), consumer.trail_now(*live)};
     }
     std::vector<NativeWorkingRequest> others;
     consumer.list_others(others);

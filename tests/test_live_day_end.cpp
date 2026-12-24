@@ -1,4 +1,5 @@
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstddef>
@@ -11,9 +12,15 @@
 // close cuts that bar short. The run calculates it as soon as it has been told that its trading
 // is over: by a finished bar, which tells the time of its own end, or by a time. A feed can send
 // a closing print, one more bar or trade stamped at the close itself. If it has said so, the bar
-// waits for the print, and a print that nobody announced is refused. The same bars at once give
-// the same bars of the chart, the same trades and the same equity. The hours, the dates and the
-// prices are made up.
+// waits for the print, and a print that nobody announced is refused. The close can also cut a bar
+// of the feed itself short. Behind such a bar the run takes the time of the close, which lies
+// ahead of the bar's nominal end. The same bars at once give the same bars of the chart, the same
+// trades and the same equity. The hours, the dates and the prices are made up.
+//
+// A date with hours of its own ends early, and some feeds go on there while the usual hours still
+// run. Nobody looks on such a day, so nothing that comes then ends the run. A trade that comes before
+// the chart's bar has been calculated is in it, as over history. Later trades and bars are in none of
+// the chart, and the order that this bar has sent waits for the next one. A warning names the first.
 
 namespace {
 using namespace pineforge;
@@ -27,8 +34,8 @@ constexpr Stamp at(int day, int hhmm) {
     return ((native_calendar::native_civil_days(2035, 2, 5) + day) * 1440 + hhmm / 100 * 60 + hhmm % 100) * minute;
 }
 
-// One minute, flat. The closing print stands out.
-Bar minute_at(Stamp time, bool print) {
+// One bar of the feed, flat. The closing print stands out.
+Bar flat_at(Stamp time, bool print) {
     const double price = 100.0 + static_cast<double>(time / minute % 7);
     return print ? Bar{150, 150, 150, 150, 9, time} : Bar{price, price, price, price, 1, time};
 }
@@ -36,10 +43,10 @@ Bar minute_at(Stamp time, bool print) {
 struct Step {
     enum Kind { Bars, Trades, Time };
     Kind kind;
-    Stamp from, to;                 // minute by minute
+    Stamp from, to;                 // bar by bar, mostly of a minute
     std::size_t calculated;         // how many of the chart's bars are calculated behind it
     bool print = false;             // it is the closing print
-    bool late = false;              // a trade that is in no bar
+    bool late = false;              // it is taken, and is in no bar of the chart
     const char* refused = nullptr;  // words of the refusal. None: the run takes it
 };
 
@@ -70,10 +77,13 @@ struct Row {
     std::size_t begun;            // how many of the chart's bars are calculated with it
     std::vector<Step> steps;
     std::size_t last;             // which of the chart's bars is Monday's last one, counted from 1
-    double volume;                // and what it holds: 1 for each minute and 9 for the print
+    double volume;                // and what it holds: 1 for each bar of the feed and 9 for the print
     const char* short_monday = nullptr;  // Monday's own hours, where the run lists it
     bool print_known = false;     // the history ends with the closing print, a minute later
     bool program_alone = false;   // a script reads a comma in the hours otherwise
+    int minutes = 1;              // how long a bar of the feed is
+
+    std::string input() const { return minutes == 1440 ? "1D" : std::to_string(minutes); }
 };
 
 // Each bar of the chart sends an order at market. It trades at the next input.
@@ -84,7 +94,7 @@ public:
     explicit Program(const Row& row) {
         NativeRunSpec spec;
         spec.identity = {"live-day-end", 1};
-        spec.input_tf = "1";
+        spec.input_tf = row.input();
         spec.script_tf = row.chart;
         spec.tickerid = "TEST:DAYEND";
         spec.timezone = "UTC";
@@ -135,9 +145,10 @@ private:
 // Plays the row live. Hands back what is wrong, or nothing, and in `taken` the bars of the feed.
 template <class Host>
 std::string play(Host& host, const Row& row, std::vector<Bar>& taken) {
-    for (auto time = at(0, 930); time <= row.known; time += minute) taken.push_back(minute_at(time, false));
-    if (row.print_known) taken.push_back(minute_at(row.known + minute, true));
-    if (!host.stream_begin(taken.data(), static_cast<int>(taken.size()), "1", row.chart))
+    const Stamp length = row.minutes * minute;
+    for (auto time = at(0, 930); time <= row.known; time += length) taken.push_back(flat_at(time, false));
+    if (row.print_known) taken.push_back(flat_at(row.known + minute, true));
+    if (!host.stream_begin(taken.data(), static_cast<int>(taken.size()), row.input(), row.chart))
         return "expected a live run, got the refusal '" + host.last_error() + "'";
     if (host.chart.size() != row.begun)
         return "expected " + std::to_string(row.begun) + " bars of the chart with the history, got "
@@ -147,8 +158,8 @@ std::string play(Host& host, const Row& row, std::vector<Bar>& taken) {
         const auto& step = row.steps[i];
         const auto before = host.chart.size();
         bool ok = true;
-        for (auto time = step.from; ok && time <= step.to; time += minute) {
-            const Bar next = minute_at(time, step.print);
+        for (auto time = step.from; ok && time <= step.to; time += length) {
+            const Bar next = flat_at(time, step.print);
             ok = step.kind == Step::Bars ? host.stream_push_bar(next)
                 : step.kind == Step::Trades ? host.stream_push_tick({time, ++number, next.close, next.volume})
                                             : host.stream_advance_time(time);
@@ -198,16 +209,37 @@ std::string result(const Host& host, bool curve) {
     return out;
 }
 
+// The run names the first bar or trade that came for a bar of the chart behind Monday's early close, once and
+// by its time (bars_in_no_chart_bar in docs/pages/report-schema.md). Nothing else makes it do so.
+std::string wrong_warning(BacktestEngine& host, const Row& row) {
+    std::string first;
+    for (const auto& step : row.steps) {
+        if (!step.late || !row.short_monday) continue;
+        const auto of_day = static_cast<int>(step.from / minute % 1440);
+        char text[80];
+        std::snprintf(text, sizeof text, "{\"first_day\":\"2035-02-05\",\"first_time\":\"%02d:%02d\",", of_day / 60,
+                      of_day % 60);
+        first = text;
+        break;
+    }
+    const char* const text = strategy_get_run_warnings(&host);
+    const std::string warnings = text ? text : "no text";
+    const bool named = warnings.find("\"code\":\"bars_in_no_chart_bar\"") != std::string::npos;
+    if (named != first.empty() && warnings.find(first) != std::string::npos) return {};
+    return "expected the warnings to name " + (first.empty() ? "no late bar" : first) + ", got " + warnings;
+}
+
 template <class Host>
 bool check(const char* kind, const Row& row) {
     std::vector<Bar> taken;
     Host live(row);
     auto wrong = play(live, row, taken);
+    if (wrong.empty()) wrong = wrong_warning(live, row);
     if (wrong.empty()) {
         bool by_bars = true;
         for (const auto& step : row.steps) by_bars &= step.kind != Step::Trades;
         Host at_once(row);
-        at_once.run(taken.data(), static_cast<int>(taken.size()), "1", row.chart);
+        at_once.run(taken.data(), static_cast<int>(taken.size()), row.input(), row.chart);
         const auto want = result(at_once, by_bars), got = result(live, by_bars);
         if (!at_once.last_error().empty()) wrong = "the same bars at once: '" + at_once.last_error() + "'";
         else if (want != got) wrong = "the same bars at once give\n" + want + "and live\n" + got;
@@ -244,25 +276,41 @@ const std::vector<Row> rows{
      7, 30},
     {"no closing print, and the next day's first bar", by_day, "60", true, at(0, 1557), 6,
      then_an_hour({bar(at(0, 1558), 6), bar(at(0, 1559), 6)}, 7), 7, 30},
-    {"trades, and the time of the close", by_day, "60", false, at(0, 1557), 6,
-     then_an_hour_of_trades({trades(at(0, 1558), at(0, 1559), 6), told(at(0, 1600), 7)}, 7), 7, 30},
-    {"trades and a closing print", by_day, "60", true, at(0, 1557), 6,
-     then_an_hour_of_trades({trades(at(0, 1558), at(0, 1559), 6), told(at(0, 1600), 6),
+    // The live trades begin with the chart's bar: the order that waits for its opening trades there.
+    {"trades, and the time of the close", by_day, "60", false, at(0, 1529), 6,
+     then_an_hour_of_trades({trades(at(0, 1530), at(0, 1559), 6), told(at(0, 1600), 7)}, 7), 7, 30},
+    {"trades and a closing print", by_day, "60", true, at(0, 1529), 6,
+     then_an_hour_of_trades({trades(at(0, 1530), at(0, 1559), 6), told(at(0, 1600), 6),
                              print(trade(at(0, 1600), 6)), told(at(0, 1601), 7)}, 7), 7, 39},
     // It comes too late for the bar, and it isn't yet the time of the order that the bar sent.
-    {"a trade behind the time of the close", by_day, "60", false, at(0, 1557), 6,
-     then_an_hour_of_trades({trades(at(0, 1558), at(0, 1559), 6), told(at(0, 1600), 7),
+    {"a trade behind the time of the close", by_day, "60", false, at(0, 1529), 6,
+     then_an_hour_of_trades({trades(at(0, 1530), at(0, 1559), 6), told(at(0, 1600), 7),
                              late(trade(at(0, 1610), 7)), told(at(0, 1620), 7)}, 7), 7, 30},
 
     {"a listed short day", by_day, "60", false, at(0, 1257), 3,
      then_an_hour({bar(at(0, 1258), 3), bar(at(0, 1259), 4)}, 4), 4, 30, "0930-1300"},
+    {"a listed short day, and bars behind it", by_day, "60", false, at(0, 1257), 3,
+     then_an_hour({bar(at(0, 1258), 3), bar(at(0, 1259), 4), late(bars(at(0, 1300), at(0, 1304), 4))}, 4),
+     4, 30, "0930-1300"},
+    // expectation corrected: the last bar refused -> taken, and in no bar of the chart, because "a
+    // confirmed bar is taken as well, so that no such day ends the run" (docs/pages/native-engine.md,
+    // "The end of a chart's bar in a live run").
     {"a listed short day with a closing print, and one more bar", by_day, "60", true, at(0, 1257), 3,
      then_an_hour({bar(at(0, 1258), 3), bar(at(0, 1259), 3), print(bar(at(0, 1300), 4)),
-                   refused(bar(at(0, 1301), 4), "the trading of the chart's bar that holds it was over")}, 4),
-     4, 39, "0930-1300"},
+                   late(bar(at(0, 1301), 4))}, 4), 4, 39, "0930-1300"},
+    {"a listed short day, and trades behind it before and after a time", by_day, "60", false, at(0, 1229), 3,
+     then_an_hour_of_trades({trades(at(0, 1230), at(0, 1259), 3), trades(at(0, 1300), at(0, 1304), 3),
+                             told(at(0, 1305), 4), late(trades(at(0, 1310), at(0, 1312), 4)),
+                             told(at(0, 1320), 4)}, 4), 4, 35, "0930-1300"},
+    {"hours on a listed short day, and a trade behind its close", by_day, "60", false, at(0, 1130), 3,
+     {trade(at(0, 1230), 3), told(at(0, 1300), 4), late(trade(at(0, 1305), 4)), told(at(0, 1320), 4),
+      trade(at(1, 930), 4), told(at(1, 1030), 5)}, 4, 1, "0930-1300", false, false, 60},
 
     {"a chart of days", by_day, "1D", false, at(0, 1557), 0,
      {bar(at(0, 1558), 0), bar(at(0, 1559), 1), bars(at(1, 930), at(1, 1558), 1), bar(at(1, 1559), 2)}, 1, 390},
+    {"a chart of days, and bars behind a listed early close", by_day, "1D", false, at(0, 1257), 0,
+     {bar(at(0, 1258), 0), bar(at(0, 1259), 1), late(bars(at(0, 1300), at(0, 1304), 1)),
+      bars(at(1, 930), at(1, 1558), 1), bar(at(1, 1559), 2)}, 1, 210, "0930-1300"},
     {"a chart of days with closing prints", by_day, "1D", true, at(0, 1557), 0,
      {bars(at(0, 1558), at(0, 1559), 0), print(bar(at(0, 1600), 1)), bars(at(1, 930), at(1, 1559), 1),
       print(bar(at(1, 1600), 2))}, 1, 399},
@@ -284,6 +332,17 @@ const std::vector<Row> rows{
     {"a time that goes on through the evening", by_day, "60", false, at(0, 1557), 6,
      then_an_hour({bar(at(0, 1558), 6), bar(at(0, 1559), 7), told(at(0, 1605), 7),
                    refused(told(at(0, 1601), 7), "regresses"), told(at(0, 2000), 7)}, 7), 7, 30},
+
+    // The hour from 15:30 on and every day end nominally behind 16:00.
+    {"hours and the time of the close", by_day, "60", false, at(0, 1430), 6,
+     {bar(at(0, 1530), 7), told(at(0, 1600), 7), bar(at(1, 930), 8), told(at(1, 1030), 8)}, 7, 1,
+     nullptr, false, false, 60},
+    {"a chart of days from hours, and the time of the close", by_day, "1D", false, at(0, 1430), 0,
+     {bar(at(0, 1530), 1), told(at(0, 1600), 1), bars(at(1, 930), at(1, 1430), 1), bar(at(1, 1530), 2),
+      told(at(1, 1600), 2)}, 1, 7, nullptr, false, false, 60},
+    {"days and the time of the close", by_day, "1D", false, at(0, 930), 1,
+     {bar(at(1, 930), 2), told(at(1, 1600), 2), refused(told(at(1, 1559), 2), "regresses"), bar(at(2, 930), 3)},
+     1, 1, nullptr, false, false, 1440},
 };
 
 // A program's history can't hold such a print either, unless the feed has said so.

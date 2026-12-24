@@ -6,6 +6,7 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/save/run.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
@@ -31,6 +32,13 @@ namespace pineforge::live {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// What a start needs for an input besides its calculation: it reads it from the ledger and
+// compares its state number, its orders and its report. That took 0.6 ms where it was measured.
+constexpr std::chrono::microseconds kComparing{500};
+// The run saves itself when a start would need so many times as long for the inputs behind the
+// state as the last save took. A crash is rare, and the writing goes on every day.
+constexpr int kTimesASave = 10;
 
 class CheckSum final : public ReportByteSink {
 public:
@@ -168,21 +176,23 @@ bool SavedRun::turn_down(const std::string& reason) {
     return true;
 }
 
-void SavedRun::behind_input(const LiveState& run, std::uint64_t inputs, const ReportPayloadSource& report) {
+void SavedRun::behind_input(const LiveState& run, std::uint64_t inputs, const ReportPayloadSource& report,
+                            Clock::duration calculation) {
     const auto before = bars_;
     if (run.engine) bars_ = run.engine->script_bars_processed();
-    if ((run.engine && bars_ == before) || Clock::now() < next_) return;
+    work_ += calculation + kComparing;
+    if ((run.engine && bars_ == before) || work_ < kTimesASave * cost_ || Clock::now() < next_) return;
     save_now(run, inputs, report);
 }
 
 void SavedRun::save_now(const LiveState& run, std::uint64_t inputs, const ReportPayloadSource& report) {
-    if (off_ || inputs_ == inputs) return;
-    if (!run.engine) return off("its library does not say which engine it was built with");
+    if (inputs_ == inputs) return;
     const auto begin = Clock::now();
     // The old file stays good until the new one is whole. Only one run owns the ledger, so the
     // new file has one name, and a run that dies here leaves no more than this one behind.
     const std::string fresh = path_ + ".new";
     try {
+        if (!run.engine) throw std::runtime_error("its library does not say which engine it was built with");
         const StateFile state(fresh, "write", O_WRONLY | O_CREAT | O_TRUNC);
         save::FileWriter file({run.build, run.settings, inputs, run.number()},
                               [&state](std::uint64_t at, std::string_view bytes) { return state.write(at, bytes); });
@@ -196,17 +206,20 @@ void SavedRun::save_now(const LiveState& run, std::uint64_t inputs, const Report
         state.replace(fresh, path_);
     } catch (const std::exception& error) {
         ::unlink(fresh.c_str());
-        return off(error.what());
+        const Clock::duration took = Clock::now() - begin;
+        cost_ = std::max(cost_, took);
+        work_ = {};
+        next_ = begin + took + std::max<Clock::duration>(std::chrono::minutes(1), 100 * took);
+        const std::string reason = error.what();
+        if (told_.insert(reason).second)
+            notice("the state of this run is not saved, so its next start takes longer: " + reason);
+        return;
     }
     inputs_ = inputs;
     const auto end = Clock::now();
-    next_ = end + 100 * (end - begin);
-}
-
-void SavedRun::off(const std::string& reason) {
-    if (off_) return;
-    off_ = true;
-    notice("the state of this run is not saved, so its next start takes longer: " + reason);
+    cost_ = end - begin;
+    work_ = {};
+    next_ = end + 100 * cost_;
 }
 
 } // namespace pineforge::live

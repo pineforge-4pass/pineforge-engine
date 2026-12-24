@@ -4,7 +4,8 @@
 // book. The strategy opens one more lot with an exit of its own on every bar. While no
 // exit leaves, none is looked up, however many stand. Once one was moved, was cancelled
 // or has traded, its orders are taken off at the end of that calculation, and all others
-// stay.
+// stay. The order that it has from then on was never told, so when that one moves again on
+// later bars, nothing is looked up.
 #include <pineforge/bar.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -21,8 +22,9 @@ namespace {
 using namespace pineforge;
 using order_action::TradeWork;
 
-enum class Last { Stands, Moves, Cancels, Trades };
-constexpr const char* names[] = {"no exit leaves", "one exit is moved", "one exit is cancelled", "one exit trades"};
+enum class Last { Stands, Moves, GoesOn, Cancels, Trades };
+constexpr const char* names[] = {"no exit leaves", "one exit is moved", "one exit is moved on every later bar",
+                                 "one exit is cancelled", "one exit trades"};
 
 class Ladder final : public source::PineStrategyHost {
 public:
@@ -39,18 +41,22 @@ public:
     }
 
     void on_source_bar(const Bar&) override {
-        const auto number = std::to_string(pine_bar_index());
-        strategy_entry("L" + number, true);
-        strategy_exit("X" + number, "L" + number, 1'000, pine_bar_index() ? 1 : 50);
-        if (pine_bar_index() < lots_) return;
-        if (last_ == Last::Moves) strategy_exit("X0", "L0", 900, 50);
+        const int bar = pine_bar_index();
+        const auto number = std::to_string(bar);
+        if (bar < lots_ || last_ != Last::GoesOn) {
+            strategy_entry("L" + number, true);
+            strategy_exit("X" + number, "L" + number, 1'000, bar ? 1 : 50);
+        }
+        if (bar < lots_) return;
+        if (last_ == Last::Moves || last_ == Last::GoesOn) strategy_exit("X0", "L0", 900 + bar, 50);
         if (last_ == Last::Cancels) strategy_cancel("X0");
     }
 
     bool check() {
-        // The last bar opens the last lot. Only where one exit trades does it reach the first stop.
+        // Bar number lots_ opens the last lot. Only where one exit trades does it reach the first stop.
         std::vector<Bar> bars;
-        for (int i = 0; i <= lots_; ++i)
+        const int last_bar = last_ == Last::GoesOn ? 2 * lots_ : lots_;
+        for (int i = 0; i <= last_bar; ++i)
             bars.push_back({100, 101, i == lots_ && last_ == Last::Trades ? 40. : 99., 100, 1, 60'000LL * (i + 1)});
         TradeWork work;
         TradeWork::active = &work;
@@ -70,7 +76,8 @@ public:
             for (const auto& exit : lot.exits)
                 for (const auto& leg : exit.work) standing += machine.accepted_orders.count(leg.place);
         // An exit has two orders here. A moved one has no row for the order at its new price.
-        const std::size_t least = 2 * (lots - (last_ == Last::Moves || last_ == Last::Cancels));
+        const bool leaves = last_ == Last::Moves || last_ == Last::GoesOn || last_ == Last::Cancels;
+        const std::size_t least = 2 * (lots - leaves);
         const std::uint64_t most = last_ == Last::Stands ? 0 : 2 * lots_;
         const bool good = rows == standing && standing >= least && work.leg_looks <= most;
         std::printf("%s %d lots, %s: %llu orders of exits looked up, at most %llu; %zu rows for them, "
@@ -88,6 +95,7 @@ private:
 
 int main() {
     bool good = true;
-    for (const auto last : {Last::Stands, Last::Moves, Last::Cancels, Last::Trades}) good &= Ladder(40, last).check();
+    for (const auto last : {Last::Stands, Last::Moves, Last::GoesOn, Last::Cancels, Last::Trades})
+        good &= Ladder(40, last).check();
     return good ? 0 : 1;
 }

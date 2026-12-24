@@ -126,7 +126,8 @@ static NativeInputPreflightResult preflight_on(
         constexpr std::int64_t none = std::numeric_limits<std::int64_t>::min();
         std::int64_t next_open = 0, length = 0, through = none;
         SymInfo symbol;
-        if (policy != NativeInputPolicy::Batch) {
+        const bool weeks = native_calendar::weeks_or_months(*parsed_tf);
+        if (weeks || policy != NativeInputPolicy::Batch) {
             symbol = listed_days(spec, *parsed_session);
             symbol.session_corrections = own_hours;
         }
@@ -162,6 +163,13 @@ static NativeInputPreflightResult preflight_on(
             // Before a Monday a bar can be stamped on either evening. It is one bar.
             if (parsed_tf->is_calendar() && (i == 0 || previous_open != interval.open_ms))
                 (void)native_calendar::open_with_input(*parsed_session, nullptr, bar.timestamp, interval, memo);
+            // A week or a month can open with trading on a listed day off, before its own dates.
+            if (const auto early = weeks ? native_calendar::early_chart_bar(*parsed_session, symbol, *parsed_tf,
+                                                                            opens, memo) : std::nullopt) {
+                const auto opened = native_calendar::interval_containing(*parsed_session, *parsed_tf, *parsed_tf,
+                                                                         opens, *early, memo);
+                if (opened) *stretch = {*opened, opens, opens};
+            }
             if (!native_confirmed_bar_label_admitted(interval, opens)
                 && (policy != NativeInputPolicy::FeedWarmup || parsed_tf->is_fixed()
                     || !native_calendar::opens_a_day(*parsed_session, symbol, bar.timestamp, memo))) {
@@ -259,8 +267,8 @@ NativeInputPreflightResult preflight_native_inputs(
     return preflight_on(run_calendar(spec), spec.session_corrections, spec, bars, n, policy);
 }
 
-std::string warmup_gap_text(const char* words, const NativeRunSpec& spec, std::int64_t previous,
-                            std::int64_t next) {
+std::string warmup_gap_text(const char* words, const char* outside, const NativeRunSpec& spec,
+                            std::int64_t previous, std::int64_t next) {
     const auto calendar = run_calendar(spec);
     const auto tf = native_calendar::parse_timeframe(spec.input_tf);
     if (!calendar || !tf) return words;
@@ -268,7 +276,7 @@ std::string warmup_gap_text(const char* words, const NativeRunSpec& spec, std::i
     memo.own_hours(*calendar, spec.session_corrections);
     const auto missing = native_calendar::missing_bar(*calendar, listed_days(spec, *calendar), *tf, previous, next,
                                                       memo);
-    return native_calendar::gap_text(words, *calendar, *tf, missing, memo, false);
+    return native_calendar::gap_text(words, outside, *calendar, *tf, missing, next, memo, false);
 }
 
 }  // inline namespace native_driver_v5

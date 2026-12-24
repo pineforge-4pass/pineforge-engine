@@ -5,8 +5,9 @@
 // An exit makes its order with the units that opened the lot, sign and all, so on such a lot the
 // position grows, also when a later order has turned the lot above zero.
 // Sizes and trades are recorded on TradingView where no comment says derived. All prices are
-// made up, and the short side mirrors the long side.
+// made up, and the short side mirrors the long side. Nowhere does the list of trades say "-0.0".
 #include <pineforge/order_machine.hpp>
+#include <pineforge/report_sink_writer.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -185,6 +186,27 @@ struct Script final : source::PineStrategyHost {
         for (int i = 0; i < position_entry_count_; ++i) sizes.push_back(open_trade_size(i));
         return sizes;
     }
+
+    // What the list of trades would write as minus zero. The open ones stand at its end. A
+    // program also reads the fee of the close, for an open trade the one to come.
+    std::string minus_zeros() const {
+        ReportC report{};
+        fill_report(&report);
+        std::string text;
+        for (int i = 0; i < report.trades_len; ++i) {
+            const TradeC& row = report.trades[i];
+            const std::pair<const char*, double> numbers[] = {
+                {"pnl", row.pnl}, {"pnl_pct", row.pnl_pct}, {"max_runup", row.max_runup},
+                {"max_drawdown", row.max_drawdown}, {"commission", row.commission},
+                {"entry_commission", row.entry_commission},
+                {"exit_commission", get_report_trade(i).exit_commission}};
+            for (const auto& [name, value] : numbers)
+                if (report_sink::f64(value) == "-0.0")
+                    text += "trade " + std::to_string(i + 1) + ": " + name + "; ";
+        }
+        free_report(&report);
+        return text;
+    }
 };
 
 struct Move {
@@ -208,6 +230,7 @@ void play(Script& script, const std::vector<Move>& moves, const std::vector<Read
     symbol.qty_step = 1;
     script.run(bars.data(), static_cast<int>(bars.size()), "1", "1", InputsMap{}, symbol);
     expect(where + ": error", "", script.last_error());
+    expect(where + ": minus zeros", "", script.minus_zeros());
     for (std::size_t i = 0; i < expected.size(); ++i)
         expect(where + ": bar " + std::to_string(i), reading_text(expected[i]),
                at_bar(script.seen, i));
@@ -368,6 +391,7 @@ void cycle(bool by_id, bool buy, Kind kind, Also also) {
 struct Fee {
     const char* name;
     CommissionType kind;
+    double value;
     double first, both, all; // paid for B, then with A, then with their closes
     std::vector<double> trades; // A, then B
 };
@@ -380,7 +404,7 @@ void fees(const Fee& row, bool buy) {
         if (bar == 0) s.strategy_order("B", s.buy, 12);
         if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
         if (bar == 2) s.strategy_close_all();
-    }, row.kind, 0.5);
+    }, row.kind, row.value);
     const std::string where = std::string("fees") + side_text(buy) + row.name;
     play(script, std::vector<Move>(4, {100, 100, 100}),
          {{0, 0, {}, 0, 0},
@@ -480,6 +504,7 @@ void recorded(const Recorded& row) {
     script.run(bars.data(), static_cast<int>(bars.size()), "15", "15", InputsMap{}, symbol);
     const std::string where = row.name;
     expect(where + ": error", "", script.last_error());
+    expect(where + ": minus zeros", "", script.minus_zeros());
     expect(where + ": closed trades", row.closed, script.closed_trades());
     expect(where + ": open", list_text(row.open), list_text(script.open_sizes()));
 }
@@ -542,6 +567,43 @@ void share_of_turned(const Share& row) {
               },
               closed.c_str(), {row.open}, true});
 }
+
+// Recorded with other numbers: under FIFO the list of trades has lots of its own. Beside units below
+// zero it can open one where the order has found all its units among the lots of the orders. Once
+// that lot is closed, its trade shows the name of the close that has opened it, like any other.
+struct Named {
+    const char* name;
+    std::function<void(Script&)> close;
+    const char* shown;
+};
+
+// Behind C's close the orders' lots are A 30 and B -20, and the list has A 5, B -20 and C 25. J has
+// played 8 units into the book and waits far away now. So the last close asks for the 10 that the
+// book still shows, but behind X only 2 are held. A has 22 units for that close. The list has 2 of C
+// left, and the other 8 open a lot there.
+void opened_in_the_list(const Named& row) {
+    const std::string closed = std::string("A 25 from 100 to 100: 0; A 5 from 100 to 99: -5; "
+                                           "B -20 from 100 to 99: 20; C 23 from 100 to 99: -23; "
+                                           "C 2 from 100 to 99: -2; ")
+        + row.shown + " on the other side 8 from 99 to 98: 8; ";
+    recorded({row.name,
+              settings(false, false, false, 5, QtyType::FIXED, 1, CommissionType::PERCENT, 0, 0, 0, 0, 0),
+              10,
+              {flat(10'000), flat(10'000), flat(10'000), flat(10'000), flat(10'000), flat(9'900),
+               flat(9'800)},
+              [&](Script& s, int bar) {
+                  if (bar == 0) s.strategy_order("A", true, 30);
+                  if (bar == 1) s.strategy_entry("B", true, none, none, 5); // 10 - 30 units
+                  if (bar == 2) s.strategy_order("C", true, 25);
+                  if (bar == 3) s.strategy_close("C");
+                  if (bar == 4) s.strategy_order("J", true, 8);
+                  if (bar == 4) s.strategy_order("J", true, 1, 50);
+                  if (bar == 4) s.strategy_order("X", false, 8);
+                  if (bar == 4) row.close(s);
+                  if (bar == 5) s.strategy_order("D", true, 8);
+              },
+              closed.c_str(), {}});
+}
 } // namespace
 
 int main() {
@@ -588,9 +650,10 @@ int main() {
         {"an exit on half of A and one on the rest", false, {Act::half_and_rest}, 12, {14, -2}},
     };
     const Fee fee_rows[] = {
-        {", per contract", CommissionType::CASH_PER_CONTRACT, 6, 5, 10, {-2, 12}},
-        {", in percent", CommissionType::PERCENT, 6, 5, 10, {-2, 12}},
-        {", per order", CommissionType::CASH_PER_ORDER, 0.5, 1, 2, {1, 1}},
+        {", per contract", CommissionType::CASH_PER_CONTRACT, 0.5, 6, 5, 10, {-2, 12}},
+        {", in percent", CommissionType::PERCENT, 0.5, 6, 5, 10, {-2, 12}},
+        {", per order", CommissionType::CASH_PER_ORDER, 0.5, 0.5, 1, 2, {1, 1}},
+        {", none", CommissionType::PERCENT, 0, 0, 0, 0, {0, 0}},
     };
     const Recorded runs[] = {
         // -140 units opened A, and S has turned it: it stands at 20. The exit sells -140 all the same.
@@ -675,9 +738,18 @@ int main() {
         // Less than one unit. The least is one above zero.
         {"a small share of a turned lot", 4, "A 1 from 100 to 98: -2; ", 8},
     };
+    const Named named[] = {
+        {"a close of A opens a lot in the list alone",
+         [](Script& s) { s.strategy_close("A"); }, "Close entry(s) order A"},
+        {"a close without a name opens a lot in the list alone",
+         [](Script& s) { s.strategy_close(""); }, "Close position order"},
+        {"a close of all lots opens a lot in the list alone",
+         [](Script& s) { s.strategy_close_all(); }, "Close position order"},
+    };
     for (const Recorded& row : runs) recorded(row);
     for (const Twice& row : calls) twice(row);
     for (const Share& row : shares) share_of_turned(row);
+    for (const Named& row : named) opened_in_the_list(row);
     for (const bool buy : {true, false}) {
         for (const Loop& row : loops) loop(row, buy);
         for (const Ending& row : endings) ending(row, buy);

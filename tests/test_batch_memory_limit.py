@@ -14,7 +14,8 @@ RUN_JSON = Path(__file__).resolve().parents[1] / "docker" / "run_json.py"
 FLAG = "--memory-limit"
 VARIABLE = "PINEFORGE_MEMORY_LIMIT_BYTES"
 # The number docs/pages/memory-management.md gives its readers.
-SMALLEST = 437_888
+# expectation corrected: 437,888 -> 437,664, because the numbers of requests need no store any more.
+SMALLEST = 437_664
 BELOW = ("setting_rejected", {"input": "cache_policy", "reason": "value_below_minimum",
                               "minimum_bytes": str(SMALLEST)})
 USAGE = ("run_request_invalid", {"option": "arguments"})

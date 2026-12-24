@@ -53,6 +53,8 @@ struct Book : om::Machine {
 // Each order is a batch of its own, and so is the trail: it has its own turn.
 struct TrailBook : Book {
     explicit TrailBook(om::Money* money = nullptr, double tick = 1) : Book(tick, money) {}
+    using Machine::newest_call;
+    using Machine::trade_at_once;
     std::uint64_t calls = 0;
     om::Instruction call_of(const char* key) {
         om::Instruction terms{key, key};
@@ -165,8 +167,11 @@ void ends_at_its_own_turn(bool trail) {
         om::Scope sold;
         sold.closed_by = om::Side::Sell;
         sold.complete = true;
-        place = send("close", om::Side::Sell, {om::Price::Trail, 101, 1}, 1, sold);
+        send("close", om::Side::Sell, {om::Price::Trail, 101, 1}, 1, sold);
         CHECK(book.jump(102).empty());
+        // expectation corrected: the place of its call -> the one from here on, because "the stop of a trail is
+        // an order of its own, which comes into being where the trail starts" (NativeOrderRules, trail_meets_at_best).
+        place = book.orders().back().place;
     }
     book.send("out", om::Side::Sell, 1);
     if (!trail) place = send("close", om::Side::Sell, {}, 0, om::Scope{});
@@ -350,6 +355,85 @@ void market_close_stands_for_the_roster() {
     CHECK(book.held() == 0 && book.orders().empty());
 }
 
+// A lot below zero counts with its sign, so lots can be open where the position is zero. A close at market has
+// its turn there, for its roster or for a list, but it has nothing to close and ends. An order ahead of it can
+// bring the position back. Then it closes its unit.
+void market_close_beside_a_lot_below_zero(bool list, bool back) {
+    Endings ended;
+    Book book(1, &ended);
+    book.send("1", om::Side::Buy, 7);
+    book.jump(100);
+    book.start();
+    auto below = book.quote(book.named("2"), om::Side::Buy, 1, {});
+    below.order.steps = -7; // quote() itself takes no units below zero
+    book.place(std::move(below));
+    book.jump(100);
+    REQUIRE(book.lots().size() == 2 && book.held() == 0);
+    if (back) book.send("3", om::Side::Buy, 4);
+    om::Scope scope;
+    scope.set = openings({1});
+    scope.complete = list;
+    book.place_price({"market", "market"}, om::Side::Sell, {}, 1, std::move(scope));
+    const auto fills = book.jump(100);
+    CHECK(book.orders().empty());
+    if (back) {
+        REQUIRE(fills.size() == 2);
+        CHECK(fills[1].terms.key == "market" && fills[1].steps == 1 && fills[1].opened == 0);
+        CHECK(book.held() == 3 && ended.closes.empty());
+    } else {
+        CHECK(fills.empty() && book.lots().size() == 2);
+        REQUIRE(ended.closes.size() == 1);
+        CHECK(ended.closes[0].close == "market" && ended.closes[0].price == 100 && ended.closes[0].turn);
+    }
+}
+
+// A lot below zero can also be one of its own. The lots 1 and 2 add up to -4 here, so nothing of this roster can be
+// sold, although the position is 5.
+std::shared_ptr<om::Openings> roster_below_zero(Book& book) {
+    book.send("1", om::Side::Buy, 3);
+    book.send("3", om::Side::Buy, 9);
+    book.jump(100);
+    book.start();
+    auto below = book.quote(book.named("2"), om::Side::Buy, 1, {});
+    below.order.steps = -7; // quote() itself takes no units below zero
+    book.place(std::move(below));
+    book.jump(100);
+    REQUIRE(book.lots().size() == 3 && book.held() == 5);
+    return openings({1, 2});
+}
+
+// At market its close ends at its turn.
+void market_close_beside_its_own_lot_below_zero() {
+    Endings ended;
+    Book book(1, &ended);
+    book.send_market_close(roster_below_zero(book));
+    CHECK(book.jump(100).empty() && book.orders().empty() && book.held() == 5);
+    REQUIRE(ended.closes.size() == 1);
+    CHECK(ended.closes[0].close == "market" && ended.closes[0].price == 100 && ended.closes[0].turn);
+}
+
+// At a price it waits, also where that price is met, for the next lot of the roster. With that one there are two
+// units: 3 - 7 + 6.
+void waits_beside_its_own_lot_below_zero() {
+    Book book;
+    const auto roster = roster_below_zero(book);
+    om::Scope scope;
+    scope.set = roster;
+    book.send_close({om::Price::Limit, 105}, 0, scope);
+    REQUIRE(book.orders().size() == 1);
+    const auto place = book.orders()[0].place;
+    CHECK(book.jump(105).empty());
+    REQUIRE(book.orders().size() == 1);
+    CHECK(!book.orders()[0].has_side() && book.orders()[0].place == place && book.held() == 5);
+    book.send("4", om::Side::Buy, 6);
+    CHECK(book.jump(100).size() == 1 && book.held() == 11);
+    roster->numbers.push_back(4);
+    const auto fills = book.jump(105);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].terms.key == "close" && fills[0].steps == 2 && fills[0].opened == 0);
+    CHECK(book.held() == 9 && book.orders().empty());
+}
+
 // It has no turn there, so nobody waits behind it: a stop sent later meets the lot
 // that is on no roster, and sells it.
 void stop_passes_a_standing_market_close() {
@@ -523,6 +607,23 @@ void trail_waits_for_lots() {
     CHECK(book.held() == 0 && book.orders().empty());
 }
 
+// A trail that is a member of a group runs from 103 on. Read back from the state of the book it goes on: its best price
+// is 107 then, and it sells one point behind that, at 106. Red before: no price moved it any more.
+void a_running_trail_is_read_back() {
+    TrailBook book;
+    book.send("lot", om::Side::Buy, 1);
+    book.jump(100);
+    auto terms = book.call_of("trail");
+    terms.group = {om::Group::Cancel, "group"};
+    book.place_price(std::move(terms), om::Side::Sell, {om::Price::Trail, 103, 1}, 0, om::Scope{}, true);
+    CHECK(book.jump(103).empty());
+    book.restore(book.state());
+    CHECK(book.jump(107).empty());
+    const auto fills = book.jump(106);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills[0].terms.key == "trail" && fills[0].steps == 1 && fills[0].price == 106);
+}
+
 // It keeps the roster: lot 1 is on it until its last unit has gone.
 struct RosterClient final : om::Money {
     std::shared_ptr<om::Openings> roster = openings({1});
@@ -542,6 +643,8 @@ struct RosterClient final : om::Money {
 // (docs/pages/native-engine.md): lot 3 is sold at 106 once it is on the roster.
 // expectation corrected: lot 3 stays at 106 -> it is sold there, because the best price
 // belongs to the order now, not to an exit of lot 1.
+// expectation corrected: the place of its call stays -> that of 107 does, because "the stop of a trail is an
+// order of its own, which comes into being where the trail starts" (NativeOrderRules, trail_meets_at_best).
 void trail_rests_without_its_lots() {
     RosterClient client;
     TrailBook book(&client);
@@ -550,9 +653,10 @@ void trail_rests_without_its_lots() {
     book.send_trail(103, client.roster);
     CHECK(book.jump(100).size() == 2);
     REQUIRE(book.orders().size() == 1 && book.orders()[0].has_side());
-    const auto place = book.orders()[0].place;
     book.send("out", om::Side::Sell, 1);
     CHECK(book.jump(107).size() == 1 && book.held() == 1);
+    REQUIRE(book.orders().size() == 1);
+    const auto place = book.orders()[0].place;
     CHECK(book.jump(106).empty() && book.held() == 1);
     REQUIRE(book.orders().size() == 1);
     CHECK(!book.orders()[0].has_side() && book.orders()[0].place == place);
@@ -563,6 +667,32 @@ void trail_rests_without_its_lots() {
     REQUIRE(fills.size() == 1);
     CHECK(fills[0].terms.key == "trail" && fills[0].steps == 1 && fills[0].price == 106);
     CHECK(book.held() == 1 && book.orders().empty());
+}
+
+// A trail has seen the price at which it loses its last lot. Here that is a trade at once at 109, where no look of the
+// trails follows. The stop goes from 106 to 108 and has its new place at once, ahead of what is sent next.
+void stop_moves_as_the_last_lot_leaves() {
+    RosterClient client;
+    TrailBook book(&client);
+    client.book = &book;
+    book.send("1", om::Side::Buy, 1);
+    book.send_trail(103, client.roster);
+    CHECK(book.jump(100).size() == 1 && book.jump(107).empty());
+    const auto before = book.orders()[0].place;
+    book.pass_print(109);
+    book.newest_call = 1; // a price is being visited
+    om::Order sale;
+    sale.terms = book.call_of("out");
+    sale.side = om::Side::Sell;
+    sale.steps = 1;
+    CHECK(book.trade_at_once(std::move(sale), 109).size() == 1 && book.held() == 0);
+    book.send("next", om::Side::Buy, 1);
+    REQUIRE(book.orders().size() == 2 && !book.orders()[0].has_side());
+    CHECK(book.orders()[0].price.level == 109 && book.orders()[0].price.limit == 108);
+    const auto place = book.orders()[0].place;
+    CHECK(place > before && place < book.orders()[1].place);
+    CHECK(book.jump(109).size() == 1);
+    CHECK(book.orders().size() == 1 && book.orders()[0].place == place);
 }
 
 // Lot 1 takes the best price to 107. Lot 2 opens at 106.50 and comes under the stop as it
@@ -2126,6 +2256,12 @@ int main() {
     test("waits for the next lot of its roster", waits_for_the_roster);
     test("takes the tick of the side it meets", takes_the_tick_of_each_side);
     test("a market close stands for its roster", market_close_stands_for_the_roster);
+    test("a market close at a position of zero", [] { market_close_beside_a_lot_below_zero(false, false); });
+    test("a market close behind the order that brings it back", [] { market_close_beside_a_lot_below_zero(false, true); });
+    test("a market close for a list at a position of zero", [] { market_close_beside_a_lot_below_zero(true, false); });
+    test("the same behind the order that brings it back", [] { market_close_beside_a_lot_below_zero(true, true); });
+    test("a market close beside its own lot below zero", market_close_beside_its_own_lot_below_zero);
+    test("a limit waits beside its own lot below zero", waits_beside_its_own_lot_below_zero);
     test("a stop passes a standing market close", stop_passes_a_standing_market_close);
     test("a limit waits with what is left", [] { waits_with_what_is_left(true); });
     test("a stop waits with what is left", [] { waits_with_what_is_left(false); });
@@ -2135,7 +2271,9 @@ int main() {
     test("a trail behind a turn", [] { trail_beside_a_turn(true); });
     test("a trail before a turn", [] { trail_beside_a_turn(false); });
     test("a trail waits for lots", trail_waits_for_lots);
+    test("a running trail is read back", a_running_trail_is_read_back);
     test("a trail rests without its lots", trail_rests_without_its_lots);
+    test("a stop moves as the last lot leaves", stop_moves_as_the_last_lot_leaves);
     test("one trail for all lots", one_trail_for_all_lots);
     test("a trail starts with a named best price", starts_with_a_named_best_price);
     test("a trail waits with what is left", trail_waits_with_what_is_left);

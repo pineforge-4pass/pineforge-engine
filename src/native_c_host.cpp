@@ -33,9 +33,9 @@
 #include <pineforge/run_failure.hpp>
 #include <pineforge/bar.hpp>
 #include <pineforge/detail/mapped_pages.hpp>
+#include <pineforge/detail/native_rows.hpp>
 #include "run_results_errors.hpp"
 #include "native_execution_consumer.hpp"
-#include "native_rows.hpp"
 #include <sys/mman.h>
 #include "engine_internal.hpp"
 #include "report_sink_writer.hpp"
@@ -79,8 +79,10 @@ int native_write_run_warnings(const BacktestEngine* engine,
     return engine && write ? NativeExecutionConsumer::write_run_warnings_of(*engine, write, context) : -1;
 }
 
-NativeStrategyHost::NativeStrategyHost()
-    : BacktestEngine(NativeConsumerBindTag{}) {
+NativeStrategyHost::NativeStrategyHost() {
+    range_end_trades_ = OpenReportRowSource(this);
+    execution_consumer_slot_.native = true;
+    execution_consumer_slot_.ptr = make_native_execution_consumer();
     NativeExecutionConsumer::note_base_host(*this);
 }
 
@@ -187,12 +189,12 @@ metrics::MetricsStreamingStatusV1 BacktestEngine::admit_metrics_plain_v1(
 // Report-tail helpers share the consumer's engine epoch.
 // Keep them in this scope so their definitions have the header's ABI owner.
 
-pf_equity_point_t* BacktestEngine::last_equity_point() noexcept {
-    take_points(); // the caller can write into it
+pf_equity_point_t* StrategyReport::last_equity_point() noexcept {
+    take_rows(); // the caller can write into it
     return equity_curve_.empty() ? nullptr : &equity_curve_.points_.back();
 }
 
-const pf_equity_point_t* BacktestEngine::last_equity_point() const noexcept {
+const pf_equity_point_t* StrategyReport::last_equity_point() const noexcept {
     return equity_curve_.empty() ? nullptr : &equity_curve_.back();
 }
 
@@ -208,12 +210,12 @@ pf_equity_point_t BacktestEngine::recorded_equity_point(std::size_t index) const
 }
 
 void BacktestEngine::replace_equity_point(std::size_t index, const pf_equity_point_t& point) {
-    take_points();
+    take_rows();
     NativeExecutionConsumer::bound(*this).row_stores().equity.replace(equity_curve_.points_, index,
                                                                       point);
 }
 
-metrics::ScratchCurveRegion BacktestEngine::report_sink_equity_scratch_region() const {
+metrics::ScratchCurveRegion StrategyReport::report_sink_equity_scratch_region() const {
     const auto& sink = report_sink_state_;
     if (!sink.equity_scratch) return {-1, 0, 0};
     auto prefix = sink.equity_scratch->region();
@@ -222,7 +224,7 @@ metrics::ScratchCurveRegion BacktestEngine::report_sink_equity_scratch_region() 
 }
 
 void BacktestEngine::store_equity_point(const pf_equity_point_t& point) {
-    take_points(); // those that wait are the last ones of the list
+    take_rows();
     if (report_replay_state()) record_report_replay_point(point);
     if (report_sink_state_.equity_scratch && !equity_curve_.empty())
         equity_curve_.points_.back() = point;
@@ -246,6 +248,7 @@ void BacktestEngine::store_equity_point(const pf_equity_point_t& point) {
                 }
             }
         }
+        order_action::count_work(&order_action::TradeWork::curve_rows);
         equity_curve_.points_.push_back(point);
     }
     if (report_sink_state_.equity_scratch) report_sink_state_.equity_tail_stored = false;
@@ -265,7 +268,7 @@ void write_point(std::unique_ptr<report_sink::LineWriter>& writer, Write write) 
     }
 }
 } // namespace
-pf_equity_point_t& BacktestEngine::release_equity_row() {
+pf_equity_point_t& StrategyReport::release_equity_row() {
     auto& sink = report_sink_state_;
     auto& held = equity_curve_.points_.back();
     write_point(sink.writer, [&] {
@@ -335,7 +338,7 @@ void BacktestEngine::present_report_equity_tail(ReportC* out) const {
 // before its first cache or provider mutation. The caller snapshots policy
 // once; this helper never reads configuration or an environment variable.
 // Old backend bindings retain their owner until reset/readers retire.
-void BacktestEngine::prepare_scratch_table_run(const detail::ScratchTableConfig& config, std::uint64_t live_order_ids_limit) {
+void StrategySettings::prepare_scratch_table_run(const detail::ScratchTableConfig& config, std::uint64_t live_order_ids_limit) {
     std::shared_ptr<detail::ScratchSlab> next;
     switch (config.backend) {
     case detail::ScratchTableBackend::disk_scratch:
@@ -884,7 +887,7 @@ PF_PIN_WORD(pineforge::NativeRunPhase::Warmup, PF_NATIVE_PHASE_WARMUP);
 PF_PIN_WORD(pineforge::NativeRunPhase::Realtime, PF_NATIVE_PHASE_REALTIME);
 PF_PIN_WORD(pineforge::NativeCompletion::BatchComplete, PF_NATIVE_COMPLETION_BATCH_COMPLETE);
 PF_PIN_WORD(pineforge::NativeCompletion::StreamEnded, PF_NATIVE_COMPLETION_STREAM_ENDED);
-/* The readout words that were named before this lane, pinned whole now. */
+/* The words that the readouts use. */
 PF_PIN_WORD(pineforge::NativeLifecycleKind::Unconfigured, PF_NATIVE_LIFECYCLE_UNCONFIGURED);
 PF_PIN_WORD(pineforge::NativeLifecycleKind::Ready, PF_NATIVE_LIFECYCLE_READY);
 PF_PIN_WORD(pineforge::NativeLifecycleKind::Running, PF_NATIVE_LIFECYCLE_RUNNING);
@@ -2666,10 +2669,9 @@ int translate_owner(CCallbackHost& host, const pf_native_request_v1& in, const n
 
 int translate_request(CCallbackHost& host, const pf_native_request_v1& in, const no::RunIdentity& run,
                       no::Request& out) {
-    /* Six published layouts: the base one the L13 lane first shipped, that
-     * plus L7b's anchored-leg tail, that plus L3b's sizing detail, that plus
-     * E14's trail seed, that plus the arm relation, and the current one with
-     * the batch. An earlier caller's later tails are never read; it gets
+    /* Six published layouts: the base one that came first, that plus the
+     * anchored leg's tail, that plus the sizing detail, that plus the trail
+     * seed, that plus the arm relation, and the current one with the batch. An earlier caller's later tails are never read; it gets
      * their defaults. */
     const bool has_batch_tail = in.struct_size == sizeof(pf_native_request_v1);
     const bool has_arm_tail =
@@ -3333,6 +3335,7 @@ bool translate_order_rules(std::uint32_t bits, pineforge::NativeOrderRules& out)
         {PF_NATIVE_ORDER_RULE_CHART_OPEN_AND_CLOSE_TRADE, &Rules::chart_open_and_close_trade},
         {PF_NATIVE_ORDER_RULE_PRICED_ORDERS_ON_CLOSE, &Rules::priced_orders_on_close},
         {PF_NATIVE_ORDER_RULE_WAY_ON_FROM_DISTANCE, &Rules::way_on_from_distance},
+        {PF_NATIVE_ORDER_RULE_FILLS_TOLD_AT_NEXT_PRICE, &Rules::fills_told_at_next_price},
     };
     static_assert(std::size(kRules) == sizeof(Rules), "a word of NativeOrderRules has no bit in C");
     for (const auto& rule : kRules) {
@@ -3384,7 +3387,7 @@ static_assert(all_spelled<pineforge::NativeFeeKind>(PF_NATIVE_FEE_PERCENT,
 /* The v1 base specification, translated exactly as
  * strategy_configure_native_v1 translates it (src/c_abi.cpp). It is
  * duplicated rather than shared because that symbol both translates and
- * configures in one step, and this lane may not change its behaviour. */
+ * configures in one step, and its behaviour stays as it is. */
 int translate_base_spec(const pf_native_run_spec_v1& in, pineforge::NativeRunSpec& out) {
     if (!in.session_key || !in.input_tf || !in.script_tf || !in.ticker || !in.tickerid
         || !in.type || !in.currency || !in.basecurrency || !in.description

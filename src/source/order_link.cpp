@@ -2,6 +2,7 @@
 #include "pine_host_reads.hpp"
 #include "../engine_internal.hpp"
 #include "../order_account_turn.hpp"
+#include "../virtual_functions.hpp"
 
 #include <pineforge/order_action.hpp>
 #include <pineforge/order_rules.hpp>
@@ -95,12 +96,21 @@ std::pair<double, double> price_range(const Bar& bar) {
             std::max(std::max(bar.open, bar.close), std::max(bar.low, bar.high))};
 }
 
+// The functions of a PineStrategyHost that no program has replaced, one table for all. The first to ask is a
+// host that builds its own link, when nothing of the program's class is there yet.
+internal::FunctionTable plain_functions(const PineStrategyHost& host) {
+    static const auto table = internal::functions_of(&host);
+    return table;
+}
+
 } // namespace
 
 // The host builds its link before its declaration.
 // Its base already owns the symbol. Use the declaration defaults until begin().
 OrderLink::OrderLink(PineStrategyHost& host)
-    : host_(host), run_(std::make_unique<Run>(host, PineStrategyConfig{})) {}
+    : host_(host), run_(std::make_unique<Run>(host, PineStrategyConfig{})) {
+    plain_functions(host); // while it has no others
+}
 OrderLink::~OrderLink() { host_.unbind_trade_account(run_->account); }
 
 void OrderLink::begin() {
@@ -110,8 +120,14 @@ void OrderLink::begin() {
 
 // What the host books itself and what it sends itself goes where the script's calls go.
 void OrderLink::bind() {
+    auto& consumer = detail::run_consumer(host_);
     host_.bind_trade_account(run_->account, run_->machine, true);
-    if (auto* const link = detail::run_consumer(host_).order_link()) run_->requests.join(*link);
+    // A program that hears of a fill can trade there at once. So it hears of each one before the script's
+    // next order trades, from the first one on. Where nobody listens a round trades as a whole.
+    if (consumer.listens(host_, NativeExecutionConsumer::HostHook::MarginCall)
+        || !internal::same_version(internal::functions_of(&host_), plain_functions(host_),
+                                   &PineStrategyHost::on_native_applied_event)) run_->walk.ask();
+    if (auto* const link = consumer.order_link()) run_->requests.join(*link);
 }
 
 const pine::orders::Settings& OrderLink::sizing_settings() const {
@@ -180,7 +196,7 @@ OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config, P
       risk(terms.capital, pricing.rules),
       machine(*this, order_pool, market, this, &risk, pricing.declared),
       walk(machine, {config.calc_on_order_fills, config.calc_on_every_history_tick,
-                     config.process_orders_on_close, /*host_looks=*/false,
+                     config.process_orders_on_close, /*host_looks=*/!pricing.rules.fills_told_at_next_price,
                      pricing.rules.priced_orders_on_close}, *this),
       fill_bar_opens(host.trade_cache_policy_for_run().fill_bar_pages, host.report_scratch_directory(),
                      host.scratch_io_policy_for_run()),
@@ -249,6 +265,7 @@ void OrderLink::start(double open, Stamp stamp) {
     run.source_time_ms = stamp.time_ms;
     run.source_index = 0;
     run.so_far = {open, open, open, open};
+    run.quarter = 0; // an opening of the chart's own comes before every smaller bar
     const auto at = detail::quiet_reads(host_).active_fx_time(stamp.time_ms);
     run.rate = host_.account_currency_fx_at(at);
     run.account.rate(run.rate);
@@ -279,9 +296,15 @@ void OrderLink::live_prices(const Bar& bar, LivePoint point) {
     // The trade that opens the bar and the first marked state are one. Until then no price is
     // the bar's highest or lowest. The bar's end is a state of its own, also behind one trade.
     const bool first = previous.high < previous.low;
-    run.requests.before_round = run.machine.state().tail;
+    // Neither that first state nor the end of a bar or of the run brings a trade of its own. What the
+    // host has sent at the last one waits for the next.
+    const bool traded = first ? bar.high != bar.low
+        : point == LivePoint::State || bar.close != previous.close || bar.high != previous.high
+            || bar.low != previous.low;
+    const auto before = run.requests.before_round;
+    if (traded) run.requests.before_round = run.machine.state().tail;
     run.walk.prices({previous.close, previous.high, previous.low}, {bar.close, bar.high, bar.low},
-                    point == LivePoint::BarEnd || (point == LivePoint::State && !first));
+                    point == LivePoint::BarEnd || (point == LivePoint::State && !first), before);
     run.so_far = {bar.open, bar.high, bar.low, bar.close};
 }
 
@@ -319,6 +342,7 @@ void OrderLink::walk_piece(const Bar& piece, std::size_t index, const Calculate&
     {
         auto& run = *run_;
         Run::ScriptScope script(run, calculate);
+        run.quarter = piece.volume / 4;
         run.at_point = true;
         run.requests.before_round = run.machine.state().tail;
         run.phase = NativePathPhase::Open;
@@ -391,6 +415,7 @@ bool OrderLink::Run::keep_pieces(const PieceAt& piece_at, std::size_t first, std
                     host.observe_equity(settled, outstanding, account.balance(price).open);
             }
     }
+    requests.before_round = machine.state().tail; // the bars have opened, too
     account.keep_margin(values.back());
     so_far.high = std::max(so_far.high, high);
     so_far.low = std::min(so_far.low, low);
@@ -417,13 +442,15 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
         return {part.open, part.high, part.low, part.close, 0.0, bar.time_ms};
     };
     // A smaller bar can straddle two charts. The running range ends
-    // with the chart's own prices, not the union of the smaller bars.
+    // with the chart's own prices and volume, not the union of the smaller bars.
     const auto whole_bar = [&](const Piece& so_far, bool closing) {
-        calculate(closing ? Piece{bar.open, bar.high, bar.low, bar.close} : so_far, closing);
+        calculate(closing ? Piece{bar.open, bar.high, bar.low, bar.close, bar.volume} : so_far, closing);
     };
     const Calculate at_close = whole_bar;
 
     start(bar.open, {bar.time_ms, bar.index, bar.day, count});
+    // Only smaller bars tell how the volume has come. A bar without volume has none at any price.
+    run_->so_far.volume = first && !std::isnan(bar.volume) ? 0 : bar.volume;
     const bool band = driver.quiet_point_match() && std::isfinite(run_->rate);
     // Compare the prints before rounding. A separate chart open takes
     // waiting orders, then the first piece opens with what the look
@@ -519,10 +546,6 @@ int OrderLink::source_index() const {
     return run_->source_index;
 }
 
-std::int64_t OrderLink::fill_bar_open(int index) const {
-    return run_->fill_bar_opens.find(index).value_or(0);
-}
-
 NativePathPhase OrderLink::calculation_phase() const {
     return run_->phase;
 }
@@ -533,17 +556,32 @@ void OrderLink::Run::calculate(double price, bool at_close) {
         return opening && opening->place;
     });
     renew_pools();
-    requests.tell_starts();
+    if (requests.in_turn) requests.tell_starts();
     here = price;
     closing = at_close;
     update_open_excursions();
     const auto previous = machine.state().tail;
+    if (requests.in_turn) requests.calculation_begins();
     (*script)(so_far, closing);
+    // What the host sends when it hears of its trades has the rest of the way, too.
+    if (requests.in_turn && !at_close) requests.tell_trades();
     // Cancellation can remove a waiting pair without issuing a ticket.
     if (machine.state().tail != previous || !pending_children.empty()) publish_orders(previous);
-    requests.let_go(); // no row says that a call has ended an exit
+    if (requests.in_turn) requests.let_go(); // no row says that a call has ended an exit
     at_point = at_close;
     if (at_close) requests.before_round = machine.state().tail;
+    else requests.arrived(); // what it has sent has its turn where the next way begins
+}
+
+void OrderLink::Run::leaving(NativePathPhase next) {
+    // Where the script calculates on the way of a bar, the word to stop is heard behind each calculation. One
+    // can also have ended the run although its program has caught the error. What the script has closed at
+    // once has traded by now. The rest of the bar then has no other calculation and no trade.
+    if (host.config_.calc_on_order_fills || host.config_.calc_on_every_history_tick)
+        detail::run_consumer(host).check_calculation(host);
+    if (requests.in_turn) requests.tell_starts();
+    phase = next;
+    if (requests.in_turn) requests.meet_lots(); // what came where this way begins, also if it goes nowhere
 }
 
 std::optional<pine::orders::Call> OrderLink::Run::close_for(pine::orders::Risk::Reason reason) {
@@ -552,6 +590,11 @@ std::optional<pine::orders::Call> OrderLink::Run::close_for(pine::orders::Risk::
     call.lot_id = limit_comment(reason); // A lot this close opens answers to the name it shows.
     call.ref = note(Note::Limit, {}, call.lot_id, PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT, reason);
     return call;
+}
+
+const char* OrderLink::Run::close_to_come() const {
+    const auto reason = machine.in_round() && machine.held() ? risk.pending_balance() : RiskReason::None;
+    return reason == RiskReason::None ? nullptr : limit_comment(reason);
 }
 
 order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
@@ -564,15 +607,14 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
     // The host receives the whole round later, in settlement order.
     const auto settle = [this](const order_machine::Account::Closed& cut) { rows.push_back(cut); };
     order_machine::Due due;
-    if (const auto* named = lot.opened ? nullptr : requests.naming()) {
-        // Oldest first, a request that names its lots closes others than the machine has spent.
-        order_machine::Deal trade;
-        trade.side = order_machine::other_side(lot.side());
-        trade.steps = lot.units();
-        requests.name_lots(trade, *named);
-        const order_machine::Booked own{lot.lot, lot.steps, lot.price, lot.opened, lot.place,
-                                        lot.whole, trade.taken, lot.rest, lot.below};
-        due = account.book_cuts(own, waiting, before_lot, after_lot, settle);
+    if (const auto* scope = requests.naming()) {
+        // Oldest first, a request that names its lots closes others than the machine has spent. The first
+        // posting of its fill brings the whole order, as in the account.
+        order_machine::Deal whole;
+        whole.side = lot.opened ? lot.side() : order_machine::other_side(lot.side());
+        whole.steps = order_machine::wrapped_sum(lot.units(), lot.rest);
+        requests.name_lots(whole, *scope);
+        due = account.booked(lot, waiting, before_lot, after_lot, settle, &whole.taken);
     } else {
         due = account.booked(lot, waiting, before_lot, after_lot, settle);
     }
@@ -641,7 +683,8 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     // later fills. A limit reached since the last look sends its one order here,
     // for all that is held now. A later fill doesn't change its size.
     if (auto call = close_for(risk.passed(looked.equity, has_position)))
-        due.close = machine.balance_close(*call);
+        if (const auto close = machine.balance_close(*call))
+            due.close = std::make_shared<order_machine::Instruction>(*close);
     return due;
 }
 
@@ -661,14 +704,18 @@ void OrderLink::Run::count_in(const order_action::SizeStep& unit) {
 }
 
 bool OrderLink::Run::passed(double price) {
-    requests.tell_starts();
+    if (requests.in_turn) {
+        requests.meet_lots();
+        requests.tell_starts();
+        requests.arrived();
+    }
     here = price;
     so_far.high = std::max(so_far.high, price);
     so_far.low = std::min(so_far.low, price);
     so_far.close = price;
+    so_far.volume += quarter;
     at_point = false;
     closing = false;
-    requests.arrived();
     return false;
 }
 
@@ -755,7 +802,7 @@ void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event, const or
                 const auto& arm = fill.arms[i];
                 const auto waiting = pending_children.find({parent, arm.cover, arm.index});
                 return waiting ? waiting->birth : native_order::Birth{};
-            });
+            }, !requests.whole_batch);
         opening_starts.deliver(fill.lot, [&](auto start) {
             consumer.publish_activation(host, std::move(start));
         });
@@ -779,18 +826,19 @@ ClosedLotExcursion OrderLink::excursion(std::uint64_t opening, double units, dou
         if (next >= rows.size()) next = 0;
         const auto index = next++;
         if (rows[index].opening != opening) continue;
-        return excursion_at(index, units).value_or(ClosedLotExcursion{});
+        return {excursion_at(index, units, true).value_or(0.0), excursion_at(index, units, false).value_or(0.0)};
     }
     return {};
 }
 
-std::optional<ClosedLotExcursion> OrderLink::excursion_at(std::size_t index, double units) const {
+std::optional<double> OrderLink::excursion_at(std::size_t index, double units, bool gain) const {
     if (index >= run_->entry_lots.size()) return {};
     // The account books a whole round before the host's first fill of it.
     const auto* lot = run_->account_lot(index);
     if (!lot || std::isinf(lot->worst)) return {};
-    const double each = run_->terms.extreme_units, fee = lot->entry_fee(each);
-    return ClosedLotExcursion{lot->run_up(units, each, fee), std::abs(lot->drawdown(units, each, fee))};
+    const double each = run_->terms.extreme_units, times = run_->terms.extreme_times(units);
+    const double fee = lot->entry_fee(each);
+    return gain ? lot->run_up(times, each, fee) : std::abs(lot->drawdown(times, each, fee));
 }
 
 void OrderLink::hash_state(BrokerStateHashSink& f) const {

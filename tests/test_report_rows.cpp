@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// The lines of a report file as the rows of a report, and the recorded values as lists: the text of every
-// value stands, wherever a piece of the file ends and however small the room is. In front of a line without
-// a row it stops.
+// The lines of a report file as the rows of a report, alone or joined with those of a replay's file, and the
+// recorded values as lists: the text of every value stands, wherever a piece of the file ends and however
+// small the room is. In front of a line without a row it stops.
 #include <pineforge/report_sink_writer.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +34,10 @@ void require(bool ok, const std::string& message) {
 struct Rows {
     std::string equity, trades;
     std::uint64_t equity_rows = 0, trades_rows = 0;
+    // The lines of a replay's file that aren't taken yet. A call gets so many bytes of them, or the next line.
+    const char* replay = nullptr;
+    std::size_t replay_piece = 1 << 16;
+    double gains = 0, losses = 0, profit = 0; // of the closed trades there
     bool operator==(const Rows& other) const {
         return equity == other.equity && trades == other.trades && equity_rows == other.equity_rows
                && trades_rows == other.trades_rows;
@@ -51,9 +56,25 @@ int take(const std::string& text, Rows& rows, std::size_t& used, std::size_t roo
     piece.equity = equity.get();
     piece.trades = trades.get();
     piece.equity_room = piece.trades_room = room;
+    std::unique_ptr<char[]> replay;
+    if (rows.replay) {
+        const char* const line = std::strchr(rows.replay, '\n');
+        const std::size_t next = line ? line + 1 - rows.replay : 0;
+        piece.replay_size = std::min(std::strlen(rows.replay), std::max(rows.replay_piece, next));
+        replay.reset(new char[piece.replay_size]);
+        std::copy_n(rows.replay, piece.replay_size, replay.get());
+        piece.replay = replay.get();
+        piece.gains = rows.gains;
+        piece.losses = rows.losses;
+        piece.profit = rows.profit;
+    }
     const int result = pf_report_rows_take_v1(&piece);
-    require(piece.text_used <= text.size() && piece.equity_size <= room && piece.trades_size <= room,
-            "more than there is");
+    require(piece.text_used <= text.size() && piece.equity_size <= room && piece.trades_size <= room
+            && piece.replay_used <= piece.replay_size, "more than there is");
+    if (rows.replay) rows.replay += piece.replay_used;
+    rows.gains = piece.gains;
+    rows.losses = piece.losses;
+    rows.profit = piece.profit;
     used = piece.text_used;
     rows.equity.append(equity.get(), piece.equity_size);
     rows.trades.append(trades.get(), piece.trades_size);
@@ -167,6 +188,84 @@ File written(const std::string& path, const sink::RecordSet& records, Write writ
     return {all.substr(0, first), all.substr(first, last - first), all.substr(last)};
 }
 
+const std::string none = ",null,null,null,null,null,null,null,null,null,null,null,null,null]\n"; // R3 to R15
+
+// With the lines of a replay's file every row gets their values at its end, and none is taken without its line.
+// The rows are a point, a trade, a point, a trade that is still open, and a point.
+void joined(const File& file, const Rows& plain) {
+    const std::string wide = "-1.7976931348623157e+308";
+    const std::string lines[] = {
+        "[\"Q\",0,-9007199254740991,null,null,\"anchor\",0.0,0.0]\n",
+        "[\"R\",1,9007199254740991" + none,
+        "[\"Q\",1,1700000000000,1,10.23,\"kernel_open\",-0.0,0.02]\n",
+        "[\"R\",2,null" + none,
+        "[\"Q\",9007199254740991,1700000000001,9007199254740991," + wide + ",\"terminal_quote\"," + wide + "," + wide
+            + "]\n"};
+    // The rows from before, each with another end.
+    const auto with = [](std::string rows, const std::vector<std::string>& ends) {
+        std::size_t at = 0;
+        for (const auto& end : ends) {
+            at = rows.find("},", at);
+            rows.replace(at, 2, end);
+            at += end.size();
+        }
+        return rows;
+    };
+    const Rows expected{
+        with(plain.equity, {
+            R"(,"settlement_count":null,"net_profit_sum":null,"equity_basis":"anchor","equity_term":0.0,)"
+            R"("open_fee_sum":0.0},)",
+            R"(,"settlement_count":1,"net_profit_sum":10.23,"equity_basis":"kernel_open","equity_term":-0.0,)"
+            R"("open_fee_sum":0.02},)",
+            R"(,"settlement_count":9007199254740991,"net_profit_sum":)" + wide
+                + R"(,"equity_basis":"terminal_quote","equity_term":)" + wide + R"(,"open_fee_sum":)" + wide + "},"}),
+        with(plain.trades, {R"(,"settlement_index":9007199254740991,"recut":null},)",
+                            R"(,"settlement_index":null,"recut":null},)"}), 3, 2};
+    std::string all;
+    for (const auto& line : lines) all += line;
+    for (const std::size_t size : {1, 7, 333, 5000})
+        for (const std::size_t room : {1024, 1500, 1 << 16})
+            for (const std::size_t replay_piece : {1, 60, 100, 5000}) {
+                Rows rows;
+                rows.replay = all.c_str();
+                rows.replay_piece = replay_piece;
+                rows = in_pieces(file.lines, size, room, rows);
+                require(rows == expected && !*rows.replay, "joined rows: " + rows.equity + rows.trades);
+            }
+
+    // So many rows are taken, and the next one stays behind them with its line.
+    const auto part = [&](const std::string& replay, int answer, std::uint64_t taken) {
+        const auto some = [](const std::string& rows, std::uint64_t count) {
+            std::size_t end = 0;
+            while (count--) end = rows.find("},", end) + 2;
+            return rows.substr(0, end);
+        };
+        const std::uint64_t points = (taken + 1) / 2, trades = taken / 2;
+        const Rows first{some(expected.equity, points), some(expected.trades, trades), points, trades};
+        Rows rows;
+        rows.replay = replay.c_str();
+        std::size_t used, end = 0, replay_end = 0;
+        while (taken--) {
+            end = file.lines.find('\n', end) + 1;
+            replay_end = replay.find('\n', replay_end) + 1;
+        }
+        require(take(file.lines, rows, used) == answer && used == end && rows == first
+                && rows.replay == replay.c_str() + replay_end, "a row without its line: " + replay);
+    };
+    part("", PF_REPORT_ROWS_NO_ROOM, 0);
+    part(lines[0].substr(0, lines[0].size() - 1), PF_REPORT_ROWS_NO_ROOM, 0);
+    part(lines[0] + lines[1].substr(0, 9), PF_REPORT_ROWS_NO_ROOM, 1);
+    part("\n", PF_REPORT_ROWS_OTHER_LINE, 0);
+    part(lines[1], PF_REPORT_ROWS_OTHER_LINE, 0);                                             // of a trade
+    part("[\"S\",10000.0,1.0,0.0]\n", PF_REPORT_ROWS_OTHER_LINE, 0);                          // of no row
+    part("[\"Q\",0,1700000000000,1,0.0,\"kernel_open\",0.0,0.0]\n", PF_REPORT_ROWS_OTHER_LINE, 0); // another time
+    part("[\"Q\",0,-9007199254740991,null,null,\"anchor\",0.0]\n", PF_REPORT_ROWS_OTHER_LINE, 0);  // a value less
+    part("[\"Q\",0,-9007199254740991,null,null,\"anchor\",0.0,0.0,0.0]\n", PF_REPORT_ROWS_OTHER_LINE, 0);
+    part(lines[0] + lines[3], PF_REPORT_ROWS_OTHER_LINE, 1);                                  // another trade
+    // A row that is only a part of a trade, as 1.16.0 wrote them.
+    part(lines[0] + "[\"R\",1,0,\"7\",0,2,[],1,2.0,4.0,1.0,1.0,1.0,1.0,null,null]\n", PF_REPORT_ROWS_OTHER_LINE, 1);
+}
+
 void every_value(const std::string& path) {
     // Texts of a script may look like anything: like the end of a line, like values, like another line.
     const std::string trap = "a,\"b\\],7]\n[\"E\",1,2.0,3.0]\x01\xe2\x98\x83";
@@ -209,6 +308,33 @@ void every_value(const std::string& path) {
     left(file.lines, PF_REPORT_ROWS_NO_ROOM);
     left(file.header, PF_REPORT_ROWS_OTHER_LINE);
     left(file.trailer, PF_REPORT_ROWS_OTHER_LINE);
+    joined(file, expected);
+}
+
+// With a replay the profits of the closed trades add up in their order, over all calls. The last trade is open.
+void profits(const std::string& path) {
+    for (const double second : {-3.5, nan}) {
+        const double each[] = {10.25, second, .1, -0.0, 7};
+        std::string replay;
+        const auto file = written(path, {}, [&](sink::LineWriter& writer) {
+            auto row = trade();
+            for (int i = 0; i < 5; ++i) {
+                row.pnl = each[i];
+                row.open_at_end = i == 4;
+                writer.write_t(i + 1, row, 7, 0, "L", "", "");
+                replay += "[\"R\"," + std::to_string(i + 1) + "," + (i == 4 ? "null" : std::to_string(i)) + none;
+            }
+        });
+        const auto same = [](double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); };
+        for (const std::size_t size : {1, 500, 5000}) {
+            Rows rows;
+            require(in_pieces(file.lines, size, 1024, rows).profit == 0, "sums without a replay");
+            rows.replay = replay.c_str();
+            rows = in_pieces(file.lines, size, 1024, rows);
+            require(rows.trades_rows == 5 && rows.gains == 10.25 + .1 && same(rows.losses, second)
+                    && same(rows.profit, 10.25 + second + .1), "the sums of the closed trades");
+        }
+    }
 }
 
 // A list gets the text of its value, and a list of whole numbers gets it without the ".0" behind it.
@@ -288,6 +414,9 @@ void questions() {
     piece.equity_room = 1;
     require(pf_report_rows_take_v1(&piece) == PF_REPORT_ROWS_INVALID, "no place for the rows");
     piece.equity_room = 0;
+    piece.replay_size = 1;
+    require(pf_report_rows_take_v1(&piece) == PF_REPORT_ROWS_INVALID, "no lines of a replay");
+    piece.replay_size = 0;
     piece.list_count = 1;
     require(pf_report_rows_take_v1(&piece) == PF_REPORT_ROWS_INVALID, "no lists");
     pf_report_list_v1 list{0, 0, nullptr, 1, 0};
@@ -311,6 +440,7 @@ int main() {
     int result = 0;
     try {
         every_value(path);
+        profits(path);
         recorded_values(path);
         left_lines(path);
         questions();

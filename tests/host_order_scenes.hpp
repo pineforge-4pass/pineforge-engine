@@ -41,11 +41,17 @@ inline const Prices falls{{100, 100, 100, 100}, {110, 110, 110, 110}, {120, 121,
 // it comes up again.
 inline const Prices paths{{100, 100, 100, 100}, {110, 112, 104, 108}, {120, 121, 109, 118},
                           {130, 131, 119, 128}, {140, 141, 129, 138}, {150, 151, 139, 148}};
+// Bar 2 goes up to 3, down through 0 to -4 and up again.
+inline const Prices past_zero{{4, 4, 4, 4}, {4, 4, 4, 4}, {2, 3, -4, -1}, {-1, -1, -1, -1}};
 
 struct Setup {
     bool any = false, on_close = false, after_fills = false;
     int slippage = 0, limit_ticks = 0; // how many ticks a limit has to be passed by
     double tick = 1;
+    bool every_point = false;  // the script calculates at the open, high, low and close of a bar
+    bool smaller_bars = false; // five of the prices above are one bar of the chart
+    bool prints = false;       // behind the first bar each one comes as four trades
+    bool days = false;         // each bar has a day of its own
 };
 inline constexpr Setup fifo{}, any{true}, on_close{false, true}, after_fills{false, false, true};
 
@@ -73,6 +79,11 @@ struct Host final : source::PineStrategyHost {
     std::set<std::string> names;
     std::ostringstream log;
     bool replying = false;
+    // A script reads these of its closed trades. A scene can ask for them as well.
+    using source::PineStrategyHost::closed_trade_entry_bar_index;
+    using source::PineStrategyHost::closed_trade_entry_time;
+    using source::PineStrategyHost::closed_trade_exit_bar_index;
+    using source::PineStrategyHost::closed_trade_exit_time;
 
     explicit Host(const Scene& played) : scene(played) {
         source::PineStrategyConfig config;
@@ -83,6 +94,8 @@ struct Host final : source::PineStrategyHost {
         config.calc_on_order_fills = scene.setup.after_fills;
         config.slippage = scene.setup.slippage;
         config.backtest_fill_limits_assumption = scene.setup.limit_ticks;
+        config.calc_on_every_history_tick = scene.setup.every_point;
+        if (scene.setup.every_point) config.varip_storage = source::PineVaripStorage::OutsideStore;
         configure_pine_strategy(config);
         set_syminfo_mintick(scene.setup.tick);
         set_syminfo_metadata("qty_step", 1);
@@ -203,19 +216,40 @@ struct Host final : source::PineStrategyHost {
         if (sent.count(label)) note(label, ' ', how);
     }
 
+    // The nearer of a bar's extremes comes first.
+    void feed_trades(const std::vector<Bar>& bars) {
+        bool fed = stream_begin(bars.data(), 1, "1", "1");
+        std::uint64_t number = 0;
+        for (std::size_t i = 1; i < bars.size(); ++i) {
+            const Bar& bar = bars[i];
+            const bool falls = bar.open - bar.low <= bar.high - bar.open;
+            std::int64_t behind = 0;
+            for (const double price : {bar.open, falls ? bar.low : bar.high, falls ? bar.high : bar.low, bar.close}) {
+                ++number;
+                ++behind;
+                fed = fed && stream_push_tick({bar.timestamp + behind, number, price, 1});
+            }
+        }
+        if (!fed || !stream_end()) note("not fed");
+    }
+
     std::string play() {
+        const std::size_t wide = scene.setup.smaller_bars ? 5 : 1;
+        const std::int64_t first = minute * static_cast<std::int64_t>(wide); // when the first bar opens
+        const std::int64_t apart = scene.setup.days ? 1440 * minute : minute;
         std::vector<Bar> bars;
         for (const auto& p : scene.prices)
-            bars.push_back({p[0], p[1], p[2], p[3], 1, minute * static_cast<std::int64_t>(bars.size() + 1)});
-        run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+            bars.push_back({p[0], p[1], p[2], p[3], 1, first + apart * static_cast<std::int64_t>(bars.size())});
+        if (scene.setup.prints) feed_trades(bars);
+        else run(bars.data(), static_cast<int>(bars.size()), "1", std::to_string(wide), wide > 1);
         for (const auto& row : native_events(0))
             if (row.command) std::visit([this](const auto& event) { end(event); }, *row.command);
         note("holds ", signed_position_size() + 0.0);
         for (std::size_t i = 0; i < closed_trade_count(); ++i) {
             const Trade trade = closed_trade(i);
             note(trade.is_long ? trade.qty : -trade.qty, ' ', trade.entry_id, ' ', trade.entry_price, '>',
-                 trade.exit_price, ' ', name(trade.exit_id), ' ', trade.exit_time / minute - 1, '=',
-                 trade.pnl + 0.0);
+                 trade.exit_price, ' ', name(trade.exit_id), ' ',
+                 (trade.exit_time - first) / (apart * static_cast<std::int64_t>(wide)), '=', trade.pnl + 0.0);
         }
         if (!last_error().empty()) note("error: ", last_error());
         return log.str();

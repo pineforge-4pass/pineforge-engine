@@ -81,13 +81,9 @@ run_backtest_full(s, bars, n, "5", "60",
                   PF_MAGNIFIER_ENDPOINTS, &report);
 ```
 
-Volume-weighted sampling is a separate sticky toggle:
-
-```c
-strategy_set_magnifier_volume_weighted(s, 1);
-```
-
-See [Bar magnifier](@ref magnifier) for the sampling model.
+The sample count, its distribution and `strategy_set_magnifier_volume_weighted`
+change nothing in a compiled strategy: it walks each smaller bar by its open,
+high, low and close. See [Bar magnifier](@ref magnifier).
 
 ### Trace recording
 
@@ -120,6 +116,11 @@ currency pair: what one unit of the chart's currency is worth in the account's.
 ```c
 strategy_set_account_currency_fx_series(s, times_ms, rates, n);
 ```
+
+The chart's currency is the one that you name for its symbol (`currency`), else USD.
+The default doesn't cancel a rate: with `currency = currency.USD` in the script, the
+rate counts as long as nobody names the symbol's currency. If you name it as USD, the
+rate isn't used.
 
 A point counts from the first chart bar that opens at or after its time. A
 native C++ strategy decides for itself what its points mean. On TradingView:

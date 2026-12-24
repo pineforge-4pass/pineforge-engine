@@ -3180,7 +3180,11 @@ void stop_after_limit(int d, Reason limit) {
         || !check("NOT COMPARED: calls before stop", 0u, Access::margin_calls(s.link))) return;
     if (!control) check_limit(s.closed_trade(1), limit, cut, 9);
 
-    const auto open = [&](int index, double price, int day, int units) {
+    // While the limit holds no call is made, but "every look at which money is missing ... takes the
+    // next number, made or not" (docs/order-machine.md, rule 21; recorded on TradingView). A bar has
+    // five: the opening, both extremes, the close and the look behind the calculation.
+    // expectation corrected: 0 -> 5 and 10 numbers under the limit, so 1 -> 6 with the next day's call.
+    const auto open = [&](int index, double price, int day, int units, unsigned numbers) {
         bool seen = false;
         s.play(flat(index, price, day), [&](const Piece&, bool closing) {
             if (closing || seen) return;
@@ -3189,7 +3193,7 @@ void stop_after_limit(int d, Reason limit) {
             check("call at first look", units != 0, Access::machine(s.link).has_waiting_call());
         });
         if (!check("NOT COMPARED: opening calculation", true, seen)) return;
-        check("numbered calls", units ? 1u : 0u, Access::margin_calls(s.link));
+        check("numbers of calls", numbers, Access::margin_calls(s.link));
         check("units after reply", (30 - units) * d, s.signed_position_size());
         if (!check("closed trades", exits + (units != 0), s.closed_trade_count()) || !units) return;
         const auto trade = s.closed_trade(exits);
@@ -3198,10 +3202,11 @@ void stop_after_limit(int d, Reason limit) {
         check("units called", units, trade.qty);
         check("price at call", price, trade.exit_price);
     };
-    open(3, stop, 0, control ? (d > 0 ? 28 : 8) : 0);
+    open(3, stop, 0, control ? (d > 0 ? 28 : 8) : 0, control ? 1 : 5);
     // Four points worse next day: 1130 against 1590 or 1410.
     // The fresh request is 32 capped at 30, or 20, not yesterday's size.
-    if (!control) open(4, stop - 4 * d, 1, limit == Reason::Drawdown ? 0 : (d > 0 ? 30 : 20));
+    const bool lasts = limit == Reason::Drawdown;
+    if (!control) open(4, stop - 4 * d, 1, lasts ? 0 : (d > 0 ? 30 : 20), lasts ? 10 : 6);
     s.link.end();
 }
 
@@ -3253,7 +3258,11 @@ void limit_after_cut(int d, Reason limit, bool all, CutAt when) {
         || !check("NOT COMPARED: script cut", true, s.closed_trade_count() >= 1)
         || !check("NOT COMPARED: cut price", 100 - adverse * d, s.closed_trade(0).exit_price)
         || !check("NOT COMPARED: cut size", 1, s.closed_trade(0).qty)) return;
-    check("only the cancelled number spent", cancel ? 1u : 0u, source::OrderLinkTest::margin_calls(s.link));
+    // The look within the cut has found a call. The next look sends the limit's close in its place and
+    // takes its number, whether money is missing there (behind the cancel) or not. Flat, there is none.
+    // expectation corrected: one more where nine are held, "made or not" (rule 21; recorded).
+    const unsigned numbers = (cancel ? 1 : 0) + (all ? 0 : 1);
+    check("numbers of calls", numbers, source::OrderLinkTest::margin_calls(s.link));
     // The look after the cut makes the limit's close for the rest. It trades in the closing round
     // that follows, if there is one, else at the next open. No shortage may survive until then.
     // expectation corrected: next open -> this close, for the daily loss and the drawdown, as
@@ -3336,7 +3345,9 @@ void limit_on_the_way(int d, Reason limit, bool all) {
             else check("both script cuts", cut, t.exit_price);
         }
     }
-    check("margin calls", called ? 1u : 0u, source::OrderLinkTest::margin_calls(s.link));
+    // B's look has found a call, and it still waits at the extreme. There it is made, or its number is
+    // spent beside the limit's close. expectation corrected: 0 -> 1 there (rule 21; recorded).
+    check("numbers of calls", all ? 0u : 1u, source::OrderLinkTest::margin_calls(s.link));
     s.play(flat(2, later));
     s.link.end();
     check("resting script order trades", d, s.signed_position_size());
@@ -3358,7 +3369,9 @@ void limit_and_new_call(int d, Reason limit) {
         set_limit(s.link, limit, 75, 150, 2);
         s.link.close("held", "cut", 1, none, true, 1);
     });
-    check("no call issued", 0u, source::OrderLinkTest::margin_calls(s.link));
+    // expectation corrected: 0 -> 1, because the look that sends the limit's close takes the number of
+    // the call that it doesn't make (rule 21; recorded).
+    check("number of the call", 1u, source::OrderLinkTest::margin_calls(s.link));
     check("nine carried", 9 * d, s.signed_position_size());
     s.play(flat(2, 103));
     s.link.end();
@@ -3388,7 +3401,8 @@ void drawdown_with_margin(int) {
     check("risk replaces margin", "Close Position (Max Drawdown)", trade.exit_comment);
     check("drawdown cause", true, trade.close_cause == execution::CloseCause::RiskLimit);
     check("no margin fill", 0, s.signed_position_size());
-    check("no margin order made at the look", 0u, source::OrderLinkTest::margin_calls(s.link));
+    // expectation corrected: 0 -> 1. No order is made for the call, but its number is taken (rule 21).
+    check("number of the call", 1u, source::OrderLinkTest::margin_calls(s.link));
 }
 
 // Derived from the two limits, not measured.
@@ -3440,7 +3454,10 @@ void loss_with_margin(bool by_id, bool at_close, bool limited) {
     }
     check("units taken", limited ? balance : margin, closed);
     check("units left", limited ? 0 : balance - margin, s.signed_position_size());
-    check("margin calls made", limited ? 0u : 1u, source::OrderLinkTest::margin_calls(s.link));
+    // expectation corrected: 0 -> 1 with the limit. At the close money is missing at the look that sends
+    // the limit's close, at 90 only the earlier call still waits there, and either takes a number
+    // (rule 21; both recorded).
+    check("numbers of calls", 1u, source::OrderLinkTest::margin_calls(s.link));
 }
 
 // Each opening buy costs 100 against a daily limit of 50.

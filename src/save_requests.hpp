@@ -8,13 +8,13 @@ namespace pineforge::save {
 
 PF_SAVED(FixedPeriodClock, cursor_ms, observed, observed_count);
 
-PF_SAVED(BacktestEngine::SecurityEvalState, aggregator, current_bar, current_sub_bar_count, feed_count,
+PF_SAVED(StrategyRequests::SecurityEvalState, aggregator, current_bar, current_sub_bar_count, feed_count,
          eval_complete_count, eval_partial_count, ta_bar_index, latest_close, previous_close, fixed_clock);
-PF_SAVED_NOT(BacktestEngine::SecurityEvalState, sec_id, "from the start");
-PF_SAVED_NOT(BacktestEngine::SecurityEvalState, tf, "from the start");
-PF_SAVED_NOT(BacktestEngine::SecurityEvalState, evaluator_input_tf, "from the start");
-PF_SAVED_NOT(BacktestEngine::SecurityEvalState, native_feed_index, "a live run has no feed of requested bars");
-PF_SAVED_NOT(BacktestEngine::SecurityEvalState, native_bars_by_label, "a live run has no feed of requested bars");
+PF_SAVED_NOT(StrategyRequests::SecurityEvalState, sec_id, "from the start");
+PF_SAVED_NOT(StrategyRequests::SecurityEvalState, tf, "from the start");
+PF_SAVED_NOT(StrategyRequests::SecurityEvalState, evaluator_input_tf, "from the start");
+PF_SAVED_NOT(StrategyRequests::SecurityEvalState, native_feed_index, "a live run has no feed of requested bars");
+PF_SAVED_NOT(StrategyRequests::SecurityEvalState, native_bars_by_label, "a live run has no feed of requested bars");
 
 template<class Requests>
 void write_requests(Writer& out, const Requests& requests) {

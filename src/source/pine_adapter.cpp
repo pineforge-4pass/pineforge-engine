@@ -10,7 +10,6 @@
 #include <pineforge/timeframe.hpp>
 
 #include "../engine_internal.hpp"
-#include "../engine_value_invalid.hpp"
 #include "../native_calendar_memo.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
@@ -390,7 +389,7 @@ NativeOrderRules PineExecutionAdapter::order_rules(const SymInfo& symbol, const 
     rules.day_loss_at_each_price = rules.drawdown_behind_closes = rules.loss_days_count_open = true;
     rules.money_at_call = rules.limit_distance_behind_stop = true;
     rules.market_trades_on_the_way = rules.chart_open_and_close_trade = true;
-    rules.priced_orders_on_close = rules.way_on_from_distance = true;
+    rules.priced_orders_on_close = rules.way_on_from_distance = rules.fills_told_at_next_price = true;
     // Recorded on TradingView: with a margin on one side only, the other side stays shut where
     // the minimum move is an even number. A symbol that gives only its tick has a move of one.
     // One whose step grows with its price goes by the lowest step of its table, counted in that
@@ -527,8 +526,9 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         || (own && own->next_run_has_calendar());
     spec.order_rules = order_rules(symbol, own ? own->symbol_grid(symbol.mintick, symbol.qty_step)
                                                : order_machine::fill_run_grid(symbol.mintick, symbol.qty_step));
-    // A script's caller says it with the facts of the symbol. A batch knows its next bar.
-    spec.closing_prints = args.is_stream && own && own->get_syminfo_metadata("closing_prints") > 0;
+    // A script's caller says it with the facts of the symbol. Over history it says that a lone row at a
+    // close is the print there, whatever traded outside the hours before.
+    spec.closing_prints = own && own->get_syminfo_metadata("closing_prints") > 0;
     // A chart bar that opens after the end of the run is not part of it.
     std::int64_t end_ms = std::numeric_limits<std::int64_t>::max();
     if (own) {
@@ -570,15 +570,38 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                     };
                     // One that opens at the end of a range or later is not part of it.
                     pf_selected_window_config_v1 range{};
-                    const auto last = NativeExecutionConsumer::selected_window_pending(*pine, &range)
-                        ? range.end_ms - 1 : end_ms;
+                    const bool ranged = NativeExecutionConsumer::selected_window_pending(*pine, &range);
+                    const auto last = ranged ? range.end_ms - 1 : end_ms;
+                    // A range counts such a bar like one with input (merge_day_labels). Where a
+                    // bound lies between its stamp and its first day's trading, it opens with that.
+                    auto market = symbol;
+                    market.timezone = timezone;
+                    market.session = session;
+                    const auto opens = [&](std::size_t i) {
+                        const auto stamp = rows.timestamp(i);
+                        if (!ranged) return stamp;
+                        const auto named = std::lower_bound(chart_labels.begin(), chart_labels.end(), stamp,
+                            [](const auto& entry, std::int64_t at) { return entry.second < at; });
+                        if (named == chart_labels.end() || named->second != stamp) return stamp;
+                        const auto period =
+                            native_calendar::interval_containing(*cal, *chart, named->first, memo);
+                        NativeExecutionConsumer::DayLabels joined;
+                        if (period && native_calendar::joins_days(*input, *chart))
+                            joined.emplace_back(named->first, native_calendar::first_day_open(
+                                *cal, &market, *period, period->next_period_open_ms - 1));
+                        return NativeExecutionConsumer::chart_label(
+                            NativeExecutionConsumer::merge_day_labels({*named}, {}, joined, &range),
+                            named->first);
+                    };
                     const auto* first = args.bars;
                     const auto* end = first + args.n;
-                    for (std::size_t i = 0; i < rows.size() && rows.timestamp(i) <= last; ++i) {
+                    for (std::size_t i = 0; i < rows.size() && opens(i) <= last; ++i) {
                         first = std::lower_bound(first, end, cut(i),
                             [](const Bar& bar, std::int64_t t) { return bar.timestamp < t; });
-                        if (first == end || (i + 1 < rows.size() && first->timestamp >= cut(i + 1)))
+                        if (first == end || (i + 1 < rows.size() && first->timestamp >= cut(i + 1))) {
                             chart_only.push_back(rows[i]);
+                            chart_only.back().timestamp = opens(i);
+                        }
                     }
                 }
             }
@@ -666,14 +689,15 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                 feed = NativeExecutionConsumer::resolve_day_labels(*pine, *cal, *chart, input.data(), count);
             native_calendar::SessionDayMemo memo;
             memo.own_hours(*cal, spec.session_corrections);
-            // A batch cuts a chart of several days at the dates that trade.
-            if (native_calendar::joins_days(*source, *chart)
-                && (args.is_stream || chart->unit() != native_calendar::TimeframeUnit::Day)) {
+            // A chart of several days is cut at the dates that trade.
+            if (native_calendar::single_days(*chart)
+                    ? native_calendar::shows_evening(*cal, *source, *chart)
+                    : native_calendar::weeks_or_months(*chart) && native_calendar::joins_days(*source, *chart)) {
                 auto market = staged.syminfo;
                 market.timezone = timezone;
                 market.session = session;
                 joined = NativeExecutionConsumer::first_day_labels(
-                    *cal, *source, *chart, &market, input.data(), count, memo);
+                    *cal, *source, *chart, &market, input.data(), count, memo, nullptr, true);
             }
             pf_selected_window_config_v1 range{};
             const bool ranged = NativeExecutionConsumer::selected_window_pending(*pine, &range);
@@ -684,6 +708,18 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         history_coverage_ = {(run ? run->host_windows() : CacheDefaults::NativeWindows{}).diagnostic_cache_bytes,
             run ? run->report_scratch_directory(*host_) : std::string{},
             run ? run->scratch_io_policy_for_run() : ScratchIoPolicy{}};
+        // Days that were named one by one are installed later. Where one is missing the run fails there.
+        SessionDates named;
+        const SessionDates* trading_days = nullptr;
+        if (pine && pine->symbol_calendar_days_ < 0) {
+            trading_days = &pine->symbol_calendar_;
+        } else if (pine) {
+            try {
+                named = pine->named_symbol_calendar();
+                trading_days = &named;
+            } catch (const std::runtime_error&) {
+            }
+        }
         std::optional<HistoryTickCoverage> refused;
         visit_history_tick_window(input.data(), static_cast<int>(input.size()), spec.input_tf,
             spec.script_tf, session, timezone,
@@ -700,7 +736,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                     && row.available_to_ms > input.back().timestamp) row.reason.clear();
                 if (!refused && !row.reason.empty()) refused = row;
                 history_coverage_.push_back(row);
-            }, spec.session_corrections);
+            }, spec.session_corrections, spec.session_holidays, pine && !pine->next_run_has_calendar(),
+            trading_days);
         if (refused) {
             RunFailureArgs facts{{"option", "calc_on_every_history_tick"}, {"chart_interval", spec.script_tf},
                 {"lower_clock", refused->lower_clock}, {"phase", refused->phase},
@@ -750,38 +787,14 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
 // The order link supplies the same margin ceiling and fee schedule for a quote.
 double PineExecutionAdapter::default_sizing_quotient(
         const PineSizingSnapshot& sizing, const pine::orders::Settings& settings) const {
-    if (!std::isfinite(sizing.price) || !std::isfinite(sizing.fx)) {
-        engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                             EngineValueReason::nonfinite);
-        return 0.0;
-    }
-    if (settings.size_kind == ::pine::orders::SizeKind::PercentOfEquity && !std::isfinite(sizing.equity)) {
-        engine_command_value_invalid_or_count("sizing.basis", EngineValueStage::sizing,
-                                             EngineValueReason::nonfinite);
-        return 0.0;
-    }
     const double price = std::abs(sizing.price);
     const ::pine::orders::Moment moment{price, sizing.equity, sizing.fx};
     if (::pine::orders::negative_share(settings, moment, ::pine::orders::none,
-                                       "strategy.default_entry_qty", [price] { return price; })
-        || ::pine::orders::unfunded(settings, moment, ::pine::orders::none)) return 0.0;
-    const auto from_cash = [](double cash, order_action::UnitCost cost) {
-        if (!std::isfinite(cash) || !std::isfinite(cost.total)) {
-            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                                 EngineValueReason::nonfinite);
-            return 0.0;
-        }
-        const double units = cost.units(cash);
-        if (std::isinf(units)) {
-            engine_command_value_invalid_or_count("sizing.quantity", EngineValueStage::sizing,
-                                                 EngineValueReason::numeric_overflow);
-            return 0.0;
-        }
-        return units;
-    };
+                                       "strategy.default_entry_qty", [price] { return price; }))
+        return 0.0;
     // The price keeps its sign here. The sign of the size follows from it.
     return ::pine::orders::declared_quotient(
-        settings, sizing.price * settings.point_value * sizing.fx, sizing.equity, from_cash);
+        settings, sizing.price * settings.point_value * sizing.fx, sizing.equity, ::pine::orders::purchase);
 }
 
 double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {
@@ -791,7 +804,9 @@ double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizi
     const auto settings = host->link_.run_->call_settings(host->config_);
     const double quantity = settings.size_kind == ::pine::orders::SizeKind::Units
         ? settings.size : default_sizing_quotient(sizing, settings);
-    return ::pine::orders::cut_units(quantity, settings.step);
+    // The question is no order, so its size never ends the run. One past the range of a double
+    // has no answer (recorded).
+    return std::isinf(quantity) ? kNaN : ::pine::orders::cut_units(quantity, settings.step);
 }
 
 namespace {
@@ -859,10 +874,11 @@ PineReplayRiskConfig PineExecutionAdapter::host_risk_config() const noexcept {
 }
 
 // The link has the limits of its run, also after the run's end. A link that
-// no run has used yet has none.
+// no run has used yet has none. Every calculation ahead of a selected window
+// asks this, so it is no question that would end a row of quiet bars.
 const OrderLink::Run* PineExecutionAdapter::limits_run() const noexcept {
     const auto* host = pine_view_of(host_);
-    return host && (host->settings_in_use() || host->source_callback_count_)
+    return host && (detail::quiet_reads(*host).running() || host->source_callback_count_)
         ? host->link_.run_.get() : nullptr;
 }
 
@@ -870,7 +886,7 @@ const OrderLink::Run* PineExecutionAdapter::limits_run() const noexcept {
 PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const noexcept {
     const auto* host = pine_view_of(host_);
     if (host && &host->adapter_ != this) return host->adapter_.capture_replay_risk_config();
-    auto snapshot = host_risk_config();
+    PineReplayRiskConfig snapshot = host_risk_config();
     if (const auto* run = limits_run()) {
         const auto& limits = run->risk.limits();
         const double most_units = run->settings.most_units;
@@ -1161,9 +1177,14 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
         sizing.equity = marked_equity_at(sizing.mark, sizing.fx);
     }
     if (!std::isfinite(fill_price)) return 0.0;
+    const double tick = adapter_.staged_.syminfo.mintick, unit = link_.sizing_settings().unit;
+    // The count of a price in its steps has 64 bits with a sign. A price past them buys
+    // nothing (recorded).
+    const double step = unit > 0 ? std::min(unit, tick) : tick;
+    if (step > 0 && std::abs(fill_price) >= 0x1p63 * step) return 0.0;
     // A price below zero keeps its sign and counts like a price of the chart. With ticks of 0.01
     // -1204.395 becomes -1204.40 where the symbol names its price unit and -1204.39 where not.
-    sizing.price = nearest_tick(fill_price, adapter_.staged_.syminfo.mintick, link_.sizing_settings().unit);
+    sizing.price = nearest_tick(fill_price, tick, unit);
     return adapter_.default_sizing_units(sizing);
 }
 

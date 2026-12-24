@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -304,6 +305,45 @@ void samples() {
     }
 }
 
+// Four units are bought at 100. The third bar stands at 2^1022, where they are worth no finite sum, and a
+// look at the limits passes over it. The fourth one falls from 100 to 60. If the run may lose 100, it has
+// lost 160 there: "the breach closes the book ... at the point it was measured at"
+// (tests/test_native_risk_limits.cpp). If it may only have so many fills a day, the program's own close
+// trades at the next opening. The price of the purchase, the one of the sale, and its bar.
+template<class Program>
+std::array<double, 3> sold_behind_a_far_price(bool loss, bool quick) {
+    constexpr double far = 0x1p1022;
+    const std::vector<Bar> bars{{100, 100, 100, 100, 1, T}, {100, 101, 99, 100, 1, T + 60000},
+                                {far, far, far, far, 1, T + 120000}, {100, 100, 60, 60, 1, T + 180000},
+                                {60, 60, 60, 60, 1, T + 240000}, {60, 60, 60, 60, 1, T + 300000}};
+    auto s = settings();
+    s.event_retention = NativeEventRetention::Window;
+    s.risk = NativeRiskLimits{};
+    s.risk->action = NativeRiskAction::FlattenAndBlock;
+    if (loss) s.risk->max_drawdown = NativeLossLimit{100, false};
+    else s.risk->max_fills_per_day = 100;
+    Program host;
+    NativeExecutionConsumer::bound(host).set_quiet_point_match(quick);
+    host.calculation = [](Host& h) {
+        if (h.calculations == 1) put(h, tx(4));
+        if (h.calculations == 4) put(h, flat());
+    };
+    start(host, s, bars);
+    REQUIRE(host.trade_count() == 1);
+    const auto trade = host.get_trade(0);
+    return {trade.entry_price, trade.exit_price, double(trade.exit_bar_index)};
+}
+
+// Where each price is walked, where quiet prices aren't, and where quiet bars go by together.
+void a_sum_that_is_no_number() {
+    for (const bool loss : {true, false}) {
+        const std::array<double, 3> want{100, 60, loss ? 3.0 : 4.0};
+        CHECK(sold_behind_a_far_price<Listener>(loss, false) == want);
+        CHECK(sold_behind_a_far_price<Listener>(loss, true) == want);
+        CHECK(sold_behind_a_far_price<Host>(loss, true) == want);
+    }
+}
+
 // Each bar goes from 100 to 102, to 98 and back. It walks this way itself, or five smaller bars
 // walk it one behind the other, on a path or print by print.
 enum class Path { bar, minutes, prints };
@@ -320,9 +360,10 @@ struct Turns {
     std::vector<std::array<double, 4>> trades; // bought, sold, best and worst
 };
 
-Turns turns(int bars, Entry entry, Path path, bool log, bool quick) {
+Turns turns(int bars, Entry entry, Path path, bool log, bool quick, bool later) {
     auto s = settings(1);
     s.path_order = NativePathOrder::HighFirst;
+    s.order_rules.fills_told_at_next_price = later;
     if (!log) s.event_retention = NativeEventRetention::Window;
     if (path != Path::bar) with_minutes(s, level(5 * bars, 1, 2), path == Path::prints);
     Listener host;
@@ -352,12 +393,14 @@ Turns turns(int bars, Entry entry, Path path, bool log, bool quick) {
 }
 
 // The opening is walked, because something trades there. A stop on the first way needs that way
-// as well, and so do exits that meet the lot on it. Nothing behind that is walked.
-void rest(Entry entry, Path path) {
+// as well, and so do exits that meet the lot on it. Nothing behind that is walked. `later`: the
+// program hears of a fill at the bar's next price.
+void rest(Entry entry, Path path, bool later = false) {
     constexpr int bars = 21;
     const std::size_t all = path == Path::bar ? 4 : 20;
     for (const bool log : {true, false}) {
-        const auto quick = turns(bars, entry, path, log, true), full = turns(bars, entry, path, log, false);
+        const auto quick = turns(bars, entry, path, log, true, later),
+                   full = turns(bars, entry, path, log, false, later);
         REQUIRE(quick.bars.size() == bars && full.bars.size() == bars);
         // The second bar buys, the third one sells. Each has a closing calculation, too.
         for (std::size_t i = 1; i < bars; ++i) {
@@ -752,6 +795,206 @@ void random_programs() {
                 int(quiet), moved, int(trades), together);
     CHECK(quiet > 20000 && moved > 300 && trades > 200 && together > 400);
 }
+
+// The trades and the curve of a report.
+std::vector<double> report_of(const BacktestEngine& engine) {
+    struct Held {
+        ReportC c{};
+        ~Held() { BacktestEngine::free_report(&c); }
+    } held;
+    engine.fill_report(&held.c);
+    const auto& r = held.c;
+    std::vector<double> out{double(r.trades_len), double(r.equity_curve_len), r.net_profit};
+    for (int i = 0; i < r.trades_len; ++i) {
+        const auto& t = r.trades[i];
+        out.insert(out.end(), {double(t.entry_time), double(t.exit_time), t.entry_price, t.exit_price, t.pnl,
+                               t.qty, t.max_runup, t.max_drawdown, double(t.entry_bar_index),
+                               double(t.exit_bar_index)});
+    }
+    for (std::int64_t i = 0; i < r.equity_curve_len; ++i)
+        out.insert(out.end(), {double(r.equity_curve[i].time_ms), r.equity_curve[i].equity,
+                               r.equity_curve[i].open_profit});
+    return out;
+}
+
+// What a run with two such closes leaves.
+struct Closed {
+    std::vector<double> report;
+    std::uint64_t digest = 0;
+};
+
+// Two closes of one call meet the lot at the next opening. Batches have their turn "the lowest number
+// first" (native_order.hpp). The second close names batch 1, and the batch of the first one has the
+// number of its call. So the program is told of the second one first. The ninth bar comes to the first.
+template<class Program>
+Closed closes_of_two_batches(bool quick) {
+    Program host;
+    auto& run = NativeExecutionConsumer::bound(host);
+    run.set_quiet_point_match(quick);
+    no::RequestHandle target, stop;
+    host.beginning = [](Host& h) { h.native_acknowledge_events(0); }; // it reads them at the end
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) put(h, tx(1));
+        if (h.calculations != 5) return;
+        CHECK(NativeExecutionConsumerProbe::goes_by(run) == (std::is_same_v<Program, Host>));
+        auto above = reduce(1, "target"), below = reduce(1, "stop");
+        above.trigger = no::Limit{120};
+        below.trigger = no::Stop{80};
+        below.batch = 1;
+        target = put(h, above);
+        stop = put(h, below);
+    };
+    auto s = settings();
+    s.event_retention = NativeEventRetention::Window;
+    s.report_policy = NativeReportPolicy::KernelRecorded;
+    auto bars = level(10, 1);
+    bars[8].high = 120;
+    start(host, s, bars);
+    const auto met = events<no::CloseBoundEvent>(host);
+    REQUIRE(met.size() == 2);
+    CHECK(met[0].definition->handle == stop && met[1].definition->handle == target);
+    REQUIRE(host.trade_count() == 1);
+    CHECK(host.get_trade(0).exit_price == 120);
+    return {report_of(host), host.native_continuation_hash()};
+}
+
+// It is the same where each price of that bar is walked, where quiet prices aren't, and where quiet
+// bars go by together.
+void two_batches_three_ways() {
+    const auto walked = closes_of_two_batches<Listener>(false);
+    const auto kept = closes_of_two_batches<Listener>(true), together = closes_of_two_batches<Host>(true);
+    CHECK(walked.report.size() == 3 + 10 + 3 * 10); // one trade and ten bars
+    CHECK(kept.report == walked.report && kept.digest == walked.digest);
+    CHECK(together.report == walked.report && together.digest == walked.digest);
+}
+
+// A close at 120 waits while nothing is held, and the same call buys two units at once. So the close has a
+// lot from the next opening on, and there it begins. A trail is sent one bar later. Then the first one
+// becomes a trail as well, under its handle, and keeps its turn ahead of the other
+// (NativeOrderRules::trail_meets_at_best). Both stops go along to the high of the fourth bar, 110, and on
+// the way down they trade at one price. They name one batch, for of two batches the lower number would go
+// first, whichever began first. The names of the closes, in the order of the trades.
+template<class Program>
+std::vector<std::string> trail_that_began_first(bool quick) {
+    Program host;
+    NativeExecutionConsumer::bound(host).set_quiet_point_match(quick);
+    no::RequestHandle first;
+    const auto trail = [](const char* label) {
+        auto exit = reduce(1, label);
+        exit.trigger = no::Trail{5};
+        exit.batch = 1;
+        return exit;
+    };
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            auto above = reduce(1, "first");
+            above.trigger = no::Limit{120};
+            first = put(h, above);
+            apply(h, put(h, tx(2)));
+        }
+        if (h.calculations == 2) put(h, trail("second"));
+        if (h.calculations == 3) {
+            no::ReplaceOptions same_order;
+            same_order.keep_handle = true;
+            REQUIRE(h.replace(first, trail("first"), same_order).status == no::ReplaceStatus::Replaced);
+        }
+    };
+    auto s = settings();
+    s.event_retention = NativeEventRetention::Window;
+    s.order_rules.trail_meets_at_best = true;
+    auto bars = level(5, 1);
+    bars[3].high = 110;
+    start(host, s, bars);
+    std::vector<std::string> closes;
+    for (int i = 0; i < host.trade_count(); ++i) {
+        CHECK(host.get_trade(i).exit_price == 105);
+        closes.push_back(host.get_trade(i).exit_id);
+    }
+    return closes;
+}
+
+// Also where the second bar, on which the first close meets its lot, goes by as a quiet one.
+void first_trail_three_ways() {
+    const std::vector<std::string> want{"first", "second"};
+    CHECK(trail_that_began_first<Listener>(false) == want);
+    CHECK(trail_that_began_first<Listener>(true) == want);
+    CHECK(trail_that_began_first<Host>(true) == want);
+}
+
+// A trail on a roster runs five behind, its best price is 100, and its first lot has gone with bar 1. A second lot
+// goes at 110 before the trail looks there. It comes at the close of bar 2 and goes at the opening of bar 3, where
+// trails look behind the orders. Or it comes with the closing calculation of bar 3 and goes in the round behind it:
+// the way has shown its last price by then, and the next one comes with bar 4. "While none of its lots is held no
+// price counts" (docs/order-machine.md, "Trails"). So a third lot, bought at the close of bar 4 at 106, finds the
+// best price at 100. 106 lifts it, the stop stands at 101, and the fall to 104 leaves the lot alone. Red before where
+// the bar ahead went by quietly: the trail had taken the 110 for its best price, and the lot was sold at 105. On the
+// close it did so on every way, if the program hears of its fills at the bar's next price (`later`).
+// At a high it is the other way round. A stop buys the second lot at 108 on the way up, and its target sells it at 110.
+// It was held up to there, so that price counts: "The first one that does is that of the next order that has its turn
+// farther on that way" (docs/pages/native-engine.md, "Cohorts"). The third lot is sold at 105. Red before if the
+// program hears later and the trails look behind the orders.
+enum class Goes { at_an_opening, on_the_close, at_a_high };
+template<class Program>
+void a_lot_that_goes(Goes goes, bool quick, bool later = false) {
+    // The trail takes all that is held of its roster.
+    struct Sized : Program {
+        no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+            auto terms = Program::resolve_execution_terms(facts);
+            if (std::holds_alternative<no::BindCohort>(facts.definition->request.owner))
+                terms.units = facts.scope_exposure_units;
+            return terms;
+        }
+    } host;
+    NativeExecutionConsumer::bound(host).set_quiet_point_match(quick);
+    no::CohortHandle roster;
+    const auto joins = [&roster](Host& h, const char* label) {
+        const auto member = put(h, tx(1, label));
+        h.cohort_add(roster, member);
+        apply(h, member);
+    };
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            roster = h.cohort_open();
+            joins(h, "first");
+            no::Request trail{no::HostSized{no::HostSizedKind::Close, std::nullopt}, "trail", ""};
+            trail.owner = no::BindCohort{roster};
+            trail.trigger = no::Trail{5};
+            put(h, trail);
+        }
+        if (h.calculations == 2) apply(h, put(h, reduce(1, "out")));
+        if (h.calculations == 3 && goes == Goes::at_a_high) {
+            auto second = tx(1, "second");
+            second.trigger = no::Stop{108};
+            const auto member = put(h, second);
+            h.cohort_add(roster, member);
+            no::Request target{no::Reduce{no::OwnerOpenedUnits{}}, "target", ""};
+            target.owner = no::WaitForApplied{member};
+            target.trigger = no::Limit{110};
+            put(h, target);
+        } else if (h.calculations == (goes == Goes::on_the_close ? 4 : 3)) {
+            joins(h, "second");
+            put(h, reduce(1, "out"));
+        }
+        if (h.calculations == 5) joins(h, "third");
+    };
+    auto s = settings();
+    s.event_retention = NativeEventRetention::Window;
+    s.order_rules.trail_meets_at_best = goes != Goes::on_the_close;
+    s.order_rules.priced_orders_on_close = goes == Goes::on_the_close;
+    s.order_rules.fills_told_at_next_price = later;
+    if (goes == Goes::on_the_close) s.close_execution = NativeCloseExecution::AfterCalculation;
+    const bool high = goes == Goes::at_a_high;
+    const double opens = high ? 100 : 110;
+    const std::vector<Bar> bars{{100, 100, 100, 100, 1, T}, {100, 100, 100, 100, 1, T + 60000},
+                                {100, 100, 100, 100, 1, T + 120000}, {opens, 110, opens, 110, 1, T + 180000},
+                                {106, 106, 106, 106, 1, T + 240000}, {106, 106, 104, 104, 1, T + 300000},
+                                {104, 104, 104, 104, 1, T + 360000}};
+    start(host, s, bars);
+    REQUIRE(host.trade_count() == (high ? 3 : 2));
+    CHECK(host.get_trade(0).exit_price == 100 && host.get_trade(1).exit_price == 110);
+    CHECK(host.physical_position().signed_units == (high ? 0 : 1));
+    if (high) CHECK(host.get_trade(2).exit_price == 105);
+}
 } // namespace
 
 int main() {
@@ -780,11 +1023,13 @@ int main() {
                 });
         }
     test("each corner a print", samples);
+    test("a sum that is no number", a_sum_that_is_no_number);
     for (const Path path : {Path::bar, Path::minutes, Path::prints}) {
         test("bought at an opening", [&] { rest(Entry::opening, path); });
         test("bought on a way", [&] { rest(Entry::way, path); });
         test("exits answer the fill", [&] { rest(Entry::answered, path); });
     }
+    test("exits answer a fill told later", [] { rest(Entry::answered, Path::minutes, true); });
     for (const bool buy : {true, false})
         test("a unit bought where the rest begins", [&] { bought_where_the_rest_begins(buy); });
     for (const bool stop : {true, false})
@@ -800,6 +1045,28 @@ int main() {
                             sent_past_the_price(buy, held, back, smaller, log);
                         });
     test("a trail goes on behind the opening", a_trail_goes_on);
+    test("closes of two batches", two_batches_three_ways);
+    test("the trail that began first", first_trail_three_ways);
+    test("a lot that goes at an opening, every price walked",
+         [] { a_lot_that_goes<Listener>(Goes::at_an_opening, false); });
+    test("a lot that goes at an opening, quiet prices", [] { a_lot_that_goes<Listener>(Goes::at_an_opening, true); });
+    test("a lot that goes at an opening, quiet bars", [] { a_lot_that_goes<Host>(Goes::at_an_opening, true); });
+    test("a lot that goes on the close, every price walked",
+         [] { a_lot_that_goes<Listener>(Goes::on_the_close, false); });
+    test("a lot that goes on the close, quiet prices", [] { a_lot_that_goes<Listener>(Goes::on_the_close, true); });
+    test("a lot that goes on the close, quiet bars", [] { a_lot_that_goes<Host>(Goes::on_the_close, true); });
+    test("a lot that goes on the close and is told later, every price walked",
+         [] { a_lot_that_goes<Listener>(Goes::on_the_close, false, true); });
+    test("a lot that goes on the close and is told later, quiet prices",
+         [] { a_lot_that_goes<Listener>(Goes::on_the_close, true, true); });
+    test("a lot that goes on the close and is told later, quiet bars",
+         [] { a_lot_that_goes<Host>(Goes::on_the_close, true, true); });
+    for (const bool later : {false, true}) {
+        const char* const name = later ? "a lot that goes at a high and is told later" : "a lot that goes at a high";
+        test(name, [&] { a_lot_that_goes<Listener>(Goes::at_a_high, false, later); });
+        test(name, [&] { a_lot_that_goes<Listener>(Goes::at_a_high, true, later); });
+        test(name, [&] { a_lot_that_goes<Host>(Goes::at_a_high, true, later); });
+    }
     test("random programs", random_programs);
     return failures ? 1 : 0;
 }

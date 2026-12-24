@@ -704,7 +704,6 @@ struct NativeDriver {
         proposal.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
         proposal.raw_price = proposal.resolved_price = 100;
         proposal.physical_action = no::Transact{units};
-        proposal.pre_fill = no::PositionNonflat{1, no::Side::Long};
         proposal.inspected_opened_units = units; proposal.inspected_current_ticket = 1;
         // Every core this driver fills keeps its journal in a store: the fill
         // writes its one event there before it publishes.

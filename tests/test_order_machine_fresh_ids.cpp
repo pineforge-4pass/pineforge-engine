@@ -307,6 +307,36 @@ bool lots_by_slot() {
     std::cerr << "FAIL: expected 2 fills, lot " << opened[1].lot << " first, got " << fills.size() << '\n';
     return false;
 }
+
+// The slot of an id comes from its UTF-16 units, as Java counts a text: a letter up to U+FFFF is one of
+// them, a higher one such as an emoji is two. Twelve ids leave the table at 16 slots. The bytes of UTF-8
+// would give 6, 11, 2, 3, 1, 0, 4, 7, 10, 9, 5, 8 and whole letters 9, 7, 11, 5, 1, 0, 6, 8, 3, 10, 4, 2.
+// Recorded on TradingView with these ids.
+bool slots_of_other_letters() {
+    const std::vector<std::string> ids{"Long", "Лонг", "Шорт", "多", "买入", "ロング", "Köpa", "Alış", "Posição",
+                                       "🟢", "🔴 Sell", "📈 Buy"};
+    const std::vector<std::size_t> turns{11, 7, 5, 1, 0, 10, 6, 8, 3, 4, 2, 9};
+    Machine machine({1, 1});
+    machine.start();
+    for (const auto& id : ids) machine.order({id, id}, Side::Buy, 1);
+    const auto opened = machine.jump(100);
+    if (opened.size() != ids.size() || machine.state().name_places != 16) {
+        std::cerr << "NOT COMPARED: expected 12 openings and 16 slots, got " << opened.size() << " and "
+                  << machine.state().name_places << '\n';
+        return false;
+    }
+    machine.start();
+    machine.exit({"exit", "exit"}, {}, QuantityIntent::all(), {{Price::Limit, 105}});
+    std::vector<std::size_t> got;
+    for (const auto& fill : machine.jump(105))
+        for (std::size_t i = 0; i < opened.size(); ++i)
+            if (opened[i].lot == fill.owner) got.push_back(i);
+    if (got == turns) return true;
+    std::cerr << "FAIL: the lots of the other letters go in the order";
+    for (const auto i : got) std::cerr << ' ' << i;
+    std::cerr << '\n';
+    return false;
+}
 } // namespace
 
 // A copy moves several short rows at once. A row written after a first
@@ -333,5 +363,5 @@ bool copied_rows() {
 
 int main() {
     return copied_rows() && storage::NameReads::rows_apart() && tree_reads() && fresh_ids() && two_ranks()
-        && lots_by_slot() ? 0 : 1;
+        && lots_by_slot() && slots_of_other_letters() ? 0 : 1;
 }

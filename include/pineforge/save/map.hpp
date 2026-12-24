@@ -61,7 +61,7 @@ template<class K, class V>
 struct Kind<PineMap<K, V>> : MapKind<K, V> {};
 
 // The maps of a script take texts as keys. These have their lines and their code in
-// src/save_map.cpp. A map with values of the script's own types adds the line for it.
+// src/source/save_pine_map.cpp. A map with values of the script's own types adds the line for it.
 using MapOfNumbers = PineMap<std::string, double>;
 using MapOfInts = PineMap<std::string, int>;
 using MapOfTimes = PineMap<std::string, std::int64_t>;

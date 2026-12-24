@@ -177,8 +177,10 @@ bool a_day_with_hours_of_its_own() {
         std::vector<int> set;                   // the asked bars of the second day that have it
     } rows[]{
         {"the first hour of a day that opens late", "1100-1600", "60", {{660, 945}}, 0, {660}},
-        {"a late bar of a short day is in the market", "0930-1300", "30", {{570, 765}, {840, 885}}, 7,
-         {570, 600, 630, 660, 690, 720, 750, 840, 870}},
+        // expectation corrected: bars of 30 minutes at 14:00 and 14:30 -> those of an hour at 13:30 and
+        // 14:30, because behind an early close TradingView has none of 30 (docs/pages/timeframes.md).
+        {"a late bar of a short day is in the market", "0930-1300", "60", {{570, 765}, {840, 885}}, 7,
+         {570, 630, 690, 750, 810, 870}},
     };
     bool ok = true;
     for (const auto& row : rows) {

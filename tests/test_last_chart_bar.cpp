@@ -299,6 +299,14 @@ int main() {
         // midnight. The hours of a stock end it on Friday at 16:00.
         {"Friday's row without hours", "1D", "1W", all_day, daily(18), {at(7, 0)}, false},
         {"Friday's row with hours", "1D", "1W", stock, daily(18), two_weeks, false},
+        // "On a date that the hours leave out, such as a Saturday with a special
+        // session, they do not say when trading is over": the 12th is one. With
+        // hours of its own it ends at 13:00.
+        {"a Saturday that trades", "30", "1D", stock,
+         joined(rows(30, at(11, 930), at(11, 1600)), rows(30, at(12, 930), at(12, 1600))), {at(11, 930)}, true},
+        {"a Saturday with hours of its own", "30", "1D", stock,
+         joined(rows(30, at(11, 930), at(11, 1600)), rows(30, at(12, 930), at(12, 1300))),
+         {at(11, 930), at(12, 930)}, true, {{}, {12}, {}}},
         // Trading ends at 16:00, and a row with that stamp is a bar of its own.
         {"a print at the close", "1", "15", stock, rows(1, at(7, 1530), at(7, 1601)),
          {at(7, 1530), at(7, 1545), at(7, 1600)}, false},

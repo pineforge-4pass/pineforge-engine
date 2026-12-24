@@ -48,7 +48,7 @@ struct Looks final : om::Money {
     om::Due look(double price, om::Steps waiting) override {
         ++count;
         auto due = account->look(price, waiting);
-        sent += due.sent || due.close.has_value();
+        sent += due.sent || due.close;
         return due;
     }
 };
@@ -573,6 +573,46 @@ void native_bars() {
         require(quick.trade_count() >= 2, "opening call or reached offer missing");
     }
 }
+
+// A script trades at the close. As that fill is told, its host sends an order of its own, which waits
+// far away, so every bar behind it is quiet. Each calculation reads the digest of the bar before it.
+class Beside final : public source::PineStrategyHost {
+public:
+    explicit Beside(bool quick) {
+        attach_pine_execution_adapter();
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        set_syminfo_mintick(0.01);
+        source::PineStrategyConfig config;
+        config.initial_capital = 10000;
+        config.process_orders_on_close = true;
+        configure_pine_strategy(config);
+        NativeExecutionConsumer::bound(*this).set_quiet_point_match(quick);
+    }
+    void on_source_bar(const Bar&) override {
+        digests.push_back(broker_state_hash());
+        if (!pine_bar_index()) strategy_entry("held", true, absent, absent, 1);
+    }
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&) override {
+        native_order::Request own{native_order::Transact{1}, "own", ""};
+        own.trigger = native_order::Limit{50};
+        sent += submit(own).handle.has_value();
+    }
+    std::vector<std::uint64_t> digests;
+    int sent = 0;
+};
+
+void order_behind_the_close() {
+    std::vector<Bar> bars;
+    for (int i = 0; i < 6; ++i) bars.push_back({100, 103, 98, 101, 1, first_time + i * minute});
+    Beside quick(true), full(false);
+    for (auto* host : {&quick, &full}) {
+        host->run(bars.data(), static_cast<int>(bars.size()));
+        require(host->last_error().empty() && host->sent == 1 && host->digests.size() == bars.size(),
+                "the host has sent no order behind the close");
+    }
+    require(quick.digests == full.digests, "digests behind a host's own order diverged");
+}
 } // namespace
 
 int main() try {
@@ -583,6 +623,7 @@ int main() try {
     compare_bars(minute);
     compare_bars(day);
     native_bars();
+    order_behind_the_close();
     check_edges();
     return 0;
 } catch (const std::exception& error) {

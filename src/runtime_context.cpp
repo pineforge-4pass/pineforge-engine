@@ -2,6 +2,7 @@
 #include <pineforge/detail/id_pair_store.hpp>
 #include <pineforge/detail/scratch_directory.hpp>
 #include <pineforge/detail/scratch_file.hpp>
+#include <pineforge/save/value.hpp>
 
 #include <algorithm>
 #include <array>
@@ -199,6 +200,7 @@ struct RuntimeContextService::Impl {
     RuntimeHistoryOptions options;
     const std::uint64_t owner = next_owner();
     std::uint64_t generation = 1, serial = 0, accepted = 0;
+    std::uint64_t live_rows = 0;  // the check number of all rows of a live run, one step for each
     bool enabled = false, live = false, charged = false, storage_failed = false;
     RuntimeBatchLease::State* lease = nullptr;
     std::shared_ptr<const RuntimeHistorySource> source;
@@ -211,8 +213,10 @@ struct RuntimeContextService::Impl {
     Entry* active = nullptr;
     Creation* creating = nullptr;
     std::uint64_t active_frontier = 0;
-    // The caller outside a replay, and the rows a caller that reads ahead can read.
+    // The bar that asks (RuntimeCallerScope): its caller, the rows it can read ahead of the
+    // accepted ones, and the context that gives it out, or none.
     std::uint64_t caller = 0, ahead = 0;
+    RuntimeContextHandle within{};
 
     ~Impl() { clear(); }
     void clear() noexcept {
@@ -229,17 +233,26 @@ struct RuntimeContextService::Impl {
         if (spool >= 0) ::close(spool);
         run_spool.clear();
         spool = -1;
-        spool_bytes = accepted = 0;
+        spool_bytes = accepted = live_rows = 0;
         active = nullptr;
         creating = nullptr;
         active_frontier = 0;
         caller = ahead = 0;
+        within = {};
         live = charged = storage_failed = false;
     }
     std::uint64_t bound_rows() const {
         return lease ? (lease->valid ? lease->count : 0) : source ? source->size() : 0;
     }
     std::uint64_t readable_rows() const noexcept { return std::max(accepted, ahead); }
+    // Whether the caller of a scope asks here: in this context's replay, or outside every one.
+    bool asks_in(const Entry* context) const noexcept {
+        return caller && within == (context ? context->handle : RuntimeContextHandle{});
+    }
+    // How far whoever asks now can read.
+    std::uint64_t reach() const noexcept {
+        return active && !asks_in(active) ? active_frontier : readable_rows();
+    }
     OwnedStorageUsage observation(const Entry* candidate = nullptr) const noexcept {
         OwnedStorage out;
         out.metadata(sizeof(Impl));
@@ -278,6 +291,22 @@ struct RuntimeContextService::Impl {
         for (auto* e = entries.get(); e; e = e->next.get())
             if (e->handle == h) return *e;
         throw std::logic_error("released runtime context handle");
+    }
+    // The contexts as they were made, so one that others lie in comes before them.
+    std::vector<const Entry*> in_order() const {
+        std::vector<const Entry*> found;
+        for (auto* e = entries.get(); e; e = e->next.get()) found.push_back(e);
+        std::reverse(found.begin(), found.end());
+        return found;
+    }
+    // Who asks for a context, in numbers that mean the same in another process: the place of
+    // the one around it in that order, from 1 on, or else the caller outside the service.
+    static std::pair<std::uint64_t, std::uint64_t> asker(const std::vector<const Entry*>& contexts,
+                                                         RuntimeContextHandle enclosing) {
+        if (!enclosing.serial) return {0, enclosing.owner};
+        const auto around = std::lower_bound(contexts.begin(), contexts.end(), enclosing.serial,
+            [](const Entry* e, std::uint64_t serial) { return e->handle.serial < serial; });
+        return {static_cast<std::uint64_t>(around - contexts.begin()) + 1, 0};
     }
     // Each replay (including a nested one) owns its transfer workspace.
     // Never prefetch an event beyond the frontier visible to this caller.
@@ -489,6 +518,7 @@ void RuntimeContextService::append_live(const Bar& bar) {
     auto& p = impl();
     if (!p.live) throw std::logic_error("runtime live history is not bound");
     p.append(bar);
+    p.live_rows = save::check_number({reinterpret_cast<const char*>(&bar), sizeof bar}, p.live_rows);
 }
 std::uint64_t RuntimeContextService::accepted_frontier() const noexcept {
     return impl_ ? impl_->accepted : 0;
@@ -499,7 +529,9 @@ std::uint64_t RuntimeContextService::callback_frontier() const noexcept {
 std::uint64_t RuntimeContextService::frontier_before(std::int64_t instant) const {
     if (!impl_) return 0;
     Impl::ReadWindow window;
-    const auto frontier = callback_frontier();
+    const auto frontier = impl_->reach();
+    // Mostly every row lies before the end of the bar that asks.
+    if (frontier && impl_->read(frontier - 1, frontier, window).timestamp < instant) return frontier;
     std::uint64_t first = 0, last = frontier;
     while (first < last) {
         const auto middle = first + (last - first) / 2;
@@ -512,6 +544,10 @@ std::optional<Bar> RuntimeContextService::row(std::uint64_t index) const {
     if (!impl_ || index >= impl_->readable_rows()) return std::nullopt;
     Impl::ReadWindow window;
     return impl_->read(index, impl_->readable_rows(), window);
+}
+void RuntimeContextService::each_row(std::uint64_t first, const std::function<void(const Bar&)>& take) const {
+    Impl::ReadWindow window;
+    for (auto at = first; at < accepted_frontier(); ++at) take(impl_->read(at, impl_->accepted, window));
 }
 RuntimeContextHandle RuntimeContextService::active_context() const noexcept {
     if (!impl_) return {};
@@ -555,7 +591,7 @@ RuntimeContextHandle RuntimeContextService::get_or_create(
 void RuntimeContextService::advance(RuntimeContextHandle handle, std::uint64_t frontier) {
     auto& p = impl();
     auto& e = p.entry(handle);
-    if (frontier > callback_frontier() || frontier < e.consumed)
+    if (frontier > p.reach() || frontier < e.consumed)
         throw std::out_of_range("runtime context accepted frontier");
     if (e.advancing) throw std::logic_error("runtime context replay cycle");
     if (e.failed) throw std::logic_error("runtime context replay previously failed");
@@ -580,7 +616,7 @@ void RuntimeContextService::advance(RuntimeContextHandle handle, std::uint64_t f
             consume({p.read(e.consumed, frontier, window), e.consumed, e.consumed + 1});
             ++e.consumed;
         }
-        if (p.caller && !previous) consume({{}, frontier, frontier, false});
+        if (p.asks_in(previous)) consume({{}, frontier, frontier, false});
         e.published_frontier = frontier;
         e.has_published = true;
         e.advancing = false;
@@ -617,6 +653,75 @@ RuntimeHistoryUsage RuntimeContextService::usage() const noexcept {
     for (auto* e = impl_->entries.get(); e; e = e->next.get()) ++result.contexts;
     return result;
 }
+bool RuntimeContextService::save_contexts(save::Writer& out) const {
+    const auto contexts = impl_ ? impl_->in_order() : std::vector<const Impl::Entry*>();
+    out.count(contexts.size());
+    for (const auto* context : contexts) {
+        if (context->advancing || context->failed)
+            throw save::Refused("a run is saved between two inputs, and here a request is under way or has failed");
+        const auto [around, caller] = Impl::asker(contexts, context->key.enclosing);
+        out.number(context->key.template_id);
+        out.text(context->key.semantic_arguments);
+        out.number(around);
+        out.number(caller);
+        out.number(context->consumed);
+        out.number(context->published_frontier);
+        out.number(context->has_published);
+        if (!context->evaluator->save_state(out)) return false;
+    }
+    return true;
+}
+void RuntimeContextService::load_contexts(save::Reader& in, const Build& build) {
+    auto& p = impl();
+    std::vector<RuntimeContextHandle> made;
+    for (auto left = in.count(); left; --left) {
+        RuntimeContextKey key;
+        key.template_id = in.number<std::uint64_t>();
+        key.semantic_arguments = std::string(in.text());
+        const auto around = in.number<std::uint64_t>();
+        const auto caller = in.number<std::uint64_t>();
+        if (around > made.size())
+            throw save::Refused("the saved state holds a request ahead of the one that it lies in");
+        if (around) key.enclosing = made[static_cast<std::size_t>(around - 1)];
+        else if (caller) key.enclosing = {p.generation, 0, caller};
+        const auto consumed = in.number<std::uint64_t>();
+        const auto published = in.number<std::uint64_t>();
+        if (consumed > p.accepted || published > p.accepted)
+            throw save::Refused("the saved state holds a request that has read more rows than there are");
+        const bool has_published = in.number<bool>();
+        bool built = false;
+        made.push_back(get_or_create(key, [&] {
+            built = true;
+            return build(key.template_id, in);
+        }));
+        if (!built) throw save::Refused("the saved state holds a request twice");
+        auto& context = p.entry(made.back());
+        context.consumed = consumed;
+        context.published_frontier = published;
+        context.has_published = has_published;
+    }
+}
+std::optional<std::uint64_t> RuntimeContextService::state_number() const {
+    if (!history_enabled()) return std::nullopt;
+    // Block by block, so that the bytes never lie in memory at once.
+    struct Sum final : save::Blocks {
+        std::uint64_t number;
+        explicit Sum(std::uint64_t begin) : number(begin) {}
+        std::string take(std::string_view block) override {
+            number = save::check_number(block, number);
+            return {};
+        }
+    } sum(impl_->live_rows);
+    save::Writer out(sum);
+    out.number(impl_->accepted);
+    try {
+        if (!save_contexts(out)) return std::nullopt;
+    } catch (const save::Refused&) {
+        return std::nullopt;
+    }
+    const std::string rest = out.take_rest();
+    return save::check_number(rest, sum.number);
+}
 // An engine copy keeps the configured history policy (the options and whether
 // history is enabled) and none of the run: no registered context, no bound
 // history, no spool, and a new owner identity, so a handle of the original
@@ -649,14 +754,43 @@ RuntimeCallerScope::RuntimeCallerScope(
     : service_(service) {
     auto& p = service_.impl();
     if (!caller) throw std::invalid_argument("runtime caller is zero");
-    const auto ahead = reads_ahead ? p.bound_rows() : 0;
+    // What a context has read ahead for its own caller, its bars can read, too.
+    const auto ahead = reads_ahead ? p.bound_rows() : p.active ? p.ahead : 0;
     previous_caller_ = std::exchange(p.caller, caller);
     previous_ahead_ = std::exchange(p.ahead, ahead);
+    previous_within_ = std::exchange(p.within, p.active ? p.active->handle : RuntimeContextHandle{});
 }
 RuntimeCallerScope::~RuntimeCallerScope() {
     if (auto* p = service_.impl_.get()) {
         p->caller = previous_caller_;
         p->ahead = previous_ahead_;
+        p->within = previous_within_;
     }
 }
 } // namespace pineforge
+
+// What save_contexts writes and load_contexts makes again, and why a loaded run does without
+// the rest. scripts/check_saved_members.py asks for each new member here.
+namespace pineforge::save {
+
+PF_SAVED_BY_HAND(RuntimeContextHandle, serial, owner); // as the place of the one around it, or the caller
+PF_SAVED_NOT(RuntimeContextHandle, generation, "a number of this process");
+PF_SAVED_BY_HAND(RuntimeContextKey, template_id, semantic_arguments, enclosing);
+
+PF_SAVED_BY_HAND(RuntimeContextService::Impl::Entry, key, evaluator, consumed, published_frontier, has_published);
+PF_SAVED_NONE(RuntimeContextService::Impl::Entry, "made anew with the context", handle, next);
+PF_SAVED_NONE(RuntimeContextService::Impl::Entry, "a run in which one of them is set is refused", advancing, failed);
+
+PF_SAVED_BY_HAND(RuntimeContextService::Impl, entries);
+PF_SAVED_NONE(RuntimeContextService::Impl, "from the start", options, enabled, live);
+PF_SAVED_NONE(RuntimeContextService::Impl, "numbers of this process", owner, generation, serial);
+PF_SAVED_NONE(RuntimeContextService::Impl, "counted again as the rows come back", accepted, live_rows);
+PF_SAVED_NOT(RuntimeContextService::Impl, charged, "the first context sets it");
+PF_SAVED_NOT(RuntimeContextService::Impl, storage_failed, "a run that has failed is not saved");
+PF_SAVED_NONE(RuntimeContextService::Impl, "the rows of a run with a given end; a live run has none", lease, source);
+PF_SAVED_NONE(RuntimeContextService::Impl, "where the rows lie; whoever loads the run appends them again", resident,
+              resident_capacity, spool, run_spool, spool_bytes);
+PF_SAVED_NONE(RuntimeContextService::Impl, "nothing between two inputs", active, creating, active_frontier, caller,
+              ahead, within);
+
+} // namespace pineforge::save

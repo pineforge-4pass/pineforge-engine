@@ -37,6 +37,7 @@
 // A run whose live report is read by a LiveReportAccumulator is saved together with
 // this reader: see save_run and load_reader in src/live_report.hpp.
 #include <pineforge/save/file.hpp>
+#include <pineforge/strategy_handle.hpp>
 
 #include <functional>
 #include <string>
@@ -44,7 +45,6 @@
 namespace pineforge {
 
 struct Bar;
-inline namespace engine_script_run_v23 { class BacktestEngine; }
 
 namespace save {
 

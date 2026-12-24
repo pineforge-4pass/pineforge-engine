@@ -153,6 +153,16 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                 ${PROJECT_SOURCE_DIR}/tests/batch_cash_fee_strategy.cpp)
             target_link_libraries(batch_cash_fee_strategy PRIVATE PineForge::pineforge)
             target_compile_options(batch_cash_fee_strategy PRIVATE -ffp-contract=off)
+            add_test(NAME test_batch_program
+                COMMAND ${CMAKE_COMMAND} -E env
+                    "TEST_PINEFORGE_RUN=$<TARGET_FILE:pineforge-run>"
+                    "TEST_AUX_SO=$<TARGET_FILE:batch_aux_security_strategy>"
+                    "TEST_CASH_SO=$<TARGET_FILE:batch_cash_fee_strategy>"
+                    "TEST_FEEDS_SO=$<TARGET_FILE:own_feeds_strategy>"
+                    "TEST_NO_FEEDS_SO=$<TARGET_FILE:run_json_stdout_strategy>"
+                    ${Python3_EXECUTABLE} -B -m pytest -q -p no:cacheprovider
+                    --basetemp "${CMAKE_BINARY_DIR}/pytest-tmp/test_batch_program"
+                    ${PROJECT_SOURCE_DIR}/tests/test_batch_program.py)
             foreach(case report entrypoint metrics replay units cut replay_sum descriptor)
                 add_test(NAME test_batch_missing_values_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_missing_values.py
@@ -437,6 +447,10 @@ if(PINEFORGE_BUILD_TESTS)
         add_test(NAME native_live_e2e COMMAND ${Python3_EXECUTABLE}
             ${PROJECT_SOURCE_DIR}/tests/native_live_e2e.py $<TARGET_FILE:pineforge-live>
             $<TARGET_FILE:native_live_example>)
+        add_test(NAME native_live_requested_periods_e2e
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/native_live_requested_periods_e2e.py
+                $<TARGET_FILE:pineforge-live> ${CMAKE_CXX_COMPILER}
+                ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include ${PROJECT_SOURCE_DIR}/tests)
     endif()
     foreach(contract_kind absent unknown native_no_export native_stub)
         add_library(live_contract_${contract_kind} MODULE
@@ -1534,7 +1548,7 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     target_compile_options(native_live_saved_run_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
     set_target_properties(native_live_saved_run_strategy PROPERTIES PREFIX "")
     set(_pf_saved_run_cases first market exits ticks order_events ratios started quiet finer older killed
-        not_written damaged foreign listed changed forgotten)
+        not_written damaged foreign listed changed forgotten requests requests_killed requests_changed)
     # A checker takes more memory than the limit of a run leaves.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
        AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
@@ -1629,6 +1643,14 @@ if(TARGET pineforge-run AND TARGET report_rows_strategy AND CMAKE_SYSTEM_NAME ST
                 once $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_outputs_strategy>
                 $<TARGET_FILE:batch_outputs_without_sink_strategy> $<TARGET_FILE:count_allocations>)
     endif()
+    # Where a run waits for the disk, with the program's own report file and with a named one. The library that
+    # counts is loaded ahead of the program, and there a sanitizer's own library has to be the first.
+    if(NOT PINEFORGE_ENABLE_SANITIZERS)
+        add_library(count_disk_waits MODULE ${PROJECT_SOURCE_DIR}/tests/count_disk_waits.c)
+        add_test(NAME test_report_file_waits
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_report_file_waits.py
+                $<TARGET_FILE:pineforge-run> $<TARGET_FILE:count_disk_waits> $<TARGET_FILE:report_rows_strategy>)
+    endif()
 endif()
 
 # A damaged file of a report sink. The program only reads the file, as the batch runner does.
@@ -1648,4 +1670,11 @@ if(PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SO
             COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_trade_text.py
                 ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_trade_text_strategy>)
     endforeach()
+endif()
+
+# A closed trade in the reports of both programs. The module has the whole engine, as a live run needs it.
+if(TARGET pineforge-run AND TARGET pineforge-live AND TARGET batch_price_step_strategy)
+    add_test(NAME test_report_trade_fields
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_report_trade_fields.py
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:batch_price_step_strategy>)
 endif()

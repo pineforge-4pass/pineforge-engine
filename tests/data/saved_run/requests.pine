@@ -1,0 +1,13 @@
+//@version=6
+strategy("Restart, a request inside another one", overlay = true)
+fast = ta.ema(close, 9)
+of_two_hours() => request.security(syminfo.tickerid, "120", ta.ema(close, 5))
+line = request.security(syminfo.tickerid, "240", (ta.ema(close, 3) + of_two_hours()) / 2)
+up = ta.crossover(close, line)
+down = ta.crossunder(close, line)
+if up
+    strategy.entry("Long", strategy.long)
+if down
+    strategy.close("Long")
+plot(fast)
+plot(line)

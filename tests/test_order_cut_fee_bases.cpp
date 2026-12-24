@@ -33,39 +33,35 @@ bool cut(Arithmetic how) {
         return false;
     }
     // Two units take two thirds of the opening and the entire exit.
-    // "A partial close and the surviving units each take a share of that opening fee. With
-    // `NativeRunSpec::ten_digit_money`, and in every Pine strategy, each share is rounded to ten
-    // significant digits" (docs/pages/metrics.md): 20 * 2 / 3 for the trade and 20 / 3 for the
-    // unit that stays.
-    // An account that charges each lot releases the difference, while excursions price one unit.
-    // The cut tells both: the trade's profit, and what the balance has got.
-    // expectation corrected with the fees on the lots: 13.33333333 -> 20 * (2 / 3) and
-    // 6.666666667 -> 20 * (1 / 3), because an account that charges each lot rounds nothing
-    // (docs/pages/native-engine.md, "How the account reckons").
-    const double share = lot_by_lot ? 20 * (2 / 3.) : 13.33333333;
-    constexpr double left = 20 * (1 / 3.);
+    // "A partial close takes its part of it, and the surviving units keep the rest. With
+    // `NativeRunSpec::ten_digit_money`, and in every Pine strategy, each of these parts counts from
+    // the fee and the quantity at the opening, in ten significant digits" (docs/pages/metrics.md).
+    // expectation corrected with the fees on the lots: 13.33333333 -> 20 * (2 / 3), because an
+    // account that charges each lot rounds nothing (docs/pages/native-engine.md, "How the account
+    // reckons"), and 20 * (1 / 3) -> 20 - 20 * (2 / 3) for the unit that stays, because it bears
+    // what the cut has left, as in 1.16.0 (docs/native-settlement.md, "Costs and marked equity").
+    // The balance gets the trade's own profit.
+    const double share = lot_by_lot ? 20 * (2 / 3.) : 13.33333333, held = 20 - share;
     // expectation corrected with the fees in the losses: outstanding 6.666666667 -> 0, settled
     // 66.666666667 -> 60, booked -33.333333333 -> -33.33333333 and open fees 6.666666667 ->
     // 6.66666667, because the losses hold these fees there, and the trade takes its own
     // share out of them (docs/order-machine.md, Equity).
-    const double released = lot_by_lot ? 20 - left : share;
-    const double held = lot_by_lot ? left : 20 - share;
-    const double look = lot_by_lot ? (100 - left) - released : 80;
-    const double outstanding = lot_by_lot ? left : 0;
-    const double settled = 100 - (lot_by_lot ? released + 20 : (share + 20) + held);
+    const double look = lot_by_lot ? (100 - held) - share : 80;
+    const double outstanding = lot_by_lot ? held : 0;
+    const double settled = 100 - (lot_by_lot ? share + 20 : (share + 20) + held);
     const auto& row = rows.front();
     const auto balance = account.balance(10);
     if (row.entry_fee == share && row.exit_fee == 20 && row.profit == -share - 20
         && row.drawdown == -share && before == look
         && balance.outstanding == outstanding && balance.settled == settled
-        && row.booked == -released - 20 && row.open_fees == held) return true;
+        && row.booked == row.profit && row.open_fees == held) return true;
     std::cerr << std::setprecision(17) << "FAIL, " << where << ": fees, result, drawdown "
               << row.entry_fee << ',' << row.exit_fee << ',' << row.profit << ',' << row.drawdown
               << " expected=" << share << ",20," << -share - 20 << ',' << -share
               << "; look, outstanding, settled " << before << ',' << balance.outstanding
               << ',' << balance.settled << " expected=" << look << ',' << outstanding << ',' << settled
               << "; booked, open fees " << row.booked << ',' << row.open_fees
-              << " expected=" << -released - 20 << ',' << held << '\n';
+              << " expected=" << -share - 20 << ',' << held << '\n';
     return false;
 }
 } // namespace

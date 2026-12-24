@@ -471,6 +471,15 @@ inline std::uint64_t value(const no::LiveRequest& live) {
     fold(f, live);
     return f.h;
 }
+inline void fold_rosters(Fold& f, const no::WorkingRequestCore& core) {
+    const auto rosters = core.cohort_lookup();
+    f.u(rosters.size());
+    for (const auto& roster : rosters) {
+        fold(f, roster.handle);
+        f.u(roster.origins.size());
+        for (const auto& origin : roster.origins) fold(f, origin);
+    }
+}
 
 // The whole observable state of one core: its identity and counters, the
 // journal window (base, end and every retained event), the ordinal index as
@@ -509,11 +518,7 @@ inline std::uint64_t core_value(const no::WorkingRequestCore& core) {
         f.u(range.first);
         f.u(range.second);
     }
-    f.u(core.cohorts().size());
-    for (const auto& roster : core.cohorts()) {
-        fold(f, roster.handle);
-        fold_vector(f, roster.origins);
-    }
+    fold_rosters(f, core);
     f.u(core.cohort_receipt_base());
     f.u(core.cohort_receipt_count());
     for (const auto& receipt : core.cohort_receipt_view()) {
@@ -570,11 +575,7 @@ public:
             f.u(range.first);
             f.u(range.second);
         }
-        f.u(core.cohorts().size());
-        for (const auto& roster : core.cohorts()) {
-            fold(f, roster.handle);
-            fold_vector(f, roster.origins);
-        }
+        fold_rosters(f, core);
         const auto cohort_receipts = core.cohort_receipt_view();
         const auto base = core.cohort_receipt_base();
         f.u(base);

@@ -28,6 +28,7 @@ struct Exit {
     double limit = none, stop = none;
     // From `start` on a stop follows the best price, so many ticks behind it.
     double start = none, ticks = none;
+    int group = 0; // where a fill of another member takes its units off this one
 };
 
 // What a test sends, in words that both have. Units that sell are below 0.
@@ -42,7 +43,8 @@ struct Sender {
     virtual void cancel(const std::string& name) = 0;
     virtual void cancel_all() = 0;
     virtual void enter(const std::string& name, double units, double limit, double stop) = 0;
-    // Sent with its entry it waits for that. Called again it moves its stop while that one waits.
+    // Sent with its entry it waits for that. Called again it moves its stop while that one waits, and a trail
+    // with another distance goes on. One that a limit has left without units can get them at this call.
     virtual void exit(const Exit& call) = 0;
     virtual void close_all() = 0;
     // A close at market for the lots of a roster that has none. It waits, and nobody else may feel it. A
@@ -119,7 +121,8 @@ private:
         }
         void exit(const Exit& call) override {
             host.strategy_exit(call.name, call.entry, call.limit, call.stop, none, call.ticks, call.start, none,
-                               "", call.units > 0 ? call.units : none);
+                               "", call.units > 0 ? call.units : none,
+                               call.group ? "group" + std::to_string(call.group) : std::string());
         }
         void close_all() override { host.strategy_close_all(); }
         Script& host;
@@ -133,7 +136,17 @@ class Program : public NativeStrategyHost {
 public:
     explicit Program(const Calls& calls) : calls_(calls) {}
 
-    void on_native_bar(const Bar&, const NativeDecisionContext& context) override {
+    void on_native_bar(const Bar&, const NativeDecisionContext& context) override { send(context); }
+
+    // An order at market trades at the next opening at the latest. This counts those that wait still.
+    int left_waiting = 0;
+    // The orders at market that were sent with nothing held, beside a close that has nothing.
+    int beside_nothing = 0;
+    // The closes that were sent with an account at 0 or below.
+    int poor_closes = 0;
+
+protected:
+    void send(const NativeDecisionContext& context) {
         bar_ = context.coordinate.interval_index;
         for (const auto& order : native_working_requests()) {
             const auto sent = at_market_.find(order.definition->handle.incarnation);
@@ -142,13 +155,6 @@ public:
         Voice voice(*this);
         calls_(voice, bar_);
     }
-
-    // An order at market trades at the next opening at the latest. This counts those that wait still.
-    int left_waiting = 0;
-    // The orders at market that were sent with nothing held, beside a close that has nothing.
-    int beside_nothing = 0;
-    // The closes that were sent with an account at 0 or below.
-    int poor_closes = 0;
 
 private:
     // What has been sent last under a name, with the prices of that call.
@@ -188,13 +194,13 @@ private:
             host.beside_nothing += held() == 0 && waiting("nothing").has_value();
         }
 
-        // A program's cancel names one order alone.
+        // A program's cancel names one order alone. It is a call also where there is none.
         void cancel(const std::string& name) override {
+            const auto last = host.sent_.find(name);
             const auto waits = waiting(name);
-            if (!waits) return;
-            const auto* group = waits->definition->request.group_member();
+            const auto* group = waits ? waits->definition->request.group_member() : nullptr;
             if (!group || group->effect == no::GroupEffect::Reduce) {
-                host.cancel(waits->definition->handle);
+                host.cancel(last != host.sent_.end() ? last->second.handle : no::RequestHandle{});
                 return;
             }
             for (const auto& other : host.native_working_requests()) {
@@ -233,13 +239,35 @@ private:
                 const auto name = call.name + kind;
                 const auto last = host.sent_.find(name);
                 if (last != host.sent_.end()) {
-                    if (same(last->second.stop, price) || !waiting(name)) return;
-                    host.reprice(last->second.handle, price);
-                    last->second.stop = price;
+                    const auto waits = waiting(name);
+                    if (!waits) return;
+                    const auto* trail = std::get_if<no::Trail>(&trigger);
+                    // Is it without units, though its lot is there? Then the call goes out also if it says nothing new.
+                    const bool rests = std::holds_alternative<no::BindOpening>(request.owner)
+                        && std::holds_alternative<no::RemainingProjectionUnbound>(waits->remaining);
+                    if (!same(last->second.stop, price) || (rests && !trail)) {
+                        CHECK(host.reprice(last->second.handle, price).successor.has_value());
+                        last->second.stop = price;
+                        return;
+                    }
+                    // With the same start and another distance a trail goes on from where it is and keeps its turn
+                    // among the trails. One that was sent with its entry names the lot now: nobody can wait for an
+                    // order that has traded.
+                    const auto& old = waits->definition->request;
+                    if (!trail || (!rests && std::get<no::Trail>(old.trigger).offset == trail->offset)) return;
+                    auto again = request;
+                    again.trigger = trigger;
+                    again.group = old.group;
+                    no::ReplaceOptions options;
+                    options.retain_trigger_state = options.keep_handle = true;
+                    const auto moved = host.replace(last->second.handle, again, options);
+                    CHECK(moved.successor.has_value());
+                    if (moved.successor) last->second.handle = *moved.successor;
                     return;
                 }
                 request.trigger = trigger;
-                if (prices > 1) request.group = member(group, no::GroupEffect::Cancel);
+                if (call.group) request.group = member(2 * call.group + 1, no::GroupEffect::Reduce);
+                else if (prices > 1) request.group = member(group, no::GroupEffect::Cancel);
                 if (const auto handle = host.submit(request).handle) host.sent_[name] = {*handle, none, price};
             };
             send(" stop", call.stop, no::Stop{call.stop});
@@ -297,6 +325,34 @@ private:
     std::map<std::uint64_t, int> at_market_; // the bar in which each was sent
     std::int64_t cohort_ = 0;
     int bar_ = -1;
+};
+
+// Sends what a script with calc_on_order_fills sends behind its fills. At a price on the way of a bar it does so as
+// it hears of them, once for all, and at an opening in its calculation. What fills on the way to the close shares
+// the closing calculation, as in a script.
+class Answering final : public Program {
+public:
+    using Program::Program;
+
+    void on_native_applied(const no::ExecutionAppliedEvent&, const NativeDecisionContext& context) override {
+        const auto phase = context.coordinate.path_phase;
+        const bool turns = phase == NativePathPhase::High || phase == NativePathPhase::Low
+            || (phase == NativePathPhase::Close && !context.is_terminal_sub_bar);
+        if (!turns || std::exchange(answered_, true)) return;
+        ++answers;
+        send(context);
+    }
+    void on_native_recalculate(const Bar& bar, const NativeDecisionContext& context,
+                               NativeCalculationReason reason, const no::ExecutionAppliedEvent* cause) override {
+        const bool answered = std::exchange(answered_, false);
+        if (reason != NativeCalculationReason::OrderFill || !answered)
+            Program::on_native_recalculate(bar, context, reason, cause);
+    }
+
+    int answers = 0;
+
+private:
+    bool answered_ = false; // at the price where it stands
 };
 
 inline Bar ohlc(double open, double high, double low, double close) { return {open, high, low, close, 1, 0}; }

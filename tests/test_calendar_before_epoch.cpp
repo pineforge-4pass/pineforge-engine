@@ -63,7 +63,10 @@ int main() {
               334 * day - shift);
     }
     check("empty session", pine_time_tradingday(-1, "", "UTC"), -day);
-    check("all-day session", pine_time_tradingday(-hour, "24x7", "Asia/Tokyo"), -day);
+    // expectation corrected: -day -> 0, because time_tradingday has "the date of the trading day that
+    // holds bar_ms" (session_time.hpp), and at that time it is 1 January 1970, 08:00, in Tokyo.
+    check("all-day session", pine_time_tradingday(-hour, "24x7", "Asia/Tokyo"), 0);
+    check("all-day session of 1969", pine_time_tradingday(-10 * hour, "24x7", "Asia/Tokyo"), -day);
     check("unparseable session", pine_time_tradingday(-day - hour, "bad", "Asia/Tokyo"), -2 * day);
     check("negative midnight", pine_time_tradingday(-day, "24x7", "UTC"), -day);
     check("positive trading day", pine_time_tradingday(365 * day - 1, "24x7", "UTC"), 364 * day);

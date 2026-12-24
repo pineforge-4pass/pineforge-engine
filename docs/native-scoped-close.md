@@ -41,8 +41,7 @@ For several openings, `inspect_native_settlement_selected`,
 `execution::SelectedOpeningSet`: the cycle and the incarnation of each opening.
 
 `Book` retains whole-book Flatten, Reduce and Transact behavior. The questions
-without a scope ask about Book. Existing C++ aggregate layouts and C ABI
-exports are unchanged.
+without a scope ask about Book.
 
 `OpeningExposure` permits Flatten and Reduce only. It selects all surviving
 physical fragments with the specified opening-request incarnation, in the
@@ -85,6 +84,3 @@ with an invalid selector returns InvalidPrice, while an absent owner with
 Reduce zero and a finite nonzero fee returns InvalidCloseTarget.
 
 A refused question changes nothing and supplies no usable quote.
-
-See [refactor progress](native-refactor-progress.md) for the record of the
-native refactor's phases.

@@ -311,7 +311,7 @@ void BacktestEngine::begin_report_replay() {
         initial_capital_, syminfo_.pointvalue, selected, window.start_ms, window.end_ms);
 }
 
-void BacktestEngine::record_report_replay_close(std::size_t global) {
+void StrategyReport::record_report_replay_close(std::size_t global) {
     if (auto* replay = report_replay_state()) replay->close(global);
 }
 void BacktestEngine::record_report_replay_point(const pf_equity_point_t& point) {
@@ -333,10 +333,10 @@ report::ReplayBalance BacktestEngine::report_replay_balance() const {
     return {net_profit_sum_, paid && losses_hold_open_fees() ? open_entry_fee_total_ : 0.0,
             paid ? closed_equity() : current_equity()};
 }
-void BacktestEngine::write_report_replay_equity(const pf_equity_point_t& point) const {
+void StrategyReport::write_report_replay_equity(const pf_equity_point_t& point) const {
     if (auto* replay = report_replay_state()) replay->write_q(point);
 }
-void BacktestEngine::write_report_replay_trade(std::size_t global, bool terminal) const {
+void StrategyReport::write_report_replay_trade(std::size_t global, bool terminal) const {
     if (auto* replay = report_replay_state()) replay->write_r(global, terminal);
 }
 
@@ -373,15 +373,15 @@ void BacktestEngine::finish_report_replay(const ReportC* out) const {
                   sink.enabled ? std::string_view(sink.receipt.sha256_hex) : std::string_view{});
 }
 
-report::ReportReplay* BacktestEngine::find_report_replay() const noexcept {
+report::ReportReplay* StrategyReport::find_report_replay() const noexcept {
     return report::find_replay(&report_sink_state_);
 }
 
-BacktestEngine::ReportSinkState::ReportSinkState(ReportSinkState&& other) noexcept
+StrategyReport::ReportSinkState::ReportSinkState(ReportSinkState&& other) noexcept
     : ReportSinkState() { *this = std::move(other); }
 
-BacktestEngine::ReportSinkState&
-BacktestEngine::ReportSinkState::operator=(ReportSinkState&& other) noexcept {
+StrategyReport::ReportSinkState&
+StrategyReport::ReportSinkState::operator=(ReportSinkState&& other) noexcept {
     if (this == &other) return *this;
     report::move_replay(&other, this);
     enabled = other.enabled;

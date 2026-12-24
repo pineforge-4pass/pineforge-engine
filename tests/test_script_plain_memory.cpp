@@ -2,8 +2,11 @@
 // Maps, arrays and texts in a store that keeps them in plain memory while they fit.
 //   fits      50,000 puts, 50,000 pushes and 1,000 joined texts don't call the backing
 //             once. Without plain memory a hundredth of it does.
-//   owners    a run's store and a thread's own one have plain memory. A run with a
-//             memory plan has none.
+//   owners    a run's store and a thread's own one have plain memory. A run that is only
+//             watched has none.
+//   limited   a memory limit leaves a share to the script, and plain memory is a part of
+//             it. A map that fits doesn't write one page of the backing. The store takes
+//             no more of the share than its pages alone would, whatever the map holds.
 //   snapshot  a snapshot is laid back after its map went into the backing.
 //   outlives  a map is used after its run is over, and in another run.
 //   threads   two threads work at a time, each on its own run.
@@ -37,6 +40,7 @@ using pineforge::ScriptArray;
 using pineforge::ScriptCachePolicy;
 using pineforge::ScriptCacheScope;
 using pineforge::ScriptString;
+using pineforge::detail::ElementStore;
 using pineforge::detail::LiveMemory;
 using pineforge::detail::MapStoreHolder;
 using pineforge::detail::MapStoreScope;
@@ -51,6 +55,7 @@ using pineforge::detail::ScratchStatus;
 using pineforge::detail::ScriptCacheBudget;
 using pineforge::detail::ScriptRunScope;
 using pineforge::detail::StoreMemory;
+using pineforge::detail::script_store_minimum;
 using pineforge::detail::o1::Shape;
 using Map = pineforge::PineMap<int, double>;
 
@@ -138,7 +143,7 @@ std::uint64_t plain_bytes_of_a_run() {
 void check_owners() {
   REQUIRE(plain_bytes_of_a_run() != 0);
   {
-    const ScriptCacheScope planned(
+    const ScriptCacheScope watched(
         std::make_shared<ScriptCacheBudget>(ScriptCachePolicy{}, std::make_shared<StoreMemory>()),
         std::in_place);
     REQUIRE(plain_bytes_of_a_run() == 0);
@@ -146,6 +151,60 @@ void check_owners() {
   auto map = Map::new_();
   map.put(1, 2.0);
   REQUIRE(pineforge::detail::map_current_store()->store->stats().bytes_plain != 0);
+}
+
+// Works in a run whose memory limit leaves so many bytes to the script.
+template <class Work>
+void with_share(std::size_t share, Work work) {
+  StoreMemory::Limits limits{};
+  limits[static_cast<unsigned>(pineforge::detail::Store::script)] = share;
+  ScriptCachePolicy policy;
+  policy.resident_bytes = share;
+  const ScriptCacheScope limited(
+      std::make_shared<ScriptCacheBudget>(policy, std::make_shared<StoreMemory>(limits),
+                                          script_store_minimum),
+      std::in_place);
+  const auto holder = std::make_shared<MapStoreHolder>(CacheCapacity{share});
+  const ScriptRunScope script(holder);
+  work(*holder);
+}
+
+void check_limited() {
+  constexpr std::size_t share = 1024 * 1024;
+  std::uint64_t calls = 0;
+  Counted backing(calls);
+  const auto pages_alone =
+      pineforge::detail::o1::Store::open(ElementStore::shape(CacheCapacity{share}), backing)
+          ->stats()
+          .bytes_resident;
+  with_share(share, [&](const MapStoreHolder& run) {
+    auto map = Map::new_();
+    const auto resident = run.store->stats().bytes_resident;
+    const auto charged = run.budget->used.load();
+    REQUIRE(resident <= pages_alone && resident < charged && charged < share);
+    const auto put_up_to = [&](int count) {
+      for (int key = static_cast<int>(map.size()); key < count; ++key) map.put(key, key * 0.5);
+      REQUIRE(map.size() == count);
+      for (int key = 0; key < count; ++key) REQUIRE(map.get(key) == key * 0.5);
+      const auto now = run.store->stats();
+      std::printf("limited: %d pairs, %llu bytes in plain memory, %llu pages of the backing\n",
+                  count, static_cast<unsigned long long>(now.bytes_plain),
+                  static_cast<unsigned long long>(now.pages_spilled));
+      REQUIRE(now.bytes_resident == resident && run.budget->used.load() == charged);
+      return now;
+    };
+    const auto fits = put_up_to(2000);
+    REQUIRE(fits.pages_spilled == 0 && fits.bytes_plain != 0);
+    const auto more = put_up_to(10000);
+    REQUIRE(more.pages_spilled != 0 && more.bytes_plain != 0);
+  });
+  // The smallest limit has room for the fewest pages only.
+  with_share(script_store_minimum, [](const MapStoreHolder& run) {
+    auto map = Map::new_();
+    for (int key = 0; key < 100; ++key) map.put(key, key * 0.5);
+    for (int key = 0; key < 100; ++key) REQUIRE(map.get(key) == key * 0.5);
+    REQUIRE(run.store->stats().bytes_plain == 0);
+  });
 }
 
 void check_snapshot() {
@@ -245,6 +304,7 @@ int main(int argc, char** argv) {
   try {
     if (row == "fits") check_fits();
     else if (row == "owners") check_owners();
+    else if (row == "limited") check_limited();
     else if (row == "snapshot") check_snapshot();
     else if (row == "outlives") check_outlives();
     else if (row == "threads") check_threads();

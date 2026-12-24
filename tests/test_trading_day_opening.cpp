@@ -403,6 +403,19 @@ bool weekend_evenings() {
           {at(Thu18, 1500), at(Fri19, 445), at(Thu18, 1500), at(Fri19, 1346), Fri19, Day, Last},
           {at(Fri19, 845), at(Fri19, 1345), at(Thu18, 1500), at(Fri19, 1346), Fri19, Session, Last}},
          at(Fri19, 1500)},
+        // The chart begins behind the evening of its first Monday. That one opened on Friday
+        // all the same (docs/pages/native-engine.md), or on Sunday if the next one does.
+        {"from a Monday morning on", "1500-0500,0845-1346", 15, {},
+         {{at(Mon15, 845), at(Mon15, 1345), at(Fri12, 1500), at(Mon15, 1346), Mon15, Day, Last},
+          {at(Mon15, 1500), at(Tue16, 445), at(Mon15, 1500), at(Tue16, 1346), Tue16, Day, Last},
+          {at(Tue16, 845), at(Tue16, 1345), at(Mon15, 1500), at(Tue16, 1346), Tue16, Session, Last},
+          {at(Tue16, 1500), at(Wed17, 445), at(Tue16, 1500), at(Wed17, 1346), Wed17, Day, Last}}},
+        {"from a Monday morning on, bars on the next Sunday evening", apart, 15, {},
+         {{at(Mon15, 830), at(Mon15, 1315), at(Sun14, 1900), at(Mon15, 1320), Mon15, Day, Last},
+          {at(Thu18, 1900), at(Fri19, 730), at(Thu18, 1900), at(Fri19, 1320), Fri19, Day, Last},
+          {at(Fri19, 830), at(Fri19, 1315), at(Thu18, 1900), at(Fri19, 1320), Fri19, Session, Last},
+          {at(Sun21, 1900), at(Mon22, 730), at(Sun21, 1900), at(Mon22, 1320), Mon22, Day, Last},
+          {at(Mon22, 830), at(Mon22, 1315), at(Sun21, 1900), at(Mon22, 1320), Mon22, Session, Last}}},
     });
 }
 

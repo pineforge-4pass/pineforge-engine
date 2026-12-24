@@ -34,7 +34,13 @@ struct Twins final : source::PineStrategyHost {
     std::optional<source::PineRuntimeSecurityCursor> cursor;
     std::size_t next = 0;
     Array written, chosen, history;
+    std::vector<std::int64_t> written_opens, chosen_opens;  // of the last chart bar's elements
     Arrays registered, runtime;
+    // The plain request for the same bars, chosen in the same way: it reads the last of them.
+    bool plainly = false;
+    std::optional<source::PineRuntimeSecurityCursor> plain;
+    double latest = 0;
+    Array values;
 
     Twins(const std::vector<Bar>& bars, const std::string& tf) : inputs(bars), requested(tf) {
         set_syminfo_timezone("UTC");
@@ -50,26 +56,34 @@ struct Twins final : source::PineStrategyHost {
             return;
         }
         const auto index = security_lower_tf_sub_bar_index(id);
-        if (index == 0) written.clear();
+        if (index == 0) written.clear(), written_opens.clear();
         written.push_back(bar.close);
+        written_opens.push_back(bar.timestamp);
     }
 
     void on_source_bar(const Bar&) override {
         if (!cursor) cursor.emplace(make_runtime_security_cursor(requested, false, false, true));
+        if (plainly && !plain) plain.emplace(make_runtime_security_cursor(requested, false, false, false));
         const auto end = chart_time_close();
         while (next < inputs.size() && inputs[next].timestamp < end) {
             cursor->feed({inputs[next], next, next + 1}, [&](const Bar& bar, bool complete) {
-                if (complete) chosen.push_back(bar.close);
-            }, [&] { chosen.clear(); });
+                if (!complete) return;
+                chosen.push_back(bar.close);
+                chosen_opens.push_back(bar.timestamp);
+            }, [&] { chosen.clear(), chosen_opens.clear(); });
+            if (plain) plain->feed({inputs[next], next, next + 1}, [&](const Bar& bar, bool complete) {
+                if (complete) latest = bar.close;
+            }, [] {});
             ++next;
         }
         registered.push_back(written);
         runtime.push_back(chosen);
+        values.push_back(latest);
     }
 
     void check(const char* input, const char* chart, const Arrays& expected) {
         run(inputs.data(), static_cast<int>(inputs.size()), input, chart);
-        const auto label = requested + " on " + chart;
+        const auto label = requested + " on " + chart + " from " + input;
         if (!last_error().empty() || registered.size() != expected.size() || next != inputs.size())
             throw std::runtime_error("NOT COMPARED: " + label + " error '" + last_error()
                 + "'/empty, chart bars " + std::to_string(registered.size()) + "/"
@@ -87,6 +101,9 @@ struct Twins final : source::PineStrategyHost {
                         + " registered/chosen/expected " + std::to_string(registered[i][j]) + "/"
                         + std::to_string(runtime[i][j]) + "/" + std::to_string(expected[i][j]));
             }
+            if (plainly && values[i] != expected[i].back())
+                throw std::runtime_error("FAIL: " + where + ", the plain request: chosen/expected "
+                    + std::to_string(values[i]) + "/" + std::to_string(expected[i].back()));
         }
     }
 };
@@ -96,10 +113,41 @@ void joined_charts() {
     // of days or weeks starts a fresh array, including the second pair.
     const auto four = rows(4, day);
     Twins(four, "1D").check("1D", "2D", {{1, 2}, {3, 4}});
+    // Days 1 and 2 are a pair that began before a file from day 2 on, so the first chart bar holds
+    // days 3 and 4. Day 2 only moves the history of the array's expression on. From two rows a day
+    // it closes at 4.
+    for (const int a_day : {1, 2}) {
+        auto later = rows(6 * a_day, day / a_day);
+        later.erase(later.begin(), later.begin() + a_day);
+        Twins host(later, "1D");
+        const double n = a_day;
+        host.check(a_day == 1 ? "1D" : "720", "2D", {{3 * n, 4 * n}, {5 * n, 6 * n}});
+        if (host.history != Array{2 * n})
+            throw std::runtime_error("FAIL: expected only day 2 before the first pair, got "
+                + std::to_string(host.history.size()) + " days in history");
+    }
     const auto january = rows(28, day);
     Twins(january, "1D").check("1D", "2W", {
         {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14},
         {15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28}});
+}
+
+void holiday_and_next_day() {
+    // A trading day goes from 17:00 to 16:00 and has two rows. Tuesday, 9 January, is a holiday
+    // whose trades count for Wednesday, as the list of all trading days says.
+    const auto at = [](int date, int hour) { return monday + (date - 1) * day + hour * 60 * minute; };
+    std::vector<Bar> halves;
+    for (const std::int64_t open : {at(7, 17), at(8, 5), at(8, 17), at(9, 5), at(9, 17), at(10, 5),
+                                    at(10, 17), at(11, 5)}) {
+        const double price = static_cast<double>(halves.size() + 1);
+        halves.push_back({price, price, price, price, 1, open});
+    }
+    Twins host(halves, "720");
+    host.set_syminfo_session("1700-1600");
+    if (!host.set_symbol_calendar({{at(7, 17), at(8, 16)}, {at(8, 17), at(10, 16)}, {at(10, 17), at(11, 16)},
+                                   {at(11, 17), at(12, 16)}}))
+        throw std::runtime_error("NOT COMPARED: list of days installed 0/1: " + host.last_error());
+    host.check("720", "1D", {{1, 2}, {3, 4, 5, 6}, {7, 8}});
 }
 
 void beside_chart() {
@@ -160,12 +208,59 @@ void days_from_hours() {
     host.set_syminfo_session("0900-1200:23456");
     host.check("60", "1W", {{3, 6, 9, 12, 15}});
 
-    // Tuesday's middle hour was open but has no print. Only that day
-    // lacks a complete set of hourly bars.
+    // Tuesday's middle hour was open but has no print. The day is there without it.
+    // expectation corrected: {3, 9, 12, 15} -> {3, 6, 9, 12, 15}, because a requested
+    // bar counts however many input bars it has (docs/pages/mtf.md, "Length of the array").
     hours.erase(hours.begin() + 4);
     Twins missing(hours, "1D");
     missing.set_syminfo_session("0900-1200:23456");
-    missing.check("60", "1W", {{3, 9, 12, 15}});
+    missing.check("60", "1W", {{3, 6, 9, 12, 15}});
+
+    // Without its first hour, too, Tuesday opens at nine. TradingView dates a bar by its place,
+    // not by its first trade (feed_reset_current in src/timeframe.cpp).
+    hours.erase(hours.begin() + 3);
+    Twins late(hours, "1D");
+    late.set_syminfo_session("0900-1200:23456");
+    late.check("60", "1W", {{3, 6, 9, 12, 15}});
+    std::vector<std::int64_t> nine;
+    for (int d = 0; d < 5; ++d) nine.push_back(monday + d * day + 9 * 60 * minute);
+    if (late.written_opens != nine || late.chosen_opens != nine)
+        throw std::runtime_error("FAIL: expected every day of the week to open at nine, got Tuesday at minute "
+            + std::to_string((late.written_opens[1] - monday - day) / minute) + " registered and "
+            + std::to_string((late.chosen_opens[1] - monday - day) / minute) + " chosen");
+}
+
+void a_traded_weekend_date() {
+    // The hours don't tell every date that trades. As recorded on TradingView, the week from
+    // Tuesday, 27 January 2026 to Sunday, 1 February is one bar, and it ends with that Sunday
+    // (test_request_weekend_date.cpp). So February has it, whole. Price n closes day n of the year,
+    // from Monday, 5 January, to Friday, 27 February. Monday, 26 January, is a holiday.
+    std::vector<Bar> days;
+    for (int n = 5; n <= 58; ++n) {
+        const int weekday = (n + 2) % 7;  // Monday is 0
+        if ((weekday >= 5 && n != 32) || n == 26) continue;
+        const double price = n;
+        days.push_back({price, price, price, price, 1, monday + (730 + n) * day + 9 * 60 * minute});
+    }
+    Twins host(days, "1W");
+    host.set_syminfo_type("index");
+    host.set_syminfo_session("0900-1200");
+    host.check("1D", "1M", {{9, 16, 23}, {32, 37, 44, 51, 58}});
+}
+
+void a_month_from_a_weekend_on() {
+    // 1 January 2028 is a Saturday. The month opens with the session of Monday, the 3rd, and the
+    // data begin with it, so January is whole. Price n closes day n of the year. The last sessions
+    // of the quarter's months are those of days 31, 60 and 91.
+    std::vector<Bar> days;
+    for (int n = 3; n <= 91; ++n) {
+        if ((n + 4) % 7 >= 5) continue;  // Monday is 0
+        const double price = n;
+        days.push_back({price, price, price, price, 1, monday + (1460 + n) * day + 9 * 60 * minute});
+    }
+    Twins host(days, "1M");
+    host.set_syminfo_session("0900-1200:23456");
+    host.check("1D", "3M", {{31, 60, 91}});
 }
 
 void monthly_charts() {
@@ -223,7 +318,9 @@ void monthly_charts() {
     // Half a year has three pairs of months, joined from days or from months.
     const Arrays pairs{{60, 121, 182}, {244, 305, 366}};
     const auto year = rows(366, day);
-    Twins(year, "2M").check("1D", "6M", pairs);
+    Twins from_days(year, "2M");
+    from_days.plainly = true;
+    from_days.check("1D", "6M", pairs);
     std::vector<Bar> closes;
     double before = 0;
     for (const double end : {31, 60, 91, 121, 152, 182, 213, 244, 274, 305, 335, 366}) {
@@ -231,7 +328,10 @@ void monthly_charts() {
                           monday + static_cast<std::int64_t>(before) * day});
         before = end;
     }
-    Twins(closes, "2M").check("1M", "6M", pairs);
+    // January is not the last month of its half year, so it doesn't end the first pair.
+    Twins from_months(closes, "2M");
+    from_months.plainly = true;
+    from_months.check("1M", "6M", pairs);
 }
 
 void chart_timeframe() {
@@ -260,9 +360,12 @@ void chart_timeframe() {
 int main() {
     try {
         joined_charts();
+        holiday_and_next_day();
         beside_chart();
         weeks_from_days();
         days_from_hours();
+        a_traded_weekend_date();
+        a_month_from_a_weekend_on();
         monthly_charts();
         chart_timeframe();
     } catch (const std::exception& error) {

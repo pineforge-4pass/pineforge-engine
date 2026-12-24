@@ -899,50 +899,41 @@ void test_lazy_seal_precedes_the_pump() {
         return std::to_string(bars[static_cast<std::size_t>(i)].timestamp);
     };
 
-    // The sequence by hand. Per input: the input; on a session's first bar,
-    // the previous session's clipped 15:30 script bar, sealed lazily and
-    // BEFORE anything of this input is delivered; this input's own "15"
-    // bucket; on an hour's last bar (the 4th, or 15:45 at the close) the two
-    // "60" buckets and, for a full hour, that hour's own calculation. Live, a
-    // clipped bar has its calculation there, too, behind its own last input.
-    std::vector<std::string> want_batch_log, want_log;
+    // The sequence by hand. Per input: on a session's first bar, the previous
+    // session's clipped 15:30 script bar, sealed lazily and BEFORE anybody is
+    // told of this input; the input; its own "15" bucket; on an hour's last
+    // bar (the 4th, or 15:45 at the close) the two "60" buckets and, for a
+    // full hour, that hour's own calculation. Live, a clipped bar has its
+    // calculation behind its own last input, which is the same place.
+    // expectation corrected: the clipped bar behind the next session's first input -> before
+    // it, because "What it calculates sees nothing of input i+1" (docs/pages/native-engine.md,
+    // "Chronology against the script interval").
+    std::vector<std::string> want_log;
     std::vector<NativeCompletionKind> want_completions;
-    const auto both = [&](const std::string& line) {
-        want_batch_log.push_back(line);
-        want_log.push_back(line);
-    };
     for (int i = 0; i < static_cast<int>(bars.size()); ++i) {
         const int day = i / per_session;
         const int slot = i % per_session;
         const int hour_first = day * per_session + (slot / 4) * 4;
-        both("input:" + std::to_string(i) + "@" + stamp(i));
         if (slot == 0 && day > 0) {
-            const std::string clipped = "bar@" + stamp((day - 1) * per_session + 24);
-            want_batch_log.push_back(clipped);
-            if (i < n_warmup) want_log.push_back(clipped);
+            want_log.push_back("bar@" + stamp((day - 1) * per_session + 24));
             want_completions.push_back(NativeCompletionKind::LazyComplete);
         }
-        both("htf:0@" + stamp(i));
+        want_log.push_back("input:" + std::to_string(i) + "@" + stamp(i));
+        want_log.push_back("htf:0@" + stamp(i));
         const bool full_hour_closes = slot % 4 == 3;
-        const bool session_closes = slot == per_session - 1;
-        if (full_hour_closes || session_closes) {
-            both("htf:1@" + stamp(hour_first));
-            both("htf:2@" + stamp(hour_first));
+        if (full_hour_closes || slot == per_session - 1) {
+            want_log.push_back("htf:1@" + stamp(hour_first));
+            want_log.push_back("htf:2@" + stamp(hour_first));
         }
         if (full_hour_closes) {
-            both("bar@" + stamp(hour_first));
-            want_completions.push_back(NativeCompletionKind::Confirmed);
-        } else if (session_closes && i >= n_warmup) {
-            // expectation corrected: behind "input:52" -> behind the bar's own last input, because
-            // "a chart's bar ends when the time that the run has been told reaches the end of its
-            // trading" (docs/pages/native-engine.md, "The end of a chart's bar in a live run").
             want_log.push_back("bar@" + stamp(hour_first));
+            want_completions.push_back(NativeCompletionKind::Confirmed);
         }
     }
     // Seven script bars a day. A complete batch calculates its final clipped
     // bar at the calendar close, a live run behind its last input.
     CHECK(want_completions.size() == 20);
-    want_batch_log.push_back("bar@" + stamp(2 * per_session + 24));
+    want_log.push_back("bar@" + stamp(2 * per_session + 24));
     std::vector<NativeCompletionKind> want_batch_completions = want_completions;
     want_batch_completions.push_back(NativeCompletionKind::Confirmed);
     // expectation corrected: 20 -> 21 live, because the last one is calculated before the end.
@@ -980,7 +971,7 @@ void test_lazy_seal_precedes_the_pump() {
     }
 
     // The two modes share every input, series delivery and calculation.
-    check_logs_equal(batch.log, want_batch_log);
+    check_logs_equal(batch.log, want_log);
     check_logs_equal(stream.log, want_log);
     check_deliveries_equal(stream.deliveries, batch.deliveries);
     CHECK(batch.completions == want_batch_completions);

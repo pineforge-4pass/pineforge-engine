@@ -50,7 +50,8 @@ START = run_json._PROGRAM_START_BYTES  # one fixed size for what it holds beside
 PROGRAM = FILES + STACK + START
 FREE = run_json._FREE_BYTES  # the number is the minimum and this
 SCRIPT = run_json._SCRIPT_BYTES  # the part of it that stays free for the script
-SMALLEST = 437_888  # the number docs/pages/memory-management.md gives for the stores
+# expectation corrected: 437,888 -> 437,664, because the numbers of requests need no store any more.
+SMALLEST = 437_664  # the number docs/pages/memory-management.md gives for the stores
 CHART = 5  # rows of the chart that sinks.invoke and jailed.invoke write
 ENGINE = {"store_minimum_bytes": SMALLEST, "store_bytes": 50_000_000, "fixed_bytes": 1_000_000,
           "feed_bytes": 0, "request_bytes": 20_000, "position_bytes": 3_000, "order_bytes": 400,

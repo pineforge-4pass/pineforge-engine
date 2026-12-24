@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// An exit call that says what already stands is not worked out again. Two desks
-// get the same random script. On the second every exit carries another price
-// limit than the call before, so high that no fill meets it: none of its calls
-// repeats the last one, and each goes the whole way. Both must show the same
-// answers, fills, places, labels and book after every step.
+// An exit call that says what already stands is not worked out again, and one with
+// other prices alone writes these where they stand. Two desks get the same random
+// script. On the second every exit carries another price limit than the call
+// before, so high that no fill meets it: none of its calls repeats the last one,
+// and each goes the whole way. Both must show the same answers, fills, places,
+// labels and book after every step.
 #include <orders/call.hpp>
 
 #include <cstdint>
@@ -164,6 +165,9 @@ struct Said {
 struct Met {
     int calls = 0, repeated = 0, same_book = 0, waiting = 0, several = 0, unnamed = 0, in_group = 0,
         without_units = 0, used_up = 0, fills = 0;
+    // The same of those that only had other prices, and those where one price of two has moved.
+    int moved = 0, moved_several = 0, moved_unnamed = 0, moved_in_group = 0, moved_without_units = 0,
+        one_of_two = 0;
 };
 
 class Game {
@@ -276,6 +280,13 @@ class Game {
             else one = leg(one.kind == Price::Market ? Price::Stop : one.kind);
         }
     }
+    // The script follows the market: all its prices go along, or one of them.
+    void move(Said& next) {
+        const double by = one_of({-2., -1., 1., 2.});
+        const auto alone = in(70) ? next.legs.size() : under(next.legs.size() + 1);
+        for (std::size_t i = 0; i < next.legs.size(); ++i)
+            if (alone == next.legs.size() || i == alone) next.legs[i].level += by;
+    }
 
     void exit() {
         Said next;
@@ -287,6 +298,7 @@ class Game {
             next = it->second;
             if (in(40)) next.call.ref = 1 + under(3); // another line of the script can send the same exit
             if (in(20)) change(next);
+            else if (in(40)) move(next);
         }
         said_[{next.call.key, next.scope.id.text()}] = next;
         ++met_.calls;
@@ -297,10 +309,35 @@ class Game {
             const auto revision = seat.desk.book_revision();
             const auto tail = seat.desk.state().tail;
             answer(text, seat.desk.exit(call, next.scope, next.wish, next.legs));
-            if (revision != seat.desk.book_revision() || tail == seat.desk.state().tail) return;
+            if (tail == seat.desk.state().tail) return;
+            // Each exit that is made anew changes the book, and so does its call.
+            const auto changes = seat.desk.book_revision() - revision;
+            if (changes > 1 || (changes && !moves(seat.desk, tail))) return;
             if (&seat == &whole_) throw std::logic_error("NOT COMPARED: this desk must go the whole way");
-            count(next);
+            if (changes) count_moved(next, tail);
+            else count(next);
         });
+    }
+    // Does an exit belong to the call that came behind this ticket? It has got the next one.
+    static bool moves(const Played& desk, Ticket tail) {
+        for (const auto& lot : desk.lots())
+            for (const auto& x : lot.exits)
+                if (x.cover == tail + 1) return true;
+        return false;
+    }
+    void count_moved(const Said& next, Ticket tail) {
+        ++met_.moved;
+        int exits = 0;
+        for (const auto& lot : repeating_.desk.lots())
+            for (const auto& x : lot.exits) {
+                if (x.cover != tail + 1) continue;
+                ++exits;
+                met_.moved_in_group += x.team != 0;
+                met_.moved_without_units += !x.made;
+                met_.one_of_two += x.work.size() == 2 && (x.work[0].place > tail) != (x.work[1].place > tail);
+            }
+        met_.moved_several += exits > 1;
+        met_.moved_unnamed += next.scope.id.empty();
     }
     void count(const Said& next) {
         ++met_.repeated;
@@ -410,9 +447,13 @@ int main() {
     std::cout << "exit calls " << met.calls << ", repeated " << met.repeated << ": on the same book "
               << met.same_book << ", waiting " << met.waiting << ", several lots " << met.several
               << ", unnamed " << met.unnamed << ", in a group " << met.in_group << ", without units "
-              << met.without_units << ", lots already used " << met.used_up << "; fills " << met.fills / 2 << '\n';
+              << met.without_units << ", lots already used " << met.used_up << "; with other prices " << met.moved
+              << ": several lots " << met.moved_several << ", unnamed " << met.moved_unnamed << ", in a group "
+              << met.moved_in_group << ", without units " << met.moved_without_units << ", one price of two "
+              << met.one_of_two << "; fills " << met.fills / 2 << '\n';
     for (int cases : {met.repeated, met.same_book, met.waiting, met.several, met.unnamed, met.in_group,
-                      met.without_units, met.used_up}) {
+                      met.without_units, met.used_up, met.moved, met.moved_several, met.moved_unnamed,
+                      met.moved_in_group, met.moved_without_units, met.one_of_two}) {
         if (cases) continue;
         std::cerr << "NOT COMPARED: a case of the repeated call never came up\n";
         return 1;

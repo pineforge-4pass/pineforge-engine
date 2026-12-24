@@ -347,7 +347,7 @@ def test_sink_join_preserves_absent_rq_values_after_a_real_native_capture(
         return record
 
     monkeypatch.setattr(pf_sink.ReplaySinkReader, "__next__", older_next)
-    healthy = rq.invoke(tmp_path / "healthy", monkeypatch, route="sink")
+    healthy = rq.invoke(tmp_path / "healthy", monkeypatch, route="read")
     rq.successful(healthy)
 
     def corrupted_next(reader):
@@ -360,7 +360,7 @@ def test_sink_join_preserves_absent_rq_values_after_a_real_native_capture(
         return record
 
     monkeypatch.setattr(pf_sink.ReplaySinkReader, "__next__", corrupted_next)
-    result = rq.invoke(tmp_path, monkeypatch, route="sink")
+    result = rq.invoke(tmp_path, monkeypatch, route="read")
     assert injected, "real companion was not decoded; the fault path was not exercised"
     assert result.status == 0, result.document  # moved: an overflow carries on and prints absent
     section, *path, member = label.split(".")

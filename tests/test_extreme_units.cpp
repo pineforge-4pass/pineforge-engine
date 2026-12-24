@@ -5,7 +5,9 @@
 // The prices here are made up.
 //
 // Red before: both were worked out for one unit, and an amount that ends on a half in the eleventh
-// digit could go to the other side.
+// digit could go to the other side. So could it for a quantity of 0.0001 while the quotient of the
+// two doubles said how often the trade holds it. That is a whole number, and the quotient of 33.3
+// and 0.0001 lies a last bit below it.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -73,19 +75,21 @@ struct Script final : source::PineStrategyHost {
         compare("closed", trade, closed_trade_size(row), closed_trade_max_runup(row), closed_trade_max_drawdown(row));
     }
 
-    // What so many units have won or lost with their entry fee, when it is worked out for `of` them.
-    double amount(double move, double paid, double units, double of) const {
+    // What a trade has won or lost with its entry fee: worked out for `of` units, and taken so many times.
+    double amount(double move, double paid, double of, double times) const {
         const double share = order_action::commission_share(order_action::commission_basis(fee, opened), of);
-        return order_action::rounded_money((move * of + paid * share) * (units / of));
+        return order_action::rounded_money((move * of + paid * share) * times);
     }
 
     void compare(const char* kind, int trade, double size, double gain, double loss) {
-        const double units = std::abs(size), other = each == 1 ? 0.001 : 1;
+        const double units = std::abs(size), times = each == 1 ? units : std::round(units / each);
+        // The form to tell from this one: for another quantity, or at 0.0001 with the quotient itself.
+        const double other = each == 0.0001 ? each : each == 1 ? 0.001 : 1;
         const double best = buy ? up(trade) : down(trade), worst = buy ? down(trade) : up(trade);
-        same(kind, trade, "gain", gain, amount(best, -1, units, each));
-        same(kind, trade, "loss", loss, amount(worst, 1, units, each));
-        apart += amount(best, -1, units, each) != amount(best, -1, units, other);
-        apart += amount(worst, 1, units, each) != amount(worst, 1, units, other);
+        same(kind, trade, "gain", gain, amount(best, -1, each, times));
+        same(kind, trade, "loss", loss, amount(worst, 1, each, times));
+        apart += amount(best, -1, each, times) != amount(best, -1, other, units / other);
+        apart += amount(worst, 1, each, times) != amount(worst, 1, other, units / other);
     }
 
     void same(const char* kind, int trade, const char* what, double got, double expected) {
@@ -111,7 +115,7 @@ std::vector<Bar> made_up_bars() {
 
 int main() {
     const auto bars = made_up_bars();
-    for (const double step : {0.001, 0.0}) {
+    for (const double step : {0.001, 0.0001, 0.0}) {
         int apart = 0; // with a fee the two forms hardly ever part, so the four runs are asked together
         for (const double fee : {0.0, 7.0}) {
             for (const bool buy : {true, false}) {

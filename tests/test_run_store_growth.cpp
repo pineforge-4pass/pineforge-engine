@@ -56,18 +56,19 @@ Sample cohorts(std::size_t count) {
     const auto origin = core.submit(request, 0, number, ordinal).handle.value();
     for (std::size_t i = 0; i < count; ++i) core.cohort_add(core.cohort_open(), origin);
     return measure([&] {
-        const auto& receipts = core.cohort_receipts();
-        const auto& rosters = core.nonempty_cohorts();
-        if (receipts.size() != count || rosters.size() != count
-            || core.cohort_receipt_view().capacity() >= count) return false;
+        const auto receipts = core.cohort_receipt_view();
+        const auto rosters = core.cohort_lookup();
+        if (receipts.size() != count || rosters.size() != count || receipts.capacity() >= count)
+            return false;
         auto row = rosters.begin();
         for (std::size_t i = 0; i < count; ++i, ++row) {
-            const auto& receipt = receipts[i];
+            const auto receipt = receipts[i];
+            const auto roster = *row;
             if (receipt.operation != no::CohortReceiptOperation::Add
                 || receipt.status != no::CohortReceiptStatus::Applied
                 || receipt.cohort.value != i + 1 || !(receipt.origin == origin)
-                || row->first != i + 1 || !(row->second.handle == receipt.cohort)
-                || row->second.origins.size() != 1 || !(row->second.origins.front() == origin))
+                || !(roster.handle == receipt.cohort) || roster.origins.size() != 1
+                || !(*roster.origins.begin() == origin))
                 return false;
         }
         return true;
@@ -86,6 +87,7 @@ struct Live : source::PineStrategyHost {
         set_syminfo_session("24x7");
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
         CacheDefaults policy;
         policy.ta_history_pages = CacheCapacity{0};
         CacheDefaults::NativeWindows windows;

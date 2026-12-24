@@ -356,6 +356,49 @@ void outside_callers_keep_their_requests_apart() {
     CHECK(throws<std::invalid_argument>([&] { RuntimeCallerScope none(service, 0, false); }));
 }
 
+// A context can give a bar out on its first row, or only on the first row of the next bar. A
+// scope in its replay stands for that bar. What the bar asks for belongs to the context as ever,
+// but reads the rows of the bar, and one event without a row follows them.
+struct GivesBars final : RuntimeContextEvaluator {
+    std::vector<double> totals;  // of the rows read when each bar has asked
+    std::vector<std::uint64_t> without_row;
+    void consume(RuntimeContextService& service, RuntimeContextHandle self,
+                 const RuntimeContextEvent& event) override {
+        // Rows 1 to 3 come with the first of them, rows 4 to 6 with the seventh one.
+        const bool early = event.index == 0;
+        if (!early && event.index != 6) return;
+        RuntimeContextHandle asked;
+        {
+            const RuntimeCallerScope given(service, 5, early);
+            CHECK(service.active_context() == self && service.callback_frontier() == event.frontier);
+            const auto end = service.frontier_before(early ? 180000 : 360000);
+            CHECK(end == (early ? 3u : 6u));
+            asked = service.get_or_create({41, "inside", self}, [] { return std::make_unique<Asked>(); });
+            service.advance(asked, end);
+        }
+        const auto& read = dynamic_cast<const Asked&>(service.published(asked));
+        totals.push_back(read.total);
+        without_row = read.without_row;
+        // Behind the scope the context reads no further than its own event.
+        CHECK(throws<std::out_of_range>([&] { service.advance(asked, event.frontier + 1); }));
+    }
+    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+};
+void a_bar_given_out_reads_its_own_rows() {
+    RuntimeContextService service;
+    std::array<Bar, 9> bars;
+    for (std::size_t i = 0; i < bars.size(); ++i) bars[i] = bar(i);
+    RuntimeBatchLease lease(bars.data(), bars.size());
+    service.bind_batch(lease);
+    service.accept_batch(7);
+    const auto outer = service.get_or_create({40, "gives bars", {}}, [] { return std::make_unique<GivesBars>(); });
+    service.advance(outer, 7);
+    const auto& given = dynamic_cast<const GivesBars&>(service.published(outer));
+    // Row k closes at k: 1 + 2 + 3 = 6, and with 4 + 5 + 6 = 15 more it is 21.
+    CHECK((given.totals == std::vector<double>{6, 21}));
+    CHECK((given.without_row == std::vector<std::uint64_t>{3, 6}));
+}
+
 void seed_live(RuntimeContextService& service, std::size_t n,
                std::optional<std::uint64_t> budget, std::size_t resident = 0) {
     service.configure({resident, budget});
@@ -614,6 +657,10 @@ void warm_symbol_clock(int64_t first, const std::string& tz, const std::string& 
     // thread-local calendar cache keeps for a multi-window weekday mask. Bind
     // it here too, so that it is not attributed to an aggregator allocation.
     (void)TimeframeAggregator("D", "1", tz, session, native_calendar::as_written);
+    // A partition reads the last daily stamp by its date, and a trading date is asked of the
+    // hours without a zone. These are one more entry in the calendar cache, for the text and
+    // not for the day.
+    (void)internal::TradingPeriod::labelled(first, CalendarPeriod::DAY, tz, session);
 }
 
 void aggregator_native_capacity_copy_and_release_census() {
@@ -2561,6 +2608,7 @@ int main(int argc, char** argv) {
         factory_cycles_do_not_publish_a_partial_context();
         nested_discovery_keeps_references_and_keys_separate();
         outside_callers_keep_their_requests_apart();
+        a_bar_given_out_reads_its_own_rows();
         exact_budget_and_default_none();
         service_copy_keeps_the_policy_and_drops_the_run();
         spill_and_fixed_resident_bookkeeping();

@@ -90,7 +90,7 @@ class FdLibrary(summaries.SummaryLibrary):
             if self.fd is not None:
                 args[-1]._obj.metrics.all.num_trades = sum(not row[14] for row in self.trade_rows)
             if self.fd_fault == "metric-count":
-                args[-1]._obj.metrics.all.num_trades += 1
+                args[-1]._obj.metrics.all.num_trades += 2  # one more is the open trade, which may count
             if self.fd_fault == "report-count":
                 args[-1]._obj.total_trades += 1
         except OSError as error:

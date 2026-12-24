@@ -17,13 +17,12 @@
 
 namespace pineforge {
 
+namespace save { class Reader; class Writer; }
+
 struct RuntimeSubdivision {
     int ratio = 1;
     int seconds = 0;
 };
-std::optional<RuntimeSubdivision> runtime_subdivision(
-    const std::string& input_timeframe, const std::string& requested_timeframe);
-std::vector<Bar> runtime_subdivide(const Bar&, RuntimeSubdivision);
 
 struct RuntimeContextHandle {
     std::uint64_t generation = 0;
@@ -100,10 +99,11 @@ struct RuntimeContextEvent {
     Bar bar{};
     std::uint64_t index = 0;
     // Exclusive accepted-input frontier of THIS callback. A nested request
-    // must not read beyond it, even while its parent is catching up.
+    // must not read beyond it, even while its parent is catching up, unless a
+    // RuntimeCallerScope stands for the bar that the parent gives out.
     std::uint64_t frontier = 0;
-    // False: a caller outside the service (RuntimeCallerScope) asks, and all of its
-    // rows have been given. `bar` is empty and `index` is the frontier.
+    // False: the caller of a RuntimeCallerScope asks, and all of its rows have
+    // been given. `bar` is empty and `index` is the frontier.
     bool has_row = true;
 };
 
@@ -122,6 +122,11 @@ public:
     virtual void observe_owned_storage(OwnedStorage& out) const noexcept {
         out.incomplete(OwnedStorageUnsupported::legacy_evaluator);
     }
+    // For a run that is saved and loaded whole (pineforge/save/run.hpp): all that this
+    // evaluator keeps from one row to the next. The same bytes go into the state number of
+    // the run. False says that the class does not tell; such a run comes back by playing its
+    // inputs again.
+    virtual bool save_state(save::Writer&) const { return false; }
 };
 
 struct RuntimeContextKey {
@@ -156,6 +161,8 @@ public:
     std::uint64_t frontier_before(std::int64_t exclusive_time_ms) const;
     // A row that is accepted or that the running caller reads ahead, or none.
     std::optional<Bar> row(std::uint64_t index) const;
+    // Hands out the accepted rows from this one on.
+    void each_row(std::uint64_t first, const std::function<void(const Bar&)>& take) const;
     RuntimeContextHandle active_context() const noexcept;
     // The template_id of the key whose evaluator is being built, or none.
     std::optional<std::uint64_t> creating_template() const noexcept;
@@ -165,6 +172,17 @@ public:
     RuntimeContextEvaluator& published(RuntimeContextHandle);
     void release(RuntimeContextHandle);
     RuntimeHistoryUsage usage() const noexcept;
+
+    // All contexts but not the rows, for a run that is saved between two inputs. False where a
+    // context does not tell what it keeps.
+    bool save_contexts(save::Writer&) const;
+    // Makes them again, once the same rows are there. `build` gets the template_id of a key and
+    // makes the evaluator anew from what its save_state has written.
+    using Build = std::function<std::unique_ptr<RuntimeContextEvaluator>(std::uint64_t, save::Reader&)>;
+    void load_contexts(save::Reader&, const Build& build);
+    // One number for the live rows and for all that save_contexts writes, for the state number
+    // of the run. None where the history is not enabled or the contexts can't be saved.
+    std::optional<std::uint64_t> state_number() const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -172,13 +190,16 @@ private:
     friend class RuntimeCallerScope;
 };
 
-// A caller outside the service, such as an expression that was registered before
-// the run. While the scope lives, a context asked for outside a replay belongs to
-// `caller`, which is not zero, and is shared with no other caller. Each time it asks,
-// one event without a row follows the rows: the caller's bar can begin or end where
-// no row does. A caller that reads ahead also reads the rows of the bound batch or
-// source that are not accepted yet: its bar is given out before its last row. A live
-// history has none.
+// A bar whose expression asks for contexts: one of a caller outside the service, such
+// as an expression that was registered before the run, or one that a context gives out
+// during its replay. While the scope lives, a context asked for outside a replay belongs
+// to `caller`, which is not zero, and is shared with no other caller. Inside a replay it
+// belongs to the context that replays. Each time the bar asks, one event without a row
+// follows the rows: it can begin or end where no row does. It can have other rows than
+// those that the replay has given so far, so it reads every accepted one, and
+// frontier_before() finds its last. A caller that reads ahead also reads the rows of the
+// bound batch or source that are not accepted yet: its bar is given out before its last
+// row. A live history has none.
 class RuntimeCallerScope {
 public:
     RuntimeCallerScope(RuntimeContextService&, std::uint64_t caller, bool reads_ahead);
@@ -189,6 +210,7 @@ private:
     RuntimeContextService& service_;
     std::uint64_t previous_caller_ = 0;
     std::uint64_t previous_ahead_ = 0;
+    RuntimeContextHandle previous_within_{};
 };
 
 } // namespace pineforge

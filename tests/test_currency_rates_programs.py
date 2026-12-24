@@ -49,12 +49,13 @@ def history(runner, library, work):
     options = ["--so", library, "--ohlcv", chart, "--input-tf", "15", "--script-tf", "15",
                "--spill-dir", work, "--syminfo", facts]
     programs = [[runner, *options], [sys.executable, "-B", RUN_JSON, *options]]
-    for rates in (USD_EUR, EUR_USD):
-        facts.write_text(json.dumps({"currency_rates": [rates]}))
-        reports = [invoke(program, 0) for program in programs]
-        assert [sizes(report) for report in reports] == [SIZES, SIZES], (rates, reports)
-        one, other = (report["applied_runtime"]["syminfo"] for report in reports)
-        assert one == other and len(one["currency_rates"]) == 1, (one, other)
+    for symbol in ({}, {"currency": "USD"}):
+        for rates in (USD_EUR, EUR_USD):
+            facts.write_text(json.dumps({**symbol, "currency_rates": [rates]}))
+            reports = [invoke(program, 0) for program in programs]
+            assert [sizes(report) for report in reports] == [SIZES, SIZES], (symbol, rates, reports)
+            one, other = (report["applied_runtime"]["syminfo"] for report in reports)
+            assert one == other and len(one["currency_rates"]) == 1, (one, other)
     for rates, said in ((dict(USD_EUR, rates=[2]), "syminfo.currency_rates must be a list of pairs"),
                         (pair("USD", "USD", 1), "the engine refused syminfo.currency_rates from USD to USD")):
         facts.write_text(json.dumps({"currency_rates": [rates]}))
@@ -69,13 +70,13 @@ def live(runner, library, work):
     write_csv(warmup, BARS[:2])
     feed.write_text("".join(json.dumps(dict(type="bar", bar=bar)) + "\n" for bar in BARS[2:]))
 
-    def command(name, rates, mode="bars"):
+    def command(name, mode="bars", **facts):
         config = dict(symbol="TEST:EXAMPLE", script_tf="15", timezone="UTC", chart_timezone="UTC",
-                      session="24x7", syminfo=[["currency_rates", json.dumps(rates)]], inputs=[], overrides=[])
+                      session="24x7", syminfo=list(facts.items()), inputs=[], overrides=[])
         return [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
                 "--ledger", work / name, "--mode", mode, *config_args(config)]
 
-    checked(command("taken", [USD_EUR]))
+    checked(command("taken", currency_rates=json.dumps([USD_EUR])))
     report = checked([runner, "report", "--ledger", work / "taken"])["report"]
     assert sizes(report) == SIZES, report["trades"]
     no_rate = ("close-only stream cannot honour compiled declaration: currency "
@@ -86,9 +87,18 @@ def live(runner, library, work):
             ("ticks", [USD_EUR], "ticks", no_rate), ("later", [later], "bars", no_rate),
             ("form", USD_EUR, "bars", "currency_rates must be a list of pairs"),
             ("same", [pair("USD", "USD", 1)], "bars", "strategy rejected the currency_rates from USD to USD")):
-        result = subprocess.run(list(map(str, command(name, rates, mode))), text=True, capture_output=True)
+        args = command(name, mode, currency_rates=json.dumps(rates))
+        result = subprocess.run(list(map(str, args)), text=True, capture_output=True)
         require_refusal(result, "pineforge-live: " + said)
         assert not list(work.glob(name + "*")), (name, "a refused run left a file")
+
+    # A rate for the account needs no symbol code: 10000 / (100 * 0.5) = 200.
+    receipt = json.loads(RECEIPT)
+    receipt["declarations"]["currency"] = "currency.USD"
+    os.environ["PINEFORGE_TEST_RECEIPT"] = json.dumps(receipt)
+    checked(command("scalar", account_currency_fx="0.5"))
+    report = checked([runner, "report", "--ledger", work / "scalar"])["report"]
+    assert sizes(report) == [200, 200], report["trades"]
 
 
 if __name__ == "__main__":

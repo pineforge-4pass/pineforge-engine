@@ -32,15 +32,13 @@ PF_SAVED(PineLanguageState, _src_series_active_, _src_open_, _src_high_, _src_lo
          coof_checkpoint_src_volume_, coof_checkpoint_src_hl2_, coof_checkpoint_src_hlc3_, coof_checkpoint_src_ohlc4_,
          coof_checkpoint_src_hlcc4_, coof_checkpoint_prev_chart_close_, coof_checkpoint_last_chart_close_);
 
-PF_SAVED(PineScheduler::DeferredBoundaryInput, bar, next_input_ms, prior_script_open_ms, calling_bar_complete,
-         active, input_caller, release_after_body, chart_caller);
 PF_SAVED(PineScheduler, language_, history_mode_, history_checkpoint_valid_, history_bodies_, history_point_ordinal_,
          current_script_open_ms_, current_script_bar_, current_script_bar_valid_, chart_origin_ms_, chart_prefix_bars_,
          chart_first_bar_, source_bar_count_, expected_source_bars_, coof_callback_script_open_,
          last_published_script_open_ms_, prior_input_script_open_ms_, awaiting_legacy_script_open_ms_,
          last_stream_input_open_ms_, input_script_size_, uses_aux_security_feed_, input_is_observed_ticks_,
-         deferred_boundary_input_, consumed_bars_folded_, consumed_bars_digest_, consumed_completes_digest_,
-         consumed_boundaries_folded_, consumed_boundaries_digest_);
+         consumed_bars_folded_, consumed_bars_digest_, consumed_completes_digest_, consumed_boundaries_folded_,
+         consumed_boundaries_digest_);
 PF_NEVER_SAVED(PineScheduler::InputView, "a view of the history, which whoever loads has");
 PF_SAVED_BY_HAND(PineScheduler::RetainedBegin, bars, owned);
 PF_SAVED_NONE(PineScheduler::RetainedBegin, "from the start", input_tf, script_tf, bar_magnifier, is_stream, simple_run);
@@ -63,21 +61,22 @@ PF_SAVED_NOT(PineExecutionAdapter, staged_values_, "the settings");
 
 PF_SAVED(PineStrategyHost::SessionFlags, market, first, last, first_regular, last_regular);
 PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
-PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours);
+PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, picked_days, unnamed_day);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, flags,
-              flag_day, none_first);
+              flag_day, none_first, late_rows);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the chart's timeframe", frame, period);
 
 PF_SAVED_BY_HAND(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, rows_);
 PF_SAVED_NOT(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, places_, "from the start: where a row lies");
 
-PF_SAVED_BASE(PineStrategyHost, BacktestEngine);
+PF_SAVED_BASE(PineStrategyHost, NativeStrategyHost);
 PF_SAVED(PineStrategyHost, adapter_, link_, source_bar_index_, source_last_bar_index_, source_callback_count_,
+         last_bar_time_, last_bar_index_, barstate_islast_,
          historical_security_lookahead_projection_active_, report_quote_time_ms_, report_quote_close_, chart_flags_,
          chart_clock_);
-PF_SAVED_BY_HAND(PineStrategyHost, scheduler_, pine_security_states_, request_caller_ids_, request_chart_prefix_,
-                 request_chart_callers_, request_next_caller_);
+PF_SAVED_BY_HAND(PineStrategyHost, scheduler_, pine_security_states_, request_caller_ids_, request_chart_callers_,
+                 request_next_caller_, request_next_runtime_instance_);
 PF_SAVED_NOT(PineStrategyHost, config_, "from the script and the settings");
 PF_SAVED_NOT(PineStrategyHost, override_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, is_last_tick_, "a view of the language's own");
@@ -98,7 +97,6 @@ PF_SAVED_NOT(PineStrategyHost, symbol_facts_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, recorded_series_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, symbol_data_digest_, "from the settings");
 PF_SAVED_NOT(PineStrategyHost, foreign_security_sites_, "from the start: a live run reads no bar of another symbol");
-PF_SAVED_NOT(PineStrategyHost, request_next_runtime_instance_, "a run with requests that are made while it runs is not saved yet");
 PF_SAVED_NOT(PineStrategyHost, request_active_caller_, "nothing between two inputs");
 PF_SAVED_NOT(PineStrategyHost, request_active_chart_caller_, "nothing between two inputs");
 PF_SAVED_NOT(PineStrategyHost, request_delivery_stack_, "nothing between two inputs");
@@ -120,6 +118,7 @@ PF_SAVED_NOT(PineStrategyHost, chart_bars_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, chart_texts_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, currency_pairs_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, account_rates_from_pairs_, "from the start");
+PF_SAVED_NOT(PineStrategyHost, unused_rates_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, symbol_calendar_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, symbol_calendar_opens_, "a setting");
 PF_SAVED_NOT(PineStrategyHost, symbol_calendar_closes_, "a setting");
@@ -132,14 +131,18 @@ PF_SAVED_NOT(PineStrategyHost, array_elements_limit_, "a setting");
 PF_SAVED(SessionPeriod, open, close);
 using source::detail::TimeframeChangeState;
 PF_SAVED(TimeframeChangeState::TextPeriod, series, chart, timeframe, session, zone, period, shown);
-PF_SAVED(internal::EarlyOpenings, holidays, evenings, weekends, last_weekend);
+PF_SAVED(internal::EarlyOpenings, holidays, unit, evenings, weekends, last_weekend, bars_of);
+PF_SAVED_NOT(internal::EarlyOpenings, dated, "worked out from the settings and bars_of");
 PF_SAVED_NOT(internal::EarlyOpenings, hours, "from the settings");
+PF_SAVED_NOT(internal::EarlyOpenings, days, "from the settings");
 PF_SAVED_NOT(internal::EarlyOpenings, answers, "answers of the calendar that are kept to spare a question");
 // The trading days that only the live bars have shown. Whoever counts days asks for them.
 PF_SAVED(source::multi_day_detail::HeldDay, ordinal, value);
 PF_SAVED(source::multi_day_detail::LiveDays, extra_);
 PF_SAVED(source::multi_day_detail::SessionReader, origin_, next_origin_);
-PF_SAVED(TimeframeChangeState, live_reader, live_days, text_periods, next_text_period, openings, pending_clamp);
+PF_SAVED(TimeframeChangeState::LiveCloses, newest, close, until, day_before, outside, prints);
+PF_SAVED(TimeframeChangeState, live_reader, live_days, text_periods, next_text_period, openings, live_closes,
+         pending_clamp);
 PF_SAVED_NOT(TimeframeChangeState, kind_, "from the start: what kind of state this is");
 PF_SAVED_NOT(TimeframeChangeState, owner, "from the start");
 PF_SAVED_NOT(TimeframeChangeState, run, "from the start");
@@ -150,6 +153,8 @@ PF_SAVED_NOT(TimeframeChangeState, reads, "a count of work");
 PF_SAVED_NOT(TimeframeChangeState, partitions, "answers of the calendar that are kept to spare a question");
 PF_SAVED_NOT(TimeframeChangeState, answers, "answers of the calendar that are kept to spare a question");
 PF_SAVED_NOT(TimeframeChangeState, next_answer, "answers of the calendar that are kept to spare a question");
+PF_SAVED_NOT(TimeframeChangeState, chart_rows, "a live run has no chart bars that were handed in");
+PF_SAVED_NOT(TimeframeChangeState, every_tick, "from the script");
 PF_SAVED_NOT(TimeframeChangeState, next, "settings of the next run");
 
 PF_SAVED_BY_HAND(SessionDates, plain_, extent_, used_);

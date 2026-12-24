@@ -251,9 +251,10 @@ struct Row {
 
 // `open`: the bits of the plan. `scripted`: the run makes a call whose work
 // space script_bytes counts. The other runs must stay within the other parts.
+// `days`: the run joins its bars into a chart of so many days.
 template<class Host>
 Row measured(const std::string& name, Host& host, std::size_t count, int trades,
-             std::uint32_t open, bool scripted = false) {
+             std::uint32_t open, bool scripted = false, int days = 0) {
     std::vector<Bar> bars;
     for (std::size_t i = 0; i < count; ++i)
         bars.push_back({100, 101, 99, 100, 1, 1704067200000LL + static_cast<std::int64_t>(i) * 60000});
@@ -268,9 +269,9 @@ Row measured(const std::string& name, Host& host, std::size_t count, int trades,
 
     heap::live_bytes = heap::peak_bytes = 0;
     heap::recording = true;
-    host.run(bars.data(), static_cast<int>(count), "1", "1");
+    host.run(bars.data(), static_cast<int>(count), "1", days ? "D" : "1");
     heap::recording = false;
-    require(!host.last_run_status() && host.stores && host.bar == static_cast<int>(count),
+    require(!host.last_run_status() && host.stores && host.bar == (days ? days : static_cast<int>(count)),
             "NOT COMPARED run failed: " + host.last_error());
     ReportC report{};
     host.fill_report(&report);
@@ -380,6 +381,15 @@ int main() try {
         tables.backend = PF_SCRATCH_TABLE_BOUNDED_MEMORY;
         require(strategy_set_scratch_tables_v1(&handle, &tables) == 0, "NOT COMPARED tables refused");
         ok &= measured("order tables in memory", host, 6, 1, 0).within();
+    }
+    {
+        // A chart of days leaves out the bars outside the hours. The plan counts the caller's bars
+        // once, so a list of the other ones has its room in the stores or in a work file.
+        constexpr int days = 250;
+        state(kEntry);
+        Script host;
+        host.set_syminfo_session("0100-2300");
+        ok &= measured("a chart of days with bars outside the hours", host, days * 1440, 0, 0, false, days).within();
     }
 
     const auto label = std::to_string(kIdBytes);

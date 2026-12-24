@@ -28,9 +28,20 @@ def lists(report):
     return report[report.index(b',"outputs":{"schema_version":'):report.rindex(b',"fingerprint":{')]
 
 
+def file_of_the_run(spill):
+    """The rows that the engine has written. No name leads to the file, so the descriptors of the program
+    are looked through. It has started this one through a shell."""
+    process, folder = os.getppid(), f"{spill.resolve()}/pineforge-batch-"
+    while True:
+        for entry in Path(f"/proc/{process}/fd").iterdir():
+            if os.readlink(entry).startswith(folder) and entry.read_bytes().startswith(b'{"schema":"pf-report-sink"'):
+                return entry
+        process = int(Path(f"/proc/{process}/stat").read_text().rpartition(")")[2].split()[1])
+
+
 def change(what, spill):
     """Changes the finished file of a run before the program reads it."""
-    (path,) = spill.glob("pineforge-batch-*")
+    path = file_of_the_run(spill)
     lines = path.read_bytes().splitlines(keepends=True)
     tag = b'["V",' if what == "event" else b'["O",'
     at = next(index for index, line in enumerate(lines) if line.startswith(tag))
@@ -116,7 +127,12 @@ def refused(command, spill):
 
 
 def nothing_stays(command, spill):
-    """Whatever ends a run, its files are gone."""
+    """Whatever ends a run, its files are gone. While it goes on none of them has a name, so the engine
+    doesn't wait until its rows have reached the disk, and nothing is left behind by a run that is killed."""
+    names = spill.parent / "names"
+    look = shlex.join(["sh", "-c", f"ls -A {shlex.quote(str(spill))} > {shlex.quote(str(names))}"])
+    json.loads(launch(command, 0, extra={"TEST_AFTER_RUN": look}))
+    assert names.read_bytes() == b"", f"files with a name before the report is made: {names.read_bytes()!r}"
     limit = [LIMIT, str(plan(command)["minimum_bytes"])]
     for end, status, more, settings in (("a report", 0, [], {}), ("a refusal", 1, [], {"TEST_WRONG": "slot"}),
                                         ("no memory", 1, limit, {"TEST_TAKE_MEMORY": "1"})):

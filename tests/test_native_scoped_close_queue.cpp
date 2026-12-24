@@ -210,7 +210,7 @@ void trail_ends_before_its_start(double side, Beside beside, no::GroupEffect eff
 }
 
 // The host asks for everything its roster holds at the match.
-struct Roster final : Host {
+struct Roster : Host {
     no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
         auto terms = Host::resolve_execution_terms(facts);
         if (std::holds_alternative<no::HostSized>(facts.definition->request.intent))
@@ -739,6 +739,157 @@ void roster_trail_sees_nothing_without_a_lot(double side) {
     CHECK(host.physical_position().signed_units == 0);
 }
 
+// A close at market waits for a lot of the roster, and one more is sent a bar later. So A
+// is bought and sold at one opening, at 104, and B at the next one, at 108. The trail starts
+// with A. "While nothing of the roster is held, no price counts for its trail"
+// (docs/pages/native-engine.md, "Cohorts"), and B is gone where the way of its bar begins,
+// so 108 doesn't count. C, bought at 101, is above the stop at 104 - 4 = 100 and stays,
+// whenever the program hears of its fills. Version 1.16.0 does the same.
+void roster_trail_sees_no_lot_that_goes_at_its_opening(double side, bool later) {
+    Roster host;
+    no::CohortHandle roster{};
+    no::RequestHandle trail, first, second;
+    const auto at = [side](double distance) { return 100 + distance * side; };
+    const auto joins = [&](Host& h, const char* label) { h.cohort_add(roster, put(h, tx(side, label))); };
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            roster = h.cohort_open();
+            trail = put(h, roster_close(roster, no::Trail{4}));
+            first = put(h, roster_close(roster, no::Market{}));
+        } else if (h.calculations == 2) {
+            second = put(h, roster_close(roster, no::Market{}));
+            joins(h, "A");
+        } else if (h.calculations == 3) {
+            joins(h, "B");
+        } else if (h.calculations == 4) {
+            const auto state = h.trail_state(trail);
+            REQUIRE(state && state->activated);
+            near(state->best_price, at(4));
+            joins(h, "C");
+        }
+    };
+    auto setup = settings("roster-trail-at-an-opening");
+    setup.order_rules.fills_told_at_next_price = later;
+    run(host, setup, {at(6), at(-1), at(4), at(8), at(1)});
+    const auto fills = fills_of(host, 5);
+    check_close(fills[1], first, 1, at(4));
+    check_close(fills[3], second, 1, at(8));
+    CHECK(fills[3].cursor.point.ordinal == fills[2].cursor.point.ordinal);
+    CHECK(fills[4].request().label == "C" && fills[4].resolved_price == at(1));
+    CHECK(host.physical_position().signed_units == side);
+}
+
+// Fed with single trades, those of one bar in each row, behind a first bar that the run knows from before.
+void run_trades(Host& h, const NativeRunSpec& setup, const std::vector<std::vector<double>>& bars) {
+    REQUIRE(h.configure_native(setup).status == NativeSetupStatus::Applied);
+    const double first = bars[0][0];
+    const Bar before{first, first, first, first, 1, T};
+    bool fed = h.stream_begin(&before, 1, "1", "1");
+    std::uint64_t number = 0;
+    for (std::size_t bar = 1; bar < bars.size(); ++bar) {
+        const auto opens = T + std::int64_t(bar) * 60000;
+        for (std::size_t i = 0; i < bars[bar].size(); ++i)
+            fed = fed && h.stream_push_tick({opens + std::int64_t(i) * 1000, ++number, bars[bar][i], 1});
+        fed = fed && h.stream_advance_time(opens + 60000);
+    }
+    CHECK(fed && h.stream_end(false));
+}
+
+enum class Heard { AtOnce, Later, InTrades };
+
+// A calculation at 104 sells A and buys B, both at once. So the roster holds B when the next
+// bar opens at 108, and that price counts, though a target takes B right there, ahead of the
+// trail or behind it. C, bought at 101, is beyond the stop at 108 - 4 = 104 and is sold in
+// the same opening. So it is whenever the program hears of its fills, and in a run fed with
+// single trades. Version 1.16.0 does the same.
+void roster_trail_sees_the_opening_at_which_its_lot_goes(double side, bool ahead, Heard heard) {
+    Roster host;
+    no::CohortHandle roster{};
+    no::RequestHandle a, trail, target;
+    const auto at = [side](double distance) { return 100 + distance * side; };
+    host.calculation = [&](Host& h) {
+        const auto joins = [&](const char* label) {
+            const auto member = put(h, tx(side, label));
+            h.cohort_add(roster, member);
+            return member;
+        };
+        if (h.calculations == 1) {
+            roster = h.cohort_open();
+            if (ahead) target = put(h, roster_close(roster, no::Limit{at(8)}));
+            trail = put(h, roster_close(roster, no::Trail{4}));
+            if (!ahead) target = put(h, roster_close(roster, no::Limit{at(8)}));
+            a = joins("A");
+        } else if (h.calculations == 2) {
+            apply(h, put(h, leave_of(a, h)));
+            apply(h, joins("B"));
+        } else if (h.calculations == 3) {
+            const auto state = h.trail_state(trail);
+            REQUIRE(state && state->activated);
+            near(state->best_price, at(8));
+            joins("C");
+        }
+    };
+    auto setup = settings("roster-trail-at-its-lots-opening");
+    setup.order_rules.fills_told_at_next_price = heard == Heard::Later;
+    if (heard == Heard::InTrades) run_trades(host, setup, {{at(4)}, {at(4)}, {at(8)}, {at(1)}});
+    else run(host, setup, {at(4), at(4), at(8), at(1)});
+    const auto fills = fills_of(host, 6);
+    check_close(fills[3], target, 1, at(8));
+    CHECK(fills[4].request().label == "C" && fills[4].resolved_price == at(1));
+    check_close(fills[5], trail, 1, at(1));
+    CHECK(host.physical_position().signed_units == 0);
+}
+
+// The same at a later trade of a bar. The program calculates behind each trade, and behind the
+// one at 105 it buys B at once. So the roster holds B at the next trade, at 108, where the
+// target takes it.
+void roster_trail_sees_the_trade_at_which_its_lot_goes(double side, bool ahead) {
+    struct AtTrades final : Roster {
+        std::function<void(Host&)> behind_a_trade;
+        void on_native_recalculate(const Bar& bar, const NativeDecisionContext& here, NativeCalculationReason why,
+                                   const no::ExecutionAppliedEvent* cause) override {
+            if (why == NativeCalculationReason::Tick) behind_a_trade(*this);
+            else Roster::on_native_recalculate(bar, here, why, cause);
+        }
+    } host;
+    no::CohortHandle roster{};
+    no::RequestHandle a, trail, target;
+    const auto at = [side](double distance) { return 100 + distance * side; };
+    const auto joins = [&](Host& h, const char* label) {
+        const auto member = put(h, tx(side, label));
+        h.cohort_add(roster, member);
+        return member;
+    };
+    host.behind_a_trade = [&](Host& h) {
+        if (h.calculations == 2 && h.current_execution_point()->price == at(5)) apply(h, joins(h, "B"));
+    };
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            roster = h.cohort_open();
+            if (ahead) target = put(h, roster_close(roster, no::Limit{at(8)}));
+            trail = put(h, roster_close(roster, no::Trail{4}));
+            if (!ahead) target = put(h, roster_close(roster, no::Limit{at(8)}));
+            a = joins(h, "A");
+        } else if (h.calculations == 2) {
+            apply(h, put(h, leave_of(a, h)));
+        } else if (h.calculations == 3) {
+            const auto state = h.trail_state(trail);
+            REQUIRE(state && state->activated);
+            near(state->best_price, at(8));
+            joins(h, "C");
+        }
+    };
+    auto setup = settings("roster-trail-at-its-lots-trade");
+    setup.calculation = NativeCalculationTrigger::EachPoint;
+    run_trades(host, setup, {{at(4)}, {at(4)}, {at(5), at(8)}, {at(1)}});
+    const auto fills = fills_of(host, 6);
+    CHECK(fills[2].request().label == "B" && fills[2].resolved_price == at(5));
+    check_close(fills[3], target, 1, at(8));
+    CHECK(fills[4].request().label == "C" && fills[4].resolved_price == at(1));
+    check_close(fills[5], trail, 1, at(1));
+    CHECK(host.physical_position().signed_units == 0);
+}
+
 // The same trail in a run that trades behind a bar's closing calculation. A leaves
 // there at 108, and B is bought there one bar later, at 104, beyond the stop at
 // 112 - 5 = 107. That round is for market orders alone, so the trail has its turn at
@@ -1230,6 +1381,19 @@ int main() {
             [=] { roster_trail_takes_the_next_lot(side, Joins::Removed); });
         row("a roster's trail sees no price while nothing of its roster is held",
             [=] { roster_trail_sees_nothing_without_a_lot(side); });
+        for (const bool later : {false, true})
+            row(std::string("a roster's trail sees no lot that goes at its opening") + (later ? ", told later" : ""),
+                [=] { roster_trail_sees_no_lot_that_goes_at_its_opening(side, later); });
+        for (const auto heard : {Heard::AtOnce, Heard::Later, Heard::InTrades}) {
+            const std::string how = heard == Heard::Later ? ", told later" : heard == Heard::InTrades ? ", single trades" : "";
+            row("a roster's trail sees the opening at which its lot goes" + how,
+                [=] { roster_trail_sees_the_opening_at_which_its_lot_goes(side, /*ahead=*/false, heard); });
+            row("a roster's trail sees the opening at which its lot goes ahead of it" + how,
+                [=] { roster_trail_sees_the_opening_at_which_its_lot_goes(side, /*ahead=*/true, heard); });
+        }
+        for (const bool ahead : {false, true})
+            row(std::string("a roster's trail sees the trade at which its lot goes") + (ahead ? " ahead of it" : ""),
+                [=] { roster_trail_sees_the_trade_at_which_its_lot_goes(side, ahead); });
         row("a roster's trail waits for the opening behind the closing calculation",
             [=] { roster_trail_behind_the_closing_calculation(side); });
         for (const auto& part : parts) {

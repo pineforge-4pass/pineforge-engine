@@ -113,7 +113,7 @@ double ATR::recompute(double high, double low, double close, double prev_chart_c
 }
 
 // --- StdDev (Standard Deviation) ---
-
+//
 // The two sums share the indicator's allowance.
 static KahanWindowSum deviation_sum(int length, std::size_t part) {
     const WindowCacheScope scope(detail::ta_share(2, part));

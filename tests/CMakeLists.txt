@@ -146,8 +146,6 @@ set(TEST_SOURCES
     test_native_htf_subscriptions
     test_native_htf_subscriptions_twin
     test_native_calc_timing
-    test_native_calc_plan
-    test_native_calc_identity
     test_native_htf_subscriptions_stream
     test_native_auxiliary_feed
     test_native_auxiliary_feed_stream
@@ -255,7 +253,6 @@ set(TEST_SOURCES
     test_security_lower_tf_input_passthrough
     test_ltf_buffer_no_leak
     test_security_lower_tf_script_bound
-    test_lower_tf_seconds_suffix
     test_engine_trade_accessors
     test_oca_raw_pyramid_add
     test_close_numbering_recorded
@@ -316,7 +313,6 @@ set(TEST_SOURCES
     test_coof_close_all_recalc_point
     test_exit_reservation_rule
     test_close_percent_calltime_basis
-    test_lower_tf_parse_extra
     test_ta_ma_warmup_extra
     test_ta_osc_edge
     test_ta_extremes_edge
@@ -4219,7 +4215,7 @@ if(UNIX)
             $<TARGET_FILE:strategy_abi_stamp_6> $<TARGET_FILE:strategy_abi_stamp_7>)
 endif()
 
-# Lane REL10: the two fields ADR-0001 "Deprecated public spellings"
+# The two fields ADR-0001 "Deprecated public spellings"
 # scheduled for removal -- pf_equity_stats_t::sharpe_tv / sortino_tv -- are
 # gone at 1.0. The row compiles their 1.0 spellings clean (-Werror) in strict
 # C99 and in C++17, and each removed spelling alone, which must fail with the
@@ -7688,6 +7684,13 @@ if(TARGET test_selected_window_own_opening)
 endif()
 # --- lane selected-window-own-opening end ---
 
+# --- lane joined-chart-inside-the-hours begin ---
+# It plans its ranges by the C functions, which the engine's archive doesn't hold.
+if(TARGET test_joined_chart_inside_the_hours)
+    target_link_libraries(test_joined_chart_inside_the_hours PRIVATE pineforge_window_plan)
+endif()
+# --- lane joined-chart-inside-the-hours end ---
+
 # --- lane lower-tf-request-callers begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -8065,7 +8068,6 @@ if(UNIX)
         target_compile_options(test_privmoves PRIVATE ${_pf_cov_test_flags})
     endif()
     add_test(NAME test_privmoves_compare_tables COMMAND test_privmoves compare tables)
-    add_test(NAME test_privmoves_compare_fold COMMAND test_privmoves compare fold)
     add_test(NAME test_privmoves_compare_roots COMMAND test_privmoves compare roots)
     add_test(NAME test_privmoves_compare_openings COMMAND test_privmoves compare openings)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -8073,7 +8075,6 @@ if(UNIX)
             "-Wl,--wrap=mkstemp" "-Wl,--wrap=open" "-Wl,--wrap=openat" "-Wl,--wrap=pread")
         add_test(NAME test_privmoves_directory COMMAND test_privmoves directory)
         add_test(NAME test_privmoves_jail_tables COMMAND test_privmoves jail tables)
-        add_test(NAME test_privmoves_jail_fold COMMAND test_privmoves jail fold)
         add_test(NAME test_privmoves_jail_roots COMMAND test_privmoves jail roots)
         add_test(NAME test_privmoves_jail_openings COMMAND test_privmoves jail openings)
     endif()
@@ -8724,6 +8725,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     add_test(NAME test_empty_id_refusal_exit_flat COMMAND test_empty_id_refusal exit_flat)
     add_test(NAME test_empty_id_refusal_exit_long COMMAND test_empty_id_refusal exit_long)
     add_test(NAME test_empty_id_refusal_exit_short COMMAND test_empty_id_refusal exit_short)
+    add_test(NAME test_empty_id_refusal_exit_waiting COMMAND test_empty_id_refusal exit_waiting)
+    add_test(NAME test_empty_id_refusal_exit_other COMMAND test_empty_id_refusal exit_other)
 endif()
 # --- lane empty-id-refusal end ---
 
@@ -8876,6 +8879,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
     target_link_libraries(test_str_match_stack PRIVATE Threads::Threads)
 endif()
 # --- lane memory-plan end ---
+# --- lane str-match-patterns begin ---
+# Two threads search with one pattern; a lane file may not link.
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    target_link_libraries(test_str_match_patterns PRIVATE Threads::Threads)
+endif()
+# --- lane str-match-patterns end ---
 # --- lane batch-live-files begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
@@ -8888,6 +8897,18 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
     target_compile_options(batch_live_files_strategy PRIVATE -ffp-contract=off)
 endif()
 # --- lane batch-live-files end ---
+# --- lane made-requests begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(made_requests_strategy MODULE made_requests_strategy.cpp)
+    target_link_libraries(made_requests_strategy PRIVATE pineforge)
+    target_link_options(made_requests_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    target_compile_options(made_requests_strategy PRIVATE -ffp-contract=off)
+endif()
+# --- lane made-requests end ---
 # --- lane currency-rates-by-pair begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS
    AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
@@ -8960,6 +8981,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     target_compile_definitions(test_request_bars_together PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
 endif()
 # --- lane request-bars-together end ---
+# --- lane steps-ahead-over-days-off begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    # The timeframes are counted in the debug library only.
+    target_compile_definitions(test_steps_ahead_over_days_off PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
+endif()
+# --- lane steps-ahead-over-days-off end ---
 
 # --- lane result-file begin ---
 # One half of this test is C99, the other C++17. The header has to compile in both without a warning.

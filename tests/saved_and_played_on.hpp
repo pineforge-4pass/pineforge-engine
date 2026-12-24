@@ -4,6 +4,7 @@
 // both have to save the same bytes. The bytes also see a field that no answer
 // shows.
 #include "saved_in_blocks.hpp"
+#include "saved_places.hpp"
 
 #include <pineforge/na.hpp>
 #include <pineforge/save/value.hpp>
@@ -118,7 +119,7 @@ void played_on(const std::string& name, Make make, Step step) {
     // forgets stays behind in the last two.
     auto used = make();
     for (std::size_t i = all.size() / 2; i-- > 0;) step(used, all[i]);
-    for (std::size_t stop = 0; stop <= all.size(); stop += stop < 40 ? 3 : 41) {
+    for (std::size_t stop = 0; stop <= all.size(); stop += kThin * (stop < 40 ? 3 : 41)) {
         // Farther than the windows of these tests reach back. The one of several
         // pages never fills here.
         const std::size_t end = std::min(all.size(), stop + 150);

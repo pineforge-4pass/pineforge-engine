@@ -149,7 +149,7 @@ bool weekend(const char* name, Week week, const std::vector<int>& starts,
         const auto& bar = bars[i];
         const auto& clock = chart.clocks[i];
         const int d = static_cast<int>(bar.open);
-        if ((week == Week::weekdays || week == Week::late) && d == 6) {
+        if (week == Week::late && d == 6) {
             // An omitted Saturday contributes neither prices nor a change.
             if (!expect(name, bar.timestamp, chart.readings[i], wanted)) return false;
             if (is_na(clock.open) && !clock.changed) continue;
@@ -164,10 +164,12 @@ bool weekend(const char* name, Week week, const std::vector<int>& starts,
         // Monday with Wednesday off). Those earlier readings stay as given.
         const Stamp next = live && (d == 5 || (holiday && d == 4))
             ? open(holiday ? 8 : 9) : open(starts[group + 1]);
-        if (clocks_ok && (clock.date != midnight(d) || clock.open != stamp
+        // time_tradingday goes on to the next day that the hours name.
+        const Stamp date = midnight(week == Week::weekdays && d == 6 ? 8 : d);
+        if (clocks_ok && (clock.date != date || clock.open != stamp
                           || clock.next != next || clock.changed != changed)) {
             std::cerr << name << " FAIL at " << bar.timestamp << ": expected date/time/next/change "
-                      << midnight(d) << '/' << stamp << '/' << next << '/' << changed << ", got "
+                      << date << '/' << stamp << '/' << next << '/' << changed << ", got "
                       << clock.date << '/' << clock.open << '/' << clock.next << '/' << clock.changed << '\n';
             clocks_ok = false;
         }
@@ -344,9 +346,12 @@ int main() {
     ok &= weekend("Saturday opens a live pair", Week::holiday, without_wednesday, true);
     ok &= weekend("hours stop naming days on Saturday", Week::new_hours, without_wednesday);
     ok &= weekend("Sunday evening opens Monday", Week::evening, without_wednesday);
+    // expectation corrected: {1, 3, 5, 9, 11} -> with_saturday, because a date with bars counts
+    // also where the hours name other days ("Any other date with bars in the hours counts too",
+    // src/source/multi_day_periods.hpp).
+    ok &= weekend("named weekdays", Week::weekdays, with_saturday);
     // Without Saturday: Fri/Mon, Tue/Wed. In threes with Saturday:
     // Mon/Tue/Wed, Thu/Fri/Sat, Mon/Tue/Wed.
-    ok &= weekend("named weekdays", Week::weekdays, {1, 3, 5, 9, 11});
     ok &= weekend("after Saturday hours", Week::late, {1, 3, 5, 9, 11});
     ok &= weekend("Saturday closes a triple", Week::ordinary, {1, 4, 8, 11}, false, "3D");
     constexpr auto saturday = native_calendar::native_civil_days(2033, 1, 1) * kMsPerDay + 480 * minute;

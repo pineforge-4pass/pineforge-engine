@@ -7,6 +7,7 @@
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/order_money.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -22,39 +23,6 @@ namespace detail { using OpenLots = RowList<PyramidEntry, Live<PyramidEntry>>; }
 inline namespace engine_script_run_v23 {
 class NativeStrategyHost;
 struct NativeWorkingRequest;
-
-// The shared driver binds through IExecutionConsumer. Convert at that
-// boundary, before entering a run; never retain a base-class reference.
-class NativeRunDispatch : public IExecutionConsumer {
-public:
-    void run_simple(BacktestEngine&, const Bar*, int) final;
-    void run_tf(BacktestEngine&, const Bar*, int, const std::string&, const std::string&,
-                int, int, MagnifierDistribution) final;
-    void run_rich(BacktestEngine&, const Bar*, int, const std::string&, const std::string&,
-                  const std::unordered_map<std::string, std::string>&, const SymInfo&,
-                  const void*, int, int, MagnifierDistribution) final;
-    bool stream_begin(BacktestEngine&, const Bar*, int, const std::string&, const std::string&) final;
-    bool stream_push_bar(BacktestEngine&, const Bar&) final;
-    bool stream_push_tick(BacktestEngine&, const TradeTick&) final;
-    bool stream_push_ticks(BacktestEngine&, const TradeTick*, int) final;
-    bool stream_advance_time(BacktestEngine&, std::int64_t) final;
-    bool stream_end(BacktestEngine&, bool) final;
-    bool stream_push_calculation(BacktestEngine&, double, std::int64_t);
-private:
-    virtual void run_simple(NativeStrategyHost&, const Bar*, int) = 0;
-    virtual void run_tf(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&,
-                        int, int, MagnifierDistribution) = 0;
-    virtual void run_rich(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&,
-                          const std::unordered_map<std::string, std::string>&, const SymInfo&,
-                          const void*, int, int, MagnifierDistribution) = 0;
-    virtual bool stream_begin(NativeStrategyHost&, const Bar*, int, const std::string&, const std::string&) = 0;
-    virtual bool stream_push_bar(NativeStrategyHost&, const Bar&) = 0;
-    virtual bool stream_push_tick(NativeStrategyHost&, const TradeTick&) = 0;
-    virtual bool stream_push_ticks(NativeStrategyHost&, const TradeTick*, int) = 0;
-    virtual bool stream_advance_time(NativeStrategyHost&, std::int64_t) = 0;
-    virtual bool stream_end(NativeStrategyHost&, bool) = 0;
-    virtual bool stream_push_calculation(NativeStrategyHost&, double, std::int64_t) = 0;
-};
 } // inline namespace engine_script_run_v23
 
 // What a call would get at its own price, in plain numbers: how many steps, or why
@@ -100,16 +68,23 @@ public:
     // over the prices. A script's orders are walked by the script's own walk over the same bar,
     // so the machine that the driver leads stays empty there. The answer hears for the requests
     // what a machine tells its money side. The run's order rules say how the calls of the front end
-    // go. A request beside them goes as a native order does: a limit has slippage too, as far as its
-    // own level, behind a stop it needs no distance, and a trail begins with the first price after
-    // its call.
+    // go. A request beside them goes by none of eight of those words, as a native order without them
+    // does. A limit has slippage too, as far as its own level, and it needs no distance behind a stop
+    // or with smaller bars. A trail begins with the first price after its call. A group that loses
+    // units lowers all its members where they stand. The other three belong to its turn, and its queue
+    // sees to them: a trail rides its best price, no order at market trades on the way, and behind the
+    // closing calculation none at a price does.
     order_machine::Money& trade_in(Queue& queue) noexcept {
         queue_ = &queue;
         market_.limits_slip = true;
         market_.limit_distance_behind_stop = false;
+        touch_ = smaller_bars_;
         market_.trail_counts_call = false;
+        lowers_ = order_machine::Group::ReduceAll;
         return *this;
     }
+    // Are the members of a group that end and those that lose units two groups, also under one name?
+    bool two_groups() const noexcept { return lowers_ == order_machine::Group::Reduce; }
 
     void rate(double fx) {
         if (fx != fx_) spared_.reset();
@@ -146,6 +121,7 @@ public:
     // What the driver leads: the link's own machine and its account.
     const order_machine::State& state() const { return machine_.state(); }
     std::uint64_t rows_touched() const noexcept { return machine_.rows_touched(); }
+    std::uint64_t bands_drawn() const noexcept { return machine_.bands_drawn(); }
     const order_machine::Account::State& balances() const { return account_.state(); }
     // The account whose money the orders move.
     const order_machine::Account& account() const { return queue_->account; }
@@ -167,8 +143,33 @@ public:
     // One that has its highest price from its quote has the answer of the money already.
     bool fits_at_call(const Request&, double signed_units, double price, std::optional<double> highest) const;
     // A cancel or a replace names one order and retires its prices and claims.
-    // The other members of its group keep working.
-    void place(const Live&, Ticket previous = 0, const std::optional<Quote>& quote = {});
+    // The other members of its group keep working. `goes_on`: with its number it keeps its turn
+    // among the trails, too (Order::began).
+    void place(const Live&, Ticket previous = 0, const std::optional<Quote>& quote = {}, bool goes_on = false);
+    // The same for a new order at market for itself: a trade in units of its own, or a close of
+    // so many units or of everything. `units` are its steps, 0 for everything.
+    void place_alone(const Live& live, Steps units) {
+        using Row = order_machine::State::AtMarket;
+        using Side = order_machine::Side;
+        using From = order_machine::From;
+        using Funding = order_machine::Funding;
+        auto& machine = queue_->machine;
+        const auto& birth = live.birth();
+        const auto call = birth.acceptance_ordinal;
+        const auto* trade = std::get_if<native_order::Transact>(&live.request().intent);
+        // A close has the side against the lots, and that of a sale while there are none.
+        const auto side = trade ? (trade->signed_units > 0 ? Side::Buy : Side::Sell)
+                                : machine.closing_side().value_or(Side::Sell);
+        latest_decision_ = std::max(latest_decision_, birth.decision_time_lower_bound);
+        Queue::Turn turn{call, call, From::ThisPoint};
+        queue_->takes_place(turn, live);
+        if (turn.call == call && turn.from == From::ThisPoint
+            && machine.wait_at_market(live.handle().incarnation, call, side, units,
+                                      trade ? Row::Plain : Row::All,
+                                      {Funding::At::Fill, units ? Funding::Size::Units : Funding::Size::Turn}))
+            return queue_->placed(live);
+        place_beside(live, side, units);
+    }
     // The same for an order that is sent anew at a stop or a limit and says nothing new but
     // its price: a close of the whole book or of so many units, or a trade of its own. `row`
     // is where it stood among the living orders of the journal.
@@ -177,6 +178,12 @@ public:
     void reprice(const Live&, std::size_t row);
     void cancel(Ticket incarnation);
     void cancel_requests(std::size_t count, const std::function<Ticket(std::size_t)>& at);
+    // A cancel of the program looks at every lot, also when it has found nothing.
+    void look_behind_cancel() { queue_->machine.wake_everywhere(); }
+    // Has a limit of the run left this close without units? `likely` as in best_of().
+    bool sleeps(Ticket incarnation, std::size_t likely) const;
+    // Does it stand in the queue with units? A close that sleeps or that waits for its lots has none.
+    bool has_units(Ticket incarnation) const;
     bool activate(Ticket incarnation, double price) {
         return queue_->machine.activate(place_of(incarnation), price);
     }
@@ -227,10 +234,13 @@ public:
     // 0 if none is held, and for a request that names no opening.
     Ticket held_opening(const Live&) const;
     // The side on which a request trades: the one that it names, or for a close the one
-    // against the lots held. A close has none while nothing is held or while it waits for
-    // its parent.
+    // against the position, and while that is zero the one that it had at its call. A close has
+    // none while it waits for its parent, or while nothing is held and it is bound to nothing.
     std::optional<native_order::Side> side_of(const Live&) const;
     bool buys(const Live& live) const { return side_of(live) == native_order::Side::Long; }
+    // The side of one that stands in the queue. A close keeps the one that it got there, also where
+    // units below zero have turned the position since and its lots have stayed.
+    std::optional<native_order::Side> side_in_queue(const Live&) const;
     // What the request pays if it trades at once, starting from this price.
     double fill_price(double start, const Live& live) const {
         return market_.fill_price(start, buys(live) ? order_machine::Side::Buy : order_machine::Side::Sell);
@@ -280,9 +290,12 @@ public:
         // whether nothing of its request is left.
         double uncounted = 0;
         bool spent = false;
+        bool begins = false; // the way of its order begins here (Machine::Take::begins)
         Steps lowered = 0; // what its group has taken of a size that is still open
         std::uint64_t late = 0; // the way on which its order came late (Machine::came_late), 0: none
         std::optional<double> best; // of a trail, as its stop is met
+        // The lots that name_lots() has listed for it lie from here to there in the pool of the round.
+        std::uint64_t listed_from = 0, listed_to = 0;
     };
     // The same in units for a request, at its turn or while it has none.
     double lowered(const Live&, const Delivery* turn) const;
@@ -308,7 +321,7 @@ public:
         // extra ticks.
         void go_on_from(double price) const;
         // The highest price that the order has from its call, and whether this one is above it.
-        std::optional<double> highest() const;
+        const std::optional<double>& highest() const noexcept { return offer_->order.terms.highest; }
         bool too_high(double price) const;
     private:
         friend class NativeOrderLink;
@@ -340,6 +353,12 @@ public:
         // A request is called. It gets this number or a later one: one count numbers all that
         // stands here.
         virtual Ticket called(Ticket next) { return next; }
+        // The time of a call that a calculation sends. It is the driver's, which has taken the whole
+        // bar, unless a walk of the owner's own stands on the way of that bar.
+        virtual std::int64_t time_of_call(std::int64_t driver) const { return driver; }
+        // Only what a calculation has sent itself can trade at once there. The last number given
+        // before it, where the driver's callback holds more than one of them, or 0.
+        virtual std::uint64_t sent_before() const { return 0; }
         // When an order has its turn. It comes with the number of its request's call, with the
         // batch of the request, and with the first price it can trade at. A request gives its prices
         // as they are: where this queue counts in ticks, they stay so (Instruction::as_sent).
@@ -370,11 +389,11 @@ public:
         virtual void trade(const order_machine::Machine::Take&, const order_machine::Scope&, Fill& moved,
                            order_machine::Machine::Amount, double price, std::optional<double> highest,
                            const order_machine::Machine::Affected&);
-        // Writes that fill into the position and the trades. `own` does it for the lots of a program.
-        // `words` makes the names that its rows show, for whoever writes them in another way.
-        using Own = detail::Borrowed<execution::Result()>;
+        // Writes that fill into the position and the trades. Without an answer that is left to the
+        // driver, which keeps the lots of a program. `words` makes the names that its rows show. The
+        // fill belongs to the bar with this number.
         using Words = detail::Borrowed<execution::Fill()>;
-        virtual execution::Result write(const Words&, const Own& own) { return own(); }
+        virtual std::optional<execution::Result> write(const Words&, int /*bar*/) { return {}; }
         // That fill has opened a lot, and this is its row in the journal. What else has come with the
         // lot is written behind it.
         virtual void opened(std::size_t /*row*/) {}
@@ -469,9 +488,9 @@ public:
     // price. It leaves the queue for it. The account's own order does not stand there any more, or
     // never has. It brings its highest price along, if it has one.
     void trade_at_once(const Live&, double price, Receiver&, std::optional<double> highest = {});
-    // An order has its turn on a walk that somebody else leads, at this place of it. What has
-    // started or ended before is told first. Without an order only that is told.
-    void take_turn(Receiver&, const order_machine::Order*, double place, double raw, double price,
+    // An order has its turn on a walk that somebody else leads. What has started or ended before is
+    // told first. Without an order only that is told.
+    void take_turn(Receiver&, const order_machine::Order*, double raw, double price,
                    const order_machine::Machine::Take*);
     // Has something started or ended that no turn has told yet?
     bool has_news() const noexcept { return !activations_.empty(); }
@@ -485,18 +504,19 @@ public:
     // For a run whose trails count the price of their call: has this price started the trail that
     // the program has just sent? The start is for the driver to record.
     std::optional<Activation> start_trail(Ticket incarnation, double price);
-    // The order that a child has waited for has traded at this price. If the way doesn't go on from
-    // there but from a farther place, the trail of the child counts this price all the same, and first.
-    void show_opening(Ticket incarnation, double price);
-    // Had this request its lots when the running trails last saw a price? At a print every lot counts.
+    // The order that a child has waited for has traded at this price and has booked its lot at that one.
+    // Where a trail counts the price of its call, that of the child begins with the booked one. Else it
+    // counts the other one, first and also if the way goes on from a farther place.
+    void show_opening(Ticket incarnation, double price, double booked);
+    // Had this request its lots when the running trails last saw a price? At a single trade every lot counts.
     bool held_then(const Live&) const;
     // The best price of this trail while it runs in the queue. Who goes through a list in the same
     // order says at which place it mostly stands.
     std::optional<double> best_of(Ticket incarnation, std::size_t likely = std::string::npos) const;
     // The best price of a trail that has this one and sees that price.
     double best_after(const Live& live, double best, double price) const {
-        return queue_->machine.best_after(best, price,
-                                          buys(live) ? order_machine::Side::Buy : order_machine::Side::Sell);
+        const bool buy = side_in_queue(live) == native_order::Side::Long;
+        return queue_->machine.best_after(best, price, buy ? order_machine::Side::Buy : order_machine::Side::Sell);
     }
     void release_workspace() noexcept {
         activations_ = Activations(nullptr);
@@ -546,6 +566,11 @@ public:
         std::optional<Request> close;
     };
     std::optional<Breach> look_at_limits(double price, bool tells = true); // see Limits::look
+    // The same where none of them is reached. Between the prices of the looks before it has nothing
+    // to keep either.
+    void pass_limits(double price) {
+        if (!(spared_ && spared_->low <= price && price <= spared_->high)) (void)look_at_limits(price);
+    }
     // Can none of them be reached between these two prices? A look there keeps at most a new highest
     // equity. A close that meets its lots moves no equity, so it doesn't matter which comes first.
     bool spares(double low, double high);
@@ -578,6 +603,11 @@ public:
     // holds until the book, the money, the rate or the day changes. Right behind a change of
     // the book no price is inside.
     order_machine::Band quiet_band(bool limited);
+    // Does nothing here wait for a price, and can no money be missing at one? Then the band is
+    // open: a price only moves the marks of the lots. It ends where a `limited` run has a limit near,
+    // as the last yes of spares() has found.
+    bool idle() const { return activations_.empty() && machine_.idle() && account_.counts_only(); }
+    order_machine::Band open_band(bool limited) const noexcept;
     void pass_print(double last, std::uint64_t prints = 1) { machine_.pass_print(last, prints); }
     // The position sees every price that the results of its trades see.
     void see(double price) noexcept { account_.see(price); }
@@ -602,6 +632,9 @@ public:
     void size_up(Delivery& row) const;
     // The lots that an order of this size would take, for whoever has to see them before it trades.
     void name_lots(Delivery& row, const order_machine::Scope&) const;
+    // Such an order doesn't trade, and the list gives its room back. One price can bring thousands
+    // of them, and each can list all open lots.
+    void drop_lots(Delivery& row) const;
     // A close can name more units than its roster holds: those that it goes on with.
     Steps rest_of(const Live&, const order_machine::Scope&, const Delivery& quote, double closed) const;
     // It takes the turn on offer and trades what was quoted. It writes what has moved into the
@@ -623,6 +656,7 @@ private:
     const order_machine::Order* order_of(Ticket incarnation) const;
     Ticket place_of(Ticket incarnation) const;
     std::optional<std::size_t> older_slot(Ticket previous);
+    void place_beside(const Live&, order_machine::Side, Steps units);
     static Price trigger(const native_order::Trigger&);
     static order_machine::Funding funding(const Request&);
     static Ticket batch(const Live& live) {
@@ -639,7 +673,6 @@ private:
     std::uint64_t late(const order_machine::Instruction& terms) const {
         return machine_.came_late(terms) ? machine_.way.to : 0;
     }
-    bool stops_beyond_limit(const order_machine::Order&) const;
     Ticket given_before(double next);
     std::optional<double> reached_unseen(const order_machine::Instruction&, Price, order_machine::Side,
                                          const NativeDriverPoint&) const;
@@ -676,6 +709,7 @@ private:
         // Only an order at a price can have come late or be a trail.
         if (order.price.kind != Price::Market) {
             quote.late = late(order.terms);
+            quote.begins = take.begins();
             if (order.trailing()) quote.best = order.price.level;
         }
         const Take::Offer offer{*this, take, receiver, quote.incarnation, order};
@@ -724,8 +758,17 @@ private:
         using Machine::best_after;
         using Machine::show;
         using Machine::show_new;
+        using Machine::saw_quiet;
+        using Machine::seen;
+        using Machine::unseen_trails;
+        using Machine::stops_to_back;
         using Machine::shown;
         using Machine::bind_trails;
+        using Machine::take_sides;
+        using Machine::halts_at_starts;
+        using Machine::each_trail;
+        using Machine::start_of;
+        using Machine::comes_to_start;
         using Machine::closing_price;
         using Machine::call_here;
         using Machine::take_waiting;
@@ -774,6 +817,8 @@ private:
     order_machine::Account account_;
     order_machine::Limits limits_;
     order_machine::Group::Kind lowers_; // what GroupEffect::Reduce is in this run
+    bool smaller_bars_;  // the run walks its bars through smaller ones or a made path
+    bool touch_ = false; // a touch is enough for a limit, whatever the queue asks of its own orders
     bool money_at_call_; // NativeOrderRules::money_at_call
     bool market_on_the_way_; // NativeOrderRules::market_trades_on_the_way
     bool way_on_from_distance_; // NativeOrderRules::way_on_from_distance

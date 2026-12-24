@@ -137,11 +137,14 @@ void Window::prepare(const Options& o, Inputs& in) {
     plan.version = 1;
     check(available(), "incompatible selected planner");
     const auto market = market_days(in.info);
+    // Every bar of an extended session counts, also outside the hours.
+    const bool extended = in.info.get("session_kind").value == "extended";
+    const auto type = market.type + (extended ? ";extended" : "");
     // Other timeframes begin where the clock and the week or month say. A bar of several days
     // is counted by trading dates, also by those of the requests' bars.
     const bool dated = primary.size() > 1 && primary.back() == 'D' && o.input_tf != o.script_tf;
     int rc = 0;
-    if (dated || market.listed()) {
+    if (dated || extended || market.listed()) {
         if (dated && !o.aux_feed.empty())
             in.aux_security = load_aux_security_bars(o.aux_feed, in.rows_of(o.aux_feed));
         const auto planned = PF_BATCH_OPTION(planner(),pf_plan_selected_primary_with_days_v1);
@@ -149,7 +152,7 @@ void Window::prepare(const Options& o, Inputs& in) {
             throw Failure("the selected primary planner library has no pf_plan_selected_primary_with_days_v1, "
                           "which the market's days need", "window_mode_unsupported",
                           object({{"capability","selected_window_planner_v1"}}));
-        const pf_selected_plan_days_v1 days{sizeof days,1,market.type.c_str(),
+        const pf_selected_plan_days_v1 days{sizeof days,1,type.c_str(),
             market.holidays.data(),market.holidays.size(),market.corrections.data(),market.corrections.size(),
             market.trading_days.data(),market.trading_days.size()/2,
             in.aux_security.data(),static_cast<std::uint64_t>(in.aux_security.count)};

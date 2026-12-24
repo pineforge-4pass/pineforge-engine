@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -40,12 +41,6 @@ double signed_opening(PositionSide incoming, double opening) noexcept {
     return incoming == PositionSide::SHORT ? 0.0 - opening : opening;
 }
 
-// Rule 17: fold the opening share after the surviving lots. Starting the
-// sum at +0 also keeps a zero share of a rebate from becoming a -0 balance.
-double projected_entry_cost(double carried, order_action::CommissionBasis ticket, double opening) noexcept {
-    return carried + order_action::commission_share(ticket, opening);
-}
-
 // The fees that stay open are in the losses, or come off the open profit.
 double projected_equity(double capital, const internal::ProfitSums& closed, double fees, double open,
                         bool in_losses) noexcept {
@@ -59,11 +54,11 @@ struct RowTerms {
     double entry_price, entry_fee, exit_fee;
     std::optional<double> profit;
 };
+template<class Share>
 RowTerms row_terms(
         const order_machine::CutRows<order_machine::Account::Posted>* booked_cuts, std::size_t i,
-        const PyramidEntry& lot, double units, order_action::CommissionBasis ticket) {
-    if (!booked_cuts)
-        return {lot.price, lot.entry_fee(units, ticket.how), order_action::commission_share(ticket, units), {}};
+        const PyramidEntry& lot, double units, order_action::Arithmetic how, Share exit_share) {
+    if (!booked_cuts) return {lot.price, lot.entry_fee(units, how), exit_share().amount, {}};
     const auto cut = (*booked_cuts)[i];
     return {cut.entry, cut.entry_fee, cut.exit_fee, cut.profit};
 }
@@ -168,13 +163,23 @@ void BacktestEngine::NativeSettlementStage::OneLot::count(
     counts[static_cast<int>(entry)].fetch_add(1, std::memory_order_relaxed);
 }
 
+order_action::OrderFee BacktestEngine::NativeSettlementStage::order_fee(
+        const BacktestEngine& engine, const order_action::CommissionBasis& ticket, double price, double fx,
+        bool named, double opening, const double* closing, std::size_t closes) {
+    return order_action::order_fee(ticket, named, engine.commission_type_, engine.commission_value_, price,
+                                   engine.syminfo_.pointvalue, fx, opening, closes,
+                                   [closing](std::size_t i) { return closing[i]; });
+}
+
 // The numbers of build_native_settlement_close_rows' one row, before its
 // cause. The texts stay with the lot and the fill until the ledger packs them.
 TradeLedger::Numbers BacktestEngine::NativeSettlementStage::OneLot::close_row(
         const BacktestEngine& engine, const detail::FillView& fill,
-        const execution::PhysicalExecutionContext& context) const {
+        const execution::PhysicalExecutionContext& context, bool named) const {
     const PyramidEntry& lot = engine.pyramid_entries_.front();
-    const auto terms = row_terms(booked_cuts, 0, lot, closing, ticket);
+    const auto terms = row_terms(booked_cuts, 0, lot, closing, ticket.how, [&] {
+        return order_fee(engine, ticket, fill.price, fx, named, opening, &closing, 1).next(closing, !opening);
+    });
     return engine.build_close_numbers(lot, terms.entry_price, closing, fill.price, was_long,
         terms.entry_fee, terms.exit_fee, context, terms.profit);
 }
@@ -209,7 +214,7 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     if (closes && !row) {
         execution::PhysicalExecutionContext at_rate;
         at_rate.account_fx = fx;
-        built.emplace(close_row(engine, fill, at_rate));
+        built.emplace(close_row(engine, fill, at_rate, fill.commission_account.has_value()));
         row = &*built;
     }
     auto sums = engine.closed_profit_sums();
@@ -225,7 +230,13 @@ execution::AccountEffectProjection BacktestEngine::NativeSettlementStage::OneLot
     // that adds lot by lot the entry stands at its own price.
     const auto* account = engine.trade_account();
     const double entry = account && account->lot_by_lot() ? fill.price : after_price;
-    const double remaining = projected_entry_cost(carried, ticket, opening);
+    double remaining = carried;
+    if (opening) {
+        auto shares = order_fee(engine, ticket, fill.price, fx, fill.commission_account.has_value(), opening,
+                                &closing, closes);
+        if (row) shares.left -= row->exit_commission;
+        remaining += shares.next(opening, true).amount;
+    }
     const double open = engine.position_profit_at(
         opening > 0.0 ? incoming : PositionSide::FLAT, entry, after_qty, fill.price, fx);
     const double equity = projected_equity(engine.initial_capital_, sums, remaining, open, in_losses);
@@ -271,7 +282,7 @@ execution::Status BacktestEngine::NativeSettlementStage::OneLot::preview(
         const execution::PhysicalExecutionContext& context,
         execution::AccountEffectProjection& account, detail::PreviewProfits row_pnl) const {
     std::optional<TradeLedger::Numbers> row;
-    if (closes) row.emplace(close_row(engine, fill, context));
+    if (closes) row.emplace(close_row(engine, fill, context, fill.commission_account.has_value()));
     const auto readiness = prepare(engine);
     account = project(engine, fill, row && !engine.lot_excursion_hook_ ? &*row : nullptr);
     row_pnl.prepare(readiness == execution::Status::Applied && row ? 1 : 0);
@@ -285,7 +296,12 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::settle(
         BacktestEngine& engine, const detail::FillView& fill,
         const execution::PhysicalExecutionContext& context, std::string_view exit_id) const {
     if (!closes) return book(engine, fill, context, nullptr, {});
-    auto row = close_row(engine, fill, context);
+    const auto& lot = engine.pyramid_entries_.front();
+    // Built in the ledger's window, or beside it where the row goes straight to its files.
+    TradeLedger::Numbers beside;
+    auto* place = engine.trades_.room({lot.entry_id, lot.entry_comment, fill.comment, exit_id});
+    if (!place) place = &beside;
+    auto& row = *::new (static_cast<void*>(place)) TradeLedger::Numbers(close_row(engine, fill, context));
     row.close.cause = static_cast<std::uint64_t>(fill.close_cause);
     return book(engine, fill, context, &row, exit_id);
 }
@@ -310,7 +326,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::book(
         engine.stream_order_actions_.prepare(events,engine.cache_policy_for_run().output_cache_bytes,
             engine.report_scratch_directory(),engine.scratch_io_policy_for_run());
     }
-    if (opening > 0.0) reserve_effects(engine.pyramid_entries_.edit(), 1);
+    if (opening > 0.0) reserve_effects(engine.pyramid_entries_.room(), 1);
 
     // commit_prepared_native_settlement_stage.
     const size_t first_trade = engine.trades_.size();
@@ -339,7 +355,7 @@ execution::Result BacktestEngine::NativeSettlementStage::OneLot::book(
             PyramidEntry lot{fill.price, context.effective_time_ms, opening, fill.id,
                              context.interval_index, fill.comment};
             lot.entry_incarnation = fill.incarnation;
-            lot.set_entry_commission(ticket);
+            lot.set_entry_commission(booked_by ? booked_by->state().lots.back().fee : ticket);
             lot.uncounted = uncounted;
             return lot;
         };
@@ -439,6 +455,7 @@ void BacktestEngine::build_native_settlement_close_rows(
     auto bytes = cache_policy_for_run().lot_cache_bytes;
     records.prepare(stage.closing_indices.size(), bytes,
                     report_scratch_directory(), scratch_io_policy_for_run());
+    std::optional<order_action::OrderFee> shares; // of a fill that no account has booked yet
     for (size_t i = 0; i < stage.closing_indices.size(); ++i) {
         const auto& lot = pyramid_entries_[stage.closing_indices[i]];
         const auto units = stage.closing_quantities[i];
@@ -453,7 +470,10 @@ void BacktestEngine::build_native_settlement_close_rows(
             row.entry_incarnation = lot.entry_incarnation;
             row.close.closes_before_entry = lot.closes_before_entry;
         } else {
-            const auto terms = row_terms(stage.booked_cuts, i, lot, units, stage.ticket);
+            const auto terms = row_terms(stage.booked_cuts, i, lot, units, stage.ticket.how, [&] {
+                if (!shares) shares.emplace(stage.order_fee(*this, fill));
+                return shares->next(units, !stage.opening && i + 1 == stage.closing_indices.size());
+            });
             row = build_close_numbers(lot, terms.entry_price, units, fill.price, stage.was_long,
                 terms.entry_fee, terms.exit_fee, context, terms.profit);
         }
@@ -465,21 +485,6 @@ void BacktestEngine::build_native_settlement_close_rows(
         else ++rows.evens;
         records.push_back(row);
     }
-}
-
-double BacktestEngine::NativeSettlementStage::booked_profit(
-        const BacktestEngine& engine, std::size_t cut, const TradeLedger::Numbers& row) const {
-    const auto index = closing_indices[cut];
-    const auto& lot = engine.pyramid_entries_[index];
-    // Use the book's actual remainder, which can differ from subtracting
-    // two floating quantities. A whole close releases exactly the row fee.
-    const double left = cut_at(index)->qty;
-    const auto how = engine.arithmetic();
-    const double paid = order_action::released_entry_fee(lot.entry_commission(how), lot.qty, left);
-    if (paid == row.entry_commission) return row.pnl;
-    const double gross = engine.lot_profit(row.entry_price, row.exit_price, row.qty,
-                                           row.close.is_long, fx);
-    return order_action::after_fees(gross, paid, row.exit_commission, how);
 }
 
 execution::Status BacktestEngine::prepare_native_settlement_commit(
@@ -519,7 +524,7 @@ auto BacktestEngine::NativeSettlementStage::OneLot::read(
     const double closing = stage.closing_indices.empty() ? 0.0 : stage.closing_quantities[0];
     return OneLot{stage.incoming, stage.was_long, stage.closes, closing, stage.closed,
                   stage.opening, stage.ticket, stage.after_qty, stage.after_price, stage.fx,
-                  stage.uncounted, stage.booked_cuts, stage.after_fees};
+                  stage.uncounted, stage.booked_cuts, stage.after_fees, stage.booked_by};
 }
 
 execution::SettlementInspection BacktestEngine::NativeSettlementStage::inspect(
@@ -573,7 +578,7 @@ void BacktestEngine::preflight_native_settlement_effects(
             report_scratch_directory(),scratch_io_policy_for_run());
     }
     reserve_effects(trades_, closed_trades.size());
-    if (stage.opens()) reserve_effects(pyramid_entries_.edit(), 1);
+    if (stage.opens()) reserve_effects(pyramid_entries_.room(), 1);
 }
 
 execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
@@ -588,6 +593,10 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
     // exceptions still abort the owning engine run; this internal synchronous
     // kernel does not promise recovery/replay of a failed commit.
     const bool in_losses = losses_hold_open_fees();
+    // Of a fill that leaves a rest of a lot, that lot stays and is another one from here on.
+    const auto closed_lot = [&](size_t index) -> PyramidEntry& {
+        return stage.rests ? pyramid_entries_[index] : pyramid_entries_.taken(index);
+    };
     if (!closed_trades.empty()) {
         const bool by_script = stage.exit_from_bracket
             || stage.exit_intent != Trade::ExitIntent::Unspecified;
@@ -601,10 +610,13 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
             const auto cut = stage.booked(i);
             // Reservation can move the lot vector, but compaction follows
             // the last close. Take the lot by its original index.
-            auto& lot = pyramid_entries_[index];
+            auto& lot = closed_lot(index);
             lot.qty = stage.closing_quantities[i] >= lot.qty ? 0 : stage.cut_at(index)->qty;
             // Only this lot bears less of its fee. The account says what stays open behind the cut.
-            lot.entry_commission_account = open_entry_commission(lot);
+            if (in_losses || arithmetic() != order_action::Arithmetic::Plain)
+                lot.entry_commission_account = open_entry_commission(lot);
+            else lot.set_entry_commission(lot.entry_commission(order_action::Arithmetic::Plain)
+                                              .behind_cut(row.entry_commission, lot.qty));
             row.outstanding = cut.open_fees;
             if (last || in_losses) open_entry_fee_total_ = row.outstanding;
             internal::set_close_total(row, prefix, row.outstanding, in_losses);
@@ -623,7 +635,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
             reset_position_state_to_flat();
         } else {
             const auto& cuts = stage.cut_lots;
-            for (const auto& lot : cuts) lot.apply(pyramid_entries_[lot.index]);
+            for (const auto& lot : cuts) lot.apply(closed_lot(lot.index));
             // The lots that this fill has emptied leave. The others keep their order and texts.
             if (stage.rests < cuts.size())
                 pyramid_entries_.drop_empty(cuts[0].index, cuts[cuts.size() - 1].index + 1);
@@ -639,7 +651,7 @@ execution::Result BacktestEngine::commit_prepared_native_settlement_stage(
         PyramidEntry lot{fill.price, context.effective_time_ms, stage.opening, fill.id,
                          context.interval_index, fill.comment};
         lot.entry_incarnation = fill.incarnation;
-        lot.set_entry_commission(stage.ticket);
+        lot.set_entry_commission(stage.booked_by ? stage.booked_by->state().lots.back().fee : stage.ticket);
         lot.uncounted = stage.uncounted;
         if (position_side_ == PositionSide::FLAT) {
             open_quoted_position(stage.incoming, std::move(lot), stage.after_price, stage.after_qty);
@@ -804,9 +816,10 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     const bool in_losses = losses_hold_open_fees();
     double remaining = in_losses || stage.adds ? open_entry_fee_total_ : 0.0;
     auto sums = closed_profit_sums();
-    std::size_t cut = 0;
+    auto shares = stage.order_fee(*this, fill);
     for (const auto& trade : rows.closed_trades) {
-        sums.add(in_losses ? trade.pnl : stage.booked_profit(*this, cut++, trade));
+        sums.add(trade.pnl);
+        shares.left -= trade.exit_commission;
         if (in_losses) remaining -= trade.entry_commission;
     }
     const double realized = initial_capital_ + sums.net();
@@ -831,18 +844,26 @@ execution::AccountEffectProjection BacktestEngine::project_native_settlement_sta
     if (!stage.adds) stage.each_survivor(pyramid_entries_, [&](std::size_t at, double entry, double units) {
         sound = sound && std::isfinite(units) && units > 0.0;
         if (in_losses) return;
-        const double paid = allocated_entry_commission(pyramid_entries_[at], units);
+        auto fee = pyramid_entries_[at].entry_commission(arithmetic());
+        if (stage.cut_at(at)) {
+            const auto& cuts = stage.closing_indices;
+            const auto row = rows.closed_trades.begin() + (std::find(cuts.begin(), cuts.end(), at) - cuts.begin());
+            fee = fee.behind_cut(row->entry_commission, units);
+        }
+        const double paid = order_action::commission_share(fee, units);
         remaining += paid;
         if (lot_by_lot) add(entry, units, paid);
     });
     if (!sound) return invalid_projection(Status::InvalidAccounting);
-    remaining = projected_entry_cost(remaining, stage.ticket, stage.opening);
+    if (stage.opening) {
+        const double paid = shares.next(stage.opening, true).amount;
+        remaining += paid;
+        if (lot_by_lot) add(fill.price, stage.opening, paid);
+    }
     if (!lot_by_lot) {
         const double open = position_profit_at(
             resulting_side, stage.after_price, stage.after_qty, fill.price, fx);
         equity = projected_equity(initial_capital_, sums, remaining, open, in_losses);
-    } else if (stage.opening > 0.0) {
-        add(fill.price, stage.opening, order_action::commission_share(stage.ticket, stage.opening));
     }
 
     execution::AccountEffectProjection out;

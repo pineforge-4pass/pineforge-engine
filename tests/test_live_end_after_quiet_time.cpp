@@ -145,7 +145,8 @@ constexpr char by_day[] = "0930-1600", from_evening[] = "1800-1700", evening_and
 // Monday whole, and Tuesday until 11:00.
 const std::vector<std::pair<Stamp, Stamp>> morning{{at(8, 930), at(8, 1530)}, {at(9, 930), at(9, 1030)}};
 const std::vector<std::pair<Stamp, Stamp>> night{{at(7, 1800), at(8, 1630)}, {at(8, 1800), at(9, 1030)}};
-const std::vector<std::pair<Stamp, Stamp>> split{{at(7, 1800), at(8, 130)}, {at(8, 930), at(8, 1530)},
+// Monday's evening is the one of Friday.
+const std::vector<std::pair<Stamp, Stamp>> split{{at(5, 1800), at(6, 130)}, {at(8, 930), at(8, 1530)},
                                                  {at(8, 1800), at(9, 130)}, {at(9, 930), at(9, 1030)}};
 
 // Tuesday's last trade before a quiet hour comes at 15:10.
@@ -193,9 +194,14 @@ const std::vector<Row> rows{
     {"a trade after the close", by_day, "30", "D", morning,
      tuesday({{at(9, 1559), 106}, {at(9, 1600)}, {at(9, 1610), 120}}), 1, true, {100, 110, 90, 106, 35, at(9, 930)}},
     {"a day that isn't over", by_day, "30", "D", morning, tuesday({{at(9, 1530)}}), 1, false},
-    // An evening that a comma splits from a day off can still trade.
+    // An evening that a comma splits from a day off can still trade, but not in this week.
+    // expectation corrected: the week stays open -> it is over with Tuesday's close, because "Hours with
+    // a night open on the evening before their date" and "Trading on any other date that is off belongs
+    // to the next trading date" (docs/pages/timeframes.md, "Holidays and dates with hours of their own"):
+    // the next date that trades is Monday's.
     {"a week before days off, up to an evening", evening_and_day, "30", "W", split,
-     tuesday({{at(9, 1545), 101}, {at(9, 1600)}}), 0, false, {}, {20010110, 20010111, 20010112}},
+     tuesday({{at(9, 1545), 101}, {at(9, 1600)}}), 0, true, {100, 110, 90, 101, 485, at(5, 1800)},
+     {20010110, 20010111, 20010112}},
     {"a feed that merely stops", by_day, "30", "D", morning, tuesday({}), 1, false},
     {"a day that is its own input and isn't over", by_day, "D", "D", {{at(8, 930), at(8, 930)}},
      tuesday({{at(9, 1530)}}), 1, false},

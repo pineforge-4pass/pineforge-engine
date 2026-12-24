@@ -37,6 +37,11 @@ constexpr std::int64_t first_bar = 20'000LL * 6 * four_hours; // six bars make a
 //
 // Without a limit, call 0 sells 4 at 100. The equity is then 1,415 + 26 * (p - 100), and 13 * p is
 // required: at 97 nothing is missing, at 89 28 are. That is less than a unit, so call 1 sells one.
+//
+// With "FIFO" no unit is kept for a call. But "every look at which money is missing ... takes the
+// next number, made or not" (docs/order-machine.md, rule 21), so the calls 0 to 4 are the same five
+// looks. If the script leaves the lot open after the limit, 180 are missing at 93 on bar 8, 3.87
+// units, and call 5 sells 12.
 struct Prices { double open, high, low, close; };
 constexpr Prices prices[] = {
     {99, 99, 99, 99},
@@ -64,6 +69,7 @@ struct Row {
     Limit limit;
     int held;      // at the end
     Sale sales[3]; // from the lot of 30, in order
+    bool left = false; // open by the script on the second day
 };
 
 constexpr std::string_view close_all = "Close position order";
@@ -79,12 +85,16 @@ constexpr Row rows[] = {
      {{"Margin call 0", 4, 100}, {"Margin call 1", 1, 89}, {close_all, 25, 110}}},
     // Under FIFO the account makes no call while the limit holds, so nothing is kept for one.
     {"three orders a day, FIFO", false, Limit::FillsPerDay, 0, {{close_all, 30, 110}}},
+    // Red before the change: that call had the number 0.
+    {"three orders a day, FIFO, left open", false, Limit::FillsPerDay, 18, {{"Margin call 5", 12, 93}}, true},
     {"loss of the day, FIFO", false, Limit::LossPerDay, 0, {{source::kIntradayLossComment, 30, 109}}},
     {"drawdown, FIFO", false, Limit::Drawdown, 30, {}},
 };
 
 struct Book final : source::PineStrategyHost {
-    explicit Book(const Row& row) {
+    const bool left;
+
+    explicit Book(const Row& row) : left(row.left) {
         source::PineStrategyConfig config;
         config.initial_capital = 1515;
         config.margin_long = 50;
@@ -110,7 +120,7 @@ struct Book final : source::PineStrategyHost {
             strategy_order("lot", true, 30, none, 100);
             for (const char* id : {"first", "second", "third"}) strategy_order(id, true, 1);
         }
-        if (bar == 1 || bar == 3 || bar == 7) strategy_close_all();
+        if (bar == 1 || bar == 3 || (bar == 7 && !left)) strategy_close_all();
     }
 };
 

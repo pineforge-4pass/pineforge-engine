@@ -57,7 +57,7 @@ static_assert(noexcept(static_cast<std::uint64_t>(
 
 constexpr Shape defaults{};
 constexpr Shape partial{4096, 8};
-constexpr Shape finite{4096, 8, 1024, 8, 8, 17};
+constexpr Shape finite{4096, 8, 1024, 8, 8, false, 17};
 constexpr LiveObjectLimit maximum{UINT64_MAX};
 static_assert(defaults.max_live_objects == 0);
 static_assert(partial.max_live_objects == 0);
@@ -148,6 +148,6 @@ int main() {
   assert(shape.max_live_objects == signed_wide);
   shape.max_live_objects = unsigned_value;
   assert(shape.max_live_objects + 1 == 35);
-  Shape all_fields{4096, 8, 1024, 8, 8, integer};
+  Shape all_fields{4096, 8, 1024, 8, 8, false, integer};
   assert(all_fields.max_live_objects == 32);
 }

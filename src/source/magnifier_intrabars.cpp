@@ -4,6 +4,7 @@
 #include <pineforge/source/magnifier_intrabars.hpp>
 
 #include <pineforge/detail/native_rows.hpp>
+#include <pineforge/engine.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
 
@@ -200,7 +201,8 @@ void visit_history_tick_window(
         const std::string& session, const std::string& timezone, bool magnified,
         const ChartLookup& lookup, const std::vector<Bar>& chart_only,
         const std::function<void(HistoryTickCoverage&)>& write,
-        const SessionCorrections& own_hours) {
+        const SessionCorrections& own_hours, const SessionHolidays& days_off, bool nights,
+        const SessionDates* trading_days) {
     // Equal boundary quotes share their history observation.
     constexpr int points_per_bar = 4;
     HistoryTickCoverage prototype;
@@ -260,14 +262,37 @@ void visit_history_tick_window(
     if (any_day) any_day_memo.own_hours(*any_day, own_hours);
     beside_memo.own_hours(*usual, own_hours, true);
     const bool beside = beside_memo.has_own_hours();
+    // The hours and the run's lists, as a look for a missing bar reads them.
+    SymInfo listed;
+    listed.timezone = usual->timezone();
+    listed.session = usual->literal();
+    listed.session_corrections = own_hours;
+    listed.session_holidays = days_off;
+    // The chart's bars that open with trading on a day off or end with one, as the run finds them.
+    auto early_days = cal::early_days(*usual, listed, *source, *chart, input, static_cast<std::size_t>(n),
+                                      usual_memo, nullptr, nights);
+    if (trading_days) cal::end_with_left_out_days(*usual, *source, *chart, *trading_days, early_days, usual_memo);
     // The chart bar of the input bar that opens at t, if these hours trade then.
     const auto chart_bar = [&](const cal::SessionCalendar& hours, std::int64_t t, cal::SessionDayMemo& days) {
-        auto b = cal::chart_for_input(hours, *chart, *source, t, days);
+        auto b = cal::early_day(hours, *chart, *source, early_days, t, days);
+        if (!b) b = cal::chart_for_input(hours, *chart, *source, t, days);
         // A day, a week or a month closes with a date's own hours. A bar beside them makes it longer.
         std::pair<std::int64_t, std::int64_t> window{t, t + 1};
         if (b && b->last_traded_close_ms <= t && &days == &beside_memo
             && cal::in_session(hours, t, days, &window)) b->last_traded_close_ms = window.second;
         if (b && (b->last_traded_close_ms <= t || b->next_period_open_ms <= t)) b.reset();
+        return b;
+    };
+    // Whether trading ends at t. One more bar there, a closing print, counts if it is there, and is not due.
+    const auto closes_at = [](const cal::SessionCalendar& hours, std::int64_t t, cal::SessionDayMemo& days) {
+        return t > std::numeric_limits<std::int64_t>::min() && cal::in_session(hours, t - 1, days)
+            && !cal::in_session(hours, t, days);
+    };
+    // The chart bar that holds a closing print at t, as the driver has it. The print can have that
+    // bar for itself. It covers one millisecond.
+    const auto print_bar = [&](const cal::SessionCalendar& hours, std::int64_t t, cal::SessionDayMemo& days) {
+        auto b = closes_at(hours, t, days) ? cal::chart_for_input(hours, *chart, *source, t, days) : std::nullopt;
+        if (b) b->last_traded_close_ms = t + 1;
         return b;
     };
     // Whether a bar at t would lie beside a date's own hours: it counts if it is there, and is not due.
@@ -289,13 +314,18 @@ void visit_history_tick_window(
         const auto* calendar = &*usual;
         auto* days = &usual_memo;
         auto b = chart_bar(*calendar, opens, *days);
-        const auto otherwise = [&](const cal::SessionCalendar& hours, cal::SessionDayMemo& other) {
+        const auto otherwise = [&](const auto& find, const cal::SessionCalendar& hours, cal::SessionDayMemo& other) {
             if (b) return;
-            b = chart_bar(hours, opens, other);
+            b = find(hours, opens, other);
             if (b) { calendar = &hours; days = &other; }
         };
-        if (any_day) otherwise(*any_day, any_day_memo);
-        if (beside) otherwise(*usual, beside_memo);
+        if (any_day) otherwise(chart_bar, *any_day, any_day_memo);
+        if (beside) otherwise(chart_bar, *usual, beside_memo);
+        if (!calendar_chart) {
+            otherwise(print_bar, *usual, usual_memo);
+            if (any_day) otherwise(print_bar, *any_day, any_day_memo);
+            if (beside) otherwise(print_bar, *usual, beside_memo);
+        }
         // Count the same four halts the driver visits on an uncovered bar.
         if (uncovered) {
             const auto open = next_chart++->timestamp;
@@ -340,6 +370,11 @@ void visit_history_tick_window(
                 next = at(cal::lower_cut(*calendar, *chart, *source, b->next_period_open_ms, *days));
             }
         }
+        // A break can end a chart bar, whose closing print still belongs to it.
+        if (!chart_input && next != input + n && next->timestamp == b->last_traded_close_ms) {
+            const auto print = print_bar(*calendar, next->timestamp, *days);
+            if (print && print->open_ms == b->open_ms) ++next;
+        }
         auto& memo = *days;
         const auto begin = b->eligible_open_ms, end = b->last_traded_close_ms;
         auto required_ms = lower_ms;
@@ -360,10 +395,14 @@ void visit_history_tick_window(
                 : std::gcd(b->next_period_open_ms - b->open_ms, leg_clock);
             prototype.required_input_clock = clock_name(required_ms);
         }
-        if (cal::schedule_at(*calendar, begin).all_day() && current
-            && current->chart_end_ms < begin) {
+        // Not every time without a bar is a gap: one is due by the hours and by the run's lists.
+        const auto due = cal::schedule_at(*calendar, begin).all_day() && current
+                && current->chart_end_ms < begin
+            ? cal::missing_bar(*usual, listed, *chart, *current->chart_open_ms, begin, usual_memo)
+            : std::nullopt;
+        if (due) {
             auto gap = prototype;
-            gap.chart_open_ms = current->chart_end_ms;
+            gap.chart_open_ms = due;
             gap.chart_end_ms = begin;
             gap.missing_from_ms = gap.chart_open_ms;
             gap.missing_to_ms = begin;
@@ -402,13 +441,26 @@ void visit_history_tick_window(
             row.required_points = row.actual_points = points_per_bar;
             row.path_kind = "chart OHLC only";
             if (source_ms < chart_ms && chart_ms % source_ms == 0) {
+                // An input is due for each bar of its timeframe that trades, and none in a pause of
+                // the hours. Where such a bar opens in a pause, the input has the time of that opening
+                // or of the first trade.
+                Intervals bars;
                 const Bar* p = chart_first;
-                for (auto t = begin; t < end;) {
-                    const auto step = std::min(source_ms, end - t);
-                    if (p != next && p->timestamp == t) ++p;
-                    else if (!beside_at(t)) missing(row, t, t + step);
-                    t += step;
+                for (auto t = b->open_ms; t < end;) {
+                    const auto due_bar = bars.containing(*calendar, *source, t, memo);
+                    const auto past = due_bar && due_bar->next_period_open_ms > t
+                        ? due_bar->next_period_open_ms : t + source_ms;
+                    const auto trades = due_bar ? due_bar->eligible_open_ms : t;
+                    if (p != next && (p->timestamp == t || p->timestamp == trades)) {
+                        ++p;
+                        // The time behind the close that counts for the last bar can have inputs of its own.
+                        while (p != next && p->timestamp < past && (p->timestamp - t) % source_ms == 0) ++p;
+                    } else if ((!due_bar || trades < due_bar->last_traded_close_ms) && !beside_at(t)) {
+                        missing(row, trades, std::min(past, end));
+                    }
+                    t = past;
                 }
+                if (p != next && p->timestamp == end && closes_at(*calendar, end, memo)) ++p;
                 if (row.missing_from_ms || p != next) row.reason = "incomplete chart input";
             }
             continue;
@@ -436,7 +488,8 @@ void visit_history_tick_window(
             }
             const auto lo = slot->eligible_open_ms, hi = slot->last_traded_close_ms;
             if (hi <= lo) break;
-            const auto owner = cal::lower_owner(*calendar, *chart, *slot, memo);
+            auto owner = cal::early_day(*calendar, *chart, *source, early_days, hi - 1, memo);
+            if (!owner) owner = cal::lower_owner(*calendar, *chart, *slot, memo);
             if (!owner) break;
             if (owner->open_ms != b->open_ms) break;
             if (!usable_feed) {
@@ -472,6 +525,23 @@ void visit_history_tick_window(
             }
             if (hi >= end) break;
             slot = cal::interval_containing(*calendar, *lower, slot->next_input_open_ms, memo);
+        }
+        // No slot of the hours holds a closing print. The path has it among bars that it passes
+        // through, up to the end of the chart bar, and leaves it out where it groups finer ones. A
+        // chart bar without any slot walks its own four prices.
+        if (usable_feed && closes_at(*calendar, last, memo)) {
+            if (supplied && last < b->next_period_open_ms && !cal::can_straddle(*source, *chart)) {
+                last_owned = next - 1;
+                ++row.required_slots;
+                ++row.actual_slots;
+                const int points = points_per_bar + (row.required_slots == 1 && chart_open != last_owned->open);
+                row.required_points += points;
+                row.actual_points += points;
+            } else if (!row.required_slots) {
+                row.required_points = row.actual_points = points_per_bar;
+                row.path_kind = "chart OHLC only";
+                continue;
+            }
         }
         if (last_owned && last_owned->close != chart_close) {
             ++row.required_points;
@@ -650,6 +720,37 @@ void HistoryTickRows::push_back(const HistoryTickCoverage& row) {
 void HistoryTickRows::pop_back() {
     state_->rows.shrink(--count_);
     if (state_->opened == count_) state_->opened.reset();
+}
+
+void HistoryTickRows::join(const std::function<std::int64_t(std::int64_t)>& opening) {
+    if (!count_) return;
+    const auto read = [&](std::size_t index) {
+        auto row = at(index);
+        row.chart_open_ms = opening(row.available_from_ms.value());
+        return row;
+    };
+    std::size_t kept = 0;
+    auto bar = read(0);
+    for (std::size_t i = 1; i < count_; ++i) {
+        auto row = read(i);
+        if (row.chart_open_ms != bar.chart_open_ms) {
+            state_->rows.set(kept++, state_->pack(bar));
+            bar = std::move(row);
+            continue;
+        }
+        bar.chart_end_ms = row.chart_end_ms;
+        bar.available_to_ms = row.available_to_ms;
+        // Without smaller bars the chart bar is walked on its own four prices.
+        if (!row.required_slots) continue;
+        bar.required_slots += row.required_slots;
+        bar.actual_slots += row.actual_slots;
+        bar.required_points += row.required_points;
+        bar.actual_points += row.actual_points;
+    }
+    state_->rows.set(kept++, state_->pack(bar));
+    state_->rows.shrink(kept);
+    state_->opened.reset();
+    count_ = kept;
 }
 
 HistoryTickCoverage& HistoryTickRows::open(std::size_t index) {

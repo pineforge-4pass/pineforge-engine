@@ -723,6 +723,7 @@
    "english": [
     "line.get_price requires xloc.bar_index",
     "pivot point levels: the Woodie type has no developing levels (a Woodie period's levels need the open of the period after it)",
+    "pivot point levels: the {type} type needs the opening prices; call pivot_point_levels(method, open, high, low, close, next_open) or use ta::PivotPointLevels",
     "pivot point levels: unknown type '{name}'",
     "stoi",
     "{bar_prefix}Invalid value of the 'factor' argument ({factor}) in the 'supertrend' function. It must be > 0.",
@@ -2380,6 +2381,7 @@
     "native duplicate overlapping input slot",
     "native input is not aligned",
     "native stream cannot mix confirmed bars and ticks",
+    "native stream has a bar outside the trading hours",
     "native stream has an in-session gap",
     "native stream warmup requires at least one bar",
     "native stream_push_bar requires realtime",

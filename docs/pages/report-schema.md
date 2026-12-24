@@ -131,9 +131,9 @@ record is rejected by that reader.
 Each annotated trade also has `settlement_index` and `recut`; each equity
 point has `settlement_count`, `net_profit_sum`, `equity_basis`, `equity_term`
 and `open_fee_sum`. The last one is what the open lots have paid at their
-entries where the losses hold it, as in a converted script and in a run with
-`NativeRunSpec::ten_digit_money`. It is zero where each open lot carries its own
-fee. The companion carries one R per T and one Q per E. See
+entries, in a converted script and in a native run that sets both
+`NativeRunSpec::ten_digit_money` and `NativeRunSpec::report_entry_fee_when_paid`.
+In every other run it is zero. The companion carries one R per T and one Q per E. See
 [settlement and equity replay](report-replay-rq.md) for the fixed layouts,
 applicability, source operands, exact binary64 fold and unavailable verdict.
 The primary sink's schema, descriptors, counts and receipt stay independent.
@@ -336,35 +336,21 @@ returns an exact `TradeRowV1` value. `read_page` copies into caller-owned
 bounded buffers; `visit` walks a logical range forward and `visit_backward`
 walks the same range newest logical row first, including tied/nonmonotonic
 exit times. `TradeTextV1` selects IDs/comments for byte-exact bounded reads.
-`EquityPointSourceV1` provides value/index/page/ordered-forward point reads.
 Callbacks receive detached values; no API returns a reference or pointer into
 a resident page that may be retired. Invalid ranges/buffers and backing
 failures fail explicitly.
 
-The planned native engine accessors return caller-owned reader adapters by
-value; these entry points are not declared on `BacktestEngine`:
-`completed_trade_source_v1()` (**planned, not in this version**)
-covers semantic completed history in every mode, excluding the range-end
-suffix; `report_trade_source_v1()` (**planned, not in this version**)
-covers the whole captured final report;
-`report_equity_source_v1()` (**planned, not in this version**)
-covers captured final presented points, including a selected anchor. Report
-readers require validated completion. SUMMARY_ONLY rejects the two omitted
-report sources explicitly rather than returning fictitious empty readers.
+`EngineReportTradeSourceV1` in `<pineforge/trade_text_source.hpp>` reads the
+finished report of a `BacktestEngine` in this way: the closed trades, then the
+range-end rows. It borrows the engine, so use it only while the engine lives
+and nothing changes it.
 
-`held_report_equity_point_v1()` (**planned, not in this version**)
-returns one final `HeldEquityPointV1` by value in every mode. `present=false`
-means zero logical points; otherwise `index` is the last logical index and
-`value` is the exact final presented point.
-This held value does not change SUMMARY_ONLY's `captured=0` or NULL/0 curve.
-During execution the metrics owner holds the editable tail and pre-tail
-fold snapshot until presentation finalizes it; summary/replay passes use
-the same point visitor without keeping a curve of their own.
+The library hands out no equity points in this way. They are in the report's
+`equity_curve`.
 
-The [reader contract and old-draft name mapping](../design/o1-report-contract.md)
-define lifetimes, half-open ranges, backward traversal, cancellation and
-errors. Reader declarations and planned engine accessors do not establish
-runtime support and add no C export, mode or envelope-version change.
+The [reader contract](../design/o1-report-contract.md#o1_report_readers_v1)
+defines lifetimes, half-open ranges, backward traversal, cancellation and
+errors. The readers add no C export, mode or envelope-version change.
 
 ## Selected-window/v1 named-sink JSON {#report_selected_window_named_sink_v1}
 
@@ -482,8 +468,9 @@ value otherwise. In both cases `args` are those of the run failure of the
 same name: `function`, `reason`, `from`, `to`, `account_currency`,
 `symbol_currency` (strings) and `time_ms` (integer, in Unix milliseconds).
 
-`order_size_not_counted` warns that an entry or a plain order of a script is gone
-because its book has no room to count the size, at the call or at the fill. A run
+`order_size_not_counted` warns that an entry or a plain order of a script was dropped,
+at its call or at its fill: its size is too large to count together with the lots and
+orders that are there. A run
 reports this once, for the first such order, with `function` (`strategy.entry` or
 `strategy.order`) and `id` (strings) and `time_ms` (integer, the opening time of
 the chart bar in Unix milliseconds) in `args`.
@@ -506,6 +493,14 @@ step the engine cuts sizes down to six significant digits, so trade quantities
 can differ from a chart. Set `mincontract` in the container's `--syminfo` JSON
 file or set `qty_step` in C++ or C. Use `1` for whole units.
 
+`symbol_facts_by_default` appears once when a historical or live Pine run
+uses defaults for the chart symbol. `args.facts` is an object with only the
+missing facts and the values used for them: `session` (`"24x7"`), `timezone`
+(`"UTC"`), `mintick` (`0.01`), `pointvalue` (`1`) and `currency` (`"USD"`).
+`args.hint` says how to give them.
+An explicit value counts even if it equals the default. A table of price steps
+or a `pricescale` and `minmove` pair also supplies the price step.
+
 `request_ended_next_day` says that on some days the chart's bars stopped before the
 end of a requested bar, so that its value came with the first bar of the next day. A
 run reports it once for each request. `args` holds `days` (integer), how many days
@@ -514,7 +509,7 @@ that were; `first_day` (string, `yyyy-mm-dd`), the first of them; `requested_tf`
 `session_corrections`, and the value comes on the day itself. A week or a month can
 also wait because its last days have no bars: list days off in `session_holidays`.
 A bar of another symbol ends at the close that was given with it, so a short day
-needs its real close there. A live run goes on counting. Hours round the clock never
+needs its real close there. A live run goes on counting. The hours `24x7` never
 give this warning, nor does a request with lookahead on. A native program gets it for
 its declared series, too, where these lie on the grid of a chart
 (`series_on_chart_grid`) and wait for their close.
@@ -522,20 +517,63 @@ its declared series, too, where these lie on the grid of a chart
 `weekday_without_bars_counted` appears once when a run over history counts several days,
 for a request, a chart or a call with a timeframe such as `8D`, and no bar came on a
 weekday that the hours name. That day counts all the same where the hours end the days:
-with a list of days off or of short days, and on the types `forex`, `cfd` and `crypto`.
+with a list of days off or of short days, on the types `forex`, `cfd` and `crypto`, and
+in hours without a close between two days, such as `1700-1700`.
 If the market was closed, name the day in `session_holidays`. `args` holds `days`
 (integer), how many days that were; `first_day` (string, `yyyy-mm-dd`), the first of
 them; `requested_tf` (string), the timeframe that met it first; and `hint` (string).
 
-`bars_outside_named_hours` appears once when an intraday chart bar opens
-outside every window of the run's `session` on a trading day.
+`bars_outside_named_hours` appears once when an intraday chart, or a chart of days,
+weeks or months joined from shorter bars, has bars that open outside every window
+of the run's `session` on a trading day.
 `args.session` is the session string the run used. With `0930-1600`,
 `time("D")` and `timeframe.change("D")` begin the day at the first bar
 inside those hours. A chart with bars from 04:00 to 20:00 sets the run's
 `session` to `0400-2000` and `session_kind` to `extended`: the day then
 begins with the first early bar, and early and late bars count in a
-requested daily value. Setting `extended_hours` alone does not move the
-start of the day.
+requested day, week or month if the run has no `regular_hours`. Setting
+`extended_hours` alone does not move the start of the day.
+A chart of days, weeks or months that the run joins from shorter bars leaves these
+bars out. It goes by the clock on every date, so a Saturday beside `1700-1630:23456`
+keeps its bars inside the hours, and a date that trades behind them alone keeps those.
+With such a chart `args` also holds `bars` (integer), how many bars of the history it left
+out, and `hint` (string), how to count them.
+
+`days_stamped_at_a_close` appears once when the chart's own bars last a day, a week or a
+month and are stamped at a time where the run's `session` ends a day and opens again on the
+same date, such as 17:00 beside `1800-1700`. Each of these bars then counts for the day, the
+week or the month that ends at its stamp. In many files the bars begin there instead: daily
+bars from Sunday to Thursday at 17:00, weekly bars on Friday at 17:00. Those would count a
+day or a week too early. Give such a run the hours in `args.hours_to_give` (string), here
+`1700-1700`. If your bars do end at their stamps, the hours are right as they are.
+`args.session` is the session string the run used. Daily bars with one stamped on Friday
+end there, so they don't raise it, and neither do a stock's bars at 16:00, since nothing
+opens again on that date.
+
+`bars_on_unnamed_day` appears once when a chart bar opens inside the hours of the run's
+`session` on a date that these don't name, such as a Saturday beside `0930-1600:23456`,
+and the script requests a day or several days. The date counts as a trading day all the
+same, or for the next one where a night stands apart from the day, as in
+`1500-0500,0845-1345:23456` (@ref mtf).
+`args` holds `first_day` (string, `yyyy-mm-dd`), the first such date;
+`hint` (string), what became of it and what to do; and `session` (string), the hours that
+the run used. With the date and its hours in `session_corrections` it does not appear.
+
+`chart_bars_from_usual_opening` appears once when the list of all trading days
+(`symbol_calendar_days`) opens a day at another time than the run's `session`, and the run
+joins its chart's bars from shorter ones: on that day they count from the usual opening
+(@ref timeframes). Where one of them opens at the listed time all the same, such as 10:30 on
+a chart of 60 minutes from 09:30 on, nothing differs and it does not appear. `args` holds
+`first_day` (string, `yyyy-mm-dd`), the first such day, and `hint` (string), what to do.
+With the date and its hours in `session_corrections`, too, it does not appear.
+
+`bars_in_no_chart_bar` appears once in a live run whose feed goes on behind the hours that
+`session_corrections` gives a date. The chart's bar that these hours cut short had been
+calculated, so a bar or a trade that would lie in it came too late and is in no bar of the
+chart (@ref streaming). A run over history has it in that bar and doesn't give this warning.
+`args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the opening
+of the first such bar or the time of the first such trade by the clock of the exchange, and
+`hint` (string), what became of it and what to do.
 
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are
@@ -592,6 +630,10 @@ Every member of `summary` is present:
 | `worst_trade` | number or null | Minimum PnL of a closed trade; null when no trade has closed. |
 | `max_drawdown` | number | Nonpositive ordered trade-PnL-prefix drawdown, not equity drawdown. |
 | `bars_processed` | integer | Evaluated input bars consumed, including selected-run preroll. |
+
+A native program can report a position that is still open at the end, with
+`NativeRunSpec::report_open_position_at_end`. Its totals in `metrics` count that
+trade like a closed one, as in 1.16.0, and so does this summary.
 
 In `pf_report_sink_summary_v1`, the two `null` extrema correspond to NaN
 when `complete == 1` and `count_t == open_count`. This includes a run with
@@ -677,7 +719,7 @@ typedef struct pf_trade_s {
 
 `max_runup` and `max_drawdown` are the trade's whole-position Maximum
 Favorable Excursion (MFE) and Maximum Adverse Excursion (MAE) in account
-currency, net of entry fees — already scaled by `qty` and the point value. A trade's own `max_runup` and `max_drawdown` count the bar's open, the price of every fill and, for a new lot, the price at which it opened as well.
+currency, net of entry fees — already scaled by `qty` and the point value. Beside a bar's high and low they count its open, the price of every fill and the price at which the trade itself opened.
 
 In JSON reports, each trade's `entry_price`, `exit_price`, `pnl`,
 `pnl_pct`, `max_runup`, `max_drawdown` and `commission`, and the summary's
@@ -752,7 +794,7 @@ only part of its list is shown.
 
 | Field | Meaning |
 | --- | --- |
-| `input_bars_processed` | Source-feed bars consumed. |
+| `input_bars_processed` | Source-feed bars consumed, with those that a chart of days, weeks or months leaves out (`bars_outside_named_hours`). |
 | `script_bars_processed` | Script-timeframe bars evaluated. Differs from `input_bars_processed` when `needs_aggregation == 1`. |
 
 ## Timeframe metadata

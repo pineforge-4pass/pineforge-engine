@@ -339,6 +339,23 @@ void small_sizes() {
         completed(host);
         CHECK(host.physical_position().signed_units == 2.5e11);
     });
+    // Beside the small lot each of the large orders fits alone. Once it has left, a larger unit
+    // has room for both.
+    test("two orders that get their room at the fill", [] {
+        Host host;
+        host.calculation = [](Host& h) {
+            if (h.calculations == 1) put(h, tx(0.12345678));
+            if (h.calculations != 2) return;
+            put(h, reduce(0.12345678));
+            put(h, tx(5e10));
+            put(h, tx(5e10));
+        };
+        run(host, million(), {4e-6, 4e-6, 4e-6});
+        completed(host);
+        CHECK(events<no::MatchRejectedEvent>(host).empty());
+        CHECK(host.lots().size() == 2);
+        CHECK(host.physical_position().signed_units == 1e11);
+    });
     test("a waiting order of whole units trades them in the larger unit", [] {
         Host host;
         auto waiting = tx(1.5, "waiting");

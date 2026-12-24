@@ -16,7 +16,6 @@
 #include "native_selected_epoch.hpp"
 #include "presentation_capture_window.hpp"
 #include "runtime_ambient.hpp"
-#include "native_calc_plan.hpp"
 #include "run_cache_diagnostics.hpp"
 #include <algorithm>
 #include <array>
@@ -130,7 +129,7 @@ inline constexpr bool kRetireEveryPointDefault = true;
 inline constexpr bool kRetireEveryPointDefault = false;
 #endif
 
-class NativeExecutionConsumer final : public NativeRunDispatch {
+class NativeExecutionConsumer final : public IExecutionConsumer {
     friend class ::pineforge::NativeOrderLink;
     // Declared first so embedded cache registrations detach before this sink
     // dies. Its destructor also detaches the engine's longer-lived ledger.
@@ -141,7 +140,7 @@ class NativeExecutionConsumer final : public NativeRunDispatch {
     // script state. A run reset never adopts another host's thread default.
     const std::unique_ptr<detail::ListLimits> list_limits_{new detail::ListLimits(detail::newborn_list_limits())};
 public:
-    static int report_cache_stats(const BacktestEngine& engine,
+    static int report_cache_stats(const NativeStrategyHost& engine,
                                   std::uint64_t* resident_bytes,
                                   std::uint64_t* allocation_bypass_count) noexcept;
 
@@ -185,16 +184,30 @@ public:
     // The last answer of script_hash() is none: an order in the file could not be read back, and
     // rethrow_book_read_failure() says why.
     bool digest_unread() const noexcept;
-    uint64_t order_fill_digest(const BacktestEngine& engine) const;
+    uint64_t order_fill_digest(const NativeStrategyHost& engine) const;
 
     // Installed at run begin by an adapter that owns a chart partition. A
     // period that opens before `first_ms` is no chart bar.
-    // Empty leaves all nominal calendar and completion paths unchanged.
+    // Empty leaves all nominal calendar and completion paths unchanged. The host's list of all
+    // trading days says when a date is over that the hours leave out.
     void set_script_period_source(std::shared_ptr<TimeframeAggregator::PeriodSource>,
-                                  const Bar* bars, std::size_t n, std::int64_t first_ms);
+                                  const Bar* bars, std::size_t n, std::int64_t first_ms,
+                                  const SessionDates* trading_days = nullptr);
+    // Installed there by a host that lists all of its market's trading days. A week or a
+    // month made of smaller bars then shows the opening of the first one in it, and holds
+    // each of them whole. The host keeps the list for the whole run. A date on it that the usual
+    // hours leave out is a day of its own, also on a chart of days (native_calendar::EarlyDay).
+    void set_trading_days(const NativeStrategyHost& host, const SessionDates& days, const Bar* bars, std::size_t n);
+    // Asked for there by a host without such a list whose requests count a night for the next day
+    // part that has rows. Its chart does the same then (native_calendar::held_nights).
+    void join_nights(const Bar* bars, std::size_t n);
+    // That list, if a day on it begins in the chart's bar before its own. Else null.
+    const SessionDates* days_across_bars() const noexcept {
+        return active_bar_views_.days_across_bars ? active_bar_views_.trading_days : nullptr;
+    }
     // A path preview uses the same daily feed clock as execution.
     using DayLabels = std::vector<std::pair<std::int64_t, std::int64_t>>;
-    static DayLabels resolve_day_labels(const BacktestEngine& engine,
+    static DayLabels resolve_day_labels(const NativeStrategyHost& engine,
         const native_calendar::SessionCalendar& calendar, const native_calendar::Timeframe& timeframe,
         const Bar* input, int count);
     static DayLabels resolve_day_labels(const native_calendar::SessionCalendar& calendar,
@@ -202,10 +215,12 @@ public:
         const Bar* input, int count,
         std::size_t days, const std::function<std::int64_t(std::size_t)>& stamp);
     // The chart bars of these inputs that open with a later day than their period
-    // (native_calendar::first_day_open).
+    // (native_calendar::first_day_open). With `evenings` also those whose first day begins on a
+    // later evening than the hours say, by the first input (native_calendar::evening_by_row).
     static DayLabels first_day_labels(const native_calendar::SessionCalendar& calendar,
         const native_calendar::Timeframe& input_tf, const native_calendar::Timeframe& chart,
-        const SymInfo* symbol, const Bar* input, int count, native_calendar::SessionDayMemo& memo);
+        const SymInfo* symbol, const Bar* input, int count, native_calendar::SessionDayMemo& memo,
+        const SessionDates* trading_days = nullptr, bool evenings = false);
     // One table of them all: the chart's own bars lead, then the daily feed, then
     // `joined`, the first_day_labels. A bar belongs to the range in which it opens
     // by the calendar and by `joined`. An own bar or a stamp of the feed on the
@@ -241,6 +256,9 @@ public:
         return (bar - 1)->timestamp;
     }
     std::int64_t chart_open_for(std::int64_t script_open) const;
+    // The opening by which the requests read that bar: the stamp of the chart's own one. Where a
+    // range leaves that out (merge_day_labels), the bar opens for them by the calendar, too.
+    std::int64_t request_open_for(std::int64_t script_open) const;
     // Whether trading is left in the chart bar of a batch's last input, behind
     // that input (script_trading_ends). Such a bar is not calculated.
     bool script_tail_open(std::int64_t final_input_ms) const;
@@ -255,10 +273,37 @@ public:
     bool include_batch_script_tail(std::int64_t final_input_ms);
     // Run-begin opt-in: the batch takes only the first inputs that it was handed.
     void end_batch_after(std::size_t inputs) noexcept { batch_inputs_ = static_cast<int>(inputs); }
+    // For a provider whose rows can come with other stamps than openings, from within its
+    // prepare_native_begin. Where the run joins rows of days, weeks or months into longer bars, it
+    // reads each one at the opening of the session that its stamp stands for (internal::dated_rows),
+    // and so it does with the later rows of a stream. Where it joins shorter rows into such bars, it
+    // reads those alone that the hours hold (internal::rows_in_hours, with its `closing_prints`).
+    // Gives the rows that the run reads, and their number. A row that is a chart bar of its own stays
+    // as it is.
+    // Ahead of all this, on every chart: hours can go on for a moment behind their close (last_moment).
+    // What trades there belongs to the bar before it on every timeframe, and so a live run takes it. A
+    // row within the day that opens there joins the row of that bar (native_calendar::rows_behind_close).
+    std::pair<const Bar*, int> date_rows(const SymInfo& symbol, const SessionDates& trading_days,
+                                         const std::string& input_tf, const std::string& script_tf,
+                                         bool closing_prints);
+    // The rows that the begin has so far, or the whole history of a run that is loaded.
+    std::pair<const Bar*, std::size_t> rows_so_far() const noexcept;
+    // How many rows of its history the run has left out there, because they lie outside the hours.
+    std::size_t rows_left_out() const noexcept { return left_out_; }
+    // Whether its chart holds the trading in the hours alone (keep_rows_in_hours).
+    bool hours_alone() const noexcept { return hours_alone_; }
     // Read-only chart population over the admitted native intervals. Counts
     // lazy boundary seals and a final natural close or opted-in batch tail,
     // independently of the request-completion preview.
     std::optional<std::size_t> batch_script_population(const Bar*, std::size_t) const;
+    // When the trading of a chart bar is over that ends with a date which the usual hours leave out,
+    // such as a Saturday (native_calendar::EarlyDay). Nothing for every other bar.
+    std::optional<std::int64_t> left_out_close(const native_calendar::NativeInterval& bar) const;
+    // The same for a chart bar of one day, week or month that shows this time.
+    std::optional<std::int64_t> left_out_close(std::int64_t bar_ms) const;
+    // How many chart bars are over with these inputs of a live run's history, where one ends so.
+    // Nothing where none does.
+    std::optional<std::size_t> bars_over_with_left_out(const Bar* bars, std::size_t n) const;
     // The opening of the last chart bar over these inputs that is calculated.
     // The bar that a stream still builds is calculated later, so it counts.
     std::optional<std::int64_t> last_script_open(const Bar*, std::size_t) const;
@@ -270,10 +315,64 @@ public:
     // execution uses raw passthrough labels. Does not change that partition.
     std::optional<native_calendar::NativeInterval> script_calendar_interval(
         std::int64_t stamp) const;
+    // Where the first bar behind `at` opens that the rows or the lists have open ahead of the
+    // usual hours (early_days_). None in most runs.
+    std::optional<std::int64_t> early_opening_behind(std::int64_t at) const {
+        const auto later = std::upper_bound(early_days_.begin(), early_days_.end(), at,
+            [](std::int64_t ms, const auto& day) { return ms < day.first; });
+        return later == early_days_.end() ? std::nullopt : std::optional<std::int64_t>(later->first);
+    }
+    // The same bar up to its last input. The one that reaches the close of a date's own hours, or of
+    // a part of the hours behind which a new grid begins, also holds what comes in its cell behind
+    // that close.
+    std::optional<native_calendar::NativeInterval> script_inputs(std::int64_t stamp) const;
+    // Whether the chart bar that holds the input at `stamp` still counts for the requested
+    // bar there (TimeframeAggregator::takes). `timezone` and `session` are the aggregator's.
+    // A caller that has found the input on a day of the list of all trading days says so.
+    bool chart_bar_counts(const TimeframeAggregator& requested, std::int64_t stamp,
+                          const std::string& timezone, const std::string& session,
+                          bool on_listed_day = false) const;
+    // The instant by which that list knows an input of `seconds` length. The chart bar that reaches
+    // the close of a listed day can hold inputs behind it, and they count with the day's last
+    // instant. So does the print at a close for a requested day, week or month.
+    std::int64_t listed_instant(const TimeframeAggregator& requested, std::int64_t stamp, std::int64_t seconds,
+                                const std::string& timezone, const std::string& session) const;
+    // Where the chart bar opens that holds such an input. One as long as the chart's bars is one
+    // itself, also where it stands beside the grid of the hours.
+    std::int64_t chart_bar_opening(std::int64_t stamp, std::int64_t seconds) const;
+    // In a live run a bar of the chart can end with a date that the hours leave out, such as a Saturday:
+    // its hours of its own say so, or for a day its rows alone (native_calendar::note_early_day). A
+    // request of the chart's own day, week or month takes `row` with this bar then, and with the bar
+    // behind it. Nothing for every other row and request. `next` is the next row, where that is known.
+    std::optional<AggregatedBar> request_beside_left_out(TimeframeAggregator& requested, const Bar& row,
+                                                         const std::string& timeframe,
+                                                         std::optional<std::int64_t> next) const;
+    // The bar with which such a request takes a row at `ms`.
+    std::optional<native_calendar::NativeInterval> requested_bar_beside_left_out(
+        const TimeframeAggregator& requested, const std::string& timeframe, std::int64_t ms) const;
+    // The stamp of the closing print that the feed of a live run has promised, where the chart bar
+    // that holds the input at `stamp` still waits for it behind that one.
+    std::optional<std::int64_t> closing_print_due(const NativeStrategyHost& engine, std::int64_t stamp) const;
+    // Whether the input at `ms` is the print at the close `close` of a day, for the engine's own
+    // series of the NativeStrategyHost `engine` (TradingCalendarScope::AskPrint). The inputs of a
+    // batch tell it. A live run knows only whether its feed sends such prints.
+    static bool print_at(const void* engine, std::int64_t close, std::int64_t ms);
     // The interval of an input, before the run has accepted any.
     std::optional<native_calendar::NativeInterval> input_calendar_interval(
             std::int64_t stamp) const {
         return input_interval_at(stamp);
+    }
+    // Whether `ms` lies in the moment for which the hours go on behind their close, and what trades
+    // then belongs to an input that has opened before it.
+    bool extends_input(std::int64_t ms) const {
+        if (!native_calendar::in_extension(calendar_, ms, calendar_memo_)) return false;
+        const auto input = native_calendar::interval_containing(calendar_, input_tf_, ms, calendar_memo_);
+        return input && input->open_ms < ms;
+    }
+    // `slot` is that of the row at `stamp`: the same, ended where the row itself ends.
+    native_calendar::NativeInterval ended_with_row(const native_calendar::NativeInterval& slot,
+                                                   std::int64_t stamp) const {
+        return native_calendar::ended_with_row(slot, stamp, input_tf_, calendar_, listed_symbol());
     }
     // Day edges a clipped opening bar shares with the bar after it.
     native_calendar::ClippedDayEdges script_clipped_day_edges(std::int64_t stamp) const {
@@ -301,7 +400,7 @@ public:
     }
 
     template<class Dispatch>
-    auto with_run_scopes(BacktestEngine& engine, NativeFailureOperation operation,
+    auto with_run_scopes(NativeStrategyHost& engine, NativeFailureOperation operation,
                          Dispatch dispatch, int bars = 0) -> decltype(dispatch());
     void run_simple(NativeStrategyHost& engine, const Bar* bars, int n) override;
     void run_tf(NativeStrategyHost& engine,
@@ -328,10 +427,9 @@ public:
                       const std::string& script_tf) override;
     bool stream_push_bar(NativeStrategyHost& engine, const Bar& bar) override;
     bool stream_push_tick(NativeStrategyHost& engine, const TradeTick& tick) override;
-    bool stream_push_calculation(BacktestEngine& owner, double price, std::int64_t time) { return NativeRunDispatch::stream_push_calculation(owner, price, time); }
-    bool stream_push_calculation(NativeStrategyHost& engine, double price, int64_t timestamp_ms) override;
+    bool stream_push_calculation(NativeStrategyHost& engine, double price, int64_t timestamp_ms);
     bool stream_push_ticks(NativeStrategyHost& engine, const TradeTick* ticks, int n) override;
-    bool stream_push_c_ticks(BacktestEngine&, const pf_trade_tick_t*, int);
+    bool stream_push_c_ticks(NativeStrategyHost&, const pf_trade_tick_t*, int);
     bool stream_advance_time(NativeStrategyHost& engine, int64_t timestamp_ms) override;
     bool stream_end(NativeStrategyHost& engine, bool finalize_partial_input_bar) override;
     std::string save_run(const BacktestEngine& engine, save::FileWriter* file) override;
@@ -381,7 +479,7 @@ public:
     std::shared_ptr<detail::ScratchRun> scratch_run() const noexcept;
     std::shared_ptr<detail::MapStoreHolder> script_store() const noexcept;
     const CacheDefaults& cache_policy_config() const noexcept { return cache_policy_config_; }
-    static void set_row_store_bytes(BacktestEngine& engine, std::size_t bytes) {
+    static void set_row_store_bytes(NativeStrategyHost& engine, std::size_t bytes) {
         bound(engine).attempt_->row_store_bytes = bytes;
     }
     internal::RowStores& row_stores() noexcept { return attempt_->rows; }
@@ -394,7 +492,7 @@ public:
             || pairing_.pairing != native_calendar::TimeframePairing::Passthrough) return 0;
         return static_cast<std::size_t>(pump_n_) + active_bar_views_.chart_only.size();
     }
-    bool row_capacity_within_limit(const BacktestEngine& engine) const noexcept {
+    bool row_capacity_within_limit(const NativeStrategyHost& engine) const noexcept {
         const auto& r = row_stores();
         return engine.equity_curve_.capacity() <= r.equity.capacity(r.bytes)
             && engine.broker_state_hashes_.capacity() <= r.hashes.capacity(r.bytes)
@@ -515,25 +613,25 @@ public:
             ? published_point_->price : chart_price;
     }
     double report_price(double chart_close) const noexcept {
-        // A print can move the forming bar without another calculation.
-        return has_forming_ ? forming_.close : chart_close;
+        // A print can move the forming bar without another calculation. In a late input it moves
+        // none of the chart's (pass_input).
+        return has_forming_ && !forms_late() ? forming_.close : chart_close;
     }
     // The input bar in progress, or null. It takes a print after the print's callbacks.
     const Bar* forming_input() const noexcept { return has_forming_ ? &forming_ : nullptr; }
-    // Whether a script bar still waits for its calculation when an input of the one that
-    // opens at `next_open_ms` comes. That input seals it (seal_stale_script).
-    bool script_waits(std::int64_t next_open_ms) const noexcept;
     // A calculation can share an execution's callback. Present its decision
-    // to host reads without changing the anchor commands execute against.
-    // It counts as one that the driver makes (native_recalculation_count).
+    // to host reads and to a trade at once (trades_here()), and leave the
+    // driver's frame as it is.
+    // It counts as one that the driver makes (native_recalculation_count),
+    // unless the driver has counted it already.
     class CalculationScope {
     public:
-        explicit CalculationScope(NativeExecutionConsumer& consumer)
+        CalculationScope(NativeExecutionConsumer& consumer, bool counts)
             : consumer_(consumer), point_(consumer.current_frame_.value().point),
               previous_(consumer.published_point_) {
             point_.decision.coordinate.provenance = NativePriceProvenance::Calculation;
             consumer_.published_point_ = &point_;
-            ++consumer_.recalculations_;
+            consumer_.recalculations_ += counts;
         }
         ~CalculationScope() { consumer_.published_point_ = previous_; }
         CalculationScope(const CalculationScope&) = delete;
@@ -549,7 +647,7 @@ public:
     // That a body begins is no question to the run (Unmoved).
     class CalculationBody {
     public:
-        explicit CalculationBody(const BacktestEngine& engine)
+        explicit CalculationBody(const NativeStrategyHost& engine)
             : run_(slot(engine)), prior_(run_.published_point_) {
             run_.published_point_ = run_.current_point();
         }
@@ -565,6 +663,11 @@ public:
         return published_point_ &&
             (callback_phase_ == CallbackPhase::Bar || callback_phase_ == CallbackPhase::Tick);
     }
+    // Where a trade at once happens. A script can calculate on the way of a bar while the driver's
+    // frame stands at its end already. The notice of a fill has a frame of its own.
+    const NativeCurrentPointView& trades_here() const noexcept {
+        return calculating() ? *published_point_ : current_frame_->point;
+    }
     const order_machine::State* order_state() const noexcept {
         return orders_ ? &orders_->state() : nullptr;
     }
@@ -578,7 +681,7 @@ public:
         detail::ScratchArray<double>* profits = nullptr) const;
     NativeCurrentExecutionResult execute_current(
         NativeStrategyHost& engine, const NativeCurrentExecution& command);
-    static const NativeOrderLink* settlement_book(const BacktestEngine& engine) {
+    static const NativeOrderLink* settlement_book(const NativeStrategyHost& engine) {
         if (!engine.execution_consumer_slot_.ptr) return nullptr;
         const auto& consumer = bound(engine);
         return consumer.running() ? consumer.orders_.get() : nullptr;
@@ -586,7 +689,7 @@ public:
     // What this execution would do to the present book. The lots are picked as for an
     // order that trades now, but nothing trades. `only` names the openings that a close
     // may take; without it that is every lot. The stage borrows the fill.
-    static BacktestEngine::NativeSettlementStage what_if(const BacktestEngine& engine,
+    static NativeStrategyHost::NativeSettlementStage what_if(const NativeStrategyHost& engine,
         native_order::ExecutionPlan plan, const execution::SelectedOpeningSet* only,
         const execution::Fill& fill, double fx);
     // A host that owns its book reports the decisions it already made.
@@ -604,12 +707,13 @@ public:
     void publish_refused_match(NativeStrategyHost&, const native_order::ExecutionAppliedEvent& match);
     using ChildOrder = std::function<std::shared_ptr<native_order::RequestDefinition>(std::size_t)>;
     using ChildBirth = std::function<native_order::Birth(std::size_t)>;
+    // The program hears of it here, or else with the rest of its batch (tell_turns).
     void publish_settled_execution(NativeStrategyHost& engine,
                                    native_order::ExecutionAppliedEvent event, double execution_fx,
                                    std::size_t child_count = 0,
                                    const ChildOrder& child_at = {},
                                    const std::optional<native_order::MarginCallEvent>& call = {},
-                                   const ChildBirth& birth_at = {});
+                                   const ChildBirth& birth_at = {}, bool told_here = true);
     void publish_cancelled_order(NativeStrategyHost&, native_order::DefinitionRef definition,
                                  native_order::CancelReason reason);
     // The legs that a host has on the lot of this fill, a request's own. The row is the fill's
@@ -628,19 +732,25 @@ public:
         double from;     // where that way begins
         bool continuous; // it is the end of a way, no price by itself
     };
+    // The program hears of all that has traded in the turns since the last time. The time for that
+    // is behind the last turn of a batch.
+    void tell_turns(NativeStrategyHost&, int interval_index);
     // The request of this order has its turn at that place. It is decided on as at any price of
-    // the driver, and the program hears of its fill before this returns. Without an order only
+    // the driver, and tell_turns() tells the program of its fill. Without an order only
     // that is written down which has started or ended since the last turn.
     void take_turn(NativeStrategyHost&, const WalkPlace&, const order_machine::Order*,
                    double raw, double price, const order_machine::Machine::Take*);
+    // The program hears of what was settled in the middle of a call, and that call goes on behind
+    // it. A notice that is just being told goes on to it by itself.
+    void tell_settled(NativeStrategyHost&, int interval_index);
     // Retirement can still refer to the last opened cycle after its final
     // lot closes. The allocator already carries that history across flat.
-    static std::int64_t last_opened_cycle(const BacktestEngine& engine) noexcept {
+    static std::int64_t last_opened_cycle(const NativeStrategyHost& engine) noexcept {
         return engine.next_position_cycle_seq_ - 1;
     }
-    NativePhysicalPosition position(const BacktestEngine& engine) const;
+    NativePhysicalPosition position(const NativeStrategyHost& engine) const;
 private:
-    static NativeExecutionConsumer& slot(const BacktestEngine& engine) {
+    static NativeExecutionConsumer& slot(const NativeStrategyHost& engine) {
         IExecutionConsumer* consumer = engine.execution_consumer_slot_.ptr.get();
         if (consumer == nullptr) {
             consumer = &const_cast<IExecutionConsumer&>(engine.execution_consumer());
@@ -662,7 +772,7 @@ public:
     // NativeStrategyHost read -- the Pine adapter makes some forty a bar (R5
     // lane PERF-L1). A slot left empty still goes through
     // execution_consumer(), which binds a consumer exactly as it always has.
-    static NativeExecutionConsumer& bound(const BacktestEngine& engine) {
+    static NativeExecutionConsumer& bound(const NativeStrategyHost& engine) {
         auto& native = slot(engine);
         native.note_question();
         return native;
@@ -685,7 +795,7 @@ public:
     // these answers against those of the ordinary way in a Debug build.
     class Unmoved {
     public:
-        explicit Unmoved(const BacktestEngine& engine) : run_(slot(engine)) {}
+        explicit Unmoved(const NativeStrategyHost& engine) : run_(slot(engine)) {}
         bool running() const noexcept { return run_.running(); }
         NativeLifecycleKind state_kind() const { return run_.state_kind(); }
         const NativeRunSpec* state_spec() const { return run_.state_spec(); }
@@ -717,8 +827,15 @@ public:
         bool hears_input() const noexcept { return run_.hears_input(); }
         bool hears_opening() const noexcept { return run_.hears_opening(); }
         bool quiet_point_match() const noexcept { return run_.quiet_point_match(); }
-        bool streams_closed_rows(const BacktestEngine& engine) const noexcept {
+        bool streams_closed_rows(const NativeStrategyHost& engine) const noexcept {
             return run_.streams_closed_rows(engine);
+        }
+        // Once at each script bar. When every row that may go has been found, not again before
+        // another trade has closed. No quiet bar moves either of the two.
+        bool begin_closed_row_seal(std::int64_t script_bar_open, std::size_t closed) const noexcept {
+            if (run_.closed_trade_seal_bar_ == script_bar_open) return false;
+            run_.closed_trade_seal_bar_ = script_bar_open;
+            return closed != run_.closed_rows_searched_;
         }
         // A quiet bar writes nothing into the journal.
         bool history_exceeds(std::size_t rows) const noexcept {
@@ -728,6 +845,10 @@ public:
         std::int64_t chart_open_for(std::int64_t script_open) const {
             return run_.chart_open_for(script_open);
         }
+        // The opening on the calendar of the chart bar that shows `stamp`. Nearly always it is the stamp.
+        std::int64_t calendar_open_for(std::int64_t stamp) const { return run_.calendar_open_for(stamp); }
+        // The chart bars that end with a date which the hours leave out are listed ahead of the quiet bars.
+        std::optional<std::int64_t> left_out_close(std::int64_t stamp) const { return run_.left_out_close(stamp); }
         const NativeCurrentPointView* current_point() const noexcept { return run_.current_point(); }
         double calculation_price(double chart_price) const noexcept {
             return run_.calculation_price(chart_price);
@@ -753,9 +874,12 @@ public:
         const ScratchIoPolicy& scratch_io_policy_for_run() const noexcept {
             return run_.scratch_io_policy_for_run();
         }
+        const std::string& report_scratch_directory(const NativeStrategyHost& engine) const noexcept {
+            return run_.report_scratch_directory(engine);
+        }
         // Nothing trades on a quiet bar, so the position and the money stay as they are. A trade
         // would show in the run's digest.
-        NativePhysicalPosition position(const BacktestEngine& engine) const { return run_.position(engine); }
+        NativePhysicalPosition position(const NativeStrategyHost& engine) const { return run_.position(engine); }
         double marked(const NativeStrategyHost& engine, double price) const {
             return run_.marked(engine, price);
         }
@@ -775,8 +899,12 @@ public:
         watch_ = Watch::None;
         const_cast<NativeExecutionConsumer*>(this)->settle_for_question(false);
     }
+    // For whoever reads the curve or the extremes: the points that quiet bars under way owe, or
+    // the equity at their closes, and nothing else (EquityCurve, take_waiting_points). There are
+    // none outside of them.
+    void make_points() noexcept;
     // For whoever reads the best and the worst of a lot and asks the run for nothing else.
-    static void note_question(const BacktestEngine& engine) noexcept {
+    static void note_question(const NativeStrategyHost& engine) noexcept {
         if (const auto* run = engine.execution_consumer_slot_.ptr.get())
             static_cast<const NativeExecutionConsumer&>(*run).note_question();
     }
@@ -786,27 +914,27 @@ public:
     // getters answer the stored code while its text is last_error_; a
     // non-empty last_error_ no coded writer wrote reads
     // engine_unclassified_error; no failure reads "". Error paths only.
-    static void note_failure_record(BacktestEngine& engine, std::string text,
+    static void note_failure_record(NativeStrategyHost& engine, std::string text,
                                     RunFailureValue value);
-    // Record and latch an idle void-setter refusal; preserve durable/in-flight
-    // and unconsumed first causes. The next begin consumes the latch and keeps
-    // the record; a later admitted begin clears it. The failed value was not
-    // applied: retrying the start without reapplying it uses the previous value.
-    // The recorded text begins "Error before the first bar: " (or
-    // "Error on bar N: " when a bar is being executed).
-    static void latch_void_setter_refusal(BacktestEngine& engine,
+    // Record and latch an idle void-setter refusal; preserve noted first causes. The
+    // next begin consumes the latch and keeps the record; a later admitted begin
+    // clears it. The failed value was not applied: retrying the start without
+    // reapplying it uses the previous value. The text begins "Error before the first
+    // bar: " (or "Error on bar N: "). In a run or an open stream the bare reason is
+    // recorded and nothing latched; the status is 1 if the refusal has ended it.
+    static void latch_void_setter_refusal(NativeStrategyHost& engine,
                                          const std::exception* error) noexcept;
-    static void clear_failure_record(BacktestEngine& engine) noexcept;
-    static const char* failure_code_of(const BacktestEngine& engine) noexcept;
-    static const char* failure_args_of(const BacktestEngine& engine) noexcept;
-    static RunFailureValue failure_value_of(const BacktestEngine& engine) noexcept;
-    static bool cabi_run_results_release_refused(const BacktestEngine& engine) noexcept;
-    static void note_cabi_run_results_release_refusal(BacktestEngine& engine) noexcept;
-    static void clear_cabi_run_results_release_refusal(const BacktestEngine& engine) noexcept;
-    static const char* run_warnings_of(const BacktestEngine& engine) noexcept;
-    static int write_run_warnings_of(const BacktestEngine& engine,
+    static void clear_failure_record(NativeStrategyHost& engine) noexcept;
+    static const char* failure_code_of(const NativeStrategyHost& engine) noexcept;
+    static const char* failure_args_of(const NativeStrategyHost& engine) noexcept;
+    static RunFailureValue failure_value_of(const NativeStrategyHost& engine) noexcept;
+    static bool cabi_run_results_release_refused(const NativeStrategyHost& engine) noexcept;
+    static void note_cabi_run_results_release_refusal(NativeStrategyHost& engine) noexcept;
+    static void clear_cabi_run_results_release_refusal(const NativeStrategyHost& engine) noexcept;
+    static const char* run_warnings_of(const NativeStrategyHost& engine) noexcept;
+    static int write_run_warnings_of(const NativeStrategyHost& engine,
                                      int (*write)(void*, const char*, std::uint64_t), void* context) noexcept;
-    static void mark_run_warnings_unavailable(BacktestEngine& engine) noexcept;
+    static void mark_run_warnings_unavailable(NativeStrategyHost& engine) noexcept;
     void record_run_warning(int sec_id, std::string code, std::string args_json);
     void finish_run_warnings();
     // Whether retained rows answer the latest run/stream_begin call (ledger below):
@@ -816,8 +944,8 @@ public:
     // every later read is empty ReportC, even after finish-time sink failure following run success;
     // status, code, arguments and message stay in the run-failure latch. The C stream seam
     // fill_snapshot_report reads the latest reset attempt's rows through the same gate.
-    static bool rows_are_current(const BacktestEngine& engine) noexcept;
-    static void fill_snapshot_report(const BacktestEngine& engine, ReportC* out);
+    static bool rows_are_current(const NativeStrategyHost& engine) noexcept;
+    static void fill_snapshot_report(const NativeStrategyHost& engine, ReportC* out);
     bool run_results_release_busy() const noexcept { return selected_epoch_busy(); }
     void release_run_results() noexcept;
     std::vector<NativeMarketEvent> events_after(uint64_t after_ordinal) const;
@@ -890,12 +1018,14 @@ public:
     bool listens(const NativeStrategyHost& host, HostHook hook) const noexcept {
         return declares(hook) && (own_hooks_ ? hears(hook) : has_own(host, hook));
     }
+    static constexpr unsigned bit_of(HostHook hook) noexcept { return 1U << static_cast<unsigned>(hook); }
     // What a host says of its hooks, all of them until it says otherwise. A
     // capability of the host, kept across runs and folded into nothing.
     void declare_hook(HostHook hook, bool implemented) noexcept {
-        const unsigned bit = 1U << static_cast<unsigned>(hook);
+        const unsigned bit = bit_of(hook);
         declared_hooks_ = static_cast<std::uint16_t>(
             implemented ? declared_hooks_ | bit : declared_hooks_ & ~bit);
+        if (running_spec_) fill_asks_ = asks_of_fills();
     }
     bool declares(HostHook hook) const noexcept {
         return (declared_hooks_ >> static_cast<unsigned>(hook) & 1U) != 0;
@@ -932,7 +1062,8 @@ public:
     // opens, and so is every one in hours whose night before a break opens on the
     // trading date before its own (native_calendar::splits_overnight). Round the
     // clock a day, a week or a month that has bars of its own waits for its close
-    // there, whatever the type. A bar that waits for its close ends there with the
+    // there, whatever the type, and so does every bar where the hours leave no close
+    // between two days. A bar that waits for its close ends there with the
     // chart's bar that reaches it, whether or not that one's last input came
     // (BacktestEngine::aggregate_request_input).
     bool series_on_chart_grid() const {
@@ -976,15 +1107,8 @@ public:
         double source_losses = 0.0;
         double pnl = 0.0;
     };
-    bool streams_closed_rows(const BacktestEngine& engine) const noexcept;
-    const std::string& report_scratch_directory(const BacktestEngine& engine) const noexcept;
-    // Once at each script bar. When every row that may go has been found, not again before
-    // another trade has closed.
-    bool begin_closed_row_seal(std::int64_t script_bar_open, std::size_t closed) noexcept {
-        if (closed_trade_seal_bar_ == script_bar_open) return false;
-        closed_trade_seal_bar_ = script_bar_open;
-        return closed != closed_rows_searched_;
-    }
+    bool streams_closed_rows(const NativeStrategyHost& engine) const noexcept;
+    const std::string& report_scratch_directory(const NativeStrategyHost& engine) const noexcept;
     std::size_t closed_rows_final() const noexcept { return closed_rows_final_; }
     std::size_t resident_closed_row_checkpoints() const noexcept {
         return closed_row_prefix_.size();
@@ -995,16 +1119,16 @@ public:
     // other records of the file.
     std::size_t closed_rows_sealable(const TradeLedger& rows, std::int64_t script_bar_open) const;
     // Publish immutable rows in wire order without retiring the ledger yet.
-    void publish_closed_rows(BacktestEngine& engine, std::size_t global_end) const;
-    void seal_closed_rows(BacktestEngine& engine, std::size_t global_end);
+    void publish_closed_rows(NativeStrategyHost& engine, std::size_t global_end) const;
+    void seal_closed_rows(NativeStrategyHost& engine, std::size_t global_end);
     // Complete report folds from the sealed prefix, resident rows and the
     // presented open-lot view. The engine owns the no-copy report path.
-    void finish_streamed_trade_metrics(const BacktestEngine& engine, ReportC* out,
+    void finish_streamed_trade_metrics(const NativeStrategyHost& engine, ReportC* out,
                                       const TradeC* open_rows, int count) const;
-    pf_report_sink_summary_v1 finish_report_sink_summary(const BacktestEngine& engine,
+    pf_report_sink_summary_v1 finish_report_sink_summary(const NativeStrategyHost& engine,
         const TradeC* open_rows, int count, std::size_t trade_window = 0) const;
     // Non-FULL capture rebuilds terminal rows without an owning open-lot view.
-    pf_report_sink_summary_v1 finish_report_sink_summary(const BacktestEngine& engine) const;
+    pf_report_sink_summary_v1 finish_report_sink_summary(const NativeStrategyHost& engine) const;
     void reserve_driver_log(std::size_t expected_points);
     int64_t decision_floor() const noexcept {
         return has_floor_ ? decision_floor_ms_ : std::numeric_limits<int64_t>::min();
@@ -1022,7 +1146,7 @@ public:
     struct SubscriptionBar {
         Bar bar;
         int input_count;
-        BacktestEngine::SecurityEvalAmbient ambient;
+        NativeStrategyHost::SecurityEvalAmbient ambient;
     };
     // Removing or replacing a feed ends the previous writer's ownership.
     void forget_subscription_feed(const std::string& timeframe) noexcept;
@@ -1067,23 +1191,8 @@ public:
     // rate); nothing here reads the engine's presented clock. `counted` says
     // whether the report's totals take them in like closes.
     double append_open_position_report_rows(
-        BacktestEngine& engine, double mark_price, int64_t mark_time_ms,
+        NativeStrategyHost& engine, double mark_price, int64_t mark_time_ms,
         int interval_index, double account_fx, bool counted = true) const;
-
-    // How an input span aggregates into this run's script bars, asked before
-    // any of it is delivered: for each input bar, whether it completes a
-    // script-timeframe bucket (`completes`) and whether that completion is
-    // the previous bucket's, observed on this bucket's first bar
-    // (`boundary_completes`). The answer is the kernel's timeframe aggregator
-    // (TimeframeAggregator) fed
-    // the span under the running spec's script and input timeframes, zone and
-    // session -- the bucketing the kernel's own timeframe subscriptions use,
-    // not the calendar's sealing instants, which may wait for a later
-    // tradable opening. Const: nothing about the run moves. False, with the
-    // vectors untouched, when no spec is configured.
-    bool script_bucket_completions(const Bar* bars, std::size_t n,
-                                   std::vector<unsigned char>& completes,
-                                   std::vector<unsigned char>& boundary_completes) const;
 
     // The per-point guards in front of drain_queued_notifications,
     // recalculate_at_modeled_point and the three margin check points skip
@@ -1094,7 +1203,8 @@ public:
     void set_point_guards(bool enabled) noexcept { point_guards_ = enabled; }
 
     // Count the visits that skip order collection. Turning this off lets
-    // the same prices run through the whole matcher for comparison.
+    // the same prices run through the whole matcher for comparison, those
+    // on the way of a bar too (Run::ask_first).
     void set_quiet_point_match(bool enabled) noexcept { quiet_point_match_ = enabled; }
     bool quiet_point_match() const noexcept { return quiet_point_match_; }
     uint64_t quiet_points() const noexcept { return quiet_points_; }
@@ -1237,6 +1347,7 @@ public:
     // spec, its digest and every decision are the spec's. The live runner calls it too.
     void set_retention_override(std::optional<NativeEventRetention> retention) noexcept {
         retention_override_ = retention;
+        if (running_spec_) fill_asks_ = asks_of_fills();
     }
     // The ExecutionAppliedEvents this run committed, retained or retired: what
     // a host that counts its fills reads once the window has retired them.
@@ -1367,7 +1478,8 @@ private:
     NativeCurrentExecutionPreview preview_current_execution(
         const NativeStrategyHost& engine, const NativeCurrentExecution& command,
         detail::ScratchArray<double>* profits) const;
-    using FillStage = BacktestEngine::NativeSettlementStage;
+    using FillStage = NativeStrategyHost::NativeSettlementStage;
+    using StageRoom = detail::Room<FillStage, /*apart=*/true>;
     template <Fold form = Fold::Now>
     std::uint64_t continuation_prefix(std::size_t deferred) const noexcept;
     std::uint32_t declared_pieces() const noexcept;
@@ -1380,7 +1492,7 @@ private:
     // `unit` is the unit that the counts of the delivery stand in, `step` the declared
     // step or 0. `orders` knows which opening each lot is from, where they have opened the
     // lots. Only the lots that the fill cuts are read.
-    static void stage_cuts(FillStage&, const BacktestEngine&, const NativeOrderLink::Delivery&,
+    static void stage_cuts(FillStage&, const NativeStrategyHost&, const NativeOrderLink::Delivery&,
                            const native_order::ExecutionPlan&, double fx,
                            const order_action::SizeStep& unit, const order_action::SizeStep& step,
                            const NativeOrderLink* orders = nullptr);
@@ -1410,14 +1522,13 @@ private:
     // settlement is left to go by what has traded. It says whether the stage is made: a lot
     // that is not the machine's own has to be found before the trade.
     bool inspect_candidate(const NativeStrategyHost& engine,
-        const native_order::LiveRequest& live, ExecutionBooks& books, detail::Room<FillStage>& stage,
+        const native_order::LiveRequest& live, ExecutionBooks& books, StageRoom& stage,
         NativeOrderLink::Delivery& row, double resolved, double fx,
-        const native_order::ExecutionPlan& plan, bool sized,
-        double asked, std::optional<order_machine::Steps> count, bool cuts, FillNumbers& inspect) const;
+        const native_order::ExecutionPlan& plan, bool sized, double asked,
+        const std::optional<order_machine::Steps>& count, bool cuts, FillNumbers& inspect) const;
     // Do the counts say to the last bit what this order closes and opens? `turn`: its row,
     // if it comes with a size.
-    bool counts_decide(const NativeStrategyHost&, const native_order::LiveRequest&,
-                       const NativeOrderLink::Delivery* turn) const;
+    bool counts_decide(const native_order::LiveRequest&, const NativeOrderLink::Delivery* turn) const;
     // Are the lots that a close of this size takes the same ones in the program's list?
     bool takes_own_lots(const NativeStrategyHost&, const order_machine::Scope& takes,
                         order_machine::Steps closing) const;
@@ -1427,7 +1538,7 @@ private:
                    NativeOrderLink::Delivery& row) const;
     // What is held before a fill, by the account's count. Only where a lot can be uneven are
     // the lots read.
-    void count_book(const BacktestEngine&, ExecutionBooks&) const;
+    inline void count_book(const NativeStrategyHost&, ExecutionBooks&) const;
     // The level an order works at when its turn comes, none for one at market.
     std::optional<double> working_level(const native_order::LiveRequest&, bool buy) const;
     NativeExecutionTermsFacts build_terms_facts(
@@ -1439,7 +1550,8 @@ private:
     // What an order does with the units of its turn. `counted` are those of a size that was
     // open until now, or the count of the turn. Without it they are what the journal has left.
     native_order::ExecutionPlan plan_of(const native_order::LiveRequest& live, bool is_buy,
-                                        native_order::OpeningShape shape, std::optional<double> counted,
+                                        native_order::OpeningShape shape,
+                                        const std::optional<double>& counted,
                                         const ExecutionBooks& books) const;
     // L3 kernel sizing bases. resolve_sized_units answers the units a Sized
     // opening or a ScopeFraction reduce claims at this candidate; nullopt is
@@ -1532,6 +1644,11 @@ private:
     // booked the fill still has its fee.
     bool settles_alone(const NativeStrategyHost&, const NativeOrderLink::Delivery&,
                        double price, double fx, const FillNumbers&, FillPreview& out) const;
+    // Settles any other fill of this order: one that leaves older lots behind it, or whose lots
+    // have been shown.
+    static execution::Result settle_stage(NativeStrategyHost&, FillStage&,
+                                          const NativeOrderLink::Queue::Words&,
+                                          const execution::PhysicalExecutionContext&);
     std::optional<NativePrecommitVerdict> consult_host(
         NativeStrategyHost& engine, const FillStage& stage, const execution::Fill& fill,
         const execution::PhysicalExecutionContext& context, bool asked,
@@ -1567,7 +1684,7 @@ private:
         const native_order::EvaluationContext& evaluation);
     // That row for the program that asked for the execution.
     NativeCurrentExecutionResult current_outcome(std::size_t row);
-    // A fill where the journal keeps it. The next row can move it.
+    // A fill where the journal keeps it, for the run itself. The next row can move it.
     const native_order::ExecutionAppliedEvent& fill_at(std::size_t row) const;
     // Writes the end of an order and of those that wait for it. `alone`: the machine still
     // holds it. A call for many orders has taken all of them out of the machine before.
@@ -1579,20 +1696,25 @@ private:
     // The same bar, seen from another place of it.
     void move_context(NativeDecisionContext& context, const NativeCoordinate& to,
                       std::int64_t floor_ms) const;
-    // The whole point of a notice, for who asks.
+    // The whole point of a notice, for who asks. A program that hears of a step where that ends stands
+    // at the price there.
     NativeCurrentPointView shown_point(const AppliedNotification& notice) const;
     // The run's limits read the equity, a row that is `kept` has both numbers. Where neither
     // is there they can be anything. `closes`: the fill has closed units.
     void record_execution_account(
         const NativeStrategyHost& engine, std::uint64_t ordinal, std::int64_t effective_time_ms,
         double marked_equity, double signed_units, bool kept, bool closes);
-    // The notice of the fill at `row` of the journal, made where it waits.
+    // Room for one more notice, ahead of the fill. True if those in memory have gone to the file.
+    bool prepare_notice();
+    // The notice of the fill at `row` of the journal, made where it waits. `full`: the notices in
+    // memory have gone to the file ahead of the fill (NativeRowPrefix::prepare).
     AppliedNotification& enqueue_applied_notification(std::size_t row, uint64_t ordinal,
-                                                      const native_order::MatchCursor& cursor, double price);
+                                                      const native_order::MatchCursor& cursor,
+                                                      double price, bool full);
     // The FIFO holds each fill until its price's print ends. The last one of a
     // stop is the cause of that stop's calculation.
     using FillReceipt = std::optional<native_order::ExecutionAppliedEvent>;
-    // For who needs the fill while the journal takes more rows: a receipt, or a room that
+    // For a program, which gets it while the journal takes more rows: a receipt, or a room that
     // nobody clears.
     template<class Copy>
     const native_order::ExecutionAppliedEvent& copy_fill(std::size_t row, Copy& copy);
@@ -1603,24 +1725,28 @@ private:
     // if the run asks for one, and those of what their hooks trade behind them.
     void notify_applied(NativeStrategyHost&, std::size_t prepared = 0);
     inline std::size_t notification_count() const noexcept;
+    // Has an order traded at this price?
+    bool traded_here() const noexcept { return fill_passed_ || !applied_notifications_.empty(); }
+    // The newest of its fills. Behind one that waits all of them do.
+    const AppliedNotification& last_fill() const noexcept {
+        return applied_notifications_.empty() ? *passed_fill_ : applied_notifications_.back();
+    }
     // The newest notice stays in memory, so an empty queue has none on disk.
     void drain_applied_notifications(NativeStrategyHost& engine) {
         if (!applied_notifications_.empty() || !point_guards_) drain_queued_notifications(engine);
     }
     void drain_queued_notifications(NativeStrategyHost& engine);
-    // The program hears of what was settled in the middle of a call, and that call goes on behind
-    // it. A notice that is just being told goes on to it by itself.
-    void tell_settled(NativeStrategyHost&, int interval_index);
     void calculate_after_fill(NativeStrategyHost&, const NativeCurrentPointView&,
                               const native_order::ExecutionAppliedEvent&);
     // One calculation for all the fills of a stop, if the run asks for it.
     void calculate_at_stop(NativeStrategyHost&, const NativeDriverPoint&, const FillReceipt& last);
     // The end of a price, once: the account's look, then for a price that
     // traded its hook and what that hook trades. The account looks at every
-    // halt, and on the way at the price of the last fill.
+    // halt, and on the way at the price of the last fill. `looked`: it has looked
+    // here ahead of the last turns, and this was the answer of look_at_point().
     void finish_fill_print(NativeStrategyHost& engine, FillReceipt* last = nullptr,
-                           const NativeDriverPoint* halt = nullptr);
-    void release_fill_print(FillReceipt* last = nullptr);
+                           const NativeDriverPoint* halt = nullptr, std::optional<bool> looked = {});
+    inline void release_fill_print(FillReceipt* last = nullptr);
     inline void invoke_print_end(NativeStrategyHost& engine);
     void call_print_end(NativeStrategyHost& engine);
     // A fill that nobody hears of leaves what an empty hook would. False if it
@@ -1694,13 +1820,9 @@ private:
         // How far the inputs to come only join that bucket, by the last whole
         // step. A spilled row doesn't carry it, and its next input asks again.
         MergeRange merges;
-        // lookahead_on: the whole series, resolved at begin over the
+        // lookahead_on: the whole series is resolved at begin over the
         // historical input (a stream's is its warmup), each bucket keyed to
-        // the input index it is delivered on.
-        std::vector<Bar> projected_bars;
-        std::vector<int> projected_first_index;
-        std::vector<std::int64_t> projected_first_ms;
-        std::vector<NativeCompletionKind> projected_completion;
+        // the input index it is delivered on. So many of them are delivered.
         std::size_t projected_cursor = 0;
     };
 
@@ -1734,6 +1856,7 @@ private:
     // written down of a quiet bar (Stretch::prove).
     enum class Walk : std::uint8_t {
         Whole,
+        Alone,       // at an opening that only the orders hear of (walk_alone)
         ToRest,      // up to the first of its prices from which on nothing can happen
         ToOpening,   // up to the program's call at the opening, which is running already
         FromOpening, // on from there, when the program is back
@@ -1792,7 +1915,7 @@ private:
                               const RunFailureArgs& args = {}) const;
     [[gnu::cold]] void render_exception(NativeStrategyHost& engine, const std::exception& error) const;
     [[gnu::cold]] void render_unclassified(NativeStrategyHost& engine, const char* text) const;
-    void clear_rendered(BacktestEngine& engine) const noexcept;
+    void clear_rendered(NativeStrategyHost& engine) const noexcept;
     // The code, canonical arguments and text last rendered: presentation
     // state beside last_error_, never hashed and never read by a decision.
     struct RunFailureRecord : private detail::TextOwner {
@@ -1898,6 +2021,7 @@ private:
             || interval.next_period_open_ms != stamp
             || interval.next_input_open_ms != stamp) return interval;
         if (has_undetected_timeframe()) return std::nullopt;
+        if (const auto early = early_input_at(stamp)) return early;
         const auto resolved = native_calendar::interval_containing(
             calendar_, input_tf_, day_label_origin(stamp), calendar_memo_);
         // A raw out-of-session label has no positive completion span. Leave
@@ -1915,6 +2039,8 @@ private:
         std::int64_t timestamp) const;
     std::optional<native_calendar::NativeInterval> script_interval_resolved(
         std::int64_t timestamp) const;
+    // Keeps to the instants around `at` that no label of day_labels_ stands for.
+    void end_at_labels(std::int64_t at, native_calendar::IntervalStretch& answer) const;
     // Where a program's input is a day, a week or a month: `slot`, the calendar's own
     // for an input or a print at `at`, opens on the evening that trades before a
     // Monday (native_calendar::open_with_input). True until that input is in.
@@ -1923,10 +2049,32 @@ private:
     // (prepare_day_labels, native_execution_consumer.cpp): per bar a stamp
     // labels, the bar's calendar open and that stamp, ascending in both. A bar of
     // several days made from smaller ones has a label when its first days do not
-    // trade. Empty -- every label the calendar's -- in every other run. Derived
+    // trade, and a bar made from smaller ones when its first day begins on a later
+    // evening than the hours say. Empty -- every label the calendar's -- in every other run. Derived
     // from the bars at begin and as a live bar opens, never folded, as the feed
     // store's own period stamps are not.
     DayLabels day_labels_;
+    // The chart's bars that opened with trading on a day off that the run lists, and those of
+    // several dates that end with such days: when each one opens and when the next one does
+    // (native_calendar::early_days). A backtest reads the openings from its bars at the begin,
+    // a live run also from the first bar or trade of such a day. Empty in every other run.
+    // Derived, never folded.
+    native_calendar::EarlyDays early_days_;
+    std::optional<native_calendar::NativeInterval> early_day_at(std::int64_t at) const {
+        if (early_days_.empty() || script_period_.source) return std::nullopt;
+        return native_calendar::early_day(calendar_, script_tf_, input_tf_, early_days_, at, calendar_memo_);
+    }
+    // Whether one of them opens there. It shows that time by itself, and the calendar's bar that a label
+    // would give the same time is none of the chart's.
+    bool early_day_opens(std::int64_t at) const {
+        const auto day = early_day_at(at);
+        return day && day->open_ms == at;
+    }
+    // Takes such labels out.
+    void drop_early_labels(DayLabels& labels) const;
+    // The same for an input as long as the chart's bars. The time of its first trade says that
+    // it opens so, and the time of a week's or a month's own bar does, too.
+    std::optional<native_calendar::NativeInterval> early_input_at(std::int64_t at) const;
     struct ScriptPeriod {
         std::shared_ptr<TimeframeAggregator::PeriodSource> source;
         std::int64_t first_ms = 0;
@@ -1934,6 +2082,9 @@ private:
         std::uint64_t digest = 0;
     } script_period_;
     bool batch_script_tail_ = false;
+    // Whether early_days_ has the dates that the hours leave out (join_nights, set_trading_days). A
+    // live run looks for them in its bars then.
+    bool left_out_dates_ = false;
     int batch_inputs_ = -1;  // every one that was handed in
     int batch_inputs(int n) const noexcept { return batch_inputs_ < 0 ? n : std::min(n, batch_inputs_); }
     void prepare_day_labels(const NativeStrategyHost& engine, const Bar* input_bars, int n_input);
@@ -1985,9 +2136,10 @@ private:
     // Where a run that folds its metrics bar by bar has stopped if it ends inside this input.
     static void note_stop(NativeStrategyHost& engine, int input) noexcept;
     // Quiet bars that nobody has asked about, one behind the other. On each of them the
-    // program gets its call and the curve its point. What else a bar leaves follows from the
-    // last of them and from how many there were: it is owed, and written down once, before
-    // somebody looks or when their run ends.
+    // program gets its call. What else a bar leaves follows from the last of them and from how
+    // many there were: it is owed, and written down once, before somebody looks or when their
+    // run ends. The curve gets its points in one go as well, and a program that reads it in its
+    // call finds those of the bars before. Without points the run's extremes take the closes so.
     struct Stretch;
     class WalkScope {
     public:
@@ -2035,7 +2187,7 @@ private:
     }
     // Such a host can also append directly during its callback. Its last point stays editable,
     // and completed batches are sealed.
-    void seal_own_rows(BacktestEngine& engine) {
+    void seal_own_rows(NativeStrategyHost& engine) {
         auto& rows = row_stores();
         if (engine.equity_curve_.capacity() <= rows.equity.capacity(rows.bytes)) return;
         rows.equity.trim(engine.equity_curve_.points_, rows.bytes, engine.report_scratch_directory(),
@@ -2044,8 +2196,8 @@ private:
     // Is that bar a quiet one, whatever the program did at the last? On a yes the closes that
     // wait for their lots have met them, as at its opening, so it has to go by. `band` holds the
     // bars behind it that are quiet as well, and the next question needs less with it. On a no
-    // nothing else has changed.
-    bool begin_stretch(NativeStrategyHost& engine, const Bar& bar, QuietBand& band);
+    // nothing else has changed. `logged`: each price has a row in the run's log.
+    bool begin_stretch(NativeStrategyHost& engine, const Bar& bar, bool logged, QuietBand& band);
     // Goes on from bar `i` up to the last one of this part of the day, and leaves it there. The
     // quiet bars go by, the others are walked. False if the run is over.
     bool pass_stretch(NativeStrategyHost& engine, const Bar* bars, int n, int& i);
@@ -2060,6 +2212,18 @@ private:
     // The next bar isn't quiet. It is walked up to the price from which on it is, or to its end.
     // True if its rest goes by with the bars behind it.
     bool walk_bar(Stretch&);
+    // It is accepted for that, for whoever asks on the way.
+    void accept_bar(Stretch&);
+    // Can nobody be called on the way but the orders? So it is where the program has none of the
+    // hooks that come there and calculates at the close alone. The account asks for nothing but the
+    // price either, unless a list has other rates or it looks where a step ends
+    // (NativeOrderRules::fills_told_at_next_price), and no price of the bar reaches a limit of the
+    // run. Then the bar is accepted by what is written down of its rest (walk_alone).
+    bool plays_alone(const NativeStrategyHost& engine, const Bar& bar) const;
+    // The same from inside the loop, behind a bar with orders alone in its call. That bar and those
+    // before it can leave less behind them: the walk writes the rest anew.
+    bool walk_on(Stretch&);
+    void leave_counts_behind(Stretch&);
     // A bar is accepted, and it makes the script's bar alone.
     void take_in(const Bar&, std::int64_t open, std::int64_t close, int script_index, int input_index);
     // Writes down what the bars owe that are over.
@@ -2073,8 +2237,14 @@ private:
     // for an order; and the prices, which the lots have seen all, the orders and the account the
     // last of. That one gets the number and the time that the first part has left.
     void take_numbers(const Bar& last, std::uint64_t bars, std::size_t over);
+    // With the numbers go the rows of a run that keeps every event, one for each of these prices.
+    void log_prices(const Bar& last, std::uint64_t bars, std::size_t over);
     void take_rest(const Bar& last, std::uint64_t bars, std::size_t over);
+    void count_prices(std::uint64_t bars, std::size_t over);
     void pass_prices(NativeStrategyHost&, double last, std::uint64_t prices, double low, double high);
+    void show_quietly();
+    // And where the orders have a round on the close: those of so many bars, whose calls are over.
+    void pass_rounds(NativeStrategyHost&, const Bar& last, std::uint64_t bars);
     // Brings the bar under way up to the program's call.
     void stand_at_call(Stretch&);
     // What the bars up to there leave behind the last point of the curve.
@@ -2117,11 +2287,27 @@ private:
                             std::optional<std::int64_t>& calendar_successor);
     bool admit_stream_interval(NativeStrategyHost& engine, const Bar& bar,
                                std::optional<std::int64_t> calendar_successor);
-    // `script_slot`: the script interval at the input's open, if it is known.
+    // `script_slot`: the script interval at the input's open, if it is known. `next`: the open of
+    // the next input, where a trade has begun that one already.
     bool contribute_input(NativeStrategyHost& engine, const Bar& bar,
                           const native_calendar::NativeInterval& interval,
                           int index, InputContribution kind,
-                          const native_calendar::NativeInterval* script_slot = nullptr);
+                          const native_calendar::NativeInterval* script_slot = nullptr,
+                          std::optional<std::int64_t> next = std::nullopt);
+    // Behind the close of a date's own hours an input can come whose script bar has been calculated
+    // already. It lies in none. The history of the inputs, the hook and the series have it as ever.
+    bool pass_input(NativeStrategyHost& engine, const Bar& bar,
+                    const native_calendar::NativeInterval& interval, int index);
+    // A run over all bars at once has such an input in its script bar. So a warning names the first
+    // one, or the first print of that kind, by its time `at`. The list of warnings keeps no second one.
+    void name_passed_input(std::int64_t at) noexcept;
+    // Whether trades are making such an input.
+    bool forms_late() const noexcept {
+        if (!has_forming_ || !calendar_memo_.has_own_hours()) return false;
+        native_calendar::NativeInterval slot;
+        slot.open_ms = forming_.timestamp;
+        return script_index_for_input(slot) < next_script_index_;
+    }
     // What an input leaves behind that its script bar, if it closed one, has done with.
     bool count_input(NativeStrategyHost& engine, const Bar& bar, int index, bool quiet);
     // Declared higher-timeframe series. Every one of these is a no-op for a
@@ -2208,8 +2394,10 @@ private:
                              const native_calendar::NativeInterval& input,
                              std::optional<std::int64_t> print) const;
     // The same for the bar that is still open and its last input. Without
-    // `listed_days` the hours alone decide.
-    bool final_script_session_closed(bool listed_days = true) const noexcept;
+    // `listed_days` the hours alone decide. `stamp`: of the last row, which can
+    // reach behind its slot (ended_with_row).
+    bool final_script_session_closed(bool listed_days = true,
+                                     std::optional<std::int64_t> stamp = std::nullopt) const noexcept;
     // Whether the chart bar that holds a run's last input is calculated.
     bool last_script_runs(const native_calendar::NativeInterval& script,
                           const native_calendar::NativeInterval& input, std::int64_t stamp) const;
@@ -2236,6 +2424,14 @@ private:
     // succeeded.
     bool complete_selected_preroll_horizon(NativeStrategyHost& engine);
     void deliver_confirmed_script(NativeStrategyHost& engine, const Bar& bar, const NativeCoordinate& base);
+    // Its end behind the last price: the calculation at `close_ms`, the point of the curve and the
+    // journal's rows.
+    void close_confirmed(NativeStrategyHost& engine, const Bar& bar, const NativeCoordinate& base,
+                         std::int64_t close_ms);
+    // The end of the way to one of its prices behind the opening.
+    NativeDriverPoint end_of_way(const NativeCoordinate& base, const order_machine::Machine::Prints&,
+                                 std::size_t i, std::uint64_t ordinal, bool high_first,
+                                 std::int64_t open_ms, std::int64_t close_ms) const;
     void deliver_intrabar_script(NativeStrategyHost& engine, const Bar& bar,
                                  const NativeCoordinate& base);
     void deliver_aggregate_calculation(NativeStrategyHost& engine, const Bar& bar,
@@ -2354,9 +2550,13 @@ private:
     void settle_report_digest() const;
     // `goes_on`: this point and the last one lie in a stretch.
     bool keep_plain_point(detail::ReportDigest& digest, std::size_t deferred, bool goes_on) const noexcept;
+    bool keep_limits(detail::ReportDigest& digest) const noexcept;
     bool keep_orders_as_they_are(detail::ReportDigest& digest) const noexcept;
     void record_report_point(NativeStrategyHost& engine, int64_t report_ts,
                              NativeStrategyHost::ClosingValue close, bool counts = true) const;
+    // The same for a point that is one more row of the list and nothing else. False if it isn't.
+    bool adds_plain_point(NativeStrategyHost& engine, int64_t report_ts,
+                          NativeStrategyHost::ClosingValue close) const;
     void record_open_position_report_rows(NativeStrategyHost& engine) const;
     template<class Reserve, class Visit>
     bool merge_events_after(uint64_t after_ordinal, Reserve reserve, Visit visit) const;
@@ -2366,10 +2566,27 @@ private:
     struct LivePrice;
     struct BarPath;
     struct BarEnd;
+    // The next bar of a stretch, walked for the orders alone (plays_alone). Of what a hook could
+    // read there nothing is written. True if the stretch takes its rest. If not, the bar has gone
+    // to its end, or the run is over.
+    bool walk_alone(Stretch&, const NativeCoordinate& place);
+    // Its way behind the opening, where something waits for one of the other prices. True as above.
+    bool walk_corners(Stretch&, BarPath&, const NativeDriverPoint& opening);
+    // Somebody comes after all. All is then as if it had been written at the opening.
+    [[gnu::cold]] void make_up_opening(const Bar&, const NativeDriverPoint& opening);
+    // So it is for a limit of the run that a fill at the opening has reached: its stop and its close
+    // show where they come. From here on the bar is walked like any other.
+    [[gnu::cold]] void hear_opening(const NativeCoordinate& at);
+    // The calculation of such a bar, like every other.
+    [[gnu::cold]] void end_alone(NativeStrategyHost&, const Bar&, const NativeCoordinate& place,
+                                 const NativeDriverPoint& opening);
     // The account's look at a halt, or without one at the last fill's price.
-    // What it has to sell it sells there at once, unless its orders wait. True if it had to. Behind
-    // a live price the walk has looked for those that wait, and the program only hears of the limits.
-    bool look_at_point(NativeStrategyHost&, const NativeDriverPoint* halt);
+    // What it has to sell it sells there at once, unless its orders wait. True if it had to. Behind a
+    // live price, and where a step ends (NativeOrderRules::fills_told_at_next_price), the walk has
+    // looked for those that wait, and the program only hears of the limits.
+    inline bool look_at_point(NativeStrategyHost&, const NativeDriverPoint* halt);
+    // The same for an account that has to look at its money, or whose orders wait.
+    bool look_for_sale(NativeStrategyHost&, const NativeDriverPoint* halt, double price);
     // The order of the account that waits has its turn here, where no other has one. The answer is
     // trade_call's, or nothing if none waits.
     std::optional<bool> trade_waiting(NativeStrategyHost&, const NativeDriverPoint&, double price);
@@ -2379,8 +2596,9 @@ private:
     // The same at the close of a made bar. There the account looks once more at once, unless the
     // program has refused that order.
     void look_behind_calculation(NativeStrategyHost&, const NativeDriverPoint& round);
-    // The end of a bar that single trades have made is one more price for that order. It trades there
-    // ahead of the closing calculation, and the account looks behind it. False: the run has failed.
+    // The end of a bar that single trades have made is one more price for the account. Its order that
+    // waits trades there ahead of the closing calculation. Then it looks, also where none waits: an
+    // order can have traded behind its look at the last trade. False: the run has failed.
     bool end_live_bar(NativeStrategyHost&, const NativeCoordinate& calculation, double price);
     // The run's limits at the same place. A run that also closes does so here, at this price, before
     // anything else can trade, unless its close waits for its turn. True if it closed: the program
@@ -2401,13 +2619,13 @@ private:
                     const NativeOrderLink::AccountOrder& sale);
     // An order as it was looked up. It holds until the next step of the journal.
     using HeldOrder = std::shared_ptr<const native_order::LiveRequest>;
-    HeldOrder look_up_order(const native_order::RequestHandle&);
+    inline HeldOrder look_up_order(const native_order::RequestHandle&);
     // Binds a close that has just met its lots to them. True if the order still stands: `row`
     // is then the order as it is. A caller that has just looked the order up hands
     // it over in `row`, any other an empty one. `ended`: none of its lots is held, so the
     // machine has ended this close, and its request ends here.
-    bool evaluate_turn(NativeStrategyHost&, const native_order::RequestHandle&,
-                       const native_order::EvaluationContext&, HeldOrder& row, bool ended = false);
+    inline bool evaluate_turn(NativeStrategyHost&, const native_order::RequestHandle&,
+                              const native_order::EvaluationContext&, HeldOrder& row, bool ended = false);
     // Who records the turns at one price, or on the way to it.
     struct Turns;
     void begin_turns(Turns&); // ahead of the first of them
@@ -2421,6 +2639,24 @@ private:
     // The account's order has its turn among them. Only now is it sent, and it trades at once,
     // beside the round. The answer is trade_call's.
     bool receive_call(Turns&, const order_machine::Order&, double price);
+public:
+    // Behind a calculation on the way of a bar that a front end walks. The word to stop is heard
+    // there, as behind a calculation of the driver, and a failure in it ends the way as well.
+    void check_calculation(NativeStrategyHost& engine) {
+        if (!check_abort(engine, NativeFailureOperation::Callback,
+                         current_frame_.context().coordinate.ordinal)) end_round(engine);
+    }
+    // Tells the program something in the middle of a step of the order machine. It can read there, and
+    // its commands are refused as in the middle of a turn.
+    template<class Tell> void tell_inside_step(const Tell& tell) {
+        struct Seal {
+            bool& shut;
+            const bool before;
+            ~Seal() { shut = before; }
+        } seal{consuming_request_, std::exchange(consuming_request_, true)};
+        tell();
+    }
+private:
     // A failure in a turn or in what the program hears of it ends the round.
     void check_turn(const NativeStrategyHost& engine) const {
         if (failed()) end_round(engine);
@@ -2459,6 +2695,10 @@ private:
     // farther than the calculation.
     bool close_bar(NativeStrategyHost&, const Bar&, const NativeCoordinate& calculation,
                    int64_t time, int64_t price_time, NativePathPhase = NativePathPhase::Close);
+    // Does the run ask for that round?
+    bool trades_on_close() const {
+        return spec_ptr()->close_execution == NativeCloseExecution::AfterCalculation;
+    }
     // Four prices, or the last of them, that meet no order. None is walked; what
     // they leave together is kept once, at the last of them.
     struct QuietPiece {
@@ -2488,6 +2728,10 @@ private:
     // Nothing can happen on the way behind this price, which was walked. In a stretch the rest of
     // the bar is owed like the bars behind it. False if it has to be written down at once.
     bool leave_rest(NativeStrategyHost&, const NativeDriverPoint& from, const QuietPiece&);
+    // The same where nothing waits for a price behind this one, so that quiet_piece has nothing to
+    // work out. False if something waits, or if somebody else looks at each price.
+    bool leave_open_rest(NativeStrategyHost&, const NativeDriverPoint& from, std::int64_t last_ms,
+                         std::size_t walked, const order_machine::Machine::Prints&);
     // The closes that wait for their lots meet them at the first price of a quiet way.
     void meet_lots(NativeStrategyHost&, const NativeDriverPoint& opening);
     // The same if the position is enough for all of them. False if it isn't: then nothing has
@@ -2500,7 +2744,8 @@ private:
                   std::optional<bool> print, const PrintAt& print_at);
     // Behind the orders of a price its look, that of the lots and the trails that it has moved.
     // Its end behind that is the account's look (finish_fill_print).
-    inline void leave_price(NativeStrategyHost& engine, const NativeDriverPoint& point, double fx);
+    inline void leave_price(NativeStrategyHost& engine, const NativeDriverPoint& point, double fx,
+                            bool lots_look);
     enum class Mark { Look, Fill, OpeningFill };
     void observe_halt(NativeStrategyHost& engine, const NativeDriverPoint& point) const;
     void apply_excursion(NativeStrategyHost& engine, double price, Mark kind = Mark::Look);
@@ -2514,6 +2759,9 @@ private:
             && ((clock_.input.holds(open_ms) && clock_.script.holds(open_ms))
                 || uses_raw_label_partition());
     }
+    // What a callback on the way of a bar finds of it but for the place. `passes`: nobody has a call
+    // at its opening. `opened`: the program has had it.
+    void set_labels(const Bar&, std::int64_t open_ms, bool passes, bool opened);
     // What a callback at the opening finds as its context.
     void set_opening_context(const NativeDriverPoint& point);
     // All of these answer with the number of the last call of the opening's own hook.
@@ -2559,6 +2807,7 @@ private:
     void set_point_context(NativeStrategyHost& engine, const NativeCurrentPointView& point);
     // The same at the fill of a notice.
     void set_fill_context(NativeStrategyHost& engine, const AppliedNotification& notice);
+    void move_fill_context(const NativeCoordinate& to, std::int64_t floor_ms);
     NativeCurrentPointView point_frame_view(const NativeDriverPoint& point) const;
     const Bar& calculating_bar(const NativeStrategyHost& engine) const noexcept;
     NativeCalculationTrigger calculation_trigger() const noexcept {
@@ -2636,7 +2885,9 @@ private:
     native_order::CommandContext make_command_context(
             const NativeStrategyHost&, const native_order::Request&, native_order::CommandSurface,
             CommandOpeningObservations&, std::optional<NativeOrderLink::Quote>&, std::uint64_t replaced = 0) const;
-    inline double decision_rate(std::int64_t at) const;
+    // The account's rate at a price, and that of a moment.
+    inline double decision_rate(const NativeCoordinate& at) const;
+    double decision_rate(std::int64_t at) const;
     bool submit_account_order(NativeStrategyHost&, const native_order::Request&,
                               const NativeCoordinate&, native_order::RequestHandle&,
                               native_order::RequestOrigin);
@@ -2668,7 +2919,7 @@ private:
         double position_before, double position_after);
     // The generic risk limits. Every one of these is inert for a spec that
     // leaves `risk` unset, which is every source-projected spec.
-    const NativeRiskLimits* risk_limits() const noexcept {
+    [[gnu::always_inline]] const NativeRiskLimits* risk_limits() const noexcept {
         const auto* spec = spec_ptr();
         return spec && spec->risk ? &*spec->risk : nullptr;
     }
@@ -2710,13 +2961,8 @@ private:
     // What every install does once the core has committed: the committed
     // events noted, the timeline caught up.
     void note_install(const native_order::EventRange& events) noexcept;
-    // Books a fill that has traded and is settled. It fails the run if the
-    // settlement has booked something else than the turn has named.
-    bool apply_execution(NativeStrategyHost& engine, HeldOrder& order,
-                         const native_order::WorkingRequestCore::FillProposal& proposal,
-                         const native_order::CommittedExecutionFacts& facts, uint64_t ordinal);
-    void place_installed(NativeStrategyHost&, const native_order::RequestHandle&,
-                         std::uint64_t previous, std::optional<NativeOrderLink::Quote>&& quoted);
+    void place_installed(NativeStrategyHost&, const native_order::RequestHandle&, std::uint64_t previous,
+                         std::optional<NativeOrderLink::Quote>&& quoted, bool goes_on = false);
     // A trail counts the price of its call in this run. If that price starts it, the journal
     // hears of the start here, at a point of its own.
     void start_trail(NativeStrategyHost&, const native_order::RequestHandle&);
@@ -2727,6 +2973,11 @@ private:
     std::size_t withdraw_others(NativeStrategyHost&, const NativeOrderLink::Queue::Wanted&);
     template<class Change>
     inline void queue_installed(NativeStrategyHost&, Change);
+    // The journal's side of a new order at market for itself (native_matching::alone_at_market).
+    // Answers the number of its event, or 0 if the long way has the call. `steps` is its size in
+    // the queue, 0 for a close of everything.
+    inline std::uint64_t submit_alone(NativeStrategyHost&, const native_order::Request&,
+                                      native_order::CommandSurface, NativeOrderLink::Steps& steps);
     // The journal's side of a replace that only moves a price. Answers the number of its event,
     // or 0 if it is no such call. `row` is where the order stood among the living ones.
     inline std::uint64_t move_request(
@@ -2784,6 +3035,7 @@ private:
     native_order::TriggerState trail_moved(const native_order::LiveRequest& live,
                                            std::size_t likely) const;
     void record_driver(const NativeDriverPoint& point);
+    void keep_row(const NativeDriverPoint& point);
     // V19-B: the run's event retention (Window without a spec), and the
     // retirement itself: the acknowledged -- or, for a host that never
     // acknowledged, every -- journal event at or below the ordinal of the
@@ -2904,9 +3156,12 @@ private:
     [[gnu::cold]] void present_refusal(NativeStrategyHost& engine, const char* text,
                                        RunFailureCode code = RunFailureCode::engine_invariant,
                                        const RunFailureArgs& args = {});
-    bool finalize_elapsed_input(NativeStrategyHost& engine, int64_t through_ms);
+    // Ends the inputs that are over at `through_ms`: a time that was told, or the open of the input
+    // that a `trade` begins.
+    bool finalize_elapsed_input(NativeStrategyHost& engine, int64_t through_ms, bool trade = false);
     bool deliver_quiet_input(NativeStrategyHost& engine,
-                             const native_calendar::NativeInterval& interval);
+                             const native_calendar::NativeInterval& interval,
+                             std::optional<int64_t> next);
     // Calculates the chart's bar once its trading is over at `told`, whether a bar, a time or
     // the end of the run tells it (`ends_run`: nothing comes behind it).
     bool end_traded_bar(NativeStrategyHost& engine, int64_t told, NativeCompletionKind kind,
@@ -2916,7 +3171,8 @@ private:
     bool print_due(const NativeStrategyHost& engine, int64_t bar_open, int64_t end) const;
     bool finalize_observed_tick_slot(NativeStrategyHost& engine,
                                      const native_calendar::NativeInterval& interval,
-                                     NativeCompletionKind kind);
+                                     NativeCompletionKind kind,
+                                     std::optional<int64_t> next = std::nullopt);
     void note_committed_events(const native_order::EventRange& events) noexcept;
     void note_numbers() noexcept; // the same for a step that leaves no receipt
     void note_cohort_receipts() noexcept;
@@ -2925,9 +3181,9 @@ private:
     void advance_closed_rows_prefix(const TradeLedger& rows) const;
     void verify_closed_rows(const NativeStrategyHost& engine) const;
     void rewind_closed_rows(std::size_t first) const;
-    void write_streamed_trade(const BacktestEngine& engine, std::size_t global,
+    void write_streamed_trade(const NativeStrategyHost& engine, std::size_t global,
                                const TradeC& row) const;
-    void fill_streamed_report(const BacktestEngine& engine, ReportC* out) const;
+    void fill_streamed_report(const NativeStrategyHost& engine, ReportC* out) const;
     uint64_t spec_digest(const NativeRunSpec& spec, uint64_t run_base) const noexcept;
     std::optional<std::uint64_t> past_listed_days(const NativeRunSpec& spec) const;
     void forget_spec_digests() const noexcept;
@@ -2949,6 +3205,23 @@ private:
     bool running_tolerant_labels_ = false;
     bool running_raw_labels_ = false;
     void cache_running_policy() noexcept;
+    // What a fill has to ask of this run beside its own order, taken with the running spec: a
+    // bit for each hook that the host has (bit_of), and these. The run's settings stand still.
+    // The host can still say that it has a hook or has none.
+    enum FillAsks : std::uint32_t {
+        OwnsExcursions = 1U << 16,
+        KeepsAccount = 1U << 17, // a row of the account for each fill
+        HasLimits = 1U << 18,
+        LooksReported = 1U << 19,
+        CalculatesOnFills = 1U << 20,
+        HasTolerance = 1U << 21 // NativeRunSpec::quantity_tolerance
+    };
+    std::uint32_t fill_asks_ = 0;
+    std::uint32_t asks_of_fills() const noexcept;
+    // Does anybody wait for the notice of a fill?
+    bool hears_fills() const noexcept {
+        return fill_asks_ & (HasLimits | CalculatesOnFills | bit_of(HostHook::Applied));
+    }
     // Physical settings only. Each attempt snapshots before any host provider
     // can construct a run store; an idle replacement leaves that copy intact.
     // Layout 27 reserved three copies of the policy through ledger_cache_max_bytes.
@@ -3003,6 +3276,8 @@ private:
         detail::ScratchArray<std::optional<NativeInstrumentFeedView>> descriptors;
         detail::ScratchArray<const NativeInstrumentFeedView*> slots;
         DayLabels chart_labels;
+        const SessionDates* trading_days = nullptr;  // the host's list of all of them, or null
+        bool days_across_bars = false;  // and whether one of them begins in the bar before its own
         // Ordered chart bars with no contributing input. Derived from the
         // host's recorded series; they never enter the lower feed.
         std::vector<Bar> chart_only;
@@ -3035,14 +3310,19 @@ private:
     Walk walk_ = Walk::Whole;
     FrameSlot current_frame_;
     const NativeCurrentPointView* published_point_ = nullptr; // borrowed during CalculationScope
+    // The price at which the program hears of the fills of a step, for as long as it does (BarPath).
+    const NativeDriverPoint* heard_at_ = nullptr;
     std::vector<AppliedNotification> applied_notifications_;
     std::size_t notification_head_ = 0;
+    // The last fill of this price has waited for nobody. It stands in `passed_fill_` alone, for
+    // the end of the price.
+    bool fill_passed_ = false;
     bool processing_input_ = false;
     InputMode input_mode_ = InputMode::Unselected;
     // The caller's last word was a time, and no input has come since.
     bool time_said_ = false;
-    // How late it is, where that is earlier than the decision floor: a chart bar that ends with
-    // its trading is calculated at its nominal end, as in a batch, and the floor lies there.
+    // How late it is, where that is earlier than the decision floor: an input or a chart bar that
+    // the close cuts short counts until its nominal end, as in a batch, and the floor lies there.
     std::optional<int64_t> told_ms_;
     int next_interval_index_ = 0;
     int next_script_index_ = 0;
@@ -3087,6 +3367,35 @@ private:
     const Bar* begin_bars_ = nullptr;
     int begin_n_ = 0;
     bool begin_is_stream_ = false, run_is_stream_ = false;  // run_is_stream_ lasts the whole run
+    // From date_rows: the timeframe of the rows that it reads, and these where a stamp has moved.
+    CalendarPeriod dated_unit_ = CalendarPeriod::NONE;
+    std::vector<Bar> dated_rows_;
+    // And the rows that the hours hold, where others are left out, or have joined the row before them.
+    detail::ScratchArray<Bar> kept_rows_;
+    // Reads `count` rows from now on, which `write` puts into a list of the run's own.
+    template<class Write> void read_own_rows(std::size_t count, Write write);
+    void join_rows_behind_close(const SymInfo&, const native_calendar::Timeframe& input);
+    void keep_rows_in_hours(const SymInfo&, const SessionDates& trading_days,
+                            const native_calendar::SessionCalendar& hours, std::int64_t seconds,
+                            bool closing_prints);
+    void count_left_out(NativeStrategyHost&, const NativeBeginArgs& given) noexcept;
+    bool beside_hours(const NativeStrategyHost&, const native_calendar::NativeInterval& slot, std::int64_t at);
+    void note_inside(std::int64_t at);
+    bool in_evening_off(const SymInfo&, std::int64_t at) const;
+    bool hours_alone_ = false;  // the chart holds the trading in the hours alone
+    // The newest date on which a live run has traded inside them, at first that of the last row of its
+    // history: when the hours open there, in minutes since 1970. A later date has not traded in its hours yet.
+    std::int32_t inside_day_ = std::numeric_limits<std::int32_t>::min();
+    std::optional<std::int64_t> inside_ms() const noexcept {
+        if (inside_day_ == std::numeric_limits<std::int32_t>::min()) return std::nullopt;
+        return inside_day_ * std::int64_t{60'000};
+    }
+    // Up to here every later trade lies inside them, as the last question about one has said.
+    std::int64_t inside_until_ = std::numeric_limits<std::int64_t>::min();
+    std::size_t left_out_ = 0;
+    // The whole history of a run that is loaded, while its start has one row of it.
+    const Bar* load_bars_ = nullptr;
+    int load_n_ = 0;
     // The input array pump_batch is consuming, borrowed for that call alone:
     // the bars a script bar's session-day facts read before and after it
     // (present_session_day). Input, not state, like the subscription view.
@@ -3355,7 +3664,7 @@ public:
     // unless its current consumer holds positive open evidence, so a copy, which
     // loses the consumer, reads closed and never reopens as OFF. Query and
     // report-control eligibility only; no hash folds it.
-    static bool selected_query_closed(const BacktestEngine& engine) noexcept;
+    static bool selected_query_closed(const NativeStrategyHost& engine) noexcept;
 
     // The reentry barrier of a report read, asked by NativeStrategyHost::fill_report
     // BEFORE its rows_are_current gate. A report read from inside a capture or
@@ -3366,7 +3675,7 @@ public:
     // copied value. It reads the slot's pointer in place, allocates nothing and
     // never creates a consumer. The observation getter is not a report read and
     // stays allowed inside the dispatch.
-    static bool refuse_report_in_dispatch(const BacktestEngine& engine,
+    static bool refuse_report_in_dispatch(const NativeStrategyHost& engine,
                                           ReportC* out) noexcept;
 
     // The report router, asked by NativeStrategyHost::fill_report right after its
@@ -3387,14 +3696,14 @@ public:
     // the capture. The slot is read in place and no consumer is created; a
     // copied value, which lost its consumer, reads empty. All array storage
     // returned without a sink remains independently owned by the caller.
-    static bool fill_selected_report(const BacktestEngine& engine, ReportC* out);
+    static bool fill_selected_report(const NativeStrategyHost& engine, ReportC* out);
     // Borrow the captured open-lot view for T emission. Closed rows stay in
     // the ledger; the returned storage is never attached to a caller's report.
-    static bool report_sink_open_trades(const BacktestEngine& engine,
+    static bool report_sink_open_trades(const NativeStrategyHost& engine,
                                         const TradeC*& rows, int& count) noexcept;
     // Final completed-bar boundary, before a success trailer commits the sink.
     // True means the invocation was aborted and the writer was abandoned.
-    static bool abort_before_sink_trailer(BacktestEngine& engine);
+    static bool abort_before_sink_trailer(NativeStrategyHost& engine);
 
     // The private bridges behind the four C accessors of
     // pineforge/execution_observer.h and pineforge/selected_window.h. The free
@@ -3425,13 +3734,13 @@ public:
     // refusal changes nothing: the first cause, the run failure record and the
     // slot's provenance included. A null descriptor with no consumer bound is
     // accepted without allocating one. No exception leaves any of them.
-    static int set_execution_observer_v1(BacktestEngine* engine,
+    static int set_execution_observer_v1(NativeStrategyHost* engine,
                                          const pf_execution_observer_v1* observer) noexcept;
-    static int execution_observation_v1(const BacktestEngine* engine,
+    static int execution_observation_v1(const NativeStrategyHost* engine,
                                         pf_execution_observation_v1* out) noexcept;
-    static int set_selected_window_v1(BacktestEngine* engine,
+    static int set_selected_window_v1(NativeStrategyHost* engine,
                                       const pf_selected_window_config_v1* config) noexcept;
-    static int selected_window_counts_v1(const BacktestEngine* engine,
+    static int selected_window_counts_v1(const NativeStrategyHost* engine,
                                          pf_selected_window_counts_v1* out) noexcept;
 
     // The source adapter's read of the selected window, never a C export: the
@@ -3442,12 +3751,12 @@ public:
     // answering true; a null `out`, no consumer or an unset configuration
     // answers false and leaves *out alone. No allocation, callback, mint,
     // validation or mutation, and a true answer does not make a run admitted.
-    static bool selected_window_pending(const BacktestEngine& engine,
+    static bool selected_window_pending(const NativeStrategyHost& engine,
                                         pf_selected_window_config_v1* out) noexcept;
-    static bool observer_registered(const BacktestEngine& engine) noexcept;
+    static bool observer_registered(const NativeStrategyHost& engine) noexcept;
     // Here in the class because every bar of a script asks it, and few runs have
     // a window.
-    static bool selected_window_admitted(const BacktestEngine& engine,
+    static bool selected_window_admitted(const NativeStrategyHost& engine,
                                          pf_selected_window_config_v1* out) noexcept {
         const auto* consumer =
             static_cast<const NativeExecutionConsumer*>(engine.execution_consumer_slot_.ptr.get());
@@ -3459,7 +3768,7 @@ public:
 
     // Pending or admitted selected/observer capture needs a sink for non-FULL
     // reports until an exact omitted-sequence adapter exists. Reads only.
-    static bool report_capture_needs_sink(const BacktestEngine& engine,
+    static bool report_capture_needs_sink(const NativeStrategyHost& engine,
                                           bool include_pending = true) noexcept;
 
     // Frees the presentation capture (drop_presentation).
@@ -3501,7 +3810,7 @@ private:
     // Their count M must equal the native window script
     // count, and a position, fill or account change before T is a failure, never
     // filtered out; each is a coded engine_invariant thrown before the hook.
-    void capture_presentation(BacktestEngine& engine);
+    void capture_presentation(NativeStrategyHost& engine);
     // Frees and zeroes the capture and its metric equity length and closes both
     // flags. The destructor calls it, and the selected lifecycle will at
     // admission, so a new generation never inherits an old capture.
@@ -3538,7 +3847,7 @@ private:
     // stored), answering -4 if that allocation throws; without it the gate
     // answers 0 and leaves *out null, so a clear of nothing allocates nothing.
     // On 0 a nonnull *out is the consumer to write. Nothing is written here.
-    static int gate_selected_setter(BacktestEngine* engine, bool bind_missing,
+    static int gate_selected_setter(NativeStrategyHost* engine, bool bind_missing,
                                     NativeExecutionConsumer** out) noexcept;
     // Whether a setter must refuse as nonquiescent: the consumer is preparing a
     // begin, inside a callback or an input, in an attempt call, running, held
@@ -3629,9 +3938,7 @@ private:
                     c_.input_hooks_->release(c_.host_cleanup_owner_);
                 c_.detach_bar_views();
             }
-            // Behind the end of a run several threads can read it. No reader then has
-            // anything left to write, not even that it was shown an order.
-            if (!c_.running()) c_.requests_.shows();
+            if (!c_.running()) c_.requests_.leave_to_readers();
         }
         EntryExitGuard(const EntryExitGuard&) = delete;
         EntryExitGuard& operator=(const EntryExitGuard&) = delete;
@@ -3705,39 +4012,6 @@ private:
     bool observed_epoch_sealed() const noexcept;
     bool capture_readable() const noexcept;
 
-public:
-    // The named-stream schedule group (native_calc_plan.hpp): the optional
-    // qualified bar-lifecycle key and the calculation schedule derived with it.
-    // Opt-in and per run: the group is engaged from calc_group_enable until the
-    // next run begin, and a consumer that never enables it keeps every
-    // continuation value it had. Enable it at the admitted trace origin, before
-    // the first event of the trace is planned.
-    void calc_group_enable() noexcept;
-    bool calc_group_engaged() const noexcept;
-    // The calculations `events` make a binding with `cadence` perform, derived
-    // from the group's state and this consumer's own calendar. The plan reads
-    // and changes nothing; the apply commits the state a successful plan leaves.
-    // Both answer NotEngaged until the group is enabled for the run.
-    native_calc::Plan calc_schedule_plan(std::uint32_t cadence,
-                                         const native_calc::Event* events,
-                                         std::size_t count, bool want_points) const;
-    native_calc::Plan calc_schedule_apply(std::uint32_t cadence,
-                                          const native_calc::Event* events,
-                                          std::size_t count);
-    // native_continuation_hash's value: continuation_hash() while the group is
-    // not engaged, that identity folded with the group's state once it is.
-    std::uint64_t calc_continuation_hash() const noexcept;
-
-private:
-    struct CalcGroup {
-        CalcGroup() noexcept : state{}, run_generation(0) {}
-
-        native_calc::State state;
-        std::uint64_t run_generation;
-    };
-    std::optional<CalcGroup> calc_group_;
-    bool calc_slot_at(std::int64_t at_ms, native_calc::Slot& slot) const;
-
     // Transport lifetime only, not broker state: the attached host releases
     // its borrowed begin array at the outer public exit. Neither address nor
     // callback identity affects matching or the consumed-prefix hash. They
@@ -3758,18 +4032,18 @@ public:
     // of the sizes in force.
     std::pair<std::size_t, std::size_t> store_sizes() const;
     // What the next run holds outside its stores (memory_plan.cpp).
-    detail::MemoryParts memory_parts(const BacktestEngine& engine, const detail::MemoryRun& run) const;
+    detail::MemoryParts memory_parts(const NativeStrategyHost& engine, const detail::MemoryRun& run) const;
 private:
     // The most that this run holds on the heap for its orders, its lots and their exits, and
     // beside their tables for their names (memory_plan.cpp).
-    detail::LiveMemory::Limits living_limits(const BacktestEngine& engine, int bars) const;
+    detail::LiveMemory::Limits living_limits(const NativeStrategyHost& engine, int bars) const;
     // The names of a run with such a limit: whose they are (null: nobody has a long one),
     // to count them, and to make room for them or end the run.
     order_machine::Machine* named_book() const;
-    void count_names(const BacktestEngine& engine, detail::LiveMemory& living) const;
+    void count_names(const NativeStrategyHost& engine, detail::LiveMemory& living) const;
     void settle_names(NativeStrategyHost& engine, detail::LiveMemory& living);
     // When memory ran out and the names are why: the sentence that says so. Else empty.
-    std::string names_failure(const BacktestEngine& engine, const std::exception& error) const;
+    std::string names_failure(const NativeStrategyHost& engine, const std::exception& error) const;
     // A bar is over: the journal's rows that nobody reads go, and the pages of the work file.
     void leave_bar(NativeStrategyHost& engine) {
         retire_journal();
@@ -3851,7 +4125,7 @@ public:
     // Internal live reader: same stream ownership/reentry gates, with owning
     // array suffixes and runner-owned folds instead of an owning full report.
     static report::LiveReportPatch fill_live_report_patch(
-        const BacktestEngine& engine, LiveReportAccumulator& accumulator,
+        const NativeStrategyHost& engine, LiveReportAccumulator& accumulator,
         std::uint64_t input_index, bool final_input);
     std::size_t spilled_rows() const noexcept { return requests_.spilled_count(); }
 
@@ -3900,6 +4174,9 @@ public:
     native_order::TriggerState trail_now(const native_order::LiveRequest& live,
                                          std::size_t likely = std::string::npos) const;
     std::optional<native_order::TriggerState> trail_now(const native_order::RequestHandle& target) const;
+    // What it has left to execute, as whoever asks sees it. `likely` as above.
+    native_order::RemainingProjection remaining_now(const native_order::LiveRequest& live,
+                                                    std::size_t likely = std::string::npos) const;
     // A child that waits for its parent isn't in the machine's queue yet.
     static bool in_queue(const native_order::LiveRequest& live) noexcept {
         return !std::holds_alternative<native_order::Wait>(live.authority);
@@ -3936,6 +4213,8 @@ private:
     // are still owed. Call-stack state, folded into nothing.
     Stretch* stretch_ = nullptr;
     const NativeCurrentPointView* called_ = nullptr;
+    // As long as `fill_passed_` says so. It is large, so it lies behind all that every bar reads.
+    std::optional<AppliedNotification> passed_fill_;
 };
 
 // Selected-sink presentation borrows only this many final points. The logical
@@ -3982,10 +4261,11 @@ public:
         const void* holder;
     };
 
+    // `trading_days`: the run's list of all of them where it moves a bar (days_across_bars).
     explicit ScriptBucketCursor(const NativeRunSpec&,
         std::shared_ptr<TimeframeAggregator::PeriodSource> source = {},
         std::int64_t first_ms = 0, std::optional<std::int64_t> last_ms = std::nullopt,
-        After after = {});
+        After after = {}, const SessionDates* trading_days = nullptr);
     Flags next(const Bar&);
     void reset();
     std::size_t position() const noexcept { return position_; }
@@ -4012,14 +4292,16 @@ private:
     std::size_t position_ = 0;
     Flags last_{};
     bool several_ = false;  // a chart of several weeks or months
-    // The dates with hours of their own, null where the run has none. Every
-    // walk counts them alike, whichever dates its caller has in force.
+    // The dates with hours of their own and, on a chart of whole days, the days off and the list
+    // of all trading days, null where the run has none. Every walk counts them alike, whichever
+    // dates its caller has in force. A day off that trades is noted as the walk comes to it.
     struct OwnHours {
         SymInfo symbol;
+        const SessionDates* trading_days = nullptr;
         std::optional<native_calendar::SessionCalendar> calendar;
         internal::EarlyOpenings kept;
     };
-    std::shared_ptr<const OwnHours> own_hours_;
+    std::shared_ptr<OwnHours> own_hours_;
 };
 
 }  // inline namespace engine_script_run_v23

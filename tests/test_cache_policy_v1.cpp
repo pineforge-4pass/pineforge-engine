@@ -671,6 +671,12 @@ void module_constructors() {
     }
     const auto page_bytes = detail::WindowValues<double>::kChunk * sizeof(double);
     const auto line = detail::ReadThroughCache::line_bytes(page_bytes);
+    // The name of the folder for scratch files counts as well, where it is too long for the string itself.
+    std::string refusal;
+    int error = 0;
+    OwnedStorage folder;
+    observe_owned_storage(folder, detail::resolve_scratch_directory({}, refusal, error));
+    const auto named = folder.usage().resident_payload_bytes;
     std::array<double, kCachePolicyModuleValues> reference{};
     bool have_reference = false;
     for (const auto capacity : {line * 3, std::size_t(0), line - 1, line,
@@ -702,7 +708,7 @@ void module_constructors() {
             const auto pages = capacity / line;
             CHECK(observation.read_cache_payload_bytes == pages * page_bytes);
             CHECK(observation.read_cache_metadata_bytes == pages * (line - page_bytes));
-            CHECK(observation.resident_payload_bytes == observation.read_cache_payload_bytes);
+            CHECK(observation.resident_payload_bytes == observation.read_cache_payload_bytes + named);
         } else {
             CHECK(observation.read_cache_payload_bytes == 0
                   && observation.read_cache_metadata_bytes == 0);

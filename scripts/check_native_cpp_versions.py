@@ -153,6 +153,8 @@ BAR_VIEW_READS = {
     ),
     'src/native_execution_consumer.cpp': (
         'begin_bars_ = args.bars;',
+        # The rows that a run leaves out are counted by their times.
+        'const auto ahead = static_cast<std::uint64_t>(rows_before(given.bars, given.n, start)',
         'descriptor->bars.data = nullptr;',
         'descriptor->close_ms = nullptr;',
         'if (feed.seconds == kSecPerDay && !feed.bars.empty()) {',
@@ -187,13 +189,15 @@ BAR_VIEW_READS = {
         # only the opening time is read: it ends a part of the day.
         'const Bar& bar = ahead.bars[next];',
         'const auto length = ahead.length, behind = ahead.bars[next + 1].timestamp;',
-        # leave_quiet_bars and leave_rest_behind count the rows that are over.
+        # leave_quiet_bars, leave_rest_behind and leave_counts_behind count the rows that are over.
         'const Bar& last = stretch.bars[behind - 1];',
-        'take_rest(stretch.bars[behind - 1], static_cast<std::uint64_t>(behind - stretch.owes), 0);',
+        'take_rest(stretch.bars[behind - 1], static_cast<std::uint64_t>(behind - stretch.owes), stretch.over);',
+        'const Bar& last = stretch.bars[behind - 1];',
         # settle_stretch writes them down.
         'const Bar& bar = stretch.bars[i];',
-        'pass_quiet_bars(engine, stretch.bars[last], static_cast<std::uint64_t>(stretch.at - stretch.owes),',
+        'pass_quiet_bars(engine, stretch.bars[last], bars, stretch.low, stretch.high, stretch.over);',
         'orders_->start(stretch.bars[last].close);',
+        'if (stretch.round) pass_rounds(engine, stretch.bars[last], bars);',
         'consume_confirmed_input(engine, stretch.bars[i], i, false);',
         '(void)count_input(engine, stretch.bars[i], i, false);',
         'const Bar& bar = stretch.bars[i];',
@@ -202,31 +206,28 @@ BAR_VIEW_READS = {
         'const Bar& bar = stretch.bars[stretch.at];',
         # So do stand_rest, stand_behind_order and end_orders, for a row whose call has sent
         # an order. The first also reads the row before it.
-        'take_rest(stretch.bars[stretch.at], before + 1, 0);',
+        'take_rest(stretch.bars[stretch.at], before + 1, stretch.over);',
         'const Bar& last = stretch.bars[stretch.at - 1];',
         'const auto open = stretch.bars[stretch.at].timestamp;',
-        'if (risk_limits()) (void)orders_->look_at_limits(stretch.bars[stretch.at].close);',
+        'if (risk_limits()) orders_->pass_limits(stretch.bars[stretch.at].close);',
         'script_.agg = stretch.bars[stretch.at];',
         # end_standing_call reads the row whose call is over.
         'const Bar& bar = stretch.bars[stretch.at];',
         '(void)count_input(stretch.engine, stretch.bars[stretch.at], stretch.at, false);',
+        # accept_bar, hear_opening, walk_alone and walk_corners walk that row for the orders
+        # alone, and walk_bar takes this way or the ordinary one.
+        'const Bar& bar = stretch.bars[stretch.at];',
+        'const Bar& bar = stretch_->bars[stretch_->at];',
+        'const Bar& bar = stretch.bars[stretch.at];',
+        'const Bar& bar = stretch.bars[stretch.at];',
         'const Bar& bar = stretch.bars[stretch.at];',
         # pass_bars reads the row under way and the opening time of the one behind it.
         'const Bar* const bars = stretch.bars;',
+        # stream_begin: a row that the run leaves out still tells the time at the end of its history.
+        'if (left_out_ && args.n > 0 && args.bars[args.n - 1].timestamp > warmup_bars[n_warmup - 1].timestamp) {',
+        'const auto told = args.bars[args.n - 1].timestamp;',
     ),
     'src/source/pine_security_eval.cpp': (
-        # same_period_until: the next official bar of a requested week or month can
-        # move its opening. Only the time of that bar is read.
-        'const auto& bars = native_security_feeds_[static_cast<std::size_t>(official)].bars;',
-        # requested_open_ms: without a finer feed, the first official bar of a
-        # requested week or month names its first session; it reads times only.
-        'print = print_in(native_security_feeds_[static_cast<std::size_t>(official)].bars);',
-        # publish_native_intrabar_requests reads the requested timeframe's
-        # own bars after checking the feed index and binding.
-        'const auto& rows = native_security_feeds_[index].bars;',
-        # pine_feed_security_eval_state: a requested timeframe's own rows from
-        # before the first input's period are the request's history.
-        'feed_native_request_rows(state, pine, native_security_feeds_[native].bars,',
         # daily_interval: finds the requested symbol's daily bar whose close
         # follows a time and reads that bar's open, the trading day's bounds.
         'const auto* end = feed.close_ms + feed.close_count;',
@@ -246,9 +247,6 @@ BAR_VIEW_READS = {
         'feed.close_ms.assign(close_ms, close_ms + n);',
         '? symbol_feed_views_[static_cast<std::size_t>(found)].size : data.bars.size;',
         ': data.bars.size;',
-        # request_rows: the requested timeframe's own rows name the requested bar
-        # before the one being read and the row after it; only their times are read.
-        'const auto& supplied = native_security_feeds_[static_cast<std::size_t>(feed)].bars;',
         # first_of_last_rows: the opening times of another symbol's bars
         # name the first of the last bars that its request reads; no price, no close.
         'const auto bars = native_instrument_feed_view(installed_symbol_feed(site.feed), slot).bars;',
@@ -264,49 +262,16 @@ BAR_VIEW_READS = {
         '? symbol_feed_views_[i].size : data.bars.size;',
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detail::timeframe_of_rows(args.bars, args.n, args.script_tf);',
-        # The caller history starts at the first input's open.
-        'auto origin = args.bars[0].timestamp;',
-        # A stretch of chart callers keeps its first row: each close moves by the
-        # same step as its open. A row that does not starts another stretch.
-        'row.chart.close_ms += elapsed;',
-        '|| b.close_ms < a.close_ms || static_cast<std::uint64_t>(b.close_ms) - a.close_ms != elapsed',
-        # A retired chart caller is packed with its close, for disk and hash.
-        'std::uint64_t(row.input_interval_index), std::uint64_t(row.close_ms)};',
-        # request_caller_id asks the shared caller rows (BarCallers), not a feed.
-        'const auto& bars = request_caller_ids_.bars();',
-        'f.i(row.close_ms);',
-        # Retiring moves the resident chart callers of those shared rows to the
-        # retired store. It compares and drops the pointer and reads no bar.
-        'const auto& bars = request_caller_ids_.bars();',
-        'if (prefix.bars && prefix.bars != bars) return;',
-        '} else if (prefix.bars) {',
-        'const bool paired = prefix.bars && tail.size() == 1',
-        'prefix.bars.reset();',
-        # find_chart_caller and record_chart_caller look in the retired store
-        # first. A retired chart that is revised gets its new close.
-        'const auto& bars = request_caller_ids_.bars();',
-        'const auto& bars = request_caller_ids_.bars();',
-        'row.close_ms = close_ms;',
-        # Here bars names the shared caller rows (BarCallers), not a feed. A chart
-        # revised before the resident rows gets its new close.
-        'if (prefix.bars && pos <= prefix.count && key.first < tail.front().open_ms) {',
-        'row.close_ms = close_ms;',
-        # Each stored chart caller keeps its open and close.
-        'row.close_ms = close_ms;',
-        # input_and_chart starts or extends those shared caller rows.
-        'const bool first = tail.empty() && !prefix.count && !request_caller_ids_.bars();',
-        'if (first || (prefix.bars && prefix.bars == request_caller_ids_.bars()',
-        'prefix.bars = request_caller_ids_.bars();',
-        # request_body_caller writes a retired chart's new interval back.
-        'const auto& bars = request_caller_ids_.bars();',
+        # A run takes the rows that the consumer gives, with their stamps, and the caller
+        # history starts at the first one's open.
+        'projected.bars = read.first;',
+        'auto origin = projected.bars[0].timestamp;',
+        # record_chart_caller: a chart bar that takes a number keeps its own open and
+        # close. The request in its body reads them back (request_runtime_parent).
+        'at->close_ms = close_ms;',
         'return {row.caller, row.open_ms, row.close_ms, false, &script_tf_};',
-        # The parent of a later body can be a retired chart caller.
-        'const auto& bars = request_caller_ids_.bars();',
-        ': bar.timestamp >= parent.open_ms && bar.timestamp < parent.close_ms);',
-        # same_symbol_sites_routable compares a feed's first open with the data
-        # window and with the first requested open; it reads no price or close.
-        'if (!feed.bars.empty() && outside_request_data(feed.bars.front().timestamp)) return false;',
-        'if (!feed.bars.empty() && feed.bars.front().timestamp < open',
+        # A bar belongs to the chart bar that holds its stamp, also where the script sees another time.
+        ': stamp >= parent.open_ms && stamp < parent.close_ms);',
         # calendar_input: inside a foreign request, day groups, time offsets and
         # session flags use the requested feed's installed bars.
         'const auto bars = native_instrument_feed_view(installed_symbol_feed(feed), view).bars;',
@@ -333,18 +298,22 @@ BAR_VIEW_READS = {
         'next.bars = InputView(args.is_stream ? next.owned.data() : args.bars,',
         'retained_n_ = retained_.bars.size();',
         'retained_.bars = {};',
-        'if (joins_days(host, retained_.bars, listed.size(), [&](std::size_t i) {',
-        '&& joins_days(host, retained_.bars, own_chart.size() - 1, [&](std::size_t i) {',
+        'if (joins_days(host, retained_.bars, retained_.is_stream, listed.size(), [&](std::size_t i) {',
+        '&& joins_days(host, retained_.bars, false, own_chart.size() - 1, [&](std::size_t i) {',
         'if (!detail::run_consumer(host).joins_input() || retained_.bars.empty()',
+        # The rows of a chart of days show which days off traded, and for which day a night counts.
+        'retained_.bars.data(), retained_.bars.size(), memo, nullptr,',
         'feeds.chart = retained_.bars.data();',
         'feeds.n_chart = static_cast<int>(retained_.bars.size());',
-        # A live run can begin inside a bar of several days.
-        '&& retained_.bars.back().timestamp < next) first_ms = open;',
-        'dates, retained_.bars.data(), retained_.bars.size(), first_ms);',
-        # A loaded run counts its history again.
-        'std::int64_t first_ms = retained_.bars.front().timestamp;',
+        'dates, retained_.bars.data(), retained_.bars.size(), first_ms, &host.symbol_calendar());',
+        # A loaded run counts its history again, from the chart's first bar.
+        'const auto first_ms = chart_begin(native_calendar::parse_timeframe(state.spec->script_tf), retained_.bars);',
         'consumed_script_cursor_->next(retained_.bars[i]);',
-        'std::int64_t first_ms = retained_.bars.empty() ? 0 : retained_.bars.front().timestamp;',
+        'auto first_ms = chart_begin(chart_tf, retained_.bars);',
+        # Without a list of all trading days the times of the rows show which nights open a joined bar early.
+        'detail::run_consumer(host).join_nights(retained_.bars.data(), retained_.bars.size());',
+        # The list of all trading days says which rows open a joined bar. None is kept behind the call.
+        'consumer.set_trading_days(host, host.symbol_calendar(), retained_.bars.data(), retained_.bars.size());',
         # A run with an end leaves out the rows behind its last chart bar.
         'const auto taken = rows_until(host, retained_.bars, last_open, chart_periods.get(), needs_aggregation);',
         'const bool goes_on = taken < retained_.bars.size();',
@@ -356,6 +325,10 @@ BAR_VIEW_READS = {
         'input_script_size_ = retained_.bars.size();',
         'if (!chart_periods->period_bounds(retained_.bars[i].timestamp, open, next))',
         'expected_source_bars_ += counting.next(retained_.bars[i]).complete != 0U ? 1 : 0;',
+        # The count of the chart's bars leaves out the nights that go on in the bar behind them.
+        'expected_source_bars_ -= nights_the_run_joins(*hours, host.syminfo_, *state.spec, retained_.bars);',
+        # Where a bar ends with a date that the hours leave out, such as a Saturday, the run counts them itself.
+        'retained_.bars.data(), retained_.bars.size())) expected_source_bars_ = static_cast<int>(*over);',
         'retained_.bars.data(), retained_.bars.size());',
         'selected_executed_source_bars(host, state.spec, selected_window, retained_.bars);',
         'InputView chart_input = retained_.bars;',
@@ -365,8 +338,6 @@ BAR_VIEW_READS = {
         '(void)cursor.next(retained_.bars[cursor.position()]);',
         '&& context.input_index + 1 < static_cast<int>(retained_.bars.size())) {',
         'next_input_ms = retained_.bars[static_cast<std::size_t>(context.input_index + 1)].timestamp;',
-        # A deferred bar before the last input is delivered now.
-        'if (!retained_.bars.empty() && deferred.bar.timestamp < retained_.bars.back().timestamp)',
     ),
     'src/source/magnifier_intrabars.cpp': (
     ),
@@ -379,12 +350,12 @@ DRIVER_FORWARD = (
 # The cache policy owns these two bridges, not the consumer's engine epoch.
 # Pin the entire block so a third unversioned definition cannot hide here.
 CONSUMER_CACHE_BRIDGE = """namespace pineforge {
-void CacheDefaults::apply_link(BacktestEngine& engine, const LinkWindows& windows) const {
+void CacheDefaults::apply_link(NativeStrategyHost& engine, const LinkWindows& windows) const {
     engine.set_cache_policy(*this);
     NativeExecutionConsumer::bound(engine).set_link_windows(windows);
 }
 
-void CacheDefaults::apply_native(BacktestEngine& engine, const NativeWindows& windows) const {
+void CacheDefaults::apply_native(NativeStrategyHost& engine, const NativeWindows& windows) const {
     engine.set_cache_policy(*this);
     NativeExecutionConsumer::bound(engine).request_core().instance_->configured = windows;
 }
@@ -792,7 +763,7 @@ def check_texts(files):
                     "ExecutionAppliedEvent", "HostSized", "HostSizedKind", "ReverseTo",
                     "RemainingDeferred", "RemainingProjectionDeferred", "NoTarget",
                     "RemainingProjectionNoTarget", "CohortHandle", "BindCohort", "CohortClose",
-                    "CohortRoster", "CohortReceipt", "AllowanceDeferred",
+                    "CohortReceipt", "AllowanceDeferred",
                     "OpeningShape", "ExecutionGridPolicy", "ExecutionTerms", "TermsResolvedInput",
                     "TermsResolvedEvent", "NativeCandidatePriceKind",
                     "CashValue", "EquityFraction", "SizeTime", "SizePrice", "Sized",
@@ -1283,7 +1254,7 @@ def check_texts(files):
                  'f.u(static_cast<uint64_t>(spec.legacy_tolerance));',
                  'f.u(static_cast<uint64_t>(spec.abort_reporting));',
                  'f.u(static_cast<uint64_t>(spec.path_order));',
-                 'f.u(static_cast<uint64_t>(terms.grid_policy));'):
+                 'f.u(static_cast<uint64_t>(payload.grid_policy));'):
         if fold not in consumer_src:
             raise ValueError('native continuation hash omits compatibility policy: ' + fold)
     # R5 L3b placement-time sizing. Each fold is conditional, so a run that
@@ -1323,7 +1294,7 @@ def check_texts(files):
                  'f.u(static_cast<uint64_t>(anchor->rounding));',
                  'NativeOrderLink::arm(waiting->request(), *fill, spec_ptr()->price_tick)',
                  'return engine.resolve_anchored_level(view).value_or(level);',
-                 'requests_.arm_child(*fill, child, arm->units, arm->level,',
+                 'requests_.arm_child(*fill, waiting, arm->units, arm->level,',
                  'if (value.visibility != native_order::NativeArmVisibility::Working) {',
                  'f.u(static_cast<uint64_t>(value.visibility));',
                  'if (value.first_match != native_order::NativeArmFirstMatch::AtArmPrint) {',
@@ -1331,11 +1302,11 @@ def check_texts(files):
                  'if (value.scope != native_order::NativeArmScope::OwnerLot) {',
                  'f.u(static_cast<uint64_t>(value.scope));',
                  'place_installed(engine, *ok.result.handle, 0, std::move(quoted));',
-                 'place_installed(engine, *ok.result.successor, target.incarnation, std::move(quoted));',
-                 'orders_->place(requests_.live_.back(), previous, quoted);',
-                 'if (const auto armed = requests_.hold_live(child)) {\n'
-                 '                orders_->place(*armed);\n'
-                 '                orders_->show_opening(child.incarnation, traded_at);\n',
+                 'place_installed(engine, *ok.result.successor, target.incarnation, std::move(quoted), goes_on);',
+                 'orders_->place(requests_.live_.back(), previous, quoted, goes_on);',
+                 'if (armed) {\n'
+                 '                orders_->place(*waiting);\n'
+                 '                orders_->show_opening(child.incarnation, traded_at, booked_at);\n',
                  'bool hidden_until_armed(const native_order::LiveRequest& live) noexcept {',
                  'if (hidden_until_armed(live)) continue;'):
         if fold not in consumer_src:
@@ -1595,8 +1566,6 @@ def check_texts(files):
                            'value.openings.size()', 'hash_enrollment(value.enrollment)', 'hash_handle(f, handle)',
                            'native_order::CohortClose', 'hash_cohort_handle(f, value.cohort)',
                            'unhashed native authority'),
-        'hash_scope': ('native_order::SelectedExposure', 'selected->cycle',
-                       'selected->incarnations.size()', 'f.u(incarnation)'),
         'hash_current_point': ('point.decision.coordinate', 'point.decision.decision_floor_ms',
                               'point.decision.input_interval', 'point.decision.script_interval',
                               'point.decision.sub_index', 'point.decision.sub_count',

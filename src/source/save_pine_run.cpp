@@ -7,12 +7,62 @@
 
 namespace pineforge::source {
 
+// The requests that the script makes while it runs. One that it makes later reads all the rows
+// that came in, so those of the live run are saved, too. Whoever loads has those of the history.
+void PineStrategyHost::save_runtime_requests(save::Writer& out) const {
+    const auto& contexts = runtime_contexts();
+    const auto history = scheduler_.retained_input().size();
+    out.number(request_next_runtime_instance_);
+    out.count(contexts.accepted_frontier() - history);
+    contexts.each_row(history, [&out](const Bar& row) { save::write(out, row); });
+    if (!contexts.save_contexts(out))
+        throw save::Refused("the script does not tell what the requests keep that it makes while it runs");
+}
+
+void PineStrategyHost::load_runtime_requests(save::Reader& in) {
+    auto& contexts = runtime_contexts();
+    request_next_runtime_instance_ = in.number<std::uint64_t>();
+    contexts.reset(); // the start has played one bar, and with it began requests of its own
+    contexts.begin_live();
+    for (const Bar& row : scheduler_.retained_input()) contexts.append_live(row);
+    for (std::size_t left = in.count(); left; --left) {
+        Bar row{};
+        save::read(in, row);
+        contexts.append_live(row);
+    }
+    contexts.load_contexts(in, [this](std::uint64_t request, save::Reader& from) {
+        return load_runtime_request(request, from);
+    });
+}
+
+std::unique_ptr<RuntimeContextEvaluator> PineStrategyHost::load_runtime_request(std::uint64_t, save::Reader&) {
+    throw save::Refused("the saved state holds a request that the script does not make");
+}
+
+void PineStrategyHost::save_runtime_security_cursor(save::Writer& out, const PineRuntimeSecurityCursor& cursor) const {
+    if (cursor.other_)
+        throw save::Refused("a request that the script makes while it runs is not saved yet where it reads another "
+                            "symbol");
+    save::each_member(cursor, [&out](const auto& member) { save::write(out, member); });
+    out.number(cursor.aggregator.is_active());
+    save::write(out, cursor.aggregator);
+    out.number(cursor.aggregator.early_close_completes());
+}
+
+PineRuntimeSecurityCursor PineStrategyHost::load_runtime_security_cursor(save::Reader& in) const {
+    PineRuntimeSecurityCursor cursor;
+    save::each_member(cursor, [&in](auto& member) { save::read(in, member); });
+    // A live run has no feed of finer bars, so every request groups the rows that come in.
+    bind_runtime_security_cursor(cursor, in.number<bool>() ? &input_tf_ : nullptr);
+    save::read(in, cursor.aggregator);
+    cursor.aggregator.set_early_close_completes(in.number<bool>());
+    return cursor;
+}
+
 bool PineStrategyHost::save_host_state(save::Writer& out) const {
-    if (request_next_runtime_instance_ != 1 || runtime_contexts().history_enabled())
-        throw save::Refused("a run with a request inside another one, or with requests that change their symbol "
-                            "or timeframe, is not saved yet");
-    if (scheduler_uses_aux_security_feed())
-        throw save::Refused("a run with a feed of finer bars is not saved yet");
+    if (request_next_runtime_instance_ != 1 && !runtime_contexts().history_enabled())
+        throw save::Refused("the script makes requests while it runs without runtime_contexts().enable_history(), "
+                            "and these are not saved");
     if (save::sends_orders(link_)) throw save::Refused("a program with orders of its own is not saved yet");
     if (source_prepare_failed_ || foreign_context_)
         throw save::Refused("a run is saved between two inputs, and here one is under way");
@@ -24,6 +74,7 @@ bool PineStrategyHost::save_host_state(save::Writer& out) const {
     save_request_callers(out);
     out.count(pine_security_states_.size());
     for (const auto& [number, request] : pine_security_states_) save::write(out, request);
+    if (runtime_contexts().history_enabled()) save_runtime_requests(out);
     return true;
 }
 
@@ -46,7 +97,11 @@ bool PineStrategyHost::load_host_state(save::Reader& in, const Bar* history, int
         held->used = 0;
         held->answers = {};
         const auto& hours = calendar_hours();
-        if (held->openings) held->openings->hours = hours ? &*hours : nullptr;
+        if (held->openings) {
+            held->openings->hours = hours ? &*hours : nullptr;
+            held->openings->days = &symbol_calendar_;
+            held->openings->dated = detail::with_dates(syminfo_, held->openings->bars_of);
+        }
     }
     // This forgets what the start kept of the requests, so it goes first.
     load_request_callers(in);
@@ -61,6 +116,7 @@ bool PineStrategyHost::load_host_state(save::Reader& in, const Bar* history, int
         state.aggregator.set_native_period_source(nullptr);
         install_trading_periods(state.aggregator, state.tf);
     }
+    if (runtime_contexts().history_enabled()) load_runtime_requests(in);
     return true;
 }
 

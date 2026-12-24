@@ -48,12 +48,17 @@ namespace o1 {
 template <class File>
 class PlainObjects {
  public:
-  PlainObjects(File& file, std::uint64_t limit) noexcept
+  // `apart`: the bytes are set aside for this store alone, and this object is the
+  // first thing that lies in them. Otherwise all that the run keeps alive shares them.
+  PlainObjects(File& file, std::uint64_t bytes, bool apart) noexcept
       : file_(file),
         near_(file.near_),
+        apart_(apart ? bytes : 0),
         limit_(static_cast<std::size_t>(std::min<std::uint64_t>(
-            limit, std::numeric_limits<std::size_t>::max()))),
+            apart ? bytes - sizeof(PlainObjects) : bytes,
+            std::numeric_limits<std::size_t>::max()))),
         piece_bytes_(file.chunk_bytes_) {
+    static_assert(sizeof(PlainObjects) < kPlainMinimum / 2, "most of it is left for blocks");
     while ((std::uint64_t{1} << near_.shift) < piece_bytes_) ++near_.shift;
     near_.mask = (std::uint64_t{1} << near_.shift) - 1;
     even_ = near_.mask + 1 == piece_bytes_;
@@ -68,8 +73,10 @@ class PlainObjects {
     give_table();
   }
 
-  // Bytes of all its blocks, the heads among them.
+  // Bytes of all its blocks, with what each of them costs.
   std::uint64_t held() const noexcept { return held_; }
+  // Bytes that are set aside for this store alone. 0: it shares with the run.
+  std::uint64_t apart() const noexcept { return apart_; }
 
   void begin() noexcept { enter(Open::memory); }
   // The open transaction went on in the file, which has to end it too.
@@ -364,23 +371,29 @@ class PlainObjects {
   };
 
   // ---- blocks ---------------------------------------------------------------
-
+  //
   // So many bytes may lie here now: the limit without what else the run keeps
   // alive. Outside a run there is nothing else. 0: what is left isn't worth it.
   std::size_t allowed() const noexcept {
+    if (apart_ != 0) return limit_;
     const LiveMemory* run = LiveMemory::current();
     const std::size_t all = run ? run->held() : 0;
     const std::size_t others = all > held_ ? all - held_ : 0;
     return others <= limit_ - kPlainMinimum ? limit_ - others : 0;
   }
 
+  // What a block takes of the limit. The run counts it with its head. Bytes that are
+  // set aside have to pay for what the allocator adds, too.
+  std::size_t cost(std::size_t bytes) const noexcept {
+    return apart_ != 0 ? LiveMemory::block_bytes(bytes) : bytes + LiveMemory::head_bytes;
+  }
   // Null: there is no room. A new that fails says the same.
   void* take(std::size_t bytes) noexcept {
-    const std::size_t whole = bytes + LiveMemory::head_bytes;
+    const std::size_t whole = cost(bytes);
     const std::size_t most = allowed();
     if (whole <= most && held_ <= most - whole) {
       try {
-        void* block = LiveMemory::take(bytes);
+        void* block = apart_ != 0 ? ::operator new(bytes) : LiveMemory::take(bytes);
         held_ += whole;
         return block;
       } catch (const std::bad_alloc&) {
@@ -390,8 +403,9 @@ class PlainObjects {
     return nullptr;
   }
   void give(void* block, std::size_t bytes) noexcept {
-    LiveMemory::give(block);
-    held_ -= bytes + LiveMemory::head_bytes;
+    if (apart_ != 0) ::operator delete(block);
+    else LiveMemory::give(block);
+    held_ -= cost(bytes);
   }
   void give_piece(const Piece& p) noexcept {
     if (p.bytes) give(p.bytes, p.room);
@@ -615,7 +629,7 @@ class PlainObjects {
   }
 
   // ---- pieces ---------------------------------------------------------------
-
+  //
   // Makes the list long enough for a piece. False: there is no room.
   bool widen(Object& o, std::uint64_t chunk) noexcept {
     const std::uint64_t count = std::max<std::uint64_t>(chunk + 1, std::uint64_t{o.places} * 2);
@@ -850,7 +864,7 @@ class PlainObjects {
   }
 
   // ---- the file -------------------------------------------------------------
-
+  //
   // A rollback of the file that failed is tried again before its next use.
   void mend() {
     if (!torn_) return;
@@ -1009,7 +1023,7 @@ class PlainObjects {
   }
 
   // ---- room -----------------------------------------------------------------
-
+  //
   // Can the block that was refused last find room at all?
   bool hopeless() const noexcept { return needed_ > limit_ / 4 || objects_ == 0; }
 
@@ -1177,6 +1191,7 @@ class PlainObjects {
 
   File& file_;
   Near& near_; // the store's table; the present age and the log's end are there too
+  const std::uint64_t apart_; // see apart()
   const std::size_t limit_;
   const std::uint64_t piece_bytes_;
   bool even_ = false; // a piece has a power of two of bytes
@@ -1185,7 +1200,7 @@ class PlainObjects {
   unsigned table_bits_ = kFirstTableBits;
   std::size_t incoming_ = 0; // bytes that came since the age began
   std::size_t held_ = 0;
-  std::size_t needed_ = 0;   // the block that was refused last, with its head
+  std::size_t needed_ = 0;   // the cost of the block that was refused last
   std::uint64_t wait_ = 0;
   std::size_t objects_ = 0;
   Object* listed_ = nullptr;

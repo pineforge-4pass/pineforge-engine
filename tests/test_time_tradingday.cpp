@@ -13,6 +13,7 @@
 //   6. Empty session string — falls back to UTC midnight (with warning)
 //   7. Asia/Taipei + "1500-0500,0845-1345" (a night session is the next
 //      day's, and Friday's night session is Monday's)
+//   8. America/New_York, open all day (the day begins at midnight there)
 
 #include <cstdio>
 #include <string>
@@ -189,6 +190,17 @@ static void test_taifex_night_session_trading_day() {
     }
 }
 
+static void test_allday_session_of_another_zone() {
+    std::printf("test_allday_session_of_another_zone\n");
+    // Monday, 2024-06-10, in New York lasts from 04:00 UTC to 04:00 UTC of the 11th. Its last four
+    // hours have the date of the 11th in UTC and still belong to the trading day of the 10th.
+    const int64_t monday = utc_ms(2024, 6, 10, 0, 0, 0);
+    for (const char* hours : {"24x7", "0000-2400"}) {
+        CHECK(pine_time_tradingday(utc_ms(2024, 6, 10, 4, 0, 0), hours, "America/New_York") == monday);
+        CHECK(pine_time_tradingday(utc_ms(2024, 6, 11, 2, 0, 0), hours, "America/New_York") == monday);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -203,6 +215,7 @@ int main() {
     test_lord_howe_dst();
     test_empty_session_fallback();
     test_taifex_night_session_trading_day();
+    test_allday_session_of_another_zone();
 
     std::printf("time_tradingday: %d passed, %d failed\n",
                 tests_passed, tests_failed);

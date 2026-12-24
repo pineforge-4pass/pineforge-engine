@@ -306,13 +306,17 @@ bool check(const Market& market, const Zone& zone) {
     if (!play(name, whole, feed.bars)) return false;
     bool ok = same(name, whole.reads, feed.stated);
     ok &= requested(name, whole, feed);
-    // A chart that begins on a Wednesday says of its first week and month what the whole one
-    // does: the week opened on the evening before the weekend.
-    const auto wednesday = static_cast<std::ptrdiff_t>(feed.bar_at(feed.at(on(3, 21), 900)));
-    Chart midweek(market.hours, zone);
-    const auto part = name + ", from a Wednesday on";
-    ok &= play(part, midweek, std::vector<Bar>(feed.bars.begin() + wednesday, feed.bars.end()))
-        && same(part, midweek.reads, Rows(feed.stated.begin() + wednesday, feed.stated.end()));
+    // A chart that begins with the day part of a Wednesday or of a Monday says of its first
+    // day, week and month what the whole one does: a Monday and its week opened on the evening
+    // before the weekend.
+    const std::pair<const char*, Stamp> later[]{{"a Wednesday", on(3, 21)}, {"a Monday", on(3, 26)}};
+    for (const auto& [day, date] : later) {
+        const auto first = static_cast<std::ptrdiff_t>(feed.bar_at(feed.at(date, 900)));
+        Chart rest(market.hours, zone);
+        const auto part = name + ", from " + day + " on";
+        ok &= play(part, rest, std::vector<Bar>(feed.bars.begin() + first, feed.bars.end()))
+            && same(part, rest.reads, Rows(feed.stated.begin() + first, feed.stated.end()));
+    }
     if (market.like) {
         Chart like(market.like, zone);
         const auto beside = name + ", beside one night and one day part";

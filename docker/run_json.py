@@ -2077,8 +2077,8 @@ def default_scratch_manifest(bars: int | None) -> ScratchTablesC:
         roots = 2 * bars
     return ScratchTablesC(
         ctypes.sizeof(ScratchTablesC), 1, 1, 0,  # bounded_memory
-        0, 0,  # q is removed; retain its ABI fields with zero capacity
-        262144, 25165824, 32768, 4227072, 65536, 4194304, 27, 6912, roots)
+        # The other tables are removed; retain their ABI fields with zero capacity.
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, roots)
 
 
 def apply_scratch_tables(lib, state, manifest: ScratchTablesC,
@@ -3746,12 +3746,12 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
 
     n = int(report.trades_len)
     trades = _JSONRecordArray(lambda: (trade_at(i) for i in range(n)), n, trade_at)
-    closed, wins, losses = 0, 0, 0
+    open_counts = int(report.metrics.all.num_trades) == n  # as in _sink_summary
     best, worst = math.nan, math.nan  # none before the first close
-    cum, peak, max_dd = 0.0, 0.0, 0.0
+    closed, wins, losses, cum, peak, max_dd = 0, 0, 0, 0.0, 0.0, 0.0
     for i in range(n):
         p = float(report.trades[i].pnl)
-        if not report.trades[i].open_at_end:
+        if open_counts or not report.trades[i].open_at_end:
             # Start with the first close and keep its sign on zero ties.
             best = _extreme(max, best, p) if closed else p
             worst = _extreme(min, worst, p) if closed else p
@@ -4346,9 +4346,9 @@ def _syminfo_clock(syminfo_path) -> tuple:
 
 def _market_days(si, dated, aux_feed):
     """What the symbol's record says about its days, for the plan: each list as apply_syminfo
-    sends it to the run. None where it changes nothing: no day is listed, and no bar is counted
-    by trading dates (dated). What the engine refuses in a list is left out here. The run gets it
-    and says so."""
+    sends it to the run, and whether the session is an extended one. None where it changes
+    nothing: no day is listed, no bar is counted by trading dates (dated), and the session is a
+    regular one. What the engine refuses in a list is left out here. The run gets it and says so."""
     import selected_window_plan
 
     holidays, corrections = [], []
@@ -4390,7 +4390,9 @@ def _market_days(si, dated, aux_feed):
     if (any(opened >= closed for opened, closed in days)
             or any(before[1] > after[0] for before, after in zip(days, days[1:]))):
         days = []
-    if not (dated or holidays or corrections or days):
+    if si.get("session_kind") == "extended":  # every bar counts there, also outside the hours
+        kind += ";extended"
+    elif not (dated or holidays or corrections or days):
         return None
     return selected_window_plan.MarketDays(
         symbol_type=kind, holidays=holidays, corrections=corrections, trading_days=days,
@@ -5817,9 +5819,9 @@ class _FdReportSink:
                 or summary.count_t != counts["T"]
                 or int(report.total_trades) != counts["T"]
                 or not 0 <= summary.open_count <= counts["T"]
-                or int(report.metrics.all.num_trades) != counts["T"] - summary.open_count
+                or report.metrics.all.num_trades not in (counts["T"], counts["T"] - summary.open_count)
                 or summary.wins < 0 or summary.losses < 0
-                or summary.wins + summary.losses > counts["T"] - summary.open_count):
+                or summary.wins + summary.losses > report.metrics.all.num_trades):
             raise _engine_invariant("the report sink summary differs from its engine receipt")
         diagnostics = ReportSinkDiagnosticsC()
         diagnostics.struct_size, diagnostics.version = ctypes.sizeof(diagnostics), 1
@@ -6418,6 +6420,7 @@ class _ReportSink:
 
     fd_mode = False
     memory_fd = None  # keeps a temporary sink that lies in memory
+    replay = None  # the _ReplayCapture of the run, if it has one
 
     def __init__(self, lib, state, *, directory=None, run_id="", path=None, origin=None):
         self.directory = _disk_report_directory(directory)
@@ -8004,10 +8007,10 @@ def _sink_trade(record):
 
 
 def _sink_summary(report, sink, *, records=None):
-    n, closed = 0, 0
+    # A native run can have the engine's totals count a trade that is still open. Then this counts it, too.
+    open_counts = int(report.metrics.all.num_trades) == int(report.total_trades)
     wins, losses = int(report.metrics.all.num_wins), int(report.metrics.all.num_losses)
-    cum, peak, max_dd = 0.0, 0.0, 0.0
-    best, worst = 0.0, 0.0
+    n, closed, cum, peak, max_dd, best, worst = 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0
     elsewhere = _rows_elsewhere(sink)
     if not elsewhere and records is None:
         if sink.summary_failure is not None:
@@ -8043,7 +8046,7 @@ def _sink_summary(report, sink, *, records=None):
             raise RunFailure(f"the report result {field} is not finite",
                              "report_result_invalid", {"field": field, "reason": "nonfinite"})
         n, wins, losses = int(summary.count_t), int(summary.wins), int(summary.losses)
-        closed = n - int(summary.open_count)
+        closed = n if open_counts else n - int(summary.open_count)
         best, worst = float(summary.best_trade), float(summary.worst_trade)
         max_dd = float(summary.max_drawdown)
     for record in () if elsewhere else records:
@@ -8053,7 +8056,7 @@ def _sink_summary(report, sink, *, records=None):
         _validate_report_result({"trades": (trade,)}, validate_summary=False)
         pnl = math.nan if trade["pnl"] is None else trade["pnl"]
         n += 1
-        if not trade["open_at_end"]:
+        if open_counts or not trade["open_at_end"]:
             best = _extreme(max, best, pnl) if closed else pnl
             worst = _extreme(min, worst, pnl) if closed else pnl
             closed += 1
@@ -8881,8 +8884,14 @@ def _replay_record_finite(record):
 
 
 class _ReplayCapture:
-    """Run-owned companion; joins re-read verified records in bounded memory."""
+    """Run-owned companion; joins re-read verified records in bounded memory.
+
+    Beside a report file of the engine that isn't needed: the library joins the rows of both files
+    in one pass over them. Then `reader` is the one of that pass, and only the end is left to it.
+    `sums` has the net profit of the closed trades in that pass, added up in both ways of the engine."""
+
     memory_fd = None  # as in _ReportSink
+    reader, text, sums = None, b"", ()
 
     def __init__(self, lib, state, args, sink):
         if getattr(args, "profile", "unjailed") == "jailed":
@@ -8933,9 +8942,46 @@ class _ReplayCapture:
         except BaseException:
             self.close()
             raise
+        if sink is not None:
+            sink.replay = self
+
+    def give(self, rows):
+        """Lay the next lines of this file beside those of the report's file."""
+        from pf_sink import MAX_LINE_BYTES, ReplaySinkReader
+        if self.reader is None:
+            self.reader, self.text = ReplaySinkReader(self.path), b""
+            if set(self.reader._counts) != {"S", "Q", "R"}:
+                raise _engine_invariant("the replay companion has no lines for the rows")
+        while b"\n" not in self.text:
+            more = self.reader._file.read(64 * 1024)
+            if not more or len(self.text) > MAX_LINE_BYTES:
+                raise _engine_invariant("the replay companion has no line for the next row")
+            self.text += more
+        rows.replay, rows.replay_size = ctypes.cast(self.text, ctypes.c_void_p).value, len(self.text)
+
+    def taken(self, rows):
+        """What the strict reader does with a row, for all of those that the library has taken."""
+        used = rows.replay_used
+        self.reader._hash.update(memoryview(self.text)[:used])
+        self.reader._counts["R"] += rows.trades_rows
+        self.reader._counts["Q"] += rows.equity_rows
+        self.text = self.text[used:]
+        self.sums = rows.gains + rows.losses, rows.profit
+
+    def restart(self):
+        if self.reader is not None:
+            self.reader.close()
+        self.reader = None
+
+    def _rows_left(self, primary):
+        from pf_sink import ReplaySinkReader
+        if self.reader is None:
+            return ReplaySinkReader(self.path, primary_path=primary)
+        self.reader._file.seek(-len(self.text), os.SEEK_CUR)
+        return self.reader
 
     def verify(self, lib, state, sink):
-        from pf_sink import ReplaySinkReader, ReplaySinkFormatError, _replay_bits
+        from pf_sink import ReplaySinkFormatError, _replay_bits
         primary = self.primary_path
         if sink is not None and _rows_elsewhere(sink):
             primary = None
@@ -8945,11 +8991,14 @@ class _ReplayCapture:
                 raise _engine_invariant("the primary receipt is incomplete for replay binding")
             sink.sha256 = bytes(receipt.sha256_hex).decode("ascii")
         try:
-            with ReplaySinkReader(self.path, primary_path=primary) as reader:
+            with self._rows_left(primary) as reader:
                 for record in reader:
                     record = _replay_record_finite(record)
                     if record.tag == "S":
                         self.scalars = record.as_dict()
+                if self.reader is not None and (
+                        _replay_bits(self.scalars["net_profit_sum"]) not in map(_replay_bits, self.sums)):
+                    raise _engine_invariant("the closed trades add up to another net profit")
                 if reader.header["run_id"] != self.run_id:
                     raise _engine_invariant("the replay run id differs from the request")
                 if sink is not None and reader.trailer.get("base_sha256") != sink.sha256:
@@ -9046,6 +9095,8 @@ def _read_report_replay(lib, state, args, sink):
     capture = getattr(args, "_replay_capture", None)
     if capture is None:
         return {}
+    if capture.reader is not None:
+        return {"replay": capture.scalars}  # the report's rows have the rest
     capture.verify(lib, state, sink)
     return {"replay": capture.scalars, "replay_rows": capture}
 
@@ -9776,9 +9827,11 @@ class ReportRowsC(ctypes.Structure):
                 ("text", ctypes.c_void_p), ("text_size", ctypes.c_uint64),
                 ("equity", ctypes.c_void_p), ("equity_room", ctypes.c_uint64),
                 ("trades", ctypes.c_void_p), ("trades_room", ctypes.c_uint64),
-                ("lists", ctypes.POINTER(ReportListC)), ("list_count", ctypes.c_uint64)] + [
+                ("lists", ctypes.POINTER(ReportListC)), ("list_count", ctypes.c_uint64),
+                ("replay", ctypes.c_void_p), ("replay_size", ctypes.c_uint64)] + [
         (name, ctypes.c_uint64) for name in
-        ("text_used", "equity_size", "equity_rows", "trades_size", "trades_rows", "list_rows")]
+        ("text_used", "equity_size", "equity_rows", "trades_size", "trades_rows", "list_rows", "replay_used")] + [
+        (name, ctypes.c_double) for name in ("gains", "losses", "profit")]
 
 
 class _EngineRows(_SinkReportDiagnostics):
@@ -9833,7 +9886,11 @@ class _EngineRows(_SinkReportDiagnostics):
             while result == _ROWS_NO_ROOM:
                 rows.text = ctypes.cast(text, ctypes.c_void_p).value + used
                 rows.text_size = len(text) - used
+                if sink.replay is not None:
+                    sink.replay.give(rows)
                 result = self.take(ctypes.byref(rows))
+                if sink.replay is not None:
+                    sink.replay.taken(rows)
                 used += rows.text_used
                 for tag, name, place, size, count in (
                         ("E", "equity", places[0], rows.equity_size, rows.equity_rows),
@@ -9883,10 +9940,15 @@ def _take_engine_rows(sink, lib, state, report):
     if take is None or type(sink) is not _ReportSink:
         return False
     take.restype, take.argtypes = ctypes.c_int, [ctypes.POINTER(ReportRowsC)]
-    with suppress(OSError, RunFailure):
+    from pf_sink import ReplaySinkFormatError
+    with suppress(OSError, RunFailure, ReplaySinkFormatError):
         sink._verify_fused(lib, state, report, _EngineRows(take, lib, state, report))
         if sink.summary_failure is None:
+            if sink.replay is not None:
+                sink.replay.verify(lib, state, sink)
             return True
+    if sink.replay is not None:
+        sink.replay.restart()
     with suppress(Exception):
         sink._close_fused_artifacts()
     vars(sink).pop("_window_budget", None)

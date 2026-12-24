@@ -11,6 +11,8 @@
 #include <string_view>
 #include <vector>
 
+namespace pineforge { class SessionDates; }
+
 namespace pineforge::source {
 
 /// The intrabar timeframe TradingView's bar magnifier walks on a chart of
@@ -90,13 +92,17 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const ChartLookup& lookup);
 // The same rows, handed over one after the other. Only the row being built is
 // held; the writer may change it or move it away. `own_hours` are the dates
-// with hours of their own, for the rows as for the path.
+// with hours of their own, for the rows as for the path, and no bar is missing
+// on the `days_off`. On a chart of single days trading there opens the next day.
+// With `nights` the rows tell for which day a night counts, as where no list of all trading days does.
+// Such a list, or null, names the dates that trade although the hours leave them out, as a Saturday.
 void visit_history_tick_window(
     const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
     const std::string& session, const std::string& timezone, bool magnified,
     const ChartLookup& lookup, const std::vector<Bar>& chart_only,
     const std::function<void(HistoryTickCoverage&)>& write,
-    const SessionCorrections& own_hours = {});
+    const SessionCorrections& own_hours = {}, const SessionHolidays& days_off = {}, bool nights = false,
+    const SessionDates* trading_days = nullptr);
 std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
     const Bar* bars, int n, const std::string& input_tf,
     const std::string& script_tf, const std::string& session,
@@ -140,6 +146,9 @@ public:
 
     void push_back(const HistoryTickCoverage& row);
     void pop_back();
+    /// Joins neighbouring rows into one where `opening` gives their first inputs the same
+    /// chart bar, and names that bar's opening in it. For a script that has not run yet.
+    void join(const std::function<std::int64_t(std::int64_t)>& opening);
     /// One row to change in place. Opening another one stores it.
     HistoryTickCoverage& open(std::size_t index);
     /// Gives up the stored rows and keeps their number.

@@ -3,8 +3,12 @@
 // bars go the ordinary way: it is handed the same decisions, byte for byte, and leaves the same run
 // behind. The days it is told are the calendar's own answers.
 //
+// A program that doesn't say what the run keeps of its events keeps them all. Its bars go by as
+// well, and the log has the same row for each price as on the ordinary way.
+//
 // Red where the decision of a call is filled by a question to the run: that ends the stretch at
-// every bar.
+// every bar. The runs that trade on the close are red where a bar with a round there goes whole,
+// and those that keep all where only a run with a window lets bars go by.
 //
 // Source-free: this TU runs in the kernel-only profile.
 #include "../src/native_execution_consumer.hpp"
@@ -13,6 +17,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -96,8 +101,9 @@ struct Program {
 
 struct Left {
     Program program;
-    std::string report;
+    std::string report, events;
     std::uint64_t digest = 0;
+    int prices = 0; // rows of the log that are a price
 };
 
 template<class T>
@@ -105,13 +111,37 @@ void append(std::string& bytes, const T& value) {
     bytes.append(reinterpret_cast<const char*>(&value), sizeof value);
 }
 
+// Every event that the run has kept, page by page.
+void read_events(Left& out) {
+    std::vector<pf_native_event_v1> page(1024);
+    for (std::uint64_t after = 0;;) {
+        const int rows = strategy_native_events_v1(out.program.host, after, page.data(), static_cast<int>(page.size()));
+        REQUIRE(rows >= 0);
+        if (!rows) return;
+        for (int i = 0; i < rows; ++i) {
+            const auto& row = page[static_cast<std::size_t>(i)];
+            // Up to there every byte is one of a member.
+            out.events.append(reinterpret_cast<const char*>(&row), offsetof(pf_native_event_v1, reserved0));
+            out.prices += row.kind == PF_NATIVE_EVENT_DRIVER_POINT;
+            after = row.ordinal;
+        }
+    }
+}
+
+struct Kind {
+    const char* name;
+    bool sends;
+    bool on_close; // its orders have a round of their own behind each calculation
+    bool keeps;    // it says nothing of its events, so the run keeps them all
+};
+
 Left run(const Hours& hours, const native_calendar::SessionCalendar& calendar, const std::vector<Bar>& bars,
-         bool sends, bool ordinary) {
+         const Kind& kind, bool ordinary) {
     static_assert(sizeof(pf_bar_t) == sizeof(Bar));
     Left out;
     auto& program = out.program;
     program.calendar = &calendar;
-    program.sends = sends;
+    program.sends = kind.sends;
 
     pf_native_callbacks_v1 table;
     std::memset(&table, 0, sizeof table);
@@ -141,15 +171,19 @@ Left run(const Hours& hours, const native_calendar::SessionCalendar& calendar, c
     spec.price_tick = .01;
     spec.fee_kind = PF_NATIVE_FEE_PERCENT;
     spec.fee_value = .05;
-    spec.close_execution = PF_NATIVE_CLOSE_EXECUTION_NEXT_ELIGIBLE_POINT;
+    spec.close_execution = kind.on_close ? PF_NATIVE_CLOSE_EXECUTION_AFTER_CALCULATION
+                                         : PF_NATIVE_CLOSE_EXECUTION_NEXT_ELIGIBLE_POINT;
     spec.allowed_open_directions = PF_NATIVE_OPEN_DIRECTIONS_BOTH;
     pf_native_run_spec_ext_v1 more;
     std::memset(&more, 0, sizeof more);
     more.struct_size = static_cast<std::uint32_t>(sizeof more);
     more.version = PF_NATIVE_API_VERSION;
-    more.present_mask = PF_NATIVE_SPEC_EXT_REPORT | PF_NATIVE_SPEC_EXT_EVENT_RETENTION;
+    more.present_mask = PF_NATIVE_SPEC_EXT_REPORT;
     more.report_policy = PF_NATIVE_REPORT_KERNEL_RECORDED;
-    more.event_retention = PF_NATIVE_EVENT_RETENTION_WINDOW;
+    if (!kind.keeps) {
+        more.present_mask |= PF_NATIVE_SPEC_EXT_EVENT_RETENTION;
+        more.event_retention = PF_NATIVE_EVENT_RETENTION_WINDOW;
+    }
     REQUIRE(strategy_configure_native_ext_v1(program.host, &spec, &more) == PF_NATIVE_OK);
     REQUIRE(strategy_native_run_v1(program.host, reinterpret_cast<const pf_bar_t*>(bars.data()),
                                    static_cast<int>(bars.size()), nullptr) == PF_NATIVE_OK);
@@ -170,6 +204,7 @@ Left run(const Hours& hours, const native_calendar::SessionCalendar& calendar, c
     CHECK(report.equity_curve_len == static_cast<std::int64_t>(bars.size()));
     strategy_native_report_free_v1(&report);
     out.digest = strategy_broker_state_hash(program.host);
+    read_events(out);
     strategy_native_host_free(program.host);
     program.host = nullptr;
     return out;
@@ -196,19 +231,25 @@ void check(const Hours& hours) {
     REQUIRE(calendar.has_value());
     const auto bars = tape(hours, *calendar);
     REQUIRE(bars.size() > 200);
-    for (const bool sends : {false, true}) {
-        const std::string name = std::string(hours.name) + (sends ? ", sends" : ", reads");
+    // An order can trade on the close of its bar, so there one at each bar would part them all.
+    for (const Kind& kind : {Kind{"reads", false, false, false}, Kind{"sends", true, false, false},
+                             Kind{"trades on the close", false, true, false},
+                             Kind{"reads, keeps all", false, false, true},
+                             Kind{"sends, keeps all", true, false, true}}) {
+        const std::string name = std::string(hours.name) + ", " + kind.name;
         scenario = name.c_str();
-        const Left as_it_is = run(hours, *calendar, bars, sends, false);
-        const Left ordinary = run(hours, *calendar, bars, sends, true);
+        const Left as_it_is = run(hours, *calendar, bars, kind, false);
+        const Left ordinary = run(hours, *calendar, bars, kind, true);
         for (const Left* one : {&as_it_is, &ordinary}) {
             CHECK(one->program.bars == static_cast<int>(bars.size()));
             CHECK(one->program.refused == 0);
             CHECK(one->program.other_days == 0);
+            CHECK(one->prices == (kind.keeps ? 4 * static_cast<int>(bars.size()) : 0));
         }
         CHECK(as_it_is.program.told == ordinary.program.told);
         CHECK(as_it_is.report == ordinary.report);
         CHECK(as_it_is.digest == ordinary.digest);
+        CHECK(as_it_is.events == ordinary.events);
         // The first and the last bar of each part of a day go the ordinary way.
         CHECK(as_it_is.program.together * 10 >= as_it_is.program.bars * 8);
         CHECK(ordinary.program.together == 0);

@@ -94,6 +94,17 @@ int main(int argc, char** argv) {
             for (const auto& setting : config.at("syminfo").items) {
                 const auto key = setting.items.at(0).text();
                 const auto value = setting.items.at(1).text();
+                // The two lists of days have setters of their own, as in the live program.
+                if (key == "session_corrections" || key == "session_holidays") {
+                    const auto date = pineforge::parse_session_date(std::string_view(value).substr(0, 8));
+                    const int refused = key == "session_holidays"
+                        ? require_symbol<decltype(&strategy_add_syminfo_session_holiday)>(
+                              library, "strategy_add_syminfo_session_holiday")(state, date)
+                        : require_symbol<decltype(&strategy_add_syminfo_session_correction)>(
+                              library, "strategy_add_syminfo_session_correction")(state, date, value.substr(9).c_str());
+                    if (refused) throw std::runtime_error("oracle refused " + key + '=' + value);
+                    continue;
+                }
                 std::optional<double> number;
                 try {
                     if (!pineforge::detail::symbol_text(key).first) number = parse_json(value).real();

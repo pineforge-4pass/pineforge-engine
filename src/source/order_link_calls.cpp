@@ -135,6 +135,49 @@ void OrderLink::Run::warn_uncounted(const char* function, const std::string& id)
     }
 }
 
+void OrderLink::Run::take_away(const ::pineforge::detail::Borrowed<void()>& ends) {
+    if (!machine.in_round()) return ends();
+    machine.trade_first([&] {
+        ends();
+        return true;
+    }, [](const order_machine::Order&) { return false; }); // nothing has traded, so no close has more to take
+}
+
+void OrderLink::Run::end_older(const std::string& id) {
+    // A close takes no other one away. Both stand, and together they close no more than is held.
+    const auto older = [&](const order_machine::Order& order) {
+        return !order.close && !requested(order.terms) && order.terms.key == id;
+    };
+    order_machine::storage::Rows<order_machine::Ticket> collected(order_pool);
+    machine.each_collected([&](const order_machine::Order& order) {
+        if (older(order)) collected.push_back(order.place);
+    });
+    if (collected.empty()) return;
+    take_away([&] {
+        order_machine::Outcomes ended;
+        machine.end_collected([&](const order_machine::Order& order, order_machine::Ticket exit) {
+            return !exit && older(order);
+        }, ended);
+    });
+    for (const auto ticket : collected) withdrawn(ticket, native_order::CancelReason::User);
+}
+
+void OrderLink::Run::calls_come() {
+    order_machine::storage::Rows<order_machine::Ticket> full(order_pool);
+    machine.play_calls([&](const order_machine::Order& order) {
+        // The older orders can have opened all that the limit on entries allows.
+        if (!order.close.enters() || !machine.full(order.side, settings.entries)) return true;
+        full.push_back(order.place);
+        return false;
+    });
+    for (const auto ticket : full) {
+        order_machine::storage::Index<> one(order_pool);
+        one.insert(ticket);
+        take_away([&] { machine.remove(one); });
+        withdrawn(ticket, native_order::CancelReason::User);
+    }
+}
+
 template<class Command>
 void OrderLink::Run::call_order(const std::string& id, Command send) {
     const auto before = machine.waiting_place(id);
@@ -148,6 +191,7 @@ void OrderLink::Run::call_order(const std::string& id, Command send) {
         return;
     }
     if (before) withdrawn(before, native_order::CancelReason::User);
+    if (after && machine.in_round()) end_older(id);
     // A call can also withdraw cancel peers, including placements still
     // awaiting publication in this calculation. The machine has told who left.
     for (auto i = left; grouped && i < machine.departed(); ++i) {
@@ -265,6 +309,7 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
                       int qty_kind) {
     require_order_id(id, "strategy.entry", "RE10131");
     auto& run = run_->taking(id, comment, group);
+    if (run.machine.in_round()) run.machine.count_here();
     auto settings = run.settings;
     // Use the same signed book as Machine::quote, before this entry plays.
     const auto source = sizing_source(qty, settings.size_kind,
@@ -294,6 +339,7 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
                       const std::string& comment, const std::string& group, int group_kind) {
     require_order_id(id, "strategy.order", "RE10129");
     auto& run = run_->taking(id, comment, group);
+    if (run.machine.in_round()) run.machine.count_here();
     const auto side = order_side(is_long);
     const pine::orders::OrderCall call{id, side, qty, limit, stop,
                                        pine::orders::oca_group(group, group_kind, run.settings.lowers)};
@@ -339,6 +385,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     if (run.settings.close_by_id) run.taking(event.key);
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::Close, entry_id, comment);
+    if (run.machine.in_round()) run.machine.count_here(event.key);
     run.call_order(event.key, [&] { pine::orders::send_close(run.machine, run.settings, call, event); });
 }
 
@@ -352,6 +399,7 @@ void OrderLink::close_all(const std::string& comment, bool immediately) {
     if (run.settings.close_by_id) run.taking(event.key); // as in close
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::CloseAll, "", comment);
+    if (run.machine.in_round()) run.machine.count_here(event.key);
     run.call_order(event.key, [&] { pine::orders::send_close(run.machine, run.settings, call, event); });
 }
 
@@ -413,6 +461,7 @@ void OrderLink::exit_on_target(const ExitWords& call, const ExitAlertTexts* aler
         leg_text(call.comment_loss, &ExitAlertTexts::loss),
         leg_text(call.comment_trailing, &ExitAlertTexts::trailing), ref};
     submit_exit(run.machine, run.settings, exit_call);
+    if (run.machine.in_round()) run.machine.end_moved_exits();
 }
 
 void OrderLink::cancel(const std::string& id) {
@@ -424,19 +473,28 @@ void OrderLink::cancel(const std::string& id) {
         for (const auto& order : run.machine.orders())
             if (order.place != place && order.team && order.terms.group == target->terms.group)
                 peers.push_back(order.place);
-    pine::orders::cancel(run.machine, id);
+    // One that a round has collected has left the queue, and goes alone.
+    order_machine::storage::Rows<order_machine::Ticket> collected(run.order_pool);
+    run.machine.each_collected([&](const order_machine::Order& order) {
+        if (!Run::requested(order.terms) && order.terms.key == id) collected.push_back(order.place);
+    });
+    run.take_away([&] { pine::orders::cancel(run.machine, id); });
     run.machine.accepted_orders.cancelled();
     if (place) run.withdrawn(place, native_order::CancelReason::User);
     for (const auto peer : peers) run.withdrawn(peer, native_order::CancelReason::Group);
+    for (const auto ticket : collected) run.withdrawn(ticket, native_order::CancelReason::User);
 }
 
 void OrderLink::cancel_all() {
     auto& run = *run_;
-    // The accepted orders waiting before the cancel, in their queue order.
+    // The accepted orders waiting before the cancel, in their queue order, and behind them those that a
+    // round has collected.
     order_machine::storage::Rows<order_machine::Ticket> waited(run.order_pool);
-    for (const auto& order : run.machine.orders())
-        if (!order.margin && !order.close && !Run::requested(order.terms))
-            waited.push_back(order.place);
+    const auto waits = [&](const order_machine::Order& order) {
+        if (!order.margin && !order.close && !Run::requested(order.terms)) waited.push_back(order.place);
+    };
+    for (const auto& order : run.machine.orders()) waits(order);
+    run.machine.each_collected(waits);
     pine::orders::cancel_all(run.machine);
     run.machine.accepted_orders.cancelled();
     for (const auto place : waited) run.withdrawn(place, native_order::CancelReason::User);

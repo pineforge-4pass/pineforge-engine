@@ -21,13 +21,14 @@ PF_NEVER_SAVED(RequestCore::JournalStore::Chunk, "events, and a loaded run has l
 PF_SAVED_BY_HAND(RequestCore::JournalStore, end, digest, first, chunk0_base, chunks, fits, codec);
 PF_SAVED_NONE(RequestCore::JournalStore, "of the events, and a loaded run has let all of them go", limit,
               commit_frames, reload_frames, extra_frames, chunk_charge, commit_payload, reload_excess, spare, filled,
-              noted, unread, was_read, bound, named, shown, opening, bound_at, notes, pages, data, cache, cache_next,
-              spill, codec_page,
+              noted, unread, was_read, bound, lent, named, shown, opening, bound_at, notes, pages, data, cache,
+              cache_next, fills, fills_noted, fills_unread, fill_read, has_fill, spill, codec_page,
               codec_values, codec_positions, codec_next, payload_bytes, tail_windows, tail_cache_capacities);
 PF_SAVED_NONE(RequestCore::JournalStore, "of orders that a program sends; a run with these is refused", cohort_bytes,
               cohort_charge, cohort_index, cohort_directory, cohort_run, cohort_prefix, cohort_retired, issued);
 PF_SAVED_NONE(RequestCore::JournalStore, "from the start", session, where, definitions, released);
 PF_SAVED_NOT(RequestCore::JournalStore, work, "counts of work that tests read");
+PF_SAVED_NOT(RequestCore::JournalStore, owed, "a place set aside for a fill; between two inputs none is under way");
 PF_SAVED_BY_HAND(RequestCore, last_ordinal_, last_incarnation_, journal_, history_base_, retired_through_);
 PF_SAVED_NOT(RequestCore, identity_, "from the start");
 PF_SAVED_NOT(RequestCore, instance_, "from the start: the memory and the rules of the run");

@@ -3,10 +3,12 @@
 > **Provenance.** the adapter policy extraction (`docs/design/native-feature-parity.md` §2.ii d)
 > removed these comment blocks from `include/pineforge/engine.hpp` and
 > `src/engine_orders.cpp`. Every one of them documented a declaration that had
-> already been deleted from the kernel: the behaviour is implemented in the
+> already been deleted from the kernel: up to 1.16.0 the behaviour was implemented in the
 > source adapter (`src/source/pine_adapter.cpp`,
 > `src/source/pine_strategy_host.cpp`) or in the surviving helpers of
-> `src/engine_orders.cpp`. None of it is a kernel contract, and a native host
+> `src/engine_orders.cpp`. In 2.0.0 [the order machine](order-machine.md) has these
+> rules, and most functions and switches named below are gone.
+> None of it is a kernel contract, and a native host
 > that does not attach the Pine frontend sees none of it. The text is kept
 > with synthetic numerical examples; the rule descriptions and reference
 > locations preserve the explanation without quoting market records.
@@ -1107,7 +1109,7 @@ holds the controls and states the rule.
 
 An exit can wait for an id's first lot; the fill ends that wait. When the
 book is flat, a global exit keeps waiting for the limit and stop entries
-working at the call. These bindings apply to whole exits at
+working at the call. In the old adapter these bindings applied to whole exits at
 absolute levels with margin requirements off (`margins_disabled`).
 
 When there is a position, a global exit takes its side and price basis

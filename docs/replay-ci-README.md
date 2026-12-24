@@ -1,23 +1,23 @@
-# PROPOSED replay CI steps
+# Replay CI steps
 
 **Status:** the extension is in the tree. No workflow or `ci_verify.py` profile configures the
 baseline build below, so `test_replay_off_identity` runs only when someone configures it.
 
-This is a test-integration draft. No workflow is changed by these instructions
-and no verification was run on the authoring Mac. The engine extension is
-implemented in this tree. The supervisor must obtain verification results
-for the exact candidate tree on its build hosts.
+Without the replay option the extension changes no byte of a report. This page
+tells how to show that with two builds, one of them from before the extension.
+In the ordinary test build the row `test_replay_off_golden` holds the bytes
+against recorded digests, without a second engine.
 
-The CI step **`replay-baseline`** resolves BASE to the pre-change parent
+The step **`replay-baseline`** resolves BASE to the pre-change parent
 or merge base and builds it in a clean directory, using the candidate's
-pinned compiler, Eigen installation, build type and flags. For this lane,
-the old header closure is engine `4dc08f4f7b74`. Build the same test strategy
-source against that old closure and archive with the test-only subproject
+pinned compiler, Eigen installation, build type and flags. For the change
+that added replay, BASE is engine `4dc08f4f7b74`. Build the same test strategy
+source against those old headers and archive with the test-only subproject
 `tests/replay_rq_baseline`. It uses baseline `include/`, generated build
 headers and `src/`; it links no candidate runtime.
 
-The following commands describe that CI step, with absolute paths already
-provided by the supervisor. They are not instructions to run on this Mac.
+The following commands do that step and build the candidate. Set the four
+paths first, as absolute ones:
 `BASE_SOURCE` is a clean BASE source tree, `BASE_BUILD` its separate build,
 `CANDIDATE_SOURCE` the candidate tree, and `CANDIDATE_BUILD` another build.
 Use the same toolchain arguments for every configure command.
@@ -65,9 +65,9 @@ checks and no serialized field is masked or re-encoded. Failure prints the
 first differing byte offset and both lengths. Raw stdout, stderr and primary
 files are kept when `--artifacts DIR` is passed to the script.
 
-The extension-enabled CTest rows depend on that row when it exists, so C4
-runs before the C2 vectors and companion checks. The proposed validation
-step then runs:
+The extension-enabled CTest rows depend on that row when it exists, so the
+comparison runs before the vectors and the companion checks. The last step
+runs all of them:
 
 ```sh
 ctest --test-dir "$CANDIDATE_BUILD" --output-on-failure \
@@ -80,7 +80,7 @@ are absent in sanitizer/coverage builds because they dlopen a real runtime
 module into an uninstrumented Python process; the C++ fixture guard remains
 registered in UNIX source-layer builds.
 
-`test_replay_rq_fixture`, `test_replay_rq_guards` and the C4
+`test_replay_rq_fixture`, `test_replay_rq_guards` and the
 comparison are **guards**, expected to pass before and after implementation.
 `test_replay_rq_vectors` and `test_replay_rq_companion` are
 **red-first** checks. They exercise the replay switches, native annotations and
@@ -100,12 +100,12 @@ and `.code_args["reason"]` naming `missing_companion`, `missing_trailer`,
 `count_mismatch`, `sha256_mismatch`, `base_sha256_mismatch`, `trailing_bytes`,
 `r_coverage_invalid`, `q_coverage_invalid`, `settlement_coverage_invalid`,
 `settlement_operand_mismatch`, `parent_coverage_invalid` or `replay_mismatch`.
-Unbound shape failures use `r_record_invalid`/`q_record_invalid`, extending
-the S lane's snake-case parser codes. The unbound reader checks framing and
+Unbound shape failures use `r_record_invalid`/`q_record_invalid`, beside
+`s_record_invalid` for an S record. The unbound reader checks framing and
 record applicability; the bound mode additionally checks associations and
 the exact settlement fold before completion. Check primary binding before
 using a companion from another run.
 
-This row is the C4 proof. It is separate from the
+The comparison is separate from the
 maintainers' full C++/corpus verification and private `pineforge/verify` and
-`pineforge/parity` statuses; this lane posts none of those results.
+`pineforge/parity` statuses; it posts none of those results.

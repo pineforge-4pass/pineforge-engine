@@ -1,8 +1,9 @@
 // A request of several weeks or months counts them as time() does: weeks in each
 // year from its first Monday, and the days before that Monday belong to December's
-// last period, which can hold fewer weeks; months in each year from January. time()
-// reads the same opening inside and outside the request, also for a single week or
-// month. Prices and closed days are made up.
+// last period, which can hold fewer weeks; months in each year from January. So it
+// does where a run also has the symbol's own daily bars, or finer bars beside a
+// daily chart. time() reads the same opening inside and outside the request, also
+// for a single week or month. Prices and closed days are made up.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/session_time.hpp>
@@ -43,6 +44,7 @@ struct Hours {
 };
 
 enum class Days { all, holidays, listed };
+enum class Beside { nothing, daily_bars, hourly_bars };  // What the run has beside its chart.
 
 struct Reader final : source::PineStrategyHost {
     struct Value {
@@ -102,9 +104,10 @@ struct Period {
     std::size_t last;  // Its last chart bar.
 };
 
-bool check(const Case& c, const Hours& hours, const std::string& chart, Days days, bool ahead) {
+bool check(const Case& c, const Hours& hours, const std::string& chart, Days days, Beside beside, bool ahead) {
     const std::string name = std::string(c.name) + ", " + c.timeframe + " on " + chart + ", " + hours.session
         + (days == Days::all ? "" : days == Days::holidays ? ", holidays" : ", listed days")
+        + (beside == Beside::nothing ? "" : beside == Beside::daily_bars ? ", with daily bars" : ", with hourly bars")
         + (ahead ? ", lookahead" : "");
     const auto opening = [&](Stamp date) { return date * day + hours.opens; };
     const auto ending = [&](Stamp date) { return date * day + hours.closes; };
@@ -116,15 +119,21 @@ bool check(const Case& c, const Hours& hours, const std::string& chart, Days day
         if ((d + 3) % 7 < 5 && !closed) dates.push_back(d);
     }
 
-    std::vector<Bar> bars;
+    std::vector<Bar> bars, daily, hourly;
     std::vector<Period> periods;
     std::vector<std::size_t> holder;  // The period that holds each chart bar.
     for (const Stamp date : dates) {
         if (date >= c.firsts.back()) break;
         const bool opens = periods.empty() || date >= c.firsts[periods.size()];
         // An hourly chart has the first and the last hour of each day.
+        const Stamp last_hour = opening(date) + (hours.closes - hours.opens - 1) / hour * hour;
         std::vector<Stamp> stamps{opening(date)};
-        if (chart == "60") stamps.push_back(opening(date) + (hours.closes - hours.opens - 1) / hour * hour);
+        if (chart == "60") stamps.push_back(last_hour);
+        const double count = static_cast<double>(stamps.size());
+        const double low = 100 + 2 * static_cast<double>(bars.size()), high = low + 2 * count - 1;
+        daily.push_back({low, high, low, high, count, opening(date)});
+        hourly.push_back({low, low, low, low, 1, opening(date)});
+        hourly.push_back({high, high, high, high, 1, last_hour});
         for (const Stamp at : stamps) {
             const double price = 100 + 2 * static_cast<double>(bars.size());
             bars.push_back({price, price + 1, price, price + 1, 1, at});
@@ -168,6 +177,10 @@ bool check(const Case& c, const Hours& hours, const std::string& chart, Days day
     }
     ready = ready && reader.set_symbol_feed(other, c.timeframe, others.data(), ends.data(),
                                             static_cast<int>(others.size()));
+    if (beside == Beside::daily_bars)
+        ready = ready && reader.set_native_security_feed("D", daily.data(), static_cast<int>(daily.size()));
+    if (beside == Beside::hourly_bars)
+        ready = ready && reader.set_aux_security_feed(hourly.data(), static_cast<int>(hourly.size()), "60");
     if (!ready) {
         std::cerr << name << " NOT COMPARED: expected days and bars accepted, got '" << reader.last_error() << "'\n";
         return false;
@@ -243,11 +256,15 @@ int main() {
     };
     // The second hours open on the evening before the trading date.
     const Hours sessions[] = {{"0930-1600", 9 * hour + hour / 2, 16 * hour}, {"1700-1600", -7 * hour, 16 * hour}};
+    const std::string charts[] = {"D", "60"};
     bool ok = true;
     for (const auto& c : cases)
         for (const auto& hours : sessions)
-            for (const char* chart : {"D", "60"})
+            for (const std::string& chart : charts)
                 for (const Days days : {Days::all, Days::holidays, Days::listed})
-                    for (const bool ahead : {false, true}) ok &= check(c, hours, chart, days, ahead);
+                    for (const Beside beside : {Beside::nothing, Beside::daily_bars, Beside::hourly_bars}) {
+                        if (chart == "60" && beside == Beside::hourly_bars) continue;  // They are its own.
+                        for (const bool ahead : {false, true}) ok &= check(c, hours, chart, days, beside, ahead);
+                    }
     return ok ? 0 : 1;
 }

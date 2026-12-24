@@ -105,7 +105,7 @@ const std::vector<Seen>* run_row(const char* name, FourHourRequest& strategy,
                                  const Chart& chart) {
     strategy.set_syminfo_timezone("UTC");
     strategy.set_syminfo_session(kSession);
-    // An exchange instrument: its session template knows early closes.
+    // With futures a requested bar ends with the day's last bar, also before the usual close.
     strategy.set_syminfo_type("futures");
     if (strategy_set_native_security_feed(static_cast<pf_strategy_t>(&strategy), "D",
             reinterpret_cast<const pf_bar_t*>(chart.daily.data()),

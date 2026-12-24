@@ -1,0 +1,6 @@
+list(APPEND TEST_SOURCES test_week_ends_with_days_off)
+pineforge_add_unit_test(test_week_ends_with_days_off)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_traded_day_off_chart_bars)
+    pineforge_add_unit_test(test_traded_day_off_chart_bars)
+endif()

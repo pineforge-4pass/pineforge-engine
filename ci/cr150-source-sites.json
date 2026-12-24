@@ -45473,7 +45473,7 @@
    "symbol": "scope",
    "scope": [
     "namespace pineforge #1",
-    "template < class Rows > std :: size_t source :: PineStrategyHost :: publish_lower_tf_range ( SecurityEvalState & state , PineSecurityEvalState & pine , const Rows & rows , bool publish ) #1",
+    "template < class Rows > std :: size_t source :: PineStrategyHost :: publish_lower_tf_range ( SecurityEvalState & state , PineSecurityEvalState & pine , const Rows & rows , std :: optional < std :: int64_t > before_chart ) #1",
     ") #1",
     "else #1",
     "if ( ! scope ) #1"

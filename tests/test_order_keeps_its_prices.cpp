@@ -36,7 +36,8 @@ struct Program final : om::Host {
     std::function<void(Program&)> after_own; // behind the first fill of the order `own`
     std::uint64_t calls = 0;
 
-    explicit Program(int way) : side(way), machine({1, 1, 1}), run(machine, {}, *this, true) { machine.start(); }
+    Program(int way, double price_step)
+        : side(way), machine({1, 1, 1, 0, price_step}), run(machine, {}, *this, true) { machine.start(); }
 
     double at(double ticks) const { return 100 + side * ticks; }
 
@@ -82,6 +83,7 @@ struct Row {
     const char* name;
     void (*play)(Program&);
     Trades expected;
+    double price_step = 0; // of a symbol whose tick is several of them
 };
 
 const Row rows[] = {
@@ -96,6 +98,12 @@ const Row rows[] = {
         p.run.open(p.at(0));
         p.run.move(p.at(5));
     }, {{"own", 2.4}, {"other", 3}}},
+    // Four price steps are a tick. Only the other one stays on its tick.
+    {"a limit where a tick is several price steps", [](Program& p) {
+        p.send_both(-1, {Price::Limit, 2.25});
+        p.run.open(p.at(0));
+        p.run.move(p.at(5));
+    }, {{"own", 2.25}, {"other", 3}}, 0.25},
     // The limits are met on the way back, at 1.6 and at 1.
     {"a stop-limit", [](Program& p) {
         p.send_both(1, {Price::StopLimit, 2.4, 1.6});
@@ -147,7 +155,7 @@ int main() {
     int failures = 0;
     for (const int side : {1, -1})
         for (const auto& row : rows) {
-            Program p(side);
+            Program p(side, row.price_step);
             row.play(p);
             if (same(p.trades, row.expected)) continue;
             ++failures;

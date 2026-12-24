@@ -100,9 +100,13 @@ PR_FAST_ROWS_SHA256 = '2cb4ca445fbf30f813a8bc036e5a88e7b157be40496d9502445581dcd
 # standard x86 image and the reviewed released-archive comparison.
 HOSTED_X86_RUNNER = 'ubuntu-24.04'
 HOSTED_ARM_RUNNER = 'ubuntu-24.04-arm'
-# Only the pull request job of macos.yml, which builds the library on macOS
-# without a credential.
+# Only these jobs run on macOS, none with a credential: the pull request job of
+# macos.yml, which builds the library there; the play, mac-archive and guide
+# jobs of macos-parity.yml, which run the public strategies (there and on
+# Linux), build the Mac archive and follow the Mac guide with it; and the
+# release's Mac archive build.
 HOSTED_MAC_RUNNER = 'macos-26'
+MAC_PARITY_WORKFLOW = 'macos-parity.yml'
 PR_RUNNER = HOSTED_X86_RUNNER
 POST_RUNNER = HOSTED_X86_RUNNER
 # The probe, promotion and both release forms keep their release-only events
@@ -111,6 +115,8 @@ PROTECTED_RUNNER = HOSTED_X86_RUNNER
 RELEASE_RUNNER = 'gkp-od-4cpu-8gb-amd64'
 PREBUILT_RUNNER = 'gkp-od-16cpu-32gb-amd64-128gb'
 PREBUILT_ARM_RUNNER = 'ubuntu-22.04-arm'
+# The same system for the live programs on x86_64.
+PREBUILT_LIVE_RUNNER = 'ubuntu-22.04'
 # Only release.yml may name GKP labels. The legacy form retains both protected
 # release labels; the hosted form has only the protected prebuilt cell.
 GKP_JOB_RUNNERS = {
@@ -181,6 +187,11 @@ POST_CI_EVENTS = '''on:
 MATRIX_RUNNER = '${{ fromJSON(matrix.platform.runner) }}'
 MATRIX_LINUX_RUNNER = f"'{PR_RUNNER}'"
 HOSTED_MATRIX_RUNNER = '${{ matrix.runner }}'
+MAC_PARITY_STRATEGY = ('    strategy:\n'
+                       '      fail-fast: false\n'
+                       '      matrix:\n'
+                       f'        runner: [{HOSTED_MAC_RUNNER}, {HOSTED_X86_RUNNER}]\n'
+                       '        part: [1, 2, 3, 4]\n')
 # Strategies preserve existing check names without using events to route a job.
 BUILD_STRATEGY = ('    strategy:\n'
                   '      fail-fast: false\n'
@@ -307,6 +318,7 @@ JOB_COMMANDS = {
     'corpus-parity.yml': {'authz': None, 'corpus-parity': PARITY, 'corpus-parity-subset': PARITY},
     'docs.yml': {'authz': None, 'build': None},
     'docs-post.yml': {'authz': None, 'build': None},
+    MAC_PARITY_WORKFLOW: {'play': None, 'compare': None, 'mac-archive': None, 'guide': None},
 }
 GKE_PR_ARM_JOB_COMMANDS = {**JOB_COMMANDS['gke-pr.yml'], 'build-arm': None}
 GKE_PR_CORPUS_JOB_COMMANDS = {'corpus-gitlink-result': None}
@@ -324,6 +336,8 @@ HOSTED_JOB_RUNNERS = {
     'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
     'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
     'macos.yml': {'build': HOSTED_MAC_RUNNER},
+    MAC_PARITY_WORKFLOW: {'play': HOSTED_MATRIX_RUNNER, 'compare': HOSTED_X86_RUNNER,
+                          'mac-archive': HOSTED_MAC_RUNNER, 'guide': HOSTED_MAC_RUNNER},
     'promote-baseline.yml': GKE_JOB_RUNNERS['promote-baseline.yml'],
     'release-ruleset-probe.yml': GKE_JOB_RUNNERS['release-ruleset-probe.yml'],
 }
@@ -347,11 +361,34 @@ SPLIT_RELEASE_JOB_RUNNERS = {
     'prebuilt-arm': PREBUILT_ARM_RUNNER, 'upload': HOSTED_X86_RUNNER,
     'notify-hub': HOSTED_X86_RUNNER,
 }
+# Optional sets of the split form, each whole or absent: the jobs that build
+# further files for the release, and the one that adds them to it or says which
+# are missing. Neither upload nor notify-hub waits for them.
+SPLIT_RELEASE_EXTRA_JOB_RUNNERS = {
+    # The Mac archive, built on Apple silicon.
+    'mac': {'prebuilt-macos': HOSTED_MAC_RUNNER, 'upload-macos': HOSTED_X86_RUNNER},
+    # The ready programs for live prices.
+    'live': {'prebuilt-live-x86': PREBUILT_LIVE_RUNNER, 'prebuilt-live-arm': PREBUILT_ARM_RUNNER,
+             'upload-live': HOSTED_X86_RUNNER},
+}
 
 
 def _release_split_requested(jobs: dict[str, str]) -> bool:
     """Select the split checks even for incomplete or mixed split attempts."""
     return bool({'prebuilt-x86', 'prebuilt-arm', 'upload'} & jobs.keys())
+
+
+def _release_extra_sets(jobs: dict[str, str]) -> list[str]:
+    """The optional sets a workflow has; one job of a set asks for all its rules."""
+    return [name for name, runners in SPLIT_RELEASE_EXTRA_JOB_RUNNERS.items()
+            if runners.keys() & jobs.keys()]
+
+
+def _split_release_runners(jobs: dict[str, str]) -> dict[str, str]:
+    runners = dict(SPLIT_RELEASE_JOB_RUNNERS)
+    for name in _release_extra_sets(jobs):
+        runners.update(SPLIT_RELEASE_EXTRA_JOB_RUNNERS[name])
+    return runners
 
 
 # Credential-bearing jobs outside the release pins and gated docs build retain
@@ -1848,6 +1885,8 @@ def admit_yaml_findings(sources: dict[str, str]) -> list[str]:
         native_matrix = (Path(name).name == 'native-live.yml'
                          and _native_runner_matrix('native-live.yml', 'native-live',
                                                    _jobs(text).get('native-live', '')))
+        mac_matrix = (Path(name).name == MAC_PARITY_WORKFLOW
+                      and _job_block(_jobs(text).get('play', ''), 'strategy') == _code(MAC_PARITY_STRATEGY))
         stack: list[tuple[int, str]] = []
         seen: set[tuple[tuple[str, ...], str]] = set()
         block_indent: int | None = None
@@ -1910,7 +1949,8 @@ def admit_yaml_findings(sources: dict[str, str]) -> list[str]:
                     findings.append(f'{name}:{number}: merge keys are refused')
                 findings.extend(_admit_flow_findings(
                     name, key, value, number,
-                    native_matrix=native_matrix and scope == ('jobs', 'native-live')))
+                    native_matrix=(native_matrix and scope == ('jobs', 'native-live')
+                                   or mac_matrix and scope == ('jobs', 'play'))))
                 visible = _admit_strip_comment(value).lstrip()
                 if visible.startswith(('&', '*', '!')):
                     findings.append(f'{name}:{number}: anchors, aliases and tags are refused')
@@ -2876,12 +2916,15 @@ def workflow_fleet_findings(workflows: dict[str, str]) -> list[str]:
         reachable = routes[name]
         if events is None:
             findings.append(f'{name} must use readable events for fleet routing')
-        if 'pull_request' in reachable and reachable & POST_EVENTS:
+        # The one workflow that a pull request and a manual dispatch both start:
+        # it holds no credential and its jobs name their images themselves.
+        both = name == MAC_PARITY_WORKFLOW and reachable == {'pull_request', 'workflow_dispatch'}
+        if 'pull_request' in reachable and reachable & POST_EVENTS and not both:
             findings.append(f'{name} must split pull_request and post-merge events into separate workflows')
         runner = POST_RUNNER if reachable & POST_EVENTS else PR_RUNNER
         event_class = 'post-merge events' if reachable & POST_EVENTS else 'pull_request'
         fixed_hosted = {job: label for job, label in HOSTED_JOB_RUNNERS.get(name, {}).items()
-                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER)
+                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER) or name == MAC_PARITY_WORKFLOW
                         or (reachable & POST_EVENTS and 'pull_request' not in reachable)}
         if not reachable:
             findings.append(f'{name} must have a reachable event for fleet routing')
@@ -3288,6 +3331,22 @@ def _gke_cap_findings(workflows: dict[str, str]) -> list[str]:
     return findings
 
 
+def mac_parity_workflow_findings(workflow: str) -> list[str]:
+    """The play of the public strategies: both systems, four parts, read only, no secret."""
+    findings = []
+    jobs = _jobs(workflow)
+    if _job_block(jobs.get('play', ''), 'strategy') != _code(MAC_PARITY_STRATEGY):
+        findings.append(f'{MAC_PARITY_WORKFLOW} play must run four parts on {HOSTED_MAC_RUNNER} '
+                        f'and on {HOSTED_X86_RUNNER}')
+    if (_job_values(workflow, 'permissions') != ['contents: read']
+            or any(_job_values(body, 'permissions') not in ([], ['contents: read'])
+                   for body in jobs.values())):
+        findings.append(f'{MAC_PARITY_WORKFLOW} must only read the repository')
+    if re.search(r'\bsecrets\b', '\n'.join(_code(workflow))):
+        findings.append(f'{MAC_PARITY_WORKFLOW} must use no secret')
+    return findings
+
+
 def runner_findings(workflows: dict[str, str]) -> list[str]:
     """Enforce event-derived fleets, release forms and command/core pins."""
     findings = workflow_fleet_findings(workflows) + _gke_cap_findings(workflows)
@@ -3315,11 +3374,12 @@ def runner_findings(workflows: dict[str, str]) -> list[str]:
         if arm_variant or corpus_variant:
             hosted_pins = {**hosted_pins, **gke_pins}
         fixed_hosted = {job: label for job, label in hosted_pins.items()
-                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER) or name == 'gke-pr.yml'
+                        if label in (HOSTED_X86_RUNNER, HOSTED_MAC_RUNNER)
+                        or name in ('gke-pr.yml', MAC_PARITY_WORKFLOW)
                         or (routes[name] & POST_EVENTS and 'pull_request' not in routes[name])}
         if _LARGER_RUNNER_LABEL.search(code):
             findings.append(f'{name} must not use larger-runner labels; use the GCP fleet or hosted exceptions')
-        fixed_release = (SPLIT_RELEASE_JOB_RUNNERS if split_release_form
+        fixed_release = (_split_release_runners(jobs) if split_release_form
                          else RELEASE_JOB_RUNNERS.get(name, {}))
         event_runner = POST_RUNNER if routes[name] & POST_EVENTS else PR_RUNNER
         pinned = {job: event_runner for job in timed}
@@ -3365,7 +3425,8 @@ def runner_findings(workflows: dict[str, str]) -> list[str]:
         for job, body in jobs.items():
             runs_on, uses = _job_values(body, 'runs-on'), _job_values(body, 'uses')
             strict_prebuilt = name == 'release.yml' and job in (
-                'prebuilt', 'prebuilt-x86', 'prebuilt-arm', 'upload')
+                'prebuilt', 'prebuilt-x86', 'prebuilt-arm', 'upload',
+                *(extra for runners in SPLIT_RELEASE_EXTRA_JOB_RUNNERS.values() for extra in runners))
             gke_pin = gke_pins.get(job)
             resolved_runners, _ = _resolved_runner_values(workflow, body)
             has_gke = bool(_GKE_ROUTE.search(' '.join(runs_on + resolved_runners)))
@@ -3460,7 +3521,8 @@ def runner_findings(workflows: dict[str, str]) -> list[str]:
                     # The probe and promotion jobs run on the hosted image; the
                     # legacy release jobs keep their isolated GKP labels. The
                     # hosted release form has its own exact standard pin.
-                    suffix = (' (hosted)' if fixed_release[job] in STANDARD_RUNNERS
+                    suffix = (' (hosted)' if fixed_release[job] in (
+                                  *STANDARD_RUNNERS, HOSTED_MAC_RUNNER, PREBUILT_LIVE_RUNNER)
                               else ' (isolated release)')
                     findings.append(f'{name} job {job} must run on {fixed_release[job]}{suffix}')
                 environments = _job_values(workflow, 'env') + _job_values(body, 'env')
@@ -3572,6 +3634,8 @@ def runner_findings(workflows: dict[str, str]) -> list[str]:
                 findings.append(f'ci-post.yml {job} legs must keep their names: {display}')
     if 'prebuilt-hosted-diagnostic.yml' in workflows:
         findings += prebuilt_hosted_diagnostic_findings(workflows['prebuilt-hosted-diagnostic.yml'])
+    if MAC_PARITY_WORKFLOW in workflows:
+        findings += mac_parity_workflow_findings(workflows[MAC_PARITY_WORKFLOW])
     if 'release.yml' in workflows:
         prebuilt = _jobs(workflows['release.yml']).get('prebuilt', '')
         if not _release_split_requested(_jobs(workflows['release.yml'])):
@@ -4414,7 +4478,9 @@ def prebuilt_hosted_diagnostic_findings(workflow: str) -> list[str]:
 # Host UID 1001 and the container's 1001:123 identity remain required.
 # expectation corrected: f02008afa4d3503e3b71531b26853f7e712c9ffe -> dc2f8a2768eed52109d49d1d1098f22201710477, because Docker's image Id is pinned to the recorded config digest, separately from the unchanged registry manifest digest.
 # expectation corrected: dc2f8a2768eed52109d49d1d1098f22201710477 -> a7ecf38c891bc81424a89d8b97e35880cea9bd15, because the configure passes -DEigen3_DIR:PATH= so the cache line it checks is written with its type; the rest of the helper is unchanged.
-RELEASE_BOOKWORM_HELPER_BLOB = 'a7ecf38c891bc81424a89d8b97e35880cea9bd15'
+# expectation corrected: a7ecf38c891bc81424a89d8b97e35880cea9bd15 -> 8e411a2e2cc459bcc2b2631a3b9305318627096a, because the helper can compile the libraries from counts and then packs them only if every C++ test passes with them; without its new last argument it runs the same commands as before.
+# expectation corrected: 8e411a2e2cc459bcc2b2631a3b9305318627096a -> ec2086f6aeb42c3c5f1b1c1ab81ef62b47185f90, because with true the helper no longer runs the C++ tests, which take hours on the release's machine; with its further word, tested, it runs the same commands as with true before.
+RELEASE_BOOKWORM_HELPER_BLOB = 'ec2086f6aeb42c3c5f1b1c1ab81ef62b47185f90'
 # The helper delegates the shipped-archive execution to this exact consumer.
 # This is a source contract, never a native-runtime verdict.
 RELEASE_BOOKWORM_CONSUMER_BLOB = 'd066968913c0d4ff7358e6fd4dde2a794e1be600'
@@ -4475,6 +4541,256 @@ RELEASE_SPLIT_DISPATCH = '''on:
         required: false
         type: boolean
         default: false
+'''
+
+# The box for x86_64 libraries that are compiled from counts. A workflow has all of it or
+# nothing: the input, and in the build step its variable and the script's last argument.
+RELEASE_COUNTED_INPUT = '''      counted:
+        description: 'Compile the x86_64 libraries from counts of a training run'
+        required: false
+        type: boolean
+        default: false
+'''
+RELEASE_COUNTED_STEP = {
+    '          DRY_RUN: ${{ inputs.dry_run }}\n':
+        '          DRY_RUN: ${{ inputs.dry_run }}\n          COUNTED: ${{ inputs.counted }}\n',
+    ' "${TAG}" "${DRY_RUN}"\n': ' "${TAG}" "${DRY_RUN}" "${COUNTED}"\n',
+}
+
+
+def _release_has_counted(body: str) -> bool:
+    """One part of the box in the x86 job asks for all the others."""
+    return 'COUNTED' in body
+
+
+def _release_with_counted(steps: str) -> str:
+    for before, after in RELEASE_COUNTED_STEP.items():
+        steps = steps.replace(before, after, 1)
+    return steps
+
+
+# Each optional set adds one rehearsal input: a dry run whose build of it fails.
+RELEASE_SPLIT_EXTRA_INPUTS = {
+    'mac': '''      mac_build_fails:
+        description: 'With dry_run: make the Mac build fail, to see the release go on without its file'
+        required: false
+        type: boolean
+        default: false
+''',
+    'live': '''      live_build_fails:
+        description: 'With dry_run: make the build of the live programs fail, to see the release go on without them'
+        required: false
+        type: boolean
+        default: false
+''',
+}
+
+
+def _release_split_dispatch(jobs: dict[str, str]) -> str:
+    counted = RELEASE_COUNTED_INPUT if _release_has_counted(jobs.get('prebuilt-x86', '')) else ''
+    return RELEASE_SPLIT_DISPATCH + counted + ''.join(
+        RELEASE_SPLIT_EXTRA_INPUTS[name] for name in _release_extra_sets(jobs))
+
+
+RELEASE_SPLIT_MAC_BUILD_STEPS = r'''      - name: Refuse the Mac build in a rehearsal that asks for it
+        if: ${{ inputs.dry_run && inputs.mac_build_fails }}
+        run: |
+          echo "::error::this rehearsal asked for a failing Mac build"
+          exit 1
+
+      - name: Build, pack and check the Mac archive
+        id: pack
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          NEXT: ${{ needs.release.outputs.version }}
+        run: bash scripts/build_prebuilt_macos.sh "${TAG}" "${NEXT}" .
+'''
+
+RELEASE_SPLIT_MAC_UPLOAD_STEPS = r'''      - name: Download the Mac tarball
+        if: ${{ needs.prebuilt-macos.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: prebuilt-macos-arm64
+          path: artifacts/macos
+
+      - name: Verify the Mac tarball against the build output
+        if: ${{ needs.prebuilt-macos.result == 'success' }}
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          MAC_TARBALL: ${{ needs.prebuilt-macos.outputs.tarball }}
+          MAC_SHA256: ${{ needs.prebuilt-macos.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          [[ "${MAC_TARBALL}" == "pineforge-${TAG}-macos-arm64.tar.gz" ]]
+          [[ "${MAC_SHA256}" =~ ^[0-9a-f]{64}$ ]]
+          test -f "artifacts/macos/${MAC_TARBALL}"
+          test ! -L "artifacts/macos/${MAC_TARBALL}"
+          printf '%s  %s\n' "${MAC_SHA256}" "artifacts/macos/${MAC_TARBALL}" | sha256sum --check --strict -
+          # Recreate the sidecar from the independently verified build output.
+          printf '%s  %s\n' "${MAC_SHA256}" "${MAC_TARBALL}" > "artifacts/macos/${MAC_TARBALL}.sha256"
+
+      - name: Add the Mac file to the release
+        if: ${{ needs.prebuilt-macos.result == 'success' && !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          MAC_TARBALL: ${{ needs.prebuilt-macos.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" \
+            "artifacts/macos/${MAC_TARBALL}" "artifacts/macos/${MAC_TARBALL}.sha256" --clobber
+          # A run of this job that failed before may have said there was no file.
+          line="This release has no file for Macs; its build failed."
+          gh release view "${TAG}" --json body --jq .body | tr -d '\r' > notes.md
+          if grep -Fxq "${line}" notes.md; then
+            grep -Fxv "${line}" notes.md > notes.new || true
+            gh release edit "${TAG}" --notes-file notes.new
+          fi
+
+      - name: Say that this release has no file for Macs
+        if: ${{ needs.prebuilt-macos.result != 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          line="This release has no file for Macs; its build failed."
+          echo "${line}" >> "${GITHUB_STEP_SUMMARY}"
+          if [[ "${DRY_RUN}" == "true" ]]; then exit 0; fi
+          gh release view "${TAG}" --json body --jq .body > notes.md
+          grep -Fxq "${line}" notes.md && exit 0
+          printf '\n%s\n' "${line}" >> notes.md
+          gh release edit "${TAG}" --notes-file notes.md
+'''
+
+RELEASE_SPLIT_LIVE_BUILD_STEPS = r'''      - name: Refuse the live build in a rehearsal that asks for it
+        if: ${{ inputs.dry_run && inputs.live_build_fails }}
+        run: |
+          echo "::error::this rehearsal asked for a failing build of the live programs"
+          exit 1
+
+      - name: Read which commit of the feed this release takes
+        id: feed
+        run: |
+          set -euo pipefail
+          test "$(wc -l < .github/live-feed-commit.txt)" -eq 1
+          commit="$(cat .github/live-feed-commit.txt)"
+          [[ "${commit}" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout the feed at that commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-data
+          ref: ${{ steps.feed.outputs.commit }}
+          path: pineforge-data
+          persist-credentials: false
+
+      - name: Install the libraries that go into the programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libeigen3-dev libsqlite3-dev libssl-dev zlib1g-dev
+
+      - name: Build the pinned libcurl
+        id: curl
+        uses: ./.github/actions/setup-live-curl
+
+      - name: Build, pack and try the live programs
+        id: pack
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          NEXT: ${{ needs.release.outputs.version }}
+          FEED_COMMIT: ${{ steps.feed.outputs.commit }}
+          CURL_DIR: ${{ steps.curl.outputs.curl-dir }}
+        run: |
+          set -euo pipefail
+          test "$(git -C pineforge-data rev-parse HEAD)" = "${FEED_COMMIT}"
+          bash scripts/build_prebuilt_live.sh "${TAG}" "${NEXT}" @PLATFORM@ pineforge-data "${CURL_DIR}"
+'''
+
+RELEASE_SPLIT_LIVE_UPLOAD_STEPS = r'''      - name: Download the live programs for x86_64
+        if: ${{ needs.prebuilt-live-x86.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: prebuilt-live-linux-x86_64
+          path: artifacts/live
+
+      - name: Download the live programs for arm64
+        if: ${{ needs.prebuilt-live-arm.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: prebuilt-live-linux-aarch64
+          path: artifacts/live
+
+      - name: Verify the live programs against the build outputs
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          X86_RESULT: ${{ needs.prebuilt-live-x86.result }}
+          X86_SHA256: ${{ needs.prebuilt-live-x86.outputs.sha256 }}
+          ARM_RESULT: ${{ needs.prebuilt-live-arm.result }}
+          ARM_SHA256: ${{ needs.prebuilt-live-arm.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          verify() {  # <platform> <result of its build> <sha256 from its build>
+            if [[ "$2" != success ]]; then return 0; fi
+            local tarball="pineforge-live-${TAG}-$1.tar.gz"
+            [[ "$3" =~ ^[0-9a-f]{64}$ ]]
+            test -f "artifacts/live/${tarball}"
+            test ! -L "artifacts/live/${tarball}"
+            printf '%s  %s\n' "$3" "artifacts/live/${tarball}" | sha256sum --check --strict -
+            # Recreate the sidecar from the independently verified build output.
+            printf '%s  %s\n' "$3" "${tarball}" > "artifacts/live/${tarball}.sha256"
+          }
+          verify linux-x86_64 "${X86_RESULT}" "${X86_SHA256}"
+          verify linux-aarch64 "${ARM_RESULT}" "${ARM_SHA256}"
+
+      - name: Add the live programs to the release
+        if: ${{ !inputs.dry_run && (needs.prebuilt-live-x86.result == 'success' || needs.prebuilt-live-arm.result == 'success') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Only checked archives and their sums lie in this folder.
+          gh release upload "${TAG}" artifacts/live/pineforge-live-* --clobber
+
+      - name: Say which live programs this release does not have
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          X86_RESULT: ${{ needs.prebuilt-live-x86.result }}
+          ARM_RESULT: ${{ needs.prebuilt-live-arm.result }}
+        run: |
+          set -euo pipefail
+          : > notes.md
+          if [[ "${DRY_RUN}" != "true" ]]; then
+            gh release view "${TAG}" --json body --jq .body | tr -d '\r' > notes.md
+          fi
+          cp notes.md before.md
+          # A line stands in the notes only while its build has failed: a later run of
+          # this job that has the file takes the line out again.
+          note() {  # <result of the build> <line>
+            if [[ "$1" != success ]]; then
+              echo "$2" >> "${GITHUB_STEP_SUMMARY}"
+              if ! grep -Fxq "$2" notes.md; then printf '\n%s\n' "$2" >> notes.md; fi
+            elif grep -Fxq "$2" notes.md; then
+              grep -Fxv "$2" notes.md > notes.new || true
+              mv notes.new notes.md
+            fi
+          }
+          note "${X86_RESULT}" "This release has no ready live programs for Linux on x86_64; their build failed."
+          note "${ARM_RESULT}" "This release has no ready live programs for Linux on arm64; their build failed."
+          if [[ "${DRY_RUN}" != "true" ]] && ! cmp -s before.md notes.md; then
+            gh release edit "${TAG}" --notes-file notes.md
+          fi
 '''
 
 RELEASE_SPLIT_RELEASE_STEPS = r'''      - name: Mint org App token
@@ -4803,6 +5119,42 @@ RELEASE_SPLIT_HEADERS = {
     runs-on: ubuntu-24.04
     environment: release
 ''',
+    'prebuilt-macos': '''    needs: release
+    runs-on: macos-26
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.digest }}
+''',
+    'upload-macos': '''    needs: [release, prebuilt-macos]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+''',
+    'prebuilt-live-x86': '''    needs: release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.digest }}
+''',
+    'prebuilt-live-arm': '''    needs: release
+    runs-on: ubuntu-22.04-arm
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.digest }}
+''',
+    'upload-live': '''    needs: [release, prebuilt-live-x86, prebuilt-live-arm]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+''',
 }
 
 RELEASE_SPLIT_CALLER_STEP = r'''      - name: Refuse an untrusted toolchain caller
@@ -4944,7 +5296,7 @@ RELEASE_SPLIT_UPLOAD_STEPS = r'''      - name: Download x86_64 tarball
 '''
 
 
-def _release_split_build_steps(triple: str) -> list[str]:
+def _release_split_build_steps(triple: str, counted: bool = False) -> list[str]:
     """Reuse each applicable legacy guard, with literal per-job architecture."""
     common = {_step_values(step, 'name')[0]: step.rstrip('\n')
               for step in _steps(RELEASE_PREBUILT_STEPS)}
@@ -4960,7 +5312,8 @@ def _release_split_build_steps(triple: str) -> list[str]:
         "Write the dry run's VERSION")]
     if triple == 'linux-x86_64':
         steps.insert(0, RELEASE_SPLIT_CALLER_STEP)
-        steps += _steps(RELEASE_SPLIT_TOOLCHAIN_STEPS)
+        toolchain = RELEASE_SPLIT_TOOLCHAIN_STEPS
+        steps += _steps(_release_with_counted(toolchain) if counted else toolchain)
     else:
         steps.append(shared('Install Eigen3 (Linux)'))
         steps += [shared(name, unconditional=True) for name in (
@@ -4982,12 +5335,35 @@ def _release_split_build_steps(triple: str) -> list[str]:
     return [step.rstrip('\n') for step in steps]
 
 
-def _release_split_steps(job: str) -> list[str]:
+# The jobs that build a further file: their own steps, and what they keep it as.
+RELEASE_SPLIT_EXTRA_BUILDS = {
+    'prebuilt-macos': (RELEASE_SPLIT_MAC_BUILD_STEPS, 'macos-arm64'),
+    'prebuilt-live-x86': (RELEASE_SPLIT_LIVE_BUILD_STEPS.replace('@PLATFORM@', 'linux-x86_64'),
+                          'live-linux-x86_64'),
+    'prebuilt-live-arm': (RELEASE_SPLIT_LIVE_BUILD_STEPS.replace('@PLATFORM@', 'linux-aarch64'),
+                          'live-linux-aarch64'),
+}
+
+
+def _release_split_extra_build_steps(job: str) -> list[str]:
+    """The ARM job's source steps, then the script that builds and checks the further file."""
+    own, artifact = RELEASE_SPLIT_EXTRA_BUILDS[job]
+    steps = _release_split_build_steps('linux-aarch64')[:3]  # checkout, tag, dry run VERSION
+    steps += _steps(own)
+    steps.append(RELEASE_SPLIT_RETAIN_STEP.replace('@TRIPLE@', artifact))
+    return [step.rstrip('\n') for step in steps]
+
+
+def _release_split_steps(job: str, counted: bool = False) -> list[str]:
     if job in ('prebuilt-x86', 'prebuilt-arm'):
         return _release_split_build_steps(
-            'linux-x86_64' if job == 'prebuilt-x86' else 'linux-aarch64')
+            'linux-x86_64' if job == 'prebuilt-x86' else 'linux-aarch64', counted)
+    if job in RELEASE_SPLIT_EXTRA_BUILDS:
+        return _release_split_extra_build_steps(job)
     template = {'release': RELEASE_SPLIT_RELEASE_STEPS,
                 'upload': RELEASE_SPLIT_UPLOAD_STEPS,
+                'upload-macos': RELEASE_SPLIT_MAC_UPLOAD_STEPS,
+                'upload-live': RELEASE_SPLIT_LIVE_UPLOAD_STEPS,
                 'notify-hub': RELEASE_SPLIT_NOTIFY_STEPS}[job]
     return [step.rstrip('\n') for step in _steps(template)]
 
@@ -5012,7 +5388,7 @@ def _release_split_job_findings(job: str, body: str) -> list[str]:
         findings.append(f'release.yml {job} must retain its reviewed header, permissions, '
                         'dependencies and outputs')
     steps = _steps(body)
-    reviewed = _release_split_steps(job)
+    reviewed = _release_split_steps(job, _release_has_counted(body))
     if [step.rstrip('\n') for step in steps] != reviewed:
         findings.append(f'release.yml {job} must retain exactly its reviewed ordered steps')
     for required_step in reviewed:
@@ -5030,11 +5406,11 @@ def _release_split_job_findings(job: str, body: str) -> list[str]:
 def _release_split_toolchain_reader_is_pinned(workflow: str, body: str) -> bool:
     """Admit only the reviewed OIDC reader; scan all other raw credential inputs."""
     jobs = _jobs(workflow)
-    if (set(jobs) != set(SPLIT_RELEASE_JOB_RUNNERS)
+    if (set(jobs) != set(_split_release_runners(jobs))
             or len(_JOB_HEADER.findall(_jobs_text(workflow) or '')) != len(jobs)
             or _unparsed(workflow)
             or _events(workflow) != {'workflow_dispatch'}
-            or _job_block(workflow, 'on') != _code(RELEASE_SPLIT_DISPATCH)
+            or _job_block(workflow, 'on') != _code(_release_split_dispatch(jobs))
             or _job_values(workflow, 'permissions') != ['contents: read']
             or _job_values(workflow, 'env') != ['PINEFORGE_REQUIRE_RELEASE_TAGS: "1"']
             or _job_values(workflow, 'defaults')
@@ -5050,12 +5426,12 @@ def _release_split_workflow_findings(workflow: str) -> list[str]:
     jobs = _jobs(workflow)
     findings = []
     headers = _JOB_HEADER.findall(_jobs_text(workflow) or '')
-    if (set(jobs) != set(SPLIT_RELEASE_JOB_RUNNERS) or len(headers) != len(jobs)
-            or _unparsed(workflow)):
-        findings.append('release.yml split prebuilt must contain exactly release, prebuilt-x86, '
-                        'prebuilt-arm, upload and notify-hub jobs')
+    expected = list(_split_release_runners(jobs))
+    if set(jobs) != set(expected) or len(headers) != len(jobs) or _unparsed(workflow):
+        findings.append('release.yml split prebuilt must contain exactly '
+                        f'{", ".join(expected[:-1])} and {expected[-1]} jobs')
     if (_events(workflow) != {'workflow_dispatch'}
-            or _job_block(workflow, 'on') != _code(RELEASE_SPLIT_DISPATCH)):
+            or _job_block(workflow, 'on') != _code(_release_split_dispatch(jobs))):
         findings.append('release.yml split prebuilt must retain exactly its workflow_dispatch '
                         'trigger and reviewed inputs')
     if (_events(workflow) != {'workflow_dispatch'}
@@ -5064,7 +5440,7 @@ def _release_split_workflow_findings(workflow: str) -> list[str]:
             or _job_values(workflow, 'defaults')):
         findings.append('release.yml split prebuilt must retain its read-only workflow permissions, '
                         'release-tag environment and default shell')
-    for job in SPLIT_RELEASE_JOB_RUNNERS:
+    for job in expected:
         findings += _release_split_job_findings(job, jobs.get(job, ''))
     auth_jobs = [job for job, body in jobs.items() for step in _steps(body)
                  for action in _step_values(step, 'uses')

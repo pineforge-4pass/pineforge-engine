@@ -243,6 +243,53 @@ void check_open(double side, Size size, no::Trigger trigger) {
     CHECK(activated[0].ordinal > fills[1].ordinal);
 }
 
+// A stop names two lots. The order at market that turns the position was sent behind it, and
+// the opening where that one trades is past the stop's level already. "In every round a program's
+// orders go one at a time: of those that can trade there, the one that was sent first, whatever
+// its kind, its side and the distance of its price." (docs/pages/native-engine.md) So the stop
+// goes first at that opening and closes both lots, 1 + 2 = 3. The turn finds nothing to close and
+// opens all its 4 units. A turn that trades before the price is there ends the stop
+// (test_native_named_lots_after_reversal.cpp).
+void check_named_lots(double side) {
+    const double past = 100 - 4 * side;
+    Host host;
+    no::RequestHandle first, second, stop, turn;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) {
+            first = put(h, tx(side, "first"));
+            second = put(h, tx(2 * side, "second"));
+        } else if (h.calculations == 2) {
+            auto request = flat("stop");
+            request.trigger = no::Stop{100 - 3 * side};
+            request.owner = no::BindOpenings{{first, second}, h.cycle(), {}};
+            stop = put(h, request);
+        } else if (h.calculations == 3) {
+            turn = put(h, tx(-4 * side, "turn"));
+        }
+    };
+    auto setup = spec("named-lots-before-turn");
+    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    run(host, setup, {100, 100, 100, past, past});
+    completed(host);
+    REQUIRE(host.calculations == 5);
+
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 4);
+    CHECK(fills[0].handle() == first && fills[1].handle() == second);
+    CHECK(fills[2].handle() == stop && fills[2].terminal && fills[2].resolved_price == past);
+    CHECK(fills[2].closed_units == 3 && fills[2].opened_units == 0);
+    CHECK(fills[2].cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(fills[2].interval_index() == fills[1].interval_index() + 2);
+    CHECK(fills[3].handle() == turn && fills[3].resolved_price == past);
+    CHECK(fills[3].closed_units == 0 && fills[3].opened_units == -4 * side);
+    CHECK(fills[3].cursor.point.ordinal == fills[2].cursor.point.ordinal);
+    CHECK(events<no::CancelledEvent>(host).empty() && events<no::NoEffectEvent>(host).empty());
+    CHECK(host.native_working_requests().empty());
+    REQUIRE(host.lots().size() == 1);
+    CHECK(host.lots()[0].entry_incarnation == turn.incarnation);
+    CHECK(host.physical_position().signed_units == -4 * side);
+}
+
 } // namespace
 
 int main() {
@@ -273,5 +320,9 @@ int main() {
             });
             test((label + "market close").c_str(), [=] { check_open(side, size, no::Market{}); });
         }
+    for (double side : {1., -1.}) {
+        const std::string label = std::string(side > 0 ? "long " : "short ") + "stop for named lots at open";
+        test(label.c_str(), [=] { check_named_lots(side); });
+    }
     return failures != 0;
 }

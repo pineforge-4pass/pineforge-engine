@@ -52,6 +52,10 @@ inline std::optional<double> solve_margin_level(double equity_at_zero, double ex
 inline double money_units(Steps count, const order_action::SizeStep& step, order_action::Arithmetic how) {
     if (how == order_action::Arithmetic::Plain) return book_units(count, step);
     constexpr double unit = order_action::quantity_unit;
+    // A step of whole units says their number at once. Below 2^49 of them the quotient lies
+    // less than a half beside it.
+    const double whole = static_cast<double>(count) * step.smallest();
+    if (std::abs(whole) < 0x1p49) return whole * unit;
     const double counts = static_cast<double>(count) * step / unit;
     return (std::abs(counts) < 0x1p51 ? order_action::money_detail::nearest_whole(counts) : counts) * unit;
 }
@@ -124,10 +128,19 @@ struct Terms {
     // A lot's largest gain and loss are worked out for so many units and taken as often as it
     // holds them (order_action::runup_after_fee).
     double extreme_units = 1;
+    double extreme_count = order_action::scaled_quantity_count(1); // of these units, for their fee
 
     Terms& count_extremes_for(double units) {
         extreme_units = units;
+        extreme_count = order_action::scaled_quantity_count(units);
         return *this;
+    }
+
+    // A size holds the smallest quantity of its symbol a whole number of times. The quotient of
+    // the two sizes can miss that number by a last bit, the quotient of their counts can't.
+    double extreme_times(double size) const {
+        if (extreme_units == 1 || !extreme_count) return size / extreme_units;
+        return order_action::scaled_quantity_count(size) / extreme_count;
     }
 
     // Both shares follow from the declared numbers.
@@ -304,6 +317,13 @@ public:
         const bool bound = terms_.left_to_calls
             && (stopped() || (!of_account && (full(Kind::LossDays) || full(Kind::DayFills))));
         return bound ? *terms_.left_to_calls : std::numeric_limits<Steps>::max();
+    }
+    // Do the calls bound by a limit leave an exit no units? A fill that brings this one is in the count
+    // of the day already, and that count doesn't bind what the fill itself has opened.
+    bool binds_exit(bool of_fill) const {
+        if (terms_.left_to_calls != Steps{0}) return false;
+        const bool last = of_fill && state_.fills == terms_.day_fills;
+        return stopped() || full(Kind::LossDays) || (full(Kind::DayFills) && !last);
     }
     // No limit can be in the way of an opening now, whatever its side and its size.
     bool open() const {
@@ -531,9 +551,7 @@ public:
     // opens bear their share of it. The answer stands until the next question.
     const order_action::CommissionBasis& fee_for(double price, Steps units, double fx) const {
         const auto& last = fee_answer_;
-        // A price of -0 asks another question than one of +0: its fee keeps the sign.
-        if (price != last.price || units != last.units || fx != last.rate
-            || std::signbit(price) != std::signbit(last.price)) work_out_fee(price, units, fx);
+        if (price != last.price || units != last.units || fx != last.rate) work_out_fee(price, units, fx);
         return last.fee;
     }
     Due booked(const Booked& lot, Steps waiting) override;
@@ -568,10 +586,8 @@ public:
         // Each slice takes the lot's percentages through its own fill.
         double run_up_percent, drawdown_percent;
         Side side = Side::Buy; // of the lot, which the steps alone can't tell
-        // The account's: what its balance gets, and the opening fees it still counts behind
-        // this cut. Where each lot carries its fee, the balance pays what leaves it, so the
-        // cuts of a lot add up to it, and the trade's own share can lie a last digit beside
-        // that. Where the losses hold the fees, the balance gets the trade's own profit.
+        // The account's: what its balance gets, which is the trade's own profit, and the
+        // opening fees it still counts behind this cut.
         double booked = 0, open_fees = 0;
 
         Steps units() const { return along(side, steps); }
@@ -588,8 +604,11 @@ public:
     // Closed cuts: drain at each settle. Deliver to the caller's sink or
     // spool for closed() when the caller collects a whole round at once.
     using ObserveCut = std::function<void(const Closed&)>;
+    // Where the oldest lot goes first, this list ends other lots than the machine. With `named` it ends
+    // these instead of its oldest. They are the cuts of the whole order, so only the first posting of a
+    // fill takes them. What they leave over opens a lot, as anywhere.
     Due booked(const Booked& lot, Steps waiting, const ObserveEquity& observe,
-               const ObserveLot& after_lot, const ObserveCut& settle);
+               const ObserveLot& after_lot, const ObserveCut& settle, const Cuts* named = nullptr);
     // Book the supplied lot identities directly, without a separate FIFO trade list.
     Due book_cuts(const Booked& lot, Steps waiting, const ObserveEquity& observe,
                   const ObserveLot& after_lot, const ObserveCut& settle);
@@ -624,12 +643,13 @@ public:
 
         // Both a close and a mark use the money observed along the path.
         // Losses carry a minus sign. Units below zero gain where a unit loses.
-        // `paid` is the opening fee of `each` units, Terms::extreme_units.
-        double run_up(double units, double each, double paid) const {
-            return order_action::runup_after_fee(units < 0 ? worst : best, paid, units, fee.how, each);
+        // `paid` is the opening fee of `each` units, Terms::extreme_units, and `times` says how
+        // often the size holds them, Terms::extreme_times().
+        double run_up(double times, double each, double paid) const {
+            return order_action::runup_after_fee(times < 0 ? worst : best, paid, times, fee.how, each);
         }
-        double drawdown(double units, double each, double paid) const {
-            return -order_action::drawdown_after_fee(units < 0 ? -best : -worst, paid, units, fee.how, each);
+        double drawdown(double times, double each, double paid) const {
+            return -order_action::drawdown_after_fee(times < 0 ? -best : -worst, paid, times, fee.how, each);
         }
     };
 
@@ -666,6 +686,9 @@ public:
     double required(double price) const {
         return terms_.required(held(), market_.step, price, rate_);
     }
+    // Can no price bring a shortage? So it is without a lot, and where neither side has a margin
+    // to keep.
+    bool counts_only() const;
     void restore(State state);
 
     // For a reader that keeps the lots' best and worst results: every lot in
@@ -686,11 +709,13 @@ private:
     template<class Row, class Settle, class Spend>
     Due book_lots(const Booked&, Steps, const order_action::SizeStep& grid,
                   const ObserveEquity&, const ObserveLot&, Settle&, Spend spend);
+    template<class Book>
+    void look_after_lot(Book&, Due&, double price, double paid, const order_action::SizeStep& grid,
+                        const ObserveEquity&);
     // What a price adds the open lots to.
     double closed_equity() const {
         return terms_.capital + (state_.gain - (state_.loss + state_.fees.value_or(0)));
     }
-    bool counts_only() const;
     void count_percent(Lot& lot, double value) const;
     void count(Lot& lot, double price);
     void count(double price);
@@ -759,6 +784,8 @@ private:
     storage::Rows<Closed> settled_;
     // Between the two postings of one fill: what this list has left to open.
     std::optional<Steps> left_;
+    // Between them as well, without rounding: what the cuts have left of the fee for the opening.
+    double fee_left_ = 0;
 };
 
 } // namespace pineforge::order_machine

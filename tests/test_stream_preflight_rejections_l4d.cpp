@@ -14,8 +14,10 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cstddef>
 #include <cstdio>
 #include <limits>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -153,6 +155,25 @@ void test_rejected_begin_preserves_live_lifecycle(bool confirmed_bars,
     same(snapshot(engine), snapshot(control));
 }
 
+// The number of a host whose first begin is refused, made in memory that holds this byte everywhere.
+uint64_t number_after_refused_begin(unsigned char left_behind) {
+    constexpr std::align_val_t alignment{alignof(Probe)};
+    void* const room = ::operator new(sizeof(Probe), alignment);
+    auto* const at = static_cast<volatile unsigned char*>(room);
+    for (std::size_t i = 0; i != sizeof(Probe); ++i) at[i] = left_behind;
+    auto* const engine = new (room) Probe();
+    CHECK(!engine->stream_begin(nullptr, -1, "1", "1"));
+    const auto number = engine->stream_state_hash();
+    engine->~Probe();
+    ::operator delete(room, alignment);
+    return number;
+}
+
+// Such a host has seen no bar. So its number can't say anything of what its memory held before.
+void test_refused_first_begin_has_one_number() {
+    CHECK(number_after_refused_begin(0x00) == number_after_refused_begin(0xff));
+}
+
 void test_overflow_rejection_preserves_forming_bar_and_cursors() {
     Probe engine, control;
     begin(engine);
@@ -206,6 +227,7 @@ int main() {
     for (bool bars : {false, true})
         for (bool invalid : {false, true})
             test_rejected_begin_preserves_live_lifecycle(bars, invalid);
+    test_refused_first_begin_has_one_number();
     test_overflow_rejection_preserves_forming_bar_and_cursors();
     test_new_interval_does_not_add_previous_volume();
     std::printf("%d checks, %d failures\n", checks, failures);

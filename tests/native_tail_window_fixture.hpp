@@ -59,7 +59,6 @@ struct Driver {
         proposal.raw_price = proposal.resolved_price = 100.0;
         proposal.physical_action = no::Transact{units};
         proposal.scope = ex::Book{};
-        proposal.pre_fill = no::PositionFlat{};
         proposal.inspected_opened_units = units;
         proposal.inspected_current_ticket = 3.0;
         no::CommittedExecutionFacts facts;

@@ -17,7 +17,7 @@ hold the contract are `tests/test_scratch_backing.cpp`,
 
 The contract changes no engine behaviour, no source policy, no field of the
 D3.7 sink and no report schema. A change to the three headers after the first
-publication is additive, or it is announced to every consumer lane before it
+publication is additive, or it is announced to every consumer before it
 lands.
 
 ## Ownership
@@ -243,8 +243,7 @@ particular, arena exhaustion remains `report_sink_failed` with reason
 ceil(chunkCeil(required store extent after the refused write) / f), using exact
 integer arithmetic and saturating at INT64_MAX, the failure-argument transport
 maximum. It is not the store's own shortfall. A hosting layer MAY re-place a run
-on this typed failure (the current development service does not: it makes one
-attempt on a fixed template arena); a need beyond a host's largest arena
+on this typed failure; a need beyond a host's largest arena
 continues to raise the same failure until the host stops re-placement. A separate command byte-budget
 refusal retains its existing status-only `io_error`.
 
@@ -324,7 +323,7 @@ the pending value before committing it (`put_checked` at
 greater than the last committed ordinal.
 Callers must still supply immutable byte sources.
 
-## What a consumer lane must do
+## What a consumer must do
 
 1. Read through `ScratchReadback` or the store's point, seek and walk calls. Do
    not collect a stream into a vector, a map or a string on a per-run path.

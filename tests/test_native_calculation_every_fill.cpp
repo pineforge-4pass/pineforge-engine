@@ -126,6 +126,7 @@ struct Row {
     std::vector<Print> prints = {}; // behind the bars, in seconds
     std::uint32_t most = 8;         // calculations at one point
     std::uint64_t dropped = 0;
+    bool lets_go = false;           // of its events, and then quiet bars can go by together
 };
 
 void check_heard(const Program& host, const Heard& wanted) {
@@ -139,6 +140,7 @@ void drive(Program& host, NativeRunSpec setup, const Row& row) {
     setup.calculation = row.trigger;
     setup.max_recalculations_per_point = row.most;
     if (!row.closing) setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    if (row.lets_go) setup.event_retention = NativeEventRetention::Window;
     if (!row.smaller.empty()) {
         IntrabarPath::lower_tf path;
         path.tf = "1";
@@ -402,6 +404,14 @@ std::vector<Row> before_the_close() {
          "point at 1, 0 held", "point at 0.5, 0 held", "point at 4, 0 held", "point at 3, 0 held", "smaller bar",
          "point at 3, 0 held", "point at 3.5, 0 held", "point at -2, 0 held", "point at 1, 0 held", "smaller bar",
          "close at 2, 0 held"}, three});
+    // No order waits on the way of these bars, but the calculations at its points do.
+    all.push_back({"before the close, bars with a lot and no order", mode, false,
+        {still, {0, 4, -1, 1}, {1, 5, 0, 2}, {2, 3, -3, 0}}, buys_one,
+        {"point at 0, 0 held", "point at 0, 0 held", "point at 0, 0 held", "close at 0, 0 held",
+         "notice entry at 0", "point at 0, 1 held", "point at -1, 1 held", "point at 4, 1 held", "close at 1, 1 held",
+         "point at 1, 1 held", "point at 0, 1 held", "point at 5, 1 held", "close at 2, 1 held",
+         "point at 2, 1 held", "point at 3, 1 held", "point at -3, 1 held", "close at 0, 1 held"},
+        {}, {}, 8, 0, true});
     return all;
 }
 

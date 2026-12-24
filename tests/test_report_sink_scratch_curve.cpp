@@ -59,6 +59,7 @@
 #include <pineforge/run_failure.hpp>
 
 #include "../src/report_scratch.hpp"
+#include "kept_pages.hpp"
 #include "scratch_descriptor_fixture.hpp"
 
 #include <algorithm>
@@ -992,6 +993,7 @@ ResidentMeasurement measure_resident(std::int64_t bars, bool after_full) {
     const pid_t child = ::fork();
     if (child == 0) {
         ::close(channel[0]);
+        kept_pages::stay_on_one_processor();
         ::execl("/proc/self/exe", "test_report_sink_scratch_curve", "--resident-child",
                 population.c_str(), after_full ? "1" : "0", descriptor.c_str(),
                 static_cast<char*>(nullptr));

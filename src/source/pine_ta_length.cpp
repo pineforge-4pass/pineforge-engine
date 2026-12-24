@@ -559,11 +559,20 @@ ta::DMIResult PineDmiReference::recompute(double high, double low, double close)
 
 // --- PineSar ---
 
-// ta::SAR::compute statement for statement, but for the start and the five
-// relational comparisons, which are Pine's (float_band_gt / float_band_lt).
+// ta::SAR::compute statement for statement, but for the start, the bars that skip
+// the call and the five relational comparisons, which are Pine's (float_band_gt /
+// float_band_lt).
 double PineSar::sample(double high, double low, double close, bool advance) {
-    if (bar_.step(advance)) saved_state_ = state_;
-    else state_ = saved_state_;
+    if (const long long bars = bar_.step(advance)) {
+        if (bars > 1) {
+            // The bars between show the last call's high and low, two bars back as well.
+            state_.prev_prev_high = state_.prev_high;
+            state_.prev_prev_low = state_.prev_low;
+        }
+        saved_state_ = state_;
+    } else {
+        state_ = saved_state_;
+    }
     if (is_na(high) || is_na(low) || is_na(close)) return na<double>();
     State& s = state_;
     if (is_na(s.prev_close)) {

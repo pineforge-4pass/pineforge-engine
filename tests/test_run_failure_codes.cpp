@@ -122,7 +122,7 @@ struct Expected {
     // same run, except the native-host rows that name new English (base
     // printed "" there: a silent failure).
     const char* text;
-    int status;  // strategy_last_run_status, as base reported it
+    int status;  // strategy_last_run_status, as base reported it unless the row says so
     int trades;  // Completed runs count all closes, including any range-end close.
                  // Other rows keep the base count (-1: no report).
 };
@@ -854,8 +854,8 @@ void native_host_rows() {
     {
         // The C setter on the host's own handle from inside the run: -1, and
         // the refusal it used to swallow is now the handle's failure. The
-        // refusal latches without fail(), so the run status stays 0, as on
-        // base, where this run read as a success with an empty text.
+        // refusal ends the run, which is then a failed one. On base this run
+        // read as a success with an empty text.
         rfc::MutationHost host;
         Observed at_setter;
         host.after_setter = [](pf_strategy_t s, void* context) {
@@ -867,12 +867,16 @@ void native_host_rows() {
         const auto bars = rfc::native_bars();
         host.run(bars.data(), static_cast<int>(bars.size()));
         CHECK_EQ("native in-run setter result", std::to_string(host.setter_result), "-1");
+        // expectation corrected: 0 -> 1, because a run that a refused setter has ended
+        // is a failed one.
         expect_row("native_in_run_mutation_at_setter", at_setter,
                    {"engine_unclassified_error", "{}",
-                    "native host refuses source mutation: set_native_security_feed", 0, -1});
+                    "native host refuses source mutation: set_native_security_feed", 1, -1});
+        // expectation corrected: 0 -> 1, because a run that a refused setter has ended
+        // is a failed one.
         expect_row("native_in_run_mutation_after_run", observe(rfc::as_handle(host)),
                    {"engine_unclassified_error", "{}",
-                    "native host refuses source mutation: set_native_security_feed", 0, -1});
+                    "native host refuses source mutation: set_native_security_feed", 1, -1});
     }
 }
 

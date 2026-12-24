@@ -85,9 +85,8 @@ struct Fixture {
     }
     // The next price. A close that names its lots is bound to them from its call on.
     EvaluationContext turn(bool current = false) { return point(ordinal++, current); }
-    ExecutionProposal proposal(const EvaluationContext& context, const Observed& before,
-                               double closed, std::vector<uint64_t> scope = {10, 20},
-                               bool flatten = false) {
+    ExecutionProposal proposal(const EvaluationContext& context, double closed,
+                               std::vector<uint64_t> scope = {10, 20}, bool flatten = false) {
         ExecutionProposal result;
         result.cursor = context.cursor;
         result.raw_price = 110;
@@ -96,7 +95,6 @@ struct Fixture {
             ? pineforge::native_order::ExecutionPlan{ex::Flatten{}}
             : pineforge::native_order::ExecutionPlan{pineforge::order_action::Reduce{closed}};
         result.scope = SelectedExposure{7, std::move(scope)};
-        result.pre_fill = before.current_position;
         result.inspected_closed_units = closed;
         result.inspected_current_ticket = 6;
         return result;
@@ -201,7 +199,7 @@ void exact_scope() {
     const auto target = fixture.put(selected());
     const auto context = fixture.turn();
     const auto retired = observed({20});
-    const auto fresh = fixture.proposal(context, retired, 1, {20});
+    const auto fresh = fixture.proposal(context, 1, {20});
     const auto* live = fixture.core.find_live(target);
     REQUIRE(live);
     CHECK(std::get<OpeningsClose>(live->authority).openings.size() == 2);
@@ -226,7 +224,7 @@ void partial_budgets_fragments_and_exhaustion() {
     const auto take = [&](const Observed& after, std::size_t rows) {
         const auto order = fixture.put(cut);
         const auto context = fixture.turn();
-        const auto event = fixture.fill(order, fixture.proposal(context, before, 2, {20, 10}), after, rows);
+        const auto event = fixture.fill(order, fixture.proposal(context, 2, {20, 10}), after, rows);
         fixture.mutation(fixture.core.apply_group_effect({run, event.ordinal}, target, fixture.ordinal));
         CHECK(event.terminal);
         CHECK(std::get<AllowanceUnits>(event.allowance_after).left == 0);
@@ -249,7 +247,7 @@ void partial_budgets_fragments_and_exhaustion() {
     applied = take(only20, 1);
     CHECK(std::get<RemainingUnits>(fixture.core.find_live(target)->remaining).q == 3);
     auto context = fixture.turn();
-    applied = fixture.fill(target, fixture.proposal(context, only20, 1, {20}), observed({}));
+    applied = fixture.fill(target, fixture.proposal(context, 1, {20}), observed({}));
     CHECK(applied.terminal);
     CHECK(applied.terminal_reason == AppliedTerminalReason::TargetExhausted);
     // expectation corrected: 0 -> 2, because the last lot supplied only one
@@ -262,7 +260,7 @@ void partial_budgets_fragments_and_exhaustion() {
     auto all = selected(); all.intent = Flatten{};
     const auto flat_target = flatten.put(all);
     context = flatten.turn();
-    applied = flatten.fill(flat_target, flatten.proposal(context, before, 3, {10, 20}, true), observed({}), 3);
+    applied = flatten.fill(flat_target, flatten.proposal(context, 3, {10, 20}, true), observed({}), 3);
     CHECK(applied.terminal_reason == AppliedTerminalReason::Flattened);
     CHECK(applied.cycle_after == 7);  // Unrelated book exposure remains.
     CHECK(applied.closed_trade_count == 3);  // Several fragments, one event/ticket.
@@ -271,7 +269,7 @@ void partial_budgets_fragments_and_exhaustion() {
     Fixture satisfied;
     auto cap = satisfied.put(selected(1));
     context = satisfied.turn();
-    applied = satisfied.fill(cap, satisfied.proposal(context, before, 1), before);
+    applied = satisfied.fill(cap, satisfied.proposal(context, 1), before);
     CHECK(applied.terminal_reason == AppliedTerminalReason::WorkingUnitsSatisfied);
 }
 
@@ -323,7 +321,7 @@ void replacement_and_parent_lifetime() {
     Request opening{Transact{2}, "same-label", ""};
     const auto parent_handle = parent.put(opening);
     const auto parent_context = parent.turn();
-    auto parent_proposal = parent.proposal(parent_context, before, 0);
+    auto parent_proposal = parent.proposal(parent_context, 0);
     parent_proposal.physical_action = Transact{2};
     parent_proposal.scope = ex::Book{};
     parent_proposal.inspected_opened_units = 2;
@@ -356,9 +354,8 @@ void aggregate_groups() {
         auto wait_request = Request{Reduce{OwnerOpenedUnits{}}, "wait", ""};
         wait_request.owner = WaitForApplied{filler};
         const auto waiting = fixture.put(wait_request);
-        const auto before = observed({10, 20});
         const auto context = fixture.turn();
-        auto event = fixture.fill(filler, fixture.proposal(context, before, 3), observed({}), 3);
+        auto event = fixture.fill(filler, fixture.proposal(context, 3), observed({}), 3);
         const EventId cause{run, event.ordinal};
         CHECK(event.filled_working == 3);
         if (effect == GroupEffect::Reduce) {
@@ -393,7 +390,7 @@ void aggregate_groups() {
     const auto recipient = fixture.put(small);
     const auto before = observed({10, 20});
     const auto context = fixture.turn();
-    const auto event = fixture.fill(filler, fixture.proposal(context, before, 3), before, 3);
+    const auto event = fixture.fill(filler, fixture.proposal(context, 3), before, 3);
     const EventId cause{run, event.ordinal};
     const auto history_before = fixture.core.history().size();
     fixture.mutation(fixture.core.apply_group_effect(cause, recipient, fixture.ordinal));
@@ -414,8 +411,7 @@ void a_part_lowers_the_others() {
     request.trigger = Limit{120};
     request.group = Member{1, 2, GroupEffect::Reduce};
     const auto other = fixture.put(request);
-    const auto before = observed({10, 20});
-    auto part = fixture.proposal(fixture.turn(), before, 3);
+    auto part = fixture.proposal(fixture.turn(), 3);
     part.request_left = 7; // 10 - 3
     const auto event = fixture.fill(filler, part, observed({20}));
     REQUIRE(!event.terminal && fixture.core.find_live(filler));
@@ -431,16 +427,15 @@ void a_part_lowers_the_others() {
 void current_price_domain() {
     Fixture fixture;
     const auto target = fixture.put(selected());
-    const auto before = observed({10, 20});
     const auto context = fixture.turn(true);
-    auto proposal = fixture.proposal(context, before, 1);
+    auto proposal = fixture.proposal(context, 1);
     const double infinity = std::numeric_limits<double>::infinity();
     // Fill it in an independent book so the negative price below still has
     // its original target and observations.
     Fixture overflow;
     const auto owner = overflow.put(selected());
     const auto at = overflow.turn(true);
-    auto quoted = overflow.proposal(at, before, 1);
+    auto quoted = overflow.proposal(at, 1);
     quoted.resolved_price = infinity;
     const auto booked = overflow.fill(owner, quoted, observed({})); // moved: an overflow carries on and prints absent
     CHECK(booked.resolved_price == infinity); // moved: an overflow carries on and prints absent
@@ -468,7 +463,7 @@ void permutations_and_immutable_receipts() {
         const auto context = fixture.turn();
         // Every authorized live member is represented even when only the first
         // physical contributor produces a quantity-limited row.
-        const auto applied = fixture.fill(target, fixture.proposal(context, target_observation, 1, order),
+        const auto applied = fixture.fill(target, fixture.proposal(context, 1, order),
                                           target_observation, 1);
         CHECK(std::get<SelectedExposure>(applied.scope).incarnations == (std::vector<uint64_t>{10, 20, 30}));
         CHECK(applied.closed_trade_count == 1);
@@ -495,7 +490,7 @@ void permutations_and_immutable_receipts() {
     std::reverse(members.begin(), members.end());
     const auto target = large.put(selected(1, members), observation);
     const auto context = large.turn();
-    const auto event = large.fill(target, large.proposal(context, observation, 1, incarnations), observation);
+    const auto event = large.fill(target, large.proposal(context, 1, incarnations), observation);
     CHECK(std::get<SelectedExposure>(event.scope).incarnations == incarnations);
     CHECK(std::get<BindOpenings>(event.request().owner).openings.size() == 129);
 }

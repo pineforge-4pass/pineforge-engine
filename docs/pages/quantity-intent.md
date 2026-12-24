@@ -13,12 +13,13 @@ original representation; the Pine boundary supplies percentages as `P / 100`
 without a floating-point divide/multiply round trip. An absent request belongs
 to pending commands outside this exit-request contract. These are request
 descriptors, not an additional numerical-admission policy. A fraction made with
-`at_least_one_step()` takes one whole step where it comes to less. Without this
+`at_least_one_step()` takes one whole step where it comes to less. Without it,
 less than one step is nothing.
 
-What an exit gets of a lot is decided there, by rule 10 of
-[the order machine](../order-machine.md). A second class that kept the request
-together with the units it had been given has been removed.
+What an exit gets of a lot is decided by rule 10 of
+[the order machine](../order-machine.md). The classes `QuantityRequest` and
+`QuantityReservation`, which kept the request together with the units it had been
+given, have been removed.
 
 The public `pf_pending_order_v1_t` retains its complete existing field prefix.
 Its `requested_partial` and `full_percent_exit_request` fields are deprecated
@@ -30,6 +31,3 @@ read-only projections of the request. The request itself stands in:
 - The relevant units or fraction numerator/denominator; inactive values are 0.
 
 The `quantity_reservation_*` fields keep their places and stay zero.
-
-`PF_ABI_VERSION` holds the C ABI version; C layouts and stream API version 1
-remain unchanged, and size-limited mirror reads preserve older callers.

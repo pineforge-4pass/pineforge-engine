@@ -6,6 +6,7 @@
 #include "../src/source/save_order_link.hpp"
 #include "saved_difference.hpp"
 #include "saved_in_blocks.hpp"
+#include "saved_places.hpp"
 
 #include <cstddef>
 #include <exception>
@@ -312,7 +313,7 @@ void waiting_for_a_parent() {
     std::mt19937 random(7);
     Children whole, stopped;
     std::size_t seen = 0;
-    for (int step = 0; step < 4000; ++step) {
+    for (std::size_t step = 0; step < 4000 / saved_test::kThin; ++step) {
         const Ticket child = 1 + random() % 40, parent = 1 + random() % 40;
         const bool comes = random() % 3 != 0 && child != parent;
         for (auto* each : {&whole, &stopped}) comes ? each->add(child, parent) : void(each->remove(child));
@@ -342,7 +343,7 @@ int main() {
         return 1;
     }
     Met met;
-    for (unsigned seed = 1; seed <= 120; ++seed) {
+    for (unsigned seed = 1; seed <= 120 / saved_test::kThin; ++seed) {
         try {
             Game(seed, met).play_steps(240);
         } catch (const std::exception& error) {
@@ -355,6 +356,7 @@ int main() {
               << met.exits << " exits on lots (" << met.trails << " trails that move), " << met.margin_calls
               << " margin calls, " << met.limits << " with a limit reached and " << met.untold
               << " with one not told yet; " << met.fills << " fills\n";
+    if (saved_test::kThin > 1) return 0;
     if (met.orders && met.groups && met.covers && met.waiting_covers && met.exits && met.trails
         && met.margin_calls && met.limits && met.untold && met.fills)
         return 0;

@@ -29,6 +29,7 @@ void require(bool ok, const std::string& message) {
 
 struct Book : Machine {
     Book() : Machine({1, 1}) { start_calculation(10); }
+    using Machine::side_against;
 
     void buy(const std::string& id) {
         place(quote({"order", id}, Side::Buy, 2, {}));
@@ -207,6 +208,19 @@ void everything_asks_about_no_lot() {
     require(looks({}, {0, 1, 2}) == 0, "a close of everything must ask about no lot");
     const auto named = looks({"A"}, {2});
     require(named == 0 || named == 1, "the table of names finds the one lot that is asked about");
+    // Its side is that of the book. One that names a lot is asked about the oldest first.
+    const auto side = [&](const Scope& scope) {
+        TradeWork work;
+        auto* const before = std::exchange(TradeWork::active, &work);
+        const auto against = book.side_against(scope);
+        TradeWork::active = before;
+        require(against == Side::Sell, "a close of lots that were bought must sell");
+        return work.scope_looks;
+    };
+    require(side({}) == 0, "the side of a close of everything must ask about no lot");
+    const auto oldest = side({"1"});
+    require(oldest == 0 || oldest == 1, "the side of the oldest lot must ask about no other");
+    require(!Book().side_against({}), "with nothing held a close of everything has no side");
 }
 } // namespace
 

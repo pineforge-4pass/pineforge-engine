@@ -40,6 +40,7 @@ struct Row {
     const char* missing = "";
     const char* timeframe = "15";
     const char* zone = "UTC";
+    bool feed_labels = false;  // only a feed has such a label
 };
 
 // The later pieces are history as well, or arrive live, bar by bar.
@@ -142,6 +143,19 @@ std::vector<Row> closed_days() {
          {{at(8, 930), at(9, 930)}, {at(11, 930), at(12, 930)}}, 0, "", "1D"},
         {"a week off on a chart of weeks", one, {15, 16, 17, 18, 19}, {},
          {{at(8, 930), at(8, 930)}, {at(22, 930), at(22, 930)}}, 0, "", "1W"},
+        // One daily bar holds the trading on a day off and the next date (docs/pages/timeframes.md).
+        // It opens with the first trade: on the later one of two days off, or in the later part
+        // of the hours.
+        {"trading on a day off, on a chart of days", one, {10}, {},
+         {{at(8, 930), at(9, 930)}, {at(10, 930), at(10, 930)}, {at(12, 930), at(12, 930)}}, 0, "", "1D"},
+        {"trading on the later one of two days off, on a chart of days", one, {10, 11}, {},
+         {{at(8, 930), at(9, 930)}, {at(11, 930), at(11, 930)}, {at(15, 930), at(15, 930)}}, 0, "", "1D"},
+        {"trading in the later part of a day off, on a chart of days", two, {10}, {},
+         {{at(8, 1500), at(8, 1500)}, {at(10, 845), at(10, 845)}, {at(11, 1500), at(11, 1500)}}, 0, "", "1D", "UTC",
+         true},
+        // On a chart of weeks the trading on a Friday off opens the week of the next Monday.
+        {"trading on a Friday off, on a chart of weeks", one, {12}, {},
+         {{at(8, 930), at(8, 930)}, {at(12, 930), at(12, 930)}, {at(22, 930), at(22, 930)}}, 0, "", "1W"},
     };
 }
 
@@ -162,6 +176,9 @@ std::vector<Row> gaps() {
          {{at(8, 930), at(8, 930)}, {at(11, 930), at(11, 930)}}, at(11, 930), "2001-01-09 09:30", "1D"},
         {"a week with one trading date missing", one, {15, 16, 17, 18}, {},
          {{at(8, 930), at(8, 930)}, {at(22, 930), at(22, 930)}}, at(22, 930), "2001-01-15 09:30", "1W"},
+        {"a week missing behind trading on a Friday off", one, {12}, {},
+         {{at(8, 930), at(8, 930)}, {at(12, 930), at(12, 930)}, {at(29, 930), at(29, 930)}}, at(29, 930),
+         "2001-01-22 09:30", "1W"},
     };
 }
 
@@ -233,6 +250,7 @@ int main() {
     bool ok = true;
     for (const auto& rows : {closed_days(), gaps(), evenings(), next_day_alone(), named_evenings(), uneven_steps()})
         for (const auto& row : rows)
-            for (const auto& way : ways) ok &= check(row, way);
+            for (const auto& way : ways)
+                if (!row.feed_labels || way.labels == NativeSlotLabelPolicy::FeedTolerant) ok &= check(row, way);
     return ok ? 0 : 1;
 }

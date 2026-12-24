@@ -131,7 +131,7 @@ finding to report, not a step to take.
 
 10. **A test row never silently disappears.** Each profile counts the rows that
     *ran* against a floor: the `PRIVATE_FIXTURE_PROFILE_FLOORS`
-    ci_verify.py:829 table. When rows land, re-measure the profile's own
+    ci_verify.py:830 table. When rows land, re-measure the profile's own
     overlay-present run and edit that table in the same commit.
 
 11. **Every member of a class that a saved run holds is named or left out with a
@@ -262,21 +262,21 @@ decision, and removing one is a regression:
 | `NativeRunSpec::report_open_position_at_end` and the adapter's range-end rows | A range-end report can re-mark the last curve point. Both account extremes come from execution. | ADR 0001 ruling table, row `report_open_position_at_end`; design `native-feature-parity.md` §3.7 |
 | `subscriptions` in the spec and the adapter's begin-time declaration | the adapter declares the same kernel subscriptions through a hook instead of the field, so a plain `request.security` site really is a kernel subscription. | ADR 0001 ruling table, row `subscriptions` |
 | the kernel's auxiliary feed and the adapter's auxiliary drive | the adapter's chart slice leaves pre-range coverage inert where the kernel folds by time, and evaluates after the bar's matching pass where the kernel delivers before it. | ADR 0001 ruling table, row `auxiliary_feed` |
-| `FeedTolerant` / `LegacyTolerant`, `NativeFeedTolerance` / `NativeLegacyTolerance` | deprecated spellings kept as exact aliases so existing hosts and the adapter compile unchanged; same value, same hash. | `LegacyTolerant` native_run_spec.hpp:244 and `NativeLegacyTolerance` native_run_spec.hpp:272 |
+| `FeedTolerant` / `LegacyTolerant`, `NativeFeedTolerance` / `NativeLegacyTolerance` | deprecated spellings kept as exact aliases so existing hosts and the adapter compile unchanged; same value, same hash. | `LegacyTolerant` native_run_spec.hpp:448 and `NativeLegacyTolerance` native_run_spec.hpp:477 |
 
 ## Glossary
 
 **kernel** — the Pine-agnostic half of the engine: matching, fills, sizing,
 margin, settlement, indicators, calendars. Buildable alone as
-`PineForge::kernel` CMakeLists.txt:193 with `PINEFORGE_BUILD_SOURCE_LAYER`
+`PineForge::kernel` CMakeLists.txt:199 with `PINEFORGE_BUILD_SOURCE_LAYER`
 CMakeLists.txt:43 off.
 
 **adapter** — `src/source/`: the TradingView-parity
 policy layer that *uses* kernel features. Where every TradingView rule lives.
 
 **front door** — one of the three ways in: PineScript through codegen, C++
-through `NativeStrategyHost` native_host.hpp:797, or C through the
-`strategy_native_*` surface (`strategy_native_host_create_v1` native_c_api.h:2574).
+through `NativeStrategyHost` native_host.hpp:776, or C through the
+`strategy_native_*` surface (`strategy_native_host_create_v1` native_c_api.h:2849).
 
 **twin** — a test unit compiled twice, once against a frozen historical header
 closure and once against the current one, so a behaviour change has to be
@@ -287,7 +287,7 @@ measurement that produced it, so a later change to it is visible as a change to
 the record, not as an edit to a literal.
 
 **floor** — the minimum number of CTest rows a profile must actually run
-(the `PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:829 table: with the private
+(the `PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:830 table: with the private
 overlay present, the profile's full registered population; without it, that
 population minus the pinned private-fixture rows it registers as SKIP
 placeholders). It counts rows that ran, so a skipped row does not pad it.

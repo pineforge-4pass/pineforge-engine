@@ -3,6 +3,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <stdexcept>
 #include <vector>
 
 namespace {
@@ -193,10 +194,42 @@ bool level_of_the_account() {
         && host.calls.front().liquidation_price == host.level;
     return host.told("the level that the account says", ok);
 }
+
+// The call gets its number in the middle of the account's step. An order that the program sends there is
+// refused, and the call trades as if nobody had asked: one unit, as below.
+class Early final : public Caller {
+public:
+    Early() : Caller(1000, false) {}
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) strategy_entry("sale", false, market, market, 20);
+    }
+
+    void margin_call_issued(std::uint64_t) override {
+        try {
+            submit_market({no::Flatten{}, "own", ""});
+        } catch (const std::runtime_error&) {
+            ++refused;
+        }
+    }
+
+    int refused = 0;
+};
+
+bool order_inside_a_step() {
+    const Bar bars[] = {{100, 100, 100, 100, 1, 60000}, {100, 100, 100, 100, 1, 120000},
+                        {100, 101, 100, 100, 1, 180000}};
+    Early host;
+    host.run(bars, 3, "1", "1");
+    return host.told("an order refused as the call gets its number, then a call of one unit",
+                     !host.last_run_status() && host.refused == 1 && host.calls.size() == 1
+                         && host.calls.front().units == 1);
+}
 }
 
 int main() {
-    const bool each_lot = two_lots(), signed_right = below_zero(), one_level = level_of_the_account();
+    const bool each_lot = two_lots(), signed_right = below_zero(), one_level = level_of_the_account(),
+               refused = order_inside_a_step();
     // At 101 the short has lost 20 and needs half of 2020.
     const Bar bars[] = {{100, 100, 100, 100, 1, 60000}, {100, 100, 100, 100, 1, 120000},
                         {100, 101, 100, 100, 1, 180000}};
@@ -208,7 +241,7 @@ int main() {
         return 1;
     }
     if (host.receipts == 1 && host.notices == 1 && host.ordered)
-        return each_lot && signed_right && one_level ? 0 : 1;
+        return each_lot && signed_right && one_level && refused ? 0 : 1;
     std::cerr << "Expected one linked receipt before notice; receipts " << host.receipts
               << ", notices " << host.notices << ", ordered " << host.ordered << '\n';
     return 1;

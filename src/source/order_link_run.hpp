@@ -18,6 +18,7 @@
 #include <orders/risk.hpp>
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -99,15 +100,23 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         // The host supplies the trade-list owners at the start of calculate().
         void start() override { start_book(); }
         using Desk::book_revision;
+        using Desk::count_here;
         using Desk::each_collected;
+        using Desk::end_collected;
+        using Desk::end_moved_exits;
+        using Desk::first_place;
+        using Desk::follows;
         using Desk::in_round;
         using Desk::legs_left;
         using Desk::match_pool;
+        using Desk::note_opener;
+        using Desk::play_calls;
         using Desk::play_waiting;
         using Desk::release_lot;
         using Desk::retire;
         using Desk::sees_opening;
         using Desk::slot_of;
+        using Desk::start_trail;
         using Desk::take_sides;
         using Desk::tick_or_price;
         using Desk::trade_first;
@@ -119,6 +128,14 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         void executed(const order_machine::Fill& fill) override {
             Desk::executed(fill);
             if (!fill.refused) run.traded(fill);
+        }
+        void calls_come() override { run.calls_come(); }
+        // Behind the last order of a batch the host hears of its fills. Until then it can't send one
+        // anew whose turn is still to come in that batch.
+        void batch_ended(std::uint64_t) override {
+            if (!run.requests.in_turn) return;
+            run.requests.whole_batch = false;
+            run.requests.tell_turns();
         }
     } machine;
     // Disposable positions, never addresses into a movable book or a
@@ -142,10 +159,11 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     BookIndex& current_index() const;
     const decltype(BookIndex::claims)::value_type* index_claims() const;
     using Visitor = std::function<bool(const StandingOrder&)>;
-    // With `collected` those too that the running round has taken out of the queue for their turns.
-    int standing_orders(const Visitor& visit, int index, bool collected = false) const;
+    // Also those that the running round has taken out of the queue: what has not had its turn waits.
+    int standing_orders(const Visitor& visit, int index) const;
     int pending_orders(const Visitor& visit, int index) const;
-    std::size_t called_orders() const; // that have a row there
+    std::size_t called_orders() const; // in the queue, that have a row there
+    std::size_t collected_orders() const; // by the round, that have one
 
     order_machine::Run walk;
 
@@ -167,7 +185,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     } looked;
     void keep_look(double price, double equity,
                    std::optional<double> highest = std::numeric_limits<double>::infinity());
-    void call_issued(order_machine::Ticket number) override { host.margin_call_issued(number); }
+    void call_issued(order_machine::Ticket number) override;
     void traded(const order_machine::Fill& fill);
     void activated(const order_machine::Instruction&, order_machine::Ticket, order_machine::Trigger,
                    double, order_machine::Side, order_machine::Steps, order_machine::Ticket) override;
@@ -188,40 +206,64 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         Run& run;
         NativeOrderLink* link = nullptr;        // of the driver
         order_machine::Money* hears = nullptr;  // what the machine tells of a request
-        // Since the host's first word each fill is written in its turn, so that the host hears
-        // of it before the next order trades. Until then all fills of a round are written behind
-        // it.
+        // The host has sent an order of its own. From its first word on each fill is written in its turn, so
+        // that the host hears of it before the next batch trades. If it listens it has that from the start
+        // (OrderLink::bind). Otherwise all fills of a round are written behind it.
         bool in_turn = false;
-        // The last ticket given before the round of the present opening, or before the one behind
-        // the closing calculation. An order at market that comes later waits for the next one.
+        // One of them belongs to the batch that is trading. The host hears of all that this batch trades
+        // behind its last order, also of the account's close at a limit: this has its turn with the newest
+        // batch that waits as it is made. In a batch of the script's own, and a margin call belongs to one,
+        // it hears of each fill where it happens.
+        bool whole_batch = false;
+        bool wait_in(std::uint64_t batch) const; // for their turns
+        // The last ticket given before the round of the present opening or print, or before the one
+        // behind the closing calculation. An order at market that comes later waits for the next one,
+        // and a limit that comes later has not waited through that print (OrderLink::live_prices).
         order_machine::Ticket before_round = 0;
-        // The last ticket given before the path left its last point. An order at a price that comes
-        // later was sent on the way, and up to the next point it trades only where the path comes to
-        // its price. While the path stands at a point there is no such order.
+        // The last ticket given before the present way of the path. It begins with the round behind the
+        // calculation at the last point. An order at a price that comes later was sent on the way, and
+        // up to the next point it trades only where the path comes to its price. Nobody asks for it
+        // before the host's first word.
         order_machine::Ticket before_way = std::numeric_limits<order_machine::Ticket>::max();
-        void arrived() { before_way = std::numeric_limits<order_machine::Ticket>::max(); }
+        void arrived() { before_way = run.machine.state().tail; }
+        // The last number of the journal before the present calculation.
+        std::uint64_t before_calculation = 0;
+        void calculation_begins();
 
         void join(NativeOrderLink& driver) {
             link = &driver;
             hears = &driver.trade_in(*this);
         }
+        // Where the script calculates at each price of a bar, the end of each way is one for an order at
+        // market.
+        bool at_corner() const;
+        // Does an order at market trade where the walk stands? It does there, at an opening, at a print
+        // and in the round behind the closing calculation.
+        bool market_trades() const;
         // Can this order trade where the walk stands?
         bool takes(const order_machine::Order&) const;
         // Where on the way to this price does one that was sent there meet its own again?
         std::optional<double> halts_at(double to);
+        // The closes that were sent since the way's last halt get the lots held here. Without any they end.
+        void meet_lots();
         // A call or a fill can have ended an order of the script. What waits for it ends too, also
         // what waits for this one, which has just been called anew.
         void let_go(order_machine::Ticket called = 0);
+        void tell_turns(); // of what has traded in them
         // It has its turn there. Without an order the driver only writes down what has started or
         // ended.
         void give_turn(const order_machine::Instruction&, const order_machine::Order*, double raw,
                        double price, const order_machine::Machine::Take*);
         // The same behind a step of the walk, for what came without a turn.
         void tell_starts();
+        // The host hears of what it has traded at once in a calculation, before the way goes on.
+        void tell_trades();
         // The lots that a request names, where the list closes others than the machine has spent.
         const order_machine::Scope* naming() const { return naming_; }
 
         order_machine::Ticket called(order_machine::Ticket next) override;
+        std::int64_t time_of_call(std::int64_t driver) const override;
+        std::uint64_t sent_before() const override { return before_calculation; }
         void takes_place(Turn&, const native_order::LiveRequest&) const override;
         void placed(const native_order::LiveRequest&) override;
         void waits_for(order_machine::Scope&) const override;
@@ -235,7 +277,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         void trade(const order_machine::Machine::Take&, const order_machine::Scope&, order_machine::Deal& moved,
                    order_machine::Machine::Amount, double price, std::optional<double> highest,
                    const order_machine::Machine::Affected&) override;
-        execution::Result write(const Words& words, const Own&) override;
+        std::optional<execution::Result> write(const Words& words, int bar) override;
         void opened(std::size_t row) override;
         void traded_at_once() override;
         double rate(double) const override { return run.rate; }
@@ -267,6 +309,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         if (requested(terms)) requests.hears->lost_lots(terms);
     }
     std::optional<pine::orders::Call> close_for(pine::orders::Risk::Reason reason);
+    // The text of a limit that a fill of the running round has reached. The account's next look makes its
+    // close, for all that is held by then. Null without one, or while nothing is held.
+    const char* close_to_come() const;
     // How many smaller bars from this one on can the walk leave out? They are kept in one go.
     template<class PieceAt>
     std::size_t quiet_pieces(const PieceAt& piece_at, std::size_t from, std::size_t count);
@@ -384,8 +429,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     Stamp bar{};
     std::int64_t source_time_ms = 0;
     int source_index = 0;
-    // The point where the script stands: the prices reached so far.
+    // The point where the script stands: the prices reached so far, and the volume with them.
     Piece so_far{};
+    double quarter = 0; // of the smaller bar's volume: each of its four prices brings one
     const Calculate* script = nullptr;
     // A calculation borrows its caller's bar. Drop it before returning
     // from this step, also when the calculation throws.
@@ -416,15 +462,14 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     const pine::orders::Moment* call_point = nullptr;
 
     // order_machine::Host
-    void leaving(NativePathPhase next) override {
-        requests.tell_starts();
-        phase = next;
-        requests.before_way = machine.state().tail;
-    }
+    void leaving(NativePathPhase next) override;
     bool passed(double price) override;
     void calculate(double price, bool closing) override;
     void filled(const order_machine::Fill& fill) override {
-        if (!requests.in_turn) take_in(fill);
+        if (!walk.decides()) return take_in(fill);
+        // It has been taken in at its turn. The account has looked at this price only since then, so once the
+        // input has ended the report's list of the open lots is taken again, see publish().
+        if (!fill.refused && host.scheduler_.at_or_after_source_end()) host.record_applied_range_end();
     }
     void take_in(const order_machine::Fill& fill); // of a call of the script
     void deliver(const order_machine::Fill& fill, pine::orders::Sender sender);
@@ -433,6 +478,17 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void publish_orders(order_machine::Ticket previous);
     template<class Command>
     void call_order(const std::string& id, Command send);
+    // A call has made an order in the middle of a round. An older one of its id that the round has
+    // collected ends before its turn.
+    void end_older(const std::string& id);
+    // The program takes orders away. In a round the script's others can have counted on them, and
+    // get the size that they would have without them.
+    void take_away(const ::pineforge::detail::Borrowed<void()>& ends);
+    // The round is over in whose middle the program has called. Its calls are looked at once more, as
+    // if they were made now.
+    void calls_come();
+    // Is this close for all that it finds, without units or a share of its own?
+    bool for_all(const order_machine::Order& close) const;
     // The book can't count this order, so it is gone. The run names the first one.
     void warn_uncounted(const char* function, const std::string& id) const noexcept;
     void withdrawn(order_machine::Ticket place, native_order::CancelReason reason);
@@ -500,6 +556,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     };
     ::pineforge::detail::RowList<ListedLot, ::pineforge::detail::Live<ListedLot>> entry_lots;
     void label_opening(std::size_t index, std::string& entry_id) const;
+    // The action of the lot that stands last, which this fill has just opened.
+    void name_action();
     std::uint64_t last_opening = 0;
     std::size_t closed = 0; // rows written to the trade list so far
     native_order::ExecutionAppliedEvent settle(const order_machine::Fill& fill,
@@ -511,6 +569,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         Trade::ExitIntent intent;
         bool from_exit;
         std::int64_t time;
+        // The number of its bar. The host can hear of a fill behind the last calculation of a bar and
+        // trade there at once, when the walk has left that bar.
+        int bar;
     };
     // Writes one fill: first a row for each trade it closes, then the new lot.
     execution::Result write_rows(const order_machine::Fill& fill, const Words& words);
@@ -583,5 +644,28 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void publish(native_order::ExecutionAppliedEvent event, const order_machine::Fill& fill,
                  const Position& left);
 };
+
+// When the bar of a fill opened. Until an observed print comes, that is the fill's own time.
+// Such a print can be later than the open even for the first fill of a bar, and a trade that
+// the host has booked itself can have any time. A script may ask for every trade on every bar,
+// so the bar's number isn't fetched from the row before it is needed.
+inline std::int64_t OrderLink::fill_bar_open(const int& index, std::int64_t filled) const {
+    const auto open = [&] { return run_->fill_bar_opens.find(index).value_or(0); };
+    if (host_.scheduler_.input_is_observed_ticks() || host_.direct_trade_count() != 0) return open();
+    assert(filled == open());
+    return filled;
+}
+
+// Beyond 2^53 steps not every count is a double. The size in the list is the double next to the lot's units,
+// and the steps in it can be others than the lot's. So the units are worked out from the count itself, as
+// those of the position are. That is recorded for lots below zero.
+inline std::optional<double> OrderLink::large_size_at(std::size_t index, double units) const {
+    const auto& run = *run_;
+    // Mostly the size alone says that it is no such lot. Half the bound leaves room for its last digits.
+    if (!(units < -0x1p52 * run.market.step) || index >= run.entry_lots.size()) return std::nullopt;
+    const auto steps = run.entry_lots[index].steps;
+    if (steps >= -order_action::max_exact_steps) return std::nullopt;
+    return run.terms.units(steps, run.market.step);
+}
 
 } // namespace pineforge::source

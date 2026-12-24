@@ -35,22 +35,19 @@ run_backtest_full(s, bars, n,
 | Arg | Effect |
 | --- | --- |
 | `bar_magnifier` | 0: off. Positive: on. Negative: not given, so the script's `use_bar_magnifier` declaration decides; without one it is off. The bar magnifier works on history only. The bars given at the stream's start run without it, so trades in them can differ from a backtest of the same script; live prices are not affected. |
-| `magnifier_samples` | Sub-bar samples per parent bar. Typical: 4. Higher = finer fills, more CPU. |
-| `magnifier_dist` | Sampling density profile — see below. |
+| `magnifier_samples` | Changes nothing in a compiled strategy: it walks each smaller bar by its open, high, low and close. Give 4. |
+| `magnifier_dist` | The same. Give `PF_MAGNIFIER_ENDPOINTS`. |
 
-Add volume-weighted sample density as a sticky toggle on the handle:
-
-```c
-strategy_set_magnifier_volume_weighted(s, 1);
-```
+`strategy_set_magnifier_volume_weighted` can still be called and changes nothing
+either.
 
 ## The intrabars a Pine strategy walks {#magnifier_intrabars}
 
 When the input feed is finer than the script timeframe, the Pine host
 uses the supplied intrabars directly or builds them from finer bars
-(`tradingview_magnifier_bars` magnifier_intrabars.hpp:67). Both the chart
+(`tradingview_magnifier_bars` magnifier_intrabars.hpp:69). Both the chart
 unit and the interval length determine the intrabar timeframe
-(`tradingview_intrabar_timeframe` magnifier_intrabars.hpp:22). A `7D` chart
+(`tradingview_intrabar_timeframe` magnifier_intrabars.hpp:24). A `7D` chart
 walks four-hour bars, while a `1W` chart walks daily bars.
 
 | Chart | Intrabar | Buildable from 1-minute bars |
@@ -99,7 +96,7 @@ belongs to the 10:15 bar, so a chart bar's path is its own open, the intrabars
 it owns (each an open, its nearer extreme, its other extreme, its close), then
 its own close. Where an intrabar straddles the bar's first minute or leaves its
 last one to the next bar, the chart bar's open and close are prices of their
-own. No bar stands for them. A chart open or close at the same price as the
+own, which no intrabar holds. A chart open or close at the same price as the
 adjacent intrabar execution shares that execution and counts once in coverage.
 Equal prices in a four-point intrabar path stay separate. The rows from 1
 minute to 1 day were measured against TradingView's own
@@ -109,8 +106,12 @@ the private fixture set `magnifier_intrabars`).
 
 On the measured two-leg session chart, the pairs start at each leg's open.
 During the straddling pair the running high and low include prices from
-both minutes. The final execution reports the served chart bar's high and
-low, even when that brings an extreme back inside its earlier range.
+both minutes. Each of an intrabar's four executions adds a quarter of its
+volume to the running volume. A chart open that no intrabar holds comes
+before all of it and reads 0. The straddling pair counts whole, so the
+running volume can pass the chart bar's own. The final execution reports
+the served chart bar's high, low and volume, even when that brings an
+extreme back inside its earlier range.
 The adapter fills a market order placed on a pair open or extreme at that
 execution's price. An order placed on a pair close or a single boundary
 print fills at the next execution's price. An order placed on the final
@@ -132,6 +133,9 @@ inside it.
 ## Distribution modes
 
 @see #pf_magnifier_distribution_t for the enum.
+
+They place the samples of a native host's own path (`IntrabarPath::synthesized`,
+in C `intrabar_samples` and `intrabar_distribution`).
 
 | Mode | Density profile | Use case |
 | --- | --- | --- |
@@ -156,8 +160,8 @@ path, so a bare C++ or C native host reports them as a compiled strategy does;
 a bar that was assigned no lower-feed bars counts nothing. The Pine host
 mirrors the same counts at its bar callbacks, and no state hash folds them.
 
-Quick sanity check: with `magnifier_samples = 4` and
-`PF_MAGNIFIER_ENDPOINTS`, expect four sample ticks per sub-bar. An empty
+Quick sanity check: expect four sample ticks per sub-bar, whatever sample
+count was given. An empty
 interval contributes no ticks. For example, a 10-minute chart bar with three
 traded 1-minute bars has twelve sample ticks. A one-price bar that traded
 nothing also counts four in a compiled strategy. In a native run it counts one,

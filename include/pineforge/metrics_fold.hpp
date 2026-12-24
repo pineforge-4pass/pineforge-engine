@@ -597,6 +597,12 @@ struct SecondPrefix {
 // This class does not execute an engine, retain an input, or invoke observers.
 // It also holds its last point so a replay can apply terminal/presentation
 // rewrites before finish(). Both return series share this single walk.
+//
+// A host runs it where a summary needs a second pass, and gives the result to
+// BacktestEngine::install_equity_ratio_result(). Until then the monthly and the
+// per-bar Sharpe and Sortino ratios of a report are NaN, and
+// equity_summary_ratios_ready() is false. The timezone guard is not recursive:
+// release it before the replay runs.
 class EquityMetricsSecondPass {
 public:
     explicit EquityMetricsSecondPass(const EquityFoldSnapshot& first) : expected_(first) {

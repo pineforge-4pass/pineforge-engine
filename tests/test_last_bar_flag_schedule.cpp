@@ -473,7 +473,7 @@ bool short_days_with_late_bars() {
 bool print_at_the_close() {
     const std::vector<Piece> prints{{1, 800, 1200}, {2, 800, 1200}, {3, 800, 1200}};
     return check_all({
-        {"the print", Recorded, one, {}, prints, {{2, 1200, "0101"}, {3, 1200, "0101", Chart}}},
+        {"the print", Release, one, {}, prints, {{2, 1200, "0101"}, {3, 1200, "0101", Chart}}},
         {"the bar before the print", Recorded, one, {}, prints, {{2, 1145, "0000"}, {3, 1145, "0000"}}},
         // The first bar that came is the first one, also when it is the print. On a
         // chart with early and late bars the bar at 12:00 is a late one instead.
@@ -489,13 +489,14 @@ bool print_at_the_close() {
          {{4, 800, 1200}, {5, 800, 1200}, {7, 800, 1200}}, {{5, 1145, "0000"}, {5, 1200, "0101"}}},
         {"the same Saturday on a chart with early and late bars", Rule, one, {},
          {{4, 800, 1200}, {5, 800, 1200}, {7, 800, 1200}}, {{5, 1145, "0001"}, {5, 1200, "0000"}}, {Batch}, named},
-        // A live run does not know that a print will come.
-        {"live, the bar before the print", Release, one, {},
+        // A live run does not know that a print will come. So the bar that reaches the end of the hours
+        // has the flag (docs/pages/live-surface.md), as TradingView gives it while that bar still trades.
+        {"live, the bar before the print", Rule, one, {},
          {{1, 800, 1200}, {2, 800, 1200}}, {{2, 1145, "0101"}}, {Live}},
-        {"live, the print", Release, one, {},
+        {"live, the print", Rule, one, {},
          {{1, 800, 1200}, {2, 800, 1200}}, {{2, 1200, "0000"}}, {Live}},
         // The prints of the days before are no late trading.
-        {"live, the bar before the print, a day later", Release, one, {}, prints, {{3, 1145, "0101"}}, {Live}},
+        {"live, the bar before the print, a day later", Rule, one, {}, prints, {{3, 1145, "0101"}}, {Live}},
         // At a listed end 10:00 is the print, where the date has its own hours.
         {"a print at the end of a date's own hours", Rule, one, {short_hours},
          {{2, 800, 1000}, {3, 800, 1145}}, {{2, 945, "0000"}, {2, 1000, "0101"}}},
@@ -617,6 +618,11 @@ bool traded_holidays() {
         {"the first bar after the holiday", Recorded, night, {holiday}, nights, {{3, 1700, "1010"}}},
         {"the first bar after the holiday, both in one day", Recorded, night,
          {with_calendar, with_daily, only_calendar, only_daily}, nights, {{3, 1700, "1010"}}},
+        // The same where the holiday closes at the opening of Friday's session.
+        {"the first bar after the holiday, from 17:00 to 17:00", Rule, {"1700-1700"},
+         {{"a holiday and a calendar", {}, {3}, {{1, 1700, 4100}, {2, 1700, 6500}}, {}},
+          {"a calendar alone", {}, {}, {{1, 1700, 4100}, {2, 1700, 6500}}, {}}},
+         {{1, 1700, 4045}, {2, 1700, 4045}, {3, 1700, 4045}}, {{3, 1700, "1010"}, {3, 1715, "0000"}}},
         // Joined by U, the evening after the holiday goes on with its session.
         {"joined by U, the evening after the holiday", Recorded, joined_night, {holiday}, parts,
          {{3, 1800, "0000"}}},

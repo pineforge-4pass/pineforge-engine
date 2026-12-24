@@ -19,7 +19,9 @@
 // weeks shares out among its own. Where a day has only two bars, nothing is worked
 // out for a third one, and ta.vwap reads the date that the first one found. A symbol
 // that lists a holiday and a short day in each month needs no more lookups than one
-// that lists none. The dates and prices are made up.
+// that lists none. On a date that the hours leave out, such as a Saturday that trades,
+// the bars of one window are alike from the second one on. The hours, dates and prices
+// are made up.
 
 namespace {
 using namespace pineforge;
@@ -165,6 +167,27 @@ bool two_bars_a_day(Shape shape) {
     return false;
 }
 
+// The bars of one window on a date that the hours leave out, behind one of the Friday before. None behind the
+// first begins a session, and none is an early or a late one.
+bool left_out_window(const char* session, Stamp opens, Stamp closes) {
+    std::vector<Bar> bars{{100, 100, 100, 100, 1, monday + 4 * day_ms + 10 * 60 * minute}};
+    for (Stamp at = opens; at < closes; at += 15 * minute) bars.push_back({100, 100, 100, 100, 1, at});
+    Host host(Change);
+    host.set_syminfo_session(session);
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (host.last_run_status() != 0 || !host.last_error().empty() || host.lookups.size() != bars.size()) {
+        std::cerr << "NOT COMPARED a date that " << session << " leaves out: expected " << bars.size()
+                  << " bars and no error, got " << host.lookups.size() << " bars, '" << host.last_error() << "'\n";
+        return false;
+    }
+    auto lookups = host.lookups.back() - host.lookups[2];
+    for (std::size_t i = 2; i + 1 < bars.size(); ++i) lookups -= host.asked[i];  // by the script
+    if (!lookups) return true;
+    std::cerr << "FAIL a date that " << session << " leaves out: expected no lookup of the run's own behind the second bar"
+              << " of the window, got " << lookups << '\n';
+    return false;
+}
+
 enum Dates { None, Listed, OnFile };
 
 const char* name_of(Dates dates) { return dates == None ? "no dates" : dates == Listed ? "dates listed" : "days on file"; }
@@ -300,6 +323,10 @@ int main() {
                   << *listed << '\n';
     }
     for (const auto shape : {LongerChange, Openings, Average}) ok = two_bars_a_day(shape) && ok;
+    // A Saturday, and the night from Sunday to Monday.
+    constexpr Stamp saturday = monday + 5 * day_ms, sunday = saturday + day_ms;
+    ok &= left_out_window("0900-1500:23456", saturday + 540 * minute, saturday + 900 * minute);
+    ok &= left_out_window("1900-0745,0830-1320:23456", sunday + 1140 * minute, sunday + 1905 * minute);
     for (const char* chart : {"1D", "1W"}) {
         for (const auto dates : {None, Listed, OnFile}) {
             const auto few = count_before(chart, 30, dates), many = count_before(chart, 1, dates);

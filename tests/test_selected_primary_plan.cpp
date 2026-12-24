@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -981,13 +982,13 @@ void fixture_openings_around_an_end() {
     pineforge::SymInfo symbol;
     symbol.timezone = "UTC";
     symbol.session = "0930-1600:23456";
-    const pineforge::SessionDates none{};
+    pineforge::SessionDates all_days;  // none are listed at first
     const auto plan = [&](const char* input, const char* chart, std::int64_t end,
                           const std::vector<Bar>& rows) {
         SelectedPlanRequest request = make_request(january(1), end, january(1), 0, input, chart);
         request.session = symbol.session;
         return pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
-                                                          {symbol, none, {}});
+                                                          {symbol, all_days, {}});
     };
     const auto expect_around = [&](const char* what, const char* input, const char* chart,
                                    std::int64_t end, std::int64_t previous, std::int64_t next) {
@@ -1024,8 +1025,29 @@ void fixture_openings_around_an_end() {
     CHECK(opening.status == SelectedPlanStatus::Ok && opening.bound == -1);
     CHECK(opening.value_ms == 0);
     CHECK(opening.previous_boundary_ms == 0 && opening.next_boundary_ms == 0);
-    // Monday, the 8th, at 10:00. It opens at 11:00.
+
+    // The 12th is off. Without trading it changes no opening. A row on it shows trading, and that
+    // opens the week of the next trading date, the 15th (docs/pages/timeframes.md, "Holidays and
+    // dates with hours of their own").
+    symbol.session_holidays = {20240112};
+    expect_around("a week whose Friday is off", "1D", "1W", sunday, january(8), january(15));
+    expect_around("the chart's own week whose Friday is off", "1W", "1W", sunday,
+                  january(8), january(15));
+    scenario = "a week that a row on a day off has opened";
+    const auto early = plan("1D", "1W", january(12) + kHour, {row_at(january(12))});
+    CHECK(early.status == SelectedPlanStatus::Ok && early.bound == 1);
+    CHECK(early.previous_boundary_ms == january(12) && early.next_boundary_ms == january(22));
+    // On a list of all trading days the 15th begins with the trading of the 12th.
     symbol.session_holidays.clear();
+    all_days = {{january(11), january(11) + 390 * kMin}, {january(12), january(15) + 390 * kMin}};
+    for (const auto& [chart, next] : {std::pair{"1D", january(16)}, std::pair{"1W", january(22)}}) {
+        const auto listed = plan("60", chart, january(12) + kHour, {row_at(january(12))});
+        CHECK(listed.status == SelectedPlanStatus::Ok && listed.bound == 1);
+        CHECK(listed.previous_boundary_ms == january(12) && listed.next_boundary_ms == next);
+    }
+    all_days.clear();
+
+    // Monday, the 8th, at 10:00. It opens at 11:00.
     symbol.session_corrections = {{20240108, "1100-1600"}};
     expect_around("a week whose Monday opens late", "1D", "1W", january(8) + 30 * kMin,
                   january(1), january(8) + 90 * kMin);
@@ -1047,14 +1069,14 @@ void fixture_first_day_opens_the_bar() {
     pineforge::SymInfo symbol;
     symbol.timezone = "UTC";
     symbol.session = "0930-1600:23456";
-    const pineforge::SessionDates none{};
+    pineforge::SessionDates all_days;  // none are listed at first
     std::vector<Bar> rows;
     for (const int day : {0, 1, 2, 3, 4, 8, 9, 10, 11}) rows.push_back(row_at(kBase + day * kDay + opening));
     const auto plan = [&](std::int64_t start, std::int64_t end) {
         SelectedPlanRequest request = make_request(start, end, kBase, 2, "1D", "1W");
         request.session = symbol.session;
         return pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
-                                                          {symbol, none, {}});
+                                                          {symbol, all_days, {}});
     };
 
     // Nothing says that Monday is off. The week opened there, and a start on Tuesday cuts it.
@@ -1081,6 +1103,15 @@ void fixture_first_day_opens_the_bar() {
     // With an end before Tuesday's opening the week is behind it.
     expect_refused(plan(kBase, tuesday), SelectedPlanStatus::FeedRangeInvalid, "rows", 1,
                    tuesday + opening, kBase, tuesday);
+
+    // A list of all trading days without that Monday says the same.
+    symbol.session_holidays.clear();
+    std::vector<std::pair<std::int64_t, std::int64_t>> sessions;
+    for (const Bar& row : rows) sessions.emplace_back(row.timestamp, row.timestamp + 390 * kMin);
+    all_days = sessions;
+    CHECK(plan(tuesday + opening, tuesday + 4 * kDay).window_script_bars == 1);
+    CHECK(plan(tuesday + opening + kMin, tuesday + 4 * kDay).window_script_bars == 0);
+    CHECK(plan(kBase + 14 * kDay, kBase + 21 * kDay).preroll_last_bar_ms == tuesday + opening);
 }
 
 // Bars of some days each from kBase on, whatever the rows are.

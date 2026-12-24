@@ -34,9 +34,10 @@ constexpr Row rows[] = {
 struct Book : source::PineStrategyHost {
     int side;
 
-    Book(int direction, int capital, int fee, int daily_limit) : side(direction) {
+    Book(int direction, int capital, int fee, int daily_limit, bool any = false) : side(direction) {
         source::PineStrategyConfig config;
         config.initial_capital = capital;
+        config.close_entries_rule_any = any;
         config.margin_long = config.margin_short = 50;
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
         config.commission_value = fee;
@@ -48,6 +49,20 @@ struct Book : source::PineStrategyHost {
 
     std::size_t fills() const {
         return source::OrderLinkTest::active(link_).risk.fills();
+    }
+
+    // "Every look at which money is missing, or at which a call found after a lot still waits, takes
+    // the next number, made or not" (docs/order-machine.md, rule 21; recorded on TradingView under
+    // both close rules). Each of these books has one such look, with the limit and without it.
+    // expectation corrected: 0 -> 1 with the limit, because the look that sends its close is one too.
+    bool finished(bool capped) const {
+        const auto& run = source::OrderLinkTest::active(link_);
+        const auto numbers = run.machine.state().margin_calls;
+        const int pending = link_.pending_orders({});
+        const bool ok = numbers == 1 && !pending && run.risk.fills_reached() == capped;
+        std::cerr << (ok ? "  " : "FAIL: ") << "numbers of calls " << numbers << "/1, pending " << pending
+                  << "/0, limit reached " << run.risk.fills_reached() << '/' << capped << '\n';
+        return ok;
     }
 };
 
@@ -85,14 +100,14 @@ struct CollectedBook final : Book {
 };
 
 // The limit is checked when a round is collected. If B reaches it, a call
-// still waiting for the next round goes away. The limit closes both lots
-// and the account makes no new call while the limit holds.
+// still waiting for the next round goes away with its number. The limit closes
+// both lots and the account makes no new call while the limit holds.
 struct PairBook final : Book {
     const bool stops;
     const bool capped;
 
-    PairBook(int direction, bool use_stops, bool hit_limit)
-        : Book(direction, 530, 0, hit_limit ? 2 : 4), stops(use_stops), capped(hit_limit) {}
+    PairBook(int direction, bool use_stops, bool hit_limit, bool any)
+        : Book(direction, 530, 0, hit_limit ? 2 : 4, any), stops(use_stops), capped(hit_limit) {}
 
     void on_source_bar(const Bar&) override {
         if (pine_bar_index() != 0) return;
@@ -132,16 +147,22 @@ struct PairBook final : Book {
                   << " units " << units << '/' << wanted << '\n';
         return ok;
     }
+};
 
-    bool finished() const {
-        const auto& run = source::OrderLinkTest::active(link_);
-        const auto calls = run.machine.state().margin_calls;
-        const int pending = link_.pending_orders({});
-        const bool ok = calls == (capped ? 0u : 1u) && !pending && run.risk.fills_reached() == capped;
-        std::cerr << (ok ? "  " : "FAIL: ") << "calls issued " << calls << '/' << (capped ? 0 : 1)
-                  << ", pending " << pending << "/0, limit reached " << run.risk.fills_reached()
-                  << '/' << capped << '\n';
-        return ok;
+// J is the third order of the day and takes D first. Behind that lot the ten of
+// N need 400 at 80 and have 350 (short at 120: 600 and 350), so a call is found.
+// Behind the whole of J five are left. They need 200 and have 330 (300 and 330):
+// nothing is missing any more at the look that sends the limit's close, but the
+// call that was found still waits there. Without the limit it sells its units.
+struct CutBook final : Book {
+    CutBook(int direction, bool capped, bool any) : Book(direction, 550, 0, capped ? 3 : 9, any) {}
+
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            strategy_order("D", side > 0, 1);
+            strategy_order("N", side > 0, 10);
+        }
+        if (pine_bar_index() == 1) strategy_order("J", side < 0, 6);
     }
 };
 
@@ -238,10 +259,10 @@ bool run(const Row& row, int side, bool live) {
     return ok;
 }
 
-bool run_pair(bool stops, bool capped, int side, bool live) {
+bool run_pair(bool stops, bool capped, int side, bool live, bool any = false) {
     std::cerr << (stops ? "stops" : "markets") << (capped ? " capped" : " control")
-              << (side > 0 ? " long" : " short") << (live ? " live" : " confirmed") << '\n';
-    PairBook book(side, stops, capped);
+              << (side > 0 ? " long" : " short") << (live ? " live" : " confirmed") << (any ? " ANY" : "") << '\n';
+    PairBook book(side, stops, capped, any);
     // Buy stops wait above 99, sell stops below 101. Both meet the open.
     const double before = 100.0 - side;
     const Bar warm{before, before, before, before, 1, midnight};
@@ -282,7 +303,36 @@ bool run_pair(bool stops, bool capped, int side, bool live) {
         ok &= actions(book, expected);
     }
     ok &= balance(book, "end", 3, left);
-    ok &= book.finished();
+    ok &= book.finished(capped);
+    return ok;
+}
+
+bool run_cut(bool capped, int side, bool any) {
+    std::cerr << "a call found behind the first lot" << (capped ? " capped" : " control")
+              << (side > 0 ? " long" : " short") << (any ? " ANY" : " FIFO") << '\n';
+    CutBook book(side, capped, any);
+    const double last = 100 - 20 * side;
+    const Bar warm{100, 100, 100, 100, 1, midnight};
+    const bool fed = book.stream_begin(&warm, 1, "1", "1")
+        && book.stream_push_bar({100, 100, 100, 100, 1, midnight + minute})
+        && book.stream_push_bar({last, last, last, last, 1, midnight + 2 * minute}) && book.stream_end();
+    if (!fed || !book.last_error().empty()) {
+        std::cerr << "NOT COMPARED: feed " << fed << "/1 error '" << book.last_error() << "'/''\n";
+        return false;
+    }
+    // Four times the 50 / 40 units that were missing, or all five that are held for 250 / 60.
+    const int sold = capped || side < 0 ? 5 : 4;
+    const int price = static_cast<int>(last);
+    const Action expected[] = {
+        {"D", 1, true, side, 100},
+        {"N", 1, true, 10 * side, 100},
+        {"J", 2, false, side, price},
+        {"J", 2, false, 5 * side, price},
+        {capped ? limit : margin, 2, false, sold * side, price},
+    };
+    bool ok = actions(book, expected);
+    ok &= balance(book, "end", 4, (5 - sold) * side);
+    ok &= book.finished(capped);
     return ok;
 }
 } // namespace
@@ -298,5 +348,10 @@ int main() {
             for (int side : {1, -1})
                 for (bool live : {false, true})
                     good &= run_pair(stops, capped, side, live);
+    for (int side : {1, -1}) {
+        for (bool stops : {false, true}) good &= run_pair(stops, true, side, false, /*any=*/true);
+        for (bool capped : {true, false})
+            for (bool any : {false, true}) good &= run_cut(capped, side, any);
+    }
     return good ? 0 : 1;
 }

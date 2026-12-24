@@ -3,7 +3,6 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -46,7 +45,7 @@ struct Form {
     bool stream;       // bar by bar, and the state comes back between them
 };
 
-// Without a fee a fill below zero still books one: minus zero.
+// Without a fee a lot books zero, at a price below zero as well.
 constexpr Form forms[] = {
     {"percent, oldest lots first", CommissionType::PERCENT, 0.137, 100, false, false, false},
     {"percent, lots by id, after each fill", CommissionType::PERCENT, 0.137, 100, true, true, false},
@@ -73,7 +72,7 @@ public:
     }
 
     std::size_t compared = 0, wrong = 0, added = 0, cut = 0, turned = 0, not_the_oldest = 0;
-    std::size_t resumed = 0, minus_zero = 0, apart = 0;
+    std::size_t resumed = 0, below_zero = 0, apart = 0;
 
     bool play(int count) {
         const auto bars = tape(count);
@@ -129,7 +128,10 @@ private:
         }
         if (!opened) return;
         const double fee = pyramid_entries_.back().entry_fee(pyramid_entries_.back().qty);
-        if (fee == 0 && std::signbit(fee)) ++minus_zero;
+        // expectation corrected: minus zero -> zero, because the list of trades shows 0
+        // where there is no fee (CHANGELOG.md), as in 1.16.0.
+        if (form_.fee == 0) equal("a new lot", "its fee", fee, 0);
+        if (pyramid_entries_.back().price < 0) ++below_zero;
         paid_ += fee;
     }
 
@@ -200,12 +202,12 @@ bool check(const Form& form, unsigned seed) {
     ran = ran && host.compared > 5 * bars && host.added > 50 && host.cut > 20 && host.turned > 0;
     if (form.by_id) ran = ran && host.not_the_oldest > 5;
     if (form.stream) ran = ran && host.resumed > 50;
-    ran = ran && (form.fee == 0 ? host.minus_zero : host.apart) > 5;
+    ran = ran && (form.fee == 0 ? host.below_zero : host.apart) > 5;
     if (ran) return host.wrong == 0;
     std::cerr << "NOT COMPARED " << form.name << ", seed " << seed << ": " << host.compared << " comparisons, "
               << host.added << " lots added, " << host.cut << " cuts, " << host.not_the_oldest
               << " of a younger lot, " << host.turned << " turns, " << host.resumed << " states that came back, "
-              << host.minus_zero << " fees of minus zero, " << host.apart
+              << host.below_zero << " lots opened below zero, " << host.apart
               << " totals that the lots don't add up to, '" << host.last_error() << "'\n";
     return false;
 }

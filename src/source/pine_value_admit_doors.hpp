@@ -11,6 +11,7 @@ namespace pineforge::source {
 
 struct ExitAlertTexts;
 
+void admit_text(const std::string& text, const char* field);
 void admit_comment(const std::string& text, const char* field);
 void admit_exit_leg_comments(const std::optional<std::string>& profit,
                              const std::optional<std::string>& loss,

@@ -19,6 +19,11 @@
 // values there. Recorded on TradingView 2026-12-22, 465 requested values.
 // Without finer rows a chart bar counts whole, in the period in which it opens.
 // With none at all the run warns for each of the two.
+//
+// A break in the hours, written with a comma, ends the last period ahead of it, and the
+// count begins anew behind it. "With lookahead off, a chart bar sees the last period that
+// has ended by the chart bar's end" (docs/pages/mtf.md), and the last chart bar ahead of
+// the break ends with that period, whether its own last row is there or not.
 
 namespace {
 using namespace pineforge;
@@ -95,6 +100,9 @@ struct Host final : source::PineStrategyHost {
         configure_pine_strategy(source::PineStrategyConfig{});
         set_syminfo_timezone("UTC");
         set_syminfo_session(session);
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
     }
     int site() const { return first.empty() ? 0 : 1; }
     // The request chosen during the run has a site of its own.
@@ -318,7 +326,7 @@ bool beside_another() {
 }  // namespace
 
 int main() {
-    std::vector<Bar> night, days, quarters, evens;
+    std::vector<Bar> night, days, quarters, evens, short_morning, whole_morning;
 
     // Six hourly bars from 21:00 to 3:00. Midnight is minute 0.
     append(night, -180, 12, 30);
@@ -354,6 +362,29 @@ int main() {
                  {none, {0, 120}, {0, 120}, {120, 240}, {120, 240}, {240, 360}},
                  {}},
                 {evens.begin(), evens.begin() + 12});
+
+    // The market opens at 9:00, 540, and has a break from 11:30 to 12:30. Nothing traded at 11:15,
+    // the last row ahead of the break. The period of 10:30 ends at 11:30 all the same, and so does
+    // the chart bar of 11:00.
+    constexpr const char* with_a_break = "0900-1130,1230-1500";
+    append(short_morning, 540, 9, 15);
+    append(short_morning, 750, 10, 15);
+    ok &= check({"90 on 60 ahead of a break", "90", with_a_break, 60, 15,
+                 {540, 600, 660, 750, 810, 870},
+                 {none, {540, 630}, {630, 690}, {630, 690}, {750, 840}, {840, 900}},
+                 {{540, 630}, {540, 630}, {630, 690}, {750, 840}, {750, 840}, {840, 900}}},
+                short_morning);
+
+    // The last period ahead of the break opens at 11:15, inside the chart bar of 11:00. On chart
+    // bars alone only the feed of the requested timeframe has it.
+    append(whole_morning, 540, 10, 15);
+    append(whole_morning, 750, 6, 15);
+    ok &= check({"45 on 30 ahead of a break", "45", with_a_break, 30, 15,
+                 {540, 570, 600, 630, 660, 750, 780, 810},
+                 {none, {540, 585}, {585, 630}, {585, 630}, {675, 690}, {675, 690}, {750, 795}, {795, 840}},
+                 {{540, 585}, {540, 585}, {585, 630}, {630, 675}, {630, 675}, {750, 795}, {750, 795},
+                  {795, 840}}},
+                whole_morning);
 
     ok &= chart_bars_only(evens);
     ok &= partly_covered(evens);

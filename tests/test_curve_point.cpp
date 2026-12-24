@@ -2,8 +2,8 @@
 // Bars without a fill share one mark of the book. Every point made with it is the one
 // that the book's own answers give at that close, to the last bit, and moves the run's
 // extremes as the rule itself does.
-#include <pineforge/engine.hpp>
 #include <pineforge/metrics_fold.hpp>
+#include <pineforge/native_host.hpp>
 #include <pineforge/order_machine.hpp>
 #include <pineforge/order_money.hpp>
 
@@ -42,9 +42,8 @@ struct Numbers {
     }
 };
 
-struct Book final : BacktestEngine {
-    Book() : BacktestEngine(NativeConsumerBindTag{}) {}
-    void on_bar(const Bar&) override {}
+struct Book final : NativeStrategyHost {
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
 
     // The book's own answers, one after the other.
     ClosingValue asked(double price, bool fee_when_paid, double rate) const {

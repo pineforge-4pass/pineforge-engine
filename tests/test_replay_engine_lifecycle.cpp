@@ -76,15 +76,8 @@ public:
     report::ReportReplay* replay() const { return report_replay_state(); }
 };
 
-// NativeStrategyHost itself is deliberately noncopyable. This snapshot
-// exercises the existing BacktestEngine copy policy without running a copy
-// as a native host or bypassing native host construction.
-class EngineSnapshot final : public BacktestEngine {
-public:
-    explicit EngineSnapshot(const BacktestEngine& engine) : BacktestEngine(engine) {}
-    void on_bar(const Bar&) override {}
-    report::ReportReplay* replay() const { return report_replay_state(); }
-};
+// A replay has one owner: nobody can copy an engine (native_host.hpp).
+static_assert(!std::is_copy_constructible_v<BacktestEngine> && !std::is_copy_assignable_v<BacktestEngine>);
 
 void configuration_lifetime() {
     const auto companion = sink_path("reconfigured-replay");
@@ -106,17 +99,6 @@ void configuration_lifetime() {
     require(original && original->complete(), "first replay never completed");
     const auto original_bytes = read_sink(companion);
     require_trailer(original_bytes);
-
-    EngineSnapshot copied(host);
-    require(copied.replay() && copied.replay() != original
-                && !copied.replay()->begun() && !copied.replay()->complete(),
-            "engine copy retained replay run state or shared the owner");
-    require(copied.replay()->path() == companion, "engine copy lost replay configuration");
-    require(copied.set_report_replay_v1(nullptr, nullptr) == 0 && !copied.replay(),
-            "clearing a copy did not release its replay owner");
-    require(host.replay() == original && original->complete()
-                && read_sink(companion) == original_bytes,
-            "clearing a copy changed the original replay");
 
     // Eight equity rows and one trade fit in the pipe, as in the existing
     // small fd fixtures. A borrowed primary admits streams, not regular files.

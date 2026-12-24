@@ -66,7 +66,7 @@ int main(int argc, char** argv) {
         ordinary << pineforge::live::report_trade(row.value).dump() << '\n';
         // Flat prices and zero costs give zero PnL/excursions; map keys sort lexically.
         const std::string expected =
-            "{\"commission\":0,\"entry_bar_index\":1,\"entry_price\":100,"
+            "{\"commission\":0,\"entry_bar_index\":1,\"entry_commission\":0,\"entry_price\":100,"
             "\"entry_time\":1704067260000,\"exit_bar_index\":2,\"exit_price\":100,"
             "\"exit_time\":1704067320000,\"is_long\":1,\"max_drawdown\":0,"
             "\"max_runup\":0,\"open_at_end\":0,\"pnl\":0,\"pnl_pct\":0,\"qty\":1}\n";

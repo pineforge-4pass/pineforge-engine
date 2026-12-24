@@ -73,6 +73,7 @@ cc hello.c -lpineforge -lstdc++ -lm -o hello   # macOS: -lc++ for -lstdc++
 
 That's it — you have a working install. Next steps:
 
+- **[Lessons](@ref lessons)** — with the ready image: your own bars, your own strategy, and live
 - **[Lifecycle](@ref lifecycle)** — handle ownership and report freeing
 - **[Historical to realtime streaming](@ref streaming)** — preserve state while switching feeds
 - **[Tutorial: MACD](@ref tutorial_macd)** — full backtest walkthrough

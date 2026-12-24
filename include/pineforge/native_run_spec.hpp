@@ -228,10 +228,10 @@ struct NativeMarginModel {
 struct NativeOrderRules {
     /// On: the way of a bar doesn't see a stop or a limit at exactly 0 that is the nearest one of
     /// its kind. A stop-limit that waits for its stop is one of the stops. The orders of that kind
-    /// which it runs past have their turn behind those of the next level where the way halts, or
-    /// where its next stretch begins: a stop at the price there, a limit at its own, and the way goes
-    /// on from where it stands. Those left at the close of a bar are orders like any other at the
-    /// next opening. Off: a level of 0 is a level like any other.
+    /// which it runs past have their turn behind those of the next level where the way halts ahead of
+    /// its end, or where its next stretch begins: a stop at the price there, a limit at its own, and
+    /// the way goes on from where it stands. Those left at the close of a bar are orders like any other
+    /// at the next opening. Off: a level of 0 is a level like any other.
     bool zero_level_unseen = false;
     /// Where levels count in ticks, and one lies farther out than a signed 64-bit count can reach. On:
     /// it wraps round and can change its sign. Off: it has no count and stays the number it is.
@@ -248,17 +248,28 @@ struct NativeOrderRules {
     /// for, or on its tick if levels count in ticks, or where its stop is met at such a price. On: the
     /// limit trades at its own price. Off: it trades at the price there.
     bool limit_level_at_start = false;
-    /// On: a trail counts the price at which it is sent, for its start and for its best price. Off:
-    /// it counts from the first price after its call.
+    /// On: a trail counts the price at which it is sent, for its start and for its best price. One that
+    /// is sent with its entry counts the price at which its lot is booked, slippage included. Off: it
+    /// counts from the first price after its call.
     bool trail_counts_call = false;
     /// On: a trail whose start is 0, or counts as 0 where levels count in ticks, runs from its call
     /// on, and its best price so far is 0. Off: 0 is a start like any other.
     bool zero_start_is_none = false;
-    /// Where the stop of a trail lies at its best price. On: a price there trades it. If that price
-    /// has just started the trail, the limits that are due there go first. If a bar's opening or a
-    /// chart's own close has just moved the stop there, it has its turn behind all orders of that price
-    /// and the calculation there: where the way goes on, or at the next opening. Off: a price there
-    /// leaves it alone, and the first one beyond trades it.
+    /// On: the stop of a trail is an order of its own, which comes into being where the trail starts, and
+    /// anew at each tick that it moves to. So a price at the stop trades it, also where that is the best
+    /// price, and among the stops of its batch (Request::batch) on one tick it goes behind those that
+    /// stood there before. Where one price moves several, the trail that began first goes first. It begins
+    /// when it has both its call and a lot. A replace with ReplaceOptions::keep_handle leaves it that
+    /// turn, unless it names another start. A stop that stays on its tick keeps its place. If a price has
+    /// just started the trail, the limits that are due there go first. If a bar's opening, a corner or a
+    /// chart's own close has just moved the stop to itself, it has its turn behind all orders of that
+    /// price and the calculation there: where the way goes on, or at the next opening. In a run fed by
+    /// prints it has its turn at the print that has moved it, behind the account's look, and a trail
+    /// starts on the way from one print to the next: a stop that lies at the start as well is met there
+    /// and trades with the other stops of the second print. The best price is the price itself, also
+    /// between two ticks, and only the stop goes to a tick. Off: the stop has the place of the trail's
+    /// call. Where it lies at the best price, a price there leaves it alone, and the first one beyond
+    /// trades it. Where levels count in ticks, the best price does, too.
     bool trail_meets_at_best = false;
     /// What a fill does in a group whose members lose units (GroupEffect::Reduce). On: it lowers the
     /// members on its own side and ends those on the other. A lowered one goes to the back of the
@@ -267,14 +278,18 @@ struct NativeOrderRules {
     /// also under the same name. Off: it lowers them all where they stand, and one name is one group.
     bool group_ends_other_side = false;
     /// Where one side alone has a margin. On: while the equity is above 0, an order that would leave
-    /// units open on the other side is refused, unless it is a close. Off: it trades. With both
-    /// margins or none the word does nothing, and run identity leaves it out.
+    /// units open on the other side is refused, unless it is a close or its units are below zero.
+    /// Off: it trades. With both margins or none the word does nothing, and run identity leaves it
+    /// out.
     bool free_side_shut = false;
     /// On: the account looks for a margin call after each lot that a fill closes or opens. Where its own
     /// orders don't wait (`account_closes_wait`), a call that is found there trades behind the fill, even
     /// if nothing is missing any more. Where they wait, the account doesn't look behind the fill once
-    /// more: its next look is at the next opening, corner, print or close, and a risk limit that the
-    /// fill has reached is told there. Off: it looks once, behind the whole fill.
+    /// more: its next look is at the next opening, corner, print or close, or where the way comes to the
+    /// start of a trail for the first time, whether that trail runs already or not. That way is a bar's, or
+    /// the one from a single trade to the next. A risk limit that the fill has reached is told there. What
+    /// the account sends at such a start has its turn there at once, ahead of the stop of that trail, and
+    /// between two single trades at the second one. Off: it looks once, behind the whole fill.
     bool looks_after_each_lot = false;
     /// What the account sends of its own: a margin call, or the close of a risk limit
     /// (NativeRiskAction::FlattenAndBlock). On: it waits for its turn, at the first of these places: where
@@ -302,9 +317,13 @@ struct NativeOrderRules {
     /// On: the loss of a day in money counts only on a day that began with an equity above 0. Off:
     /// it counts on every day.
     bool day_loss_needs_equity = false;
-    /// What a risk limit does to later calls while it stops the run. On: none of them gets units,
-    /// an exit and a margin call included. Off: every call goes on, and its fill is asked for what
-    /// it opens.
+    /// What a risk limit does to later calls while it stops the run. On: none of them gets units, a
+    /// margin call included. An exit at a price stands all the same, also one whose entry fills there
+    /// or that was there when the limit's close is made: it gets its units and a new place at the first
+    /// look at its lot behind the limit, and until then its group leaves it alone. A call for an exit of
+    /// that lot brings one, a cancel, also one that finds nothing, a better price of a trail on it, and a
+    /// fill that takes units from it. One that has its units keeps them: its price can be moved, and a
+    /// replace of it is refused. Off: every call goes on, and its fill is asked for what it opens.
     bool risk_limits_stop_calls = false;
     /// When the money is asked of an order that is no close and whose size its call knows: units, a
     /// target (ReverseTo), or a size frozen there. On: at the call, without its fee, for the position
@@ -348,6 +367,14 @@ struct NativeOrderRules {
     /// the price at which the limit has got them. The trail of a child still counts the limit's own
     /// price first. Off: from the limit's own level, at which it trades.
     bool way_on_from_distance = false;
+    /// When a program hears of the fills on the way of a bar. On: the way from one price of the bar, or of
+    /// its smaller bars, to the next is one step. Its orders trade on the way, each at its own price. The
+    /// program hears of all of them where the step ends, calculates there, and the account looks there.
+    /// What the program sends then starts from that price and has its first turn where the next step
+    /// begins. The limits of the risk are measured behind each fill all the same. Off: the program hears of
+    /// the fills of a halt at once, the account looks behind them, and what the program sends has its turn
+    /// on the rest of the way.
+    bool fills_told_at_next_price = false;
 };
 
 /// One risk threshold. `value` is account currency when `percent` is
@@ -920,10 +947,11 @@ struct NativeRunSpec {
     /// is a bar of its own; a week or a month has the time at which its first day
     /// with a bar opens. True: one within the day holds every input of its cell,
     /// also from behind the close, and one that a break cuts comes with the first
-    /// input after it; a week or a month can have the time at which it opens
-    /// itself, though nothing traded then, and so can the chart's own; round the
-    /// clock a day, a week or a month that has bars of its own waits for its close,
-    /// whatever the type (see "Bars on the grid of a chart" in
+    /// input after it; the first week or month of a run can have the time at which
+    /// it opens itself, though nothing traded then, and so can any of the chart's own;
+    /// round the clock a day, a week or a month that has bars of its own waits for its
+    /// close, whatever the type, and so does every bar where the hours leave no close
+    /// between two days, as 1700-1700 does (see "Bars on the grid of a chart" in
     /// docs/pages/native-engine.md). Only true affects run identity.
     bool series_on_chart_grid = false;
     /// Whether a bar of a declared series waits for its close on a day whose data stop
@@ -948,8 +976,8 @@ struct NativeRunSpec {
     /// at the close itself. A batch lays such a bar into the chart's last bar of the day where
     /// that one holds the close. True: a live run takes it, and the chart's bar waits for it
     /// until a later bar or a time behind the close is told. False: the chart's bar ends as
-    /// soon as the time told reaches the close, and a bar stamped there that it would hold is
-    /// refused. Only true affects run identity.
+    /// soon as the time told reaches the close, and a bar stamped at the usual close that it
+    /// would hold is refused. Only true affects run identity.
     bool closing_prints = false;
     /// The most unfilled orders the book may hold at once. An order counts
     /// as soon as it enters the book, even if its size is set at the fill.
@@ -961,9 +989,11 @@ struct NativeRunSpec {
     SessionCorrections session_corrections;
     SessionHolidays session_holidays;
     /// Which bars a declared series of days, weeks or months holds. Empty and "extended":
-    /// every bar handed over. "regular": only a bar that opens in the hours. A series
-    /// within the day holds every bar under each word. Run identity takes in a word
-    /// that is given.
+    /// every bar handed over. "regular": only a bar that opens in the hours or is the print
+    /// at their close, whatever its date. Hours that name their days and have a night apart
+    /// from the day leave the other dates out, but a week or a month with authoritative bars
+    /// holds these all the same. A series within the day holds every bar under each word. Run
+    /// identity takes in a word that is given.
     std::string session_kind;
     std::string regular_hours;   // The hours of the "regular" kind; empty when not given.
     std::string extended_hours;  // The hours of the "extended" kind; empty when not given.
@@ -1159,8 +1189,8 @@ struct NativeRunSpecValidation {
 /// converted into typed failure facts; the supplied spec is never changed.
 NativeRunSpecValidation validate_native_run_spec(const NativeRunSpec& spec) noexcept;
 
-/// Validate the whole value before filling missing steps and canonicalizing
-/// negative zero for the fee and initial capital. Failure preserves every input bit/string/optional.
+/// Validate the whole value, then turn negative zero of the fee and initial capital into zero and joined
+/// calculation events into the one value of their set. Failure preserves every input bit/string/optional.
 /// Host usage: copy input into a candidate, normalize candidate, then stage
 /// that same spec atomically; own copy-allocation/lifecycle failure handling.
 NativeRunSpecValidation normalize_native_run_spec(NativeRunSpec& spec) noexcept;

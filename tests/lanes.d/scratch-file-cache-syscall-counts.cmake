@@ -1,6 +1,6 @@
 # Real executable-local syscall interposition; no linker-option fence.
 # One registered test per program: with no argument test_p2cx_sc412 runs every row
-# (write, invalidate, eof, bypass, budget, default, append, fold-append, fsize,
+# (write, invalidate, eof, bypass, budget, default, append, fsize,
 # thrash, alloc-failure, repeated lookups); a row name as the first argument reruns one row.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND TEST_SOURCES test_p2cx_sc412)

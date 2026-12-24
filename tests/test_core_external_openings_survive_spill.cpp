@@ -172,7 +172,6 @@ void external_openings_survive_spill() {
     proposal.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
     proposal.raw_price = proposal.resolved_price = 100;
     proposal.physical_action = pineforge::order_action::Reduce{1};
-    proposal.pre_fill = no::PositionNonflat{7, no::Side::Long};
     proposal.inspected_closed_units = 1;
     proposal.inspected_current_ticket = 1;
     no::CommittedExecutionFacts facts;

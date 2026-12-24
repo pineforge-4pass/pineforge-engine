@@ -234,9 +234,9 @@ void check_failure(pf_strategy_t strategy, const char* code) {
 }
 
 void expect_sequence_refusal(const char* row, BacktestEngine& host,
-                             const char* code, const char* text, const char* args) {
+                             const char* code, const char* text, const char* args, int status = 1) {
     const pf_strategy_t strategy = &host;
-    CHECK_SEQUENCE(row, host, strategy_last_run_status(strategy) == 1);
+    CHECK_SEQUENCE(row, host, strategy_last_run_status(strategy) == status);
     CHECK_SEQUENCE(row, host, std::strcmp(strategy_get_last_error_code(strategy), code) == 0);
     CHECK_SEQUENCE(row, host, std::strcmp(strategy_get_last_error_args(strategy), args) == 0);
     CHECK_SEQUENCE(row, host, strategy_get_last_error(strategy)[0] != '\0');
@@ -1136,6 +1136,130 @@ void void_setter_prefix_controls() {
         CHECK_SEQUENCE(row, host, host.callbacks == 0);
     }
 }
+
+template <typename H>
+void expect_clean_run(const char* row, native_module::Module<H>& host) {
+    Report report;
+    run(host, report);
+    CHECK_SEQUENCE(row, host, strategy_last_run_status(handle(host)) == 0);
+    CHECK_SEQUENCE(row, host, strategy_get_last_error(handle(host))[0] == '\0');
+    CHECK_SEQUENCE(row, host, report.value.input_bars_processed == 4);
+}
+
+void open_stream_refusals_are_told() {
+    const pf_bar_t bars[] = {
+        {100, 101, 99, 100, 1, 1736121600000LL},
+        {102, 103, 101, 102, 2, 1736121660000LL},
+    };
+    {
+        const char* row = "refused setters between two bars of a stream";
+        native_module::Module<SourceHost> host;
+        const auto strategy = handle(host);
+        configure(strategy);
+        CHECK_SEQUENCE(row, host, strategy_stream_begin(strategy, bars, 1, "1", "1") == 0);
+        strategy_set_path_order(strategy, 7);
+        expect_sequence_refusal(row, host, "setting_rejected",
+            "path_order must be 0, 1 or 2, got 7",
+            "{\"input\":\"path_order\",\"reason\":\"invalid_enum_option\"}", 0);
+        strategy_set_syminfo_mintick(strategy, -1.0);
+        expect_sequence_refusal(row, host, "symbol_metadata_rejected",
+            "price tick must be positive, got -1.000000", "{\"field\":\"price_tick\"}", 0);
+        // The stream goes on, and its next input clears the words.
+        CHECK_SEQUENCE(row, host, strategy_stream_push_bar(strategy, &bars[1]) == 0);
+        CHECK_SEQUENCE(row, host, host.callbacks == 2);
+        CHECK_SEQUENCE(row, host, strategy_get_last_error(strategy)[0] == '\0');
+        // So does its end.
+        strategy_set_path_order(strategy, 7);
+        CHECK_SEQUENCE(row, host, strategy_stream_end(strategy, 0) == 0);
+        CHECK_SEQUENCE(row, host, strategy_get_last_error(strategy)[0] == '\0');
+        // The next run is not refused, and the old values count.
+        expect_clean_run(row, host);
+        const auto state = host.native_state();
+        CHECK_SEQUENCE(row, host, state.spec && state.spec->price_tick == 0.25
+            && state.spec->path_order == NativePathOrder::LowFirst);
+    }
+    {
+        const char* row = "a native host's stream ended by a setter";
+        native_module::Module<DefaultValueHost> host;
+        const auto strategy = handle(host);
+        CHECK_SEQUENCE(row, host, strategy_stream_begin(strategy, bars, 1, "1", "1") == 0);
+        strategy_set_path_order(strategy, 1);
+        // The next setter does not replace the cause of the stream's end.
+        strategy_set_syminfo_mintick(strategy, 0.5);
+        expect_sequence_refusal(row, host, "engine_unclassified_error",
+            "native host refuses source mutation: set_path_order", "{}");
+        CHECK_SEQUENCE(row, host, host.native_state().kind == NativeLifecycleKind::Failed);
+        CHECK_SEQUENCE(row, host, strategy_stream_push_bar(strategy, &bars[1]) == -1);
+    }
+    {
+        const char* row = "a native host's stream ended by a setter that returns a number";
+        native_module::Module<DefaultValueHost> host;
+        const auto strategy = handle(host);
+        CHECK_SEQUENCE(row, host, strategy_stream_begin(strategy, bars, 1, "1", "1") == 0);
+        // The stream goes on after this refusal, which is not the cause of its end.
+        CHECK_SEQUENCE(row, host, strategy_outputs_set_enabled(strategy, 1) == -1);
+        CHECK_SEQUENCE(row, host, strategy_last_run_status(strategy) == 0);
+        CHECK_SEQUENCE(row, host,
+            strategy_set_native_security_feed(strategy, "5", nullptr, 0) == -1);
+        expect_sequence_refusal(row, host, "engine_unclassified_error",
+            "native host refuses source mutation: set_native_security_feed", "{}");
+    }
+}
+
+// Both call a setter of their own handle in the second calculation.
+class SettingHost : public DefaultValueHost {
+public:
+    void on_native_bar(const Bar& bar, const NativeDecisionContext& context) override {
+        DefaultValueHost::on_native_bar(bar, context);
+        if (callbacks == 2) strategy_set_path_order(static_cast<BacktestEngine*>(this), 1);
+    }
+};
+
+class SettingSourceHost : public SourceHost {
+public:
+    void on_source_bar(const Bar& bar) override {
+        SourceHost::on_source_bar(bar);
+        if (callbacks == 2) strategy_set_path_order(static_cast<BacktestEngine*>(this), 7);
+    }
+};
+
+void refusals_inside_a_run_are_told() {
+    {
+        const char* row = "a native host's run ended by a setter";
+        native_module::Module<SettingHost> host;
+        Report report;
+        run(host, report);
+        expect_sequence_refusal(row, host, "engine_unclassified_error",
+            "native host refuses source mutation: set_path_order", "{}");
+        CHECK_SEQUENCE(row, host, host.callbacks == 2);
+        CHECK_SEQUENCE(row, host, host.native_state().kind == NativeLifecycleKind::Failed);
+        // After any failure only a fresh native host can run (native-engine.md, Errors).
+        Report refused;
+        run(host, refused);
+        CHECK_SEQUENCE(row, host, host.callbacks == 2);
+        CHECK_SEQUENCE(row, host, std::strcmp(strategy_get_last_error(handle(host)),
+                                              "native host already failed") == 0);
+        native_module::Module<DefaultValueHost> fresh;
+        expect_clean_run(row, fresh);
+    }
+    {
+        const char* row = "a refused setter in a script's calculation";
+        native_module::Module<SettingSourceHost> host;
+        configure(handle(host));
+        Report report;
+        run(host, report);
+        // The script's run goes on to its end.
+        expect_sequence_refusal(row, host, "setting_rejected",
+            "path_order must be 0, 1 or 2, got 7",
+            "{\"input\":\"path_order\",\"reason\":\"invalid_enum_option\"}", 0);
+        CHECK_SEQUENCE(row, host, host.callbacks == 4);
+        CHECK_SEQUENCE(row, host, host.native_state().kind == NativeLifecycleKind::Completed);
+        expect_clean_run(row, host);
+        const auto state = host.native_state();
+        CHECK_SEQUENCE(row, host, state.spec
+            && state.spec->path_order == NativePathOrder::LowFirst);
+    }
+}
 } // namespace
 
 int main() {
@@ -1161,6 +1285,8 @@ int main() {
         allocation_after_admission_refusal_sequence();
         first_cause_sequence_controls();
         void_setter_prefix_controls();
+        open_stream_refusals_are_told();
+        refusals_inside_a_run_are_told();
     } catch (const std::exception& error) {
         fail_alloc::disarm();
         std::fprintf(stderr, "unexpected exception: %s\n", error.what());

@@ -19,7 +19,8 @@
 // usual close. The chart's bar that reaches the close ends the requested bar, also when the
 // last inputs of that chart bar are missing. Where the chart's bars stop before the close,
 // the requested bar comes with the first bar of the next session. Without a list the types
-// forex, cfd and crypto wait in the same way. The hours, the dates and the prices are made up.
+// forex, cfd and crypto wait in the same way, and so does every type in hours that leave no
+// close between two days. The hours, the dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -52,6 +53,7 @@ struct Case {
     std::vector<std::pair<int, const char*>> own;  // and days with hours of their own
     std::vector<Reads> reads;
     std::string warnings;
+    std::vector<Stamp> openings{};  // of the first period's bars, where the caller hands them in
 };
 
 // The run's word on a request whose bars had to wait: on how many days, and the first one.
@@ -74,6 +76,19 @@ std::vector<Bar> inputs_of(const Case& c) {
         }
     }
     return inputs;
+}
+
+// The bars that the caller hands in for the first period. Each has the price of its last input.
+std::vector<Bar> bars_handed_in(const Case& c) {
+    std::vector<Bar> bars;
+    for (Bar input : inputs_of(c)) {
+        if (bars.size() < c.openings.size() && c.openings[bars.size()] <= input.timestamp)
+            bars.push_back(input);
+        if (bars.empty()) continue;
+        input.timestamp = c.openings[bars.size() - 1];
+        bars.back() = input;
+    }
+    return bars;
 }
 
 // The latest complete bar of each period, as one bar of the chart reads it.
@@ -152,12 +167,16 @@ auto values(const Bar& bar) {
     return std::make_tuple(bar.timestamp, bar.open, bar.high, bar.low, bar.close, bar.volume);
 }
 
-// With the list, or without one for a type that waits by itself.
+// With the list, or without one for a type that waits by itself or in hours in which each one does.
 bool same(const Case& c, const char* type, bool listed) {
     Script script(c);
     script.set_syminfo_timezone("UTC");
     script.set_syminfo_session(c.hours);
     script.set_syminfo_type(type);
+    // The program names these, too; a script that isn't told them warns about its defaults.
+    script.set_syminfo_mintick(0.01);
+    script.set_syminfo_pointvalue(1);
+    script.set_syminfo_string("currency", "USD");
     // The week that the chart begins in counts, too.
     script.set_syminfo_metadata("security_range_start_ms", static_cast<double>(at(0, 0)));
     NativeRunSpec spec;
@@ -175,8 +194,11 @@ bool same(const Case& c, const char* type, bool listed) {
     spec.price_tick = 0.01;
     spec.series_on_chart_grid = true;
     for (const auto& asked : c.reads) spec.subscriptions.emplace_back().tf = asked.period;
+    const auto bars = bars_handed_in(c);
+    spec.subscriptions.front().authoritative_bars = bars;
 
-    bool told = true;
+    bool told = bars.empty() || script.set_native_security_feed(c.reads.front().period, bars.data(),
+                                                                static_cast<int>(bars.size()));
     if (listed) {
         spec.series_wait_for_close = true;
         for (const int date : c.off) {
@@ -232,6 +254,19 @@ int main() {
         {"a night apart, from five minutes", night, 5, 15,
          {{16, 1500, 1515}, {17, 1315, 1345}, {17, 1500, 1515}, {18, 1315, 1345}, {18, 1500, 1515}, {21, 845, 900}},
          {20300201}, {}, {{"D", {0, 0, 3, 3, 3, 6, 6, 6}}, {"W", {0, 0, 0, 0, 0, 6, 6, 6}}}, "[]"},
+        // The two rules hold for bars that the caller hands in, too, here of a period that is no
+        // multiple of the chart's. That of 13:25 is a day's last one and ends with bar 3 and bar 6.
+        {"a night apart, 40 minutes handed in", night, 5, 15,
+         {{16, 1500, 1515}, {17, 1315, 1345}, {17, 1500, 1515}, {18, 1315, 1345}, {18, 1500, 1515}, {21, 845, 900}},
+         {20300201}, {}, {{"40", {0, 2, 3, 3, 5, 6, 6, 7}}}, "[]",
+         {at(16, 1500), at(17, 1245), at(17, 1325), at(17, 1500), at(18, 1245), at(18, 1325), at(18, 1500), at(21, 845)}},
+        // Tuesday's bar of 15:00 ends with bar 14, whose last inputs are missing. Wednesday stops
+        // at 10:00, and its bar would close at 10:30: it comes with bar 16, and the run says so.
+        {"chart bars without their last inputs, 90 minutes handed in", day, 15, 60,
+         {{14, 900, 1600}, {15, 900, 1530}, {16, 900, 1000}, {17, 900, 1000}}, {20300121}, {},
+         {{"90", {0, 2, 3, 3, 5, 6, 7, 7, 9, 10, 10, 12, 13, 14, 14, 15}}}, "[" + late(1, 16, "90", 0) + "]",
+         {at(14, 900), at(14, 1030), at(14, 1200), at(14, 1330), at(14, 1500), at(15, 900),
+          at(15, 1030), at(15, 1200), at(15, 1330), at(15, 1500), at(16, 900), at(17, 900)}},
     };
     bool ok = true;
     for (const auto& c : cases) {
@@ -239,5 +274,13 @@ int main() {
         // Only the first list says something about the days that the chart has.
         if (c.own.empty()) ok &= same(c, "forex", false);
     }
+    // Monday ends at 17:00, but its bars stop at 20:00 on Sunday, and Wednesday's at 22:00 on Tuesday.
+    // Tuesday has a bar in the evening and two up to its end. The days end with the bars 3, 6 and 11.
+    const Case no_close{"no close between two days", "1700-1700:23456", 60, 60,
+                        {{13, 1700, 2000}, {14, 1700, 1800}, {15, 1500, 2200}, {16, 1700, 1800}}, {}, {},
+                        {{"240", {0, 0, 0, 3, 4, 6, 6, 6, 6, 10, 10, 11}},
+                         {"D", {0, 0, 0, 3, 3, 6, 6, 6, 6, 6, 6, 11}}},
+                        "[" + late(2, 14, "240", 0) + "," + late(2, 14, "D", 1) + "]"};
+    for (const char* type : {"bond", "forex"}) ok &= same(no_close, type, false);
     return ok ? 0 : 1;
 }

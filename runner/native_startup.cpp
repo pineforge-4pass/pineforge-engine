@@ -621,7 +621,7 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
             && (!calendar || trades(timestamp) || (prints && trades(timestamp - 1))
                 || pineforge::native_calendar::trades_beside_own_hours(*calendar, timestamp, memo)))
             throw std::runtime_error(pineforge::warmup_gap_text(
-                "native warmup has an in-session gap", times,
+                "native warmup has an in-session gap", "native warmup has a bar outside the trading hours", times,
                 bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
         std::string words = std::string(alignment) + ". The market is closed at timestamp " +
                             std::to_string(timestamp) +

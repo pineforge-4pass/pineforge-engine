@@ -41,7 +41,7 @@ PF_SAVED_NOT(DrawingArena<LineRec>, last_allocation_diagnostic_, "an arena with 
 //
 // Where a drawing lies, in memory or in a work file, is not saved.
 template<class Rec>
-struct Kind<DrawingArena<Rec>> {
+struct DrawingsKind {
     using Arena = DrawingArena<Rec>;
     static constexpr bool built_in = detail::is_builtin_drawing_record_v<Rec>;
     struct Number {
@@ -102,5 +102,16 @@ struct Kind<DrawingArena<Rec>> {
         make_removed_until(made);
     }
 };
+// A record of the script's own, as the one of a polyline.
+template<class Rec>
+struct Kind<DrawingArena<Rec>> : DrawingsKind<Rec> {};
+
+#ifndef PINEFORGE_DRAWINGS_IN_HEADER
+// The four kinds that every script has are saved and loaded by src/source/pine_drawing.cpp.
+PF_SAVED_APART(DrawingArena<LineRec>);
+PF_SAVED_APART(DrawingArena<BoxRec>);
+PF_SAVED_APART(DrawingArena<LabelRec>);
+PF_SAVED_APART(DrawingArena<LinefillRec>);
+#endif
 
 } // namespace pineforge::save

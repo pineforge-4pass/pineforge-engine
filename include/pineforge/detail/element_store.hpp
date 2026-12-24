@@ -215,6 +215,21 @@ public:
             std::clamp<std::size_t>(pages, 2, o1::kMaxResidentPages));
         return result;
     }
+    // The same share for a run with a memory limit. A store keeps its usual number of
+    // pages, and what the share has for more of them is plain memory for the objects.
+    // So both together take what pages alone would take. The most that a store may have
+    // of pages is no end for plain memory. A share with few pages more keeps them.
+    static o1::Shape plain_shape(CacheCapacity allowance) noexcept {
+        auto result = shape(allowance);
+        constexpr std::uint64_t usual = o1::Shape{}.resident_pages;
+        const std::uint64_t pages = allowance.lines(CacheDefaults::ta_page_bytes);
+        const std::uint64_t bytes = pages > usual ? (pages - usual) * result.page_bytes : 0;
+        if (bytes < o1::kPlainMinimum) return result;
+        result.resident_pages = static_cast<std::uint32_t>(usual);
+        result.plain_bytes = bytes;
+        result.plain_apart = true;
+        return result;
+    }
 
     ObjectHandle make(const o1::UdtType& type) const {
         return ObjectHandle(graph_, graph_.make(type));

@@ -47,12 +47,6 @@ inline int sign(double value) noexcept {
     return (value > 0) - (value < 0);
 }
 
-// Equity at or below zero leaves no money for a percent-of-equity size.
-inline bool unfunded(const Settings& settings, const Moment& moment, double qty) {
-    return !std::isfinite(qty) && settings.size_kind == SizeKind::PercentOfEquity
-        && moment.equity <= 0;
-}
-
 // The units cash buys.
 inline double purchase(double cash, pineforge::order_action::UnitCost cost) {
     return cost.units(cash);
@@ -75,9 +69,8 @@ inline double declared_quotient(const Settings& settings, double bare, double eq
 }
 
 // A share of negative equity buys nothing if either margin is positive.
-// With both margins zero, a negative unit price fails before the share does.
-// Then the share is cut by magnitude: below one step it has no units, and
-// from one step on it stops the script.
+// With both margins zero it is cut by magnitude: below one step it has no
+// units, and from one step on it stops the script.
 template<class UnitPrice>
 inline bool negative_share(const Settings& settings, const Moment& moment, double qty,
                            const char* function, UnitPrice unit_price) {
@@ -87,6 +80,7 @@ inline bool negative_share(const Settings& settings, const Moment& moment, doubl
     const double bare = pineforge::order_action::sizing_unit_value(
         unit_price(), settings.point_value, moment.rate);
     const double share = std::abs(declared_quotient(settings, bare, moment.equity, purchase));
+    if (!std::isfinite(share)) return false; // no number, which stops any call without a size
     if (detail::whole_step_units(share, settings.step) == 0) return true;
     throw pineforge::coded<std::runtime_error>(
         pineforge::RunFailureCode::pine_invalid_argument,
@@ -99,8 +93,6 @@ template<class Convert>
 inline double money_quotient(const Settings& settings, double price, double equity,
                              double rate, Convert convert) {
     const double bare = pineforge::order_action::sizing_unit_value(price, settings.point_value, rate);
-    // Only positive equity supplies a percentage budget, before any ticket fee.
-    if (unfunded(settings, {price, equity, rate}, none)) return 0.0;
     return declared_quotient(settings, bare, equity, convert);
 }
 

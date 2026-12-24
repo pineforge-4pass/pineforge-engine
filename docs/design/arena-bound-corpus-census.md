@@ -1,22 +1,15 @@
 # Arena/invocation corpus census
 
-Read-only census for the scratch-storage sizing work. No certifier, test,
-compiler, repository script or network operation was executed.
-
-The original census inspected engine HEAD
-`c229f6b20e1facacce0fcbe3062743075eba0b39`.
-Round 3 updates the sizing policy at the census checkout's HEAD
-`d7d8bd309e2eccd1a42d04363f75e5fd2d075a52`; that checkout's `corpus/` is still
-empty, and no probe has been newly classified.
-Its corpus gitlink is **e99bbd9db257740d9c77db37a8567616627130bf**.
+A working record for the project's maintainers; the pages for users are in `docs/pages`.
+It lists what is known of the arena that each probe of the corpus needs. The
+census was made without the sources of the corpus, so no probe is classified.
 The submodule URL is
 `https://github.com/pineforge-4pass/pineforge-corpus.git`, path `corpus/`.
 The runnable layout is `corpus/validation/<probe>/strategy.pine` and
 `generated.cpp`, with per-probe `inputs.json`. The runner includes a
 validation directory only when it has a Pine or generated source marker.
 
-In this checkout, `corpus/` exists but is **empty**. The same check on the local
-supervisor engine repository also found no validation sources. The 312
+When the census was made, `corpus/` was **empty**. The 312
 probe names below come from the 312 explicit validation entries in
 `scripts/corpus_parity_baseline.txt`, corroborated by the runner/parity
 population. No conclusion about an individual Pine program can be drawn
@@ -29,9 +22,9 @@ name does not prove unboundedness.
 
 **This is not a claim that the actual unbounded total is zero.** No source
 was available to classify. The unknown population is 312. Because the
-submodule tree itself is unavailable, this document cannot exclude
+submodule tree itself was unavailable, this document cannot exclude
 additional source-marked directories not present in the parity list. The
-lab harness takes the union, rather than allowing missing directories to
+test harness takes the union, rather than allowing missing directories to
 shrink its denominator.
 
 The API's routing flag is different from a mathematical proof. With the
@@ -44,12 +37,9 @@ currently unavailable facts, each known probe has the three sizing names in
 | ohlcv | 312 | 0 | 312 |
 | finalizerStream | 312 | 0 | 312 |
 
-All 312 known probes therefore have no tightening available. COMPUTE uses
-the default attempt-0 arena: a typed `arena_exhausted` is not retried by
-the current development service (one attempt on a fixed template arena; a
-hosting layer MAY re-place the run on a larger arena). COMPUTE's policy is
-that arena exhaustion is not charged to the user and raises an alert; the
-development service's behaviour is the one stated here. Today no run has the
+All 312 known probes therefore have no tightening available, and a run gets
+the default attempt-0 arena. A hosting layer MAY answer a typed
+`arena_exhausted` by re-placing the run on a larger arena. Today no run has the
 facts needed for certified tightening; the bound tightens nothing yet.
 
 | Informational term | Own unbounded/unknown flag | Proved unbounded | UNCLASSIFIED |
@@ -58,11 +48,10 @@ facts needed for certified tightening; the bound tightens nothing yet.
 
 The childPrivate flag remains reported but never enters `unboundedTerms`,
 the top-level `unbounded` or its reason. The child is capped by `RLIMIT_AS`;
-growth beyond that cap is the strategy's typed `memory_limit`, charged to
-the user.
+growth beyond that cap is the strategy's typed `memory_limit`.
 
 OHLCV counts, mappings and feeds cannot be read from an empty submodule.
-The child private AS term is additionally unmeasured, and the brief's
+The child private AS term is additionally unmeasured, and the
 44.4–46.2 MB historical RSS observation is not an applicable private-memory
 certificate. A later finite arena proof still needs applicable OHLCV and
 finalizer-stream facts for the three-term verdict to become bounded.
@@ -98,12 +87,11 @@ For each source-marked probe:
 The source inventory is deliberately not a complete Pine type/dataflow
 analyzer. No trusted general finite-proof producer currently exists in
 this engine tree. Completing that compiler/lowering integration and
-reading the pinned sources is **pending a maintainer decision**, not an authorization
-to invent a census number.
+reading the pinned sources is **pending a maintainer decision**.
 
 The hard failure
 `RETURN TO MAINTAINERS: no corpus probe has a certified FACTS record` is
-retained in `corpus_run`. It guards a lab proof that compares actual arena
+retained in `corpus_run`. It guards a proof that compares actual arena
 usage to a certified value. Passing without any certified run would claim
 evidence that does not exist. This guard does not implement production
 admission or routing and does not contradict the default arena and
@@ -111,17 +99,17 @@ re-placement policy.
 
 ## Re-run on a populated checkout (reading only)
 
-Use an already populated checkout with corpus HEAD
-`e99bbd9db257740d9c77db37a8567616627130bf`, its validation sources and any
-trusted sidecars. From the engine root, the owner can run:
+Use an already populated checkout of the corpus, with its validation sources
+and any trusted sidecars. Run from the engine root:
 
 ```bash
+git ls-tree HEAD corpus
 git -C corpus log -1 --format=%H
 ls corpus/validation
 python3 -B tests/test_arena_bound.py --census-only --corpus corpus
 ```
 
-Check the first output against the pinned corpus SHA above. The census-only
+The first two outputs have to name the same commit. The census-only
 command reads the union of the parity-baseline names and actual
 source-marked validation directories. It verifies present sidecar
 fingerprints/scope, inventories sources when no sidecar exists, and prints
@@ -136,9 +124,8 @@ materialize feeds; no network or checkout update is involved. Exit 1 means
 at least one entry is UNCLASSIFIED, so keep those entries unknown. Exit 0
 means all entries were classified; the separate counts still distinguish
 bounded from proved unbounded. A proof-availability census is not executed
-arena or parity evidence. Real Linux lab verification is described in
+arena or parity evidence. The runs that measure the arena are described in
 [arena-bound.md](arena-bound.md#lab-verification-and-remaining-integration).
-No command in this reproduction block was executed by this edit-only lane.
 
 ## Every known probe
 

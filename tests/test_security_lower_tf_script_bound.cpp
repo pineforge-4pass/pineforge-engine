@@ -120,8 +120,11 @@ void test_chart_duration_is_inclusive() {
                     "test_chart_duration_is_inclusive");
 }
 
-// 3. Seven-minute ends are 7, 14 | 21, 28. The missing minute spoils
-// only the group ending at 14. The one starting at 14 finishes at 21.
+// 3. Seven-minute ends are 7, 14 | 21, 28. The bar ending at 14 is there
+// without its minute 12, too. The one starting at 14 finishes at 21.
+// expectation corrected: {1, 2} -> {2, 2}, because a requested bar counts however
+// many input bars it has (docs/pages/mtf.md, "Length of the array"). TradingView's
+// own arrays hold one of a single minute (test_adapter_magnifier_intrabar_tapes.cpp).
 void test_req_non_divisor_with_missing_input() {
     LtfBoundHarness strat("7");
     std::vector<Bar> bars;
@@ -135,7 +138,7 @@ void test_req_non_divisor_with_missing_input() {
         std::cerr << "NOT COMPARED: error '" << strat.last_error()
                   << "'/empty, chart bars " << strat.counts.size() << "/2\n";
     assert(strat.last_error().empty());
-    assert((strat.counts == std::vector<int>{1, 2}));
+    assert((strat.counts == std::vector<int>{2, 2}));
 }
 
 // 4. req=5 < script=15, 15%5==0, 5%1==0 -> accept

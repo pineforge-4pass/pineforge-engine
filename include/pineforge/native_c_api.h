@@ -229,9 +229,10 @@
  *
  * BASE-CLASS SEAMS
  * ────────────────
- * The rows at the top of this block census NativeStrategyHost's own surface. A BacktestEngine member a host calls
- * or overrides is opted in one by one: engine.hpp marks it `@host-seam`, and scripts/check_native_c_api_surface.py
- * proves this list is exactly the marked set, each with a C spelling or a reason. A new one takes the marker and a row.
+ * The rows at the top of this block census what NativeStrategyHost offers a host. Of the engine's own members, one that
+ * a host calls or overrides is opted in one by one: engine.hpp or native_host.hpp marks it `@host-seam`, and
+ * scripts/check_native_c_api_surface.py proves this list is exactly the marked set, each with a C spelling or a reason.
+ * A new one takes the marker and a row.
  *
  *   [C]  declare_opened_lot_entry_bar_mask strategy_native_declare_opened_lot_entry_bar_mask_v1 -- legal
  *                                          inside on_applied alone; executed by the entry-bar mask
@@ -714,13 +715,19 @@ typedef enum pf_native_order_rule_e {
      *  way begins, or its stop is met, at exactly the price it waits for. */
     PF_NATIVE_ORDER_RULE_LIMIT_LEVEL_AT_START = 1u << 5,
     /** A trail counts the price at which it is sent, for its start and for its
-     *  best price. */
+     *  best price. Sent with its entry, it counts the one at which its lot is booked. */
     PF_NATIVE_ORDER_RULE_TRAIL_COUNTS_CALL = 1u << 6,
     /** A trail whose start is 0 runs from its call on, with 0 as its best price
      *  so far. */
     PF_NATIVE_ORDER_RULE_ZERO_START_IS_NONE = 1u << 7,
-    /** A trail whose stop lies at its best price trades at a price there. If an
-     *  opening has just moved the stop there, it trades where the way goes on. */
+    /** The stop of a trail is an order of its own, which comes into being where the
+     *  trail starts, and anew at each tick that it moves to. A price at the stop trades
+     *  it, also at the trail's best price, and it goes behind the stops of its batch
+     *  that stood on that tick before. On its tick it keeps its place. If an opening or a
+     *  corner has just moved the stop to itself, it trades where the way goes on, and if a
+     *  print has, behind the account's look there. Between two prints a stop that lies at
+     *  the trail's start is met and trades at the second one. The best price is the price
+     *  itself, also between two ticks. */
     PF_NATIVE_ORDER_RULE_TRAIL_MEETS_AT_BEST = 1u << 8,
     /** In a group whose members lose units, a fill lowers those on its own side
      *  and ends those on the other. */
@@ -728,7 +735,9 @@ typedef enum pf_native_order_rule_e {
     /** Where one side alone has a margin, an order that would leave units open on
      *  the other side is refused while the equity is above 0. A close never is. */
     PF_NATIVE_ORDER_RULE_FREE_SIDE_SHUT = 1u << 10,
-    /** The account looks for a margin call after each lot that a fill closes. */
+    /** The account looks for a margin call after each lot that a fill closes. If what
+     *  it sends waits (the next bit), it looks, too, where the way of a bar, or the
+     *  one from a print to the next, first comes to the start of a trail. */
     PF_NATIVE_ORDER_RULE_LOOKS_AFTER_EACH_LOT = 1u << 11,
     /** What the account sends of its own, a margin call or the close of a risk limit,
      *  waits for its turn, beside the newest order that waits when it is sent. It
@@ -743,8 +752,14 @@ typedef enum pf_native_order_rule_e {
     /** The loss of a day in money counts only on a day that began with an equity
      *  above 0. */
     PF_NATIVE_ORDER_RULE_DAY_LOSS_NEEDS_EQUITY = 1u << 15,
-    /** While a risk limit stops the run, no later call gets units, an exit and a
-     *  margin call included. */
+    /** While a risk limit stops the run, no later call gets units, a margin call
+     *  included. An exit at a price stands all the same, also one whose entry fills
+     *  there or that was there when the limit's close is made: it gets its units and a
+     *  new place at the first look at its lot behind the limit, and until then its group
+     *  leaves it alone. A call for an exit of that lot brings one, a cancel, also one
+     *  that finds nothing, a better price of a trail on it, and a fill that takes units
+     *  from it. One that has its units keeps them: its price can be moved, and a replace
+     *  of it is refused. */
     PF_NATIVE_ORDER_RULE_RISK_LIMITS_STOP_CALLS = 1u << 16,
     /** The money of an order that is no close and whose size its call knows (units, a
      *  target, or a size frozen there) is asked at the call, without its fee, for the
@@ -778,7 +793,10 @@ typedef enum pf_native_order_rule_e {
     PF_NATIVE_ORDER_RULE_PRICED_ORDERS_ON_CLOSE = 1u << 24,
     /** Behind the fill of a limit with extra ticks the way of a bar goes on from the
      *  price at which the limit has got them, for what the fill brings. */
-    PF_NATIVE_ORDER_RULE_WAY_ON_FROM_DISTANCE = 1u << 25
+    PF_NATIVE_ORDER_RULE_WAY_ON_FROM_DISTANCE = 1u << 25,
+    /** The way from one price of a bar to the next is one step: the program hears of
+     *  all its fills where it ends, calculates there, and the account looks there. */
+    PF_NATIVE_ORDER_RULE_FILLS_TOLD_AT_NEXT_PRICE = 1u << 26
 } pf_native_order_rule_t;
 
 /** A generic instrument price grid — `NativePriceGrid`, the `price_grid` word of
@@ -1605,11 +1623,11 @@ typedef struct pf_native_decision_v1 {
 
     /* ── The additive session tail (the C policy-hook integration). Presented to a callback
      * table with the policy-hook tail or its successor; see above. ── */
-    int64_t  script_interval_open_ms;             /**< The script interval's nominal origin. */
+    int64_t  script_interval_open_ms;             /**< Where the script interval begins, by the hours. */
     int64_t  script_interval_eligible_open_ms;    /**< Its first in-session instant. */
     int64_t  script_interval_last_traded_close_ms; /**< Its exclusive end of trading. */
-    int64_t  script_interval_next_period_open_ms; /**< The next interval's nominal open,
-                                                   *   a closed slot included. */
+    int64_t  script_interval_next_period_open_ms; /**< Where the next interval begins,
+                                                   *   also one without trading. */
     int64_t  script_interval_next_input_open_ms;  /**< The next actual eligible input
                                                    *   open at or after that close:
                                                    *   closed time skipped. */
@@ -1736,7 +1754,7 @@ typedef struct pf_native_event_v1 {
     uint32_t version;           /**< PF_NATIVE_API_VERSION. */
     uint32_t kind;              /**< #pf_native_event_kind_t. */
     uint32_t reason;            /**< Per-kind reason enumerator, 0 when none. */
-    uint64_t ordinal;           /**< Event ordinal; strictly increasing. */
+    uint64_t ordinal;           /**< Event ordinal, non-decreasing: a fill and its account row share one. */
     uint64_t incarnation;       /**< Subject request, 0 when the kind has none. */
     uint64_t successor;         /**< REPLACED: the new handle. RISK: the cursor's
                                  *   matching-point ordinal. 0 otherwise. */
@@ -2367,9 +2385,9 @@ typedef struct pf_native_subscription_v1 {
  *  keeps the kernel's own default, so an all-zero mask configures exactly
  *  what #strategy_configure_native_v1 would have.
  *
- *  Every field of NativeRunSpec that is not fixed by
- *  #pf_native_run_spec_v1 now travels here, except `identity`, which the base
- *  spec owns, and `timeframe_undetected`: a C run always names both timeframes.
+ *  Every field of NativeRunSpec that #pf_native_run_spec_v1 does not set travels
+ *  here, except `identity`, which the base spec owns, and the fields that C can't
+ *  set: "The 1.0 C boundary" in docs/pages/native-engine.md names each of them.
  *
  *  This struct has SEVEN published layouts and the runtime accepts any of
  *  them: the base layout as first published
@@ -2645,7 +2663,9 @@ typedef struct pf_native_callbacks_v1 {
      *  #PF_NATIVE_ORDER_RULE_MARKET_TRADES_ON_THE_WAY. Another that is sent at an
      *  opening or at a corner of the bar's way has its first turn where the next stretch
      *  begins, at the same price. Sent inside a stretch it is met on the rest of it at
-     *  exactly its level, or from the next corner on; on ticks it waits for the next print. */
+     *  exactly its level, or from the next corner on; on ticks it waits for the next print.
+     *  With #PF_NATIVE_ORDER_RULE_FILLS_TOLD_AT_NEXT_PRICE the fills on the way of a bar
+     *  come at the bar's next price, all of them behind the last. */
     int (*on_applied)(void* user, const pf_native_applied_v1* applied,
                       const pf_native_decision_v1* at);
     /** One completed bucket of a declared series. `completion` is a

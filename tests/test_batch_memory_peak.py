@@ -12,7 +12,7 @@ import statistics
 import sys
 import tempfile
 
-from kept_pages import compares_memory
+from kept_pages import compares_memory, on_one_processor
 from test_batch_aux_security import HEADER, MINUTE, START, bar
 from test_batch_memory_limit import FIXED_CLOCK, RUN_JSON, launch
 
@@ -22,13 +22,8 @@ from pf_bars import convert_csv
 BARS = 50_000
 GIB = 1 << 30
 LIMITS = (GIB // 16, GIB // 4, GIB, 8 * GIB)
-# The peak of a child counts the process that starts it, so a small one starts it. It also
-# holds the child on one processor: Linux counts a process's pages on each processor that it
-# runs on and adds a processor's count to the figure only in batches, so a run that is moved
-# about reads more or less than it holds.
+# The peak of a child counts the process that starts it, so a small one starts it.
 STARTER = """import os, sys
-if hasattr(os, "sched_setaffinity"):
-    os.sched_setaffinity(0, {max(os.sched_getaffinity(0))})
 child = os.posix_spawn(sys.argv[2], sys.argv[2:], os.environ)
 _, status, usage = os.wait4(child, 0)
 with open(sys.argv[1], "w") as out:
@@ -49,8 +44,9 @@ def write_bars(work, name, gap=0):
 def measured(command, work, limit):
     """The report, the peak in bytes and the processor time of one run."""
     usage = work / "usage"
-    report = json.loads(launch([sys.executable, "-I", "-S", "-c", STARTER, usage, *command],
-                               0, limit, FIXED_CLOCK))
+    with on_one_processor():
+        report = json.loads(launch([sys.executable, "-I", "-S", "-c", STARTER, usage, *command],
+                                   0, limit, FIXED_CLOCK))
     del report["elapsed_seconds"]  # The only field that two runs do not share.
     peak, seconds = usage.read_text().split()
     return report, int(peak), float(seconds)

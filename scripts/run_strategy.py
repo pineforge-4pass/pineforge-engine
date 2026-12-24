@@ -8,8 +8,10 @@ can compile a `strategy.so` (see `corpus/CMakeLists.txt`) and drive it
 through this harness to regenerate the exact same `engine_trades.csv`
 file shipped in the corpus.
 
-It binds *only* the C ABI declared in `<pineforge/pineforge.h>` via
-ctypes. There is no transpiler dependency. The struct layouts here are
+By default an available `pineforge-run` runs the backtest if it supports
+the requested options. Otherwise this process runs it with ctypes. The
+driver reports its choice on stderr. Both use the C ABI declared in
+`<pineforge/pineforge.h>`. There is no transpiler dependency. The struct layouts here are
 mirrors of the C declarations and pinned by static_asserts in the
 runtime library — if either side drifts, the runtime fails to link
 rather than corrupting reads.
@@ -5683,6 +5685,10 @@ def _refuse_jailed_profile() -> None:
     raise error
 
 
+# An unset or empty variable leaves the choice to the driver unless --runner was given.
+STRATEGY_RUNNER_ENV = "PINEFORGE_STRATEGY_RUNNER"
+
+
 def main() -> int:
     _refuse_jailed_profile()
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
@@ -5776,12 +5782,15 @@ def main() -> int:
                     help="Write a {token,digest,provenance} fingerprint of this "
                          "run to PATH. Off by default (keeps corpus output and "
                          "run_corpus.sh parity untouched).")
-    ap.add_argument("--runner", choices=["ctypes", "docker"], default="ctypes",
-                    help="Engine backend. 'ctypes' (default) loads the prebuilt "
-                         "strategy.so in-process. 'docker' runs the committed "
-                         "generated.cpp through the pineforge-release image (no host "
-                         "C++ toolchain) — same engine_trades.csv, verified by "
-                         "verify_corpus.py tolerance tiers.")
+    ap.add_argument("--runner", choices=["ctypes", "docker", "program"], default=None,
+                    help="By default use an existing pineforge-run "
+                         "($PINEFORGE_STRATEGY_PROGRAM or build/bin/pineforge-run) "
+                         "when it supports this run, otherwise use ctypes. This choice "
+                         "is printed on stderr and never builds the program. 'program' "
+                         "requires the C++ runner and can build it in the engine's build "
+                         "directory. 'ctypes' runs strategy.so in this process. 'docker' "
+                         "runs generated.cpp in the release image. Without --runner, "
+                         "PINEFORGE_STRATEGY_RUNNER can require ctypes or program.")
     ap.add_argument("--strict-metadata", action="store_true",
                     help="With --runner docker, refuse requested type/string "
                          "syminfo metadata when the image lacks its optional "
@@ -5790,6 +5799,11 @@ def main() -> int:
                     help="pineforge-release image for --runner docker (default: "
                          "$PINEFORGE_RELEASE_IMAGE or ghcr .../pineforge-release:latest).")
     args = ap.parse_args()
+    if args.runner is None:
+        args.runner = os.environ.get(STRATEGY_RUNNER_ENV) or None
+        if args.runner not in (None, "ctypes", "program"):
+            sys.exit(f"error: {STRATEGY_RUNNER_ENV} must be ctypes or program, "
+                     f"got {args.runner!r}")
 
     if _path_selection_requested(args):
         _apply_parity_paths(resolve_paths(
@@ -5836,9 +5850,9 @@ def _declare_corpus_mincontract(ohlcv_path: Path, run_kwargs: dict) -> None:
 
 def _main_run(args, resources) -> int:
     if args.trade_reasons_csv is not None:
-        if args.runner == "docker":
+        if args.runner in ("docker", "program"):
             sys.exit(
-                "error: --trade-reasons-csv is not supported with --runner docker.")
+                f"error: --trade-reasons-csv is not supported with --runner {args.runner}.")
         if os.environ.get(REPORT_SINK_ENV) == "1":
             sys.exit(
                 "error: --trade-reasons-csv is not supported with report sink.")
@@ -6045,7 +6059,7 @@ def _main_run(args, resources) -> int:
     else:
         so_path = find_strategy_lib(strategy_dir, args.so_name)
         strat = Strategy(so_path)
-        if args.realtime_tail is not None:
+        if args.realtime_tail is not None and args.runner != "program":
             # Live-runtime tail (ABI v4, spec §3.1). strat is None only under
             # --runner docker, which already sys.exit's above when
             # --realtime-tail is set. Strategy.run's internal call is
@@ -6061,7 +6075,7 @@ def _main_run(args, resources) -> int:
                 sys.exit(
                     "error: --realtime-tail requires strategy_set_realtime_tail "
                     "(strategy.so predates ABI v4 spec section 3.1; rebuild the engine)")
-        if args.broker_state_hash:
+        if args.broker_state_hash and args.runner != "program":
             # strat is None only under --runner docker, which already
             # sys.exit's above when --broker-state-hash is set -- so
             # reaching here means strat is the ctypes Strategy. A .so
@@ -6075,7 +6089,7 @@ def _main_run(args, resources) -> int:
                     "error: --broker-state-hash requires "
                     "strategy_set_broker_state_hash_recording (strategy.so predates "
                     "ABI v4 task 6; rebuild the engine)")
-        if args.probe_suppress_tail:
+        if args.probe_suppress_tail and args.runner != "program":
             # Same rationale as --realtime-tail / --broker-state-hash above
             # (final review F8): strat.run's internal call is hasattr-guarded,
             # so a stale .so would otherwise run to completion having
@@ -6085,7 +6099,7 @@ def _main_run(args, resources) -> int:
                     "error: --probe-suppress-tail requires "
                     "strategy_set_probe_suppress_tail_logic (strategy.so predates "
                     "ABI v4 spec section 3.2; rebuild the engine)")
-        if args.path_order is not None:
+        if args.path_order is not None and args.runner != "program":
             # Same rationale (final review F8).
             if not hasattr(strat.lib, "strategy_set_path_order"):
                 sys.exit(
@@ -6101,21 +6115,6 @@ def _main_run(args, resources) -> int:
         if args.fingerprint_json is not None:
             run_kwargs["fingerprint_settings"] = {}
 
-        def run_engine(start_ms):
-            result = strat.run(run_ohlcv, params=params,
-                               trace_enabled=args.trace_json is not None,
-                               trade_start_time_ms=start_ms,
-                               realtime_tail_horizon=args.realtime_tail,
-                               probe_suppress_tail=args.probe_suppress_tail,
-                               path_order=args.path_order,
-                               broker_state_hash_recording=args.broker_state_hash,
-                               dump_book=args.dump_book is not None,
-                               loop_timing=loop_timing,
-                               **request_bound,
-                               **engine_kwargs)
-            if isinstance(result, _SinkReport):
-                resources.callback(result.close)
-            return result
     if tv_window_used:
         # The reference series' ORIGIN is TradingView's first computed bar when
         # the tape records it: that bar is declared to the engine as
@@ -6152,6 +6151,42 @@ def _main_run(args, resources) -> int:
             last_ms = engine_kwargs["syminfo_metadata"][SERIES_END_KEY]
             print("  last-bar: whole, the one that opens last at or before "
                   f"{_fmt_utc_ms(last_ms)}")
+    if args.runner != "docker":
+        # Choose once, after the range and magnifier have supplied their settings.
+        settings = dict(trace_enabled=args.trace_json is not None,
+                        realtime_tail_horizon=args.realtime_tail,
+                        probe_suppress_tail=args.probe_suppress_tail,
+                        path_order=args.path_order,
+                        broker_state_hash_recording=args.broker_state_hash,
+                        dump_book=args.dump_book is not None,
+                        loop_timing=loop_timing, **request_bound, **engine_kwargs)
+        if args.runner != "ctypes":
+            try:
+                import program_route
+            except ModuleNotFoundError as error:
+                if error.name != "program_route":
+                    raise
+                # The standalone parity bundle can contain only the in-process driver.
+                if args.runner == "program":
+                    sys.exit("error: --runner program needs program_route.py")
+                print("engine.runner: ctypes (program_route.py is not installed)", file=sys.stderr)
+                program = None
+            else:
+                program = program_route.select(
+                    sys.modules[__name__], strat, so_path, out_path, settings,
+                    required=args.runner == "program", trade_reasons=args.trade_reasons_csv is not None)
+            if program is not None:
+                strat = resources.enter_context(program)
+                args.runner = "program"
+            else:
+                args.runner = "ctypes"
+
+        def run_engine(start_ms):
+            result = strat.run(run_ohlcv, params=params, trade_start_time_ms=start_ms, **settings)
+            if isinstance(result, _SinkReport):
+                resources.callback(result.close)
+            return result
+
     try:
         report = run_engine(trade_start_ms)
         if start_unknown and args.disable_trading_before_window and trade_start_ms is not None:
@@ -6214,8 +6249,9 @@ def _main_run(args, resources) -> int:
         fx=_effective_account_currency_fx_scalar(run_kwargs),
         fx_series=report.get("account_currency_fx_series", run_kwargs.get("account_currency_fx_series")))
     _write_tv_figures(out_path, report)
-    if args.runner != "docker" and not hasattr(
-            getattr(strat, "lib", None), "strategy_set_trade_totals_fd_v1"):
+    if args.runner != "docker" and not (
+            strat.has_trade_totals if args.runner == "program" else hasattr(
+                getattr(strat, "lib", None), "strategy_set_trade_totals_fd_v1")):
         print("  Cumulative PnL: library lacks trade totals; using the sum of listed profits.")
     if args.trade_reasons_csv is not None:
         args.trade_reasons_csv.parent.mkdir(parents=True, exist_ok=True)

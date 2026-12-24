@@ -8,6 +8,9 @@
 // orders from there on, and the trades part. Nothing here is measured: the script's run is the measure
 // for the program's.
 //
+// The last runs are on a chart of days that has the prices of the day itself. One of these days has no
+// minute, so both go along its own four prices.
+//
 // Red before: a program had no words for a market order on the way of a bar, for the chart's own open
 // and close and for orders at a price on the close. The last checks say that these runs see each of the
 // three.
@@ -32,11 +35,13 @@ struct Draw {
 };
 
 // One hour, minute by minute around 100, and the same hour as bars of five minutes. Some of those open
-// or close at a price that their minutes don't have.
+// or close at a price that their minutes don't have. Or twelve days with five minutes each, three hours
+// apart. The minutes of the day `quiet` are missing.
 struct Tape {
     std::vector<Bar> minutes, chart;
+    int quiet = -1;
 
-    explicit Tape(Draw& draw) {
+    Tape(Draw& draw, bool days) {
         int last = 100;
         for (int i = 0; i < 60; ++i) {
             const int open = draw.one_in(3) ? last + draw.between(-3, 3) : last;
@@ -60,8 +65,15 @@ struct Tape {
             bar.low = std::min({bar.low, bar.open, bar.close});
             chart.push_back(bar);
         }
-        minutes = order_rules_test::minutes(minutes);
-        chart = order_rules_test::minutes(chart, 5);
+        chart = order_rules_test::minutes(chart, days ? 24 * 60 : 5);
+        if (!days) {
+            minutes = order_rules_test::minutes(minutes);
+            return;
+        }
+        for (std::size_t i = 0; i < minutes.size(); ++i)
+            minutes[i].timestamp = chart[i / 5].timestamp + std::int64_t(i % 5) * 180 * minute;
+        quiet = draw.between(1, 10);
+        minutes.erase(minutes.begin() + quiet * 5, minutes.begin() + quiet * 5 + 5);
     }
 };
 
@@ -107,15 +119,17 @@ void the_same_fills() {
               {&NativeOrderRules::chart_open_and_close_trade, "chart_open_and_close_trade", 0},
               {&NativeOrderRules::priced_orders_on_close, "priced_orders_on_close", 0}};
     bool shown = false;
-    for (unsigned seed = 0; seed < 128; ++seed) {
+    int in_the_quiet_day = 0;
+    for (unsigned seed = 0; seed < 192; ++seed) {
+        const bool days = seed >= 128;
         Setting setting;
         setting.config.calc_on_order_fills = (seed & 1) != 0;
         setting.config.process_orders_on_close = (seed & 2) != 0;
         setting.config.slippage = (seed & 4) != 0 ? 1 : 0;
         Draw draw{std::mt19937(seed)};
-        const Tape tape(draw);
-        if ((seed & 8) != 0) {
-            setting.chart = "5";
+        const Tape tape(draw, days);
+        if (days || (seed & 8) != 0) {
+            setting.chart = days ? "1D" : "5";
             setting.own = tape.chart;
         }
         std::string told;
@@ -126,6 +140,7 @@ void the_same_fills() {
         const auto& input = setting.own.empty() ? tape.minutes : setting.own;
         const auto got = played(setup, input, seed);
         CHECK(!expected.empty() && got == expected);
+        in_the_quiet_day += days && expected.find(" " + std::to_string(tape.quiet) + ":") != std::string::npos;
         if (got != expected && !std::exchange(shown, true)) {
             std::printf(" run %u%s%s%s, bars of %s\n  the script : %s\n  the program: %s\n%s", seed,
                         setting.config.calc_on_order_fills ? ", calculates on fills" : "",
@@ -148,6 +163,8 @@ void the_same_fills() {
         std::printf(" %d runs trade otherwise without %s\n", row.parted, row.name);
         CHECK(row.parted > 0);
     }
+    std::printf(" %d runs trade in the day without a minute\n", in_the_quiet_day);
+    CHECK(in_the_quiet_day > 0);
 }
 
 }  // namespace

@@ -107,6 +107,7 @@ THROW_SCAN_GLOBS = (
     "include/pineforge/generic_matrix.hpp",
     "include/pineforge/map.hpp",
     "include/pineforge/drawing.hpp",
+    "include/pineforge/detail/drawing_calls.hpp",
     "include/pineforge/matrix.hpp",
     "include/pineforge/ta.hpp",
     "include/pineforge/series.hpp",

@@ -244,30 +244,30 @@ void live_update() {
 
 int main() {
     std::cerr.precision(17);
-    // TradingView trades these bars so, on symbols with 8 units to a point and a least move
-    // of 2. Every bar has been moved by whole ticks.
-    opening(8, 2, {-0.925, -0.925, -1.375, -1.175}, -0.75);
-    opening(8, 2, {-0.900, -0.700, -1.375, -0.700}, -0.75);
-    opening(8, 2, {-0.950, -0.525, -1.175, -0.575}, -1);
-    opening(8, 2, {-0.975, -0.250, -0.975, -0.500}, -1);
-    opening(8, 2, {1.075, 1.800, 1.050, 1.800}, 1.25);
-    opening(8, 2, {1.100, 1.600, 0.825, 1.100}, 1.25);
-    opening(8, 2, {1.050, 1.350, 0.850, 1.350}, 1);
-    // The high of -1.175 counts on -1.
-    level(2, -1.5, {-1.400, -1.175, -2.625, -1.725}, -1);
-    level(2, -1.5, {-1.175, -1.175, -2.100, -1.675}, -1);
-    // The stop stands on 1.50, and the high of 1.350 counts there.
-    trail(false, 1, {1.150, 1.350, 0.625, 0.625}, 1.25, 1.50);
-    // The stop stands on 0.50, and the low of 0.600 counts on 0.75.
-    trail(true, 3, {1.175, 1.425, 0.600, 0.600}, 1.25, none);
-    // The lot's own price is still the best one when the low of 0.825 counts on 1.
-    trail(true, 1, {1.100, 1.600, 0.825, 1.100}, 1.25, 1);
-    // The stop stands on -1.25, and the low of -1.175 counts on -1.
-    trail(true, 2, {-0.950, -0.525, -1.175, -0.575}, -1, none);
-    // The low brings the stop to -1, and the close of -1.175 counts there.
-    trail(false, 2, {-0.925, -0.925, -1.375, -1.175}, -0.75, -1);
-    trail(true, 1, {-0.925, -0.725, -1.375, -0.725}, -0.75, -0.75);
-    // TradingView counts these the same way. The prices here are our own.
+    // TradingView counts prices so, as measured on symbols with 8 units to a point and a least
+    // move of 2. The bars here are our own.
+    opening(8, 2, {-0.91, -0.91, -1.36, -1.16}, -0.75);
+    opening(8, 2, {-0.89, -0.72, -1.36, -0.72}, -0.75);
+    opening(8, 2, {-0.97, -0.51, -1.16, -0.59}, -1);
+    opening(8, 2, {-0.98, -0.26, -0.98, -0.48}, -1);
+    opening(8, 2, {1.08, 1.77, 1.04, 1.77}, 1.25);
+    opening(8, 2, {1.09, 1.61, 0.84, 1.09}, 1.25);
+    opening(8, 2, {1.03, 1.34, 0.86, 1.34}, 1);
+    // The high of -1.16 counts on -1.
+    level(2, -1.5, {-1.41, -1.16, -2.61, -1.74}, -1);
+    level(2, -1.5, {-1.16, -1.16, -2.11, -1.66}, -1);
+    // The stop stands on 1.50, and the high of 1.34 counts there.
+    trail(false, 1, {1.14, 1.34, 0.64, 0.64}, 1.25, 1.50);
+    // The stop stands on 0.50, and the low of 0.61 counts on 0.75.
+    trail(true, 3, {1.16, 1.41, 0.61, 0.61}, 1.25, none);
+    // The lot's own price is still the best one when the low of 0.84 counts on 1.
+    trail(true, 1, {1.09, 1.61, 0.84, 1.09}, 1.25, 1);
+    // The stop stands on -1.25, and the low of -1.16 counts on -1.
+    trail(true, 2, {-0.97, -0.51, -1.16, -0.59}, -1, none);
+    // The low brings the stop to -1, and the close of -1.16 counts there.
+    trail(false, 2, {-0.91, -0.91, -1.36, -1.16}, -0.75, -1);
+    trail(true, 1, {-0.91, -0.74, -1.36, -0.74}, -0.75, -0.75);
+    // These follow the same rule.
     open_lot();
     default_size();
     margin_call();
@@ -282,7 +282,7 @@ int main() {
     // they count on -1 and -1.25.
     for (const double move : {1, 2}) opening(8, move, {-0.9375, -0.9375, -0.9375, -0.9375}, -1);
     level(1, -0.5, {-0.5, -0.5, -0.9375, -0.5}, -1);
-    level(2, -1.5, {-1.400, -1.1875, -2.625, -1.725}, none);
+    level(2, -1.5, {-1.41, -1.1875, -2.61, -1.74}, none);
     size_below_zero();
 
     if (failures) std::cerr << failures << " failures\n";

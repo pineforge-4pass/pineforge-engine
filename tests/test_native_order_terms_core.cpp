@@ -141,15 +141,13 @@ void check_error(const no::Preparation<T>& result, no::CoreFailure code) {
 no::ExecutionProposal proposal_at(const no::EvaluationContext& context,
                                   no::ExecutionPlan plan,
                                   double closed,
-                                  double opened,
-                                  no::PositionIdentity before = no::PositionFlat{}) {
+                                  double opened) {
     no::ExecutionProposal proposal;
     proposal.cursor = context.cursor;
     proposal.raw_price = 100.0;
     proposal.resolved_price = 100.0;
     proposal.physical_action = std::move(plan);
     proposal.scope = ex::Book{};
-    proposal.pre_fill = std::move(before);
     proposal.inspected_closed_units = closed;
     proposal.inspected_opened_units = opened;
     proposal.inspected_current_ticket = 3.0;
@@ -480,8 +478,7 @@ void plan_keyed_accounting_and_shape_validation() {
     const auto reverse = reverse_fixture.submit(no::Request{no::ReverseTo{1.0}, "reverse", ""});
     REQUIRE(reverse.handle);
     const auto reverse_context = reverse_fixture.here();
-    auto reversal = proposal_at(reverse_context, no::ExecutionPlan{ex::ReverseTo{1.0}}, 10.0, 1.0,
-                                no::PositionNonflat{1, no::Side::Short});
+    auto reversal = proposal_at(reverse_context, no::ExecutionPlan{ex::ReverseTo{1.0}}, 10.0, 1.0);
     const auto applied = reverse_fixture.apply(*reverse.handle, reversal,
                                                nonflat_book(2, no::Side::Long));
     CHECK(applied.filled_working == 11.0);
@@ -499,8 +496,7 @@ void plan_keyed_accounting_and_shape_validation() {
     const auto tiny = absorbed_reverse.submit(no::Request{no::ReverseTo{-0.1}, "tiny", ""});
     REQUIRE(tiny.handle);
     const auto tiny_context = absorbed_reverse.here();
-    auto tiny_plan = proposal_at(tiny_context, no::ExecutionPlan{ex::ReverseTo{-0.1}}, 1e16, -0.1,
-                                 no::PositionNonflat{1, no::Side::Long});
+    auto tiny_plan = proposal_at(tiny_context, no::ExecutionPlan{ex::ReverseTo{-0.1}}, 1e16, -0.1);
     const auto tiny_applied = absorbed_reverse.apply(*tiny.handle, tiny_plan,
                                                       nonflat_book(2, no::Side::Short));
     CHECK(tiny_applied.filled_working == 1e16);
@@ -519,8 +515,7 @@ void plan_keyed_accounting_and_shape_validation() {
         whole_close.ordinal));
     const auto* bound = whole_close.core.find_live(*host.handle);
     REQUIRE(bound);
-    auto flatten = proposal_at(host_context, no::ExecutionPlan{ex::Flatten{}}, 10.0, 0.0,
-                               no::PositionNonflat{1, no::Side::Short});
+    auto flatten = proposal_at(host_context, no::ExecutionPlan{ex::Flatten{}}, 10.0, 0.0);
     const auto flattened = whole_close.apply(*host.handle, flatten, flat_book());
     // Kept at the earlier value: no TradingView reading yet.
     CHECK(flattened.filled_working == 10.0);
@@ -564,7 +559,7 @@ void a_fill_is_written_as_it_traded() {
     REQUIRE(order.handle);
     // Two units trade of an order for one that no point has reached before.
     const auto traded = proposal_at(point(fixture.ordinal), pineforge::order_action::Reduce{2.0},
-                                    2.0, 0.0, no::PositionNonflat{1, no::Side::Long});
+                                    2.0, 0.0);
     const auto applied = fixture.apply(*order.handle, traded, flat_book());
     CHECK(applied.closed_units == 2.0 && applied.filled_working == 2.0);
     CHECK(applied.terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);

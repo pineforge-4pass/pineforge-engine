@@ -74,7 +74,11 @@ struct WorkingRequestCorePreBindLayout {
     std::vector<ReceiptKey> receipts_;
     std::size_t receipts_base_ = 0;
     std::uint64_t next_cohort_handle_ = 1;
-    std::map<std::uint64_t, no::CohortRoster> cohorts_;
+    struct CohortRoster {
+        no::CohortHandle handle{};
+        std::vector<no::RequestHandle> origins;
+    };
+    std::map<std::uint64_t, CohortRoster> cohorts_;
     std::vector<no::CohortReceipt> cohort_receipts_;
     std::size_t cohort_receipts_base_ = 0;
 };

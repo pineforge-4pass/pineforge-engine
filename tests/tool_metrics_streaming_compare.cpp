@@ -263,7 +263,7 @@ void allowed_curve_writers() {
     if (!row("allowed-curve-writers-source-gate")) return;
     const fs::path root = fs::path(mt::tests_directory()).parent_path();
     const std::string pattern =
-        R"(equity_curve_(\.points_)?\.(push_back|emplace_back|clear|resize|erase|insert|assign|swap)|equity_curve_(\.points_)?\.(back|front)\(\)(\.(equity|open_profit|time_ms))?\s*([-+*/]?=|\+\+|--)|equity_curve_(\.points_)?\s*\[[^\]\r\n]+\](\.(equity|open_profit|time_ms))?\s*([-+*/]?=|\+\+|--)|equity_curve_(\.points_)?\s*=\s*|swap\([^;\n]*equity_curve_|last\.(equity|open_profit|time_ms)\s*([-+*/]?=|\+\+|--)|last_equity_point\(\)->(equity|open_profit|time_ms)\s*([-+*/]?=|\+\+|--))";
+        R"(equity_curve_(\.points_)?\.(push_back|emplace_back|clear|resize|erase|insert|assign|swap)|equity_curve_(\.points_)?\.(back|front)\(\)(\.(equity|open_profit|time_ms))?\s*([-+*/]?=|\+\+|--)|equity_curve_(\.points_)?\s*\[[^\]\r\n]+\](\.(equity|open_profit|time_ms))?\s*([-+*/]?=|\+\+|--)|equity_curve_(\.points_)?\s*=\s*|swap\([^;\n]*equity_curve_|last\.(equity|open_profit|time_ms)\s*([-+*/]?=|\+\+|--)|last_equity_point\(\)->(equity|open_profit|time_ms)\s*([-+*/]?=|\+\+|--)|\bpoints_\.push_back\(point\))";
     // python3 is already required by this tool's sink reader, the exact
     // reference and the CTest row wrapper; rg is absent on the release host.
     // Keep the same file:line:source records and the full writer pattern.
@@ -295,7 +295,7 @@ void allowed_curve_writers() {
     STREAM_CHECK(pclose(pipe) == 0);
     // Source-derived inventory: begin_report_sink (engine_report.cpp:1200,
     // :1240), reset_run_state (engine_run.cpp:119), record_equity_point
-    // (engine.hpp:1630-1631), and Pine's presenter/range-end amendments
+    // (native_host.hpp:1862-1863), and Pine's presenter/range-end amendments
     // (pine_strategy_host.cpp:2216-2275). Line numbers are not key identities.
     const std::map<std::string, int> allowed{
         // Source: engine.hpp at EquityCurve, only the engine writes the list, and it says points_.
@@ -305,11 +305,17 @@ void allowed_curve_writers() {
         // Source: derived: rules :256, the curve retains a sampled point. NO RULE specifies the storage writer's file.
         {"src/native_c_host.cpp:equity_curve_.points_.back() = point;", 1},
         {"src/native_c_host.cpp:equity_curve_.points_.push_back(point);", 1},
-        {"include/pineforge/engine.hpp:if (equity_curve_.empty()) equity_curve_.points_.push_back(p);", 1},
-        {"include/pineforge/engine.hpp:else equity_curve_.points_.back() = p;", 1},
+        // Source: native_host.hpp at record_equity_point, the functions that need more than the report
+        // stand in the host's class now, line for line the same.
+        {"include/pineforge/native_host.hpp:if (equity_curve_.empty()) equity_curve_.points_.push_back(p);", 1},
+        {"include/pineforge/native_host.hpp:else equity_curve_.points_.back() = p;", 1},
         // Source: engine.hpp at point_is_a_row, a point that needs nothing else is written into its row,
         // or into the row that went out to a report file.
-        {"include/pineforge/engine.hpp:: equity_curve_.points_.emplace_back();", 1},
+        {"include/pineforge/native_host.hpp:: equity_curve_.points_.emplace_back();", 1},
+        // Source: engine_report.cpp at add_equity_rows, the same rows for so many quiet bars at once.
+        {"src/engine_report.cpp:equity_curve_.points_.push_back({bars->timestamp, close.equity, close.open});", 1},
+        // Source: engine.hpp at EquityCurve, a reader finds the points that the list has gone without.
+        {"src/native_execution_consumer.cpp:flat.visit([&](const pf_equity_point_t& point) { points_.push_back(point); });", 1},
         // Use the bar's time and closing equity unless a lot supplies the mark.
         // Source: engine.hpp at fold_closing_equity, the point takes the value
         // the extremes were folded on. The caller hands it over.

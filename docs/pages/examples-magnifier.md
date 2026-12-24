@@ -170,14 +170,13 @@ if __name__ == "__main__":
 | `sub_bars_total` is 0 with magnifier on | The magnifier was actually off, or no bar was given an intrabar path. With `script_tf == input_tf` it still walks each input bar (one sub-bar each: 672 sub-bars, 2688 ticks on the tutorial feed), and a bar-close strategy's fills stay the same. |
 | Trade count goes up with magnifier on | Stops/limits resolved intra-bar that would otherwise have rolled over to next-script-bar fills. |
 | Trade count unchanged, PnL changes | Same fills, but at finer-grained prices — typical for `strategy.exit(profit, loss)` brackets. |
-| Distribution modes give different PnL | Strategy has intra-bar exits (stops, limits, trailing). |
-| Distribution modes give identical PnL | Strategy is bar-close-deterministic — distribution choice doesn't matter. |
-| `ticks_total ≈ samples * sub_bars_total` | Healthy sample density. Big gap → check for sub-bars too small to magnify. |
+| Distribution modes give identical PnL | They always do: a compiled strategy walks each smaller bar by its open, high, low and close, and takes no samples. |
+| `ticks_total ≈ 4 * sub_bars_total` | Four prices for each smaller bar. |
 
 ## Strategies where the magnifier matters most
 
 - `strategy.exit(stop=…, limit=…)` brackets — the OCA pair fills on whichever level is hit first inside the bar.
-- `strategy.exit(trail_points=…, trail_offset=…)` — trailing stops update on every magnified sample.
+- `strategy.exit(trail_points=…, trail_offset=…)` — trailing stops update on the way of every smaller bar.
 - Under `calc_on_order_fills`, the orders a fill recalculation places inside the bar: a market entry or `strategy.close` fills at that intrabar point.
 
 For pure bar-close strategies (the tutorial MACD is one), the magnifier
@@ -185,6 +184,6 @@ is a no-op on PnL — only `magnifier_sub_bars_total` changes.
 
 ## See also
 
-- [Bar magnifier](@ref magnifier) — full sampling model + distribution reference
+- [Bar magnifier](@ref magnifier) — which smaller bars are walked, and how
 - [Report schema § Bar magnifier diagnostics](@ref report_schema)
 - [Timeframes](@ref timeframes) — when input_tf and script_tf differ

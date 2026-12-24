@@ -22,6 +22,10 @@
 // Thu 13:30, Friday's from Fri 13:30. Before the fix the native partition
 // of a futures symbol completes Wednesday on its 13:15 bar, one bar early.
 //
+// A week and a month end with their last trading day, so the same rule holds
+// for them (docs/pages/timeframes.md): January 2025 and its last week end with
+// a Friday that has no 13:30 bar, and their close comes on Fri 15:00.
+//
 // The run gets the chart as its bars, as bars of one minute that make them
 // up, or as both. TradingView's chart is the same one each time, and the last
 // slot is the chart's, so the expected values are the same, too.
@@ -65,7 +69,7 @@ std::int64_t taipei_ms(int y, int m, int d, int h, int mi) {
 struct Chart {
     std::vector<Bar> bars;
     std::vector<Bar> daily;        // the native "D" feed
-    std::vector<double> expected;  // the daily close seen on each bar, 0 = na
+    std::vector<double> expected;  // the requested close seen on each bar, 0 = na
 };
 
 void append(Chart& chart, std::int64_t first, int count, double value) {
@@ -73,12 +77,11 @@ void append(Chart& chart, std::int64_t first, int count, double value) {
         chart.bars.push_back(Bar{value, value, value, value, 1.0, first + k * 15 * kMinute});
 }
 
-class DailyHost : public pineforge::source::PineStrategyHost {
+class RequestHost : public pineforge::source::PineStrategyHost {
 public:
-    DailyHost() {
+    explicit RequestHost(const char* requested) {
         const char* input_tf = "15";
-        const char* daily = "D";
-        register_security_eval(0, daily, input_tf, false, false);
+        register_security_eval(0, requested, input_tf, false, false);
     }
     void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {
         if (sec_id == 0 && is_complete) req_latest_ = bar.close;
@@ -93,11 +96,12 @@ private:
 
 enum class Way { Bars, Minutes, Both };
 
-void row(const std::string& row_name, const Chart& chart, const char* session, Way way) {
+void row(const std::string& row_name, const Chart& chart, const char* session, Way way,
+         const char* requested = "D") {
     const std::string full = row_name
         + (way == Way::Bars ? "" : way == Way::Minutes ? "_from_minutes" : "_beside_minutes");
     const char* name = full.c_str();
-    DailyHost host;
+    RequestHost host(requested);
     host.set_syminfo_timezone(kZone);
     host.set_syminfo_session(session);
     // An exchange instrument: its session template knows early closes, so
@@ -128,7 +132,7 @@ void row(const std::string& row_name, const Chart& chart, const char* session, W
         std::printf("ROW %s FAIL \"run succeeds\" \"%s\"\n", name, host.last_error().c_str());
         return;
     }
-    // The daily site must read the native feed, or this row tests the path
+    // The site must read the native feed, or this row tests the path
     // the #1285 test already covers.
     const long long routed = static_cast<long long>(
         host.native_security_substitutions() + host.native_security_misses());
@@ -191,6 +195,32 @@ int main() {
         expect_from(chart, taipei_ms(2025, 3, 7, 13, 30), 1003.0);
         for (const Way way : {Way::Bars, Way::Minutes, Way::Both})
             row("native_daily_close_waits_for_the_last_slot", chart, "1500-0500,0845-1346", way);
+    }
+    // The trading days of January 2025, from Wed 01-01 to Fri 01-31, for the
+    // month, and those of its last week for the week. Each has three bars: the
+    // first one of its night, on the weekday before, and those of 13:15 and
+    // 13:30, but Friday the 31st those of 13:00 and 13:15. One closing bar opens
+    // Monday's trading day on Fri 15:00.
+    for (const char* const requested : {"M", "W"}) {
+        Chart chart;
+        const bool month = *requested == 'M';
+        std::int64_t night = month ? taipei_ms(2024, 12, 31, 15, 0) : taipei_ms(2025, 1, 24, 15, 0);
+        double value = 1000.0;
+        for (int day = month ? 1 : 27; day <= 31; ++day) {
+            if (day % 7 == 4 || day % 7 == 5) continue;  // the 4th is a Saturday
+            value += 1.0;
+            chart.daily.push_back(Bar{value, value, value, value, 1.0, night});
+            append(chart, night, 1, value);
+            append(chart, taipei_ms(2025, 1, day, 13, day == 31 ? 0 : 15), 2, value);
+            night = taipei_ms(2025, 1, day, 15, 0);
+        }
+        chart.daily.push_back(Bar{2000.0, 2000.0, 2000.0, 2000.0, 1.0, night});
+        append(chart, night, 1, 2000.0);
+        chart.expected.assign(chart.bars.size(), 0.0);
+        expect_from(chart, night, value);
+        for (const Way way : {Way::Bars, Way::Minutes, Way::Both})
+            row(month ? "month_waits_for_the_last_slot" : "week_waits_for_the_last_slot", chart,
+                "1500-0500,0845-1346", way, requested);
     }
     std::printf("test_issue_1421_native_daily_last_slot: %s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

@@ -137,7 +137,7 @@ single `.hpp`):
 | Module             | Header                   | Source                                                                                                                                                                                                                                   | Pine-facing role                                                                                                                                              |
 | ------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Public C ABI       | `pineforge.h`            | `c_abi.cpp` (+ layout `static_assert`s) | 131 public `PF_API` declarations: 111 of the 125 runtime implementations plus twenty per-strategy generated exports. `memory_plan.h` adds `strategy_memory_plan_v1`, which names the bytes of a run before it starts. `bar_csv.h` adds `pf_bar_csv_read_v1`, which reads bars out of CSV text. `strategy_set_aux_security_feed_borrowed_v1` installs a finer feed without copying it. `strategy_set_chart_bars` takes the chart's own bars for a run whose input is finer than the chart. `strategy_set_account_currency_fx_scalar` installs the host-supplied scalar account-currency rate. `strategy_set_currency_rate_series` installs the rates of one pair of currencies. `strategy_configure_native_fx_curve_v1` stages the additive native FX curve. `strategy_set_scratch_tables_v1` selects the scratch-table backend. `strategy_set_scratch_live_order_ids_limit_v1` (`include/pineforge/pineforge.h`) optionally limits active order IDs in bounded scratch; zero sets no separate limit. `strategy_release_run_results_v1` (`include/pineforge/pineforge.h`) releases completed-run scratch after the last result read. `strategy_set_cache_policy_v1` selects optional resident cache allowances. `report_sink.h` adds the T-summary query `strategy_report_sink_summary_v1`, and `pf_report_rows_take_v1`, which turns the lines of a report file into JSON rows. `pf_report_cache_stats` reads run-wide command-cache and ledger diagnostics. `pf_output_series_limit_set_checked` and `pf_output_series_limit_failure` configure and report the creation-time recorded-series limit. `pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h`) sets the maximum bars back for series-length TA before the strategy is created. `pf_array_elements_limit_set_checked`, `pf_matrix_elements_limit_set_checked` and `pf_map_pairs_limit_set_checked` set where [each array, matrix and map ends](pages/memory-management.md#memory_script_ends). |
-| Engine             | `engine.hpp`             | `engine_run.cpp`, `engine_stream.cpp`, `engine_execution.cpp`, `engine_orders.cpp`, `engine_path_resolve.cpp`, `engine_trade_accessors.cpp`, `engine_security.cpp`, `engine_lower_tf.cpp`, `engine_report.cpp`, `native_execution_consumer.cpp` | One-shot and continuous lifecycle, native request matching/settlement, orders, reports, inputs / syminfo, magnifier, TF aggregation, and `request.security` plumbing.                  |
+| Engine             | `engine.hpp`             | `engine_run.cpp`, `engine_stream.cpp`, `engine_execution.cpp`, `engine_orders.cpp`, `engine_path_resolve.cpp`, `engine_trade_accessors.cpp`, `engine_security.cpp`, `engine_report.cpp`, `native_execution_consumer.cpp` | One-shot and continuous lifecycle, native request matching/settlement, orders, reports, inputs / syminfo, magnifier, TF aggregation, and `request.security` plumbing.                  |
 | Engine internals   | `engine_internal.hpp`    | (private cross-TU header)                                                                                                                                                                                                                | `pineforge::internal::*` types and helpers shared between engine `.cpp` partitions; not part of the public ABI.                                               |
 | Technical analysis | `ta.hpp`                 | `ta_moving_averages.cpp`, `ta_oscillators.cpp`, `ta_volatility_trend.cpp`, `ta_extremes_volume.cpp`, `ta_misc.cpp`                                                                                                                       | Official `ta.*` functions and series variables backed by stateful runtime classes with `compute` / `recompute`, plus `pivot_point_levels(...)` free function. |
 | Math               | `math.hpp`               | `math.cpp`                                                                                                                                                                                                                               | Inline `math::RandomStream` generator and rolling `math::Sum` class.                                                                                          |
@@ -149,7 +149,7 @@ single `.hpp`):
 | Matrices           | `matrix.hpp`             | `matrix.cpp`                                                                                                                                                                                                                             | Eigen-backed `PineMatrix`.                                                                                                                                    |
 | Generic matrices   | `generic_matrix.hpp`     | header-only                                                                                                                                                                                                                              | Template `PineGenericMatrix<T>` over `std::vector<std::vector<T>>` (T=bool specialized to `vector<vector<char>>`) for non-double element types.               |
 | Maps               | `map.hpp`                | template runtime plus creation policy in `script_store.cpp`                                                                                                                                                                                | `PineMap<K,V>` handle runtime with insertion ordering, Pine-aware primitive keys, null IDs, a pair limit for each map, explicit container copy, and primitive-value snapshot/restore. The transpiler emits this runtime for its supported map boundary. |
-| Drawings           | `drawing.hpp`            | header-only | `line` / `box` / `label` / `linefill` handles in per-type arenas, and `chart.point`: geometry as data, no rendering. |
+| Drawings           | `drawing.hpp`            | template; for the four kinds a script draws it stands in `source/pine_drawing.cpp` | `line` / `box` / `label` / `linefill` handles in per-type arenas, and `chart.point`: geometry as data, no rendering. |
 | Series history     | `series.hpp`             | template; for plain values its storage stands in `series.cpp`                                                                                                                                                                           | Generic `Series<T>` deque with `push` / `update` / `[k]` indexing.                                                                                            |
 | `na`               | `na.hpp`, `map.hpp`      | header-only                                                                                                                                                                                                                              | `na<T>()` generators and `is_na(...)` checks, including the null-ID overload for `PineMap<K,V>`.                                                             |
 | Bar struct         | `bar.hpp`                | header-only                                                                                                                                                                                                                              | `struct Bar { double open, high, low, close, volume; int64_t timestamp; };` (Unix milliseconds).                                                              |
@@ -159,9 +159,9 @@ single `.hpp`):
 
 ## Engine lifecycle
 
-`BacktestEngine` is an abstract base; the consumer compiler emits a
-strategy class that derives from `source::PineStrategyHost` (a
-`NativeStrategyHost`, itself a `BacktestEngine`) and implements
+`NativeStrategyHost` is an abstract class, and `BacktestEngine` is another name
+for it; the consumer compiler emits a strategy class that derives from
+`source::PineStrategyHost` (a `NativeStrategyHost`) and implements
 `on_bar(const Bar&)`.
 Three `run(...)` overloads are exposed:
 
@@ -213,12 +213,12 @@ These are members of `source::PineStrategyHost`
 
 | Method                                                                                                      | Notes                                                                                                                                                                                                                 |
 | ----------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `strategy_entry(id, is_long, limit, stop, qty, comment, oca_name, oca_type, qty_type)`                      | Replaces an existing pending order with the same `id`. No entry fills inside its call: under `process_orders_on_close=true` a plain market entry fills at the bar's close, behind the calculation.                    |
+| `strategy_entry(id, is_long, limit, stop, qty, comment, oca_name, oca_type, qty_type)`                      | Replaces an existing pending order with the same `id`. No entry fills inside its call: under `process_orders_on_close=true` a plain market entry fills at the bar's close, after the calculation.                    |
 | `strategy_order(id, is_long, qty, limit, stop, oca_name, oca_type)`                                         | "Raw" pending order. When direction opposes the open position the order is treated as exit-style for fill resolution.                                                                                                 |
 | `strategy_order(id, is_long, qty, limit, stop, oca_name, oca_type, comment)`                                | The eight-argument form. The `comment` is the Signal text of the order's fills in the trade list; the seven-argument form is this call with an empty comment.                                                         |
 | `strategy_exit(id, from_entry, limit, stop, trail_points, trail_offset, trail_price, qty_percent, comment)` | Reserves a slice of the open position; partial exits with the same `id` are one-shot per live position.                                                                                                               |
 | `strategy_close(id, comment, qty, qty_percent, immediately)`                                                | FIFO close by entry id (or all when `id` is empty). Honours `PineStrategyConfig::close_entries_rule_any` for ANY-mode partial close. `immediately` bypasses pending-order resolution.                                                    |
-| `strategy_close_all(comment, immediately)`                                                                  | A close for every lot, named `Close position order`. `strategy.close_all` is written as this call; a `strategy_close` with an empty `id` closes the same lots under the id of its own place.                          |
+| `strategy_close_all(comment, immediately)`                                                                  | A close for every lot, named `Close position order`. `strategy.close_all` is written as this call; a `strategy_close` with an empty `id` closes the same lots under the id `Close entry(s) order strategy.close_<k>`, with k the call's place in the script.                          |
 | `strategy_cancel(id)` / `strategy_cancel_all()`                                                             | Drops pending orders by id or globally.                                                                                                                                                                               |
 
 
@@ -334,8 +334,8 @@ Aggregate strategy state methods are also defined on the engine:
 `count_wintrades / count_losstrades`, `current_equity`,
 `open_profit(price)`, `open_trades_capital_held`, and
 `signed_position_size`. The Pine source host additionally exposes
-`margin_liquidation_price()` as a source-level projection; it is not a generic
-`BacktestEngine` contract.
+`margin_liquidation_price()` as a source-level projection; a native host does
+not have it.
 
 ### Bar metadata helpers
 
@@ -354,8 +354,8 @@ takes place in it, also where a run joins it from shorter bars
 weeks or months from shorter ones begins its count anew in each year, as
 requests and `time()` do (`tests/test_joined_chart_periods.cpp`).
 
-`barstate` flags the runtime tracks (`barstate_islast_` on the engine, the
-tick flags on the Pine host's language state):
+`barstate` flags the runtime tracks (`barstate_islast_` on the Pine host, the
+tick flags on its language state):
 
 - `is_first_tick_` / `is_last_tick_` — the Pine host's tick flags (`PineLanguageState`): a script bar's calculation runs at its terminal sub-bar (every bar without the magnifier) with both set.
 - `barstate_islast_` — last script bar in the run.
@@ -520,11 +520,11 @@ selected method are `na<double>()`. Current runtime inputs are
 `method, high, low, close`; the official Pine `anchor` / `developing`
 parameters are handled by the consumer compiler layer when present.
 Traditional, Fibonacci, Classic and Camarilla are `PivotPointLevels`'
-formulas bit for bit. Woodie and DM keep a historical approximation for
-source compatibility, because this signature carries neither the next
-period's open that Woodie's pivot weights (it weights the close) nor the
-period's open that DM compares with the close (it branches on the close
-meeting the high or the low). The overload
+formulas bit for bit. Woodie and DM throw `std::invalid_argument`,
+because this signature carries neither the next period's open that
+Woodie's pivot weights nor the period's own open that DM compares with
+the close. Up to version 1.16.0 both gave an approximation here. The
+overload
 `pivot_point_levels(method, open, high, low, close, next_open)` takes both
 and computes every type exactly as `PivotPointLevels` does (the
 source arithmetic correction).
@@ -859,9 +859,9 @@ Any other text, such as `"4H"`, `"1.5D"` or `"0"`, is refused:
 `tf_multiplier`, `tf_is_intraday / _daily / _weekly / _monthly / _seconds`
 are inline string predicates.
 
-`tf_change(prev_ms, curr_ms, tf)` and `crosses_boundary(prev_ms, curr_ms, period)` detect a timeframe or calendar boundary; they read a calendar count by its unit alone (`"2D"` as `"D"`). To `tf_change` a time of zero is not known, and it answers `false`.
+`tf_change(prev_ms, curr_ms, tf)` and `crosses_boundary(prev_ms, curr_ms, period)` detect a timeframe or calendar boundary; they read a calendar count by its unit alone (`"2D"` as `"D"`). `tf_change` takes a time of zero as unknown and answers `false`.
 Pine's `timeframe.change(tf)` is answered by the Pine host (`PineStrategyHost::tf_change`): an N-day timeframe (`"2D"`, `"3D"`, …) is compared by TradingView's N-day periods, N trading dates
-counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`), and a single day by the opening that `time("D")` gives, so a bar outside the hours begins nothing (`tests/test_change_where_time_opens.cpp`). Several weeks or months (`"2W"`, `"3M"`, …) are compared by their trading dates: each year counts its weeks from its first Monday and its months from January, and `time(tf)` and `time_close(tf)` read the same periods (`tests/test_counted_weeks.cpp`). Every other timeframe goes through `tf_change` on the symbol's timezone and session. `time(tf)` and `time_close(tf)` of an N-day timeframe read the same periods (`PineStrategyHost::pine_time`, `tests/test_n_day_time.cpp`, `tests/test_n_day_time_daily_chart.cpp`): `time()` is the opening of the first trading date; `time_close()` is the next period's opening on a chart shorter than a day, and the end of the last date's session on a daily or longer one. Hours written in the call count days of their own (see Time / Session / Timezone).
+counted from the year's first (`tests/test_n_day_chart_timeframe.cpp`), and a single day by the opening that `time("D")` gives, so a bar outside the hours begins nothing (`tests/test_change_where_time_opens.cpp`), and behind a bar that came after an early close the next day begins without a change (`tests/test_bars_behind_an_early_close.cpp`). Several weeks or months (`"2W"`, `"3M"`, …) are compared by their trading dates: each year counts its weeks from its first Monday and its months from January, and `time(tf)` and `time_close(tf)` read the same periods (`tests/test_counted_weeks.cpp`). Every other timeframe goes through `tf_change` on the symbol's timezone and session. `time(tf)` and `time_close(tf)` of an N-day timeframe read the same periods (`PineStrategyHost::pine_time`, `tests/test_n_day_time.cpp`, `tests/test_n_day_time_daily_chart.cpp`): `time()` is the opening of the first trading date; `time_close()` is the next period's opening on a chart shorter than a day, and the end of the last date's session on a daily or longer one. Hours written in the call count days of their own (see Time / Session / Timezone).
 
 `tf_ratio(input_tf, target_tf)` returns:
 
@@ -966,15 +966,15 @@ cells. A pivot of magnitude below 1e-11 makes a matrix singular:
 stops the run with `pine_matrix_error` (`matrix.inv`, `singular_matrix`).
 
 For a nonsingular square matrix `pinv` gives the same result as `inv`.
-For any other matrix with a missing or infinite cell, `pinv` swaps the
-dimensions and fills the result with missing cells.
 A matrix `m` that isn't square gives `mᵀ × (m × mᵀ)⁻¹`, unless `m × mᵀ` is
 singular by the same limit. With more rows than columns it always is, but with
 large cells rounding can hide that, and then the result is as coarse as
-TradingView's.
+TradingView's. The product `m × mᵀ` counts as a matrix: under a script's limit
+of 100,000 cells `m` has at most 316 rows, but any number of columns.
 All others go by their singular values, without those that are only rounding:
 those not greater than the largest one times the longer side times 2^-52, and
-those not greater than 2^-511.
+those not greater than 2^-511. `pinv` calculates with missing and infinite cells
+on each of these ways.
 
 On a square matrix with a missing or infinite cell, `eigenvalues` and
 `eigenvectors` stop the run with `pine_matrix_error` (`missing_element`).
@@ -1129,6 +1129,14 @@ conversions give the amount back unchanged, with a warning.
 Each entry in this section is a behaviour PineForge keeps different from
 TradingView on purpose. An entry gives TradingView's behaviour, PineForge's
 default, and every way to select TradingView's behaviour for a run.
+
+### The list of closed trades has no limit
+
+PineForge keeps every closed trade of a run. So `strategy.closedtrades.first_index`
+is always 0, and a script can read each trade back to the first one, as with
+`strategy.closedtrades.profit(0)`. TradingView can drop the oldest trades of a
+long list and then counts from a higher number. PineForge has no setting for such
+a limit.
 
 ### Lookback limit of series-length `ta.*` windows
 

@@ -97,11 +97,11 @@ The five JSON point members are:
 | `net_profit_sum` / Q4 | Historical raw accumulator for that prefix; null only for the anchor. |
 | `equity_basis` / Q5 | Closed set: `kernel_open`, `range_end`, `terminal_quote`, `anchor`. |
 | `equity_term` / Q6 | Actual finite operand added last, preserved even when displayed `open_profit` is zeroed. |
-| `open_fee_sum` / Q7 | What the open lots have paid at their entries, one running sum that the losses hold in a converted script and in every run with `NativeRunSpec::ten_digit_money`. Zero where each open lot carries its own fee, and where a fee waits for its close. |
+| `open_fee_sum` / Q7 | What the open lots have paid at their entries. A converted script has this sum, and so has a native run that sets both `NativeRunSpec::ten_digit_money` and `NativeRunSpec::report_entry_fee_when_paid`. In every other run it is zero. |
 
 Let C be the effective capital, W what the closed trades of the prefix have won,
-L what they have lost, N the net profit of Q4 and X the sum of Q7. Where the
-losses can hold an X, N is `W - L`. Any other run keeps N as one sum of all
+L what they have lost, N the net profit of Q4 and X the sum of Q7. In a converted
+script and in a run with `ten_digit_money`, N is `W - L`. Any other run keeps N as one sum of all
 results. Every point but the anchor is added up in this order:
 
 - without an X: `(C + N) + equity_term`
@@ -118,7 +118,7 @@ are paid.
 | `terminal_quote` | With the time of the quote. The point keeps its mark, rate and fees. |
 | `anchor` | The equity is `C`; Q3 and Q4 are null, Q6 and Q7 are explicit `+0.0`. |
 
-A file written before Q7 names six members. Its X counts as zero, because its
+In a file from before Q7 was added, a Q record ends at Q6. Its X counts as zero, because its
 terms are already less the open fees. At a `terminal_quote` its term also holds
 N, so the equity there is `C + equity_term`.
 
@@ -143,8 +143,8 @@ Compare parsed engine/companion values before any canonical re-encoding.
 Signed zero is significant: S3 or non-null Q4 with `-0.0` is invalid, while
 the P&L of a single row may be `-0.0`.
 
-The companion retains the S lane's header/trailer framing and adds fixed R/Q
-descriptors plus R/Q counts. Hash header and data lines including LF,
+The header of the companion holds the fixed descriptors of S, Q and R, its
+trailer the counts of all three. Hash header and data lines including LF,
 excluding the trailer; verify counts, digest, trailer and EOF. Its
 `base_sha256` must equal the verified primary's digest whenever a primary
 sink is present. Standalone direct JSON/C capture may omit that binding.
@@ -158,7 +158,7 @@ does not fall back to a row fold, an after-run ledger read or a tolerance.
 A run whose program has given a closed trade another profit has no exact
 replay. The companion carries the net profit of the account, which such a
 change leaves as it was. The rows don't add up to it, and the reader refuses
-the pair with `replay_mismatch`.
+the pair with the reason `replay_mismatch`.
 
 `pf_sink.ReplaySinkReader(path, primary_path=primary_path)` validates the
 companion and its association with a verified primary. Exhaust the iterator
@@ -173,15 +173,21 @@ operands, or a replay mismatch. S format errors use `s_record_invalid`,
 `missing_s`, `duplicate_s` and `trailer_out_of_order`. The R6 descriptor type
 is `str[]?`; the reader accepts only the two specified field lists.
 
-Native collection keeps the points in a fixed 64 KiB scratch window over
-checked disk/arena storage; a row needs none. Recording and emission take
+`pineforge-run` and `run_json.py` go through both files once, side by side.
+They check the digests, the counts, the run id, the binding and S against the
+engine. `run_json.py` also adds up the closed rows and refuses the run if N
+isn't S3. Neither of them works out N and the equity at each point: that is
+left to the bound reader.
+
+Native collection keeps the points in a fixed 64 KiB window over
+checked disk/arena storage; a closed row needs none. Recording and emission take
 O(T+Q) work for T final rows and Q points. Sealing writes R with T; released
 E points consume their Q. Selected capture retains only selected provenance
-and its anchor. Bound Python validation uses temporary SQLite disk tables and
+and its anchor. Bound Python validation uses temporary SQLite tables, on the
+disk unless `PINEFORGE_WORK_FILES=memory` is set, and
 bounded caches, with O((T+Q) log(T+Q)) index work. It stores original engine
 lines and bit blobs, comparing parsed doubles before any monetary re-encoding.
-The OFF path allocates no replay owner and maintains no settlement counter or
-point history.
+Without the option a run keeps nothing of this and counts nothing for it.
 
 Host-owned custom curves without recorded operand provenance and summary
 recording modes are refused. A presenter changing the equity expression must

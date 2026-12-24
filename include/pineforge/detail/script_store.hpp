@@ -69,13 +69,15 @@ struct MapStoreHolder {
 
     void open_run(const std::shared_ptr<MapStoreHolder>& owner) {
         if (!run_shape || objects) return;
+        // With a memory limit the store's pages and its plain memory share what the limit
+        // has left for the script. A run that is only watched has pages alone.
         if (budget->pending_store.load(std::memory_order_relaxed)) {
             const auto limit = budget->policy.resident_bytes;
             const auto used = budget->used.load(std::memory_order_relaxed);
-            *run_shape = ElementStore::shape({limit - std::min(used, limit)});
+            *run_shape = ElementStore::plain_shape({limit - std::min(used, limit)});
+        } else if (!budget->memory) {
+            *run_shape = in_memory(*run_shape);
         }
-        // A run with a memory plan has room for the store's fixed pages only.
-        if (!budget->memory) *run_shape = in_memory(*run_shape);
         auto medium = make_script_scratch_backing();
         auto opened = o1::Store::open(*run_shape, *medium);
         auto next = std::make_unique<ScriptElements>(*opened, budget);

@@ -567,9 +567,10 @@ void compare_pyramid(const pf_twin_result& c, const pf_twin_result& cpp) {
               && std::strcmp(C.lots[0].entry_comment, "flip") == 0, "C: the reversal's identity");
         check(C.lots[0].cycle == A.lots[0].cycle + 1, "C: a new cycle");
         check(C.lots[0].entry_incarnation > B.lots[1].entry_incarnation, "C: a later incarnation");
-        // expectation corrected: 0.5714285714 -> 2 * 1 / (2.5 + 1), because a run that does not
-        // ask for ten digits rounds no money (docs/pages/native-engine.md, "How the account reckons").
-        check(same(C.lots[0].entry_commission, PF_TWIN_PYRAMID_FEE * (1.0 / 3.5)),
+        // expectation corrected: 2 * 1 / (2.5 + 1) -> 0.57142857142857151, because the last lot of an
+        // order takes what is left of its fee, as in 1.16.0 (docs/native-settlement.md, "Costs and
+        // marked equity").
+        check(same(C.lots[0].entry_commission, 0.57142857142857151),
               "C: the reversal's ticket share");
         check(same(C.lots[0].unrealized_pnl,
                    (C.lots[0].entry_price - C.lots[0].mark) * 1.0 - C.lots[0].entry_commission),

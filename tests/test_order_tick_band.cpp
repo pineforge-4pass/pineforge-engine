@@ -2,9 +2,11 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <exception>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -353,6 +355,35 @@ void inferred_scale(Side) {
     }
     expect(scale(0x1p-30) == 1e25, "wrong scale of a tick of 2^-30");
 }
+
+// A run that declares no grid. What a program sends stays what it is, to the last bit, also the
+// second price of a stop-limit. The count on a grid says the same where there is none.
+void no_grid(Side side) {
+    struct Open : Machine {
+        explicit Open(bool wraps) : Desk(Market{1}, nullptr, nullptr, PriceSteps{0, 0, 0, wraps}) {}
+        using Desk::closing_price;
+    };
+    const auto same = [](double a, double b) { return !std::memcmp(&a, &b, sizeof a); };
+    const double odd[] = {0.0, -0.0, 0.1 + 0.2, -17.3, 1e-320, 1e300, 0x1p63, std::nextafter(100.0, 0.0),
+                          std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
+    for (const bool wraps : {false, true}) {
+        Open machine(wraps);
+        machine.start_calculation(100);
+        for (auto kind : {Price::Stop, Price::Limit, Price::StopLimit, Price::Trail})
+            for (const double level : odd)
+                for (const double limit : odd) {
+                    const Price sent{kind, level, limit};
+                    const auto stays = [&](const Price& price, const char* where) {
+                        expect(price.kind == kind && same(price.level, level) && same(price.limit, limit),
+                               std::string("without a grid a price moved ") + where);
+                    };
+                    stays(on_tick(sent, side, 0, PriceSteps{0, 0, 0, wraps}), "in the count");
+                    stays(machine.closing_price(sent, side), "in a close");
+                    if (kind == Price::Trail || !std::isfinite(level) || !std::isfinite(limit)) continue;
+                    stays(machine.quote({"one", "one"}, side, 1, sent).order.price, "in an order");
+                }
+    }
+}
 } // namespace
 
 int main() {
@@ -366,7 +397,7 @@ int main() {
         {"single count", single_count}, {"exit product", exit_product},
         {"counted levels", counted_levels}, {"end of the count", end_of_count},
         {"far trail stop", far_trail_stop}, {"tick-only product", tick_only_product},
-        {"inferred scale", inferred_scale}};
+        {"inferred scale", inferred_scale}, {"no grid", no_grid}};
     bool good = true;
     for (const auto& row : rows) {
         for (auto side : {Side::Buy, Side::Sell}) {

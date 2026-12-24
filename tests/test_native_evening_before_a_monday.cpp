@@ -102,6 +102,9 @@ void sundays_evening_opens_monday() {
         std::string friday, monday, other;
         const char* days;
         bool named;  // a stream refuses a bar outside hours that name their days
+        // "Bars on the grid of a chart": there "a night apart from the day counts on every date"
+        // under the word "regular", though the program's own bars of Sunday's evening lie outside.
+        bool grid = false;
     };
     const Row rows[] = {
         {"1900-0745,0830-1320", "60", "(----)", hourly, hourly, " 20 71 71 71 71 71 71", false},
@@ -109,13 +112,17 @@ void sundays_evening_opens_monday() {
         {"1900-0745,0830-1320:23456", "60", "(----)", std::string(13, 'x') + "(----)", hourly,
          " 20 20 71 71 71 71 20", true},
         {"1900-0745,0830-1320:23456", "240", "()", "xxx()", four_hours, nullptr, true},
+        {"1900-0745,0830-1320:23456", "60", "(----)", std::string(13, 'x') + "(----)", hourly,
+         " 20 71 71 71 71 71 71", true, true},
     };
     for (const Row& row : rows) {
         for (const bool live : {false, true}) {
             if (live && row.named) continue;
-            const auto name = std::string(row.hours) + ", bars of " + row.script + (live ? ", stream" : ", batch");
+            const auto name = std::string(row.hours) + ", bars of " + row.script + (live ? ", stream" : ", batch")
+                + (row.grid ? ", on the grid of a chart" : "");
             Program program;
-            const auto spec = settings(row.hours, row.script);
+            auto spec = settings(row.hours, row.script);
+            spec.series_on_chart_grid = row.grid;
             bool ok = program.configure_native(spec).status == NativeSetupStatus::Applied;
             if (ok && !live) program.run(bars.data(), static_cast<int>(bars.size()));
             if (live) {

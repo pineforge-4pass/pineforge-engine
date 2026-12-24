@@ -125,14 +125,14 @@ def verify(include: Path) -> dict:
     for name, result in CURRENT_HOST_HOOKS.items():
         if not re.search(rf"\bvirtual\s+{re.escape(result)}\s+{name}\s*\(", live_host):
             raise RuntimeError("current native host omits a required hook: " + name)
-    # N5: the generic host hash extension is a BacktestEngine virtual, so the
-    # engine header carries it, beside the deprecated spelling it forwards to.
+    # N5: the generic host hash extension is a virtual of the host, beside the
+    # deprecated spelling it forwards to.
     required_engine_virtuals = {"hash_host_extension"}
     if not required_engine_virtuals.issubset(declared):
         raise RuntimeError("relocation manifest omits an engine hook")
-    if not all("virtual void " + name + "(BrokerStateHashSink&) const;" in engine
+    if not all("virtual void " + name + "(BrokerStateHashSink&) const;" in native
                for name in required_engine_virtuals | {"hash_source_extension"}):
-        raise RuntimeError("current engine omits a required hash extension hook")
+        raise RuntimeError("current host omits a required hash extension hook")
     for key in ("addedVirtuals", "removedVirtuals"):
         if manifest.get(key) != []:
             raise RuntimeError("v18-v19 relocation " + key + " drift: v19 moves no host hook")

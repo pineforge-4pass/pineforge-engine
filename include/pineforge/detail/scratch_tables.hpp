@@ -10,8 +10,8 @@ enum class ScratchTableBackend : std::uint32_t {
     bounded_memory = 1,
 };
 
-// Admission maxima, not observed populations. K/B include erased keys and
-// generated identifiers; all B fields count bytes, including embedded NULs.
+// Admission maxima, not observed populations. A run writes only the rows of R,
+// generated successors included; the tables of the other fields are removed.
 struct ScratchManifest {
     // Reserved zero: q is removed; retain these fields in their ABI order.
     std::uint64_t K_q = 0;

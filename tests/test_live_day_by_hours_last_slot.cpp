@@ -14,7 +14,8 @@
 // requested day ends with that bar. On the bar before it no next bar is known in a live
 // run, nor at the end of the bars. That doesn't mean that none comes. Only a known next
 // bar shows that the short one is missing, also when that next bar opens after the close
-// and belongs to no day. The dates and prices are made up.
+// and belongs to no day. One bar alone at the close is the print there and ends the day.
+// The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -96,9 +97,12 @@ struct Input {
     bool last, counts;  // the day's last bar; false for a bar after the close
 };
 
-// The last trading day has no last bar. Neither has `without`. With `late`, the days
-// before the last one also have a bar that opens at the close.
-std::vector<Input> inputs_of(const Form& form, int without, bool late) {
+// What the days before the last one also have: the print, one bar that opens at the close, or
+// late trading, that bar and another one five minutes later.
+enum class Behind { nothing, print, late };
+
+// The last trading day has no last bar. Neither has `without`.
+std::vector<Input> inputs_of(const Form& form, int without, Behind behind) {
     const auto price = [](std::size_t i) { return 100 + static_cast<double>(i * 37 % 101) / 4; };
     std::vector<Input> inputs;
     const auto add = [&](Stamp time, int date, bool last, bool counts) {
@@ -112,10 +116,12 @@ std::vector<Input> inputs_of(const Form& form, int without, bool late) {
     for (int date = 0; date < trading_days; ++date) {
         for (auto time = evening; time < night_end; time += form.step)
             add(midnight(date - 1) + time, date, false, true);
+        const bool ends = date + 1 != trading_days, print = ends && behind == Behind::print;
         for (auto time = morning; time < form.closes; time += form.step)
-            if (time != form.last() || (date != without && date + 1 != trading_days))
-                add(midnight(date) + time, date, time == form.last(), true);
-        if (late && date + 1 != trading_days) add(midnight(date) + form.closes, date, false, false);
+            if (time != form.last() || (date != without && ends))
+                add(midnight(date) + time, date, time == form.last() && !print, true);
+        if (ends && behind != Behind::nothing) add(midnight(date) + form.closes, date, print, print);
+        if (ends && behind == Behind::late) add(midnight(date) + form.closes + 5 * minute, date, false, false);
     }
     return inputs;
 }
@@ -188,16 +194,18 @@ bool check(const Form& form, const char* run, const std::vector<Input>& inputs, 
 int main() {
     bool ok = true;
     for (const auto& form : forms) {
-        const auto bars = inputs_of(form, -1, false);
+        const auto bars = inputs_of(form, -1, Behind::nothing);
         const auto a_day = static_cast<std::size_t>(
             std::count_if(bars.begin(), bars.end(), [](const Input& input) { return input.date == 0; }));
         ok &= check(form, "all bars at once", bars, bars.size());
         ok &= check(form, "live from the second day", bars, a_day);
         ok &= check(form, "live from a day's last bar", bars, 3 * a_day - 1);
-        const auto hole = inputs_of(form, 2, false);
+        const auto hole = inputs_of(form, 2, Behind::nothing);
         ok &= check(form, "all bars at once, one day without its last bar", hole, hole.size());
-        const auto late = inputs_of(form, 2, true);
-        ok &= check(form, "all bars at once, the same with a bar after every close", late, late.size());
+        const auto late = inputs_of(form, 2, Behind::late);
+        ok &= check(form, "all bars at once, the same with two bars after every close", late, late.size());
+        const auto print = inputs_of(form, 2, Behind::print);
+        ok &= check(form, "all bars at once, the same with a print at every close", print, print.size());
     }
     return ok ? 0 : 1;
 }

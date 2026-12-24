@@ -1,4 +1,4 @@
-# Lane REL10: the two public fields ADR-0001 "Deprecated public spellings"
+# The two public fields ADR-0001 "Deprecated public spellings"
 # scheduled for removal are gone at 1.0 -- pf_equity_stats_t::sharpe_tv /
 # sortino_tv (the public C header). This row holds:
 #

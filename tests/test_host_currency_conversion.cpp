@@ -71,6 +71,14 @@ const char kBadCode[] = "a currency is missing or invalid";
 // A source host whose script body is the case's own.
 class ConversionHost final : public source::PineStrategyHost {
 public:
+    ConversionHost() {
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
+    }
+
     std::function<void(ConversionHost&, const Bar&)> body;
     int calculations = 0;
 

@@ -1,5 +1,5 @@
 /*
- * test_aggregated_admission_receipt_tapes.cpp -- lane FIX-E1E2 (E2): an
+ * test_aggregated_admission_receipt_tapes.cpp -- an
  * aggregated chart gives the trades of its native chart.
  *
  * On a native chart a script bar and the input slot the kernel presented have

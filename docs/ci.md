@@ -13,6 +13,7 @@ The current PR admission and post-merge trigger map is:
 | `corpus-parity.yml` | Not triggered | Not triggered | The post-merge subset; the full parity is the lab's `parity` step, and a manual dispatch can still run it |
 | `docs.yml` | Documentation build except `.github/**`-only changes | Skipped by its path filter | Documentation build on its own trigger |
 | `macos.yml` | Hosted macOS build of the library and the tutorial's strategies, when the build files, `include`, `src` or `tutorial` change | Skipped by its path filter unless `macos.yml` itself changes | Not triggered |
+| `macos-parity.yml` | The same trades on a Mac as on Linux, and the Mac guide followed as it is written, when the workflow file, the guide or the Mac archive script changes | Skipped by its path filter unless `macos-parity.yml` itself changes | Manual dispatch only |
 | `gke-pr / build-arm` | Hosted arm64 Debug smoke (the PR smoke target and the `fast` label) when `arm_relevant=true` | Skipped | Not triggered |
 
 The admission workflow is defined on `main` and runs on hosted `ubuntu-24.04`
@@ -1154,12 +1155,13 @@ inside them. The baseline can.
 
 Measured end to end on a 16-core laptop: configure 3 s, runtime library 15 s,
 all 312 corpus strategies 90 s at `JOBS=8` — and then the run phase, which
-`scripts/run_corpus.sh` executes **serially**, one `run_strategy.py` ctypes
-process per probe over a 221 861-bar feed, took **1792 s** (about 5.7 s per
+`scripts/run_corpus.sh` executes **serially**, took **1792 s** with one
+`run_strategy.py --runner ctypes` process per probe over a 221 861-bar feed (about 5.7 s per
 probe, machine load average 100–160 from sibling builds). Judging the result
 (byte-identity plus the verifier) takes a further 94 s. That is ~32 min here,
 and the dominant term is single-core serial work, which a runner's extra cores
-do not shorten.
+do not shorten. By default `run_strategy.py` now uses an existing `pineforge-run`
+for requests it supports and ctypes for the rest.
 
 So the whole population cannot be held to the ~25 min pull-request CI target,
 and it runs nightly (01:30 UTC), on `workflow_dispatch`,
@@ -1266,7 +1268,7 @@ Cloudflare secret reference.
 
 `scripts/check_doc_anchors.py` checks every `file:line` citation in the pages it
 guards (`README.md`, `CONTRIBUTING.md`, `docs/README.md`, `docs/pages`,
-`docs/adr`, `docs/design`, `docs/native-refactor-progress.md`): the file and
+`docs/adr`, `docs/design`): the file and
 line must resolve, qualified symbols must land inside their declared scope, and
 continuations may inherit a full anchor across a physical line break only within
 the same paragraph or table row. Source-labelled fenced examples are scanned;
@@ -1330,11 +1332,12 @@ a ruling that leaves ADR-0001 together with its name is an edit of that file too
 `kernel-seam-rows-tests`) holds the boundary the residual gate cannot name. A
 kernel seam the source layer implements, or a kernel member it writes, is the
 boundary itself, and its name need not hold a TradingView word. The gate reads
-every `virtual source_*` a kernel header declares, and every `BacktestEngine`
-member and `Trade` / `PyramidEntry` field that code under `src/source/` or in the
+every `virtual source_*` a kernel header declares, and every member of the native
+host and of the parts it stands on and every `Trade` / `PyramidEntry` field that
+code under `src/source/` or in the
 source layer's include trees assigns, increments or mutates. It fails
 when ADR-0001 has no table row naming one in its first cell; a row field counts
-only spelled qualified (`Trade::exit_time`). It reads the class body itself,
+only spelled qualified (`Trade::exit_time`). It reads the class bodies itself,
 because `scripts/check_broker_state_hash_coverage.py` splits a class at `;`
 alone and loses the member declared right after an inline function body. `--list`
 prints the inventory with each write site.
@@ -1766,7 +1769,7 @@ runs, and this page does not claim either target as met.
 
 ## Runners and time limits
 
-Release jobs run on hosted `ubuntu-24.04`, with the ARM artifact build on `ubuntu-22.04-arm`; verification uses `ubuntu-24.04` for x86 and `ubuntu-24.04-arm` for arm64.
+Release jobs run on hosted `ubuntu-24.04`, with the ARM artifact build on `ubuntu-22.04-arm` and the Mac one on `macos-26`, and the live programs' on `ubuntu-22.04` and `ubuntu-22.04-arm`; verification uses `ubuntu-24.04` for x86 and `ubuntu-24.04-arm` for arm64.
 The post smoke legs, the sanitizer smoke, preflight and the parity subset use the pinned hosted images; the aggregate uses the hosted x86 image. Promotion's `promote-guard` and docs-post/probe `authz` each use one `ubuntu-24.04` instance in separate roots; their image must include `gh` for permission lookups.
 The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers are unsharded. Each runner label remains a literal, checked per job or pinned native profile row:
 
@@ -1780,9 +1783,10 @@ The native matrix is exactly `1..4` with `--ctest-shard I/4`; live sanitizers ar
 | `corpus-parity.yml` | Dispatch, post CI callers | `authz`, full parity and subset: `ubuntu-24.04` |
 | `native-live.yml` | Dispatch | `authz`, both aggregates and the native shards: `ubuntu-24.04`; `matrix.runner`: live-sanitizers and live-tsan both `ubuntu-24.04` |
 | `docs-post.yml` | Push to `main`, dispatch | `authz` and credentialed `build`: `ubuntu-24.04` |
-| `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm`: hosted `ubuntu-22.04-arm` |
+| `release.yml` | Dispatch from `main`; the toolchain caller additionally checks its ref | `release`, `prebuilt-x86`, `upload`, `upload-macos`, `upload-live` and `notify-hub`: hosted `ubuntu-24.04`; `prebuilt-arm` and `prebuilt-live-arm`: hosted `ubuntu-22.04-arm`; `prebuilt-live-x86`: hosted `ubuntu-22.04`; `prebuilt-macos`: hosted `macos-26` |
 | `prebuilt-hosted-diagnostic.yml` | Same-repository PRs to `main` | `observe`: hosted `ubuntu-24.04`, read-only host observations |
 | `macos.yml` | Same-repository PRs to `main` that change the build files, `include`, `src` or `tutorial` | `build`: hosted `macos-26`; builds the library, links the tutorial's strategies and runs them |
+| `macos-parity.yml` | Same-repository PRs that change the workflow file, the Mac guide or the Mac archive script, and dispatch | `play`: `matrix.runner`, hosted `macos-26` and `ubuntu-24.04`, four parts each; `compare`: `ubuntu-24.04`; `mac-archive` and `guide`: hosted `macos-26` |
 | `promote-baseline.yml` | Push to `main`, dispatch from `main` | `promote-guard` and `promote`: `ubuntu-24.04` |
 | `release-ruleset-probe.yml` | Dispatch from `main` | `authz` and `probe`: `ubuntu-24.04` |
 
@@ -1794,7 +1798,12 @@ the exact hosted image of each pinned job or the exact native profile runner mat
 Fork PRs on hosted runners run without our secrets, so the VM-only fork-refusal hook is not needed.
 Pinned verification jobs carry no deployment secrets, effective id-token permissions or environment and declare no job container or services; pull_request workflows cannot name `gke-*` or `gkp-*` routing. All current workflow jobs use hosted images and need no runner-group entry. The exact legacy isolated and hosted-matrix release forms remain admitted for rollback; restoring a protected route also requires its live group membership and committed mirror entry.
 Retired GCP main/post labels and paid larger-runner labels remain refused.
-The contract admits `macos-26` for one job only, `build` of `macos.yml`, without a credential. It links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
+The contract admits `macos-26` for five jobs only, none with a credential: `build` of `macos.yml`; `play`, `mac-archive` and `guide` of `macos-parity.yml`; and `prebuilt-macos` of `release.yml`. `build` of `macos.yml` links the tutorial's strategies with every object of the library loaded, because Apple's linker refuses names that a Linux link leaves open. It runs no test suite.
+`macos-parity.yml` is the one workflow that both a pull request and a manual dispatch may start. It may only read the repository and use no secret, and only its job `play` may take its image from a matrix, of both systems and four parts.
+`release.yml` may have two further sets of jobs, each whole or not at all: `prebuilt-macos` and `upload-macos` with the input `mac_build_fails`, and `prebuilt-live-x86` (`ubuntu-22.04`), `prebuilt-live-arm` (`ubuntu-22.04-arm`) and `upload-live` with the input `live_build_fails`. The contract pins each of their steps, and no other job may wait for them.
+It may also have the box `counted`, whole or not at all: the input, its variable in the build step of `prebuilt-x86`, and the last argument of `scripts/build_prebuilt_bookworm.sh`.
+
+`play` of `macos-parity.yml` answers whether a Mac gives the same trades as Linux. On `macos-26` and on `ubuntu-24.04` it turns every strategy of the validation corpus into C++ with a fixed commit of the converter, builds and runs it (`scripts/macos_parity.py`), and `compare` then compares the two trade lists of each byte for byte. It ends red when one list differs. `mac-archive` builds the release's Mac archive and the converter's package from the same sources, and `guide`, on a fresh Mac, runs every block of [the Mac guide](pages/mac-without-docker.md) with them as a reader would.
 
 The four post build checks are `build (ubuntu-24.04, Release)`,
 `build (ubuntu-24.04, Debug)`, `build (ubuntu-24.04-arm, Release)` and
@@ -1814,6 +1823,12 @@ The release ruleset probe runs `authz` and `probe` on hosted `ubuntu-24.04`.
 Release's ARM artifact build retains hosted `ubuntu-22.04-arm`;
 1.8.0 has no macOS test or artifact cells, and
 promotion runs on a push to `main` plus manual dispatch from `main`.
+
+The archive for Macs with Apple silicon is built by a pair of jobs that nothing else waits for, so a failed Mac build never holds a release back. `prebuilt-macos` (hosted `macos-26`) runs `scripts/build_prebuilt_macos.sh`: the archive is laid out as the Linux ones, carries Eigen 3.4.0 and needs macOS 26 or newer, and the script builds and runs programs against the unpacked copy before it is kept. `upload-macos` adds it to the release; when the build failed, it adds "This release has no file for Macs; its build failed." to the release notes and the run's summary. A dry run with `mac_build_fails` rehearses that failure.
+
+The ready programs for live prices go the same way: nothing else waits for their three jobs. `prebuilt-live-x86` and `prebuilt-live-arm` build on Ubuntu 22.04, the oldest system that the archives serve: `pineforge-live` from the release's own tree, and `pineforge-feed` from the one commit of pineforge-data that `.github/live-feed-commit.txt` names. `scripts/build_prebuilt_live.sh` links curl, OpenSSL, SQLite and zlib into both programs and packs them with all licences as `pineforge-live-vX.Y.Z-linux-x86_64.tar.gz` and `-linux-aarch64.tar.gz`. `scripts/check_live_programs.py` refuses a program that needs more than the C and C++ runtime or a glibc newer than 2.35. Then it does what a stranger does, in a container of Debian 12 without a compiler and without a network: it unpacks the archive, starts both programs and sends recorded prices through both into a ledger. `upload-live` adds what was built, and names in the release notes and in the run's summary what is missing.
+
+To rehearse this, start `release.yml` with `dry_run`. Every job ends green except `notify-hub`, which is skipped, and the run keeps the two files as the artifacts `prebuilt-live-linux-x86_64` and `prebuilt-live-linux-aarch64`. With `live_build_fails` as well, the two live builds end red, and with them the run as a whole; `upload` still ends green, and `upload-live` writes two lines on the missing files into the run's summary. Neither changes a release.
 
 Release and notify-hub run on hosted `ubuntu-24.04`, which no scale-set preemption can interrupt after tag push.
 Release computes versions, stamps JSON catalogs and publishes with git/gh; notify-hub
@@ -2130,6 +2145,7 @@ context evidence is absent. An empty single-object payload still refuses.
 Prebuilt jobs build the sha emitted after the release job's atomic push and assert that the release tag still resolves to it before building.
 A missing/malformed sha or changed tag fails. Dry runs build `github.sha` and skip the tag assertion because no tag exists.
 A separate tag ruleset forbids updates and deletion of `v*` tags; see "Release tag immutability and recovery" below.
+With `counted` ticked, the x86_64 job builds its libraries twice: the first ones count which way their branches go while the training programs run (`cmake/PineForgeProfile.cmake`), the second ones are compiled from the counts. Then the training programs run once more; if one of their reports has changed, nothing is packed. The container gets two more mounts for it, new folders of the run as `/tmp` and `/var/tmp`. Without the tick the job does none of this, and the arm64 job never does. The C++ tests are no part of it: with `tested` as its last word the same script also runs all of them against these libraries, which takes hours.
 After packing, x86_64 checks the emitted tarball's SHA-256 sidecar and unpacks those exact bytes in the pinned Bookworm environment before upload.
 It compiles and runs unchanged `examples/native/hello_kernel.cpp` against the extracted headers and full `libpineforge.a`; configure, link and run diagnostics retain their actual exit status.
 This archive consumer does not establish an arm64 support-floor result.
@@ -2145,7 +2161,7 @@ refused for every workflow, script and token.
 Any recovery that requires deleting or moving a `v*` tag now requires a
 human administrator to explicitly edit ruleset `25591564`; nothing in this
 repository may assume it can re-tag. The workflow's
-["Refuse if tag already exists" step in `release.yml`](../.github/workflows/release.yml#L140)
+["Refuse if tag already exists" step in `release.yml`](../.github/workflows/release.yml#L169)
 also refuses an existing tag before creating one.
 
 #### Allowed status creators
@@ -2182,7 +2198,7 @@ The scan remains a regex index over lexed C++, not a general alias, type, prepro
 `scripts/check_abi_pin_guard.py` is the preflight stage `abi-pin-guard`. It runs in the `fast` and default `all` tiers; the `slow` and `github-only` tiers exclude it, because a change that reaches the `github-only` tier touches no source file. The stage compares one range of commits and fails when the range moves a layout a loader trusts without strictly raising the stamp that loader checks:
 
 - `PF_ABI_VERSION` must rise when the range adds, removes or alters the condition of a `static_assert` in `src/c_abi.cpp` that applies `sizeof`, `offsetof` or `alignof` to a `pf_*` type, or changes the members of a `pf_*` struct or union defined in `include/pineforge/pineforge.h`.
-- `PF_STREAM_ENGINE_LAYOUT_VERSION` must rise when the range alters a layout-bearing declaration of `BacktestEngine`, of `NativeExecutionConsumer` or of a kernel type either reaches: a base clause, a non-static data member, a virtual function, or the underlying type of an enum.
+- `PF_STREAM_ENGINE_LAYOUT_VERSION` must rise when the range alters a layout-bearing declaration of `NativeStrategyHost`, of `NativeExecutionConsumer` or of a kernel type either reaches: a base clause, a non-static data member, a virtual function, or the underlying type of an enum.
 - `PF_STREAM_ENGINE_LAYOUT_VERSION` must also rise when the range changes a size or member row of the measured pins, `tests/stream_engine_layout_pins.inc`. The pins carry the stamp they were measured for; at the head that stamp must be the header's, so pins left behind by a raised stamp fail.
 
 Each stamp is judged alone, so a range that moves both layouts needs both raised, and a stamp never falls. Comments, white space, line breaks, assertion messages, function bodies, non-virtual member functions and static members are not layout. The covered types are derived from the tree at both ends of the range, never listed: the closure starts at the definitions of the two classes, in `include/pineforge/engine.hpp` and `src/native_execution_consumer.hpp`, and follows the kernel types their base clauses, data members and virtual functions name, the aliases on the way and the kernel classes derived from a covered one. The closure is deliberately wider than what the live runner reads directly, because the runner also runs its own copy of kernel functions on a module's objects. The source and compat adapter directories and `tests/test_abi_layout_probe.cpp` are outside the stage. A kernel file whose brackets do not pair is compared token by token, so every edit to it counts as a layout change until it parses again.

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// The rows of an accepted or replaced order, of a close's binding and of a child's arming are only
-// noted until somebody reads them. Whenever a program looks, and however it asks, it finds the same
-// events as in a run that writes each of them at once, and the run goes on as if nobody had looked.
+// The rows of an accepted or replaced order, of a close's binding, of a child's arming and of a fill
+// that ends its order are only noted until somebody reads them. Whenever a program looks, and however
+// it asks, it finds the same events as in a run that writes each of them at once, and the run goes on
+// as if nobody had looked.
 #include "../src/native_execution_consumer.hpp"
 #include "native_current_fixture.hpp"
 #include "native_order_full_fold.hpp"
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -63,10 +65,12 @@ struct Played {
     int calls = 0;
 };
 
-// Plays the program, which looks at its call number `at`, or when the run is over.
+// Plays the program, which looks at its call number `at`, or when the run is over. `heard`: it has a
+// hook for its fills.
 Played play(const Program& program, const NativeRunSpec& setup, const std::vector<Bar>& bars, int at,
-            const Look& look) {
+            const Look& look, bool heard = true) {
     Player host;
+    NativeExecutionConsumer::bound(host).declare_hook(NativeExecutionConsumer::HostHook::Applied, heard);
     Orders orders;
     Played out;
     const auto call = [&](Host& h, When when) {
@@ -100,14 +104,20 @@ std::vector<Bar> lows(std::initializer_list<double> prices) {
 }
 
 // A run that keeps all its events writes each at once.
-void reads_the_same(const Program& program, const std::vector<Bar>& bars, const NativeRunSpec& setup = window()) {
+void reads_the_same(const Program& program, const std::vector<Bar>& bars,
+                    const NativeRunSpec& setup = window(), bool heard = true) {
     auto keeps = setup;
     keeps.event_retention = NativeEventRetention::Full;
-    const auto whole = play(program, keeps, bars, -1, all_rows).read;
-    const auto unread = play(program, setup, bars, -1, all_rows);
+    const auto whole = play(program, keeps, bars, -1, all_rows, heard).read;
+    const auto unread = play(program, setup, bars, -1, all_rows, heard);
+    const auto among_them = [&](const Rows& read) {
+        return std::includes(whole.begin(), whole.end(), read.begin(), read.end());
+    };
+    // Read when the run is over: what its last bar has left.
+    CHECK(among_them(unread.read));
     int looks = 0;
     for (int at = 0; at < unread.calls; ++at) {
-        const auto seen = play(program, setup, bars, at, all_rows);
+        const auto seen = play(program, setup, bars, at, all_rows, heard);
         CHECK(seen.digests == unread.digests);
         if (seen.read.empty()) continue;
         ++looks;
@@ -116,15 +126,29 @@ void reads_the_same(const Program& program, const std::vector<Bar>& bars, const 
               && std::equal(seen.read.begin(), seen.read.end(), from));
         const auto oldest_first = play(program, setup, bars, at, [&](const Host& h) {
             return by_number(h, whole.begin(), whole.end());
-        });
+        }, heard);
         CHECK(oldest_first.read == seen.read);
         CHECK(oldest_first.digests == unread.digests);
         auto newest_first = play(program, setup, bars, at, [&](const Host& h) {
             return by_number(h, whole.rbegin(), whole.rend());
-        });
+        }, heard);
         std::reverse(newest_first.read.begin(), newest_first.read.end());
         CHECK(newest_first.read == seen.read);
         CHECK(newest_first.digests == unread.digests);
+        // A reader that comes in here and stays takes what is new at each call.
+        Rows taken;
+        std::uint64_t newest = 0;
+        int call = 0;
+        const auto stays = play([&](Host& h, Orders& o, When when) {
+            program(h, o, when);
+            if (call++ < at) return;
+            for (const auto& row : h.native_events(newest)) {
+                if (row.command) taken.emplace_back(row.ordinal, full_fold::value(*row.command));
+                newest = row.ordinal;
+            }
+        }, setup, bars, -1, all_rows, heard);
+        CHECK(taken.size() >= seen.read.size() && among_them(taken));
+        CHECK(stays.digests == unread.digests);
     }
     CHECK(looks >= int(bars.size()));
 }
@@ -392,6 +416,20 @@ void many_children() {
     }, lows({99, 99, 99, 99, 99}));
 }
 
+// The opening gives two children their prices, and its notice moves the first of them twice.
+void moved_behind_its_price() {
+    reads_the_same([](Host& h, Orders& o, When when) {
+        if (when == When::Calculation) {
+            const auto parent = put(h, tx(1));
+            o.stop = put(h, child_of(parent, opened_units, no::Stop{}, -30));
+            put(h, child_of(parent, opened_units, no::Limit{}, 30));
+            return;
+        }
+        for (const double price : {60., 61.})
+            REQUIRE(h.reprice(o.stop, price + h.calculations).status == no::ReplaceStatus::Replaced);
+    }, lows({99, 99, 99, 99, 99, 99}));
+}
+
 // The program says how far it has read. The rows behind that stay for its next look.
 void a_part_of_them_stays() {
     reads_the_same([](Host& h, Orders& o, When when) {
@@ -463,6 +501,57 @@ void two_openings_in_one_bar() {
     }, bars, setup);
 }
 
+// Nobody hears of these fills. A bar of two minutes has two openings, and what is sent at its end
+// trades at the next one: an entry, a part of the oldest lot with the whole of a later one, a turn to
+// the other side, the close of everything. Between the two openings an entry is sent and moved, and
+// trades at the second.
+void fills_that_nobody_hears_of() {
+    auto setup = window();
+    setup.input_tf = setup.script_tf = "2";
+    IntrabarPath::lower_tf smaller;
+    smaller.tf = "1";
+    smaller.bars = lows({99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99});
+    setup.intrabar.value = smaller;
+    auto bars = lows({99, 99, 99, 99, 99, 99});
+    for (std::size_t i = 0; i < bars.size(); ++i) bars[i].timestamp = T + int64_t(i) * 120000;
+    const Program program = [](Host& h, Orders& o, When when) {
+        if (when == When::SmallerBar && h.calculations && o.bar < h.calculations) {
+            o.other = put(h, entry(50));
+            send_anew(h, o.other, entry(100.5));
+            o.bar = h.calculations;
+        }
+        if (when != When::Calculation) return;
+        if (h.calculations % 4 == 0) {
+            put(h, flat());
+        } else if (h.calculations % 4 == 1) {
+            put(h, tx(3));
+        } else if (h.calculations % 4 == 2) {
+            auto lot = flat("lot");
+            lot.owner = no::BindOpening{o.other, h.cycle()};
+            put(h, reduce(1));
+            put(h, lot);
+        } else {
+            put(h, tx(-9));
+        }
+    };
+    auto keeps = setup;
+    keeps.event_retention = NativeEventRetention::Full;
+    int parts = 0, lots = 0, turned = 0, flattened = 0, moved = 0;
+    play(program, keeps, bars, -1, [&](const Host& h) {
+        for (const auto& fill : events<no::ExecutionAppliedEvent>(h)) {
+            const bool one_lot = std::holds_alternative<execution::OpeningExposure>(fill.scope);
+            lots += one_lot;
+            parts += !one_lot && fill.closed_units == 1 && fill.opened_units == 0;
+            turned += fill.closed_units != 0 && fill.opened_units != 0;
+            flattened += !one_lot && fill.terminal_reason == no::AppliedTerminalReason::Flattened;
+            moved += fill.request().label == "entry" && fill.definition->predecessor.has_value();
+        }
+        return Rows{};
+    }, false);
+    CHECK(parts && lots && turned && flattened && moved);
+    reads_the_same(program, bars, setup, false);
+}
+
 // In a run that nobody reads only the order holds the words of its new price.
 void nobody_reads_them() {
     Host host;
@@ -484,6 +573,29 @@ void nobody_reads_them() {
     CHECK(alone == 4);
 }
 
+// Behind the end of a run several threads can read it, so no reader has an event left to make. A
+// program that breaks off in its calculation leaves the rows of that bar: two fills, a binding
+// and two orders.
+void nothing_is_left_to_make() {
+    Host host;
+    NativeExecutionConsumer::bound(host).declare_hook(NativeExecutionConsumer::HostHook::Applied, false);
+    host.calculation = [](Host& h) {
+        if (h.calculations > 1) put(h, flat());
+        put(h, tx(1));
+        if (h.calculations == 5) throw std::runtime_error("enough");
+    };
+    const auto bars = lows({99, 99, 99, 99, 99});
+    REQUIRE(host.configure_native(window()).status == NativeSetupStatus::Applied);
+    host.run(bars.data(), int(bars.size()));
+    CHECK(!host.last_error().empty());
+    order_action::TradeWork work;
+    auto* const before = std::exchange(order_action::TradeWork::active, &work);
+    const auto read = all_rows(host);
+    order_action::TradeWork::active = before;
+    CHECK(read.size() >= 4);
+    CHECK(work.events_made == 0); // only a library that is built with assertions counts them
+}
+
 } // namespace
 
 int main() {
@@ -502,12 +614,15 @@ int main() {
     test("armed in the bar that sent it", armed_in_the_bar_that_sent_it);
     test("children of every kind", children_of_every_kind);
     test("forty children of one fill", many_children);
+    test("moved behind its price", moved_behind_its_price);
     test("a part of them stays", a_part_of_them_stays);
     test("twenty closes", [] { many_orders(20, true); });
     test("forty closes", [] { many_orders(40, true); });
     test("forty entries", [] { many_orders(40, false); });
     test("in a book that is full", in_a_book_that_is_full);
     test("two openings in one bar", two_openings_in_one_bar);
+    test("fills that nobody hears of", fills_that_nobody_hears_of);
+    test("nothing is left to make", nothing_is_left_to_make);
     std::printf("test_native_noted_rows: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -132,7 +132,7 @@ struct Kind<DynamicRingBuffer<T>> {
 };
 
 // The lines of these classes stand in src/save_ta_lines.hpp.
-
+//
 // A script that keeps the history of a type of its own adds the line for it.
 PF_SAVED_APART(Series<double>);
 PF_SAVED_APART(Series<bool>);

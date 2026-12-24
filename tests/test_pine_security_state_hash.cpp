@@ -138,6 +138,7 @@ const Mutation kMutations[] = {
     {"first_bucket_published",
      [](source::PineSecurityEvalState& s) { s.first_bucket_published = true; }},
     {"slice_open_label", [](source::PineSecurityEvalState& s) { s.slice_open_label = 3000; }},
+    {"chart_row_ms", [](source::PineSecurityEvalState& s) { s.chart_row_ms = 3000; }},
     {"last_published_label",
      [](source::PineSecurityEvalState& s) { s.last_published_label = 4000; }},
     {"deferred_aux",

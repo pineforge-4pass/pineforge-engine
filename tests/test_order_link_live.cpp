@@ -41,6 +41,11 @@ struct Strategy : source::PineStrategyHost {
     using Orders = void (*)(Strategy&, int);
     Orders orders;
     std::uint64_t sequence = 0;
+    // docs/pages/streaming.md: "a fill of a Pine strategy has the time of a trade: the one at which
+    // it happens or, behind a calculation, the last one before it."
+    // expectation corrected: the end of the bar, or the time of the marker -> this trade's, because
+    // a fill has the time of a trade, not that of a calculation.
+    std::int64_t last_trade = 0;
 
     explicit Strategy(Orders script = nullptr) : orders(script) {
         source::PineStrategyConfig config;
@@ -87,7 +92,7 @@ struct Strategy : source::PineStrategyHost {
         const pf_trade_tick_t tick{minute(index) + static_cast<std::int64_t>(sequence),
                                    sequence, price, 1};
         check(strategy_stream_push_tick(handle(), &tick), "trade");
-        return tick.timestamp;
+        return last_trade = tick.timestamp;
     }
 
     void seal(int index) {
@@ -432,7 +437,7 @@ void marked_high() {
         const auto mark = s->trade(2, 56) + 1;
         expect(s->actions() == 0, "unmarked high matched the stop");
         s->read(56, mark);
-        s->action(0, 2, mark, true, true, "stop", 57);
+        s->action(0, 2, s->last_trade, true, true, "stop", 57);
         const unsigned reads = s == &plain ? 0 : 2;
         expect(s->actions() == 1 && s->calls.size() == 2 + reads
                && s->native_recalculation_count() == count + reads, "mark changed cadence");
@@ -454,7 +459,7 @@ void mark_before_open() {
     s.trade(2, 56);
     expect(s.actions() == 0 && s.calls.size() == 2, "early mark failed to select the feed");
     s.seal(2);
-    s.action(0, 2, minute(3), true, true, "stop", 57);
+    s.action(0, 2, s.last_trade, true, true, "stop", 57);
     s.finish();
     s.calls.clear();
     s.begin();
@@ -482,7 +487,7 @@ void waiting_at_seal() {
     const auto cut = s.fill_at(1);
     // A call that waits when the bar closes trades at the closing price, at the close.
     expect(s.actions() == 2 && !cut.is_entry && cut.quantity == 4 && cut.price == 90
-           && cut.timestamp_ms == minute(3) && s.physical_position().signed_units == 16,
+           && cut.timestamp_ms == s.last_trade && s.physical_position().signed_units == 16,
            "the seal lost or repeated the waiting call");
     s.finish();
 }
@@ -1136,7 +1141,7 @@ void resting_limit() {
     // "So the prints between two calculations do not decide the booking."
     expect(s.actions() == 0 && s.calls.size() == 3, "published before the closing calculation");
     s.seal(2);
-    s.action(0, 2, minute(3), true, true, "bid", 46);
+    s.action(0, 2, s.last_trade, true, true, "bid", 46);
     expect(s.calls.size() == 4 && s.calls.back().position == 1, "limit missing at seal");
     s.finish();
     expect(s.actions() == 1, "limit replayed at seal");
@@ -1717,12 +1722,8 @@ void market_on_way(const MarketWay& way, Sent sent, bool buy, bool any) {
 
     std::vector<std::int64_t> stamps;
     for (double price : way.prints) stamps.push_back(s.trade(next_bar ? 3 : 2, price));
-    if (way.update == MarketWay::Seal) {
-        s.seal(2);
-        stamps.back() = minute(3);
-    } else {
-        s.read(way.prints.back(), stamps.back());
-    }
+    if (way.update == MarketWay::Seal) s.seal(2);
+    else s.read(way.prints.back(), stamps.back());
     const char* id = sent == Sent::Close ? "Close entry(s) order strategy.close_0"
         : sent == Sent::CloseAll ? "Close position order" : "one";
     const bool rests = way.limit > 0;
@@ -1931,7 +1932,7 @@ void reply_at_last_print() {
     // The seal still quotes 55. The buy trades before calculation 4.
     expect(s.calls.size() == 4 && s.actions() == 1 && s.calls.back().position == 1
            && s.physical_position().average_price == 55, "seal lost or repeated the buy");
-    s.action(0, 2, minute(3), true, true, "one", 55);
+    s.action(0, 2, stamp, true, true, "one", 55);
     s.finish();
 }
 
@@ -1946,7 +1947,7 @@ void stationary_calculation() {
     // only places the bid. The next read still meets 54 before call 4.
     expect(s.calls.back().position == 0 && s.actions() == 0, "bid traded on the sending read");
     s.read(54, minute(2) + 2);
-    s.action(0, 2, minute(2) + 2, true, true, "at", 54);
+    s.action(0, 2, stamp, true, true, "at", 54);
     expect(s.calls.size() == 4 && s.calls.back().bar.volume == 1 && s.calls.back().position == 1,
            "a read must not add volume or miss the reply");
     const pf_trade_tick_t again{minute(2) + 2, 2, 54, 0};
@@ -1975,7 +1976,7 @@ void stop_before_first_calculation() {
         expect(s->calls.size() == 3 && s->calls.back().position == 0 && s->actions() == 1,
                "expected one stopped lot at the closing read");
         expect(s->closed_trade(0).exit_price == 44, "the first crossing print replaced the low");
-        s->action(0, 2, minute(3), false, true, "guard", 44);
+        s->action(0, 2, s == &batch ? ticks[3].timestamp : s->last_trade, false, true, "guard", 44);
         s->finish();
     }
     expect(batch.calls.back().bar.volume == 5, "batch volume at the closing read");
@@ -2107,7 +2108,7 @@ void competing_stops() {
     expect(s.actions() == 1, "expected a single winner");
     // derived from rule 13: 103 is harder than 101; both stops reach the round at 105.
     // expectation corrected: near -> far, because the first fill cancels the other stop.
-    s.action(0, 2, minute(3), true, true, "far", 105);
+    s.action(0, 2, s.last_trade, true, true, "far", 105);
     s.finish();
 }
 
@@ -2126,7 +2127,7 @@ void farther_stop_first() {
     s.trade(2, 100);
     s.seal(2);
     expect(s.actions() == 1, "expected the first stop alone");
-    s.action(0, 2, minute(3), true, true, "above", 110);
+    s.action(0, 2, s.last_trade, true, true, "above", 110);
     s.finish();
 }
 
@@ -2145,7 +2146,7 @@ void activation_on_a_move() {
     const auto back = s.trade(2, 102) + 1;
     s.read(102, back);
     expect(s.actions() == 1, "expected one fill on the return");
-    s.action(0, 2, back, true, true, "arm", 103);
+    s.action(0, 2, s.last_trade, true, true, "arm", 103);
     s.finish();
 }
 
@@ -2460,7 +2461,7 @@ void start_before_target() {
     s.trade(2, 105);
     expect(s.actions() == 0, "the start was published before the calculation");
     s.seal(2);
-    s.action(0, 2, minute(3), false, true, "exit", 105);
+    s.action(0, 2, s.last_trade, false, true, "exit", 105);
     s.finish();
 }
 
@@ -2478,7 +2479,7 @@ void crossing_order() {
     s.trade(2, 100);
     s.seal(2);
     expect(s.actions() == 1, "both sides of the group traded");
-    s.action(0, 2, minute(3), true, false, "offer", 105);
+    s.action(0, 2, s.last_trade, true, false, "offer", 105);
     s.finish();
 }
 
@@ -2497,7 +2498,7 @@ void equal_tick_distances() {
     s.trade(2, .30);
     s.seal(2);
     expect(s.actions() == 1, "expected the first crossing alone");
-    s.action(0, 2, minute(3), true, false, "offer", .50);
+    s.action(0, 2, s.last_trade, true, false, "offer", .50);
     s.finish();
 }
 
@@ -2516,8 +2517,8 @@ void four_limits() {
     s.read(100, s.trade(2, 100));
     if (Rest) s.read(100, s.trade(2, 100));
     const double end = Buy ? 70 : 130;
-    const auto stamp = s.trade(2, end) + 1;
-    s.read(end, stamp);
+    const auto stamp = s.trade(2, end);
+    s.read(end, stamp + 1);
     expect(s.actions() == 4, "expected all four limits");
     s.action(0, 2, stamp, true, Buy, "B", Rest ? (Buy ? 75 : 125) : end);
     s.action(1, 2, stamp, true, Buy, "A", Rest ? (Buy ? 89 : 111) : end);
@@ -2786,9 +2787,10 @@ void live_stop_after_limit(int d, Limit limit) {
             strategy_order("cut", side < 0, control ? 10 : 1, none, 100 - 40 * side);
             strategy_order("later", side > 0, 30, none, 100 + 10 * side);
         }
-        void check_call(int units) const {
+        void check_call(int units, int number = 0) const {
+            const auto name = "Margin call " + std::to_string(number);
             const int count = link_.pending_orders([&](const source::OrderLink::StandingOrder& row) {
-                expect(row.id == "Margin call 0" && row.units == units, "wrong margin number or size");
+                expect(row.id == name && row.units == units, "wrong margin number or size");
                 return true;
             });
             expect(count == (units ? 1 : 0), "wrong queue at opening print");
@@ -2824,11 +2826,11 @@ void live_stop_after_limit(int d, Limit limit) {
         expect(balance.exit_comment == last_order(limit, false) && balance.qty == 9
                && balance.exit_price == cut, "missing balance before stop");
     }
-    const auto open = [&](int minute_index, double price, int units) {
+    const auto open = [&](int minute_index, double price, int units, int number) {
         s.trade(minute_index, price);
         expect_count("fills before next print", exits + 2, s.actions());
         expect(s.live_position_size() == 30 * d, "stop did not open the full lot");
-        s.check_call(units);
+        s.check_call(units, number);
         s.trade(minute_index, price);
         expect(s.live_position_size() == (30 - units) * d, "wrong position after next print");
         if (units) {
@@ -2841,9 +2843,13 @@ void live_stop_after_limit(int d, Limit limit) {
         s.check_call(0);
         expect(s.actions() == exits + 2 + (units != 0), "unexpected fill at seal");
     };
-    open(5, stop, s.control ? (d > 0 ? 28 : 8) : 0);
+    open(5, stop, s.control ? (d > 0 ? 28 : 8) : 0, 0);
     // At midnight the new price gives a different shortage on either side.
-    if (!s.control) open(1440, stop - 4 * d, limit == Limit::Drawdown ? 0 : (d > 0 ? 30 : 20));
+    // expectation corrected: Margin call 0 -> 4, because "every look at which money is missing ...
+    // takes the next number, made or not" (docs/order-machine.md, rule 21; recorded on TradingView).
+    // The bar before has four, while the limit holds: its two trades, its end and the look behind
+    // the calculation.
+    if (!s.control) open(1440, stop - 4 * d, limit == Limit::Drawdown ? 0 : (d > 0 ? 30 : 20), 4);
     s.finish();
 }
 
@@ -3002,7 +3008,7 @@ void first_shortage() {
     // There the 16 left need 640 against 1015 - 80 - 320 = 615. The one unit waits for the bar's end.
     s.seal(2);
     expect(s.calls.back().position == 15 && s.actions() == 3, "no sale before the closing calculation");
-    s.sold(2, 1, 80, minute(3));
+    s.sold(2, 1, 80, s.last_trade);
     s.finish();
 }
 
@@ -3018,7 +3024,7 @@ void call_after_one_trade(bool marks) {
     expect_count("fills at the opening", 1, s.actions());
     s.seal(3);
     expect(s.calls.back().position == 16 && s.actions() == 2, "no sale before the closing calculation");
-    s.sold(1, 4, 90, minute(4));
+    s.sold(1, 4, 90, s.last_trade);
     s.finish();
 }
 
@@ -3084,7 +3090,7 @@ void buy_stop(double next, double last, int crossing) {
     s.trade(2, last);
     s.seal(2);
     expect(s.actions() == 1, "expected one buy stop");
-    s.action(0, 2, crossing == 2 ? stamp : minute(3), true, true, "B", 105);
+    s.action(0, 2, crossing == 2 ? stamp : s.last_trade, true, true, "B", 105);
     s.finish();
 }
 

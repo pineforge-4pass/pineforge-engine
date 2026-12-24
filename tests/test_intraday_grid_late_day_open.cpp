@@ -173,6 +173,17 @@ void test_late_day_opens() {
     CHECK(native_late_day_opens(kTz, kSession, midnight, bars.data(),
                                 static_cast<int>(bars.size())).empty());
 
+    // "A daily or weekly bar stamped at midnight carries only a date" (docs/pages/timeframes.md).
+    // On hours that run over midnight, as 17:00 to 16:00 in Chicago, that stamp lies inside the
+    // day. Where the first hours of a Saturday have no bar, nothing else contradicts it: neither
+    // midnight UTC, 18:00 in Chicago, nor midnight there opens the day. A bar of 90 minutes then
+    // counts from 17:00, as on every other day. A stamp at 18:30 still tells a late opening.
+    const std::int64_t saturday = ist_ms(2025, 1, 11, 5, 30);  // midnight UTC
+    for (const std::int64_t date_alone : {saturday, saturday + 24 * kQuarter})
+        CHECK(native_late_day_opens("America/Chicago", "1700-1600:23456", {date_alone}, nullptr, 0).empty());
+    CHECK(native_late_day_opens("America/Chicago", "1700-1600:23456", {saturday + 2 * kQuarter}, nullptr, 0)
+              .size() == 1);
+
     // No input to contradict it: the late stamp stands.
     CHECK(native_late_day_opens(kTz, kSession, stamps, nullptr, 0).size() == 1);
 

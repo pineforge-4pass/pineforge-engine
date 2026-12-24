@@ -109,8 +109,9 @@ set(PINEFORGE_SOURCE_LAYER_SOURCES src/source/pine_memory_plan.cpp
     src/source/pine_state_hash.cpp
     src/source/save_pine_run.cpp
     src/source/save_pine_ta.cpp
+    src/source/save_pine_map.cpp
     src/source/pine_ta_length.cpp
-    src/source/pine_log.cpp)
+    src/source/pine_drawing.cpp src/source/pine_log.cpp)
 
 # The kernel: the independent backtest + forward-execution state machine.
 # These TUs never reach the source layer, so they also stand alone as
@@ -123,7 +124,6 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/native_c_host.cpp
     src/engine_aux_security.cpp
     src/aux_finer_feed.cpp
-    src/engine_lower_tf.cpp
     src/engine_metrics.cpp
     src/engine_orders.cpp
     src/engine_execution.cpp
@@ -148,12 +148,10 @@ set(PINEFORGE_KERNEL_SOURCES src/array.cpp
     src/save_run.cpp
     src/save_value.cpp
     src/save_ta.cpp
-    src/save_map.cpp
     src/market_driver.cpp
     src/native_execution_consumer.cpp
     src/command_scratch_production.cpp
     src/command_scratch_cache.cpp
-    src/native_calc_plan.cpp
     src/magnifier.cpp
     src/math.cpp
     src/matrix.cpp
@@ -706,3 +704,61 @@ foreach(_pf_flag
         endforeach()
     endif()
 endforeach()
+
+# === Libraries compiled from counts ====================================
+# Only with PINEFORGE_PROFILE (cmake/PineForgeProfile.cmake). Behind each library stand
+# the sources of the program that it is counted with. They lie in this repository and
+# make their own bars.
+include(PineForgeProfile)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    pineforge_profile(pineforge tools/usual_orders.cpp tutorial/macd/generated.cpp)
+else()
+    pineforge_profile(pineforge tools/usual_orders.cpp)
+endif()
+pineforge_profile(pineforge_kernel tools/usual_orders.cpp)
+
+# === The code of a script's drawings ===================================
+# Only the layer for scripts has it. A program that links a library without that
+# layer compiles the code itself (include/pineforge/drawing.hpp).
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    target_compile_definitions(pineforge INTERFACE PINEFORGE_DRAWINGS_IN_LIBRARY=1)
+endif()
+
+# === The functions of a bar side by side ===============================
+# A bar runs through several hundred of the library's functions, 0.7 of its 14 MB of
+# code. Where they stand depends on all other code in the link, and that alone moves
+# a bar's time by 4 to 20 %. src/function_order.txt puts them side by side in a fixed
+# order; scripts/make_function_order.py writes it.
+include(PineForgeFunctionOrder)
+pineforge_function_order("${CMAKE_CURRENT_SOURCE_DIR}/src/function_order.txt" ${PINEFORGE_LIBRARY_TARGETS})
+
+# === Code behind many early returns ====================================
+# GCC guesses how often each part of a function runs. Behind some ten early returns it
+# takes the rest of the function for rare and builds it for size, with slow copies and
+# more calls; a fill passes about thirty of them. This moves the border so far down
+# that only what is marked as rare is built that way. No value changes. Measured on
+# x86-64, so other processors keep what they have. GCC may drop such a parameter with
+# any version, and a name it doesn't know stops the build, so it is asked first.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    set(_pf_flag --param=hot-bb-frequency-fraction=1000000000)
+    check_cxx_compiler_flag(${_pf_flag} PINEFORGE_CXX_KNOWS_RARE_BORDER)
+    if(PINEFORGE_CXX_KNOWS_RARE_BORDER)
+        foreach(_pf_library ${PINEFORGE_LIBRARY_TARGETS})
+            target_compile_options(${_pf_library} PRIVATE $<$<NOT:$<CONFIG:Debug>>:${_pf_flag}>)
+        endforeach()
+    endif()
+endif()
+
+# === Checks that only some systems' compilers add ======================
+# Ubuntu's GCC adds four checks without being asked: a guard word on the stack, probes
+# into large frames, a mark at each function's entry and a length check in copies.
+# Debian's, which builds the released x86-64 library, adds none of them. With this
+# every build has the code that is released. No value changes. If CMAKE_CXX_FLAGS asks
+# for one of the checks, all of them stay as they are.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
+   AND NOT CMAKE_CXX_FLAGS MATCHES "stack-protector|stack-clash|cf-protection|FORTIFY")
+    foreach(_pf_library ${PINEFORGE_LIBRARY_TARGETS})
+        target_compile_options(${_pf_library} PRIVATE
+            "$<$<NOT:$<CONFIG:Debug>>:-fno-stack-protector;-fno-stack-clash-protection;-fcf-protection=none;-U_FORTIFY_SOURCE>")
+    endforeach()
+endif()

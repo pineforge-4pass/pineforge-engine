@@ -14,7 +14,8 @@
 // So do the charts that a run joins from shorter bars, requested bars, the series that a
 // native program declares, and timeframe.change(). Trading on a day off in front of it is
 // part of its day. Hours that let the last bar of a day trade longer do so on such a date,
-// too. The dates and prices are made up.
+// too. Bars that come behind its close, while the usual hours trade, go on with the count.
+// The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -57,6 +58,11 @@ const std::vector<Row> rows{
      {at(7, 1900), at(7, 2100), at(7, 2300), at(8, 100), at(8, 300), at(8, 500), at(8, 700), at(8, 900),
       at(8, 1100), at(8, 1300), at(8, 1500)},
      {at(7, 1900), at(7, 2300), at(8, 300), at(8, 700), at(8, 1100), at(8, 1500)}},
+    {"an early evening", "1800-1600", "1700-1600",
+     {{at(4, 1800), at(5, 1530)}}, {{at(7, 1700), at(8, 1530)}},
+     {at(7, 1700), at(7, 1900), at(7, 2100), at(7, 2300), at(8, 100), at(8, 300), at(8, 500), at(8, 700),
+      at(8, 900), at(8, 1100), at(8, 1300), at(8, 1500)},
+     {at(7, 1700), at(7, 2100), at(8, 100), at(8, 500), at(8, 900), at(8, 1300)}},
     {"a late opening before a break", "0900-1130,1230-1500", "1000-1130,1230-1500",
      {{at(5, 900), at(5, 1100)}, {at(5, 1230), at(5, 1430)}},
      {{at(8, 1000), at(8, 1100)}, {at(8, 1230), at(8, 1430)}},
@@ -401,13 +407,61 @@ bool closing_minute(bool live) {
     }
     return ok;
 }
+
+// A chart of hours. Monday the 8th trades from 10:00 to 13:00, and its bars go on until 16:00.
+class LateBars final : public source::PineStrategyHost {
+public:
+    Table bars, reads;  // Monday's openings, and time_close with and without the chart's timeframe
+
+    LateBars() {
+        set_syminfo_type("stock");
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("0930-1600");
+        add_session_correction(20010108, "1000-1300");
+    }
+
+private:
+    void on_source_bar(const Bar& bar) override {
+        const auto time = bar.timestamp;
+        if (time < at(8, 0) || time >= at(9, 0)) return;
+        const auto& chart = session_timeframe();
+        bars.push_back({time});
+        reads.push_back({time_close(),
+                         pine_time_close(time, chart, "", "", chart, syminfo_.timezone, syminfo_.session)});
+    }
+};
+
+// Each bar closes where the next one opens, also behind the date's own close.
+bool late_bars(bool live) {
+    std::vector<Bar> bars;
+    append(bars, {{at(5, 930), at(5, 1530)}}, 0);
+    const auto history = bars.size();
+    append(bars, {{at(8, 1000), at(8, 1530)}}, 0);
+    append(bars, {{at(9, 930), at(9, 1530)}}, 0);
+
+    LateBars host;
+    const auto told = play(host, bars, history, {Joined, "60", live, false});
+    bool ok = told.error.empty() && told.bars.size() == 6;
+    for (int i = 0; ok && i < 6; ++i) {
+        const auto opens = at(8, 1000 + 100 * i), closes = opens + 60 * minute;
+        ok = told.bars[i] == std::vector<Stamp>{opens} && told.reads[i] == std::vector<Stamp>{closes, closes};
+        if (!ok) std::cerr << "FAIL behind the own close" << (live ? ", live" : "") << ": expected a bar from "
+                           << written(opens) << " to " << written(closes) << ", got one at " << written(told.bars[i])
+                           << " that closes at " << written(told.reads[i]) << '\n';
+    }
+    if (!told.error.empty() || told.bars.size() != 6)
+        std::cerr << "NOT COMPARED behind the own close" << (live ? ", live" : "") << ": expected six bars, got "
+                  << told.bars.size() << ' ' << told.error << '\n';
+    return ok;
+}
 }  // namespace
 
 int main() {
     bool ok = true;
     for (const auto& row : rows) ok &= check(row);
-    for (const auto program : {Requested, Declared})
+    for (const auto program : {Joined, Requested, NativeJoined, Declared})
         for (const bool live : {false, true}) ok &= behind_a_day_off(program, live);
     for (const bool live : {false, true}) ok &= closing_minute(live);
+    for (const bool live : {false, true}) ok &= late_bars(live);
     return ok ? 0 : 1;
 }

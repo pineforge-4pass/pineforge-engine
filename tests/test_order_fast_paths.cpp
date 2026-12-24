@@ -73,6 +73,8 @@ void money() {
                     const auto lot = known.portion(part), counted = unsaid.portion(part);
                     CACHE_CHECK(equal(order::commission_share(known, part), divided(unsaid, part)));
                     CACHE_CHECK(equal(lot.amount, counted.amount) && equal(lot.count, counted.count));
+                    // A fee of zero is its own share, on either side of zero.
+                    if (amount == 0 && std::abs(part) <= 0x1p990) CACHE_CHECK(same(lot.amount, amount));
                 }
             }
         }

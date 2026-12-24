@@ -3,6 +3,9 @@
 // for each of them, however many other groups stand in the book. The order machine alone,
 // with groups of two: "partner" is sent before "first", and the price reaches "first" of
 // group 0 alone. The prices and the units are our own.
+//
+// An order joins the group of its name. The names stand in a table, but for one with a number
+// that has come while the table was empty. So a program with one group at a time never asks it.
 #include "cancel_by_number.hpp"
 
 #include <pineforge/order_machine.hpp>
@@ -215,6 +218,50 @@ void whom_a_cut_leaves_nothing(double side) {
     expect(text, "the units that stay", book.units_of("3"), 1); // 3 - 2
     expect(text, "orders left", book.orders().size(), 2);
 }
+
+// A stop and a target share a group. When both have gone the next two come.
+void one_group_at_a_time() {
+    const char* const text = "one group at a time";
+    Book book(1);
+    TradeWork work;
+    auto* const before = std::exchange(TradeWork::active, &work);
+    for (Ticket name = 1; name <= 10; ++name) {
+        for (const char* const key : {"stop", "target"}) book.wait(key, -5, 1, {Group::Cancel, Name(name)});
+        expect(text, "both in one group", book.orders()[0].team == book.orders()[1].team, true);
+        while (!book.orders().empty()) cancel_by_number(book, {book.orders().front().place});
+        expect(text, "no name is left", book.state().groups.empty(), true);
+    }
+    TradeWork::active = before;
+    expect(text, "names looked for in the table", work.group_names, 0);
+}
+
+// Two numbers, one of them for groups of two kinds, and a text that reads like it. When the
+// first of the four groups has gone, its name begins another one.
+void each_name_finds_its_group(bool restored) {
+    const char* const text = restored ? "four groups, restored" : "four groups";
+    const Group groups[] = {{Group::Cancel, Name(Ticket{1})}, {Group::Cancel, Name(Ticket{2})},
+                            {Group::Reduce, Name(Ticket{1})}, {Group::Cancel, "1"}};
+    Book book(1);
+    const auto send = [&](const char* key) {
+        for (const auto& group : groups) book.wait(key, -5, 1, group);
+    };
+    send("first");
+    if (restored) book.restore(book.state());
+    send("second");
+    const auto team = [&](std::size_t slot) { return book.orders()[slot].team; };
+    std::set<Ticket> teams;
+    for (std::size_t i = 0; i < 4; ++i) {
+        teams.insert(team(i));
+        expect(text, "the group of the second order", team(i + 4), team(i));
+    }
+    expect(text, "groups", teams.size(), 4);
+
+    cancel_by_number(book, {book.orders()[0].place});
+    cancel_by_number(book, {book.orders()[3].place}); // the first and the fifth of eight
+    send("third");
+    expect(text, "a new group", team(6), book.orders()[6].place);
+    for (std::size_t i = 0; i < 3; ++i) expect(text, "the group of the third order", team(i + 7), team(i));
+}
 } // namespace
 
 int main() {
@@ -232,6 +279,8 @@ int main() {
         partner_was_sent_anew(side);
         whom_a_cut_leaves_nothing(side);
     }
+    one_group_at_a_time();
+    for (const bool restored : {false, true}) each_name_finds_its_group(restored);
     std::printf("test_order_machine_group_members: %d failures\n", failures);
     return failures ? 1 : 0;
 }

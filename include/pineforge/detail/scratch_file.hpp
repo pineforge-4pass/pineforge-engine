@@ -250,10 +250,12 @@ public:
     explicit ScratchRun(std::size_t budget, std::string directory = {},
                         std::size_t window_bytes = CacheDefaults::default_spill_bytes,
                         std::shared_ptr<StoreMemory> memory = {},
-                        LiveMemory::Limits living = {})
+                        LiveMemory::Limits living = {},
+                        std::size_t first_bytes = std::numeric_limits<std::size_t>::max())
         : directory_(std::move(directory)), budget_(budget),
           memory_(std::move(memory)), living_(living),
-          slots_(std::min(Frames::maximum, std::min(pool_bytes(), window_bytes) / sizeof(Line))) {}
+          most_slots_(std::min(Frames::maximum, std::min(pool_bytes(), window_bytes) / sizeof(Line))),
+          slots_(std::min(most_slots_, first_bytes / sizeof(Line))) {}
     const std::shared_ptr<StoreMemory>& memory() const noexcept { return memory_; }
     bool limited() const noexcept { return memory_ && memory_->limited(); }
     std::size_t pool_bytes() const noexcept {
@@ -441,7 +443,8 @@ private:
         if (memory_) page_charge_.resize(Store::pages,
             lines_.held * sizeof(Line) + view_bytes_ + split_bytes_);
     }
-    std::size_t slots_;
+    // The pages that the run may have, and those that it takes for now.
+    std::size_t most_slots_, slots_;
     std::size_t view_bytes_ = 0, split_bytes_ = 0;
     std::shared_ptr<WorkFiles> work_files_ = WorkFiles::start();
     Frames lines_;
@@ -453,6 +456,21 @@ private:
         reserve(part, end, [](auto, auto, auto) { return false; });
     }
     void spill();
+    bool grow() noexcept { return std::exchange(slots_, most_slots_) < most_slots_; }
+    // While the run may have more pages, a file that can't be written doesn't end it. It goes
+    // on in memory then, and the answer is false.
+    template<class Write>
+    bool write_or_grow(Write write) {
+        try {
+            write();
+            return true;
+        } catch (const AuxiliaryScratchIoError&) {
+            if (!grow()) throw;
+        } catch (const ReportScratchIoError&) {
+            if (!grow()) throw;
+        }
+        return false;
+    }
     std::size_t line_limit() const noexcept {
         return std::min(slots_, (pool_bytes() - view_bytes_ - split_bytes_) / sizeof(Line));
     }
@@ -536,8 +554,6 @@ public:
         resource_ = resource;
         if (slab_) slab_->reset(resource_);
     }
-    const std::shared_ptr<ScratchSlab>& scratch_owner() const noexcept { return slab_; }
-    ScratchResource scratch_resource() const noexcept { return resource_; }
     // Optional diagnostic identity; set before open(), including lazy opens.
     // Default unknown, retained by clear/reopen and moves; file mode ignores
     // it. ScratchFile remains noncopyable; owners cloning a store reapply it.
@@ -1505,7 +1521,7 @@ inline void ScratchRun::allocate_cache(std::size_t needed) {
             if (available < sizeof(Frames::Piece) + sizeof(Line)) return;
             block->more.reset(new (std::nothrow) Frames::Piece);
             if (!block->more) {
-                slots_ = at;
+                most_slots_ = slots_ = at;
                 return;
             }
             split_bytes_ += sizeof(Frames::Piece);
@@ -1514,7 +1530,7 @@ inline void ScratchRun::allocate_cache(std::size_t needed) {
         const auto count = std::min(line_limit(), end) - at;
         block->data.reset(new (std::nothrow) Line[count]);
         if (!block->data) {
-            slots_ = at;
+            most_slots_ = slots_ = at;
             return;
         }
         block->count = count;
@@ -1895,9 +1911,9 @@ inline void ScratchRun::resize(Part& part, std::uint64_t bytes) {
         if (!bytes) unlink_part(part);
     } else if (bytes > part.size) {
         reserve(part, bytes);
-        if (!file_) {
+        while (!file_) {
             if (stage(part, part.size, nullptr, bytes - part.size)) return;
-            spill();
+            write_or_grow([&] { spill(); });
         }
         zero(part, bytes);
     }
@@ -1908,10 +1924,10 @@ inline void ScratchRun::make_room() {
     if (lines_.used < lines_.held) return;
     // Only external lines may give way before the first successful spill.
     auto victim = lines_.outside.back;
-    if (!victim && !file_) spill();
+    if (!victim && !file_ && !write_or_grow([&] { spill(); })) return make_room();
     const auto local = lines_.recent.back;
     if (file_ && (!victim || (local && lines_.newer(victim, local) == victim))) victim = local;
-    write_back(lines_[victim]);
+    if (!write_or_grow([&] { write_back(lines_[victim]); })) return make_room();
     lines_.erase(victim);
 }
 
@@ -1946,6 +1962,9 @@ inline ScratchRun::Line* ScratchRun::lookup(Part& part, std::uint64_t first,
     }
     ++part.reads;
     part.read_bytes += length;
+    // A report goes over a store five times at most and needs no more pages for it. A run that
+    // goes over one on every bar does.
+    if (part.read_bytes / 8 > part.size) grow();
     line.begin = 0;
     line.last = first + length - 1;
     return &line;
@@ -2048,9 +2067,9 @@ inline void ScratchRun::write_locked(Part& part, std::uint64_t offset,
         }
         store_rows(part);
     }
-    if (!file_) {
+    while (!file_) {
         if (stage(part, offset, data, length)) return;
-        spill();
+        write_or_grow([&] { spill(); });
     }
     const auto first = offset - offset % page_bytes;
     const auto last = end - 1 - (end - 1) % page_bytes;
@@ -2096,8 +2115,11 @@ inline void ScratchRun::write_locked(Part& part, std::uint64_t offset,
         if (tail) store(*tail);
     } else {
         // A direct write retires whole pages. Only the two ends can have
-        // changed bytes that the transfer will not replace.
+        // changed bytes that the transfer will not replace. No page behind
+        // the end of the part is in memory, so nobody looks for one there.
+        const auto held = part.size;
         const auto preserve = [&](std::uint64_t page) {
+            if (page >= held) return;
             if (const auto id = lines_.find(part, page)) {
                 auto& line = lines_[id];
                 if (page + line.begin < offset || line.last >= end) write_back(line);
@@ -2107,7 +2129,7 @@ inline void ScratchRun::write_locked(Part& part, std::uint64_t offset,
         if (end % page_bytes) preserve(last);
         zero(part, offset);
         const auto discard = [&](bool complete) {
-            for (auto page = first; part.cached && page <= last; page += page_bytes) {
+            for (auto page = first; part.cached && page <= last && page < held; page += page_bytes) {
                 const auto id = lines_.find(part, page);
                 if (id && (complete || !lines_[id].changed)) lines_.erase(id);
             }

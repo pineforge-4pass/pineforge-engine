@@ -1,7 +1,7 @@
 // When does an exit that has lost units get them back? The rules stand in
 // docs/order-machine.md, "Units of an exit, and the look at a lot's exits". The first
-// row, "beside the old record" and "after a refused turn" have the shape of programs
-// recorded on TradingView, with prices and sizes of our own.
+// row, "beside the old record" and the last three have the shape of programs recorded on
+// TradingView, with prices and sizes of our own.
 #include <pineforge/order_money.hpp>
 
 #include "order_words.hpp"
@@ -160,26 +160,61 @@ void beside_the_old_record(Position& p) {
 }
 
 // J takes the ten units of L. X gets the five that are left then, those of M, and J takes
-// them, too. S sells five and leaves X nothing. The better price of X's trail is a look that
-// finds no unit left, and a grant of nothing leaves nothing on record. So in the next
-// calculation, with ten units held, the same call gives X its five.
-void made_without_units(Position& p) {
-    const auto call = [&] {
-        p.exit("X", QuantityIntent::units(5),
-               {{Price::Stop, p.at(-4)}, {Price::Trail, p.at(-9), false, 20}});
-    };
-    p.m.order({"M", "M"}, p.with(), 5);
-    CHECK(p.m.jump(100).size() == 1 && p.m.held() == p.d * (10 + 5));
-    p.m.start();
-    p.take(10, 1, 50);
-    call();
-    p.take(5, 1, 50);
-    p.m.order({"S", "S", 0, 0, From::NextPoint, pair}, p.against(), 5, {Price::Limit, p.at(4)});
-    CHECK(p.m.point(p.at(4)).size() == 1 && p.m.held() == p.d * (10 + 5 - 5));
-    p.m.start();
-    call();
-    const auto fills = p.m.point(p.at(-4));
-    CHECK(fills.size() == 1 && fills[0].terms.key == "X" && fills[0].steps == 5);
+// them, too. S sells five and leaves X nothing. A better price of X's trail finds no unit left
+// and moves no order, so it changes nothing, also where it comes before S and X still has its
+// five. They stay on record: with ten units held the same call leaves X at nothing.
+void nothing_left_for_a_better_price(Position& p) {
+    for (const bool before : {false, true}) {
+        Position q(p.d, p.fifo);
+        const auto call = [&] {
+            q.exit("X", QuantityIntent::units(5),
+                   {{Price::Stop, q.at(-4)}, {Price::Trail, q.at(-9), false, 20}});
+        };
+        q.m.order({"M", "M"}, q.with(), 5);
+        CHECK(q.m.jump(100).size() == 1 && q.m.held() == q.d * (10 + 5));
+        q.m.start();
+        q.take(10, 1, 50);
+        call();
+        q.take(5, 1, 50);
+        q.m.order({"S", "S", 0, 0, From::NextPoint, pair}, q.against(), 5, {Price::Limit, q.at(4)});
+        if (before) CHECK(q.m.point(q.at(3)).empty() && q.m.lots().at(0).exits.at(0).work.at(0).steps == 5);
+        CHECK(q.m.point(q.at(4)).size() == 1 && q.m.held() == q.d * (10 + 5 - 5));
+        q.m.start();
+        call();
+        // expectation corrected: five units -> none, because a better price without a grant leaves
+        // the five on record.
+        CHECK(q.m.point(q.at(-4)).empty());
+    }
+}
+
+// X asks for five and gets the four that are left, those of M. J takes these, too, and S
+// sells four and leaves X nothing. The look behind S's own fill finds nothing left, and that
+// ends the memory of the last call. So X called for four gets them, with or without the look
+// that K's sale brings.
+void nothing_left_behind_a_sale(Position& p) {
+    for (const bool other : {false, true}) {
+        Position q(p.d, p.fifo);
+        const auto call = [&](double units) {
+            q.exit("X", QuantityIntent::units(units), {{Price::Stop, q.at(-4)}});
+        };
+        q.m.order({"M", "M"}, q.with(), 4);
+        CHECK(q.m.jump(100).size() == 1 && q.m.held() == q.d * (10 + 4));
+        q.m.start();
+        q.take(10, 1, 50);
+        call(5);
+        q.take(4, 1, 50);
+        q.m.order({"S", "S", 0, 0, From::NextPoint, pair}, q.against(), 4, {Price::Limit, q.at(2)});
+        if (other) q.m.order({"K", "K"}, q.against(), 1, {Price::Limit, q.at(3)});
+        CHECK(q.m.point(q.at(2)).size() == 1);
+        CHECK(q.m.point(q.at(3)).size() == std::size_t(other));
+        CHECK(q.m.held() == q.d * (10 + 4 - 4 - other));
+        q.m.start();
+        call(4);
+        // expectation corrected without K: none -> four units, because the look behind the fill that
+        // has emptied X counts like any other.
+        const auto fills = q.m.point(q.at(-4));
+        CHECK(fills.size() == 1 && fills[0].terms.key == "X" && fills[0].steps == 4);
+    }
 }
 
 // T would turn the position. The account refuses it at the open, but what T took out of
@@ -223,7 +258,8 @@ int main() {
         {"same call, nothing left", same_call_at_zero},
         {"share of a smaller lot, got all", share_that_got_all},
         {"beside the old record", beside_the_old_record},
-        {"made without units", made_without_units},
+        {"nothing left for a better price", nothing_left_for_a_better_price},
+        {"nothing left behind a sale", nothing_left_behind_a_sale},
         {"after a refused turn", after_a_refused_turn},
     };
     bool good = true;

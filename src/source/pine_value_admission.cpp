@@ -38,13 +38,15 @@ bool valid_utf8(std::string_view text) noexcept {
     return true;
 }
 
+} // namespace
+
 void admit_text(const std::string& text, const char* field) {
     // Plain letters hold nothing of what is refused here.
     if (std::all_of(text.begin(), text.end(),
                     [](unsigned char letter) { return letter >= 0x20 && letter < 0x80; })) return;
     admit_comment(text, field);
-    // IDs, entry selectors and OCA names feed separator-delimited adapter
-    // keys. Inspect the entire string, including bytes after an embedded NUL.
+    // IDs, entry selectors and OCA names take neither a NUL nor a unit separator.
+    // Inspect the entire string, including bytes after an embedded NUL.
     if (text.find('\x1f') != std::string::npos || text.find('\0') != std::string::npos) {
         const std::string_view name(field);
         const auto dot = name.find('.');
@@ -56,8 +58,6 @@ void admit_text(const std::string& text, const char* field) {
             "strategy identifiers cannot contain NUL or unit separator");
     }
 }
-
-} // namespace
 
 void admit_comment(const std::string& text, const char* field) {
     if (!valid_utf8(text))

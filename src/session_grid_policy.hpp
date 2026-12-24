@@ -211,6 +211,33 @@ inline std::optional<std::tuple<std::int64_t, std::int64_t, std::int64_t>> count
     return result;
 }
 
+struct HoursCell {
+    std::int64_t ordinal = 0;
+    std::int64_t open = 0;
+    std::int64_t end = 0;
+    std::int64_t point = 0;  // the time that it was counted with
+
+    // Whether the cell reaches its group's close, and so runs on through the extension.
+    bool closes(std::int64_t close) const { return point < close && end >= close; }
+};
+
+// The cell of a day's hours that holds `ms`: one rule for the two readers of intraday bars,
+// the native calendar's and the timeframe one. The group opens at `start` and trades to
+// `close`; its extension ends at `extended`, which is `close` without one. A time inside the
+// extension is counted in front of the close, and no cell opens before its group. Where a
+// cell that does not close the group ends is for its reader to say.
+template<class Wall>
+inline std::optional<HoursCell> hours_cell(
+        const native_calendar::SessionCalendar* cal, const Grid& group, std::int64_t origin,
+        std::int64_t start, std::int64_t close, std::int64_t extended, std::int64_t ms,
+        std::int64_t width, Wall wall) {
+    const auto point = ms >= close && ms < extended ? close - 1 : ms;
+    const auto cell = counted_cell(cal, group, origin, point, width, wall);
+    if (!cell) return std::nullopt;
+    const auto [ordinal, open, end] = *cell;
+    return HoursCell{ordinal, std::max(open, start), end, point};
+}
+
 inline bool has_restart(const native_calendar::SessionCalendar& cal) {
     for (const auto& w : cal.windows())
         if (w.separator_before() && !w.joins_previous()) return true;

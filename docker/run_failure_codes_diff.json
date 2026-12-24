@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "2a998dc5d5920c24cc424da772b75e13770cdc9be8fd9449e5f9e2168f5b4994"
+    "catalogSha256": "4ffd1bded331a928e58756054211bb143fd4a9ede75f40e53f798f64e6196363"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -91,6 +91,36 @@
             "requires_xloc_bar_index",
             "unparseable",
             "must_not_exceed_100"
+          ]
+        },
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "line.get_price requires xloc.bar_index",
+            "pivot point levels: the Woodie type has no developing levels (a Woodie period's levels need the open of the period after it)",
+            "pivot point levels: unknown type '{name}'",
+            "stoi",
+            "{bar_prefix}Invalid value of the 'factor' argument ({factor}) in the 'supertrend' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{function}' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument in the '{function}' function. It must not be na",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{caller}'->'{function}' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{function}' function. It must be greater than 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument in the '{caller}'->'{function}' function. It must not be na"
+          ],
+          "after": [
+            "line.get_price requires xloc.bar_index",
+            "pivot point levels: the Woodie type has no developing levels (a Woodie period's levels need the open of the period after it)",
+            "pivot point levels: the {type} type needs the opening prices; call pivot_point_levels(method, open, high, low, close, next_open) or use ta::PivotPointLevels",
+            "pivot point levels: unknown type '{name}'",
+            "stoi",
+            "{bar_prefix}Invalid value of the 'factor' argument ({factor}) in the 'supertrend' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{function}' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument in the '{function}' function. It must not be na",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{caller}'->'{function}' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{function}' function. It must be greater than 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument in the '{caller}'->'{function}' function. It must not be na"
           ]
         }
       ]
@@ -831,6 +861,7 @@
             "native duplicate overlapping input slot",
             "native input is not aligned",
             "native stream cannot mix confirmed bars and ticks",
+            "native stream has a bar outside the trading hours",
             "native stream has an in-session gap",
             "native stream warmup requires at least one bar",
             "native stream_push_bar requires realtime",

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // One rule stands in two places, and this test holds them equal: change them together.
 //   NativeOrderLink::Visit::has_turn() and halts_at(), src/native_order_link.cpp: a program
-//   OrderLink::Run::Requests::takes() and halts_at(), src/source/order_link_requests.cpp: a host
-//   that sends its orders beside a script
+//   OrderLink::Run::Requests::takes(), halts_at() and meet_lots(), src/source/order_link_requests.cpp:
+//   a host that sends its orders beside a script
 // The rule: an order at a price that is sent on a stretch of the way has not seen the price there,
 // and neither has a child that says so of the fill that arms it. On the rest of that stretch it has
-// its turn only where the way comes to its level. From the next point of the bar on it is an order
-// like any other.
+// its turn only where the way comes to its level, and the limit behind a stop only where the way comes
+// to that one, too. From the next point of the bar on it is an order like any other. A trail without a
+// start begins with the price there.
 //
 // Derived from that rule, not measured. Bar 1 goes from 110 to 116, down to 100 and up to 108. The
 // entry `a` trades on the way up at 112 or on the way down at 106, and then `own` sells one of its
@@ -47,6 +48,12 @@ const Row rows[] = {
     {"down, a limit behind", down, no::Limit{107}, 107},
     {"down, a stop at the place itself", down, no::Stop{106}, 100},
     {"down, a limit at the place itself", down, no::Limit{106}, 106},
+    // The stops are met at 104, and at 111 on the next stretch.
+    {"down, a stop-limit whose limit lies ahead", down, no::StopLimit{104, 102}, 102},
+    {"down, a stop-limit whose limit lies behind the corner", down, no::StopLimit{104, 98}, 100},
+    {"up, a stop-limit behind", up, no::StopLimit{111, 109}, 111},
+    {"down, a trail", down, no::Trail{1, std::nullopt}, 105},
+    {"down, a trail without a distance", down, no::Trail{0, std::nullopt}, 106},
 };
 
 template<class Engine>

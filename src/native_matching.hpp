@@ -184,7 +184,7 @@ inline double grid_region_threshold(
 // --- What an activation reports ---------------------------------------------
 // Whether a level is reached is asked once, by the order machine. The journal
 // writes the print of that answer.
-
+//
 // The quantized print of a reached activation. On a crossing (the print is
 // the level) it is the level's own ladder point: the level when it is one,
 // else the enclosing tick on the region's side, which is where a quantized
@@ -326,6 +326,24 @@ inline bool closes_only(const native_order::Request& request) noexcept {
     return closes_only(request.intent)
         || (std::holds_alternative<native_order::Transact>(request.intent)
             && std::holds_alternative<native_order::Trail>(request.trigger));
+}
+
+// Is this order in no group, no child and no close of named openings, alone in its batch and
+// without a rank?
+inline bool alone_in_queue(const native_order::Request& request) noexcept {
+    const auto& rank = request.fill_priority;
+    return std::holds_alternative<native_order::Independent>(request.owner)
+        && std::holds_alternative<native_order::NoGroup>(request.group)
+        && !(request.batch | rank.open | rank.path);
+}
+
+// Such an order at market: a trade in units of its own, or a close of so many units or of
+// everything.
+inline bool alone_at_market(const native_order::Request& request) noexcept {
+    return std::holds_alternative<native_order::Market>(request.trigger) && alone_in_queue(request)
+        && std::holds_alternative<native_order::Absolute>(request.anchor)
+        && (std::holds_alternative<native_order::Flatten>(request.intent)
+            || named_units(request.intent));
 }
 
 // The order_trait bits of an order, for the row that its definition is written into.

@@ -116,13 +116,13 @@ void check_multiple(double side, double capital, double multiple, double expecte
 }
 
 // "At most what is held" (the page sentence above): a call for everything takes all of it, in a
-// very large position too. There money of ten digits takes 3230000000.0005 units as
-// 3230000000.0004997. A call for no more than those would leave less than one step, and no later
+// very large position too. There money of ten digits takes 4150000000.0018 units as
+// 4150000000.0017996. A call for no more than those would leave less than one step, and no later
 // call could sell that.
 //
 // 60 a unit carry the opening at 100 on half margin. At the next price 70 a unit are lost.
 void check_everything(double side, bool ten_digits) {
-    constexpr double units = 3'230'000'000.0005;
+    constexpr double units = 4'150'000'000.0018;
     auto s = spec("everything-held");
     s.initial_capital = 60 * units;
     s.quantity_grid = 0.0001;

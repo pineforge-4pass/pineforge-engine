@@ -81,8 +81,12 @@ void print_offset(const char* name, const Object& object, Pointer member) {
 // consumer stores how far a run has come on its calendar (tests/stream_engine_layout_pins.inc).
 // expectation corrected: 34 -> 35, because the consumer loses the switch between two forms of a
 // journal step and a list nobody filled (tests/stream_engine_layout_pins.inc).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 35u,
-              "the 2.0.0 engine and consumer layouts require layout stamp 35");
+// expectation corrected: 35 -> 36, because the strategy host is made of a handle and nine parts
+// and has no class below it (tests/stream_engine_layout_pins.inc).
+// expectation corrected: 36 -> 37, because the consumer keeps the rows that a joined chart reads where
+// others lie outside the hours (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 37u,
+              "the 2.0.0 engine and consumer layouts require layout stamp 37");
 
 bool pin(const char* name, std::size_t actual, std::size_t expected) {
     if (actual == expected)
@@ -125,8 +129,10 @@ int main() {
     // StreamCalculationSchedule base any more, and so not its pointer.
     // expectation corrected: 7616 -> 7552, because BacktestEngine loses four
     // members nobody read, 64 B of its size.
+    // expectation corrected: 7552 -> 6200, because the engine ahead of adapter_ is
+    // 6176 B now: more members have left it, and it is made of nine parts.
     pins_hold &= pin("PineStrategyHost::adapter_",
-                     member_offset(host, access(HostAdapter{})), 7552);
+                     member_offset(host, access(HostAdapter{})), 6200);
     return pins_hold ? 0 : 1;
 #else
     // tests/CMakeLists.txt registers the row on Linux x86_64 only. A build for

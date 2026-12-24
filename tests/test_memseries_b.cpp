@@ -89,41 +89,47 @@ int requested(int i, bool again, int length) {
     return i > length + 6 || (i == length && again) ? length - 2 : length;
 }
 
-// The pointer API must still export all ranks, including tied zeros and
-// missing values. With caching off, only that vector may remain resident.
-bool vector_export() {
+// The view must show all ranks in their order, including tied zeros and
+// missing values. With caching off, none of them may remain resident.
+bool ranks_in_order() {
     WindowCacheScope scope({0});
     ta::PercentileWindow ranks(4);
     const auto missing = na<double>();
     const auto infinity = std::numeric_limits<double>::infinity();
-    const auto matches = [](const std::vector<double>* values, std::initializer_list<double> expected) {
-        return values && values->size() == expected.size() &&
-               std::memcmp(values->data(), expected.begin(), expected.size() * sizeof(double)) == 0;
+    const auto matches = [](const ta::PercentileWindow::RankedView& view,
+                            std::initializer_list<double> expected) {
+        if (view.size() != expected.size()) return false;
+        std::size_t i = 0;
+        for (const double value : expected) {
+            const double held = view[i++];
+            if (std::memcmp(&held, &value, sizeof(double)) != 0) return false;
+        }
+        return true;
     };
     // expectation corrected: separated zeros -> adjacent zeros, because the
     // first equal rank puts the arriving zero on the near side of the gap.
-    if (ranks.repush(-0.0) || ranks.push(missing) || ranks.push(0.0) ||
-        !matches(ranks.push(1), {-0.0, 0.0, missing, 1}) ||
-        !matches(ranks.push(-1), {-1, 0.0, missing, 1}) ||
-        !matches(ranks.repush(infinity), {0.0, missing, 1, infinity}) ||
-        !matches(ranks.repush(-infinity), {-infinity, 0.0, missing, 1})) {
-        std::fprintf(stderr, "FAIL percentile vector: warmup or replacement order\n");
+    if (ranks.repush_paged(-0.0).size() || ranks.push_paged(missing).size() || ranks.push_paged(0.0).size() ||
+        !matches(ranks.push_paged(1), {-0.0, 0.0, missing, 1}) ||
+        !matches(ranks.push_paged(-1), {-1, 0.0, missing, 1}) ||
+        !matches(ranks.repush_paged(infinity), {0.0, missing, 1, infinity}) ||
+        !matches(ranks.repush_paged(-infinity), {-infinity, 0.0, missing, 1})) {
+        std::fprintf(stderr, "FAIL percentile ranks: warmup or replacement order\n");
         return false;
     }
-    const auto* result = ranks.push(-0.0);
+    const auto result = ranks.push_paged(-0.0);
     if (!matches(result, {-infinity, 0.0, -0.0, 1})) {
-        std::fprintf(stderr, "FAIL percentile vector: eviction or signed zero order\n");
+        std::fprintf(stderr, "FAIL percentile ranks: eviction or signed zero order\n");
         return false;
     }
     OwnedStorage storage;
     ranks.observe_owned_storage(storage);
     const auto usage = storage.usage();
     if (!usage.complete()) {
-        std::fprintf(stderr, "NOT COMPARED percentile vector: complete=0 expected=1\n");
+        std::fprintf(stderr, "NOT COMPARED percentile ranks: complete=0 expected=1\n");
         return false;
     }
-    if (!usage.backing_bytes || usage.resident_payload_bytes != result->capacity() * sizeof(double)) {
-        std::fprintf(stderr, "FAIL percentile vector: expected only the export in memory\n");
+    if (!usage.backing_bytes || usage.resident_payload_bytes) {
+        std::fprintf(stderr, "FAIL percentile ranks: expected nothing in memory\n");
         return false;
     }
     auto copy = construct(CacheDefaults::ta_default_pages, fixed<ta::PercentileWindow>, 64);
@@ -136,9 +142,9 @@ bool vector_export() {
         return false;
     }
     if (copied.resident_payload_bytes || !copied.backing_bytes ||
-        !matches(copy.repush(missing), {-infinity, 0.0, 1, missing}) ||
+        !matches(copy.repush_paged(missing), {-infinity, 0.0, 1, missing}) ||
         !matches(result, {-infinity, 0.0, -0.0, 1})) {
-        std::fprintf(stderr, "FAIL percentile copy: retained export or shared replacement\n");
+        std::fprintf(stderr, "FAIL percentile copy: ranks in memory or shared replacement\n");
         return false;
     }
     return true;
@@ -198,6 +204,6 @@ int main() {
         });
     // 612: the shared positional lag, including the missing position.
     ok &= compare("positional_lag", 1, fixed<source::PineMom>, unary);
-    ok &= vector_export();
+    ok &= ranks_in_order();
     return ok ? 0 : 1;
 }

@@ -683,29 +683,36 @@ void lower_feed_start(const char* tf, Time step, Time start) {
 }
 
 // A short input group before the chart must not consume the first
-// children of the next full group. Only the chart's three bars publish.
-void grouped_intrabar_history() {
+// children of the next full group. Only the bars that end in the chart's
+// one bar publish, also one that begins before it.
+// expectation corrected: 5 five-minute bars, the first at 00:05 -> 6, the first
+// at 00:00, because a requested bar counts however many input bars it has
+// (docs/pages/mtf.md, "Length of the array"), and TradingView dates it by the
+// grid, not by its first trade (feed_reset_current in src/timeframe.cpp).
+void grouped_intrabar_history(const char* tf, int groups, int shown, Time first_shown) {
     struct Arrays final : Reader {
+        explicit Arrays(const char* asked) : requested(asked) {}
+        const char* requested;
         std::vector<Time> history, visible;
         void configure_security_evaluators() override {
-            register_security_lower_tf_eval(0, "5", input_tf_);
+            register_security_lower_tf_eval(0, requested, input_tf_);
         }
         void evaluate_security(int id, const Bar& bar, bool publish) override {
             if (current_request_delivery(id).actual_complete) history.push_back(bar.timestamp);
             if (publish) visible.push_back(bar.timestamp);
         }
         void on_source_bar(const Bar& b) override { stamps.push_back(b.timestamp); }
-    } h;
-    const std::string row = "grouped intrabar history";
+    } h(tf);
+    const auto row = std::string("grouped intrabar history of ") + tf;
     const Bars chart{candle(april + 15 * minute, 12)};
     Bars feed;
     for (int i = 2; i < 30; ++i) feed.push_back(candle(april + i * minute, 20 + i));
     if (!h.installed(row, h.set_aux_security_feed(feed.data(), static_cast<int>(feed.size()), "1"))
         || !h.read(row, chart, "15")) return;
-    expect(row, "complete groups", h.history.size(), 5);
-    expect(row, "visible groups", h.visible.size(), 3);
-    if (!h.history.empty()) expect(row, "first complete group", h.history.front(), april + 5 * minute);
-    if (!h.visible.empty()) expect(row, "first array group", h.visible.front(), chart.front().timestamp);
+    expect(row, "complete groups", h.history.size(), groups);
+    expect(row, "visible groups", h.visible.size(), shown);
+    if (!h.history.empty()) expect(row, "first complete group", h.history.front(), april);
+    if (!h.visible.empty()) expect(row, "first array group", h.visible.front(), first_shown);
 }
 
 // A complete requested hour before the chart belongs to history. The
@@ -792,7 +799,9 @@ int main() {
         lower_feed_start("5S", 5'000, start);
         lower_feed_start("5", 5 * minute, start);
     }
-    grouped_intrabar_history();
+    // The chart bar goes from minute 15 to 30. Sevens end at 7 and 14, then at 21 and 28.
+    grouped_intrabar_history("5", 6, 3, april + 15 * minute);
+    grouped_intrabar_history("7", 4, 2, april + 14 * minute);
     prior_official_hours();
     stated_start(false);
     stated_start(true);

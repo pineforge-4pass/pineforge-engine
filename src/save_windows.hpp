@@ -23,6 +23,7 @@ PF_SAVED_NOT(Windows, provenance, "empty between two inputs; a run with one is r
 PF_SAVED_NOT(Windows, drivers, "a run that keeps its whole journal is refused");
 PF_SAVED_NOT(Windows, accounts, "a run that keeps its whole journal is refused");
 PF_SAVED_NOT(Windows, due, "of orders that a program sends; a run with these is refused");
+PF_SAVED_NOT(Windows, group_due, "of orders that a program sends; a run with these is refused");
 PF_SAVED_NOT(Windows, seeds, "of orders that a program sends; a run with these is refused");
 PF_SAVED_NOT(Windows, projection, "a program with series of other timeframes is refused");
 PF_SAVED_NOT(Windows, projection_tail, "a program with series of other timeframes is refused");

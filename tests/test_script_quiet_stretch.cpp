@@ -95,6 +95,7 @@ struct Case {
     rlim_t room = 0;    // it writes its report to a file as it goes on, of at most so many bytes
     bool plots = false; // a plot and a mark of it are recorded
     int opens = 0;      // a selected window opens ahead of this bar
+    bool leave = false; // its closed trades leave the memory once they stand in the file
 };
 
 // A report file grows by so many bytes at a time.
@@ -237,6 +238,7 @@ struct Script final : source::PineStrategyHost {
 
     int together = 0;
     bool last_together = false;
+    std::size_t gone = 0; // so many of its closed trades have left the memory
     std::vector<std::vector<std::uint64_t>> seen, told;
 
 private:
@@ -252,6 +254,7 @@ private:
         now(open_trade_profit(0), open_trade_profit_percent(0), open_trade_size(0),
             open_trade_commission(0), open_trade_entry_price(0), open_trade_entry_time(0),
             open_trade_entry_bar_index(0));
+        now(gone = trades_.base());
         seen.push_back(std::move(now.list));
     }
 
@@ -342,7 +345,7 @@ void compare(const Case& of, int every) {
     const auto run = [&](Script& one, const acceptance_sink::File& into) {
         std::optional<cr150_w1::FileSizeLimit> limit;
         if (of.room) {
-            into.install(one, false);
+            into.install(one, of.leave);
             limit.emplace(of.room);
         }
         if (of.opens) {
@@ -367,6 +370,8 @@ void compare(const Case& of, int every) {
                 script.trade_count());
     if (of.rests && 2 * script.together < count) fail(of, every, "most bars went the ordinary way", 0);
     if (of.orders == &Script::trades && !script.trade_count()) fail(of, every, "nothing was traded", 0);
+    if (of.leave && of.orders == &Script::trades && !script.gone)
+        fail(of, every, "no closed trade left the memory", 0);
     // Else this looks at nothing.
     if (of.room == one_window && (script.seen.size() == bars.size() || !script.last_together))
         fail(of, every, "its file wasn't full in the middle of quiet bars", script.seen.size());
@@ -385,6 +390,13 @@ void run_all() {
     on_fills.calc_on_order_fills = true;
     with_fees.commission_value = .05;
     with_fees.slippage = 1;
+    // The same for a script that never reads its closed trades by their number: at every bar the
+    // run asks whether some of them may go into the file.
+    const auto leaves = [](Case of) {
+        of.leave = true;
+        if (!of.room) of.room = plenty;
+        return of;
+    };
     const std::vector<Case> cases{
         {"nothing", &Script::nothing, &minutes},
         {"holds", &Script::holds, &minutes, with_fees},
@@ -394,6 +406,9 @@ void run_all() {
         {"trades", &Script::trades, &minutes, with_fees},
         {"straddles", &Script::straddles, &minutes},
         {"trades at the close", &Script::trades, &minutes, on_close},
+        // An order of its own waits for each round on the close.
+        {"moves its exit at the close", &Script::moves_its_exit, &minutes, on_close},
+        {"straddles at the close", &Script::straddles, &minutes, on_close},
         {"calculates behind fills", &Script::trades, &minutes, on_fills},
         {"turns to its fills", &Script::turns_to_its_fills, &minutes},
         {"within a limit", &Script::trades_within_a_limit, &minutes, with_fees},
@@ -408,9 +423,17 @@ void run_all() {
         {"into a file", &Script::trades, &minutes, with_fees, true, false, false, plenty},
         {"into a file that is full", &Script::holds, &many, plain, true, false, false, one_window},
         {"with its plots", &Script::trades, &minutes, with_fees, true, false, false, plenty, true},
+        leaves({"its trades leave", &Script::trades, &minutes, with_fees}),
+        leaves({"its trades leave at the close", &Script::trades, &minutes, on_close}),
+        leaves({"its trades leave behind fills", &Script::trades, &minutes, on_fills}),
+        leaves({"its trades leave in hours", &Script::trades, &listed, with_fees, true, true}),
+        leaves({"its trades leave, plots", &Script::trades, &minutes, with_fees, true, false, false, plenty, true}),
+        leaves({"its trades leave, a full file", &Script::holds, &many, plain, true, false, false, one_window}),
         // Most of its bars lie in the window, and most ahead of it.
         {"in a window", &Script::trades, &minutes, with_fees, true, false, false, 0, false, 200},
         {"in a late window, into a file", &Script::trades, &minutes, with_fees, true, false, false, plenty, false, 500},
+        {"in a late window at the close", &Script::trades, &minutes, on_close, true, false, false, 0, false, 500},
+        leaves({"its trades leave a window", &Script::trades, &minutes, with_fees, true, false, false, 0, false, 200}),
     };
     for (const auto& of : cases)
         for (const int every : {0, 2, 3, 7, 50}) compare(of, every);

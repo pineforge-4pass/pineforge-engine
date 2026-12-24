@@ -218,8 +218,8 @@ void kernel_half_up_boundary_matches_its_rounding() {
 void kernel_index_is_exact_on_the_ladder() {
     scenario = "G2 exact ladder index";
     struct Ladder { double tick; int decimals; long first_failure_before; };
-    // first_failure_before: the first k the nanotick guard misindexed on the
-    // lane base, from the lane's measurement harness (both spellings, k to 2^26).
+    // first_failure_before: the first k the nanotick guard misindexed before,
+    // from a measurement of both spellings, k to 2^26.
     const Ladder ladders[] = {
         {0.01, 2, 22653211L}, {0.25, 2, -1L}, {0.03125, 5, -1L},
         {1e-5, 5, 16782232L}, {1e-8, 8, 23955506L},

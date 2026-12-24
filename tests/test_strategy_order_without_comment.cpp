@@ -283,7 +283,11 @@ constexpr std::int64_t kWindowMinute = 60000LL;
 // expectation corrected: 0xe4325fa53fcb4269 -> 0xb50e2f4f592fc7b8, because
 // the state folds the order machine's working order and no longer the empty
 // adapter tables; no order has traded here and no amount moves.
-constexpr std::uint64_t kRetainedStateHash = 0xb9b49e3df996ce67ULL;
+// expectation corrected: kRetainedStateHash 0xb9b49e3df996ce67ULL -> 0xa0d89a6ed516cd46ULL, because
+// a script's settings, account, orders and used bars are folded in another form
+// (docs/pages/abi-stability.md, "Broker v22, consumer v14"). No order has traded here and no amount
+// moves.
+constexpr std::uint64_t kRetainedStateHash = 0xa0d89a6ed516cd46ULL;
 
 std::vector<Bar> flat_bars(int count) {
     std::vector<Bar> bars;

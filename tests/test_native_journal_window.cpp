@@ -228,11 +228,13 @@ struct Driven {
     }
 };
 
-bool same_receipts(const std::vector<no::CohortReceipt>& a, const std::vector<no::CohortReceipt>& b) {
-    if (a.size() != b.size()) return false;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        if (a[i].operation != b[i].operation || a[i].status != b[i].status
-            || a[i].cohort != b[i].cohort || a[i].origin != b[i].origin) {
+bool same_receipts(const no::WorkingRequestCore& core, const std::vector<no::CohortReceipt>& b) {
+    const auto view = core.cohort_receipt_view();
+    if (view.size() != b.size()) return false;
+    for (std::size_t i = 0; i < b.size(); ++i) {
+        const auto a = view[i];
+        if (a.operation != b[i].operation || a.status != b[i].status
+            || a.cohort != b[i].cohort || a.origin != b[i].origin) {
             return false;
         }
     }
@@ -381,20 +383,18 @@ void the_chain_index_answers_what_the_journal_did(uint64_t seed) {
     CHECK(windowed.core.history_base() == full.core.history().size());
     CHECK(full.core.history_base() == 0);
     // Both cores answered every cohort command as the journal oracle did.
-    CHECK(same_receipts(full.core.cohort_receipts(), expected));
-    CHECK(same_receipts(windowed.core.cohort_receipts(), expected));
+    CHECK(same_receipts(full.core, expected));
+    CHECK(same_receipts(windowed.core, expected));
     CHECK(full.contains == expected_contains);
     CHECK(windowed.contains == expected_contains);
-    CHECK(full.core.cohorts().size() == windowed.core.cohorts().size());
-    for (std::size_t i = 0; i < full.core.cohorts().size(); ++i) {
-        const auto& a = full.core.cohorts()[i];
-        const auto& b = windowed.core.cohorts()[i];
-        CHECK(a.handle == b.handle && a.origins == b.origins);
-        auto want = rosters[a.handle.value];
+    CHECK(full.core.cohort_lookup().size() == windowed.core.cohort_lookup().size());
+    for (const auto& row : full.core.cohort_lookup()) {
+        auto want = rosters[row.handle.value];
         std::sort(want.begin(), want.end(), [](const no::RequestHandle& x, const no::RequestHandle& y) {
             return x.incarnation < y.incarnation;
         });
-        CHECK(a.origins == want);
+        CHECK(row.origins == want);
+        CHECK(windowed.core.cohort_origins(row.handle) == want);
     }
     // The live tables agree definition for definition, root included.
     CHECK(full.core.live().size() == windowed.core.live().size());
@@ -448,7 +448,7 @@ double chain_queries_seconds(int chain, int queries) {
         found += core.cohort_contains(cohort, members[rng.below(members.size())]) ? 1 : 0;
     }
     const double seconds = static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
-    CHECK(core.cohort_receipts().back().status == no::CohortReceiptStatus::Applied);
+    CHECK(core.cohort_receipt_view().back().status == no::CohortReceiptStatus::Applied);
     CHECK(found == static_cast<std::size_t>(queries));
     return seconds;
 }
@@ -505,15 +505,13 @@ no::EvaluationContext evaluation_at(uint64_t point) {
 
 // Fill `target` for `units` at 100, as the consumer would, with committed facts.
 no::EventId fill(no::WorkingRequestCore& core, uint64_t& ord, const no::RunIdentity& run,
-                 const no::RequestHandle& target, double units, uint64_t point,
-                 const no::PositionIdentity& before) {
+                 const no::RequestHandle& target, double units, uint64_t point) {
     no::ExecutionProposal proposal;
     proposal.cursor.point.ordinal = point;
     proposal.cursor.point.effective_time_ms = 1000;
     proposal.raw_price = 100;
     proposal.resolved_price = 100;
     proposal.physical_action = no::Transact{units};
-    proposal.pre_fill = before;
     proposal.inspected_opened_units = units;
     proposal.inspected_current_ticket = 1;
     no::CommittedExecutionFacts facts;
@@ -549,7 +547,7 @@ std::vector<std::string> drive_group_book(bool retire) {
     auto filler_req = limit(2, 60, "F10");
     filler_req.group = no::Member{7, 1, no::GroupEffect::Reduce};
     book.filler = *core.submit(filler_req, 0, book.inc, book.ord).handle;
-    book.cause = fill(core, book.ord, run, book.filler, 2, 20, no::PositionFlat{});
+    book.cause = fill(core, book.ord, run, book.filler, 2, 20);
     for (const auto& recipient : {book.first, book.second}) {
         const auto effect = core.apply_group_effect(book.cause, recipient, book.ord);
         CHECK(std::holds_alternative<no::Installed>(effect));
@@ -575,8 +573,7 @@ std::vector<std::string> drive_group_book(bool retire) {
         CHECK(core.group_effect_receipt_count() == 2);
     }
     // Resolve both orders from the parent's actual fill after retirement.
-    const auto parent_fill = fill(core, book.ord, run, book.parent, 5, 30,
-                                  no::PositionNonflat{1, no::Side::Long});
+    const auto parent_fill = fill(core, book.ord, run, book.parent, 5, 30);
     const auto* opened = std::get_if<no::ExecutionAppliedEvent>(core.event_at(parent_fill));
     CHECK(opened && opened->handle() == book.parent && opened->opened_units == 5);
     no::TermsResolvedInput input;

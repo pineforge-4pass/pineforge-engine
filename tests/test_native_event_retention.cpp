@@ -155,10 +155,14 @@ constexpr int kBooks = 3;
 // three random native books.
 // expectation corrected: counts and digests of all three books, because "The
 // successor can trade the other side" (docs/pages/native-engine.md).
+// expectation corrected (kFullRecord, 3 of 3 rows), because the engine that wrote them made other
+// trades than 1.16.0. The first and the third book have 1.16.0's events again. In the second an
+// order that comes into being on a bar's way also trades where another order has just traded;
+// 1.16.0 passed it by until the next corner (CHANGELOG.md).
 const event_rows::Record kFullRecord[kBooks] = {
-    {895u, 561u, 240u, 94u, 0x6d4383d3480046ceull},
-    {3845u, 3157u, 160u, 528u, 0xb5b8613a3173c7aaull},
-    {1396u, 1059u, 160u, 177u, 0x29907859dc0f11d1ull},
+    {1024u, 669u, 240u, 115u, 0x217ff04ba4ada9adull},
+    {7369u, 6417u, 160u, 792u, 0xf4c3ec45af4a92d0ull},
+    {1234u, 915u, 160u, 159u, 0xadc037c0a24e79acull},
 };
 
 enum class Reader { None, Poll };

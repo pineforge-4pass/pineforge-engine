@@ -164,8 +164,9 @@ bool check(const Row& row, int side, int limit, int prints, bool ticks) {
     // Both forms must produce the same trades and position before stream_end.
     const int trades = two ? 2 : (row.closed ? 1 : 0);
     const int exit_bar = book.signal + (next ? 1 : 0);
-    // derived from rule 13: a live fill at the closing calculation carries that calculation's time.
-    const auto exit_time = ticks || next ? end : open;
+    // docs/pages/streaming.md: "an order that fills on the bar's close has the time of the bar's last trade."
+    // expectation corrected: the end of the bar -> its last trade, because the fill pays that trade's price.
+    const auto exit_time = next ? end : ticks ? last_print : open;
     const double price = next ? next_price : close_price;
     const int charged = limit ? row.fills : 0;
     const int signal_fills = row.fills - (two ? 2 : 1);

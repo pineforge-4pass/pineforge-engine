@@ -9,6 +9,7 @@
 namespace pineforge::save {
 
 PF_SAVED_BY_HAND(TradeLedger, state_);
+PF_NEVER_SAVED(TradeLedger::Hidden, "it only holds the state, whose lines stand here");
 PF_SAVED_BY_HAND(TradeLedger::State, first_fill, direct_trades, profit_rewritten);
 PF_SAVED_NONE(TradeLedger::State, "where the rows lie; each comes back by push_back()", history, window, first, end,
               resident_first, count, head, index, payload, payload_end, stored, text_stored, index_origin,
@@ -18,7 +19,7 @@ PF_SAVED_NONE(TradeLedger::State, "a run that has given a part of its trade list
 PF_SAVED_NONE(TradeLedger::State, "rows that somebody has read, kept to spare a look", cache_auto,
               cache_allocation_failed, cache_direct, materialized, project_text, published, cache_max_bytes,
               cache_rows, cache, cache_count, cache_allocated_slots, cache_generation, cache_failed_population,
-              cache_stats, uncached, cache_diagnostics);
+              cache_stats, uncached, cache_diagnostics, at_hand, at_hand_reads);
 PF_SAVED_NONE(TradeLedger::State, "added up as the rows come back", sealed_percent, before_resident_percent,
               total_percent, first_percent_replacement);
 PF_SAVED_NONE(TradeLedger::State, "from the start: the account and the book beside it", account, book, leads);

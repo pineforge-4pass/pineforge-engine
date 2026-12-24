@@ -115,6 +115,9 @@ public:
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
+        // A warning about defaults would take the first chunk of the arena.
+        set_syminfo_pointvalue(1.0);
+        set_syminfo_string("currency", "USD");
     }
     void on_source_bar(const pineforge::Bar&) override {
         const int index = pine_bar_index();

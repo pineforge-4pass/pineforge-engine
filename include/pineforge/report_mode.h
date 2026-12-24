@@ -4,7 +4,7 @@
  * Report contract v1: data declarations only, no runtime feature probe.
  * See docs/design/o1-report-contract.md. Including this header does not
  * establish provider support for SUMMARY_ONLY or STREAMED.
- * C++ row/point visitors are declared in the sibling report_pages.hpp;
+ * C++ row visitors are declared in the sibling report_pages.hpp;
  * they use these modes/metadata and introduce no second mode vocabulary.
  */
 #ifndef PINEFORGE_REPORT_MODE_H

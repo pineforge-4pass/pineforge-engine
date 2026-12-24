@@ -30,6 +30,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -46,6 +47,32 @@ void fold_setting(BrokerStateHashSink&, const StrategyOverrides&);
 namespace detail {
 
 void fold_setting(BrokerStateHashSink&, const PineIntentPayload&);
+
+// A digest that grows with every bar takes each number as one word. The multiply carries a changed
+// bit only upward, so the upper half comes down behind it. Without that the highest bit would reach
+// no other one, and the same change in the next number would undo it.
+inline std::uint64_t with_word(std::uint64_t digest, std::uint64_t word) noexcept {
+    digest = (digest ^ word) * 0x9E3779B97F4A7C15ULL;
+    return digest ^ (digest >> 32);
+}
+
+// Both zeros are one number and every na is the same one, as in BrokerStateHashSink::d.
+inline std::uint64_t with_number(std::uint64_t digest, double number) noexcept {
+    if (number == 0.0) number = 0.0;
+    if (number != number) number = std::numeric_limits<double>::quiet_NaN();
+    std::uint64_t word;
+    std::memcpy(&word, &number, sizeof word);
+    return with_word(digest, word);
+}
+
+inline std::uint64_t with_bar(std::uint64_t digest, const Bar& bar) noexcept {
+    digest = with_number(digest, bar.open);
+    digest = with_number(digest, bar.high);
+    digest = with_number(digest, bar.low);
+    digest = with_number(digest, bar.close);
+    digest = with_number(digest, bar.volume);
+    return with_word(digest, static_cast<std::uint64_t>(bar.timestamp));
+}
 
 // NativeStrategyHost::execution_consumer(), as the native consumer it is.
 inline NativeExecutionConsumer& run_consumer(const NativeStrategyHost& host) {
@@ -117,6 +144,15 @@ inline std::string timeframe_of_rows(const Bar* bars, int n, const std::string& 
     return own > 0 ? chart_tf : detect_timeframe(bars, n);
 }
 
+// The symbol with `dates` behind the hours of single dates that the run has listed. Null without any.
+inline std::shared_ptr<const SymInfo> with_dates(const SymInfo& symbol, const SessionCorrections& dates) {
+    if (dates.empty()) return nullptr;
+    auto dated = std::make_shared<SymInfo>(symbol);
+    auto& listed = dated->session_corrections;
+    listed.insert(listed.end(), dates.begin(), dates.end());
+    return dated;
+}
+
 // A null source is also a cacheable answer.
 struct TimeframeChangePeriods {
     std::pair<std::size_t, int> key;  // series (chart 0, instrument feed i + 1), days
@@ -183,8 +219,24 @@ struct TimeframeChangeState : NativeHostState {
     std::size_t next_text_period = 0;  // the row to replace once all are in use
     // What the chart's bars tell about openings that the hours leave open.
     std::optional<internal::EarlyOpenings> openings;
+    // A live run doesn't keep its rows. For the print at the close of a day it notes the newest one,
+    // the end of its session day and of that day's hours, and the last row of the day before, all
+    // of them without early trading. Also whether the rows so far have shown trading outside the
+    // hours (TradingCalendarScope::first_outside), and each close whose row belongs to the day that
+    // ended there.
+    struct LiveCloses {
+        static constexpr auto none = std::numeric_limits<std::int64_t>::min();
+        std::int64_t newest = none, close = none, until = none, day_before = none;
+        bool outside = false;
+        std::vector<std::int64_t> prints;
+    } live_closes;
+    // The bars of a chart that was handed in beside a finer input, once a request takes them
+    // (PineStrategyHost::chart_bar_rows).
+    std::vector<Bar> chart_rows;
     // Reapplying a clamped order term on a declaration emits a warning.
     bool pending_clamp = false;
+    // What the script declares as calc_on_every_tick, once a calculation of a live run has asked.
+    std::optional<bool> every_tick;
     SettingEdits next;
 };
 
@@ -339,9 +391,8 @@ void take_run_facts(NativeExecutionConsumer& consumer, const PineExecutionAdapte
 // and read by tests/test_lower_tf_caller_work.cpp. Nothing else reads them.
 extern thread_local std::uint64_t request_caller_lookups_for_test;
 extern thread_local std::uint64_t request_caller_insertions_for_test;
-// Function entries (including unsuccessful appends), not map searches.
+// Calls of set_static_request_delivery.
 extern thread_local std::uint64_t static_delivery_sets_for_test;
-extern thread_local std::uint64_t static_caller_appends_for_test;
 extern thread_local bool force_static_delivery_setter_for_test;
 // Ordered site lookups made by security_lower_tf_sub_bar_index.
 extern thread_local std::uint64_t lower_tf_index_lookups_for_test;
@@ -390,101 +441,6 @@ private:
     ::pineforge::internal::RuntimeAmbient* block_;
     bool active_;
     const NativeDayPartition* prior_;
-};
-
-// The last slot of each request site among the caller rows on disk. A site
-// counts its slots upward, so its next slot is in none of those rows and
-// needs no search, which would read them from disk. The first site to take a
-// place keeps it. A site without a place is searched.
-class LastSlots {
-    struct Place {
-        std::int64_t site_id, last_slot;
-        bool known;
-    } places_[256]{};
-
-    template<class Key>
-    static std::size_t index(const Key& key) noexcept {
-        return static_cast<std::size_t>(key.kind - 3) * 64 + (static_cast<std::uint64_t>(key.first) & 63);
-    }
-
-public:
-    // Feed bars (3), runtime instances (4), static bodies (5), runtime bodies (6).
-    template<class Key>
-    static bool counted(const Key& key) noexcept { return key.kind >= 3 && key.kind <= 6; }
-
-    template<class Key>
-    void note(const Key& key) noexcept {
-        if (!counted(key)) return;
-        auto& place = places_[index(key)];
-        if (!place.known) {
-            place.site_id = key.first;
-            place.last_slot = key.second;
-            place.known = true;
-        } else if (place.site_id == key.first) {
-            place.last_slot = std::max(place.last_slot, key.second);
-        }
-    }
-
-    // No noted row holds this slot of the site or a later one.
-    template<class Key>
-    bool before(const Key& key) const noexcept {
-        if (!counted(key)) return false;
-        const auto& place = places_[index(key)];
-        return !place.known || (place.site_id == key.first && place.last_slot < key.second);
-    }
-};
-
-// Rows of a table on disk, all read through this one buffer of 64 KiB. A
-// mapped file would keep the pages around every address that a reader touches.
-template<class Row>
-class RowBuffer {
-    static constexpr std::size_t kRows = 64, kBlocks = 64 * 1024 / (kRows * sizeof(Row));
-    std::array<Row, kRows * kBlocks> rows_;
-    std::array<std::size_t, kBlocks> held_{}; // the block in each place, counted from 1
-    std::array<std::uint64_t, kBlocks> used_{};
-    std::uint64_t clock_ = 0;
-    std::size_t place_ = 0;
-
-public:
-    // `read` brings a block of rows from the file: read(first row, rows, out).
-    template<class Read>
-    const Row& at(std::size_t index, const Read& read) {
-        const auto block = index / kRows + 1;
-        if (held_[place_] != block) {
-            place_ = std::find(held_.begin(), held_.end(), block) - held_.begin();
-            if (place_ == kBlocks) {
-                place_ = std::min_element(used_.begin(), used_.end()) - used_.begin();
-                held_[place_] = 0; // also when the read fails
-                read((block - 1) * kRows, kRows, rows_.data() + place_ * kRows);
-                held_[place_] = block;
-            }
-            used_[place_] = ++clock_;
-        }
-        return rows_[place_ * kRows + index % kRows];
-    }
-    void clear() noexcept { held_ = {}; }
-};
-
-// The last row of each request site can still grow. Up to `most` of these rows
-// step aside while the others are written out, and come back even if that fails.
-template<class Rows>
-class GrowingRows {
-    Rows& live_;
-    Rows aside_;
-
-public:
-    GrowingRows(Rows& live, std::size_t most) : live_(live) {
-        for (auto next = live.begin(); most && next != live.end();) {
-            const auto row = next++;
-            if (next == live.end() || next->first.kind != row->first.kind
-                || next->first.first != row->first.first)
-                aside_.insert(aside_.end(), live.extract(row));
-        }
-        if (aside_.size() > most) live.merge(aside_);
-    }
-    ~GrowingRows() { live_.merge(aside_); }
-    GrowingRows(const GrowingRows&) = delete;
-    GrowingRows& operator=(const GrowingRows&) = delete;
 };
 
 }  // namespace detail

@@ -117,10 +117,38 @@ void exits_use_their_memory_again(Steps sign) {
         require(m.lots().size() == 1, "one lot must stay");
     }
 }
+
+// The size of a change is found by asking its lots one by one: for a close up to the lot in which
+// it ends, for an opening only whether there is one.
+void asks_no_lot_without_a_say(Steps sign) {
+    State state;
+    for (int i = 0; i < 1000; ++i) add(state, "lot", 2 * sign);
+    Book m;
+    m.restore(std::move(state));
+    const auto asks = [&](const Machine::Action& action, std::size_t lots, Steps closed, Steps opened) {
+        std::size_t asked = 0;
+        Deal quote;
+        Machine::AskedSizes sizes;
+        sizes.lot = [](std::size_t) { return 0.0; };
+        const auto status = m.allocation(quote, action, {}, [&](std::size_t) { ++asked; return 2.0; },
+                                         0, 0, sizes);
+        require(status == pineforge::execution::Status::Applied && quote.steps == closed + opened
+                    && quote.opened == opened, "a change has another size");
+        require(asked == lots, "a lot was asked that has no say");
+    };
+    using pineforge::order_action::Reduce;
+    using pineforge::order_action::Transact;
+    asks(Reduce{5}, 3, 5, 0);
+    asks(Transact{-5.0 * sign}, 3, 5, 0);
+    asks(Reduce{2000}, 1000, 2000, 0);
+    asks(Transact{-2001.0 * sign}, 1000, 2000, 1);
+    asks(Transact{1.0 * sign}, 1, 0, 1);
+}
 } // namespace
 
 int main() {
     for (Steps sign : {1, -1}) {
+        asks_no_lot_without_a_say(sign);
         exits_use_their_memory_again(sign);
         trade(sign, 4, false, {{2, 2}, {4, 2}}, {{1, -1}, {4, 1}, {5, 4}, {6, 1}});
         // All ten of the other side and no more: every lot goes and nothing opens.

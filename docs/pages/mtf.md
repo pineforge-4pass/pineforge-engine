@@ -39,7 +39,8 @@ These feeds are cut by the chart's own bars, so the run needs those bars: as its
 input, or, where its input is finer than the chart, through
 `strategy_set_chart_bars`. The orders are then filled on the finer input, while
 the requests read the feeds. Without the chart's bars the run is refused. The first
-feed divides the chart's timeframe, or a day on a chart of months.
+feed divides the chart's timeframe, or a day on a chart of months. A live run refuses the
+feeds at its beginning: nothing could bring it their later bars.
 
 For the upward path and the chart-aggregation rules, see also
 @ref timeframes.
@@ -53,23 +54,64 @@ opening, lookahead on keeps the last one before it, or `na` when there is none. 
 requested history takes every bar, so `expr[1]` with lookahead on is the last
 requested bar of the chart bar before. This holds whichever way the finer bars come
 in: as the run's own input, from an auxiliary feed, as bars of that timeframe or live.
+It holds for a timeframe that the script works out while it runs, too. With gaps on one
+thing differs where no requested bar holds the opening and the chart bar before has
+already shown the last one before it: a request that is written in the script shows that
+one again, but one whose timeframe the script works out while it runs reads `na`, and so
+does one of another symbol.
 
 With lookahead on, a `request.security` of a timeframe longer than the chart's gives
 the final value of its period on every chart bar that opens in the period, from the
 first one on. With gaps on only the first of them has the value and the others read
 `na`. This holds whichever way the bars come in, and on Heikin-Ashi bars. A live run
 knows only the rows that have arrived, so a live chart bar reads the period up to its
-own end.
+own end. Where a script with `calc_on_every_tick` calculates before that end, it reads
+the period up to the newest trade, and a finer requested bar, too. A period that opens
+inside a chart bar, as a month can inside a week, is read from the next chart bar on,
+there as well.
+
+Such a month still opens with its first trading day, as recorded on TradingView: on a
+chart of weeks `time` in a `"M"` request for October 2024 is the opening of Tuesday, the
+1st, with lookahead on or off, and `time("M")` gives the same. So does a week or a month
+on a chart of several days. If the run joins the chart from daily or shorter bars, these
+name the day. If it is given the long bars themselves, the hours do, since such a bar
+doesn't show that a day inside it was off. So list the days off (`session_holidays`).
+Without the list, on a chart made of `2D` bars, a week behind a Monday off opens on that
+Monday, four or five times a year for a US stock. The prices of such a week or month are
+those of whole chart bars, unless you hand in the exchange's own bars of that timeframe or
+of a day (`strategy_set_native_security_feed`).
 
 A `request.security` of the chart's own symbol and timeframe, also with an empty text
 for the timeframe, gives the chart's own bars: over history each chart bar reads
 itself, with lookahead on or off. The rows that the chart's bars are cut from and the
 bars of an auxiliary feed don't change it. Where `strategy_set_chart_bars` hands the
 chart's bars in, the request has those. Bars installed for this timeframe with
-`strategy_set_native_security_feed` go first.
+`strategy_set_native_security_feed` go first. Without lookahead two of them that lie in one
+chart bar are one bar, such as a Saturday's and Monday's where the run isn't told of the
+Saturday, and a chart bar between two of them, such as a stray Sunday's, still reads itself.
 
-A chart bar for which the auxiliary feed holds no bar counts as one bar itself in every
-request of a longer timeframe, on Heikin-Ashi bars too. A finer request has no bar there.
+Such bars of the exchange can end before the chart does. From there on the chart's own
+bars tell the days, weeks and months, and they alone make the week and the month in
+which the exchange's daily bars end.
+
+They can also go on behind the chart's end. With lookahead on, the week and the month in
+which the chart ends then hold those later days, too, as recorded on TradingView. Only a
+request whose timeframe the script works out while it runs ends them with the chart's last bar.
+
+Beside a chart of shorter bars each of them counts from the opening of its session,
+whatever stamp it carries. At midnight that is the session of its date, inside the hours
+the one that holds the stamp, and between two sessions the one that opens next: with the
+hours `1800-1700` a daily bar stamped at 17:00 is that of the day which opens at 18:00.
+
+With those bars handed in and no auxiliary feed, a request of a longer timeframe that
+whole chart bars fill is put together from them as well, such as `"240"` on a 60-minute
+chart or `"W"` on a daily one. The run's input only says how the prices moved inside the
+chart bars.
+
+A chart bar for which the run holds no finer bar counts as one bar itself in every
+request of a longer timeframe, on Heikin-Ashi bars too: beside an auxiliary feed, and
+with the bar magnifier on also where `strategy_set_chart_bars` hands it in. A finer
+request has no bar there.
 
 A request can be longer than the chart's timeframe and no multiple of it, such
 as `"90"` on a 60-minute chart. Its periods can end inside a chart bar, so they
@@ -85,12 +127,21 @@ period's end completes it. The request, fixed or chosen during the run, then add
 warning `request_timeframe_not_multiple`. Where an auxiliary feed covers only part of
 the chart, a chart bar outside it counts whole.
 
+A daily row stamped at 00:00 UTC carries only a date. A requested week or month goes by
+that date. A request for several days counts the row for the day that trades at that
+moment. West of UTC this can be the day before, as on a market round the clock in New
+York. There the requested periods are one date off against `time("2D")` on the chart.
+Stamp such rows with the opening of the exchange's own day, and both agree.
+
 Inside a request every word of the time and of the session speaks of the
 requested bar, not of the chart's bar: `time`, `time_close`, `hour`,
 `time_tradingday`, `timeframe.period`, `timeframe.change()`, `session.ismarket`,
 `session.isfirstbar` and the others. This holds for every symbol and every timeframe,
 also for the chart's own, also with lookahead on, and also on a chart with bars
-outside the regular hours.
+outside the regular hours. In a request of several days, of weeks or of months
+`time_tradingday` names the last trading day of the requested bar, as recorded on
+TradingView: in a `"W"` request that is a Friday in most weeks. A bar that isn't over
+yet has the last one that the hours and the run's lists give it.
 
 A text of trading hours can carry letters. `U` joins two windows of one day. `F`
 behind a time puts it on the day before, `F4` four days before. `E1000-1205` behind a
@@ -100,6 +151,12 @@ bars are counted. A comma begins a new count.
 Many markets print a last price in the minute behind their close. A window that ends
 after this minute, such as `0845-1346`, has a bar of its own for it at 13:45. Written
 as extended hours, `0845-1345E0845-1346`, the minute belongs to the bar before it.
+Then the last bar of the day closes at that price on every timeframe, as recorded on
+TradingView, and an array ends with it. If your data have a row of their own for the
+minute, the run joins it to that bar when it begins, in the chart's data and in a feed
+beside them. Another symbol's bars stay as you hand them in, so join such a row there
+yourself. A live run has the trades of the minute in that bar. It takes no bar of its
+own for it, so push the day's last bar with the closing price in it.
 
 Windows joined by `U` share one grid, and the break between them counts. So a
 requested bar can open in the break and trade only behind it. With an extended
@@ -192,25 +249,131 @@ with `strategy_set_syminfo_string(s, "session_kind", "extended")`.
 For `extended`, set the hours to cover the chart's full session, including
 the bars before and after regular hours. The engine then knows the regular
 hours only if you give them, as below; without them `"regular"` given to
-`time()` or `time_close()` lets every bar through. The default is `regular`.
+`time()` or `time_close()` lets every bar through, and every bar counts in a
+requested day, week or month. The default is `regular`.
 Set `extended` whenever the chart includes bars before the open or after the
-close: on a `regular` chart a requested daily value leaves such bars out.
+close. On a `regular` chart within the day such a chart bar is in no requested
+day, week or month: each of these ends with the last chart bar that opens inside
+the hours. A chart of days, weeks or months that the run joins from shorter bars
+leaves such bars out, too, so it has the bars that a request shows. It goes by the clock
+on every date: one that closes early, has other hours of its own or isn't named by the
+hours keeps its bars inside the usual ones. A date that trades behind its hours alone,
+such as the evening of a holiday, keeps these bars, also if the run lists it as a day off.
+List it with its hours in `session_corrections`, and requests on a chart within the day
+have them, too. The run says
+how many bars it left out (`bars_outside_named_hours`). With `extended` it takes every bar,
+and so it does on hours with a night apart from the day, such as `1500-0500,0845-1345`.
+
+A bar that opens exactly at the close of a day is the print there if no other bar
+follows it before the next session. It belongs to the day that ends. If one follows,
+it is late trading and stays out. So does every such bar once the data have shown
+trading outside the hours: an early bar, or a second one behind a close. A live run
+can't know yet what follows, and takes the bar. If the day before had a print, the
+day waits for its own, and ends with the next bar if none comes. Requests and
+`time("D")` go by this, and over history so does `session.islastbar`. If the feed has
+announced its prints (@ref streaming), trading outside the hours doesn't matter.
+
+One such row in the file is enough, such as a single bar of 17:00. From there on each
+requested day ends with the last bar before its close, and a bar at the close is in
+none. Take that row out of the data, or announce the prints, and the later days have
+them again.
+
+A day that closes early goes by the same rule, with two differences. A feed without late
+trading can go on behind an early close. So the bar at that close is the print only if
+the day before ended with one or the feed has announced them. And where only the list of
+all trading days names the close, `session.islastbar` stays on the bar before it.
+
+On a day that closes early, bars can come behind that close while the usual hours
+still run. The length of a requested bar says which of them it holds (*Holidays and
+dates with hours of their own* in @ref timeframes). On such a day the last bar before
+the early close shows the hour with its later rows over history, as on TradingView, and
+a live run shows what has come by then.
+
+On an `extended` chart within the day that has its `regular_hours`, a requested
+day, week or month, or several of them, holds these hours alone, as on
+TradingView. With `0930-1600` it opens at 09:30 and has the prices and the volume
+of the bars up to 16:00, and it still ends with the last late bar. The exchange's
+daily bars leave out a date that trades only beside these hours. If a run has them,
+a day, week or month ahead of it is over only with that date's last bar. A chart bar
+counts as soon as it trades in these hours. What trades in them on a listed day
+off belongs to the next trading day, which opens there. A Saturday that the hours
+leave out has them at the usual times if the run's lists name it as a trading day or
+the exchange's daily bars hold it, and none if only its rows show that it trades. With
+lookahead on, the
+new day shows from the first chart bar that opens at 09:30 or later. A `"1440"`
+request counts minutes and holds every bar. The electronic hours of a future are
+its `regular` ones on TradingView, so give the chart of a future that kind.
+
+The session words go by the `regular_hours` of an `extended` chart or symbol, too.
+`session.ismarket`, `session.isfirstbar_regular` and `session.islastbar_regular`
+speak of these hours, `session.ispremarket` and `session.ispostmarket` of the
+trading before and behind them. A bar is told by its opening: an hourly bar of
+09:00 is still an early one, and the first regular one is that of 10:00.
+`session.isfirstbar` and `session.islastbar` take in every bar of the chart.
+Without `regular_hours` every bar of such a chart is in the market. On a Saturday that
+trades, the words hold at the usual times, or as `session_corrections` lists it. But if
+the hours name their days and leave it out, `session.ismarket`, `session.ispremarket` and
+`session.ispostmarket` are false on it.
+
 A chart bar that the hours do not cover lasts as long as its timeframe says,
 but not beyond the next opening: with `0930-1600` an hourly bar of 09:00 ends
-at 09:30. Every request on it reads what has closed by then.
+at 09:30, and `time_close` says so. Every request on it reads what has closed by then.
+On TradingView's chart with extended hours that bar ends at 10:00, and it does so in
+a run that is given these hours, `0400-2000`.
 `PINEFORGE_HAS_SESSION_KIND_V1` covers `session_kind` in both setters. In a
 requests manifest, `symbols[key].facts` has `type`, `timezone`, `session`,
 `currency` and `mintick`; `session` is the kind there. Add optional
 `tradingHours` for the hours, `regularHours` and `extendedHours`.
+
+Hours can name their days: `0930-1600:23456` is Monday to Friday. If the run's
+bars hold a Saturday inside such hours, the market traded on it, and the date is a
+day like the others. It has its own `D`, `2D` and longer counts take it in, and its
+week and month hold its bars. The same goes for hours that name no days. With a night
+apart from the day, as in `1500-0500,0845-1345`, that Saturday begins on Friday's evening,
+and its `D`, its week and its month hold both parts. Where such hours name their days, as in
+`1500-0500,0845-1345:23456`, its bars go on into Monday's `D`. If the rows show that Monday
+is off, they are a `D` of their own, and the evening behind them is Tuesday's. Its week and
+its month stay its own, unless the exchange's own daily bars
+(`strategy_set_native_security_feed`) stand beside the chart and have no bar for that date:
+Monday's bar holds it then, and the file says to which day, week and month it belongs.
+Without such a file they are Monday's only with lookahead on a chart of days, weeks or
+months: there the chart's own bar goes on into Monday's, too. To give the Saturday a day of
+its own, put it on the list of all trading days (`symbol_calendar_days`), or list its hours
+as below. A chart of
+days, weeks or months that the run joins from shorter bars ends with such a Saturday
+wherever this has a day of its own, so it has the bars of a request. Only a live run that
+nobody has told of the Saturday gives the week and the month out on Friday. A chart of the
+exchange's own daily bars can hold one for such a Saturday, stamped on Friday's evening as
+Monday's usually is. There the time of the next bar tells: it opens before Monday's close.
+Then the Saturday counts as if the run had listed it with the usual hours. Each of these bars
+closes on its own date, `time("D")` opens Monday's with the evening behind the Saturday, `2D`,
+the week and the month take the Saturday in as a date of its own, and another symbol shows no
+price from behind its close. What the run itself lists for that date comes first. The last bar
+of a file and the newest one of a live run have no next bar, so the hours decide as for
+Monday's, and a live run has to be told of a Saturday that is still to come. Bars before
+the open or after the close stay out of all of these, as on a Tuesday. Hours that run
+over midnight follow the same rule: with `1700-1600:23456` the bars from Friday 17:00 to
+Saturday 16:00 are Saturday's day, and those between Friday's close at 16:00 and 17:00 are in
+none. A week or a month that shows the exchange's own bars
+(`strategy_set_native_security_feed`) ends with the last chart bar that these cover, so no
+script sees a price before its chart has it. The run says once which date it met
+(`bars_on_unnamed_day`). List the date
+with its hours in `session_corrections`, and it is a trading day for good, also for
+`time_tradingday`, which goes by the named days until then. `session.ismarket` always goes
+by them and stays false on that date.
 
 `timeframe.change(tf)` is true exactly where `time(tf)` shows a new opening, on
 the chart and in a request. With hours that cover the early and late bars, the
 day, the week and the month begin with the first early bar and the hours count
 from there. With the regular hours they begin at the regular opening. A bar
 outside the hours belongs to no day: `time("D")` is na there, and the first bar
-inside them again begins the day that opened in between. Where a listed trading
-day is shorter than the hours, a bar beside it keeps the usual opening in
-`time("D")`; the date still begins only once.
+inside them again begins the day that opened in between. The same holds for a bar
+beside the hours of a listed trading day. A bar that opens in a break of the hours
+and trades behind it belongs to the day in which it trades, for a request of a day,
+too: with `0900-1130,1230-1500` a bar of 60 minutes can open at 12:00. Behind an
+early close there are two
+exceptions: a period of several days goes on over such bars, and the next day
+begins without a change of `"D"`.
 
 In `time` and `time_close`, the words `"regular"` and `"extended"` stand for
 hours of the symbol. Give both sets of hours, whichever kind the chart has:
@@ -234,6 +397,12 @@ A date can have hours of its own, from
 those of that date. The other word ends as much earlier or later as the chart
 does: if a regular chart closes at 13:00 instead of 16:00, `"extended"` ends at
 17:00 instead of 20:00.
+
+A Saturday or Sunday that the hours leave out can trade. On an `extended` chart
+`time("60", "regular")` is `na` on such a date, as `time("D", "regular")` is, unless
+`session_corrections` gives the date its hours: the list of all trading days alone isn't
+enough. If the hours name their days, it is `na` there in any case, on a `regular` chart
+too.
 
 A text can also name the date itself, as a dated part. The engine takes such a
 text as it is, so write the date into both. This one closes at 13:00 on
@@ -442,6 +611,7 @@ per `sec_id` beside it.
 The requested timeframe must be **no larger** than the chart's, for both
 chart-symbol and named-symbol arrays and whichever way the bars came in. An
 array of the chart's own timeframe has one element, the chart bar itself.
+Inside another request that one's timeframe takes the place of the chart's.
 
 - As on TradingView, the unit decides first: second, minute, day, week,
   month. With the same unit the count decides. So `"1D"` is larger than
@@ -468,8 +638,28 @@ timeframe '15'. The timeframe must not be longer than the chart's.
 
 ### Length of the array
 
-An array has one element per requested bar inside the chart bar. Its length can
-vary from one chart bar to the next, including zero.
+An array has one element per requested bar that ends in the chart bar, however many
+input bars that requested bar has. As recorded on TradingView, a bar of three minutes
+with a single traded minute is an element, dated by its own opening, and one without
+any trade is none. The market's hours can cut the last bar of a day short: a stock's
+day from 9:30 to 16:00 has seven elements of an hour, the last one from 15:30 on. Only
+a requested bar whose time is not over yet waits: the one in progress where the data
+end, or in a live run. So the length can vary from one chart bar to the next,
+including zero.
+
+Input bars can come before the opening of a day or behind its close. Their elements are
+in the array of the chart bar like all others: an hour from 15:30 on then goes on to
+16:30, and an array of 5 minutes has twelve elements there. Only a closing print, a
+single bar at the close itself, makes none of its own. Where the hours go on for its
+minute, as in `0845-1345E0845-1346`, the last element has it. A chart of days, weeks or
+months that the run joins from the input bars leaves the bars outside the hours out, and
+their elements too.
+
+A day that closes early is different. As recorded on TradingView for shares that closed
+at 13:00, a chart bar that opens before the close holds only elements that open before
+it, too. The hour from 12:30 on has the bars up to 13:30, while an element of 30 or 45
+minutes has none from behind the close. The run has to know such a day (*Holidays and
+dates with hours of their own* in @ref timeframes).
 
 For example, with one chart request, 1-minute input, a 15-minute chart and a
 1-minute target, a chart bar without a hole gives 15 elements, and the report

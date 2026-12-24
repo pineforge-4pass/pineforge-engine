@@ -33,9 +33,20 @@ namespace {
 // words; the closed row digest no longer adds run-up and drawdown when either
 // sample differs from the row's own value; the host still folds exactly the
 // default's 'no extension' marker.
-constexpr std::uint64_t kMainFreshBrokerState = 12658574094498654276ull;
+// expectation corrected: kMainFreshBrokerState 12658574094498654276ull -> 15320689765402829680ull,
+// because the account's state has the mark pineforge-broker-state/v22, and words that were always
+// the same are out (docs/pages/abi-stability.md, "Broker v22, consumer v14"). This host has not
+// run.
+constexpr std::uint64_t kMainFreshBrokerState = 15320689765402829680ull;
 // The state hash now folds the account's highest and lowest equity.
-constexpr std::uint64_t kMainRoundTripBrokerState = 856920930469364638ull;
+// expectation corrected: kMainRoundTripBrokerState 856920930469364638ull ->
+// 11494510057163146746ull, because the account's extremes are taken at its calculations alone, and
+// an entry's fee counts with its close (docs/pages/native-engine.md, "The equity of that look"). In
+// this state the lowest equity is 9991 and no longer 9995.5, the largest loss 9 and no longer 11,
+// the largest gain 9 and no longer 0. A program's first fill is no longer in it, nor are words that
+// were always the same (docs/pages/abi-stability.md, "Broker v22, consumer v14"). The trade is the
+// same.
+constexpr std::uint64_t kMainRoundTripBrokerState = 11494510057163146746ull;
 
 constexpr std::uint64_t kProbeExecutionHash = 0x5eed1234abcd0005ull;
 

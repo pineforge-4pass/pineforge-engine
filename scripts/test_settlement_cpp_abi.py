@@ -213,13 +213,13 @@ class SettlementAbi(unittest.TestCase):
     @requires_private_fixtures
     def test_missing_host_hash_extension_is_refused(self):
         # The generic hash extension and the deprecated spelling it
-        # forwards to are both v18 BacktestEngine virtuals.
+        # forwards to are both virtuals of the host.
         for name in ("hash_host_extension", "hash_source_extension"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 include = root / "include"
                 shutil.copytree(ROOT / "include", include)
-                path = include / "pineforge/engine.hpp"
+                path = include / "pineforge/native_host.hpp"
                 path.write_text(path.read_text().replace(
                     "virtual void " + name + "(", "virtual void missing_" + name + "(", 1))
                 with self.assertRaises(RuntimeError):

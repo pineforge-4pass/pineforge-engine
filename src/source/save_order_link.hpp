@@ -87,6 +87,7 @@ PF_SAVED_NOT(source::detail::FillIndex<std::int64_t>, read_first_, "the rows tha
 PF_SAVED_NOT(source::detail::FillIndex<std::int64_t>, read_count_, "the rows that were read last");
 
 PF_SAVED(source::OrderLink::Piece, open, high, low, close);
+PF_SAVED_NOT(source::OrderLink::Piece, volume, "history ticks alone read it, and a live bar has none");
 PF_SAVED(source::OrderLink::Stamp, time_ms, index, day, piece_count);
 PF_SAVED(source::OrderLink::Run::ChildKey, parent, cover, leg);
 PF_SAVED(source::OrderLink::Run::PendingChild, ticket, birth);
@@ -97,10 +98,11 @@ PF_SAVED(source::OrderLink::Run::Opening, number, place, standing);
 PF_SAVED(order_machine::storage::Index<source::OrderLink::Run::Opening>, slots_);
 
 // The orders that the host sends by itself, beside the calls of its script.
+PF_SAVED_NOT(source::OrderLink::Run::Requests, whole_batch, "nothing between two inputs");
 PF_SAVED(source::OrderLink::Run::Requests, before_round, before_way);
 PF_SAVED_NOT(source::OrderLink::Run::Requests, in_turn, "no: a run whose host has sent such an order is refused");
 PF_SAVED_NONE(source::OrderLink::Run::Requests, "from the start: the driver's link", link, hears);
-PF_SAVED_NONE(source::OrderLink::Run::Requests, "nothing between two inputs", naming_, traded_);
+PF_SAVED_NONE(source::OrderLink::Run::Requests, "nothing between two inputs", naming_, traded_, before_calculation);
 
 PF_SAVED_BY_HAND(source::OrderLink::Run::Notes::Record, kind, id, comment, wish, partition, reason, requested,
                  previous);
@@ -119,6 +121,7 @@ PF_SAVED(source::OrderLink::Run, account, settings, risk, walk, opening_starts,
          pending_children, notes_made, next_look, last_look, stood, fill_bar_opens, fill_bar_digest,
          exit_intent_digest, bar, source_time_ms, source_index, so_far, here, phase, destination, closing,
          long_names, rate, checked_position, at_point, entry_lots, last_opening, closed, openings, requests);
+PF_SAVED_NOT(source::OrderLink::Run, quarter, "history ticks alone read it, and a live bar has none");
 PF_SAVED_NONE(source::OrderLink::Run, "a guess where a search begins", note_behind, last_note);
 PF_SAVED_NOT(source::OrderLink::Run, call_point, "nothing between two calculations");
 PF_SAVED_NOT(source::OrderLink::Run, windows, "the memory rule of the run");

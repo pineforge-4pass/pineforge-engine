@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -196,11 +197,11 @@ class BookwormTransport(unittest.TestCase):
         return self.git("mktree", data="".join(rows)).strip()
 
     def invoke(self, *, sha=None, version="1.11.0-rc.2", tag="v1.11.0-rc.2",
-               dry="true", workspace=None, temp=None, controls=None, image=IMAGE):
+               dry="true", counted=None, workspace=None, temp=None, controls=None, image=IMAGE):
         (self.root / "controls.json").write_text(json.dumps(controls or {}))
         return subprocess.run(
             ["bash", str(self.helper), str(workspace or self.workspace), str(temp or self.temp),
-             sha or self.sha, version, tag, dry],
+             sha or self.sha, version, tag, dry, *([] if counted is None else [counted])],
             env={**self.env, "ENGINE_TOOLCHAIN_IMAGE": image}, text=True, capture_output=True)
 
     def commands(self):
@@ -238,6 +239,26 @@ class BookwormTransport(unittest.TestCase):
         self.assertIn("STAGE_DIR=", self.env_file.read_text())
         self.assertIn(self.tree, (next(self.temp.glob("prebuilt-bookworm.*"))
                                  / "evidence/source-identity.txt").read_text())
+
+    def test_the_build_from_counts_is_its_own_command_with_two_more_mounts(self):
+        runs = {}
+        for counted in (None, "false", "true", "tested"):
+            ran = self.invoke(counted=counted)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            run = [row for row in self.commands() if row[1:2] == ["run"]][-1]
+            # Every run has a folder of its own.
+            runs[counted] = [re.sub(r"/prebuilt-bookworm\.\w+/", "/run/", word) for word in run]
+        ordinary = runs[None]
+        self.assertEqual(runs["false"], ordinary)
+        at = ordinary.index("--workdir")
+        expected = [*ordinary[:at],
+                    "--mount", f"type=bind,source={self.temp}/run/tmp,target=/tmp",
+                    "--mount", f"type=bind,source={self.temp}/run/var-tmp,target=/var/tmp",
+                    *ordinary[at:]]
+        inside = expected.index("--inside")
+        for counted, word in (("true", "--inside-counted"), ("tested", "--inside-tested")):
+            expected[inside] = word
+            self.assertEqual(runs[counted], expected)
 
     def test_absent_digest_has_named_canary_dependency_and_preserves_child_status(self):
         ran = self.invoke(controls={"inspect_rc": 17})
@@ -409,7 +430,7 @@ class BookwormTransport(unittest.TestCase):
 
     def test_wrong_head_and_invalid_version_tag_and_mode_are_refused_before_docker(self):
         for kwargs in ({"sha": "a" * 40}, {"sha": "bad"}, {"version": "../bad"},
-                       {"tag": "v1.12.0"}, {"dry": "maybe"},
+                       {"tag": "v1.12.0"}, {"dry": "maybe"}, {"counted": "maybe"}, {"counted": ""},
                        {"version": "1.11.0-rc.0", "tag": "v1.11.0-rc.0"}):
             with self.subTest(kwargs=kwargs):
                 self.assert_refused(self.invoke(**kwargs), "prebuilt-bookworm:")

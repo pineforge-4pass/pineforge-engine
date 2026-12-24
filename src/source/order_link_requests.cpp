@@ -80,10 +80,26 @@ Armed armed(const native_order::LiveRequest& live) {
 void OrderLink::Run::at_turn(const Order& order, double raw, double price,
                              const order_machine::Machine::Preferred& first,
                              const order_machine::Machine::Take& take, std::size_t) {
-    if (requested(order.terms)) return requests.give_turn(order.terms, &order, raw, price, &take);
+    const bool own = requested(order.terms);
+    // Of all others only the account's can belong to a batch of the host's, and these are closes.
+    if (!requests.whole_batch)
+        requests.whole_batch = own || ((order.margin || order.close) && requests.wait_in(order.terms.batch));
+    if (own) return requests.give_turn(order.terms, &order, raw, price, &take);
     requests.tell_starts();
+    if (!order.steps) return;
     // An order of the script trades as it was sent.
-    if (order.steps) take_in(take(order.steps, price, first, order.terms.highest, {}));
+    if (!machine.follows(order)) return take_in(take(order.steps, price, first, order.terms.highest, {}));
+    // What the program has called since this round began gets the size that it would have behind this fill.
+    std::optional<order_machine::Fill> fill;
+    machine.trade_first([&] {
+        return !fill.emplace(take(order.steps, price, first, order.terms.highest, {})).refused;
+    }, [&](const Order& close) { return for_all(close); }, /*here=*/&order);
+    take_in(*fill);
+}
+
+bool OrderLink::Run::for_all(const Order& close) const {
+    const auto call = machine.placement(close).origin;
+    return std::isnan(call.requested_units) && std::isnan(call.requested_percent);
 }
 
 void OrderLink::Run::closed_nothing(const order_machine::Instruction& terms, Ticket place, double at, bool turn) {
@@ -93,18 +109,37 @@ void OrderLink::Run::closed_nothing(const order_machine::Instruction& terms, Tic
     if (turn && requests.link->has_news()) requests.give_turn(terms, nullptr, at, at, nullptr);
 }
 
+bool OrderLink::Run::Requests::at_corner() const {
+    return run.host.config_.calc_on_every_history_tick && run.on_the_way()
+        && run.machine.state().here == run.destination;
+}
+
+bool OrderLink::Run::Requests::market_trades() const {
+    return run.host.scheduler_.input_is_observed_ticks() || at_corner()
+        || (run.at_point && (run.closing || run.phase == NativePathPhase::Open));
+}
+
 bool OrderLink::Run::Requests::takes(const Order& order) const {
     const auto& terms = order.terms;
+    const bool prints = run.host.scheduler_.input_is_observed_ticks();
     if (order.price.kind == Price::Market) {
-        // It waits for an opening, or for the round behind the closing calculation. In a run fed
-        // by prints each of them is new to it. A child that is armed there trades there, too.
-        const bool new_price = run.host.scheduler_.input_is_observed_ticks()
-            || (run.at_point && (run.closing || run.phase == NativePathPhase::Open));
-        if (!new_price || (order.place > before_round && terms.from != order_machine::From::ThisPoint)) return false;
+        // One that has come since this price was reached waits for the next one. A child that is armed
+        // there trades there, too.
+        if (!market_trades() || (!at_corner() && order.place > before_round
+                                 && terms.from != order_machine::From::ThisPoint)) return false;
+    } else if (prints) {
+        // What came at the last one waits for the next, but for a child that sees the price of its entry.
+        if (order.place > before_round && !order.armed && !run.machine.sees_opening(terms).value_or(false))
+            return false;
+    } else if (run.closing) {
+        // One at a price waits for the next opening.
+        return false;
     } else if (sent_on_way(order)) {
         // A trail without a start has no price to come to.
-        const double level = order.has_side() ? order.price.level : order.sent.level;
+        const double level = order.has_side() ? order.working_price().level : order.sent.level;
         if (std::isfinite(level) && !stands_at(level)) return false;
+        // Nor has its limit seen the price at which its stop is met.
+        if (order.armed && run.machine.first_place(order.place) != order.place) return false;
     }
     return link->time_has_come(order, run.point_of(terms).effective_time_ms);
 }
@@ -116,26 +151,57 @@ bool OrderLink::Run::Requests::stands_at(double level) const {
 }
 
 // A child that sees the price at which it has been armed has its turn there. All others have not
-// seen where they were sent.
+// seen where they were sent. A stop-limit whose stop is met here takes another place, and is as old as
+// it was. One that was older than this way is done with its limit in that round, or the way leaves the
+// limit behind. A trail that runs goes with the path.
 bool OrderLink::Run::Requests::sent_on_way(const Order& order) const {
-    return order.place > before_way && order.price.kind != Price::Market && !order.armed
-        && requested(order.terms) && run.on_the_way()
+    if (order.price.kind == Price::Market || (order.armed && order.price.kind != Price::StopLimit)) return false;
+    return requested(order.terms) && run.on_the_way() && run.machine.first_place(order.place) > before_way
         && !run.machine.sees_opening(order.terms).value_or(false);
+}
+
+// None of them has a turn at this price, so none stands ahead of another there. A trail without a
+// start begins with it. A close that finds nothing here never gets what another order opens later on.
+void OrderLink::Run::Requests::meet_lots() {
+    auto& desk = run.machine;
+    if (!in_turn || desk.state().tail <= before_way) return;
+    desk.take_sides([this](const Order& order) { return !order.has_side() && sent_on_way(order); });
+    for (const auto& order : desk.orders())
+        if (order.price.kind == Price::Trail && order.has_side() && std::isnan(order.sent.level)
+            && sent_on_way(order)) desk.start_trail(order.place, desk.state().here);
+    tell_starts(); // ahead of whatever has its turn farther on
 }
 
 std::optional<double> OrderLink::Run::Requests::halts_at(double to) {
     auto& desk = run.machine;
     if (desk.state().tail <= before_way) return {};
-    // A close that was sent since the last halt belongs to the lots held here.
-    if (!desk.lots().empty()) desk.take_sides([this](const Order& order) { return sent_on_way(order); });
+    meet_lots();
     std::optional<double> nearest;
     const double here = desk.state().here;
     for (const auto& order : desk.orders()) {
         if (!sent_on_way(order) || !order.has_side()) continue;
-        const double level = desk.tick_or_price(order.price.level), end = nearest.value_or(to);
+        const double level = desk.tick_or_price(order.working_price().level), end = nearest.value_or(to);
         if (to > here ? here < level && level < end : end < level && level < here) nearest = level;
     }
     return nearest;
+}
+
+bool OrderLink::Run::Requests::wait_in(std::uint64_t batch) const {
+    const auto one = [&](const Order& order) { return requested(order.terms) && order.terms.batch == batch; };
+    bool found = false;
+    run.machine.each_collected([&](const Order& order) { found = found || one(order); });
+    // One that this price hasn't reached has no turn here.
+    const auto reached = [&](const Order& order) {
+        return order.working_price().reached(order.side, run.machine.state().here, run.market.tick);
+    };
+    const auto& orders = run.machine.orders();
+    return found || std::any_of(orders.begin(), orders.end(), [&](const Order& order) {
+        return one(order) && run.machine.can_trade(order, reached);
+    });
+}
+
+void OrderLink::Run::Requests::tell_turns() {
+    NativeExecutionConsumer::bound(run.host).tell_turns(run.host, run.bar.index);
 }
 
 void OrderLink::Run::Requests::give_turn(const order_machine::Instruction& terms, const Order* order,
@@ -147,12 +213,21 @@ void OrderLink::Run::Requests::give_turn(const order_machine::Instruction& terms
     const double print = current && at.provenance == NativePriceProvenance::ObservedPrint ? current->price
         : way ? run.destination : raw;
     consumer.take_turn(run.host, {at, print, run.so_far.close, way}, order, raw, price, take);
+    if (!requested(terms) && !whole_batch) tell_turns(); // a request's turn is told behind its batch
 }
 
 void OrderLink::Run::Requests::tell_starts() {
     if (!in_turn || !link->has_news()) return;
     const double here = run.machine.state().here;
     give_turn({}, nullptr, here, here, nullptr);
+}
+
+void OrderLink::Run::Requests::tell_trades() {
+    NativeExecutionConsumer::bound(run.host).tell_settled(run.host, run.bar.index);
+}
+
+void OrderLink::Run::Requests::calculation_begins() {
+    before_calculation = journal_of(run.host).last_ordinal();
 }
 
 // The host sends an order.
@@ -162,7 +237,7 @@ void OrderLink::Run::Requests::catch_up() {
     // What has traded before the host's first word is told first.
     run.walk.tell_rest();
     run.walk.ask();
-    in_turn = true;
+    if (!std::exchange(in_turn, true)) arrived(); // all that it sends is newer than what stands here
     // From here on each fill is written before the next one trades.
     run.host.bind_trade_account(run.account, run.machine);
 }
@@ -175,6 +250,14 @@ Ticket OrderLink::Run::Requests::called(Ticket next) {
         if (!run.machine.reserve_ticket())
             throw coded<std::overflow_error>(RunFailureCode::engine_invariant, {}, "order identity exhausted");
     return number;
+}
+
+// Behind the last price of a bar, and at a print, the script calculates at the time of the driver. A
+// calculation before that stands on the way of the bar, and what the host sends there has the time of
+// that way, so it has its turn on the rest of it.
+std::int64_t OrderLink::Run::Requests::time_of_call(std::int64_t driver) const {
+    const bool way = run.script && !run.closing && !run.host.scheduler_.input_is_observed_ticks();
+    return way ? run.bar.time_ms : driver;
 }
 
 void OrderLink::Run::Requests::takes_place(Turn& turn, const native_order::LiveRequest& live) const {
@@ -199,12 +282,14 @@ void OrderLink::Run::Requests::takes_place(Turn& turn, const native_order::LiveR
         }
     }
     // An order at market waits for the next opening, as those of the script do. A child has its
-    // turn where the walk has armed it, one at market only at an opening or behind the closing
-    // calculation. Behind an entry that has traded on the way it waits as well.
+    // turn where the walk has armed it, one at market only where such an order trades. Behind an
+    // entry that has traded on the way it waits as well. At a corner it trades behind its entry also
+    // if it doesn't see that price.
     const auto by = armed(live);
     const bool market = std::holds_alternative<native_order::Market>(live.request().trigger);
-    if (by == Armed::No || (market && (by == Armed::AtOnce || run.on_the_way())))
+    if (by == Armed::No || (market && (by == Armed::AtOnce || !market_trades())))
         turn.from = order_machine::From::NextPoint;
+    else if (market && at_corner()) turn.from = order_machine::From::ThisPoint;
 }
 
 void OrderLink::Run::Requests::placed(const native_order::LiveRequest& live) {
@@ -235,11 +320,12 @@ void OrderLink::Run::Requests::traded_at_once() {
 // Which lots a request takes. By id the machine spends the very lots of the trade list. Oldest
 // first it only counts, and the list closes those that the request names.
 
+// The part of the position that these lots make, with its sign.
 Steps OrderLink::Run::Requests::held(const Scope& scope) const {
     Steps steps = 0;
     for (const auto& lot : run.entry_lots)
-        if (scope.names_opening(lot.opening)) steps += lot.steps;
-    return steps;
+        if (scope.names_opening(lot.opening)) steps = order_machine::wrapped_sum(steps, lot.steps);
+    return run.host.position_side_ == PositionSide::SHORT ? -steps : steps;
 }
 
 bool OrderLink::Run::Requests::names(const Scope& scope, const Lot& lot) const {
@@ -261,15 +347,35 @@ execution::Status OrderLink::Run::Requests::allocation(
     const auto& lots = machine.lots();
     ::pineforge::detail::OpenLots sizes;
     sizes.resize(lots.size());
-    for (std::size_t i = 0; i < sizes.size(); ++i) sizes[i].qty = link->units(std::abs(lots[i].steps));
+    bool below = false; // one of them has units below zero, so they add up to more than the position
+    for (std::size_t i = 0; i < sizes.size(); ++i) {
+        sizes[i].qty = link->units(std::abs(lots[i].steps));
+        below |= lots[i].below;
+    }
     const auto named = [&](const Lot& lot) { return names(scope, lot); };
     order_machine::Machine::Preferred of;
     const bool by_id = run.settings.close_by_id;
     if (scope.names_openings() && by_id) of = named;
-    if (scope.names_openings() && !by_id) {
-        const Steps most = held(scope);
+    const Steps position = machine.held();
+    const auto* target = std::get_if<execution::ReverseTo>(&plan);
+    if (target && below) {
+        const bool buys = target->signed_units > 0;
+        // It turns a position of the other side and no other, as everywhere (NativeOrderLink::pick).
+        if (!position || (position > 0) == buys) return execution::Status::InvalidCloseTarget;
+        const auto own = link->book_size(target->signed_units).steps;
+        if (!own) return execution::Status::UnrepresentableQuantity;
+        const Steps change = order_machine::difference(buys ? *own : -*own, position);
+        return NativeOrderLink::pick(row, machine, of, order_action::Transact{link->units(change)}, sizes, step,
+                                     tolerance);
+    }
+    const auto* cut = std::get_if<order_action::Reduce>(&plan);
+    const bool closes = cut || std::holds_alternative<execution::Flatten>(plan);
+    if (closes && (below || (scope.names_openings() && !by_id))) {
+        // At most what the position holds, and nothing where that is not on the side of these lots.
+        const Steps own = scope.names_openings() ? held(scope) : position;
+        const Steps most = !position || (own > 0) != (position > 0)
+            ? 0 : std::min(std::abs(own), std::abs(position));
         if (!most) return execution::Status::NoEffect;
-        const auto* cut = std::get_if<order_action::Reduce>(&plan);
         const auto asks = count ? count : cut ? link->book_size(cut->units).steps : std::nullopt;
         if (!cut || !asks || *asks > most) {
             const auto status = NativeOrderLink::pick(row, machine, of, order_action::Reduce{link->units(most)},
@@ -295,16 +401,20 @@ void OrderLink::Run::Requests::name_lots(order_machine::Deal& quote, const Scope
         }
         return;
     }
+    // Only an order against them takes any. Lots below zero give it units back, so how much it opens
+    // is known behind the last one.
     quote.taken.clear();
-    auto due = order_machine::difference(quote.steps, quote.opened);
-    for (std::size_t i = 0; i < run.entry_lots.size() && due; ++i) {
+    const bool against = (quote.side == order_machine::Side::Buy) == (run.host.position_side_ == PositionSide::SHORT);
+    auto due = quote.steps;
+    for (std::size_t i = 0; against && i < run.entry_lots.size() && due; ++i) {
         const auto& lot = run.entry_lots[i];
         if (!scope.names_opening(lot.opening)) continue;
         const auto steps = std::min(due, lot.steps);
-        quote.taken.push_back({lot.ticket, steps, i, order_machine::difference(lot.steps, steps),
+        quote.taken.push_back({lot.ticket, steps, i, order_machine::wrapped_difference(lot.steps, steps),
                                run.host.pyramid_entries_[i].price, lot.opening}, pool);
-        due = order_machine::difference(due, steps);
+        due = order_machine::wrapped_difference(due, steps);
     }
+    quote.opened = due;
 }
 
 // The order trades, and the fill is written.
@@ -322,7 +432,7 @@ void OrderLink::Run::Requests::trade(const order_machine::Machine::Take& take, c
     // What the script has called and what still waits sees it now.
     run.machine.trade_first([&] {
         return !traded_.emplace(take(amount, price, first, highest, affected)).refused;
-    });
+    }, [&](const Order& close) { return run.for_all(close); });
     const auto& fill = *traded_;
     moved.side = fill.side;
     moved.refused = fill.refused;
@@ -338,12 +448,12 @@ void OrderLink::Run::Requests::trade(const order_machine::Machine::Take& take, c
     if (fill.refused) traded_.reset();
 }
 
-execution::Result OrderLink::Run::Requests::write(const Words& words, const Own&) {
+std::optional<execution::Result> OrderLink::Run::Requests::write(const Words& words, int bar) {
     const auto& fill = *traded_;
     const auto part = words();
     run.machine.accepted_orders.filled(fill);
     const auto result = run.write_rows(fill, {part, part.id, Trade::ExitIntent::Unspecified, false,
-                                              run.written_at(run.point_of(fill.terms))});
+                                              run.written_at(run.point_of(fill.terms)), bar});
     run.leave_booked(result.closed_trade_count);
     if (run.host.scheduler_.at_or_after_source_end()) run.host.record_applied_range_end();
     run.update_open_excursions();
@@ -373,7 +483,7 @@ bool OrderLink::Run::Requests::stands(Ticket number) const {
     run.standing_orders([&](const StandingOrder& order) {
         found = order.place && run.machine.incarnation(order.place) == number;
         return !found;
-    }, -1, true);
+    }, -1);
     return found;
 }
 
@@ -388,7 +498,7 @@ void OrderLink::Run::Requests::list(std::vector<NativeWorkingRequest>& out) cons
         if (order.place && order.family != PineOrderFamily::Margin)
             out.push_back(as_request(order, {identity, run.machine.incarnation(order.place)}, run.market.tick));
         return true;
-    }, -1, true);
+    }, -1);
     std::stable_sort(out.begin() + first, out.end(), [](const auto& a, const auto& b) {
         return a.definition->handle.incarnation < b.definition->handle.incarnation;
     });
@@ -409,7 +519,7 @@ std::size_t OrderLink::Run::Requests::withdraw(const Wanted& wanted) {
         tickets.insert(exit ? exit : order.place);
         if (!exit) accepted.push_back(order.place);
         return true;
-    }, -1, true);
+    }, -1);
     if (!wanted) run.machine.cancel_all(true);
     else if (gone) run.machine.remove(tickets);
     else return 0;

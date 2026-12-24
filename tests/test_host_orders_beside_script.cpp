@@ -30,6 +30,17 @@ const std::vector<Scene> scenes{
         if (bar == 0) h.enter("a", -3);
         if (bar == 1) { h.enter("b", -2); h.send("own", Host::reduce(1)); }
     }, "1 a 0/-3@110, 2 b 0/-2@120, 2 own 1/0@120, holds -4, -1 a 110>120 own 2=-10"},
+    // The second call of `b` changes nothing, so it keeps the turn of the first. The host's child has no place in
+    // the queue yet. With a new turn `b` would be in one batch with the purchase, and there that trades first.
+    {"the script sells and calls that once more, then the host buys", {}, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar != 1) return;
+        h.enter("b", -2);
+        h.enter("far", 1, 50);
+        h.send("child", h.after("far", Host::reduce(1)));
+        h.enter("b", -2);
+        h.send("own", Host::order(no::Transact{1}));
+    }, "1 a 0/-3@110, 2 b 0/-2@120, 2 own 1/0@120, holds -4, -1 a 110>120 own 2=-10"},
 
     // A turn takes what the host has left. Behind it a close belongs to the new position.
     {"a close, then a turn of the script", {}, steps, [](Host& h, int bar) {
@@ -151,6 +162,10 @@ const std::vector<Scene> scenes{
     {"a flatten behind an exit of the script", {}, steps, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3);
         if (bar == 1) { h.leave("x", "a", 115, none); h.send("own", Host::flatten()); }
+    }, "1 a 0/3@110, 2 x 3/0@120, own nothing, holds 0, 3 a 110>120 x 2=30"},
+    {"a flatten between two calls of the same exit", {}, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.leave("x", "a", 115, none); h.send("own", Host::flatten()); h.leave("x", "a", 115, none); }
     }, "1 a 0/3@110, 2 x 3/0@120, own nothing, holds 0, 3 a 110>120 x 2=30"},
 
     // The script has called for the next open. Before that the host closes at once. An exit and a

@@ -30,6 +30,9 @@
 //      is the opening of an interval without a print. Red while each of them opened a round.
 //   8. The randomized hosts of 1 on live prints, on the ticks and between them, with
 //      intervals that pass without one.
+//   9. The randomized books of 1 whose program hears of its fills at the next price. The walk
+//      itself has a short way for such a step, and the switch turns that off as well: no band is
+//      drawn. Red while the walk took no notice of the switch.
 //
 // Source-free: this TU runs in the kernel-only profile.
 #include "../src/native_execution_consumer.hpp"
@@ -495,6 +498,38 @@ void live_prints_match_the_full_path() {
     CHECK(quiet > 0);
 }
 
+void steps_match_the_full_path() {
+    int runs = 0;
+    std::uint64_t seed = 67001, drawn = 0;
+    const auto told_later = [](NativeRunSpec& spec) { spec.order_rules.fills_told_at_next_price = true; };
+    const auto bands = [](const NativeStrategyHost& host) {
+        return NativeExecutionConsumer::bound(host).order_link()->bands_drawn();
+    };
+    for (const int live : {1, 4, 12}) {
+        for (const Path path : {Path::None, Path::Synthesized, Path::Lower}) {
+            for (const bool on_fills : {false, true}) {
+                BookConfig config;
+                config.seed = seed++;
+                config.live = live;
+                config.bars = 60;
+                config.path = path;
+                config.calc_on_fills = on_fills;
+                SwitchedBookHost quick_host(config, {true, true}), full_host(config, {false, true});
+                const auto quick = outcome_compare::run_book(quick_host, config, told_later);
+                const auto full = outcome_compare::run_book(full_host, config, told_later);
+                if (!outcome_compare::same(tally, quick, full)) outcome_compare::describe(config, "one step");
+                if (bands(full_host) != 0) outcome_compare::describe(config, "a band on the full path");
+                CHECK(bands(full_host) == 0);
+                drawn += bands(quick_host);
+                ++runs;
+            }
+        }
+    }
+    std::printf("one step from price to price: %d configurations, %llu bands on the short ways\n", runs,
+                static_cast<unsigned long long>(drawn));
+    CHECK(drawn > 0);
+}
+
 }  // namespace
 
 int main() {
@@ -506,6 +541,7 @@ int main() {
     limits_match_the_full_path();
     prints_beside_a_waiting_order_are_quiet();
     live_prints_match_the_full_path();
+    steps_match_the_full_path();
     if (tally.failures != 0) {
         std::fprintf(stderr, "test_native_quiet_point: %d failure(s) in %ld checks\n",
                      tally.failures, tally.checks);

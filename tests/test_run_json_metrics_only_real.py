@@ -46,7 +46,7 @@ import subprocess
 
 import pytest
 
-from kept_pages import compares_memory
+from kept_pages import compares_memory, on_one_processor
 
 
 FIRST_MS = 1514764800000  # 2018-01-01 UTC
@@ -148,9 +148,10 @@ def wait4_capture(command, *, environment, cwd, pass_fds=()):
     communicate()/poll()/wait() must not reap it before wait4. In particular,
     subtracting RUSAGE_CHILDREN high-water marks cannot measure each run.
     """
-    process = subprocess.Popen(
-        command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=environment, cwd=cwd, pass_fds=pass_fds)
+    with on_one_processor():
+        process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=environment, cwd=cwd, pass_fds=pass_fds)
     captured = [bytearray(), bytearray()]
     try:
         with selectors.DefaultSelector() as selector:

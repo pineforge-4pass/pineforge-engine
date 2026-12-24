@@ -3,10 +3,12 @@
 //
 // An order is written once, where it stays: its event in the journal, its row in the
 // book, and the machine's order in the queue. A longer run doesn't raise a count for one
-// call. Four programs show it. The first turns its position on every bar, the second
+// call. Five programs show it. The first turns its position on every bar, the second
 // holds a lot and sends its stop and its target anew at every calculation, the third takes
 // its entry back at every calculation and sends it again. The fourth is the second one with
-// reprice(), which names an order and its new price alone.
+// reprice(), which names an order and its new price alone. The fifth closes and enters on
+// every bar, each time with a stop and a target that get their prices from the entry's fill,
+// and takes these two back on the next one.
 //
 // Carried: rows of the book and events of a call that were made elsewhere and then moved
 // to their place. No call makes one.
@@ -17,8 +19,10 @@
 // Handed: orders written before they had a place in the queue. No call makes one either.
 //
 // Texts: labels and comments written into a definition. One that has gone leaves its words to
-// a later one, and an order that is sent anew finds its own. So once a run has the few
-// definitions that it needs, no call writes a text, and a longer run has no more of them.
+// a later one, and an order that is sent anew finds its own. A close and an opening that come
+// again on every bar, each with a label of its own, find those of an earlier bar. So once a run
+// has the few definitions that it needs, no call writes a text, and a longer run has no more of
+// them.
 //
 // Whole: definitions that got all words of a call. An order that is sent for the first time
 // has them all to write. One that is sent anew with nothing new but its price finds what it
@@ -28,7 +32,13 @@
 // Places: definitions that got a place of their own. An order gets one when it is sent for the
 // first time. Sent anew with nothing new but its price it keeps the one it has, as long as
 // nobody outside the run has seen that. So here, too, a longer run has no more beside the first
-// calls. The first reprice() of an order takes one more, and all words with it.
+// calls. The first reprice() of an order takes one more, and all words with it. The price that
+// a fill gives a stop or a target takes none.
+//
+// Checked: calls whose words were checked one by one. An order at market that stands alone, a
+// trade in units or a close of everything, is told by one look and has nothing more to check. A
+// new price of an order needs no check either. So only the calls that place an order at a price
+// for the first time are checked.
 //
 // Asked: the journal for the time of a call. How old an order is says the number of its call,
 // and the order machine has that. The time counts only where some call has a later one than
@@ -44,6 +54,10 @@
 // assertions tells. Each program always names one unit, so it is counted in the first call
 // and in no other. A close of everything names no size.
 //
+// Turns sought: orders of a call sought among those about to have their turn, told by the same
+// library. Mostly none is about to, so a call that gives an order another price looks for it
+// only where some are. A cancel looks once.
+//
 // Source-free: this TU runs in the kernel-only profile.
 #include "../src/native_execution_consumer.hpp"
 
@@ -51,6 +65,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <optional>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -69,7 +84,7 @@ class Program : public NativeStrategyHost {
 public:
     native_order::WorkingRequestCore::CallWork work;
     order_action::TradeWork sizes;
-    std::uint64_t handed = 0, asked = 0, calculations = 0, refused = 0, first = 0;
+    std::uint64_t handed = 0, asked = 0, calculations = 0, refused = 0, first = 0, priced = 0;
 
     void on_native_bar(const Bar&, const NativeDecisionContext&) final {
         ++calculations;
@@ -86,15 +101,16 @@ protected:
     using Sent = std::optional<native_order::RequestHandle>;
 
     virtual void calculate() = 0;
-    void market(native_order::OrderIntent intent) {
+    void market(native_order::OrderIntent intent, const char* label = "market") {
         ++first;
-        refused += !submit_market({std::move(intent), "market", ""}).handle;
+        refused += !submit_market({std::move(intent), label, ""}).handle;
     }
     void send(Sent& sent, const char* label, native_order::OrderIntent intent,
               native_order::Trigger trigger) {
         native_order::Request request{std::move(intent), label, ""};
         request.trigger = std::move(trigger);
         first += !sent;
+        priced += !sent;
         sent = sent ? replace(*sent, request).successor : submit(request).handle;
         refused += !sent;
     }
@@ -105,9 +121,9 @@ protected:
 
 class Turns final : public Program {
     void calculate() override {
-        if (side_ != 0) market(execution::Flatten{});
+        if (side_ != 0) market(execution::Flatten{}, "close");
         side_ = side_ > 0 ? -1 : 1;
-        market(order_action::Transact{static_cast<double>(side_)});
+        market(order_action::Transact{static_cast<double>(side_)}, "open");
     }
 
     int side_ = 0;
@@ -151,6 +167,37 @@ class Entry final : public Program {
     }
 
     Sent sent_;
+};
+
+// No price comes so far from the entry's fill. All orders have the same text, so none of them
+// finds another one in its place.
+class Pairs final : public Program {
+    void calculate() override {
+        if (calculations > 1) {
+            for (const Sent& sent : {stop_, target_})
+                refused += !sent || cancel(*sent).status != native_order::CancelStatus::Cancelled;
+            market(execution::Flatten{});
+        }
+        ++first;
+        const Sent entry = submit_market({order_action::Transact{1.0}, "market", ""}).handle;
+        stop_ = leg(entry, native_order::Stop{}, -50.0);
+        target_ = leg(entry, native_order::Limit{}, 50.0);
+    }
+    Sent leg(const Sent& entry, native_order::Trigger trigger, double distance) {
+        ++first;
+        ++priced;
+        ++refused;
+        if (!entry) return {};
+        native_order::Request request{native_order::Reduce{native_order::OwnerOpenedUnits{}}, "market", ""};
+        request.owner = native_order::WaitForApplied{*entry};
+        request.trigger = std::move(trigger);
+        request.anchor = native_order::FromOwnerFill{distance};
+        const Sent sent = submit(request).handle;
+        if (sent) --refused;
+        return sent;
+    }
+
+    Sent stop_, target_;
 };
 
 NativeRunSpec make_spec() {
@@ -211,6 +258,7 @@ void run(const char* name, std::uint64_t count, Written& before) {
     expect("carried", program.work.carried, 0);
     expect("searched", program.work.searched, 0);
     expect("handed", program.handed, 0);
+    expect("checked", program.work.checked, program.priced);
     expect("asked", program.asked, 0);
     const std::uint64_t whole = program.work.whole - program.first;
     const std::uint64_t places = program.work.places - program.first;
@@ -220,17 +268,22 @@ void run(const char* name, std::uint64_t count, Written& before) {
     expect("places beside the first calls", places, before.places);
     // Every call takes a step in the journal, so a library that counts has counted some.
     if (program.sizes.journal_steps) expect("counted", program.sizes.counts, 1);
+    // The third program takes one order back and the fifth takes two, but not in the first calculation.
+    const std::uint64_t cancels = (std::is_same_v<Case, Entry> ? 1 : std::is_same_v<Case, Pairs> ? 2 : 0)
+        * (count - 1);
+    if (program.sizes.journal_steps) expect("turns sought", program.sizes.turns_sought, cancels);
 }
 
 }  // namespace
 
 int main() {
-    Written turns, exits, prices, entries;
+    Written turns, exits, prices, entries, pairs;
     for (const std::uint64_t count : {100u, 400u}) {
         run<Turns>("a turn on every bar", count, turns);
         run<Exits>("a stop and a target sent anew", count, exits);
         run<Prices>("a stop and a target at another price", count, prices);
         run<Entry>("an entry taken back and sent again", count, entries);
+        run<Pairs>("a stop and a target behind each entry", count, pairs);
     }
     return failures ? 1 : 0;
 }

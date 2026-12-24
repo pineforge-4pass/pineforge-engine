@@ -16,8 +16,9 @@
 // the day, the week, the month and the hours begin with the first early bar and are counted
 // from there; in a request with the regular hours they begin at the regular opening. By the
 // same rule a day begins at the regular opening where a host names the regular hours alone
-// and early and late bars come anyway: such a bar has no time("D"). A live run answers as the
-// run over all bars does. The hours, dates and prices are made up.
+// and early and late bars come anyway: such a bar has no time("D"). Where the list of all
+// trading days opens a day late, the hours of that day are counted from its own opening. A live
+// run answers as the run over all bars does. The hours, dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -28,7 +29,7 @@ constexpr std::array<const char*, 7> timeframes{"D", "W", "2W", "M", "240", "60"
 
 // January 2030: the 1st is a Tuesday, the 32nd is Friday, 1 February.
 constexpr Stamp midnight(int date) { return 1'893'456'000'000 + (date - 1) * day; }
-constexpr int first_date = 30, thin_date = 31, short_date = 32, holiday = 35, last_date = 42;
+constexpr int first_date = 30, thin_date = 31, short_date = 32, holiday = 35, late_date = 38, last_date = 42;
 
 // In minutes from midnight.
 struct Market {
@@ -41,8 +42,9 @@ constexpr Market extended{"extended hours", "0400-2000", "extended", 240, 1200, 
 constexpr Market regular{"regular hours", "0930-1600", "regular", 570, 960, 570, 960};
 constexpr Market unnamed{"regular hours, early and late bars unnamed", "0930-1600", "regular", 570, 960, 240, 1200};
 
-enum Lists { None, Holiday, ShortDay, AllDays };
-constexpr const char* list_names[]{"no list", "a holiday", "a short day", "all trading days"};
+enum Lists { None, Holiday, ShortDay, AllDays, LateDay };
+constexpr const char* list_names[]{"no list", "a holiday", "a short day", "all trading days",
+                                   "all trading days, one opens late"};
 
 // What the run is told, and how it gets its bars. A live run takes no gap inside the hours
 // but on a holiday that it knows.
@@ -57,17 +59,20 @@ struct Way {
         return days;
     }
     int second_week() const { return live && lists != Holiday ? holiday : 36; }
-    // Trading on the short day stops three hours early.
+    // Trading on the short day stops three hours early, on the late day it begins an hour and a
+    // half after the usual opening.
     int cut(int date) const { return lists == ShortDay && date == short_date ? 180 : 0; }
+    int late(int date) const { return lists == LateDay && date == late_date ? 90 : 0; }
     // On one day nobody trades in the first half hour, nor from 09:15 to 10:00.
     bool trades(const Market& market, int date, int at) const {
+        if (late(date)) return at >= market.opens + late(date);
         return live || date != thin_date || (at >= market.first + 30 && (at < 555 || at >= 600));
     }
     // Whether the hours of its date hold a bar's opening.
     bool holds(const Market& market, Stamp open) const {
         const int date = static_cast<int>((open - midnight(1)) / day) + 1;
         const auto at = open % day / minute;
-        return at >= market.opens && at < market.closes - cut(date);
+        return at >= market.opens + late(date) && at < market.closes - cut(date);
     }
 };
 
@@ -95,7 +100,7 @@ std::vector<Stamp> bars_of(const Market& market, const Way& way, int width) {
 // Two weeks count from the year's first Monday, so one such period begins in the second week.
 Stamp begin_of(const std::string& timeframe, Stamp open, const Market& market, const Way& way) {
     const int date = static_cast<int>((open - midnight(1)) / day) + 1;
-    const auto opening = [&](int first) { return midnight(first) + market.opens * minute; };
+    const auto opening = [&](int first) { return midnight(first) + (market.opens + way.late(first)) * minute; };
     if (timeframe == "D") return opening(date);
     if (timeframe == "W") return opening(date < holiday ? first_date : date < last_date ? way.second_week() : last_date);
     if (timeframe == "2W") return opening(date < holiday ? first_date : way.second_week());
@@ -182,11 +187,12 @@ bool give(Reader& host, const Market& market, const Way& way, bool requested) {
         ok = ok && (requested ? host.set_symbol_facts("TEST:B", "session_corrections", "20300201=" + hours)
                               : host.add_session_correction(20300201, hours.c_str()));
     }
-    if (way.lists == AllDays) {
+    if (way.lists == AllDays || way.lists == LateDay) {
         std::vector<std::pair<Stamp, Stamp>> days;
         std::string rows;
         for (const int date : way.dates()) {
-            days.emplace_back(midnight(date) + market.opens * minute, midnight(date) + market.closes * minute);
+            days.emplace_back(midnight(date) + (market.opens + way.late(date)) * minute,
+                              midnight(date) + market.closes * minute);
             rows += (rows.empty() ? "" : "\n") + std::to_string(days.back().first) + ','
                 + std::to_string(days.back().second);
         }
@@ -230,8 +236,10 @@ bool check(const Row& row, Asks asks, const Way& way) {
     if (way.live) {
         const auto known = std::lower_bound(opens.begin(), opens.end(), second_day) - opens.begin();
         ready = ready && host.stream_begin(bars.data(), static_cast<int>(known), "15", "15");
+        // The list alone doesn't tell that no bar is missing ahead of a late opening.
         for (auto i = static_cast<std::size_t>(known); ready && i < bars.size(); ++i)
-            ready = host.stream_push_bar(bars[i]);
+            ready = (way.lists != LateDay || host.stream_advance_time(bars[i].timestamp))
+                && host.stream_push_bar(bars[i]);
         ready = ready && host.stream_end(false);
     } else if (ready) {
         host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
@@ -306,7 +314,7 @@ int main() {
     const Row rows[]{{extended, regular}, {regular, extended}, {unnamed, unnamed}};
     bool ok = true;
     for (const auto& row : rows)
-        for (const auto lists : {None, Holiday, ShortDay, AllDays}) {
+        for (const auto lists : {None, Holiday, ShortDay, AllDays, LateDay}) {
             ok &= check(row, Itself, {lists, false});
             ok &= check(row, Itself, {lists, true});
             // A live run takes no bars of another symbol.

@@ -92,5 +92,5 @@ cold read reached backing.
 Separate read-only cache statistics expose allocated payload and metadata;
 focused curve tests compare these bytes with global allocation
 hooks. These observations do not establish whole-engine memory flatness.
-File/arena provider allocations and explicit output projections remain part
-of the supervisor's complete allocation census.
+File/arena provider allocations and explicit output projections have to be
+counted separately.

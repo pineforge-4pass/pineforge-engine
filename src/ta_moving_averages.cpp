@@ -232,7 +232,7 @@ double ema_seed_sum(const detail::TaSamples& sources, double& running) {
     }
     if (i == sources.size()) {
         // Keep the expansion's rounding unless the running sum already overflowed.
-        const double sum = detail::round_window_sum(parts, partial).sum + (running - running);
+        const double sum = detail::round_window_sum(parts, partial) + (running - running);
         if (std::isfinite(sum)) return sum;
     }
     // Later bars keep the running sum after the seed sources are released.

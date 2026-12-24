@@ -28,6 +28,14 @@ struct TradeLedgerStorageProbe {
         return bytes;
     }
     static double profit(const TradeLedger& ledger) { return ledger.percent_fold().pnl_sum; }
+    // As a fill does it: the numbers are built where the row will stay, if there is room.
+    static void build(TradeLedger& ledger, const Trade& row) {
+        const TradeLedger::Texts texts{row.entry_id, row.entry_comment, row.exit_comment, row.exit_id};
+        auto* place = ledger.room(texts);
+        if (!place) return ledger.push_back(row);
+        *place = TradeLedger::numbers_of(row);
+        ledger.append(*place, texts);
+    }
 };
 } // namespace pineforge::detail
 
@@ -49,7 +57,7 @@ Trade make_row(std::size_t i, std::size_t text) {
     row.exit_bar_index = static_cast<int>(i) + 1;
     row.entry_incarnation = i + 1;
     row.entry_id = "in" + std::to_string(i);
-    row.entry_comment.assign(text, static_cast<char>('a' + i % 26));
+    for (std::size_t k = 0; k < text; ++k) row.entry_comment += static_cast<char>('a' + (i + k) % 26);
     if (i % 3 == 0) row.exit_comment = "note" + std::to_string(i);
     row.exit_id = "out" + std::to_string(i);
     return row;
@@ -63,7 +71,8 @@ struct Book {
     void append(std::size_t count, std::size_t text = 6) {
         for (; count; --count) {
             rows.push_back(make_row(rows.size(), text));
-            ledger.push_back(rows.back());
+            if (rows.size() % 3) Probe::build(ledger, rows.back());
+            else ledger.push_back(rows.back());
         }
     }
     void change(std::size_t i) {
@@ -107,6 +116,10 @@ bool readers(std::size_t budget) {
     book.append(1, 20'000); // wider than the place for all waiting text
     book.append(20);
     if (!book.same("wide text")) return false;
+    // Each short length is copied its own way. Together they go round the place
+    // for waiting text three times, so that its end cuts texts in two.
+    for (std::size_t i = 0; i < 2000; ++i) book.append(1, i % 18);
+    if (!book.same("short text")) return false;
     for (const auto i : {std::size_t{3}, book.rows.size() - 15, book.rows.size() - 1}) book.change(i);
     if (!book.same("changed")) return false;
     book.append(10);

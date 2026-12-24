@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
+import program_route
 import run_strategy
 from run_strategy import (
     MAGNIFIER_FEED_ENV,
@@ -122,6 +123,14 @@ class PlanTests(unittest.TestCase):
         # The caller's kwargs are not touched.
         self.assertEqual(self.kwargs["input_tf"], "15")
         self.assertEqual(self.kwargs["ohlcv_end_ms"], RANGE_END)
+
+    def test_the_program_takes_every_setting_of_the_1m_run(self) -> None:
+        plan = _declared_magnifier_plan({"script_tf": "15"}, self.chart, self.kwargs, self.env())
+        used = {name for name, value in plan.run_kwargs.items()
+                if program_route._in_use(name, value)}
+        self.assertIn("bar_magnifier", used)
+        self.assertEqual(
+            sorted(used - program_route.CARRIED - program_route.SETS_NOTHING), [])
 
     def test_the_1m_run_reads_the_chart_feeds_span(self) -> None:
         # A 1m feed that starts a day earlier warms nothing the chart run does

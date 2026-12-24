@@ -33,14 +33,9 @@ bool expand_window_sum(double x, std::size_t& parts, const Partials& partial) {
     return std::isfinite(x);
 }
 
-struct RoundedWindowSum {
-    double sum;
-    double remainder;
-    bool fits_pair;
-};
-
+// The sum of all partials, rounded once.
 template <class Partials>
-RoundedWindowSum round_window_sum(std::size_t rest, const Partials& partial) {
+double round_window_sum(std::size_t rest, const Partials& partial) {
     double high = 0.0;
     double low = 0.0;
     if (rest > 0) {
@@ -61,7 +56,7 @@ RoundedWindowSum round_window_sum(std::size_t rest, const Partials& partial) {
             if (twice == up - high) high = up;
         }
     }
-    return {high, low, rest == 0};
+    return high;
 }
 
 // Keep the rounding error of each addition in a separate running double.

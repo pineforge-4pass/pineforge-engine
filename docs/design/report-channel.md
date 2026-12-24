@@ -1,6 +1,6 @@
 # Report channel contract, revision 1
 
-Status: PROPOSED for engine 1.8.0, covering the report channel contract and gaps 4 and 5 in the resource-control audit of the engine at 95f4fd1f. This document specifies engine and hosting work; it does not declare that work implemented.
+A working record for the project's maintainers; the pages for users are in `docs/pages`.
 
 `EM:path:line` identifies engine commit `95f4fd1f408bf0ded941ecc4144b278a026a677f`, with a one-based source line. All descriptions of existing implementation below refer to that commit. The design follows the separation of transport negotiation, native modes and compatibility used by `docs/design/o1-report-contract.md`.
 
@@ -605,7 +605,3 @@ a transfer quantum, never an admission limit or truncation threshold. Both
 runners pass 4096 bytes. Text can span arbitrarily many reads, and the
 writer carries incomplete UTF-8 sequences between them. The primary sink's
 existing limits and bytes remain frozen.
-
-## Refusals and authoring verification
-
-No hook/guard refusal occurred during authoring. The supplied audits and pinned engine sources were read; no build, test, strategy, compiler, deployment, network or repository mutation was run. The acceptance tests above remain implementation/release obligations, not claimed results.

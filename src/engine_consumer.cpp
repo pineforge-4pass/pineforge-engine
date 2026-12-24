@@ -33,10 +33,8 @@ namespace {
 struct StoreTable {
     using Field = std::pair<std::size_t*, std::size_t>;
     StoreTable(detail::MemoryPlan& plan, CacheDefaults& c, const std::array<bool, 64>& named);
-    StoreTable(const StoreTable&) = delete; // the fields point at the arguments and at callers
 
-    std::array<Field, detail::StoreMemory::count> fields{};
-    std::size_t callers = 0;
+    std::array<Field, detail::StoreMemory::count> fields{}; // they point at the arguments
     std::size_t minimum = 2 * TradeLedger::kResidentRows * TradeLedger::kRecordBytes;
     std::size_t sum = minimum; // every size together
     bool overflow = false;
@@ -49,8 +47,6 @@ StoreTable::StoreTable(
     auto& l = plan.link;
     auto& t = plan.trade;
     if (!c.ledger_rows.automatic()) c.ledger_cache_max_bytes = c.ledger_rows.capacity_bytes;
-    constexpr auto caller_bytes = detail::StoreMemory::caller_bytes;
-    callers = n.caller_window_runs * caller_bytes;
     const auto add = [&](Store store, std::size_t& bytes, std::size_t floor = 0) {
         fields[static_cast<unsigned>(store)] = {&bytes, floor};
     };
@@ -85,7 +81,6 @@ StoreTable::StoreTable(
     add(Store::instruments, n.feed_window_bytes);
     add(Store::sites, n.site_window_bytes);
     add(Store::delivery, n.delivery_window_bytes);
-    add(Store::callers, callers, 2 * caller_bytes);
     add(Store::days, n.calendar_window_bytes);
     add(Store::notes, l.note_window_bytes);
     add(Store::definitions, l.order_window_bytes);
@@ -161,7 +156,6 @@ std::unique_ptr<detail::MemoryPlan> distribute_memory(
         remaining -= share;
         plan->limits[i] = *fields[i].first = fields[i].second + share;
     }
-    plan->native.caller_window_runs = table.callers / detail::StoreMemory::caller_bytes;
     plan->limits[static_cast<unsigned>(Store::journal)] = detail::StoreMemory::journal_minimum;
     plan->limits[static_cast<unsigned>(Store::events)] -= detail::StoreMemory::journal_minimum;
     return plan;
@@ -175,12 +169,7 @@ WindowCacheCapacity numeric_window_capacity(
 }
 }
 
-BacktestEngine::BacktestEngine(NativeConsumerBindTag) {
-    execution_consumer_slot_.native = true;
-    execution_consumer_slot_.ptr = make_native_execution_consumer();
-}
-
-BacktestEngine::~BacktestEngine() = default;
+StrategyHandle::~StrategyHandle() = default;
 
 IExecutionConsumer& BacktestEngine::execution_consumer() {
     if (!execution_consumer_slot_.ptr) {
@@ -220,6 +209,8 @@ void BacktestEngine::set_syminfo_metadata(const std::string& key, double value) 
 
 void BacktestEngine::install_instrument_metadata(const std::string& key, double value) {
     syminfo_metadata_[key] = value;
+    if (detail::input_code(key) == DiagnosticCode::price_grid) supplied_symbol_facts_.mintick = true;
+    if (key == "pointvalue") supplied_symbol_facts_.pointvalue = true;
     // Metadata is per-handle. An explicit qty_step (including zero/invalid)
     // wins in either setter order; otherwise retain the last valid mincontract.
     if (key == "qty_step"
@@ -260,12 +251,12 @@ void BacktestEngine::set_chart_timezone(const std::string& tz) {
 
 void BacktestEngine::set_syminfo_timezone(const std::string& tz) {
     guard_native_mutation("set_syminfo_timezone");
-    assign_setting("instrument_timezone", syminfo_.timezone, tz);
+    assign_symbol_fact("instrument_timezone", syminfo_.timezone, tz, supplied_symbol_facts_.timezone);
 }
 
 void BacktestEngine::set_syminfo_session(const std::string& s) {
     guard_native_mutation("set_syminfo_session");
-    assign_setting("session", syminfo_.session, s);
+    assign_symbol_fact("session", syminfo_.session, s, supplied_symbol_facts_.session);
 }
 
 void BacktestEngine::set_syminfo_type(const std::string& t) {
@@ -279,7 +270,11 @@ bool BacktestEngine::set_syminfo_string(const std::string& key, const std::strin
     if (key == "session_kind" && value != "regular" && value != "extended") return false;
     const auto [text, setting] = detail::symbol_text(key);
     if (text) {
-        assign_setting(setting, syminfo_.*text, value);
+        if (text == &SymInfo::session) set_syminfo_session(value);
+        else if (text == &SymInfo::timezone) set_syminfo_timezone(value);
+        else if (text == &SymInfo::currency)
+            assign_symbol_fact(setting, syminfo_.*text, value, supplied_symbol_facts_.currency);
+        else assign_setting(setting, syminfo_.*text, value);
         return true;
     }
     // A number or a list of the record has a setter of its own.
@@ -313,7 +308,7 @@ void BacktestEngine::set_syminfo_mintick(double m) {
         throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
             {{"field", "price_tick"}},
             "price tick must be positive, got " + std::to_string(m));
-    assign_setting("mintick", syminfo_.mintick, m);
+    assign_symbol_fact("mintick", syminfo_.mintick, m, supplied_symbol_facts_.mintick);
 }
 
 void BacktestEngine::refuse_price_tick_table(const std::string& why) {
@@ -361,7 +356,7 @@ void BacktestEngine::set_syminfo_pointvalue(double pv) {
         throw coded<std::invalid_argument>(RunFailureCode::symbol_metadata_rejected,
             {{"field", "point_value"}},
             "point value must be positive, got " + std::to_string(pv));
-    assign_setting("pointvalue", syminfo_.pointvalue, pv);
+    assign_symbol_fact("pointvalue", syminfo_.pointvalue, pv, supplied_symbol_facts_.pointvalue);
 }
 
 void BacktestEngine::set_path_order(int mode) {
@@ -490,7 +485,7 @@ const ScratchIoPolicy& BacktestEngine::scratch_io_policy_for_run() const {
 }
 
 template<class Dispatch>
-auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
+auto NativeExecutionConsumer::with_run_scopes(NativeStrategyHost& engine,
                                                NativeFailureOperation operation,
                                                Dispatch dispatch, int bars) -> decltype(dispatch()) {
     const auto invoke = [&](std::shared_ptr<detail::ScratchRun> run, auto store,
@@ -532,13 +527,16 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
             // Streamed reports share one small window of pages across all files.
             // Spill older pages without changing the history owners' budgets.
             const auto& plan = link_config_->plan; // its page limit can only lower the window
-            const auto window = engine.report_sink_state_.enabled
+            const bool streamed = engine.report_sink_state_.enabled;
+            const auto window = streamed
                 ? CacheDefaults::streamed_spill_bytes : CacheDefaults::default_spill_bytes;
+            // A plan counts all pages of its window, so its run may have them from the start.
+            const auto first = streamed || plan ? window : CacheDefaults::first_spill_bytes;
             std::shared_ptr<detail::StoreMemory> memory;
             if (plan) memory = std::make_shared<detail::StoreMemory>(plan->limits);
             else if (detail::StoreMemory::observe) memory = std::make_shared<detail::StoreMemory>();
             return invoke(std::make_shared<detail::ScratchRun>(pages.capacity_bytes,
-                              report_scratch_directory(engine), window, memory, living_limits(engine, bars)),
+                              report_scratch_directory(engine), window, memory, living_limits(engine, bars), first),
                           pages, pages, scratch_io_policy_config());
         }
         return invoke(scratch_run(), script_store(), cache_policy_for_run().ta_history_pages,
@@ -547,9 +545,8 @@ auto NativeExecutionConsumer::with_run_scopes(BacktestEngine& engine,
         // Only a start replaces the previous attempt's rows.
         std::optional<AttemptScope> attempt;
         if (operation == NativeFailureOperation::Begin) attempt.emplace(*this);
-        auto& host = dynamic_cast<NativeStrategyHost&>(engine);
-        fail(host, NativeFailure{NativeFailureCode::Allocation, operation});
-        render_exception(host, error);
+        fail(engine, NativeFailure{NativeFailureCode::Allocation, operation});
+        render_exception(engine, error);
         return decltype(dispatch())();
     }
 }
@@ -667,7 +664,7 @@ double BacktestEngine::observe_trail_best_price_v1() const {
                     : std::numeric_limits<double>::quiet_NaN();
 }
 
-// Host run-mode overrides behind the frozen C setters (engine.hpp): the
+// Host run-mode overrides behind the frozen C setters (native_host.hpp): the
 // kernel models no forming tail bar. Accepted and inert, exactly what the
 // flags always were on a native host; false tells a C++ caller that no
 // such mode exists here.
@@ -749,11 +746,7 @@ double BacktestEngine::initial_capital() const {
     // Configure stages the accepted spec; begin copies its capital into
     // initial_capital_, which report metrics use. Read the spec even before
     // begin, including after a completed host is configured for another run.
-    if (const auto* host = dynamic_cast<const NativeStrategyHost*>(this)) {
-        if (const auto* spec = host->native_state().spec) {
-            return spec->initial_capital;
-        }
-    }
+    if (const auto* spec = native_state().spec) return spec->initial_capital;
     return initial_capital_;
 }
 

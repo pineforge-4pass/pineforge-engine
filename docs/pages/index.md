@@ -33,7 +33,9 @@ the one a host programs against.
 <div class="tabbed">
 
 - <b class="tab-title">I'm new here</b>
-  Read **[Getting Started](@ref getting_started)** for the build, test
+  Start with the **[Lessons](@ref lessons)**. With Docker alone they lead from
+  a first run on your own bars to a strategy of your own. To build from source,
+  read **[Getting Started](@ref getting_started)** for the build, test
   and install steps, then **[Lifecycle](@ref lifecycle)** to understand handle
   ownership, then **[Tutorial: MACD](@ref tutorial_macd)** for an
   end-to-end working example.
@@ -229,6 +231,7 @@ Build the generated strategy module with the repository recipe (or
 
 | Page | What it covers |
 | --- | --- |
+| [Lessons](@ref lessons) | With the ready image, from a first run on your own bars to a strategy of your own, and live. |
 | [Getting Started](@ref getting_started) | Build, test, install and link. |
 | [Install](@ref install) | What `cmake --install` puts where, and the package layout. |
 | [CMake integration](@ref integration_cmake) | `find_package(PineForge)` in a downstream project. |

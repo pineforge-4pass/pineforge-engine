@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -72,24 +73,31 @@ public:
     bool turn_down(const std::string& reason);
 
     // Saves the run, if the state on the disk isn't this one. A run that can't be saved says
-    // so once, and tries it no more. The first try comes before the first new input, so that
-    // nobody learns it hours later.
+    // why, each reason once, and keeps the last state. What stood in the way can be gone later,
+    // such as a full disk, so it tries again when the next save is due, a minute from now at the
+    // earliest. The first try comes before the first new input, so that nobody learns it hours
+    // later.
     void save_now(const LiveState& run, std::uint64_t inputs, const ReportPayloadSource& report);
-    // Saves the run when this input completed a bar of the script. A save is left out while
-    // the last one took more than one hundredth of the time since then.
-    void behind_input(const LiveState& run, std::uint64_t inputs, const ReportPayloadSource& report);
+    // Saves the run when this input completed a bar of the script. A save is left out until a
+    // start would need ten times as long for the inputs since the last one as that save took.
+    // Otherwise a long run would write its whole state at every bar, to spare its next start a
+    // moment. It is also left out while the last one took more than one hundredth of the time
+    // since then. `calculation`: how long the script took for this input. The four ratios of the
+    // report are no part of it: a start reads them from the ledger.
+    void behind_input(const LiveState& run, std::uint64_t inputs, const ReportPayloadSource& report,
+                      std::chrono::steady_clock::duration calculation);
 
 private:
-    void off(const std::string& reason);
-
     std::string path_;
     std::optional<std::uint64_t> inputs_; // in the state on the disk, once this run knows it
     std::uint64_t number_ = 0;
     std::string report_; // the check sum of the whole report
     LiveReportPlace reader_place_;
     std::optional<std::string> turned_down_; // why the state is no good
-    bool loaded_ = false, off_ = false;
+    bool loaded_ = false;
+    std::set<std::string> told_; // why the run could not be saved
     std::int64_t bars_ = 0; // of the script, behind the last input
+    std::chrono::steady_clock::duration cost_{}, work_{}; // of the last save, and for the inputs since
     std::chrono::steady_clock::time_point next_{};
 };
 

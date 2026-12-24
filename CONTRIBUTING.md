@@ -146,7 +146,7 @@ What each gate refuses:
 | Gate | Refuses |
 |---|---|
 | `check_c_abi_runtime.py` | a `PF_API` runtime export added or removed without its inventory row |
-| `check_native_c_api_surface.py` | a public `NativeStrategyHost` member with no C spelling and no recorded reason; a 1.0 C boundary row whose gap closed, or that `docs/pages/native-engine.md` stopped listing |
+| `check_native_c_api_surface.py` | a public `NativeStrategyHost` member or a `NativeRunSpec` field with no C spelling and no recorded reason; a 1.0 C boundary row whose gap closed, or that `docs/pages/native-engine.md` stopped listing |
 | `check_native_feature_rulings.py` | a `NativeRunSpec` field the adapter does not declare and the ADR does not rule |
 | `check_kernel_residuals.py` | a TradingView-shaped name reaching the kernel archive or its installed headers without an ADR 0001 row |
 | `check_kernel_seam_rows.py` | a kernel `virtual source_*` seam, or a kernel member or row field the source layer writes, that no ADR 0001 row names in its first cell, or a row's `max_runup` / `max_drawdown` written, in the forms the script's docstring reads, outside the functions `EXCURSION_WRITERS` names for its struct |
@@ -163,7 +163,7 @@ What each gate refuses:
 
 `ci_verify.py` counts the CTest rows that actually **ran** and fails below a
 floor. The floors' numbers live in one place, the
-`PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:829 table: per profile, `full`
+`PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:830 table: per profile, `full`
 is its overlay-present registered population and `pinned` is how many rows of
 `tests/private_fixture_rows.txt` that registry registers, so with the private
 fixtures absent the floor is `full` minus `pinned`; every other profile

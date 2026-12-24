@@ -280,6 +280,49 @@ void first_match_in_a_run_of_prints() {
                 first_match_between_two_prints(side, first_of_bar, kind);
 }
 
+// The prints are 110, 112, 104, 108, 120 and 109 (mirrored at 110 for a short). The one at 104 jumps over
+// the entry's limit at 106, which fills at its own price. Nobody has traded there, so the child's trail
+// begins with 104, "the first print the trail sees" (Trail::best_seed in native_order.hpp), as in version
+// 1.16.0. One behind the best price it sells at 109. From 106 on it would have sold at 104 itself, also with
+// a start at 105. `way_on_from_distance` says from where the way of a bar goes on, and a print is no way.
+void a_trail_behind_a_limit_that_a_print_jumps_over(double side, bool has_start, bool way_on) {
+    const auto at = [side](double price) { return 110 + side * (price - 110); };
+    Host host;
+    auto settings = arm_spec("trail-at-a-print");
+    settings.order_rules.way_on_from_distance = way_on;
+    REQUIRE(host.configure_native(settings).status == NativeSetupStatus::Applied);
+    const Bar warmup = ohlc(0, 110, 110, 110, 110);
+    REQUIRE(host.stream_begin(&warmup, 1, "1", "1"));
+    auto entry = tx(side, "entry");
+    entry.trigger = no::Limit{at(106)};
+    no::Trail trail{1};
+    if (has_start) trail.arm_price = at(105);
+    no::Request child{no::Reduce{no::ExplicitUnits{1}}, "trail", ""};
+    child.trigger = trail;
+    child.owner = no::WaitForApplied{put(host, entry)};
+    put(host, child);
+    int prints = 0;
+    for (const double price : {110, 112, 104, 108, 120, 109}) {
+        const TradeTick tick{kT + 60000 + prints, static_cast<std::uint64_t>(prints + 1), at(price), 1};
+        REQUIRE(host.stream_push_tick(tick));
+        ++prints;
+    }
+    REQUIRE(host.stream_end(false));
+    completed(host);
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    near(fills[0].resolved_price, at(106));
+    CHECK(fills[1].request().label == "trail");
+    near(fills[1].resolved_price, at(109));
+}
+
+void a_trail_in_a_run_of_prints() {
+    for (const double side : {1., -1.})
+        for (const bool has_start : {false, true})
+            for (const bool way_on : {false, true})
+                a_trail_behind_a_limit_that_a_print_jumps_over(side, has_start, way_on);
+}
+
 // The price that fills the entry has already reached the child's price. That
 // print does not count for the child, "a later crossing on that point still does"
 // (NativeArmFirstMatch in native_order.hpp), from either side. Version 1.16.0
@@ -666,6 +709,7 @@ int main() {
     test("first match after the arm print", first_match_after_the_arm_print);
     test("first match at a discrete print", first_match_at_a_discrete_print);
     test("first match in a run of prints", first_match_in_a_run_of_prints);
+    test("a trail in a run of prints", a_trail_in_a_run_of_prints);
     test("a price reached at the fill", a_price_reached_at_the_fill);
     test("book scope covers a later add", book_scope_covers_a_later_add);
     test("book scope arms into the book authority", book_scope_arms_into_the_book_authority);

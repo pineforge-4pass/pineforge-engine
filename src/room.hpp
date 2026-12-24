@@ -7,8 +7,9 @@
 namespace pineforge::detail {
 
 // The room of a large value that not every fill has. An optional clears all of its room
-// before anybody knows whether a value comes into it.
-template <class T>
+// before anybody knows whether a value comes into it. `apart`: few fills have it, and it is
+// long in its making or its end as well, so neither stands in the way of the others.
+template <class T, bool apart = false>
 class Room {
 public:
     Room() noexcept {} // not constexpr, or the compiler clears the room again
@@ -17,7 +18,8 @@ public:
     Room& operator=(const Room&) = delete;
     T& emplace() {
         clear();
-        ::new (static_cast<void*>(std::addressof(value_))) T;
+        if constexpr (apart) make();
+        else ::new (static_cast<void*>(std::addressof(value_))) T;
         made_ = true;
         return value_;
     }
@@ -42,9 +44,15 @@ public:
 
 private:
     void clear() noexcept {
-        if (made_) value_.~T();
+        if constexpr (apart) {
+            if (made_) end();
+        } else {
+            if (made_) value_.~T();
+        }
         made_ = false;
     }
+    [[gnu::noinline]] void make() { ::new (static_cast<void*>(std::addressof(value_))) T; }
+    [[gnu::noinline]] void end() noexcept { value_.~T(); }
     union { T value_; };
     bool made_ = false;
 };

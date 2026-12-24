@@ -370,17 +370,6 @@ void guarded(pf_strategy_t strategy, Fn&& fn) {
     }
 }
 
-inline Bar copy_bar(const pf_bar_t& in) {
-    Bar out;
-    out.open = in.open;
-    out.high = in.high;
-    out.low = in.low;
-    out.close = in.close;
-    out.volume = in.volume;
-    out.timestamp = in.timestamp;
-    return out;
-}
-
 /// A native host owns its own intrabar path through `NativeRunSpec::intrabar`,
 /// so the C magnifier arguments have no meaning here. Only the defaults and a
 /// switch not given (negative) are accepted; the rest is refused before the run.

@@ -1196,7 +1196,7 @@ void directed() {
             CHECK(host.cancel(taken).status == no::CancelStatus::NotWorking);
             const auto cohort = host.cohort_open();
             host.cohort_add(cohort, taken);
-            CHECK(host.core().cohort_receipts().back().status
+            CHECK(host.core().cohort_receipt_view().back().status
                   == no::CohortReceiptStatus::UnknownOrigin);
             host.place("y", limit_exit("y", 112.0, 0));
             CHECK(host.handles.at("y").incarnation == 4);

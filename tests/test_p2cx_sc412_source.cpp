@@ -1,15 +1,26 @@
 #include "p2cx_sc412_io.hpp"
 #include "native_event_rows_fixture.hpp"
 
-// Reuse the partial-fill tape without running the fixture's own main.
-#define main sc412_original_idpair_main
-#include "test_adapter_idpair_ram.cpp"
-#undef main
+#include <pineforge/source/pine_strategy_host.hpp>
+
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <limits>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace sc412_source {
-// The order machine now keeps the orders, so the adapter tables stay empty
-// during this run and will be removed in a later change.
-//
+constexpr auto kNa = std::numeric_limits<double>::quiet_NaN();
+
+std::vector<pineforge::Bar> tape() {
+    std::vector<pineforge::Bar> result;
+    for (int i = 0; i < 128; ++i)
+        result.push_back({100.0, 101.0, 99.0, 100.0, 1000.0, 1736121600000LL + i * 60000LL});
+    return result;
+}
+
 // Earlier goldens: re-recorded on f893eb4e using the uncached reference. The frozen
 // base 6b33c47fda4e is retired: the merged adapter members
 // (#1128, #1178, #1196, #1201, #1204) change source semantics and 6b33c47fda4e
@@ -44,8 +55,14 @@ struct SourceGolden {
 // Broker sequence 0x6ae257690c3e6b26 -> 0x01d46fb2547a9fa1 and final
 // 0x5175cbfbcb42aea5 -> 0x532fcc7922c1919c include the new closed rows,
 // broker v21 and consumer v13 (docs/pages/native-engine.md:1999, CHANGELOG.md:45).
+// expectation corrected (kFrozenBasePartialFillGolden, 2 of 2 values), because a script's settings,
+// account, orders, open lots and used bars are folded in another form (docs/pages/abi-stability.md,
+// "Broker v22, consumer v14"): a call's id, comment and text, for one, as words and no longer as
+// the numbers under which a run keeps them. Trades, equity and the counts did not move.
+//   0xe12d81a9327b9e0dULL -> 0xa20ef351f4eb8649ULL
+//   0x4d78e5a160cd520dULL -> 0xe166804ff464545bULL
 inline constexpr std::optional<SourceGolden> kFrozenBasePartialFillGolden = SourceGolden{
-    0xa89ef0ca70f831d4ULL, 0x6ed652de519165deULL, 0xe12d81a9327b9e0dULL, 0x4d78e5a160cd520dULL,
+    0xa89ef0ca70f831d4ULL, 0x6ed652de519165deULL, 0xa20ef351f4eb8649ULL, 0xe166804ff464545bULL,
     48, 128, 128};
 
 template<class Tag, auto Member> struct Access { friend auto access(Tag) { return Member; } };
@@ -69,8 +86,7 @@ public:
     }
     void on_source_bar(const pineforge::Bar&) override {
         const int index = pine_bar_index();
-        // Same public source workload as MultiEntryHost in the reused file:
-        // two simultaneous openings, repeated ids and partial bracket fills.
+        // Two simultaneous openings, repeated ids and partial bracket fills.
         const int cycle = index / 10;
         if (cycle < 12) {
             const auto suffix = std::to_string(cycle % 3);

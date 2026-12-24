@@ -26,6 +26,10 @@
 // group's key is the script interval's open_ms, and so is its label, the time
 // that the chart bar shows. Only a bar of several days joined from smaller rows
 // shows its first day that trades, by the hours and the market's own days.
+// A FeedTolerant run that joins rows of days or longer reads each one at the opening
+// of the session that its stamp stands for: at midnight it carries only a date. T,
+// the groups and the counts read it there, too. The order of the rows, E and F are
+// checked on the stamps as supplied, and the data times of the plan are these.
 // A FeedTolerant request on a Passthrough pairing
 // groups on each row's own timestamp; otherwise a failed interval lookup falls
 // back to that raw partition under FeedTolerant and is a refusal without it. The
@@ -109,6 +113,12 @@ struct SelectedPlanRequest {
     std::string input_tf, script_tf, chart_timezone, engine_timezone, session;
     bool feed_tolerant = true;
     bool restart_periods_each_year = false;  // As in the run's NativeRunSpec.
+    // As in the run of a script: a FeedTolerant chart of days, weeks or months that is joined from
+    // shorter rows holds those inside the hours alone, or all of them where the symbol's session_kind
+    // is "extended" or its hours put a night in front of the day. The numbers and data times of
+    // supplied and fed rows still take in every row that the caller hands over, and so do the counts
+    // of rows before and from T on.
+    bool hours_alone = false;
 };
 struct SelectedPrimaryPlan {
     SelectedPlanStatus status = SelectedPlanStatus::InternalError;

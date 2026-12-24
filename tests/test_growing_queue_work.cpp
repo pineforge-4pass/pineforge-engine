@@ -92,7 +92,7 @@ private:
     std::uint64_t visits() const {
         const auto& w = work_;
         const auto orders = w.queued + w.indexed + w.queue_rows + w.book_rows + w.close_looks
-                            + w.round_rows + w.member_rows;
+                            + w.closes_sought + w.round_rows + w.member_rows;
         return orders + w.asked + w.lookups + w.listed + w.ranked + w.word_looks;
     }
 

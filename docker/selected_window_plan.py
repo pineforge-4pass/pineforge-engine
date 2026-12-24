@@ -195,7 +195,7 @@ _LAYOUTS = (
 class MarketDays(typing.NamedTuple):
     """What the run's symbol says about its days: the lists that a strategy gets before its
     run."""
-    symbol_type: str = ""        # "" is the type of a run without one
+    symbol_type: str = ""        # "" is the type of a run without one; ";extended" can follow it
     holidays: tuple = ()         # yyyymmdd
     corrections: tuple = ()      # (yyyymmdd, the hours of that date)
     trading_days: tuple = ()     # (opening, exclusive close) in ms, every one in order

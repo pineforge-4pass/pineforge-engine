@@ -439,10 +439,14 @@ void test_short_seed_replay(QtyType sizing) {
     CHECK(near(second, std::min(seed, first)));
     CHECK(near(f.before_final, first + second));
     CHECK(near(f.average_before_final, price));
-    // expectation corrected: waiting -> absent, because rule 13 collects both sides before the buys fill.
-    CHECK(final_short.index == -1 && final_short.rc == -1);
-    CHECK(final_short.incarnation == 0 && std::isnan(final_short.qty));
-    CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short);
+    // 1.16.0 prints here "Short after __close__Short: index=0 rc=0 qty=0 close_only=1" for the fixed size, and
+    // "index=0 rc=0 qty=122.22222222222217 close_only=0" for the share of equity.
+    // expectation corrected: absent -> waiting, because the program hears of that close before Short has its turn.
+    CHECK(final_short.index == 0 && final_short.rc == 0);
+    CHECK(final_short.close_only == (after == 0.0 ? 1 : 0) && near(final_short.qty, -after));
+    CHECK(final_short.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+    CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short
+          && final_short.incarnation == f.filled_short);
     // The C header reports the "units left to open after covering the opposite balance". The order page
     // says "The buys fill, one after the other, then the sells.", so Short meets first + second.
     // expectation corrected: first + second - after -> -after, because both long lots open before it.
@@ -1749,14 +1753,12 @@ void compare_close_timing(const CloseSchedule& s) {
             && f.closed + f.opened > 0 && f.after - f.before == f.closed + f.opened;
         // Recorded on TradingView 2026-12-12: Target covers the short left by
         // the market close even at the open. Check that order in the journal.
-        // The callback reads the waiting list after collection of the round.
-        // expectation corrected: waiting -> absent on an immediate match, because rule 13 drains that round.
+        // expectation corrected: absent -> waiting where both trade at one price, because the program
+        // hears of the close in its turn, ahead of Target's, and no longer behind the whole round.
         reached &= post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
-            && post.position == position && f.before == position;
-        if (at_start) reached &= f.before == -row.closed && post.matches == 0
-            && post.rc == -1 && post.incarnation == 0 && std::isnan(post.qty);
-        else reached &= post.matches == 1 && post.rc == 0 && post.group_matches
-            && post.incarnation == f.incarnation;
+            && post.position == position && f.before == position && post.matches == 1 && post.rc == 0
+            && post.group_matches && post.incarnation == f.incarnation;
+        if (at_start) reached &= f.before == -row.closed;
     }
     if (!reached) {
         std::printf("NOT COMPARED %s buy: replay did not reach its expected events; "
@@ -1771,7 +1773,7 @@ void compare_close_timing(const CloseSchedule& s) {
     }
     const auto& f = host.targets.front();
     compare_report(row, true, pre, f, immediate ? "immediate-call" : "before-close");
-    if (!at_start) compare_report(row, true, post, f, "after-close");
+    compare_report(row, true, post, f, "after-close");
 }
 
 void pending_reports_at_the_close_boundary() {

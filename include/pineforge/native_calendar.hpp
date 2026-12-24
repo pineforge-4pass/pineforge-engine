@@ -134,12 +134,12 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // Currently valid session syntax, parsed once into an immutable value:
 //   empty or "24x7"                         all-day every day, origin 00:00
 //   HHMM-HHMM                               one window; 2400 is a legal end
-//   A comma and U join a window to the grid before it; S starts a new grid.
-//   The comma starts one, too, between a night and a day part where more of the
-//   night lies before midnight than behind it and the break after it is no
-//   longer than the day part (1500-0500,0845-1345). The calendar's own text
-//   shows a comma that joins as U, or as ",U" where the days of the comma stay
-//   (below). Read as written (as_written), every comma starts a new grid.
+//   A comma and U join a window to the grid before it. S stops the count: a bar
+//   that the break cuts goes on behind it. A comma between a night and a day part
+//   starts a new grid where more of the night lies before midnight than behind it
+//   and the break after it is no longer than the day part (1500-0500,0845-1345).
+//   The calendar's own text shows a comma that joins as U, or as ",U" where its
+//   days stay (below). Read as written (as_written), every comma starts a new grid.
 //   A gives a grid anchor, E an extended range. F counts days back from the
 //   trading date. A vertical bar separates alternative weekday masks. Dated
 //   parts start at the named date.
@@ -586,15 +586,15 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
 // Interval
 // ---------------------------------------------------------------------------
 //
-// open_ms                  nominal origin of this interval (session origin or fixed-grid anchor
+// open_ms                  where this interval begins by the hours (session origin or fixed-grid anchor
 //                          from the declared first-window origin, with the exceptions below).
 //                          A split-session reopen can fall after this
 //                          anchor (hourly grid 12:30 vs 13:00 lunch reopen).
 // eligible_open_ms         first in-session instant of this interval; equal to
-//                          open_ms when the nominal anchor is itself eligible.
+//                          open_ms when trading begins with the interval.
 // last_traded_close_ms     exclusive end of trading in this interval
-// next_period_open_ms      nominal open of the next interval of this (unit,
-//                          count), including a closed grid slot
+// next_period_open_ms      where the next interval of this (unit, count)
+//                          begins, also one on a closed grid slot
 // next_input_open_ms       next actual eligible input opening at or after
 //                          last_traded_close_ms; skips declared closed time
 //                          (13:00, not a closed 12:30). Not a resolution-

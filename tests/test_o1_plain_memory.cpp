@@ -8,7 +8,8 @@
 //            aren't: at the ends of a piece and of its object, and in each state of a
 //            transaction.
 //   limit    the store never holds more than its limit, also in a transaction that
-//            changes ten times as much, and while that one is rolled back.
+//            changes ten times as much, and while that one is rolled back. It is a
+//            limit for all that the run keeps alive, or one set aside for the store.
 //   heap     a `new` that fails means that there is no room. It is never an error,
 //            whichever of them it is.
 //   backing  when a read or a write fails, whichever it is, the store gives the
@@ -255,6 +256,7 @@ struct Plan {
   unsigned large = 0;        // so many of 100 may be that large
   unsigned begins = 2;       // in so many of 100 steps a transaction begins
   std::uint64_t limit = 0;   // Shape::plain_bytes
+  bool apart = false;        // Shape::plain_apart
   std::uint32_t chunk = 1024;
   std::uint32_t pages = 8;   // of the store's page cache
   bool refusals = true;      // also calls that have to throw
@@ -271,6 +273,7 @@ class Program {
     shape.resident_pages = plan.pages;
     shape.chunk_bytes = plan.chunk;
     shape.plain_bytes = plan.limit;
+    shape.plain_apart = plan.apart;
     store_ = Store::open(shape, pages);
     resident_ = store_->stats().bytes_resident;
   }
@@ -305,7 +308,8 @@ class Program {
     REQUIRE(stats.cleanup_skipped_rollback_only == 0);
     REQUIRE(stats.cleanup_failed == 0);
     REQUIRE(stats.bytes_plain <= plan_.limit);
-    REQUIRE(stats.bytes_plain == run_.memory.held());
+    // What is set aside for the store isn't counted in the run.
+    REQUIRE(run_.memory.held() == (plan_.apart ? 0 : stats.bytes_plain));
     return stats;
   }
 
@@ -557,7 +561,8 @@ constexpr std::uint64_t kAll = 256 * MiB; // more than ever lives here
 
 void check_model(std::uint64_t limit) {
   std::vector<std::byte> storage(16384 * kPage);
-  // A piece doesn't have to be a power of two.
+  // A piece doesn't have to be a power of two. Those of the second run lie in memory
+  // that is set aside.
   for (const std::uint32_t chunk : {std::uint32_t{1024}, std::uint32_t{100}}) {
     Plan plan;
     plan.seed = UINT64_C(0x2f6a9c14d3b7e851);
@@ -566,6 +571,7 @@ void check_model(std::uint64_t limit) {
     plan.largest = 40000;
     plan.large = 5;
     plan.limit = limit;
+    plan.apart = chunk != 1024;
     plan.chunk = chunk;
     place = Place{limit, chunk, plan.seed, 0, 0};
     Pages pages(storage);
@@ -755,7 +761,7 @@ void recorded(Work work) {
   work();
 }
 
-void check_ten_times_the_limit(std::vector<std::byte>& storage) {
+void check_ten_times_the_limit(std::vector<std::byte>& storage, bool apart) {
   constexpr std::uint64_t limit = MiB;
   constexpr std::size_t count = 40;
   constexpr std::size_t size = 256 * 1024; // all of them: ten times the limit
@@ -764,14 +770,24 @@ void check_ten_times_the_limit(std::vector<std::byte>& storage) {
   Pages pages(storage);
   Run run;
   LiveMemory::give(LiveMemory::take(1)); // so only blocks of the store are recorded
+  // What is set aside is the store's, however much else the run keeps alive.
+  void* const other = apart ? LiveMemory::take(2 * limit) : nullptr;
+  const std::uint64_t others = run.memory.held();
   Shape shape;
   shape.resident_pages = 8;
   shape.plain_bytes = limit;
+  shape.plain_apart = apart;
   auto store = Store::open(shape, pages);
 
   const auto watch = [&] {
-    REQUIRE(heap::live_bytes == run.memory.held());
-    REQUIRE(store->stats().bytes_plain == run.memory.held());
+    const std::uint64_t held = store->stats().bytes_plain;
+    REQUIRE(run.memory.held() == others + (apart ? 0 : held));
+    if (apart && held != 0) {
+      REQUIRE(heap::live_bytes < held); // it also counts what the allocator adds to a block
+      REQUIRE(held <= limit);
+    } else {
+      REQUIRE(heap::live_bytes == held);
+    }
     REQUIRE(heap::peak_bytes <= limit); // at no moment there was more
   };
   // Each object has bytes of its own, and another turn has others at each place.
@@ -816,6 +832,7 @@ void check_ten_times_the_limit(std::vector<std::byte>& storage) {
   };
 
   write_all(1);
+  REQUIRE(store->stats().bytes_plain > limit / 2); // and it uses what it has
   expect_all(1);
   {
     auto outer = store->begin();
@@ -836,6 +853,7 @@ void check_ten_times_the_limit(std::vector<std::byte>& storage) {
   expect_all(3);
   recorded([&] { store.reset(); });
   REQUIRE(heap::live_bytes == 0);
+  if (other) LiveMemory::give(other);
 }
 
 // The limit is for all that the run keeps alive, so other blocks leave less room.
@@ -884,32 +902,46 @@ void check_other_blocks(std::vector<std::byte>& storage) {
 }
 
 void check_least_limit(std::vector<std::byte>& storage) {
-  for (const std::uint64_t limit : {kPlainMinimum - 1, kPlainMinimum}) {
-    place = Place{limit, 1024, 0, 0, 0};
-    Pages pages(storage);
-    Shape shape;
-    shape.resident_pages = 8;
-    shape.plain_bytes = limit;
-    auto store = Store::open(shape, pages);
-    const auto opened = pages.calls();
-    const Id id = store->create(64, 8);
-    const std::uint64_t value = 7;
-    REQUIRE(store->write(id, 0, &value, sizeof value) == sizeof value);
-    REQUIRE((store->stats().bytes_plain != 0) == (limit == kPlainMinimum));
-    REQUIRE((pages.calls() == opened) == (limit == kPlainMinimum));
+  std::uint64_t pages_alone = 0; // bytes that a store has for itself without plain memory
+  for (const std::uint64_t limit : {std::uint64_t{0}, kPlainMinimum - 1, kPlainMinimum}) {
+    for (const bool apart : {false, true}) {
+      place = Place{limit, 1024, 0, 0, 0};
+      Pages pages(storage);
+      Shape shape;
+      shape.resident_pages = 8;
+      shape.plain_bytes = limit;
+      shape.plain_apart = apart;
+      auto store = Store::open(shape, pages);
+      const auto opened = pages.calls();
+      const auto resident = store->stats().bytes_resident;
+      if (limit == 0) pages_alone = resident;
+      const Id id = store->create(64, 8);
+      const std::uint64_t value = 7;
+      REQUIRE(store->write(id, 0, &value, sizeof value) == sizeof value);
+      REQUIRE((store->stats().bytes_plain != 0) == (limit == kPlainMinimum));
+      REQUIRE((pages.calls() == opened) == (limit == kPlainMinimum));
+      // Bytes that are set aside are the store's from the start.
+      REQUIRE(resident == pages_alone + (apart && limit == kPlainMinimum ? limit : 0));
+      REQUIRE(store->stats().bytes_resident == resident);
+    }
   }
 }
 
 void check_limit() {
   std::vector<std::byte> storage(16384 * kPage);
-  check_ten_times_the_limit(storage);
+  check_ten_times_the_limit(storage, false);
+  check_ten_times_the_limit(storage, true);
   check_other_blocks(storage);
   check_least_limit(storage);
 }
 
 // ---- heap and backing --------------------------------------------------------------
 
-// A short program over about 140 KiB, so 64 KiB are too few.
+constexpr std::array<std::uint64_t, 2> kSeeds{
+    {UINT64_C(0x91e2d7a4c05b3f68), UINT64_C(0x4d1c6b98f3a7e025)}};
+
+// A short program over about 140 KiB, so 64 KiB are too few. The second one has them
+// set aside.
 Plan short_plan(std::uint64_t seed, std::uint64_t limit) {
   Plan plan;
   plan.seed = seed;
@@ -919,11 +951,10 @@ Plan short_plan(std::uint64_t seed, std::uint64_t limit) {
   plan.large = 60;
   plan.begins = 6;
   plan.limit = limit;
+  plan.apart = seed == kSeeds[1];
   plan.pages = 4;
   return plan;
 }
-constexpr std::array<std::uint64_t, 2> kSeeds{
-    {UINT64_C(0x91e2d7a4c05b3f68), UINT64_C(0x4d1c6b98f3a7e025)}};
 
 void check_heap() {
   std::vector<std::byte> storage(4096 * kPage);

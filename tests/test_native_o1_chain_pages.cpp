@@ -83,7 +83,6 @@ no::ExecutionProposal proposal_at(const no::EvaluationContext& context, no::Exec
     proposal.resolved_price = 100.0;
     proposal.physical_action = std::move(plan);
     proposal.scope = ex::Book{};
-    proposal.pre_fill = no::PositionFlat{};
     proposal.inspected_closed_units = closed;
     proposal.inspected_opened_units = opened;
     proposal.inspected_current_ticket = 3.0;

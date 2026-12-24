@@ -36,7 +36,7 @@ inline Json report_trade(const pf_trade_t& trade) {
     PF_REPORT_FIELD(max_runup); PF_REPORT_FIELD(max_drawdown);
     PF_REPORT_FIELD(qty); PF_REPORT_FIELD(commission);
     PF_REPORT_FIELD(entry_bar_index); PF_REPORT_FIELD(exit_bar_index);
-    PF_REPORT_FIELD(open_at_end);
+    PF_REPORT_FIELD(open_at_end); PF_REPORT_FIELD(entry_commission);
 #undef PF_REPORT_FIELD
     return result;
 }

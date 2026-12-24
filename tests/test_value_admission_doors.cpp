@@ -325,9 +325,8 @@ void argument_rows() {
     };
     for (const Row& row : admitted) {
         for (Placement placement : placements) {
-            // expectation corrected: refusal -> 1 return for a malformed
-            // selector. Rule 9: no lot and no matching order ("L" is valid).
-            const bool must_fail = row.arg != Arg::FromEntry && !before_window(placement);
+            // An entry's name that no entry can have matches nothing, and is refused all the same.
+            const bool must_fail = !before_window(placement);
             if (row.text) {
                 for (const auto& value : bad) {
                     if (!begin_row(row, placement, value.name)) continue;

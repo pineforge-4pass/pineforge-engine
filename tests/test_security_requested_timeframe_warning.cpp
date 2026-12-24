@@ -6,6 +6,7 @@
 
 #include "../runner/json.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -114,6 +115,14 @@ struct Idle final : RuntimeContextEvaluator {
     std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
 };
 
+void give_symbol_facts(BacktestEngine& host) {
+    host.set_syminfo_session("24x7");
+    host.set_syminfo_timezone("UTC");
+    host.set_syminfo_mintick(0.01);
+    host.set_syminfo_pointvalue(1);
+    require(host.set_syminfo_string("currency", "USD"), "could not set the currency");
+}
+
 class SecurityHost final : public source::PineStrategyHost {
 public:
     std::vector<std::pair<int, std::string>> requests;
@@ -129,7 +138,9 @@ public:
     explicit SecurityHost(
             std::vector<std::pair<int, std::string>> sites = {{0, "75"}},
             bool lower = false, bool orders = false)
-        : requests(std::move(sites)), lower_tf_array(lower), place_orders(orders) {}
+        : requests(std::move(sites)), lower_tf_array(lower), place_orders(orders) {
+        give_symbol_facts(*this);
+    }
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -387,6 +398,7 @@ void chosen_bars_not_loaded() {
             ++bars;
         }
     } host;
+    give_symbol_facts(host);
     host.set_syminfo_string("tickerid", "TEST:A");
     const auto bars = tape(24);
     host.run(bars.data(), 24, "60", "60");
@@ -540,6 +552,12 @@ void session_days_live() {
 constexpr const char* outside_warning =
     R"([{"args":{"session":"0930-1600"},"code":"bars_outside_named_hours"}])";
 
+// What a run says of the first date with bars that its hours don't name.
+std::string unnamed_day_warning(const std::string& first_day, const std::string& hours, const std::string& hint) {
+    return "[{\"args\":{\"first_day\":\"" + first_day + "\",\"hint\":\"" + hint + "\",\"session\":\"" + hours
+        + "\"},\"code\":\"bars_on_unnamed_day\"}]";
+}
+
 // On this Monday in January, local midnight is 05:00 UTC.
 std::vector<Bar> five_minute_bars(int first, int last) {
     auto bars = tape((last - first) / 5 + 1, hour_ms / 12);
@@ -591,6 +609,86 @@ void outside_hours_live() {
     require(host.stream_end(), "stream did not end");
 }
 
+// A chart of days that the run joins from shorter bars leaves out those outside the hours, and the run
+// says how many and how to count them.
+std::string left_out_warning(int bars, const std::string& hours) {
+    return R"([{"args":{"bars":)" + std::to_string(bars)
+        + R"(,"hint":"a chart of days, weeks or months takes only the bars that open inside the hours; to count the )"
+          R"(others, too, give session the hours that they cover and set session_kind to extended","session":")"
+        + hours + R"("},"code":"bars_outside_named_hours"}])";
+}
+// With the word "extended" it takes them all.
+void outside_hours_left_out() {
+    const auto bars = five_minute_bars(8 * 60, 17 * 60);  // 18 before the open, 13 from the close on
+    const auto left_out = left_out_warning(31, "0930-1600");
+    for (const bool live : {false, true}) {
+        for (const char* kind : {"regular", "extended"}) {
+            SecurityHost host;
+            host.requests.clear();
+            host.set_syminfo_timezone("America/New_York");
+            host.set_syminfo_session("0930-1600");
+            require(host.set_syminfo_string("session_kind", kind), "could not set the kind of the session");
+            const int count = static_cast<int>(bars.size());
+            if (live) (void)host.stream_begin(bars.data(), count, "5", "D");
+            else host.run(bars.data(), count, "5", "D");
+            require(host.last_run_status() == 0 && host.last_error().empty(), "run failed: " + host.last_error());
+            const auto observed = warnings(host);
+            const std::string expected = kind == std::string("regular") ? left_out : "[]";
+            require(observed.text == expected, std::string(live ? "live, " : "over history, ") + kind + ": expected "
+                        + expected + ", got " + observed.text);
+        }
+    }
+}
+
+// Bars of days or weeks can be stamped at a time where the hours end a day and soon open again. Then
+// each counts for the day that ends there, and the run says which hours open the days at that time.
+void days_stamped_at_a_close() {
+    struct Row {
+        const char* name;
+        const char* hours;
+        int hour, first, last;  // the time in New York, and the weekdays from Sunday, 0
+        const char* timeframe;
+        const char* give;       // null: no warning
+    };
+    const Row rows[] = {
+        {"days from 17:00", "1800-1700", 17, 0, 4, "D", "1700-1700"},
+        {"days from 17:00, with their days named", "1800-1700:23456", 17, 0, 4, "D", "1700-1700:23456"},
+        {"weeks from Friday, 17:00", "1800-1700", 17, 5, 5, "W", "1700-1700"},
+        {"days that end at 17:00", "1800-1700", 17, 1, 5, "D", nullptr},
+        {"days from 18:00", "1800-1700", 18, 0, 4, "D", nullptr},
+        {"days from 17:00 beside their own hours", "1700-1700", 17, 0, 4, "D", nullptr},
+        {"a stock's days that end at 16:00", "0930-1600", 16, 1, 5, "D", nullptr},
+        {"a stock's weeks that end at 16:00", "0930-1600", 16, 5, 5, "W", nullptr},
+    };
+    for (const auto& row : rows) {
+        const int per_week = row.last - row.first + 1;
+        auto bars = tape(3 * per_week);
+        for (int i = 0; i < 3 * per_week; ++i) {
+            // Sunday, 7 January 2024, comes six days after the tape's first bar. New York is five
+            // hours behind UTC.
+            const int day = 6 + i / per_week * 7 + row.first + i % per_week;
+            bars[static_cast<std::size_t>(i)].timestamp = start_ms + (24 * day + row.hour + 5) * hour_ms;
+        }
+        const std::string expected = row.give
+            ? "[{\"args\":{\"hours_to_give\":\"" + std::string(row.give) + "\",\"session\":\"" + row.hours
+                + "\"},\"code\":\"days_stamped_at_a_close\"}]" : "[]";
+        for (const bool live : {false, true}) {
+            SecurityHost host;
+            host.requests.clear();
+            host.set_syminfo_timezone("America/New_York");
+            host.set_syminfo_session(row.hours);
+            const int count = static_cast<int>(bars.size());
+            if (live) (void)host.stream_begin(bars.data(), count, row.timeframe, row.timeframe);
+            else host.run(bars.data(), count, row.timeframe, row.timeframe);
+            require(host.last_run_status() == 0 && host.last_error().empty(),
+                    std::string(row.name) + ": the run failed: " + host.last_error());
+            const auto observed = warnings(host);
+            require(observed.text == expected, std::string(row.name) + (live ? ", live" : ", over history")
+                        + ": expected " + expected + ", got " + observed.text);
+        }
+    }
+}
+
 constexpr const char* percent_warning =
     R"([{"args":{"default_qty_type":"percent_of_equity"},"code":"quantity_step_missing"}])";
 constexpr const char* cash_warning =
@@ -599,6 +697,7 @@ constexpr const char* cash_warning =
 class SizingHost final : public source::PineStrategyHost {
 public:
     explicit SizingHost(QtyType kind) {
+        give_symbol_facts(*this);
         source::PineStrategyConfig config;
         config.default_qty_type = static_cast<int>(kind);
         config.default_qty_value = kind == QtyType::CASH ? 1000 : 10;
@@ -887,6 +986,180 @@ void counted_weekdays() {
     require(wrong.empty(), "the weekdays without a bar are not told right:" + wrong);
 }
 
+// From Monday, 1 January 2024, to Monday the 8th, with bars on the Saturday, too. The hours
+// name their days, but not that one. A script that requests a day or several hears once what
+// became of the date, whether the timeframe is known before the run or chosen during it. A week
+// and a month hold its bars anyway, and a chart without a request says nothing.
+void a_date_beside_named_days() {
+    const std::vector<int> days{6, 6, 6, 6, 6, 6, 0, 6}, nights{23, 23, 23, 23, 23, 20, 0, 23};
+    const std::vector<int> sunday_evenings{23, 23, 23, 23, 23, 0, 0, 23};
+    constexpr const char *over_midnight = "1800-1700:23456", *night_and_day = "1800-0500,0900-1500:23456";
+    // From Monday to Friday a day part and the night behind it.
+    auto nights_and_days = hours_of({6, 6, 6, 6, 6, 0, 0, 6}, 9);
+    for (const Bar& bar : hours_of({11, 11, 11, 11, 11}, 18)) nights_and_days.push_back(bar);
+    std::sort(nights_and_days.begin(), nights_and_days.end(),
+              [](const Bar& a, const Bar& b) { return a.timestamp < b.timestamp; });
+    constexpr const char* as_a_day =
+        "the hours don't name this date, but it has bars, so it was taken as a trading day;"
+        " list it with its hours in session_corrections to say so for good";
+    const auto taken = unnamed_day_warning("2024-01-06", six_hours, as_a_day);
+    // expectation corrected: "these bars are in no day", also without a request and for a week or a month ->
+    // the text of every other date, and only for a day, because "hours that run over midnight follow the same
+    // rule" (docs/pages/mtf.md).
+    const auto taken_at_night = unnamed_day_warning("2024-01-06", over_midnight, as_a_day);
+    constexpr const char* night_apart = "1800-0800,0900-1700:23456";
+    const auto goes_on = unnamed_day_warning(
+        "2024-01-06", night_apart, "the hours don't name this date, so its bars count for the next trading day; if the"
+                                   " market traded on it, list it with its hours in session_corrections");
+    const struct {
+        const char* name;
+        const char* hours;
+        const char* requested;  // if anything
+        bool chosen;
+        const char* chart;
+        Corrections listed;
+        std::string expected;
+        bool until_noon = false;  // The list of all trading days has the Saturday, up to 12:00.
+        bool friday_night = true;  // Hours over midnight trade then. Otherwise their week opens on Sunday evening.
+    } rows[] = {
+        {"no request", six_hours, "", false, "60", {}, "[]"},
+        {"no request, hours over midnight", over_midnight, "", false, "60", {}, "[]"},
+        {"no request, hours over midnight, and the date is listed", over_midnight, "", false, "60",
+         {{20240106, "1800-1400"}}, "[]"},
+        {"no request, hours over midnight that name no days", "1800-1700", "", false, "60", {}, "[]"},
+        {"no request, hours over midnight, no bars on the date", over_midnight, "", false, "60", {}, "[]", false, false},
+        {"no request, hours over midnight, a daily chart", over_midnight, "", false, "D", {}, "[]"},
+        {"no request, hours over midnight listed by weekday", "1800-1700:3456|1800-1700:2", "", false, "60", {}, "[]"},
+        // Friday's night belongs to Monday there.
+        {"no request, a night apart from the day", night_and_day, "", false, "60", {}, "[]"},
+        {"a day", six_hours, "D", false, "60", {}, taken},
+        {"two days, chosen during the run", six_hours, "2D", true, "60", {}, taken},
+        {"two days on a daily chart", six_hours, "2D", false, "D", {}, taken},
+        {"a week", six_hours, "W", false, "60", {}, "[]"},
+        {"a day, and the date is listed", six_hours, "D", false, "60", {{20240106, "0900-1500"}}, "[]"},
+        {"a day, and the date is listed with fewer hours than bars", six_hours, "D", false, "60", {}, "[]", true},
+        {"a day, and the hours name no days", "0900-1500", "D", false, "60", {}, "[]"},
+        {"a day, hours over midnight", over_midnight, "D", false, "60", {}, taken_at_night},
+        {"a week, hours over midnight", over_midnight, "W", false, "60", {}, "[]"},
+        {"a month, hours over midnight, chosen during the run", over_midnight, "M", true, "60", {}, "[]"},
+        {"a day, a night apart from the day", night_apart, "D", false, "60", {}, goes_on},
+        {"a week, a night apart from the day", night_apart, "W", false, "60", {}, "[]"},
+        {"a day, a night apart from the day, and the date is listed", night_apart, "D", false, "60",
+         {{20240106, "1800-0800,0900-1400"}}, "[]"},
+        // expectation corrected: [] -> the value of that day came with Monday's first bar, because its bars stop
+        // three hours before the listed ones do. "A date with hours of its own is a trading date with exactly
+        // these hours" (docs/pages/timeframes.md), also a Saturday beside hours with a night.
+        {"a day, a night apart from the day, and the date is listed with more hours than bars", night_apart, "D",
+         false, "60", {{20240106, "1800-0800,0900-1700"}}, text_of({{1, "2024-01-06", "D", 0}})},
+    };
+    std::string wrong;
+    for (const auto& row : rows) {
+        SecurityHost host({{0, row.requested}});
+        if (row.chosen || !*row.requested) host.requests.clear();
+        if (row.chosen) host.chosen = row.requested;
+        set_hours(host, "stock", row.hours);
+        for (const auto& day : row.listed)
+            require(host.add_session_correction(day.first, day.second), "the date was refused");
+        std::vector<std::pair<std::int64_t, std::int64_t>> all;
+        for (std::size_t day = 0; row.until_noon && day < days.size(); ++day) {
+            const auto open = start_ms + (static_cast<std::int64_t>(day) * 24 + 9) * hour_ms;
+            if (days[day]) all.emplace_back(open, open + (day == 5 ? 3 : 6) * hour_ms);
+        }
+        require(all.empty() || host.set_symbol_calendar(all), "the list was refused");
+        const std::string hours = row.hours;
+        const bool night = hours.rfind("1800-", 0) == 0;
+        auto hourly = hours == night_and_day ? nights_and_days
+            : night ? hours_of(row.friday_night ? nights : sunday_evenings, -6) : hours_of(days, 9);
+        if (hours == night_apart) {
+            // Five days with the nights behind them, the Saturday's day part and the next Monday's.
+            hourly = hours_of({8, 8, 8, 8, 8, 5, 0, 8}, 9);
+            for (const Bar& bar : hours_of({14, 14, 14, 14, 14}, 18)) hourly.push_back(bar);
+            std::sort(hourly.begin(), hourly.end(),
+                      [](const Bar& a, const Bar& b) { return a.timestamp < b.timestamp; });
+        }
+        run_success(host, hourly, "60", row.chart);
+        const auto observed = warnings(host).text;
+        if (observed != row.expected)
+            wrong += std::string("\n  ") + row.name + ": expected " + row.expected + ", got " + observed;
+    }
+    // A live run hears it from the bars with which it begins: it takes no such date later.
+    SecurityHost live({{0, "D"}});
+    set_hours(live, "stock", six_hours);
+    const auto bars = hours_of(days, 9);
+    require(live.stream_begin(bars.data(), 36, "60", "60"), "stream begin failed: " + live.last_error());
+    const auto observed = warnings(live).text;
+    if (observed != taken) wrong += "\n  live: expected " + taken + ", got " + observed;
+    require(live.stream_end(), "the stream did not end: " + live.last_error());
+    require(wrong.empty(), "a date beside the named days is not told right:" + wrong);
+}
+
+// Two weeks from Monday, 1 January 2024, with trading from 9:00 to 15:00. Wednesday the 3rd and
+// Thursday the 4th open at another time, and Monday the 8th is off, as the list of all trading days
+// says. A chart that the run joins from hours counts its bars from 9:00 all the same
+// (docs/pages/timeframes.md). The run names the first such day, unless it has hours of its own, too.
+void days_that_only_the_list_opens_late() {
+    const struct {
+        const char* name;
+        const char* chart;
+        int opens;              // on both days
+        int own_hours;          // how many of the two have them
+        bool listed;            // whether the run has that list
+        const char* first_day;  // that it names, if any
+    } rows[] = {
+        {"the list alone", "120", 10, 0, true, "2024-01-03"},
+        {"the list alone, an early opening", "120", 8, 0, true, "2024-01-03"},
+        {"the list alone, a daily chart", "D", 10, 0, true, "2024-01-03"},
+        {"the list, and hours of the first day", "120", 10, 1, true, "2024-01-04"},
+        {"the list, and hours of both days", "120", 10, 2, true, ""},
+        {"hours of both days alone", "120", 10, 2, false, ""},
+        {"an opening with a chart bar", "120", 11, 0, true, ""},
+        {"the chart's own bars", "60", 10, 0, true, ""},
+        {"the usual opening", "120", 9, 0, true, ""},
+        // The first week opens on Monday and the second one on Tuesday, both at the usual time.
+        {"a weekly chart", "W", 10, 0, true, ""},
+    };
+    std::string wrong;
+    for (const auto& row : rows)
+        for (const bool live : {false, true}) {
+            // Without hours of the date's own a live run refuses a bar ahead of the usual opening.
+            if (live && row.opens < 9) continue;
+            SecurityHost host;
+            host.requests.clear();
+            set_hours(host, "stock", "0900-1500");
+            std::vector<Bar> bars;
+            std::vector<std::pair<std::int64_t, std::int64_t>> list;
+            for (const int day : {0, 1, 2, 3, 4, 8, 9, 10, 11}) {
+                const auto midnight = start_ms + day * 24 * hour_ms;
+                const int opens = day == 2 || day == 3 ? row.opens : 9;
+                for (int hour = opens; hour < 15; ++hour)
+                    bars.push_back({100, 100, 100, 100, 1, midnight + hour * hour_ms});
+                list.emplace_back(midnight + opens * hour_ms, midnight + 15 * hour_ms);
+            }
+            bool taken = !row.listed || host.set_symbol_calendar(list);
+            for (int day = 0; day < row.own_hours; ++day)
+                taken = taken && host.add_session_correction(20240103 + day, "1000-1500");
+            require(taken, "the trading days were refused");
+            if (live) {
+                taken = host.stream_begin(bars.data(), 12, "60", row.chart);  // the first two days
+                // The list alone doesn't tell that no bar is missing ahead of a row.
+                for (std::size_t i = 12; taken && i < bars.size(); ++i)
+                    taken = host.stream_advance_time(bars[i].timestamp) && host.stream_push_bar(bars[i]);
+                require(taken, std::string(row.name) + ", live: a bar was refused: " + host.last_error());
+            } else {
+                run_success(host, bars, "60", row.chart);
+            }
+            std::string named;
+            for (const auto& note : warnings(host).elements)
+                if (note.at("code").text() == "chart_bars_from_usual_opening")
+                    named += note.at("args").at("first_day").text();
+            if (named != row.first_day)
+                wrong += std::string("\n  ") + row.name + (live ? ", live" : "") + ": expected '" + row.first_day
+                    + "', got '" + named + "'";
+            if (live) require(host.stream_end(), "the stream did not end: " + host.last_error());
+        }
+    require(wrong.empty(), "the days that open at another time are not told right:" + wrong);
+}
+
 class UnboundQueryHost final : public NativeStrategyHost {
 public:
     UnboundQueryHost() {
@@ -963,6 +1236,13 @@ int main(int argc, char** argv) {
         {"inside_hours", [] {
             chart_hours("0930-1600", five_minute_bars(9 * 60 + 30, 15 * 60 + 55), "[]");
         }},
+        {"bar_that_reaches_into_the_hours", [] {
+            // An hourly bar of 09:00 opens before the hours, although it trades in them. No requested
+            // day holds it, so the run says so, also where it is the only such bar.
+            auto bars = tape(7);
+            for (auto& bar : bars) bar.timestamp += (5 + 9) * hour_ms;
+            chart_hours("0930-1600", bars, outside_warning, "60");
+        }},
         {"all_hours", [] {
             chart_hours("24x7", five_minute_bars(8 * 60, 17 * 60), "[]");
         }},
@@ -977,11 +1257,14 @@ int main(int argc, char** argv) {
         }},
         {"whole_day_from_evening", [] {
             // Monday's full day ends at 17:00. Tuesday is not named.
+            // expectation corrected: the warning -> "[]", because these bars have a day of their own on
+            // the chart, and nothing requests one (docs/pages/mtf.md).
             chart_hours("1700-1700:2", five_minute_bars(17 * 60, 18 * 60), "[]");
         }},
         {"daily_hours", [] { chart_hours("0930-1600", tape(3, 24 * hour_ms), "[]", "D"); }},
         {"outside_hours_each_run", outside_hours_each_run},
-        {"outside_hours_live", outside_hours_live},
+        {"outside_hours_live", outside_hours_live}, {"outside_hours_left_out", outside_hours_left_out},
+        {"days_stamped_at_a_close", days_stamped_at_a_close},
         {"percent_without_step", [] { quantity_step(QtyType::PERCENT_OF_EQUITY, 0, percent_warning); }},
         {"cash_without_step", [] { quantity_step(QtyType::CASH, 0, cash_warning); }},
         {"fractional_step", [] { quantity_step(QtyType::PERCENT_OF_EQUITY, 0.001, "[]"); }},
@@ -995,7 +1278,9 @@ int main(int argc, char** argv) {
         {"native_without_quantity_step", native_without_quantity_step},
         {"late_ends", late_ends}, {"late_ends_of_another_symbol", late_ends_of_another_symbol},
         {"late_ends_live", late_ends_live}, {"late_ends_chosen", late_ends_chosen},
-        {"counted_weekdays", counted_weekdays}, {"c_contract", c_contract},
+        {"counted_weekdays", counted_weekdays},
+        {"a_date_beside_named_days", a_date_beside_named_days},
+        {"days_that_only_the_list_opens_late", days_that_only_the_list_opens_late}, {"c_contract", c_contract},
     };
     int failures = 0;
     bool selected = false;

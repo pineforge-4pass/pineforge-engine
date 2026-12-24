@@ -141,6 +141,7 @@ bool check_trades() {
 }
 
 constexpr char day_hours[] = "0930-1600", named_days[] = "0930-1600:23456", elsewhere[] = "America/New_York";
+constexpr char night_first[] = "1900-0745,0830-1320";
 
 // The 1st of January 2001 is a Monday, the 1st of April and of July are Sundays.
 const std::vector<Row> rows{
@@ -157,6 +158,8 @@ const std::vector<Row> rows{
      {at(2000, 10, 2), at(2001, 1, 2), at(2001, 4, 2), at(2001, 7, 2), at(2001, 10, 1)}},
     {"a week that begins with a holiday", day_hours, "UTC", "W", "W", 20010115,
      {at(2001, 1, 8), at(2001, 1, 16), at(2001, 1, 22), at(2001, 1, 29)}},
+    {"weeks labelled at midnight, one begins with a holiday", day_hours, "UTC", "W", "W", 20010115,
+     {at(2001, 1, 8, 0), at(2001, 1, 16, 0), at(2001, 1, 22, 0), at(2001, 1, 29, 0)}},
     {"a day that opens late", day_hours, "UTC", "D", "D", 20010110,
      {at(2001, 1, 8), at(2001, 1, 9), at(2001, 1, 10, 1030), at(2001, 1, 11), at(2001, 1, 12)}, nullptr, "1030-1600"},
     {"a day that opens late, labelled with the usual opening", day_hours, "UTC", "D", "D", 20010110,
@@ -171,6 +174,15 @@ const std::vector<Row> rows{
       at(2001, 1, 22), at(2001, 1, 23), at(2001, 1, 24), at(2001, 1, 25), at(2001, 1, 26)}, nullptr, "1030-1600"},
     {"a day without its evening", "1500-0500,0845-1345", "UTC", "D", "D", 20010110,
      {at(2001, 1, 8, 1500), at(2001, 1, 10, 845), at(2001, 1, 10, 1500), at(2001, 1, 11, 1500)}, nullptr, "0845-1345"},
+    // Hours that name no days are open on Friday's evening and on Sunday's. This market trades on
+    // Sunday's, so each Monday's bar has that label.
+    {"days, each Monday opens on Sunday's evening", night_first, "UTC", "D", "D", 0,
+     {at(2001, 1, 4, 1900), at(2001, 1, 7, 1900), at(2001, 1, 8, 1900), at(2001, 1, 9, 1900), at(2001, 1, 10, 1900),
+      at(2001, 1, 11, 1900), at(2001, 1, 14, 1900), at(2001, 1, 15, 1900)}},
+    {"weeks made of such days", night_first, "UTC", "D", "W", 0,
+     {at(2001, 1, 4, 1900), at(2001, 1, 7, 1900), at(2001, 1, 8, 1900), at(2001, 1, 9, 1900), at(2001, 1, 10, 1900),
+      at(2001, 1, 11, 1900), at(2001, 1, 14, 1900), at(2001, 1, 15, 1900), at(2001, 1, 16, 1900),
+      at(2001, 1, 17, 1900), at(2001, 1, 18, 1900)}},
 
     {"a month missing", day_hours, "UTC", "M", "M", 20010101, {at(2000, 12, 1), at(2001, 1, 2), at(2001, 3, 1)},
      "off the input grid: the first missing bar opens at 2001-02-01 09:30 (UTC)"},
@@ -179,6 +191,8 @@ const std::vector<Row> rows{
      "off the input grid: the first missing bar opens at 2001-03-01 09:30 (America/New_York)"},
     {"a second bar of a month", day_hours, "UTC", "M", "M", 20010101,
      {at(2000, 12, 1), at(2001, 1, 2), at(2001, 1, 16)}, "off the input grid"},
+    {"a second bar of a week labelled at midnight", day_hours, "UTC", "W", "W", 20010115,
+     {at(2001, 1, 8, 0), at(2001, 1, 16, 0), at(2001, 1, 17, 0)}, "off the input grid"},
     {"a month that opens at no day's opening", day_hours, "UTC", "M", "M", 20010101,
      {at(2000, 12, 1), at(2001, 1, 2), at(2001, 2, 1, 931)}, "off the input grid"},
 };

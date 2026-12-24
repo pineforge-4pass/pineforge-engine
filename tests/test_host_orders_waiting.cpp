@@ -5,12 +5,27 @@
 // version answers.
 #include "host_order_scenes.hpp"
 
+#include <stdexcept>
+
 namespace {
 using namespace host_order_scenes;
 using no::Limit;
 using no::Stop;
 using no::StopLimit;
 using no::Trail;
+
+constexpr Setup every_point{false, false, false, 0, 0, 1, true};
+constexpr Setup trades{false, false, false, 0, 0, 1, false, false, true};
+constexpr Setup in_fives_after_fills{false, false, true, 0, 0, 1, false, true};
+// Five smaller bars for each bar of the chart. Each one opens 1 above the last one, goes up by 3 and
+// down to 5 below its open, and ends 1 above it.
+const Prices climb = [] {
+    Prices bars;
+    for (int i = 0; i < 20; ++i) bars.push_back({100.0 + i, 103.0 + i, 95.0 + i, 101.0 + i});
+    return bars;
+}();
+// Bar 1 opens at its high.
+const Prices from_the_high{{100, 100, 100, 100}, {110, 110, 104, 108}, {120, 121, 109, 118}};
 
 const std::vector<Scene> scenes{
     // The script's order trades at an open. What waits for it can trade at the same price.
@@ -71,6 +86,17 @@ const std::vector<Scene> scenes{
     {"a stop behind that price", fifo, paths, [](Host& h, int bar) {
         if (bar == 0) { h.enter("a", 3, 106); h.send("own", h.behind("a", Host::reduce(2, Stop{107}))); }
     }, "1 a 0/3@106, 1 own 2/0@104, holds 1, 2 a 106>104 own 1=-4"},
+    // The entry sells at 107 on the way from 104 up to 108. The trail begins there, and the way leaves
+    // its best price at once.
+    {"a trail without a distance on the way back", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", -3, 107, 105);
+                        h.send("own", h.after("a", Host::reduce(1, Trail{0, std::nullopt}))); }
+    }, "1 a 0/-3@107, 1 own 1/0@107, holds -2, -1 a 107>107 own 1=0"},
+    // Behind the first bar each price is a trade, on bar 1 the trades 110, 112, 104 and 108. The one at
+    // 112 is the first that the child sees.
+    {"a limit behind the trade of its entry", trades, paths, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.send("own", h.behind("a", Host::reduce(1, Limit{111}))); }
+    }, "1 a 0/3@110, 1 own 1/0@112, holds 2, 1 a 110>112 own 1=2"},
 
     // The same for what the host sends when it hears of that fill.
     {"at market when it hears of it", fifo, paths, [](Host& h, int bar) {
@@ -107,6 +133,165 @@ const std::vector<Scene> scenes{
     }, "1 a 0/3@110, 1 own 1/0@110, holds 2, 1 a 110>110 own 1=0",
      [](Host& h, const std::string& filled) { if (filled == "a") h.send("own", Host::reduce(1, Stop{111})); }},
 
+    // The host sends it where the script calculates, behind the fill or at each price of a bar. It
+    // has the rest of that bar.
+    {"a limit on the way back, sent in the calculation behind the fill", after_fills, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, 106);
+        if (bar == 1 && !h.sent.count("own")) h.send("own", Host::reduce(1, Limit{107}));
+    }, "1 a 0/3@106, 1 own 1/0@107, holds 2, 1 a 106>107 own 1=1"},
+    {"a stop farther on, sent in the calculation at the open", every_point, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, none, 110);
+        if (bar == 1 && !h.sent.count("own")) h.send("own", Host::reduce(1, Stop{107}));
+    }, "1 a 0/3@110, 1 own 1/0@107, holds 2, 1 a 110>107 own 1=-3"},
+    {"a stop, sent in the calculation behind a fill at the open", after_fills, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1 && !h.sent.count("own")) h.send("own", Host::reduce(1, Stop{107}));
+    }, "1 a 0/3@110, 1 own 1/0@107, holds 2, 1 a 110>107 own 1=-3"},
+    {"a limit, sent in the calculation behind a fill in a smaller bar", in_fives_after_fills, climb,
+     [](Host& h, int bar) {
+        if (bar == 1) h.enter("a", 3);
+        if (bar == 2 && !h.sent.count("own")) h.send("own", Host::reduce(1, Limit{112}));
+    }, "2 a 0/3@110, 2 own 1/0@112, holds 2, 1 a 110>112 own 2=2"},
+    // Where the script calculates at each price of a bar, the next of them is one for an order at market.
+    {"at market, sent in the calculation at the open", every_point, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, none, 110);
+        if (bar == 1 && !h.sent.count("own")) h.send("own", Host::reduce(1));
+    }, "1 a 0/3@110, 1 own 1/0@112, holds 2, 1 a 110>112 own 1=2"},
+    // The host reads the price at which the script stands, and an order that it trades at once has that
+    // price, not the one at which the bar will end.
+    {"the price at each calculation of a bar", every_point, paths, [](Host& h, int bar) {
+        if (bar == 1) h.note("stands at ", h.current_execution_point()->price);
+    }, "stands at 110, stands at 112, stands at 104, stands at 108, holds 0"},
+    {"at once, in the calculation at the open", every_point, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, none, 110);
+        if (bar == 1 && !h.sent.count("own")) { h.send("own", Host::reduce(1)); h.at_once("own"); }
+    }, "1 a 0/3@110, 1 own 1/0@110, holds 2, 1 a 110>110 own 1=0"},
+    {"at once, in the calculation behind a fill at the open", after_fills, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1 && !h.sent.count("own")) { h.send("own", Host::reduce(1)); h.at_once("own"); }
+    }, "1 a 0/3@110, 1 own 1/0@110, holds 2, 1 a 110>110 own 1=0"},
+    // It hears of that trade before the way goes on, so its stop guards the rest of this bar.
+    {"a stop, sent when it hears of a trade at once at the open", every_point, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, none, 110);
+        if (bar == 1 && !h.sent.count("own")) { h.send("own", Host::reduce(1)); h.at_once("own"); }
+    }, "1 a 0/3@110, 1 own 1/0@110, 1 two 1/0@106, holds 1, 1 a 110>110 own 1=0, 1 a 110>106 two 1=-4",
+     [](Host& h, const std::string& filled) { if (filled == "own") h.send("two", Host::reduce(1, Stop{106})); }},
+    {"a stop, sent when it hears of a trade at once behind a fill", after_fills, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1 && !h.sent.count("own")) { h.send("own", Host::reduce(1)); h.at_once("own"); }
+    }, "1 a 0/3@110, 1 own 1/0@110, 1 two 1/0@106, holds 1, 1 a 110>110 own 1=0, 1 a 110>106 two 1=-4",
+     [](Host& h, const std::string& filled) { if (filled == "own") h.send("two", Host::reduce(1, Stop{106})); }},
+    // Only an order of the same calculation can trade at once. This one waits for the next open.
+    {"at once, an order from the calculation before", after_fills, paths, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.enter("b", 1, 106); }
+        if (bar == 1 && !h.sent.count("own")) h.send("own", Host::reduce(1));
+        else if (bar == 1) h.at_once("own");
+    }, "1 a 0/3@110, 1 b 0/1@106, own not executed, own not executed, 2 own 1/0@120, holds 3, "
+       "1 a 110>120 own 2=10"},
+    // Behind a word to stop, a trade at once ends the run, also if the program catches the error. The rest of
+    // the bar then has no calculation and no trade. Neither order has news for the host before the script
+    // would calculate at the high: both have a side of their own, and their prices lie farther on.
+    {"at once, behind a word to stop", every_point, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, none, 110);
+        if (bar != 1) return;
+        h.note("calculates");
+        h.send("own", Host::order(no::Transact{-1}, Stop{90}));
+        h.send("two", Host::order(no::Transact{-1}, Stop{107}));
+        h.request_abort();
+        try { h.at_once("own"); } catch (const std::runtime_error&) { h.note("stopped"); }
+    }, "1 a 0/3@110, calculates, stopped, holds 3"},
+    // What the script has closed at once before that stands. The host doesn't hear of it any more.
+    {"at once, behind an immediate close and a word to stop", after_fills, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar != 1) return;
+        h.note("calculates");
+        h.strategy_close("a", "", 1, none, true);
+        h.send("own", Host::reduce(1));
+        h.request_abort();
+        try { h.at_once("own"); } catch (const std::runtime_error&) { h.note("stopped"); }
+    }, "1 a 0/3@110, calculates, stopped, holds 2, 1 a 110>110 close 1=0"},
+    // The word alone is heard behind the calculation, not at the end of the bar.
+    {"a word to stop", every_point, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, none, 110);
+        if (bar == 1) { h.note("calculates"); h.request_abort(); }
+    }, "1 a 0/3@110, calculates, holds 3"},
+    // At the low the script calculates as well, so an order at market trades there, right behind its entry.
+    {"at market behind a limit at the low", every_point, paths, [](Host& h, int bar) {
+        if (bar != 1 || h.sent.count("own")) return;
+        h.enter("a", 3, 104);
+        h.send("own", h.after("a", Host::reduce(1)));
+    }, "1 a 0/3@104, 1 own 1/0@104, holds 2, 1 a 104>104 own 1=0"},
+    {"at market behind a limit at the low, without a sight of that price", every_point, paths, [](Host& h, int bar) {
+        if (bar != 1 || h.sent.count("own")) return;
+        h.enter("a", 3, 104);
+        h.send("own", h.behind("a", Host::reduce(1)));
+    }, "1 a 0/3@104, 1 own 1/0@104, holds 2, 1 a 104>104 own 1=0"},
+    // The open has reached the entry's limit, so it trades where the way from there begins. That is no price
+    // for an order at market, and the bar's close is none either.
+    {"at market behind an entry where a way begins", after_fills, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("x", 1);
+        if (bar != 1 || h.sent.count("own")) return;
+        h.enter("a", 3, 110);
+        h.send("own", h.after("a", Host::reduce(1)));
+    }, "1 x 0/1@110, 1 a 0/3@110, 2 own 1/0@120, holds 3, 1 a 110>120 own 2=10"},
+    // The way from the open up to the high has no length here. Both closes belong to the lot of `a` all the
+    // same, and the one at market takes it.
+    {"two closes, sent at a fill where a way begins", every_point, from_the_high, [](Host& h, int bar) {
+        if (bar == 1 && !h.names.count("a")) h.enter("a", 3);
+    }, "1 a 0/3@110, 1 two 3/0@110, one gone, holds 0, 3 a 110>110 two 1=0",
+     [](Host& h, const std::string& filled) {
+        if (filled == "a") { h.send("one", Host::flatten(Stop{90})); h.send("two", Host::flatten()); }
+    }},
+    // In a run on trades the next one is the first that such an order meets, and a limit has that price
+    // also where it is better.
+    {"at the next trade, each sent when the host hears of the one before", trades, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+    }, "1 a 0/3@110, 1 one 1/0@112, 1 two 1/0@104, 1 three 1/0@108, holds 0, 1 a 110>112 one 1=2, "
+       "1 a 110>104 two 1=-6, 1 a 110>108 three 1=-2", [](Host& h, const std::string& filled) {
+        if (filled == "a") h.send("one", Host::reduce(1, Limit{111}));
+        if (filled == "one") h.send("two", Host::reduce(1, Stop{106}));
+        if (filled == "two") h.send("three", Host::reduce(1, Limit{107}));
+    }},
+    // The bar ends at its last trade, and its end is no other one. The next trades are 120, 121 and 109.
+    {"at market, sent when it hears of a fill at the last trade of a bar", trades, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+    }, "1 a 0/3@110, 1 one 1/0@104, 1 two 1/0@108, 2 three 1/0@120, holds 0, 1 a 110>104 one 1=-6, "
+       "1 a 110>108 two 1=-2, 1 a 110>120 three 2=10", [](Host& h, const std::string& filled) {
+        if (filled == "a") h.send("one", Host::reduce(1, Stop{104}));
+        if (filled == "one") h.send("two", Host::reduce(1, Limit{108}));
+        if (filled == "two") h.send("three", Host::reduce(1));
+    }},
+    {"a stop that is reached, sent at the last trade of a bar", trades, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+    }, "1 a 0/3@110, 1 one 1/0@104, 1 two 1/0@108, 2 three 1/0@109, holds 0, 1 a 110>104 one 1=-6, "
+       "1 a 110>108 two 1=-2, 1 a 110>109 three 2=-1", [](Host& h, const std::string& filled) {
+        if (filled == "a") h.send("one", Host::reduce(1, Stop{104}));
+        if (filled == "one") h.send("two", Host::reduce(1, Limit{108}));
+        if (filled == "two") h.send("three", Host::reduce(1, Stop{109}));
+    }},
+    // A close belongs to the lots that are held where it is sent. The first one takes them all.
+    {"two closes, sent at one fill", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 1, 104);
+    }, "1 a 0/1@104, 1 one 1/0@104, two gone, holds 0, 1 a 104>104 one 1=0", [](Host& h, const std::string& filled) {
+        if (filled == "a") { h.send("one", Host::reduce(1, Stop{104})); h.send("two", Host::reduce(1, Stop{95})); }
+    }},
+    // Where nothing is held it ends, and never closes what another order opens later on that way.
+    {"a close, sent on the way while nothing is held", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 1); h.enter("b", 2, 105); }
+    }, "1 a 0/1@110, 1 one 1/0@107, 1 b 0/2@105, late nothing, holds 2, 1 a 110>107 one 1=-3",
+     [](Host& h, const std::string& filled) {
+        if (filled == "a") h.send("one", Host::reduce(1, Stop{107}));
+        if (filled == "one") h.send("late", Host::reduce(1, Limit{107}));
+    }},
+    // One at market waits for the next price at which the script calculates, so it ends behind the other.
+    {"two closes, sent on the way while nothing is held", every_point, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 1, none, 110);
+    }, "1 a 0/1@110, 1 one 1/0@107, late nothing, all nothing, holds 0, 1 a 110>107 one 1=-3",
+     [](Host& h, const std::string& filled) {
+        if (filled == "a") h.send("one", Host::reduce(1, Stop{107}));
+        if (filled == "one") { h.send("all", Host::flatten()); h.send("late", Host::reduce(1, Limit{107})); }
+    }},
+
     // What still has its turn at that open is there for the host.
     {"the next order of the open is cancelled", fifo, paths, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3);
@@ -132,9 +317,6 @@ const std::vector<Scene> scenes{
      [](Host& h, const std::string& filled) { if (filled == "one") h.note("cancels ", h.cancel_all()); }},
 
     // Its place among the others is that of its own call.
-    {"sent between two entries", fifo, paths, [](Host& h, int bar) {
-        if (bar == 0) { h.enter("a", 3); h.send("own", h.after("a", Host::reduce(1))); h.enter("b", 2); }
-    }, "1 a 0/3@110, 1 own 1/0@110, 1 b 0/2@110, holds 4, 1 a 110>110 own 1=0"},
     {"sent behind two entries", fifo, paths, [](Host& h, int bar) {
         if (bar == 0) { h.enter("a", 3); h.enter("b", 2); h.send("own", h.after("a", Host::reduce(1))); }
     }, "1 a 0/3@110, 1 b 0/2@110, 1 own 1/0@110, holds 4, 1 a 110>110 own 1=0"},

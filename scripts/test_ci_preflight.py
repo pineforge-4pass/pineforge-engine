@@ -13,11 +13,13 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
 from unittest import mock
 
+import check_live_programs
 import ci_preflight
 import ci_verify
 from ci_verifier_classes import select_test_ids, verifier_class_tier
@@ -1777,6 +1779,8 @@ class OptionCAdmission(unittest.TestCase):
         for job, expected in ci_preflight.RELEASE_OPTION_C_JOBS.items():
             with self.subTest(template=job):
                 actual = _jobs(self.workflow)[job]
+                if ci_preflight._release_has_counted(actual):
+                    expected = ci_preflight._release_with_counted(expected)
                 self.assertEqual(ci_preflight._code(actual), ci_preflight._code(expected))
                 self.assertEqual(
                     [step.rstrip('\n') for step in ci_preflight._steps(actual)],
@@ -2072,7 +2076,41 @@ class OptionCAdmission(unittest.TestCase):
 
 
 class MacosJobRunner(unittest.TestCase):
-    """One pull request job may run on macOS: build of macos.yml, without a credential."""
+    """The macOS jobs, without a credential: build of macos.yml; play, mac-archive, guide of macos-parity.yml."""
+
+    PARITY = '''name: macOS parity
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-parity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  play:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, ubuntu-24.04]
+        part: [1, 2, 3, 4]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - run: python3 scripts/macos_parity.py play --part ${{ matrix.part }}
+  compare:
+    needs: play
+    runs-on: ubuntu-24.04
+    steps:
+      - run: python3 scripts/macos_parity.py compare
+  mac-archive:
+    runs-on: macos-26
+    steps:
+      - run: bash scripts/build_prebuilt_macos.sh v2.0.0 2.0.0 made
+  guide:
+    needs: mac-archive
+    runs-on: macos-26
+    steps:
+      - run: source page.sh
+'''
 
     WORKFLOW = '''name: macOS build
 on:
@@ -2102,6 +2140,44 @@ jobs:
                 self.assertNotEqual(changed, self.WORKFLOW)
                 self.assertTrue(ci_preflight.runner_findings({'macos.yml': changed}))
         self.assertTrue(ci_preflight.runner_findings({'other.yml': self.WORKFLOW}))
+
+    def test_the_parity_jobs_are_admitted(self):
+        live = (ROOT / '.github/workflows/macos-parity.yml').read_text()
+        for workflow in (self.PARITY, live):
+            self.assertEqual(ci_preflight.runner_findings({'macos-parity.yml': workflow}), [])
+
+    def test_only_play_with_its_exact_matrix_takes_its_image_from_a_matrix(self):
+        path = '.github/workflows/macos-parity.yml'
+        self.assertEqual(admit_yaml_findings({path: self.PARITY}), [])
+        for before, after in (
+                ('part: [1, 2, 3, 4]', 'part: [1]'),
+                ('    needs: mac-archive\n    runs-on: macos-26\n',
+                 '    needs: mac-archive\n    runs-on: ${{ matrix.runner }}\n')):
+            with self.subTest(after=after):
+                changed = self.PARITY.replace(before, after, 1)
+                self.assertNotEqual(changed, self.PARITY)
+                self.assertRegex('\n'.join(admit_yaml_findings({path: changed})),
+                                 'every runs-on must be a literal value')
+        self.assertTrue(admit_yaml_findings({'.github/workflows/other.yml': self.PARITY}))
+
+    def test_another_matrix_job_event_right_or_secret_is_refused(self):
+        for before, after in (
+                ('[macos-26, ubuntu-24.04]', '[macos-26]'),
+                ('[macos-26, ubuntu-24.04]', '[macos-latest, ubuntu-24.04]'),
+                ('part: [1, 2, 3, 4]', 'part: [1]'),
+                ('runs-on: ${{ matrix.runner }}', 'runs-on: macos-26'),
+                ('  play:\n', '  other:\n'),
+                ('  compare:\n', '  other:\n'),
+                ('  workflow_dispatch:\n', '  push:\n'),
+                ('contents: read', 'contents: write'),
+                ('    steps:\n', '    environment: release\n    steps:\n'),
+                ('    steps:\n', '    permissions:\n      id-token: write\n    steps:\n'),
+                ('play --part', 'play --token ${{ secrets.DEPLOY_TOKEN }} --part')):
+            with self.subTest(before=before, after=after):
+                changed = self.PARITY.replace(before, after, 1)
+                self.assertNotEqual(changed, self.PARITY)
+                self.assertTrue(ci_preflight.runner_findings({'macos-parity.yml': changed}))
+        self.assertTrue(ci_preflight.runner_findings({'other.yml': self.PARITY}))
 
 
 class HostedReleaseAdmission(unittest.TestCase):
@@ -2310,6 +2386,8 @@ class WorkflowEventFleets(unittest.TestCase):
                 continue
             if not events & post_events:
                 continue
+            if name == ci_preflight.MAC_PARITY_WORKFLOW:
+                continue  # A pull request starts it, too. MacosJobRunner has its controls.
             self.assertNotIn('pull_request', events, name)
             for job, body in _jobs(workflow).items():
                 if ci_preflight._job_values(body, 'uses'):
@@ -2360,7 +2438,8 @@ class WorkflowEventFleets(unittest.TestCase):
             if 'pull_request' not in events:
                 continue
             checked += 1
-            self.assertFalse(events & {'push', 'schedule', 'workflow_dispatch'}, name)
+            both = {'workflow_dispatch'} if name == ci_preflight.MAC_PARITY_WORKFLOW else set()
+            self.assertLessEqual(events & {'push', 'schedule', 'workflow_dispatch'}, both, name)
             self.assertNotIn('gkp-', workflow, name)
             self.assertIsNone(ci_preflight._RETIRED_VM_LABEL.search(workflow), name)
         self.assertGreater(checked, 0)
@@ -7720,6 +7799,8 @@ exit "$lookup_exit"
                           'rerun-preempted.yml': {'rerun': 'ubuntu-24.04'},
                           'prebuilt-hosted-diagnostic.yml': {'observe': 'ubuntu-24.04'},
                           'macos.yml': {'build': 'macos-26'},
+                          'macos-parity.yml': {'play': '${{ matrix.runner }}', 'compare': HOSTED_X86,
+                                               'mac-archive': 'macos-26', 'guide': 'macos-26'},
                           'docs-post.yml': {'authz': HOSTED_X86, 'build': HOSTED_X86},
                           'native-live.yml': {'authz': HOSTED_X86,
                                               **EXPECTED_GKE_JOBS['native-live.yml'],
@@ -10072,7 +10153,7 @@ finally:
                 ('include/pineforge/pineforge.h',
                  '#define PF_ABI_VERSION 1\n#define PF_STREAM_ENGINE_LAYOUT_VERSION 1u\n'),
                 ('src/c_abi.cpp', '/* abi pins fixture */\n'),
-                ('include/pineforge/engine.hpp', 'class BacktestEngine {};\n'),
+                ('include/pineforge/native_host.hpp', 'class NativeStrategyHost {};\n'),
                 ('src/native_execution_consumer.hpp', 'class NativeExecutionConsumer {};\n'),
                 ('tests/stream_engine_layout_pins.inc',
                  'PF_STREAM_LAYOUT_STAMP(1u)\nPF_STREAM_LAYOUT_SIZE(BacktestEngine, 8)\n'),
@@ -14304,6 +14385,250 @@ class SplitHostedReleaseAdmission(unittest.TestCase):
                 {'gke-pr.yml': self.gke, 'release.yml': changed}))
 
 
+class ReleaseCountedBox(unittest.TestCase):
+    """The box for libraries from counts stands in the release whole, or not at all."""
+
+    def setUp(self):
+        # These rules reach main before the box does (docs/ci.md), so the form that the
+        # shipped workflow does not have is written here from the contract.
+        shipped = (ROOT / '.github/workflows/release.yml').read_text()
+        dispatch = ci_preflight.RELEASE_SPLIT_DISPATCH
+        self.parts = {dispatch: dispatch + ci_preflight.RELEASE_COUNTED_INPUT,
+                      **ci_preflight.RELEASE_COUNTED_STEP}
+        self.without = self.whole = shipped
+        for before, after in self.parts.items():
+            if after in shipped:
+                self.without = self.without.replace(after, before, 1)
+            else:
+                self.whole = self.whole.replace(before, after, 1)
+
+    def findings(self, workflow):
+        return (ci_preflight.release_prebuilt_workflow_findings(workflow)
+                + ci_preflight.release_credential_findings(workflow)
+                + ci_preflight.runner_findings({'release.yml': workflow}))
+
+    def assert_refused(self, workflow, before, after):
+        changed = workflow.replace(before, after, 1)
+        self.assertNotEqual(changed, workflow)
+        self.assertTrue(self.findings(changed))
+
+    def test_all_of_the_box_or_nothing_of_it_is_admitted(self):
+        for workflow in (self.whole, self.without):
+            self.assertEqual(self.findings(workflow), [])
+        for before, after in self.parts.items():
+            with self.subTest(missing=after[-50:]):
+                self.assert_refused(self.whole, after, before)
+            with self.subTest(alone=after[-50:]):
+                self.assert_refused(self.without, before, after)
+
+    def test_a_box_that_is_ticked_by_itself_or_not_read_is_refused(self):
+        entry = ci_preflight.RELEASE_COUNTED_INPUT
+        for before, after in (
+                (entry, entry.replace('default: false', 'default: true')),
+                (entry, entry.replace('type: boolean', 'type: string')),
+                ('COUNTED: ${{ inputs.counted }}', 'COUNTED: true'),
+                # `tested` runs every C++ test, too: hours, so never in the release.
+                ('COUNTED: ${{ inputs.counted }}', 'COUNTED: tested'),
+                ('"${DRY_RUN}" "${COUNTED}"', '"${DRY_RUN}" true')):
+            with self.subTest(after=after[-50:]):
+                self.assert_refused(self.whole, before, after)
+
+
+class ReleaseExtraFiles(unittest.TestCase):
+    """The release builds the Mac archive and the live programs in jobs that nothing waits for."""
+
+    def setUp(self):
+        self.workflow = (ROOT / '.github/workflows/release.yml').read_text()
+
+    def without(self, workflow, *jobs):
+        for job in jobs:
+            workflow = workflow.replace(f'  {job}:' + _jobs(workflow)[job], '', 1)
+        return workflow
+
+    def assert_refused(self, changed):
+        self.assertNotEqual(changed, self.workflow)
+        self.assertTrue(ci_preflight.release_prebuilt_workflow_findings(changed))
+        self.assertTrue(ci_preflight.runner_findings({'release.yml': changed}))
+
+    def test_every_set_is_admitted_and_no_other_job_waits_for_it(self):
+        jobs = _jobs(self.workflow)
+        extra_sets = ci_preflight.SPLIT_RELEASE_EXTRA_JOB_RUNNERS
+        self.assertEqual(ci_preflight._release_extra_sets(jobs), list(extra_sets))
+        self.assertEqual(ci_preflight.release_prebuilt_workflow_findings(self.workflow), [])
+        self.assertEqual(ci_preflight.release_credential_findings(self.workflow), [])
+        self.assertEqual(ci_preflight.runner_findings({'release.yml': self.workflow}), [])
+        for extra in extra_sets.values():
+            for job in jobs.keys() - extra.keys() - {'release'}:
+                needs = set(ci_preflight._needs(jobs[job]))
+                self.assertIn('release', needs)
+                self.assertFalse(needs & extra.keys(), job)
+
+    def test_a_release_without_one_of_the_sets_is_admitted(self):
+        for name, extra in ci_preflight.SPLIT_RELEASE_EXTRA_JOB_RUNNERS.items():
+            with self.subTest(without=name):
+                changed = self.without(self.workflow, *extra)
+                self.assert_refused(changed)  # its input is left over
+                changed = changed.replace(ci_preflight.RELEASE_SPLIT_EXTRA_INPUTS[name], '', 1)
+                self.assertEqual(ci_preflight.release_prebuilt_workflow_findings(changed), [])
+                self.assertEqual(ci_preflight.runner_findings({'release.yml': changed}), [])
+
+    def test_a_waiting_job_or_a_weakened_extra_job_is_refused(self):
+        for job, before, after in (
+                ('upload', 'prebuilt-arm]', 'prebuilt-arm, prebuilt-macos]'),
+                ('upload', 'prebuilt-arm]', 'prebuilt-arm, prebuilt-live-x86]'),
+                ('notify-hub', 'upload]', 'upload, upload-live]'),
+                ('prebuilt-macos', 'runs-on: macos-26', 'runs-on: macos-latest'),
+                ('prebuilt-macos', 'scripts/build_prebuilt_macos.sh', 'scripts/other.sh'),
+                ('prebuilt-macos', '      contents: read', '      contents: write'),
+                ('upload-macos', "needs.release.result == 'success'", 'true'),
+                ('upload-macos', '| sha256sum --check --strict -', '| cat'),
+                ('upload-macos', 'its build failed', 'all is well'),
+                ('prebuilt-live-x86', 'runs-on: ubuntu-22.04', 'runs-on: ubuntu-24.04'),
+                ('prebuilt-live-arm', 'runs-on: ubuntu-22.04-arm', 'runs-on: ubuntu-24.04-arm'),
+                ('prebuilt-live-x86', '      contents: read', '      contents: write'),
+                ('prebuilt-live-x86', 'ref: ${{ steps.feed.outputs.commit }}', 'ref: main'),
+                ('prebuilt-live-arm', 'HEAD)" = "${FEED_COMMIT}"', 'HEAD)" != ""'),
+                ('prebuilt-live-arm', 'scripts/build_prebuilt_live.sh', 'scripts/other.sh'),
+                ('upload-live', "needs.release.result == 'success'", 'true'),
+                ('upload-live', '| sha256sum --check --strict -', '| cat'),
+                ('upload-live', 'their build failed', 'all is well')):
+            with self.subTest(job=job, before=before):
+                self.assert_refused(in_job(self.workflow, job, before, after))
+        for name, extra in ci_preflight.SPLIT_RELEASE_EXTRA_JOB_RUNNERS.items():
+            for job in extra:
+                with self.subTest(missing=job):
+                    self.assert_refused(self.without(self.workflow, job))
+            with self.subTest(input=name):
+                self.assert_refused(self.workflow.replace(f'      {name}_build_fails:\n', '      other:\n', 1))
+
+    def test_the_feed_comes_from_one_fixed_commit(self):
+        self.assertRegex((ROOT / '.github/live-feed-commit.txt').read_text(), r'\A[0-9a-f]{40}\n\Z')
+
+    def test_only_an_archive_with_the_sum_of_its_build_is_added(self):
+        script = job_script(self.workflow, 'upload-live', 'Verify the live programs against the build outputs')
+        name = 'pineforge-live-v2.0.0-linux-x86_64.tar.gz'
+        digest = hashlib.sha256(b'programs').hexdigest()
+        for content, result, passes in ((b'programs', 'success', True), (b'others', 'success', False),
+                                        (None, 'success', False), (None, 'failure', True)):
+            with self.subTest(content=content, result=result), tempfile.TemporaryDirectory() as folder:
+                live = Path(folder) / 'artifacts/live'
+                live.mkdir(parents=True)
+                if content:
+                    (live / name).write_bytes(content)
+                ran = subprocess.run(['bash', '-c', script], cwd=folder, capture_output=True, text=True, env={
+                    'PATH': os.environ['PATH'], 'TAG': 'v2.0.0', 'X86_RESULT': result, 'X86_SHA256': digest,
+                    'ARM_RESULT': 'failure', 'ARM_SHA256': ''})
+                self.assertEqual(ran.returncode == 0, passes, ran.stdout + ran.stderr)
+                if passes and content:
+                    self.assertEqual((live / (name + '.sha256')).read_text(), f'{digest}  {name}\n')
+
+    def test_the_notes_name_missing_live_programs_while_their_build_has_failed(self):
+        script = job_script(self.workflow, 'upload-live', 'Say which live programs this release does not have')
+        x86, arm = (f'This release has no ready live programs for Linux on {kind}; their build failed.\n'
+                    for kind in ('x86_64', 'arm64'))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            page, summary, edits = root / 'page.md', root / 'summary.md', root / 'edits'
+            stand_in = root / 'gh'
+            stand_in.write_text('#!/bin/bash\nif [[ "$2" == view ]]; then cat page.md; exit; fi\n'
+                                'cp "$5" page.md\necho "$2 $3" >> edits\n')
+            stand_in.chmod(0o755)
+
+            def say(x86_result, arm_result, dry_run='false'):
+                summary.write_text('')
+                subprocess.run(['bash', '-c', script], cwd=root, check=True, env={
+                    'PATH': f'{root}:{os.environ["PATH"]}', 'TAG': 'v2.0.0', 'DRY_RUN': dry_run,
+                    'X86_RESULT': x86_result, 'ARM_RESULT': arm_result, 'GITHUB_STEP_SUMMARY': str(summary)})
+                return page.read_text(), summary.read_text(), edits.read_text().count('edit v2.0.0\n')
+
+            page.write_text('Changes\n')
+            edits.write_text('')
+            self.assertEqual(say('failure', 'cancelled', dry_run='true'), ('Changes\n', x86 + arm, 0))
+            self.assertEqual(say('success', 'failure'), ('Changes\n\n' + arm, arm, 1))
+            self.assertEqual(say('success', 'failure'), ('Changes\n\n' + arm, arm, 1))
+            self.assertEqual(say('success', 'success'), ('Changes\n\n', '', 2))
+
+
+class LiveProgramChecks(unittest.TestCase):
+    """scripts/check_live_programs.py, on tables of readelf and with stand-ins for the programs."""
+
+    TABLE = '''Dynamic section at offset 0x5a1c80 contains 32 entries:
+  Tag        Type                         Name/Value
+ 0x0000000000000001 (NEEDED)             Shared library: [libstdc++.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libm.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [libgcc_s.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so.6]
+ 0x0000000000000001 (NEEDED)             Shared library: [ld-linux-x86-64.so.2]
+
+Version needs section '.gnu.version_r' contains 2 entries:
+ Addr: 0x0000000000003d10  Offset: 0x003d10  Link: 7 (.dynstr)
+  000000: Version: 1  File: libstdc++.so.6  Cnt: 1
+  0x0010:   Name: GLIBCXX_3.4.29  Flags: none  Version: 21
+  0x0020: Version: 1  File: libc.so.6  Cnt: 2
+  0x0030:   Name: GLIBC_2.35  Flags: none  Version: 20
+  0x0040:   Name: GLIBC_2.4  Flags: none  Version: 13
+'''
+
+    def test_a_program_needs_the_runtime_of_the_oldest_system_only(self):
+        self.assertEqual(check_live_programs.system_findings(self.TABLE), [])
+        for before, after, findings in (
+                ('[libm.so.6]', '[libcurl.so.4]', ['needs libcurl.so.4']),
+                ('[libm.so.6]', '[libssl.so.3]', ['needs libssl.so.3']),
+                ('GLIBC_2.35', 'GLIBC_2.38', ['needs GLIBC_2.38, but glibc 2.35 has to do']),
+                ('GLIBC_2.4 ', 'GLIBC_PRIVATE ', ['needs GLIBC_PRIVATE, but glibc 2.35 has to do'])):
+            with self.subTest(after=after):
+                self.assertEqual(check_live_programs.system_findings(self.TABLE.replace(before, after)), findings)
+        self.assertTrue(check_live_programs.system_findings('There is no dynamic section in this file.\n'))
+
+    def test_a_strangers_play_counts_what_reached_the_ledger(self):
+        interpreter = f'#!{sys.executable}\n'
+        feed = interpreter + ('import sys\nif sys.argv[1] == "run":\n    print("price\\n" * %d, end="")\n'
+                              '    sys.exit(%d)\n')
+        live = interpreter + '''import json, sqlite3, sys
+options = dict(zip(sys.argv[2::2], sys.argv[3::2]))
+if sys.argv[1] == 'run':
+    prices = sys.stdin.read().splitlines()
+    with sqlite3.connect(options['--ledger']) as book:
+        book.execute('CREATE TABLE inputs(price)')
+        book.executemany('INSERT INTO inputs VALUES(?)', [(price,) for price in prices])
+    print(json.dumps({'inputs_committed': len(prices)}))
+elif sys.argv[1] == 'actions':
+    print('order')
+'''
+        exchange = '''VENUES = {'any': ('exchange', 'market', 'SYMBOL')}
+def candle(minute):
+    return minute
+class MockServer:
+    venue, server_address = 'any', ('127.0.0.1', 1)
+    def __init__(self, scripts):
+        pass
+    def serve_forever(self):
+        pass
+'''
+        for prices, code, compiler, said in (
+                (3, 0, None, '3 recorded prices went through both programs into the ledger, and 1 order came out'),
+                (2, 0, None, 'pineforge-live counts 2 prices, and its ledger holds 2 prices and 1 orders'),
+                (3, 20, None, 'pineforge-feed ended with 20 and pineforge-live with 0'),
+                (3, 0, 'g++', 'a stranger has no compiler, but here is g++')):
+            with self.subTest(said=said), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for name, text in (('programs/bin/pineforge-feed', feed % (prices, code)),
+                                   ('programs/bin/pineforge-live', live),
+                                   ('exchange/mock_venue.py', exchange),
+                                   (f'path/{compiler or "other"}', interpreter)):
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_text(text)
+                    (root / name).chmod(0o755)
+                with tarfile.open(root / 'programs.tar.gz', 'w:gz') as archive:
+                    archive.add(root / 'programs', 'programs')
+                ran = subprocess.run(
+                    [sys.executable, '-B', str(ROOT / 'scripts/check_live_programs.py'), 'play',
+                     str(root / 'programs.tar.gz'), str(root / 'exchange'), 'strategy.so'],
+                    env={'PATH': str(root / 'path')}, capture_output=True, text=True)
+                self.assertEqual(ran.returncode == 0, said.startswith('3 recorded'), ran.stderr)
+                self.assertIn(said, ran.stdout + ran.stderr)
+
+
 class GkeSmokeOutputAdmission(unittest.TestCase):
     """Four smoke steps and an optional collector retain the admitted identity."""
 
@@ -14481,6 +14806,7 @@ class AbiPinGuardStage(unittest.TestCase):
     HEADER = 'include/pineforge/pineforge.h'
     RUNTIME = 'src/c_abi.cpp'
     ENGINE = 'include/pineforge/engine.hpp'
+    HOST = 'include/pineforge/native_host.hpp'
     CONSUMER = 'src/native_execution_consumer.hpp'
     ADAPTER_HOST = 'include/pineforge/source/pine_strategy_host.hpp'
     PROBE = 'tests/test_abi_layout_probe.cpp'
@@ -14495,7 +14821,7 @@ class AbiPinGuardStage(unittest.TestCase):
     WIDE_PIN = '               && offsetof(pf_cache_policy_v1, entries) == 16'
     # pf_version_t is returned by value and stored nowhere: a C ABI type only.
     VERSION_FIELD = '    int         patch;       /**< Patch version. */\n'
-    # pf_equity_point_t is also what BacktestEngine stores its equity curve in.
+    # pf_equity_point_t is also what the engine stores its equity curve in.
     POINT_FIELD = ('    double  open_profit;   /**< Mark-to-market open P&L at bar close, '
                    "before any fees. Pine: at the point's price; "
                    'paid entries are in net_profit. */\n')
@@ -14534,8 +14860,8 @@ class AbiPinGuardStage(unittest.TestCase):
                 ['git', '-C', str(ROOT), 'ls-files', '-z', '--', 'include', 'src', 'runner',
                  'CMakeLists.txt', cls.PROBE, cls.PINS], capture_output=True, check=True).stdout
             paths = [os.fsdecode(path) for path in listed.split(b'\0') if path]
-            for needed in (cls.HEADER, cls.RUNTIME, cls.ENGINE, cls.CONSUMER, cls.ADAPTER_HOST,
-                           cls.PROBE, cls.PINS):
+            for needed in (cls.HEADER, cls.RUNTIME, cls.ENGINE, cls.HOST, cls.CONSUMER,
+                           cls.ADAPTER_HOST, cls.PROBE, cls.PINS):
                 if needed not in paths:
                     raise AssertionError(f'{needed} is not a tracked file of this checkout')
             for path in [*paths, *cls.SCRIPTS]:
@@ -14854,12 +15180,12 @@ class AbiPinGuardStage(unittest.TestCase):
     def test_abi_pin_guard_refuses_changes_to_layout_declaration_forms(self):
         cases = (
             (self.ENGINE_MEMBER, '    alignas(32) double position_qty_ = 0.0;\n',
-             'BacktestEngine'),
+             'StrategyPosition'),
             ('enum class PositionSide { FLAT, LONG, SHORT };',
              'enum class PositionSide : unsigned char { FLAT, LONG, SHORT };', 'PositionSide'),
-            ('class BacktestEngine {',
+            ('class StrategyPosition {',
              'struct MeasuredLayoutBase { int value = 0; };\n'
-             'class BacktestEngine : private MeasuredLayoutBase {', 'BacktestEngine'),
+             'class StrategyPosition : private MeasuredLayoutBase {', 'StrategyPosition'),
         )
         for old, new, name in cases:
             with self.subTest(declaration=new):
@@ -14876,13 +15202,13 @@ class AbiPinGuardStage(unittest.TestCase):
             arrange=lambda repo: self.edit(repo, self.ENGINE, member + ' = 1;\n', bit_field))
         self.assert_refused(result, 'stream-layout', self.STREAM)
         self.assertRegex(result[1], r'(?m)^abi pin guard: stream-layout change: '
-                         r'include/pineforge/engine\.hpp: (?:\w+::)*BacktestEngine: layout changed$')
+                         r'include/pineforge/engine\.hpp: (?:\w+::)*StrategyPosition: layout changed$')
 
     def test_abi_pin_guard_refuses_an_added_engine_member_without_the_stream_stamp(self):
         result = self.judge(self.add_engine_member)
         self.assert_refused(result, 'stream-layout', self.STREAM)
         self.assertRegex(result[1], r'(?m)^abi pin guard: stream-layout change: '
-                                    r'include/pineforge/engine\.hpp: (\w+::)*BacktestEngine: '
+                                    r'include/pineforge/engine\.hpp: (\w+::)*StrategyPosition: '
                                     r'layout changed$')
 
     def test_abi_pin_guard_accepts_an_added_engine_member_with_a_higher_stream_stamp(self):
@@ -14893,7 +15219,7 @@ class AbiPinGuardStage(unittest.TestCase):
         result = self.judge(lambda repo: self.edit(
             repo, self.ENGINE, '    int64_t next_position_cycle_seq_ = 1;\n', ''))
         self.assert_refused(result, 'stream-layout', self.STREAM)
-        self.assertIn('BacktestEngine: layout changed', result[1])
+        self.assertIn('StrategyPosition: layout changed', result[1])
 
     def test_abi_pin_guard_refuses_an_engine_member_retyped_across_lines(self):
         old = '    detail::LotBook pyramid_entries_;  // individual entries for trade reporting\n'
@@ -14902,14 +15228,14 @@ class AbiPinGuardStage(unittest.TestCase):
                '        pyramid_entries_;  // individual entries for trade reporting\n')
         result = self.judge(lambda repo: self.edit(repo, self.ENGINE, old, new))
         self.assert_refused(result, 'stream-layout', self.STREAM)
-        self.assertIn('BacktestEngine: layout changed', result[1])
+        self.assertIn('StrategyPosition: layout changed', result[1])
 
     def test_abi_pin_guard_refuses_an_added_virtual_function(self):
-        old = '    virtual void finalize_bar() {}\n'
+        old = '    virtual void on_native_run_begin() {}\n'
         result = self.judge(lambda repo: self.edit(
-            repo, self.ENGINE, old, old + '    virtual void finalize_bar_shadow() {}\n'))
+            repo, self.HOST, old, old + '    virtual void on_native_run_begin_shadow() {}\n'))
         self.assert_refused(result, 'stream-layout', self.STREAM)
-        self.assertIn('BacktestEngine: layout changed', result[1])
+        self.assertIn('NativeStrategyHost: layout changed', result[1])
 
     def test_abi_pin_guard_refuses_a_member_added_to_the_execution_consumer(self):
         old = '    bool run_warnings_unavailable_ = false;\n'
@@ -14924,7 +15250,7 @@ class AbiPinGuardStage(unittest.TestCase):
         def edits(repo):
             self.edit(repo, self.ENGINE, '    double net_profit() const { return net_profit_sum_; }',
                       '    double net_profit() const { return net_profit_sum_ + 0.0; }')
-            self.edit(repo, self.ENGINE, '    virtual void guard_native_mutation(const char* operation);\n',
+            self.edit(repo, self.HOST, '    virtual void guard_native_mutation(const char* operation);\n',
                       '    virtual void guard_native_mutation(const char* operation);\n'
                       '    bool guard_native_mutation_armed() const { return !stream_warmup_mode_; }\n'
                       '    static constexpr int kGuardWitness = 3;\n')
@@ -14957,7 +15283,7 @@ class AbiPinGuardStage(unittest.TestCase):
         result = self.judge(lambda repo: self.edit(repo, self.ENGINE, first + second,
                                                    second + first))
         self.assert_refused(result, 'stream-layout', self.STREAM)
-        self.assertIn('BacktestEngine: layout changed', result[1])
+        self.assertIn('StrategyReport: layout changed', result[1])
 
     # -- (C) the measured pins of the stream layout ----------------------------------
     PIN_CHANGE = (r'(?m)^abi pin guard: stream-pins change: tests/stream_engine_layout_pins\.inc: '
@@ -15134,10 +15460,14 @@ class AbiPinGuardStage(unittest.TestCase):
         self.assertLessEqual({'BacktestEngine', 'TradeLedger', 'SymInfo', 'Bar', 'PyramidEntry',
                               'TimeframeAggregator', 'RuntimeContextService',
                               'IExecutionConsumer', 'NativeExecutionConsumer'}, names)
-        self.assertIn(self.ENGINE, {path for key, path in covered
-                                    if key.rsplit('::', 1)[-1] == 'BacktestEngine'})
-        self.assertIn(self.CONSUMER, {path for key, path in covered
-                                      if key.rsplit('::', 1)[-1] == 'NativeExecutionConsumer'})
+        # expectation corrected: BacktestEngine in engine.hpp -> NativeStrategyHost in
+        # native_host.hpp and StrategyPosition in engine.hpp, because the one class is
+        # split: the host has a header of its own (native_host.hpp, `class NativeStrategyHost`),
+        # and its fields stay in engine.hpp, in nine classes of which the position is the first.
+        for name, header in (('NativeStrategyHost', self.HOST), ('StrategyPosition', self.ENGINE),
+                             ('NativeExecutionConsumer', self.CONSUMER)):
+            self.assertIn(header, {path for key, path in covered
+                                   if key.rsplit('::', 1)[-1] == name}, name)
         self.assertNotIn('PineStrategyHost', names)
         self.assertNotIn('PineExecutionAdapter', names)
         for _, path in covered:

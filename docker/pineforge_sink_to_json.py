@@ -48,6 +48,8 @@ Rows, constants and receipts come from the sink. A missing P&L cannot
 establish a sign, so its classification comes from the engine when available.
 Metrics not derivable from T, diagnostics, bar counts, report_window and
 provenance are schema-checked presentation metadata, not receipt evidence.
+A native run can have its totals count the trades that are still open. The
+sink doesn't say so: every row counts if the printed num_trades is that of T.
 
 RAM is O(MAX_LINE_BYTES + STDOUT_JSON_MAX_BYTES), independent of sink length,
 with Python's bounded decoded-object/encoder overhead. The 64 KiB I/O buffer
@@ -256,8 +258,6 @@ class _Sink:
         self.sha256 = ""
         self.verified = False
         self.constants = ()
-        self.groups = None
-        self.cum = self.peak = self.max_dd = self.best = self.worst = 0.0
 
     def _unchanged(self):
         if _stamp(self.fd) != self.stamp:
@@ -273,7 +273,8 @@ class _Sink:
                     raise _Failure(3, "header run_id differs from --run-id")
                 if self.groups is None:
                     fields = next(r["fields"] for r in reader.header["records"] if r["type"] == "T")
-                    counts = _ClosedTradeCounts if "entry_commission" in fields else _TradeCounts
+                    closed_only = "entry_commission" in fields and not self.every_row
+                    counts = _ClosedTradeCounts if closed_only else _TradeCounts
                     self.groups = {key: counts() for key in ("all", "longs", "shorts")}
                 last_time = None
                 next_trade, next_output, constants = 1, 0, 0
@@ -313,7 +314,9 @@ class _Sink:
         except SinkFormatError as error:
             raise _Failure(_reader_code(error), str(error)) from error
 
-    def verify(self):
+    def verify(self, every_row=False):
+        self.groups, self.every_row = None, every_row
+        self.cum = self.peak = self.max_dd = self.best = self.worst = 0.0
         for row in self.records():
             if row.tag == "T":
                 pnl = row.values[7]
@@ -1100,6 +1103,9 @@ def main(argv=None, *, confirm_backing=None, observe=None):
         if quota.mode() == "managed":
             client = quota.QuotaClient.from_environment(role=quota.Role.CONVERTER)
         source = _load_stdout(args.stdout_json, args.stdout_json_fd, diagnostics)
+        printed = source.get("metrics", {}).get("all", {}).get("num_trades")
+        if sink.groups["all"].n < sink.counts["T"] == printed:
+            sink.verify(every_row=True)
         _convert(source, sink, diagnostics, client,
                  confirm_backing=confirm_backing, observe=observe)
     except quota.QuotaError as error:

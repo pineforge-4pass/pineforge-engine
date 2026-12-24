@@ -6736,7 +6736,8 @@ static void check_order_rules_word(void) {
         {100.0, 100.0, 100.0, 100.0, 1.0, 0},
         {100.0, 100.0, 100.0, 100.0, 1.0, 300000},
         {100.0, 100.0, 100.0, 100.0, 1.0, 600000}};
-    static const uint32_t beyond = PF_NATIVE_ORDER_RULE_WAY_ON_FROM_DISTANCE << 1;
+    /* The last word of pf_native_order_rule_e in native_c_api.h. */
+    static const uint32_t beyond = PF_NATIVE_ORDER_RULE_FILLS_TOLD_AT_NEXT_PRICE << 1;
     static const struct {
         uint32_t mask;
         uint32_t rules;
@@ -6746,7 +6747,7 @@ static void check_order_rules_word(void) {
         {PF_NATIVE_SPEC_EXT_ORDER_RULES, 0u, 1},
         {PF_NATIVE_SPEC_EXT_ORDER_RULES, PF_NATIVE_ORDER_RULE_FREE_SIDE_SHUT, 0},
         {PF_NATIVE_SPEC_EXT_ORDER_RULES,
-         (PF_NATIVE_ORDER_RULE_WAY_ON_FROM_DISTANCE << 1) - 1u - PF_NATIVE_ORDER_RULE_FREE_SIDE_SHUT, 1}};
+         (PF_NATIVE_ORDER_RULE_FILLS_TOLD_AT_NEXT_PRICE << 1) - 1u - PF_NATIVE_ORDER_RULE_FREE_SIDE_SHUT, 1}};
     word_state state;
     int rc;
     int k;

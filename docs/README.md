@@ -17,7 +17,7 @@ docs/
 ├── order-machine.md      # the rules for every order, from its call to its fill
 ├── ci.md                 # the CI profiles, the parity gate, the doc guards
 ├── coverage.md           # the canonical Pine v6 coverage map
-├── pine_v6_audit_master.md, pine_v6_coverage_detail.md
+├── pine_v6_coverage_detail.md
 │                         # the per-builtin inventory the coverage map summarises
 ├── pages/                # the narrative pages (see the site index)
 │   ├── index.md             # @mainpage, and the index of every page
@@ -38,11 +38,10 @@ docs/
 ```
 
 The loose `*.md` files directly under `docs/` that are not listed above
-(`native-settlement.md`, `pine-adapter-kernel-notes.md`,
-`native-refactor-progress.md`, the boundary notes) are engineering records
-rather than published pages. Outside `pages/` only `order-machine.md`,
-`native-settlement.md`, `design/` and `adr/` are in the Doxyfile `INPUT`; the
-rest are read in the repository.
+(`native-settlement.md`, `pine-adapter-kernel-notes.md` and others) are
+engineering records rather than published pages. Outside `pages/` only
+`order-machine.md`, `native-settlement.md`, `design/` and `adr/` are in the
+Doxyfile `INPUT`; the rest are read in the repository.
 
 ## Build locally
 

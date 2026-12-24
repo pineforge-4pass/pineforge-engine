@@ -347,6 +347,8 @@ Options options(int argc, char** argv, int output, bool supervised,
     }
     string chart, binary, inputs, overrides;
     constexpr auto aux_pair = "error: --aux-security-feed and --aux-security-input-tf must be set together";
+    constexpr auto finer_pair =
+        "error: --aux-security-finer-feed and --aux-security-finer-input-tf must be set together";
     for (int i = 1; i < argc; ++i) {
         string token = argv[i];
         const auto equals = token.find('=');
@@ -359,6 +361,11 @@ Options options(int argc, char** argv, int output, bool supervised,
         // A missing count is refused like an empty one.
         auto count = [&](int smallest) {
             return run_count(key, equals == token.npos && i+1 == argc ? string() : arg(), smallest);
+        };
+        auto filled = [&](const string& refusal) {
+            const auto value = equals == token.npos && i+1 == argc ? string() : arg();
+            if (value.empty()) invalid_request(refusal, 2);
+            return value;
         };
         if (key == "--so") o.so = arg();
         else if (key == "--ohlcv") chart = arg();
@@ -480,6 +487,11 @@ Options options(int argc, char** argv, int output, bool supervised,
             o.blocks = format == "2";
         }
         else if (!supervised && controls.count(key)) arg();
+        else if (key == "--trade-totals") o.totals = filled("error: --trade-totals requires a value");
+        else if (key == "--aux-security-finer-feed") o.finer_feed = filled(finer_pair);
+        else if (key == "--aux-security-finer-input-tf") o.finer_input_tf = filled(finer_pair);
+        else if (key == "--magnifier-chart")
+            o.magnifier_chart = filled("error: --magnifier-chart requires a value");
         else throw Unsupported(key);
     }
     o.rows_out = o.sink_fd >= 0;
@@ -506,9 +518,19 @@ Options options(int argc, char** argv, int output, bool supervised,
             invalid_request("error: --aux-security-input-tf " + o.aux_input_tf +
                             " is not a fixed positive timeframe", 2);
     }
+    if (o.finer_feed.empty() != o.finer_input_tf.empty()) invalid_request(finer_pair, 2);
+    if (!o.finer_feed.empty() && o.aux_feed.empty())
+        invalid_request("error: --aux-security-finer-feed needs --aux-security-feed: "
+                        "the second auxiliary feed is read only beside the first", 2);
+    if (!o.magnifier_chart.empty() && !o.magnify.value_or(false))
+        invalid_request("error: --magnifier-chart needs --bar-magnifier true", 2);
+    if (!o.magnifier_chart.empty() && o.selected)
+        invalid_request("error: selected-window mode does not take --magnifier-chart", 2);
     if (profile != "unjailed" && profile != "jailed")
         invalid_request("PINEFORGE_RUN_JSON_PROFILE must be unjailed or jailed");
     o.jailed = profile == "jailed";
+    if (o.jailed && !o.totals.empty())
+        invalid_request("error: --profile jailed refuses --trade-totals paths");
     if (!o.jailed && o.live_limit) invalid_request("--limit-live-order-ids requires the jailed profile");
     auto separate = [&](int fd, const string& option) {
         if (fd >= 3 && aliases(output,fd))

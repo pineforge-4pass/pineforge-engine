@@ -43,7 +43,6 @@ using pineforge::native_order::OpeningClose;
 using pineforge::native_order::OpeningObservation;
 using pineforge::native_order::OwnerOpenedUnits;
 using pineforge::native_order::Preparation;
-using pineforge::native_order::PositionFlat;
 using pineforge::native_order::PositionNonflat;
 using pineforge::native_order::RejectedEvent;
 using pineforge::native_order::ReplaceRejectedEvent;
@@ -119,8 +118,6 @@ ExecutionAppliedEvent fill_transact(WorkingRequestCore& core, const RequestHandl
     const double signed_fill = (tx && tx->signed_units < 0.0) ? -filled : filled;
     proposal.physical_action = Transact{signed_fill};
     proposal.scope = pineforge::execution::Book{};
-    if (cycle_before == 0) proposal.pre_fill = PositionFlat{};
-    else proposal.pre_fill = PositionNonflat{cycle_before, Side::Long};
     proposal.inspected_closed_units = opened != 0.0 ? std::abs(filled - std::abs(opened)) : 0.0;
     if (opened == 0.0 && cycle_after == 0 && cycle_before != 0) {
         proposal.inspected_closed_units = filled;
@@ -267,7 +264,6 @@ void partial_retain_and_target_exhaust() {
     proposal.resolved_price = 100;
     proposal.physical_action = pineforge::order_action::Reduce{5.0};
     proposal.scope = pineforge::execution::Book{};
-    proposal.pre_fill = PositionNonflat{7, Side::Long};
     proposal.inspected_closed_units = 1.0;
     proposal.inspected_opened_units = 0.0;
     proposal.inspected_current_ticket = 2;

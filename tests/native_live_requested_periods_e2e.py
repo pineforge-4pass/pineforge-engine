@@ -72,7 +72,7 @@ RECEIPTS = {
 
 # The rule of docs/strategy-capabilities.md, "Confirmed-bar extension", on a chart of one minute:
 # the chart's own period, which an empty text means too, or a longer one, from finer closed bars too
-# and in every market. The warmup's one bar opens on a Thursday at 08:00 in Taipei and at 10:00 two
+# and in every market. The warmup's one bar opens on a Thursday at 08:00 at UTC+8 and at 10:00 two
 # zones further east. In the hours of LONGER_CLOSE a bar of 60 minutes can open in the break and end at
 # 12:05, before it has traded (docs/pages/mtf.md), and one of 30 minutes can't.
 LONGER_CLOSE = ["--timezone", "Etc/GMT-10", "--session", "1000-1200E1000-1205U1245-1500"]

@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <tuple>
 
@@ -335,9 +336,10 @@ void stopped_call() {
     CHECK(machine.call_here(99) && machine.state().margin_calls == 1);
 }
 
-// Where calls wait, such a limit also takes away the one that waits already: "Under FIFO the account
-// makes no call at all" (docs/order-machine.md).
-// Red before the change: the call was made and got its number.
+// Where calls wait, such a limit also takes away the one that waits already, and none is made. But
+// "every look at which money is missing, or at which a call found after a lot still waits, takes the
+// next number, made or not" (docs/order-machine.md, rule 21; recorded on TradingView).
+// expectation corrected: 0 -> 1 number at the stopped look, and so 1 -> 2 behind the next one.
 void stopped_call_that_waits() {
     pineforge::NativeMarginModel model;
     model.maintenance_long = 0.9;
@@ -353,12 +355,55 @@ void stopped_call_that_waits() {
     if (!open_long(machine, 20) || !require("found in the fill", machine.orders().size(), 1u)) return;
     limits.look(1180);
     machine.look(99);
-    CHECK(machine.orders().empty() && machine.state().margin_calls == 0);
+    CHECK(machine.orders().empty() && machine.state().margin_calls == 1);
     // The same look makes one where the limit leaves it its units.
     stop.left_to_calls.reset();
     limits.declare(stop);
     machine.look(99);
-    CHECK(machine.orders().size() == 1 && machine.state().margin_calls == 1);
+    CHECK(machine.orders().size() == 1 && machine.state().margin_calls == 2);
+}
+
+// An account that calls for `missing` units at a look, by an exit of its own on each lot.
+struct ShortMoney final : Money {
+    Steps missing = 0;
+
+    Due booked(const Booked&, Steps) override { return {}; }
+    Due look(double, Steps) override { return {missing, std::nullopt, missing != 0}; }
+};
+
+// A margin call also stands for the lots that open later. The fills of the day have come to their
+// limit, and before any look a waiting order opens Q. While the limit holds no order is made, so the
+// call leaves Q alone. As long as the day has a fill left it takes its four units of Q at once.
+// Red before the change: it took them in both.
+void later_lot_behind_the_last_fill(bool reached) {
+    ShortMoney money;
+    Limits::Terms stop;
+    stop.day_fills = 2;
+    stop.left_to_calls = 0;
+    Limits limits(stop);
+    limits.start_day(1, 1000);
+    orders::Desk machine({1, 1}, &money, &limits);
+    machine.jump(100);
+    machine.start();
+    machine.order({"P", "P"}, Side::Buy, 10);
+    machine.order({"Q", "Q"}, Side::Buy, 6, {Price::Stop, 110});
+    if (!require("fills at 100", machine.jump(100).size(), 1u)) return;
+    limits.filled(1000);
+
+    money.missing = 4;
+    machine.look(100);
+    money.missing = 0;
+    const auto called = machine.reply();
+    if (!require("fills of the call", called.size(), 1u)) return;
+    CHECK(called[0].terms.key == "Margin call 0" && called[0].steps == 4 && machine.held() == 6);
+
+    if (reached) limits.filled(1000);
+    CHECK(!limits.stopped()); // no look has found it yet
+    const auto fills = machine.point(110);
+    if (!require("fills at 110", !fills.empty(), true)) return;
+    CHECK(fills[0].terms.key == "Q" && fills[0].steps == 6);
+    CHECK(fills.size() == (reached ? 1u : 2u));
+    CHECK(machine.held() == (reached ? 12 : 8));
 }
 
 void stop_size(bool recall) {
@@ -410,6 +455,8 @@ int main() {
     call_within_a_fill(false);
     stopped_call();
     stopped_call_that_waits();
+    later_lot_behind_the_last_fill(true);
+    later_lot_behind_the_last_fill(false);
     stop_size(false);
     stop_size(true);
     return failures ? 1 : 0;

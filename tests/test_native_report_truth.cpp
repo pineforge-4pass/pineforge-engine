@@ -22,7 +22,14 @@ namespace {
 
 // ── Pinned constants ────────────────────────────────────────────────
 // The digest of the host report as the engine in this tree prints it.
-constexpr std::uint64_t kHostReportDigest = 15797930281590892537ull;
+// expectation corrected: kHostReportDigest 15797930281590892537ull -> 12701215611174760819ull,
+// because a report takes drawdown, recovery factor and buy and hold from the recorded curve, and
+// this host records none (docs/pages/native-engine.md, "derived from that curve";
+// docs/pages/metrics.md, "buy_hold_return"). The drawdown is 0 and no longer 11, and the other two
+// are not numbers. No trade wins here, so the average bars of a win and the average win over the
+// average loss are not numbers either and no longer 0 (include/pineforge/pineforge.h, "NaN when
+// num_wins == 0"). Both trades are the same.
+constexpr std::uint64_t kHostReportDigest = 12701215611174760819ull;
 
 // The portable spec-fold pin. A raw native_continuation_hash() constant is NOT
 // pinnable: the consumer folds the resolved timezone identity, which since R5

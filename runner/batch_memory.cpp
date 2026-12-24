@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include <pineforge/detail/feed_projection.hpp>
 #include <pineforge/detail/live_memory.hpp>
 #include <cerrno>
 #include <cinttypes>
@@ -395,6 +396,20 @@ BarFiles::BarFiles(const Options& o, const Inputs& in)
         file.rows = raised(file.rows);
         add(aux_bars, file);
     }
+    if (!o.finer_feed.empty()) {
+        constexpr FileKind second{"--aux-security-finer-feed: ", "security_feed_refused", "aux_feed_shape"};
+        add(aux_bars, count(second, o.finer_feed, false));
+    }
+    // These files have their own rows, separate from the chart and the feeds of each symbol.
+    if (!o.magnifier_chart.empty()) {
+        constexpr FileKind daily{"--magnifier-chart: ", "chart_bars_unreadable", "io"};
+        file_bytes += count(daily, o.magnifier_chart, false).bytes;
+    }
+    for (const auto& series : in.index.get("recorded").items) {
+        const auto& name = series.get("file");
+        if (name.kind == Value::Kind::String && !name.value.empty())
+            file_bytes += count(index_file, fs::path(o.index).parent_path() / name.value, false).bytes;
+    }
 
     const auto table = [&](Count kind, const Value& files) {
         std::uint64_t rows = 0;
@@ -499,10 +514,36 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
     rest.fixed = mib + 2 * file + json_copies * (settings + std::max(facts_bytes, size_of(o.info)));
     rest.each[feeds] = file;
     rest.each[symbols] = json_copies * facts_bytes;
+    // Only the named inputs have these rows. The chart and extra columns are copied
+    // into the engine. A recorded series needs its times and values here.
+    const auto indexed_rows = [&](const Value& name) -> std::uint64_t {
+        if (o.memory_plan && name.integral()) return name.integer();
+        return in.rows_of((fs::path(o.index).parent_path() / name.value).string());
+    };
+    auto& extra = parts_[bars].fixed;
+    if (!o.magnifier_chart.empty()) {
+        extra = product(2 * row, in.rows_of(o.magnifier_chart));
+        rest.fixed += file;
+    }
+    if (!o.finer_feed.empty()) rest.fixed += file;
+    for (const auto& series : in.index.get("recorded").items) {
+        // The engine reads its copy from a file through a bounded page cache.
+        const auto rows = indexed_rows(series.get("file"));
+        extra = sum({extra, product(close + sizeof(double), rows),
+                     rows ? detail::kFeedProjectionCacheBytes : 0});
+        rest.fixed += file;
+    }
     const auto& index = in.index.get("symbols");
     for (std::size_t i = 0; i < index.items.size(); ++i) {
         const auto facts = index.keys[i].size() + index.items[i].get("syminfo").dump().size();
         rest.fixed += json_copies * (std::max<std::uint64_t>(facts_bytes, facts) - facts_bytes);
+        const auto& columns = index.items[i].get("extras");
+        for (const auto& frame : columns.keys) {
+            const auto n = columns.get(frame).items.size();
+            const auto rows = indexed_rows(index.items[i].get("feeds").get(frame));
+            extra = sum({extra, product(product(n, rows), 2 * sizeof(double))});
+            rest.fixed = sum({rest.fixed, product(n, file)});
+        }
     }
 
     // What loading a CSV file takes beyond its rows, one file after the other: a

@@ -2,7 +2,8 @@
 
 PineForge is an open source C++17 engine for deterministic backtests and forward
 execution. Two runs with the same inputs produce bit-identical trade lists. The
-native kernel handles order matching, fills, positions and reports. Use
+native kernel handles order matching, fills, positions and reports. Its rules for
+orders are on the page [The order machine](docs/order-machine.md). Use
 [`NativeStrategyHost`](include/pineforge/native_host.hpp) from C++ or the
 [native C API](include/pineforge/native_c_api.h) to drive the kernel directly.
 
@@ -19,6 +20,9 @@ A compiled strategy can run again on the same handle with new inputs, without re
 The quickest way needs only Docker, on Linux, a Mac or Windows. The page of our
 [ready image][image] starts with a block to copy that runs an example, and goes on
 with your own Pine script.
+
+On a Mac without Docker, follow
+[Run a strategy on a Mac without Docker](docs/pages/mac-without-docker.md).
 
 From source, on Linux with git, CMake, a C++ compiler and Python 3
 ([versions](#build-and-test-from-source)):
@@ -50,9 +54,13 @@ a strategy with a trailing stop has 0.02% for its exits
 The current release is the version named in [`VERSION`](VERSION). See the [changelog](CHANGELOG.md)
 for release notes and [Releases][releases] for downloads.
 
+Moving from 1.16.0 to 2.0.0? The [upgrade guide](docs/pages/upgrading-2.0.md)
+explains which results can change and how to update scripts and C or C++ programs.
+
 This source tree defines **`PF_ABI_VERSION` 10** in
 [`include/pineforge/pineforge.h`](include/pineforge/pineforge.h). Rebuild
-strategy libraries against these headers: the old host-sized intent is rejected.
+strategy libraries that were built for 1.16.0 (ABI 7) against these headers: the
+order machine is new, and the view of pending orders has another form.
 Before running a compiled strategy, check that its `pf_abi_version()`
 matches the header used to build the calling program. This module version is
 separate from the native C host API version, `PF_NATIVE_API_VERSION` in
@@ -62,7 +70,9 @@ See [ABI stability](docs/pages/abi-stability.md) and the
 
 ## Build and test from source
 
-Supported platforms are Linux x86_64 and arm64. Use CMake 3.20 or newer for the
+Supported platforms are Linux x86_64 and arm64. The library and the strategies also
+build on a Mac with Apple silicon and macOS 26 or newer
+([guide](docs/pages/mac-without-docker.md)). Use CMake 3.20 or newer for the
 commands below, a C++17 compiler whose standard library has floating-point
 `std::to_chars` and `std::from_chars` (libstdc++ from GCC 11 or later, or libc++
 20 or later), and Python 3 for tests. CMake looks for Eigen 3.3 or newer and
@@ -89,9 +99,12 @@ example consumers.
 
 ## Documentation
 
+- [Lessons](docs/pages/lessons.md) from a first run on your own bars to a strategy of your own.
 - [Install guide](docs/pages/install.md) for prebuilt packages and source builds.
 - [Getting started](docs/pages/getting-started.md) and the
   [native engine guide](docs/pages/native-engine.md) for host integration.
+- [The order machine](docs/order-machine.md) for the rules by which the engine
+  takes, matches and books orders.
 - [Pine Script to native C++](docs/pages/pine-to-native.md) for the Pine bridge.
 - [API reference](https://cdocs.pineforge.dev) and its
   [source pages](docs/pages/index.md) for the C and C++ interfaces and examples.

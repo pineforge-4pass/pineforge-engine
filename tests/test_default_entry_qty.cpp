@@ -300,7 +300,8 @@ public:
         const auto events = native_events(0).size();
         const PineStrategyHost& view = *this;
         answer = view.default_entry_qty(price_);
-        assert(view.default_entry_qty(price_) == answer);
+        const double again = view.default_entry_qty(price_);
+        assert(again == answer || (std::isnan(again) && std::isnan(answer)));
         assert(broker_state_hash() == hash);
         assert(native_decision_floor() == floor);
         assert(physical_position().signed_units == position.signed_units);
@@ -475,6 +476,39 @@ void check_tick_rounding_queries() {
     }
 }
 
+// The question ends no run. Recorded on TradingView with other amounts: a size past the range of a
+// double has no answer, and where the count of its steps comes back as 0 the answer is 0. At a
+// price past the count of ticks it is 0 as well; the plain quotient would be 80 there.
+void check_sizes_past_the_range() {
+    struct Row {
+        QtyType type;
+        double capital;
+        double value;
+        double price;
+        double expected;
+    };
+    constexpr double none = std::numeric_limits<double>::quiet_NaN();
+    const Row rows[] = {
+        {QtyType::CASH, 100000.0, 4e306, 0.02, none},
+        {QtyType::CASH, 100000.0, 4e306, 25.0, 0.0},
+        {QtyType::CASH, 100000.0, 4e306, 5e304, 0.0},
+        {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 0.02, none},
+        {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 25.0, 0.0},
+        {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 5e304, 0.0},
+    };
+    const auto feed = bars();
+    for (const auto& row : rows) {
+        for (const double price : {row.price, -row.price}) {
+            TickRoundingQueryHost host(row.type, row.capital, row.value, price);
+            host.run(feed.data(), static_cast<int>(feed.size()));
+            assert(host.last_error().empty());
+            assert(host.calculations == static_cast<int>(feed.size()));
+            assert(std::isnan(row.expected) ? std::isnan(host.answer) : host.answer == row.expected);
+            assert(host.trade_count() == 0);
+        }
+    }
+}
+
 class HalfTickEntryHost final : public PineStrategyHost {
 public:
     explicit HalfTickEntryHost(bool is_long) : is_long_(is_long) {
@@ -580,6 +614,7 @@ void check_query(const Inputs& inputs) {
 int main() {
     check_negative_grid_queries();
     check_tick_rounding_queries();
+    check_sizes_past_the_range();
     check_percentage_budget_rounding();
     check_fee_inclusive_unit_cost();
     check_chart_open_cost();

@@ -35,6 +35,7 @@ struct TradeWork {
     std::uint64_t queue_rows = 0; // waiting orders gone over to find those with a turn at a price
     std::uint64_t close_prices = 0; // times a close got its price on the side of its lots
     std::uint64_t fees = 0; // times an account worked out the fee of a whole fill
+    std::uint64_t fee_sizes = 0; // times it worked out the size of the fill for that
     std::uint64_t balances = 0; // times it worked out what it is worth with its open lots
     std::uint64_t extremes = 0; // cuts whose best and worst result an account worked out
     std::uint64_t wide_units = 0; // counts turned into units in whole numbers of 128 bits
@@ -50,6 +51,7 @@ struct TradeWork {
     std::uint64_t rechecked = 0; // repeated calls that asked each lot whether its exit stands
     std::uint64_t listed = 0; // rows of the host's list of open lots gone over
     std::uint64_t queued = 0; // waiting orders gone over to find the one with a ticket
+    std::uint64_t group_names = 0; // times the name of a group was looked for in their table
     std::uint64_t ranked = 0; // lots put in the order of the table of names
     std::uint64_t leg_looks = 0; // accepted orders of exits looked up again in the book
     std::uint64_t moved_rows = 0; // rows of a list of lots or calls that moved when others left it
@@ -68,19 +70,26 @@ struct TradeWork {
     // Rows that walks of the whole waiting book have come to, and waiting
     // closes that a fill has asked whether their lot is gone.
     std::uint64_t book_rows = 0, close_looks = 0;
+    // Orders of the machine's queue gone over for closes that have their lots to meet, and
+    // behind a fill for those whose last lot is gone.
+    std::uint64_t closes_sought = 0;
     // Times one of the values a run has for whoever asks was moved: its extremes and
     // its counts of won, lost and even trades.
     std::uint64_t running_values = 0;
     std::uint64_t lot_values = 0; // times the best and the worst of an open lot were worked out
+    std::uint64_t curve_rows = 0; // points of the curve that were put into its list
     // Events made in the journal, and read back from it; times its window had rows to let
     // go, and times the run took over what the journal has added up.
     std::uint64_t events_made = 0, events_read = 0, windows_closed = 0, sums_taken = 0;
     std::uint64_t journal_steps = 0; // changes the journal has finished, each with all its events
+    std::uint64_t order_searches = 0; // orders that such a change had to search for by their handle
     std::uint64_t points = 0; // prices of a bar behind its opening that were made a point
     std::uint64_t whole_questions = 0; // bars held against each order and all the money, to go by with others
     std::uint64_t word_looks = 0; // orders, exits, notes and texts gone over to free unused words
     std::uint64_t inputs = 0; // inputs that went into the script's bar with others
     std::uint64_t order_bars = 0; // bars that went by with others and had orders alone in their call
+    std::uint64_t turns_sought = 0; // orders of a call sought among those about to have their turn
+    std::uint64_t unheard_bars = 0; // bars on whose way something could trade and nobody could be called
     inline static thread_local TradeWork* active = nullptr;
 };
 
@@ -398,16 +407,20 @@ inline double rounded_by(double value, Arithmetic how) noexcept {
 // A rounded percentage fee first prices one unit in account currency, a plain
 // one is a part of the whole value. A fee in percent or per unit is booked
 // here, for the whole order. A fixed fee per order counts as it is declared;
-// only the share of each lot is rounded.
+// only the share of each lot is rounded. Adding zero clears the minus sign of
+// a zero fee when the units or the price are below zero.
 inline double fill_commission(CommissionType kind, double value, double price, double point_value,
                               double rate, double units,
                               Arithmetic how = Arithmetic::TenDigits) noexcept {
     switch (kind) {
-    case CommissionType::PERCENT:
-        if (how == Arithmetic::Plain) return price * units * point_value * rate * (value / 100.0);
-        return rounded_money(rounded_money(price * point_value * rate * (value / 100.0)) * units);
+    case CommissionType::PERCENT: {
+        if (how == Arithmetic::Plain) return price * units * point_value * rate * (value / 100.0) + 0.0;
+        const double each = price * point_value * rate * (value / 100.0);
+        if (each == 0.0) return each * units + 0.0; // nothing to round
+        return rounded_money(rounded_money(each) * units) + 0.0;
+    }
     case CommissionType::CASH_PER_ORDER: return value;
-    case CommissionType::CASH_PER_CONTRACT: return rounded_by(units * value, how);
+    case CommissionType::CASH_PER_CONTRACT: return rounded_by(units * value, how) + 0.0;
     }
     // Internal fallback: no visible output.
     return std::numeric_limits<double>::quiet_NaN();
@@ -489,15 +502,21 @@ struct CommissionBasis {
         return count < 0 ? std::min(-least, count) : std::max(least, count);
     }
 
+    // Units on the other side of zero than their order's pay a negative part of the fee. A fee
+    // of zero has no sign to turn: it is its own share.
+    double share_of(double part) const noexcept {
+        return amount == 0 && std::isfinite(part) ? amount : rounded_by(part * amount, how);
+    }
+
     double share_for_count(double units) const noexcept {
         count_work(&TradeWork::shares);
         const double part = units / whole();
         if (rounded && part == 1) return amount;
-        return rounded_by(part * amount, how);
+        return share_of(part);
     }
 
     // Each lot gets a share of the order. For an opening this share and its
-    // original count are the basis for every later cut. A share that is not
+    // original count are the basis for its cuts, see behind_cut(). A share that is not
     // rounded goes by the sizes: the quotient of their counts can end in
     // another last bit. The whole keeps the amount. Most orders are one lot, and
     // most lots close whole: nothing is divided then, and nothing is called.
@@ -511,7 +530,14 @@ struct CommissionBasis {
         if (how != Arithmetic::Plain || units == count)
             return booked(share_for_count(units), size, units, how);
         count_work(&TradeWork::shares);
-        return booked(amount * (size / (whole() * quantity_block / counts_in_unit)), size, units, how);
+        return booked(share_of(size / (whole() * quantity_block / counts_in_unit)), size, units, how);
+    }
+
+    // What the rest of a lot bears behind a cut that has taken this share. In ten digits every
+    // cut goes by the fee and the size of the opening. Otherwise the rest keeps what is left,
+    // and the next cut takes its part of that.
+    CommissionBasis behind_cut(double share, double rest) const noexcept {
+        return how == Arithmetic::Plain ? booked(amount - share, rest, scaled_quantity_count(rest), how) : *this;
     }
 };
 
@@ -522,19 +548,58 @@ inline CommissionBasis commission_basis(double whole, double all,
 
 inline double commission_share(CommissionBasis basis, double part) noexcept {
     // Even a one-unit denominator gives a finite ratio in this range.
-    // A positive sign on the ratio preserves either sign of a zero fee.
-    if (basis.amount == 0.0 && !std::signbit(part) && part <= 0x1p990)
+    // A fee of zero is its own share, on either side of zero.
+    if (basis.amount == 0.0 && std::abs(part) <= 0x1p990)
         return basis.amount;
     // No units pay nothing. The sign is that of the division.
     if (part == 0.0) return (basis.count < 0 ? -part : part) * basis.amount;
     return basis.portion(part).amount;
 }
 
-// The opening charge is already paid. Move only the decrease in the
-// outstanding fee to closed profit; successive cuts cancel at each boundary.
-// The trade list quotes each cut independently with commission_share.
-inline double released_entry_fee(CommissionBasis basis, double before, double after) noexcept {
-    return commission_share(basis, before) - commission_share(basis, after);
+// The fee of one order, shared out among the lots that it closes, in their order, and behind them the
+// one that it opens. In ten digits a share goes by the size alone, and nobody takes what is left over.
+// Otherwise each lot takes its part of one sum by size, and the last one what is left of it, so the
+// shares add up to that sum.
+struct OrderFee {
+    const CommissionBasis& ticket;
+    // The sizes of these lots, the opened one first, added up as doubles. 1.16.0 divided by this sum,
+    // and it can end in another last bit than the decimal that the ticket counts.
+    double units;
+    double sum = ticket.amount, left = sum;
+
+    double share(double size, bool last) noexcept {
+        // No rounding turns a share around: it lies between nothing and what is left.
+        const double part = last ? left
+            : std::clamp(sum * (size / units), std::min(left, 0.0), std::max(left, 0.0));
+        left -= part;
+        return part;
+    }
+    CommissionBasis next(double size, bool last) noexcept {
+        if (ticket.how != Arithmetic::Plain) return ticket.portion(size);
+        return CommissionBasis::booked(share(size, last), size, scaled_quantity_count(size), ticket.how);
+    }
+};
+
+// The sum that these lots share is what each of them would pay alone, added up in their order, as in
+// 1.16.0. A fee that the program has `named` is a sum already. `closed(i)` is the size of the i-th
+// lot that the order closes.
+template<class Closed>
+OrderFee order_fee(const CommissionBasis& ticket, bool named, CommissionType kind, double value, double price,
+                   double point_value, double rate, double opening, std::size_t closes, Closed closed) {
+    OrderFee order{ticket, opening};
+    if (ticket.how != Arithmetic::Plain) return order;
+    for (std::size_t i = 0; i < closes; ++i) order.units += closed(i);
+    if (named) return order;
+    OrderFee alone = order;
+    order.sum = 0;
+    const std::size_t lots = closes + (opening != 0);
+    for (std::size_t i = 0; i < lots; ++i) {
+        const double size = i < closes ? closed(i) : opening;
+        order.sum += kind == CommissionType::CASH_PER_ORDER ? alone.share(size, i + 1 == lots)
+            : fill_commission(kind, value, price, point_value, rate, size, ticket.how);
+    }
+    order.left = order.sum;
+    return order;
 }
 
 // Two rounded fees leave the result one by one. Plain ones are one sum, the
@@ -549,16 +614,17 @@ struct Reduce { double units; };
 // Excursions are nonnegative magnitudes. The opening fee was paid before
 // either extreme; the closing fee belongs only to the realized result.
 // `gain` and `loss` are those of one unit. The result is worked out for `each`
-// units, which bear `fee`, and taken as often as the trade holds them. The
-// size of `each` decides on which side of a half the last digit falls.
-inline double runup_after_fee(double gain, double fee, double units,
+// units, which bear `fee`, and taken as many `times` as the trade holds them. The
+// size of `each` decides on which side of a half the last digit falls. Adding zero clears the
+// minus sign that units below zero leave on a zero.
+inline double runup_after_fee(double gain, double fee, double times,
                               Arithmetic how = Arithmetic::TenDigits, double each = 1) noexcept {
-    return std::max(rounded_by((gain * each - fee) * (units / each), how), 0.0);
+    return std::max(rounded_by((gain * each - fee) * times, how), 0.0) + 0.0;
 }
 
-inline double drawdown_after_fee(double loss, double fee, double units,
+inline double drawdown_after_fee(double loss, double fee, double times,
                                  Arithmetic how = Arithmetic::TenDigits, double each = 1) noexcept {
-    return std::max(rounded_by((loss * each + fee) * (units / each), how), 0.0);
+    return std::max(rounded_by((loss * each + fee) * times, how), 0.0) + 0.0;
 }
 
 // One signed amount. Keep the rounding error of an addition so that closing
@@ -592,11 +658,8 @@ inline double budget_after_fee(double budget, double fee_per_order) noexcept {
     return money_round(budget) - fee_per_order;
 }
 
-// Reject a negative order quote before fees or a step cut can hide it.
-inline double sizing_unit_value(double price, double point_value, double fx) {
-    if (price < 0.0)
-        throw coded<std::runtime_error>(RunFailureCode::strategy_runtime_error, {},
-                                        "RE10024: negative price for cash sizing");
+// What one unit costs before fees.
+inline double sizing_unit_value(double price, double point_value, double fx) noexcept {
     return price * point_value * fx;
 }
 
@@ -624,8 +687,8 @@ inline double tick_index(double value, double tick) noexcept {
 // tick at once, a half up.
 inline double print_index(double price, double tick, double unit) noexcept {
     if (!(unit > 0.0 && unit <= tick)) return tick_index(price, tick);
-    const double units = std::round(price / unit) + 0.0; // clears the minus sign of a zero
-    return unit == tick ? units : std::floor(units / std::round(tick / unit) + 0.5);
+    const double units = money_detail::nearest_whole(price / unit) + 0.0; // clears the minus sign of a zero
+    return unit == tick ? units : std::floor(units / money_detail::nearest_whole(tick / unit) + 0.5);
 }
 
 // The farthest that a price of the chart lies from its tick.
@@ -638,7 +701,7 @@ inline double print_reach(double tick, double unit) noexcept {
 // times 0.01. The two products can differ in the last bit.
 inline double tick_price(double index, double tick, double unit = 0.0) noexcept {
     if (tick == 0.0) return index;
-    return unit > 0.0 && unit < tick ? index * std::round(tick / unit) * unit : index * tick;
+    return unit > 0.0 && unit < tick ? index * money_detail::nearest_whole(tick / unit) * unit : index * tick;
 }
 
 // A buy needs a lower tick, a sale a higher one. Equality is enough.
@@ -812,6 +875,8 @@ template<class Count>
 template<class Count>
 [[gnu::always_inline]] inline double step_units(Count count, const SizeStep& step) noexcept {
     if constexpr (std::is_integral_v<Count>) {
+        // A fill that only opens closes nothing, and one that only closes opens nothing.
+        if (!count) return 0;
         const double units = static_cast<double>(count) * step.smallest();
         if (std::abs(units) < 0x1p53)
             return step.arithmetic() == Arithmetic::Plain ? units / counts_in_unit : units * quantity_unit;

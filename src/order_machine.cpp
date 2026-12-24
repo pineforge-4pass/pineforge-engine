@@ -98,7 +98,8 @@ struct Spent {
 // An order goes through the lots of the other side, preferred ones first,
 // then the others in age order. From each it takes the smaller of what it
 // has left and the lot, both with their sign, until it has nothing left. A
-// cut can empty a lot, but cannot change its side or move another lot.
+// cut can empty a lot, but cannot change its side or move another lot. Both
+// counts come back at the other end of their 64 bits.
 // `named` may know where the preferred ones stand. While every lot is on the other side it is
 // asked for their places, one behind the other until the order has nothing left, and none
 // ahead of them is looked at. False: it does not know them.
@@ -111,8 +112,8 @@ Spent spend(Lots& lots, const LotBalance& balance, Side side, Steps steps, First
     std::size_t other = lots.size(), clean = 0;
     const auto cut = [&](auto&& lot, std::size_t i) {
         const Steps held = along(against, lot.steps), used = std::min(steps, held);
-        steps = difference(steps, used);
-        record(lot, used, i, along(against, difference(held, used)));
+        steps = wrapped_difference(steps, used);
+        record(lot, used, i, along(against, wrapped_difference(held, used)));
     };
     const auto take = [&](std::size_t i, bool preferred) {
         for (; steps && i < lots.size(); ++i) {
@@ -144,9 +145,36 @@ constexpr std::size_t tree_size = 8;     // grow a long list into a tree
 constexpr std::size_t tree_places = 64;  // smaller tables grow first
 constexpr std::size_t list_size = 6;     // a short split returns to a list
 
-std::uint32_t name_hash(std::string_view id) {
+// The sum below over the UTF-16 units of a UTF-8 text. A letter up to U+FFFF is one unit, a higher one
+// is two.
+[[gnu::noinline]] std::uint32_t hash_of_units(std::string_view id) {
     std::uint32_t hash = 0;
-    for (unsigned char c : id) hash = 31U * hash + c;
+    const auto add = [&hash](std::uint32_t unit) { hash = 31U * hash + unit; };
+    for (std::size_t i = 0; i < id.size();) {
+        std::uint32_t letter = static_cast<unsigned char>(id[i++]);
+        // The first byte of a letter says how many more it has. A text can end short of them.
+        int more = letter < 0xC0 ? 0 : letter < 0xE0 ? 1 : letter < 0xF0 ? 2 : 3;
+        if (more) letter &= 0x3FU >> more;
+        for (; more && i < id.size() && (id[i] & 0xC0) == 0x80; --more)
+            letter = letter << 6 | (id[i++] & 0x3FU);
+        if (letter > 0xFFFF) {
+            add(0xD7C0 + (letter >> 10));
+            letter = 0xDC00 + (letter & 0x3FF);
+        }
+        add(letter);
+    }
+    return hash;
+}
+
+// TradingView's table of ids hashes them as Java does, by their UTF-16 units. In an ASCII text each
+// byte is one.
+std::uint32_t name_hash(std::string_view id) {
+    std::uint32_t hash = 0, bits = 0;
+    for (unsigned char c : id) {
+        hash = 31U * hash + c;
+        bits |= c;
+    }
+    if (bits >= 0x80) hash = hash_of_units(id);
     return hash ^ (hash >> 16); // mix the high bits into the low bits
 }
 
@@ -759,6 +787,11 @@ static native_matching::GridThreshold ticks_of(const Market& market) noexcept {
     return {market.levels.tick, market.levels.nearest};
 }
 
+inline std::optional<double> Machine::unseen_level(bool falls) const {
+    if (!market_.unseen) return {};
+    return native_matching::grid_region_threshold(*market_.unseen, /*le=*/falls, ticks_of(market_));
+}
+
 struct Machine::Round {
     // A table that is made with its first row: at most prices none of them gets one. It
     // then keeps its pool alive, through callbacks too. The rows borrow it.
@@ -830,6 +863,7 @@ struct Machine::Round {
     Ticket after = 0, through = std::numeric_limits<Ticket>::max();
     const Eligible* admitted = nullptr; // which orders may trade here
     bool opens = false; // a bar opens at this price
+    bool on_bar = false; // a price of a made bar: a lot that comes here counts the next one (held_lots_see())
     bool only_markets = false; // no order at a price has a turn here
     std::optional<std::uint64_t> announced; // the number of this price among the calls
     // Behind a closing calculation the orders look at the last print once more. That print's number.
@@ -849,6 +883,21 @@ struct Machine::Round {
     Queue calls; // the account's orders, out of the queue until the batch of each has the turn
     // The close of a limit stays among them, a margin call doesn't.
     void drop_calls() { erase_if(calls, [](const Queued& row) { return !row.order.close; }); }
+    // Another one sends beside the calculations on this account (sends_in). Then these are the batches of its
+    // orders that can trade here, as the last question for the next turn has found them.
+    bool two_send = false;
+    std::vector<std::uint64_t, detail::Live<std::uint64_t>> others_due;
+    // The batch in which an order has its turn here. Two batches of the calculations are one as long as none of
+    // these stands between them. It counts one more than the last of these ahead of it. The account's own order
+    // can stand in one of these.
+    std::uint64_t batch_of(const Instruction& terms) const {
+        if (!two_send) return terms.batch;
+        const auto next = std::lower_bound(others_due.begin(), others_due.end(), terms.batch);
+        if (terms.key.number() || (next != others_due.end() && *next == terms.batch)) return other_batch(terms.batch);
+        return next == others_due.begin() ? 0 : other_batch(*std::prev(next)) + 1;
+    }
+    // A batch of the other one, in the same count.
+    std::uint64_t other_batch(std::uint64_t batch) const { return two_send ? 2 * batch : batch; }
     bool closes = false; // a close that can end with its lots has been collected
     std::size_t pending = 0; // live turns on either side
     // The first ticket of an order that has moved, 0 for one that has joined this round.
@@ -882,6 +931,24 @@ struct Machine::Round {
     Table<> collected; // still the order that was collected?
     Table<> made; // remade in this pass of the trails
     Table<> reduced; // until a fill: {exit, kind} cut
+    // The closes of the queue, each under the opening whose lot it names. A fill that takes lots
+    // goes over all orders for the closes that end with them. Two such walks cost as much as this
+    // list, so the third fill here makes it and asks, as those behind it do, only the closes that
+    // it names for their lots. It holds nothing of a close but its ticket, so nobody keeps it in
+    // step: one that has left isn't found any more, one that came later stands behind the last
+    // ticket, and each says for itself whether it ends.
+    struct Named {
+        Ticket opening; // 0: it says in another way which lots it takes, so every fill asks it
+        Ticket place;
+    };
+    std::optional<storage::Rows<Named>> named;
+    Ticket last_named = 0;
+    std::size_t walks = 0; // those over all orders
+    enum class Names { None, Listed, InVain } names = Names::None;
+    // A ticket no longer says where its order stands.
+    void tickets_moved() {
+        if (names == Names::Listed) names = Names::InVain;
+    }
     const PriceLeg* leg = nullptr;
     std::optional<double> paused; // the last tick where a start halted the walk
     Table<> met; // working prices crossed before the round: true for one that was run past unseen
@@ -890,18 +957,66 @@ struct Machine::Round {
     const storage::Index<>* behind = nullptr;
     std::optional<double> onward; // the way goes on from here to this price
     bool departs = false; // only the stops of trails are asked, the others have had their turn here
-    // At a print that the walk leaves again the trails that are orders look behind the orders, as those
-    // of the exits do. This is the last lot that stood when the print came (Lot::arrival).
+    bool called = false; // something was called in the middle of it, and has its turn in the next one
+    // Called there as well, before another took their place. A cancel gives back what they have played.
+    std::vector<Order, detail::Live<Order>> replaced;
+    std::vector<Ticket, detail::Live<Ticket>> corrected; // the orders there whose call has corrected an earlier one
+    // The lots whose exits still wait for the look that a call there has brought them (late_look()): those of the
+    // exits that were called, or all of them behind a cancel and where an order at market was taken away.
+    enum class Owed { None, Called, All } owed = Owed::None;
+    void owe(Owed look) { owed = std::max(owed, look); }
+    // A look behind the turns of such a round. It leaves the closes alone that were called later than this ticket.
+    Ticket look_at = 0;
+    // The trails that are orders look behind the orders of this price, as those of the exits do: at a
+    // print that the walk leaves again, and on a way that halts at starts. This is the last lot that
+    // stood when the price came (Lot::arrival).
     std::optional<std::uint64_t> stood;
-    bool jumps = false; // and it has jumped over the start of one of them
+    bool starts = false; // and one of them starts in that look
+    bool at_start = false; // the way has run past something unseen, and here one of them waited for its start
     // The last ticket given before the way came to this price. The way of a younger order begins here.
     Ticket came = std::numeric_limits<Ticket>::max();
     bool takes_call = false; // the account's order joins the first round where the leg ends
 
     bool inside() const { return leg && price != leg->to; }
+    // It is a single trade, and the leg comes from the one before.
+    bool jumps() const { return leg && leg->passage == Passage::Jump && !at_print(); }
+    // Has that way come past the start of a trail that is still to start? A trade on the tick of the start has come
+    // no farther.
+    bool over_start(const Machine& machine, const Order& order) const {
+        const double tick = machine.market_.tick;
+        return order.price.reached(order.side, price, tick) && !order.price.reached(order.side, leg->from, tick)
+            && !machine.on_tick_of(order.price, order.side, leg->to);
+    }
+    // No way leads up to this price, and the trails that are orders look at it behind the orders. A lot that goes
+    // in this round has gone before that look.
+    bool looks_later() const { return stood && (visit == Visit::Opening || jumps()); }
 
     // The way of every order begins at this price.
     void begins_here() { came = 0; }
+    // The way has come here from that price. The way of a limit whose stop is met here, or that a fill
+    // makes here, begins at this one.
+    void comes_from(const Machine& machine, double origin) {
+        if (chart == origin) begins_here();
+        else came = machine.state_.tail;
+    }
+    // Does it begin here for this order? With limit_level_at_start a limit has its own level where its way
+    // begins as well, and so has one that was run past unseen.
+    bool begins_for(const Machine& machine, const Order& order) const {
+        return order.place > came
+            && (order.working_price().kind != Price::Limit
+                || !(machine.market_.limit_level_at_start || met.count(order.place)));
+    }
+    // Has the way come to the raw price from which the level of this order counts on Market::levels? Then the
+    // order crosses here. One whose way begins here only stands at this price, and so does each at a print.
+    bool crosses(const Machine& machine, const Order& order) const {
+        return machine.market_.levels.tick != 0 && price == order.price.level && order.place <= came
+            && machine.way.falls == !order.price.reached_above(order.side);
+    }
+    bool at_stops = false; // a limit counts from the raw price of its stop while this round lasts
+    // On a way that halts at starts the trails that are orders look behind the orders.
+    void halts(const Machine& machine) {
+        if (machine.halts_at_starts && machine.market_.trail_meets_at_best) stood = machine.arrivals_;
+    }
 
     // Behind a closing calculation its price is looked at once more. Where that price doesn't
     // count for what it has sent, no trail starts there that a fill hasn't started.
@@ -920,13 +1035,16 @@ struct Machine::Round {
             || (onward && beyond && due.reached(side, price, tick) && due.reached(side, *onward, tick, true));
     }
     // The same for a price of this order. One that goes on no tick meets the print itself. Only where
-    // both name a tick, that is what counts.
+    // both name a tick, that is what counts. Where a way begins, such an order leaves its level behind
+    // the others there, in depart(). The way doesn't see an order at Market::unseen as it leaves there.
     bool reached(const Machine& machine, const Order& order, const Price& own, bool beyond = false) const {
         const auto due = machine.trigger(own, order.side, order.terms);
-        if (!order.terms.as_sent || (machine.on_a_tick(due.level) && machine.on_a_tick(chart)))
-            return reached(due, order.side, machine.market_.tick, beyond);
-        return due.reached(order.side, chart, 0, beyond)
-            || (onward && beyond && due.reached(order.side, chart, 0) && due.reached(order.side, *onward, 0, true));
+        const bool in_ticks = !order.terms.as_sent || (machine.on_a_tick(due.level) && machine.on_a_tick(chart));
+        const double here = in_ticks ? price : chart, tick = in_ticks ? machine.market_.tick : 0;
+        return due.reached(order.side, here, tick, beyond)
+            || (onward && beyond && (visit == Visit::OnTheWay || !order.terms.as_sent)
+                && due.reached(order.side, here, tick) && due.reached(order.side, *onward, tick, true)
+                && (order.terms.as_sent || due.level != machine.unseen_level(/*falls=*/*onward < here)));
     }
 
     // The queue bounds cover plain orders only. A call can trade without a
@@ -949,26 +1067,30 @@ struct Machine::Round {
 
     void begin_move(Machine& machine, double print) {
         const double origin = leg ? leg->from : machine.state_.here;
-        machine.begin_tick(print);
+        // From a halt on the tick of its end the way comes to nothing new.
+        machine.begin_tick(print, !machine.state_.run_past.empty() && machine.on_one_tick(origin, print));
         // A step across the unseen level can run past prices without visiting them. Their turn
         // comes behind the first round here, but for a price at this very tick.
         // Remember only prices working before the first fill at this point.
-        auto unseen = machine.market_.unseen;
-        if (!unseen || inside()) return;
-        // Where raw prices count as ticks, the way comes to it with the first one on its tick.
-        unseen = native_matching::grid_region_threshold(*unseen, /*le=*/price < origin, ticks_of(machine.market_));
-        if (std::min(origin, price) >= *unseen || std::max(origin, price) <= *unseen) return;
+        if (inside()) return;
+        const bool falls = price < origin;
+        const auto unseen = machine.unseen_level(falls);
+        if (!unseen || std::min(origin, price) >= *unseen || std::max(origin, price) <= *unseen) return;
+        // On the tick of that level the step has run past nothing.
+        const bool beyond = !machine.on_tick_of({Price::Limit, *unseen}, falls ? Side::Buy : Side::Sell, price);
         const double tick = machine.market_.tick, before = machine.mark(origin);
+        at_start = machine.start_waits(price);
         const auto meet = [&](Ticket place, Price order, Side side, const Instruction& terms) {
             if (order.kind == Price::Market || order.kind == Price::Trail) return;
             const auto due = machine.trigger(order, side, terms);
             if (due.reached(side, before, tick) || !due.reached(side, price, tick)) return;
-            if (due.reached(side, price, tick, true) && !machine.on_tick_of(due, side, price))
+            if (beyond && due.reached(side, price, tick, true) && !machine.on_tick_of(due, side, price))
                 machine.state_.run_past.insert(place);
             else if (order.kind == Price::Limit) met.insert(place);
         };
         for (const auto& order : machine.orders())
-            if (order.has_side()) meet(order.place, order.working_price(), order.side, order.terms);
+            if (order.has_side() && !order.asleep())
+                meet(order.place, order.working_price(), order.side, order.terms);
         if (!machine.exits_) return;
         for (const auto& lot : machine.lots()) {
             for (const auto& x : lot.exits) {
@@ -991,6 +1113,7 @@ struct Machine::Round {
         begin_move(machine, price);
         if (!inside() && std::exchange(takes_call, false)) machine.take_call(*this);
         machine.drain(*this, fills, receive, eligible);
+        if (std::exchange(starts, false) && machine.start_behind(*this)) machine.stops_to_back();
         machine.take_run_past(*this, fills, receive, eligible);
         machine.made_here(*this, fills, receive, eligible);
     }
@@ -1010,7 +1133,13 @@ struct Machine::Round {
         if (own.kind == Price::Market) return chart;
         const double here = machine.tick_or_price(chart);
         if (here == machine.tick_or_price(own.level)) return own.level;
-        const bool jumped = leg && leg->passage == Passage::Jump && order.first_leg == Passage::Jump;
+        // What was sent since the last print has not waited through it, nor has a child that doesn't see
+        // the fill that armed it there. Any other child has met the price of that fill, and the limit
+        // behind a stop the price of that stop.
+        const bool newer = leg && order.place > leg->before && !order.armed
+            && (!order.terms.opened || order.terms.from == From::Unseen);
+        const bool jumped = leg && leg->passage == Passage::Jump
+            && (newer || order.first_leg == Passage::Jump);
         if (own.kind != Price::Limit || at_print() || jumped) return chart;
         return met.count(order.place) || here == due.level ? own.level : chart;
     }
@@ -1018,23 +1147,25 @@ struct Machine::Round {
     double booking(const Machine& machine, const Order& order, Price due) const {
         if (order.terms.as_sent) return booking_as_sent(machine, order, due);
         if (due.kind != Price::Limit || at_print()) return price;
-        if (leg && leg->passage == Passage::Jump && order.first_leg == Passage::Jump) return leg->to;
+        // The way of a child that sees the trade of its entry begins there, as that of a script's exit does.
+        const bool begins = machine.market_.limit_level_at_start && machine.sees_opening(order.terms).value_or(false);
+        if (leg && leg->passage == Passage::Jump && order.first_leg == Passage::Jump && !begins) return leg->to;
         // A limit pays its own level if the leg crossed it or came exactly to its
-        // required depth, regardless of other orders. For one whose way begins at
-        // that depth nothing has been crossed: the run says which of the two it pays.
-        // A way halts at the raw price from which a level counts. It begins at a print or
-        // at another level, and these can lie anywhere in the tick.
-        const bool begins = order.place > came;
+        // required depth, regardless of other orders. With limit_level_at_start the tick
+        // of that depth is enough: the way of an order begins at a print or at another
+        // level, and these can lie anywhere in the tick. Without it an order whose way
+        // begins there has crossed nothing and pays the price there. A way halts at the
+        // raw price from which a level counts.
         const bool crossed = met.count(order.place) != 0
-            || (begins ? machine.market_.limit_level_at_start && machine.on_tick_of(due, order.side, price)
-                       : price == due.level);
+            || (machine.market_.limit_level_at_start ? machine.on_tick_of(due, order.side, price)
+                                                     : order.place <= came && price == due.level);
         return crossed ? order.working_price().level : price;
     }
 
     // Test the working leg, not its cover: siblings can have different
     // births. Ask before arming or removing anything from the queue.
     bool eligible(const Order& order, const Eligible& born, std::optional<Ticket> cover = {}) const {
-        if (behind && behind->count(order.place)) return false;
+        if (order.asleep() || (behind && behind->count(order.place))) return false;
         const bool immediate = order.terms.from == From::ThisPoint;
         if (from == From::ThisPoint && !immediate) return false;
         if (departs && !cover && !order.trailing()) return false;
@@ -1055,6 +1186,8 @@ struct Machine::Round {
         return !departs && !(behind && behind->count(row.place));
     }
 };
+
+Ticket Machine::first_place(Ticket place) const { return round_ ? round_->first_ticket(place) : place; }
 
 // Orders that end the others and orders that lower both sides share the group
 // of their name.
@@ -1090,23 +1223,34 @@ void Machine::enter(const Lot& lot, const Exit& exit) {
 std::size_t Machine::locate(Ticket number, Member& member) const {
     auto* const work = order_action::TradeWork::active;
     // From where it was last to the front. One that can have gone behind the others is looked
-    // for at the end too, row by row in turn.
-    const auto search = [&](const auto& rows, bool behind, const auto& found) {
-        const auto here = [&](std::size_t row) {
+    // for at the end too, row by row in turn. Mostly the tickets ascend, `earlier` compares them.
+    // So if it stands at neither of these two places, halving the rows ahead comes first.
+    const auto search = [&](const auto& rows, bool behind, const auto& found, const auto& earlier) {
+        const auto here = [&](std::size_t row, const auto& asks) {
             if (work) ++work->member_rows;
-            return found(rows[row]);
+            return asks(rows[row]);
         };
         const auto last = std::min(member.row + 1, rows.size()); // 0: it has left the queue
         auto front = last, back = behind && last ? rows.size() : last;
         while (front || back > last) {
-            if (front && here(--front)) return member.row = front;
-            if (back > last && here(--back)) return member.row = back;
+            if (front && here(--front, found)) return member.row = front;
+            if (back > last && here(--back, found)) return member.row = back;
+            if (front + 1 != last) continue;
+            std::size_t first = 0;
+            for (auto end = front; first < end;) {
+                const auto middle = first + (end - first) / 2;
+                if (here(middle, earlier)) first = middle + 1;
+                else end = middle;
+            }
+            if (first < front && here(first, found)) return member.row = first;
         }
         return member.row = std::string::npos;
     };
     if (member.kind == Member::Kind::Order)
-        return search(orders(), true, [&](const Order& order) { return order.joined == number; });
-    return search(lots(), false, [&](const Lot& lot) { return lot.number == member.lot; });
+        return search(orders(), true, [&](const Order& order) { return order.joined == number; },
+                      [&](const Order& order) { return order.place < number; });
+    return search(lots(), false, [&](const Lot& lot) { return lot.number == member.lot; },
+                  [&](const Lot& lot) { return lot.number < member.lot; });
 }
 
 void Machine::leave(const Group& group, Ticket team, Ticket number) {
@@ -1142,10 +1286,11 @@ void Machine::lose_name(const Group& group) {
 
 // A sleep leaves a price the name of the call that made it. An exit whose own play cuts the
 // lot is awake again at once and trades under it. Any other gets a new order when it wakes.
-void Machine::sleep_exits(Lot& lot) {
+void Machine::sleep_exits(Lot& lot, Ticket before, bool closes) {
     ++book_revision_;
     if (!lot.exits.empty()) ask_again(lot);
     for (auto& x : lot.exits) {
+        if (x.cover >= before && (!closes || is_close(x.legs))) continue;
         x.asleep = true;
         for (auto& price : x.work.edit()) {
             price.reservation.reset();
@@ -1308,6 +1453,7 @@ void Machine::restore(State state) {
     state.name_places = std::max(state.name_places, saved);
     changed_orders();
     state_ = std::move(state);
+    told_ = state_.tail;
     lots_by_name_.clear();
     calls_by_name_.clear();
     holdings_ = {};
@@ -1315,6 +1461,7 @@ void Machine::restore(State state) {
     awaited_ = 0;
     exits_ = closes_ = 0;
     arrivals_ = indexed_ = 0;
+    named_ = {};
     // The next print shows its price to every running trail and counts every lot, so none of them is
     // left as new here.
     shown_ = every_lot;
@@ -1324,10 +1471,15 @@ void Machine::restore(State state) {
     for (std::size_t i = 0; i < orders().size(); ++i) {
         const auto& order = orders()[i];
         closes_ += order.ends_with_lots();
+        sleeps_ |= order.terms.from == From::Asleep;
         if (!order.close && !order.margin) awaited_ += book_units(std::abs(order.steps), market_.step);
         // Its group goes on under the number that it knows the order by.
-        if (!order.joined) enter(state_.orders[i], i);
-        else if (order.team) members_[{order.team, order.joined}] = {Member::Kind::Order, 0, i};
+        if (!order.joined) {
+            enter(state_.orders[i], i);
+            continue;
+        }
+        if (order.trailing()) trails_.add(order.place, i);
+        if (order.team) members_[{order.team, order.joined}] = {Member::Kind::Order, 0, i};
     }
     for (const auto& row : state_.at_market)
         if (row.opens()) awaited_ += book_units(std::abs(row.steps), market_.step);
@@ -1650,7 +1802,8 @@ double TickGrid::on_tick(double price, Side side, bool limit) const noexcept {
                    : native_matching::grid_round_directional(price, tick, (side == Side::Buy) != limit);
 }
 
-double Market::fill_price(double start, Side side, bool limit, std::optional<double> level) const noexcept {
+double Market::fill_price(double start, Side side, bool limit,
+                          const std::optional<double>& level) const noexcept {
     double price = fills.on_tick(start, side, limit);
     // A level is its number of ticks times the tick. What is paid there counts in the chart's units.
     if (limit && !limits_slip)
@@ -1677,21 +1830,17 @@ static void name_distance(Order& next, const Market& market) {
         next.terms.ticks_through = 0;
 }
 
-Price Machine::counts_from(Price sent, Side side) const {
+Price Machine::counts_on_grid(Price sent, Side side) const {
     const auto grid = ticks_of(market_);
     if (!grid.tick) return on_tick(sent, side, market_.tick, grid_);
     if (sent.kind == Price::Market) return sent;
     const bool above = sent.reached_above(side);
     sent.level = level_counts().wrapped(sent.level, above);
-    if (sent.kind == Price::StopLimit) sent.limit = level_counts().wrapped(sent.limit, !above);
-    auto price = sent;
-    price.level = native_matching::grid_region_threshold(sent.level, /*le=*/!above, grid);
-    if (sent.kind != Price::StopLimit) return price;
-    price.limit = native_matching::grid_region_threshold(sent.limit, /*le=*/above, grid);
-    // The stop as written says whether the limit is reached where the stop is crossed.
-    if (native_matching::in_region(sent.level, price.limit, /*le=*/above))
-        price.limit = above ? std::max(price.limit, price.level) : std::min(price.limit, price.level);
-    return price;
+    sent.level = native_matching::grid_region_threshold(sent.level, /*le=*/!above, grid);
+    if (sent.kind != Price::StopLimit) return sent;
+    sent.limit = level_counts().wrapped(sent.limit, !above);
+    sent.limit = native_matching::grid_region_threshold(sent.limit, /*le=*/above, grid);
+    return sent;
 }
 
 // Where raw prices count as ticks, the limit is the one from which its tick counts. The same
@@ -1712,6 +1861,16 @@ bool Machine::on_tick_of(Price due, Side side, double price) const {
     if (tick == 0) return price == due.level;
     due.level = past_limit(due.level, tick, due.reached_above(side));
     return !due.reached(side, price, market_.tick);
+}
+
+bool Machine::on_one_tick(double price, double other) const {
+    const auto grid = ticks_of(market_);
+    if (!native_matching::grid_active(grid.tick)) return false;
+    const auto counted = [&](double raw) {
+        constexpr double no_level = std::numeric_limits<double>::quiet_NaN();
+        return native_matching::grid_reached_print(raw, no_level, /*le=*/way.falls == true, grid);
+    };
+    return counted(price) == counted(other);
 }
 
 Price Machine::trigger(Price price, Side side, const Instruction& terms) const {
@@ -1760,6 +1919,42 @@ Steps Machine::projected() const { return book().total_steps(); }
 
 Steps Machine::left_to(const Instruction& terms) const {
     return limits_ ? limits_->left_to_call(is_account_call(terms)) : std::numeric_limits<Steps>::max();
+}
+
+Steps Machine::left_to_exits() const {
+    return limits_ ? limits_->left_to_call(false) : std::numeric_limits<Steps>::max();
+}
+
+bool Machine::binds_exit(bool of_fill) const {
+    return limits_ && limits_->binds_exit(of_fill) && limits_bind_orders();
+}
+
+bool Machine::limit_closes() const { return limits_ && limits_->closes() && binds_exit(/*of_fill=*/false); }
+
+void Machine::wake(Order& close) {
+    close.terms.from = From::NextPoint;
+    close.team = join(close.terms.group, close.place);
+    enter(close, orders().size() - 1);
+}
+
+bool Machine::wake_sleepers(const Scope& at, Passage first_leg, Ticket look) {
+    if (binds_exit(/*of_fill=*/false)) return false;
+    sleeps_ = false;
+    bool woken = false;
+    for (auto& order : state_.orders) {
+        if (order.terms.from != From::Asleep) continue;
+        sleeps_ = true;
+        each_lot(at, [&](std::size_t, const Lot& lot) {
+            if (!order.close->takes(lot)) return true;
+            wake(order);
+            order.first_leg = first_leg;
+            trails_.goes_back(look, order);
+            woken = true;
+            return false;
+        });
+    }
+    if (woken) way.woken = way.to;
+    return woken;
 }
 
 bool Machine::full(Side side, std::size_t openings) const {
@@ -1831,7 +2026,8 @@ void Machine::update(const Due& due, Steps direction) {
     if (!call) return;
     admit_working_order();
     changed_prices();
-    call->terms.batch = newest_batch();
+    // It goes with what the calculations on its account send, and behind what another has sent before.
+    call->terms.batch = std::max(newest_batch(), sends_in());
     // A fill records one shortage, without spending or splitting it.
     call->place = ++state_.tail;
     orders.emplace_back(std::move(*call));
@@ -1862,6 +2058,14 @@ std::optional<Order> Machine::call_for(const Due& due, Steps direction) const {
     call.steps = due.steps;
     call.terms.highest = due.highest;
     return call;
+}
+
+// Is money missing at this look, or does a call still wait that was found after a lot?
+bool Machine::finds_call(const Due& due, Steps position) const {
+    if (!position || !due.steps) return false;
+    if (due.sent) return call_for(due, position).has_value();
+    return std::any_of(first_possible_call(), orders().end(),
+                       [](const Order& order) { return order.margin && awaiting_number(order); });
 }
 
 // A call sells at most what is held when it is sent.
@@ -1945,7 +2149,7 @@ void Machine::issue_waiting_call() {
         [](const Order& o) { return o.margin && awaiting_number(o); });
     if (pending == state_.orders.end()) return;
     const Steps position = held();
-    // A stopped call takes its number even with no unit left to keep (derived).
+    // A stopped call takes its number even with no unit left to keep (recorded).
     if (!position || keeps_nothing(*pending)) {
         state_.margin_calls += position != 0;
         return erase_order(pending);
@@ -1991,13 +2195,20 @@ void Machine::look_with_position(double price, Steps position) {
     if (!money_) return;
     if (!calls_wait()) return money_->pass(price);
     auto due = money_->look(price, waiting()); // The account puts the print on its own tick.
-    if (due.close) return replace_call(std::move(*due.close));
+    // Where a limit leaves a call no units, none is made that is one order, and none beside the close
+    // of a limit. A count that is due has been found by this look, whether the program has heard of
+    // it or not.
+    const bool stopped = due.close
+        || (due.highest && limits_ && !limits_->left_to_call(limits_->due().empty()));
+    // Every look at which money is missing, or at which a call found after a lot still waits, takes
+    // the next number, made or not. A call that is made takes its number with its name, and that also
+    // happens at its own turn, where nobody looks. A call that a limit holds back is never made, so
+    // the look has to spend its number.
+    if (stopped && finds_call(due, position)) ++state_.margin_calls;
+    if (due.close) return replace_call(*due.close);
     check_due(due);
     // Nothing held, or a new shortage, takes the waiting call away: a later one is a new call, with
     // a new place and the next number. It is made at every halt's look, also after a recovery.
-    // Where a limit leaves a call no units, none is made that is one order. A count that is due has
-    // been found by this look, whether the program has heard of it or not.
-    const bool stopped = due.highest && limits_ && !limits_->left_to_call(limits_->due().empty());
     if (!position || due.sent || stopped) withdraw_call();
     if (!position || stopped) return;
     if (due.steps) update(due, position);
@@ -2021,6 +2232,9 @@ void Machine::account_close(Instruction terms) {
     closing_order(state_.tail);
     reset_book();
     for (auto& lot : state_.lots) sleep_exits(lot);
+    if (!binds_exit(/*of_fill=*/false)) return;
+    for (auto& own : state_.orders)
+        if (own.closes_at_price() && own.has_side()) put_to_sleep(own);
 }
 
 void Machine::replace_call(Instruction close) {
@@ -2051,7 +2265,8 @@ void Machine::collect_call(Round& round, const Eligible& eligible) {
     round.lists = &lists_;
     while (auto due = take_waiting(eligible)) {
         Order& call = *due;
-        if (call.close) {
+        const bool closes = call.close.has_value();
+        if (closes) {
             if (lots().empty()) continue;
             // It was counted when it was made. An order that filled since then changes nothing.
             call.margin = false; // the caller's close keeps its own fill reason
@@ -2063,6 +2278,7 @@ void Machine::collect_call(Round& round, const Eligible& eligible) {
             continue;
         }
         round.enqueue(std::move(call));
+        round.later.back().account = closes;
     }
 }
 
@@ -2166,7 +2382,11 @@ bool Machine::may_reach(double price) const {
 std::size_t Machine::first_due(double price) {
     if (standing_.narrow) {
         const auto tick = order_action::tick_index(price, market_.tick);
-        if (!standing_.ticks.holds(tick, tick)) standing_.widen();
+        if (!standing_.ticks.holds(tick, tick)) {
+            const auto slot = standing_.first_due(tick);
+            assert(slot == due_from(0, price));
+            return slot;
+        }
     }
     return due_from(0, price);
 }
@@ -2190,7 +2410,20 @@ std::size_t Machine::due_from(std::size_t slot, double price, std::optional<doub
     return slot;
 }
 
+// Closes that have yet to meet their lots do so on a quiet way as they stand in the queue. Have
+// their batches their turns in that order? A number that names a batch can be lower than one ahead.
+template<class Closes, class Orders>
+static bool meet_in_turn(const Closes& met, const Orders& orders) {
+    for (std::size_t i = 1; i < met.size(); ++i)
+        if (orders[met[i].slot].terms.batch < orders[met[i - 1].slot].terms.batch) return false;
+    return true;
+}
+
 bool Machine::quiet(double low, double high, bool meet) {
+    // Mostly no batch stands behind a later one, and then nobody has to ask the closes.
+    const auto met = [&] {
+        return !unmet() || (meet && (standing_.ascending || meet_in_turn(standing_.met, orders())));
+    };
     auto& band = standing_.band;
     if (!state_.at_market.empty()) { // each has its turn at the next price
         band.reset();
@@ -2211,7 +2444,7 @@ bool Machine::quiet(double low, double high, bool meet) {
             assert(band->holds(low, high) && unmet() == closes);
             band = kept;
 #endif
-            return meet || !unmet();
+            return met();
         }
         // From the same levels it would come out the same again.
         if (standing_.narrow) standing_.widen();
@@ -2228,7 +2461,7 @@ bool Machine::quiet(double low, double high, bool meet) {
         standing_.widen();
         if (!drawn()) return false;
     }
-    return meet || !unmet();
+    return met();
 }
 
 // Without a tick a price is what it is.
@@ -2280,7 +2513,13 @@ void Machine::draw_band(double price) {
         band.edge(up, std::nextafter(best, up ? toward : -toward));
     };
     each_trail([&](const Order& order) {
-        if (order.has_side()) moves_beyond(order.price.level, order.price.reached_above(order.side));
+        if (!order.has_side()) return;
+        moves_beyond(order.price.level, order.price.reached_above(order.side));
+        if (!order.start_ahead) return;
+        // The way has to be seen at that start, from either side.
+        const bool up = start_of(order, /*falls=*/false) >= price;
+        cut_band(up, start_of(order, !up));
+        band.sided = true;
     });
     // While nothing is held, a close without its lots can only wait. One that waits for
     // none ends at its turn.
@@ -2302,7 +2541,8 @@ void Machine::draw_band(double price) {
                 standing_.waits = true;
                 continue;
             }
-            if (!side || order.price.kind == Price::Trail) return shut();
+            // One that a limit binds falls asleep as it meets them (take_side()).
+            if (!side || order.price.kind == Price::Trail || binds_exit(/*of_fill=*/true)) return shut();
             const auto met = counts_from(order.sent, *side, order.terms, true);
             const auto at = cut_band(order.armed ? met.behind_stop() : met, *side);
             if (!at) return shut();
@@ -2425,8 +2665,8 @@ std::pair<Steps, std::size_t> Machine::prepare_close(const Scope& scope) {
     Steps held = 0;
     std::size_t count = 0;
     each_named(scope.id, [&](std::size_t place, const Lot& lot) {
-        sleep_exits(state_.lots[place]);
-        held += lot.steps;
+        if (!round_) sleep_exits(state_.lots[place]); // in one they have their turns before it
+        held = wrapped_sum(held, lot.steps);
         ++count;
     });
     // An accepted close that names an id looks it up at the call.
@@ -2439,7 +2679,8 @@ Machine::Quote Machine::closing(Instruction terms, Scope scope, QuantityIntent w
     terms.group.kind = Group::None;
     const auto [held, count] = prepare_close(scope);
     const auto side = held > 0 ? Side::Sell : Side::Buy;
-    if (!held || book().size() < count)
+    // In a round it isn't known yet which lots the orders before it will leave.
+    if (!held || (!round_ && book().size() < count))
         return {{std::move(terms), side, 0, {}, std::move(scope)}, Why::NothingToCover};
     const Steps have = std::abs(held);
     const Steps steps = std::min({amount(wish, have), have, -sign(side) * reducible(terms)});
@@ -2497,6 +2738,9 @@ struct LotEnd {
     }
 
     bool nothing(double units) const { return units < least || units <= tolerated; }
+
+    // Has it ended, so that no lot behind has a say any more?
+    bool ended() const { return change && !goes_on; }
 
     // Has it ended in the middle of a lot?
     bool inside() const { return change && *change != passed; }
@@ -2609,7 +2853,9 @@ execution::Status allocation_change(Steps& result, const Machine::Action& action
             && order_action::held_step_count(units, step) <= order_action::max_exact_steps;
     };
     const bool edge = step && asked.order > 0 && reduce && between(asked.order) && between(requested);
-    for (std::size_t i = 0; i < lots.size(); ++i) {
+    // An opening only asks whether there is a lot that it may take.
+    const auto decided = [&] { return end ? end->ended() : flow && available != 0; };
+    for (std::size_t i = 0; i < lots.size() && !decided(); ++i) {
         const auto& lot = lots[i];
         if (!includes(lot)) continue;
         const double units = quantity(i);
@@ -2618,8 +2864,7 @@ execution::Status allocation_change(Steps& result, const Machine::Action& action
         if (size > std::numeric_limits<Steps>::max() - available)
             throw StepCountOverflow(book_units(available, unit));
         available += size;
-        // The lots behind its end are only counted.
-        if (end && (!end->change || end->goes_on)) end->meet(size, asked.lot(i), units, unit);
+        if (end) end->meet(size, asked.lot(i), units, unit);
     }
     if (!lots.empty() && !available) return Status::InvalidCloseTarget;
     if (edge && end->inside()) return Status::UnrepresentableQuantity;
@@ -2671,13 +2916,13 @@ execution::Status Machine::allocation(Deal& quote, const Action& action, const P
     if (first && lots().empty()) return Status::InvalidCloseTarget;
     Steps signed_change;
     const auto status = allocation_change(signed_change, action, whole, lots(),
-        !lots().empty() && lots().front().steps < 0 ? Side::Sell : Side::Buy,
+        other_side(closing_side().value_or(Side::Sell)),
         [&](const Lot& lot) { return !first || first(lot); }, quantity, market_.step, step, tolerance, asked);
     if (status == Status::Applied) size_up(quote, signed_change);
     return status;
 }
 
-void Machine::play(const Order& order, Side side, Steps steps, Ticket owner, bool sleeps) {
+void Machine::play(const Order& order, Side side, Steps steps, Ticket owner, Ticket sleeps) {
     ++book_revision_;
     auto& book = state_.book;
     assert(book.pool());
@@ -2693,7 +2938,7 @@ void Machine::play(const Order& order, Side side, Steps steps, Ticket owner, boo
         // A lot can be spent while its own exits are made. They stay awake.
         const auto found = std::find_if(state_.lots.begin(), state_.lots.end(),
             [&](const Lot& lot) { return lot.number == spent.lot; });
-        if (found != state_.lots.end() && found->arrival) sleep_exits(*found);
+        if (found != state_.lots.end() && found->arrival) sleep_exits(*found, sleeps, order.close ? true : false);
     });
     if (clean < book.size())
         common_.row -= book.close_up(common_.row, common_.row + common_.count);
@@ -2706,38 +2951,136 @@ template<class Each>
 void Machine::each_called(const Each& each) {
     struct Row {
         Ticket place;
+        const Instruction* terms;
         Order* order;
         const Lot* lot = nullptr; // of an exit
         Steps steps = 0;
     };
     std::vector<Row, detail::Live<Row>> rows;
     const auto add = [&](Order& order) {
-        if (!order.margin && !order.terms.key.number()) rows.push_back({order.place, &order});
+        if (!order.margin && !order.terms.key.number()) rows.push_back({order.place, &order.terms, &order});
     };
     for (auto& order : state_.orders) add(order);
-    for (auto* round = round_; round; round = round->outer)
+    for (auto* round = round_; round; round = round->outer) {
         for (auto* list : {&round->turn, &round->later})
             for (auto& due : *list)
                 if (due.waits() && !due.exit) add(due.order);
+        for (auto& order : round->replaced) add(order);
+    }
     if (exits_)
         for (const auto& lot : lots())
             for (const auto& x : lot.exits) {
                 if (x.asleep || is_account_call(x.terms)) continue;
-                for (const auto& price : x.work)
-                    if (price.kind == Price::Market && price.steps)
-                        rows.push_back({price.place, nullptr, &lot, price.steps});
+                for (const auto& price : x.work) {
+                    if (price.kind != Price::Market || !price.steps) continue;
+                    // One that a round has made for a new lot stands where its call does.
+                    const auto place = called_here(price.place) ? x.cover : price.place;
+                    rows.push_back({place, &x.terms, nullptr, &lot, price.steps});
+                }
             }
     std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.place < b.place; });
-    for (const auto& row : rows) each(row.place, row.order, row.lot, row.steps);
+    for (const auto& row : rows) each(row.place, *row.terms, row.order, row.lot, row.steps);
 }
 
-void Machine::trade_first(const detail::Borrowed<bool()>& trade) {
+// A stop-limit or a trail that has a new ticket there is still the order that it was.
+bool Machine::called_here(Ticket place) const {
+    if (!round_ || place <= round_->through) return false;
+    const auto first = round_->first_ticket(place);
+    return !first || first > round_->through;
+}
+
+bool Machine::called_here() const {
+    if (!round_ || !round_->called) return false;
+    const auto waits = [&](const Order& order) { return !order.terms.key.number() && called_here(order.place); };
+    // Those at the back of the queue came last.
+    for (auto slot = orders().size(); slot--;) {
+        const auto& order = orders()[slot];
+        if (waits(order)) return true;
+        if (!order.terms.key.number() && order.place <= round_->through) break;
+    }
+    for (const auto* list : {&round_->turn, &round_->later})
+        for (const auto& due : *list)
+            if (due.waits() && !due.exit && waits(due.order)) return true;
+    return false;
+}
+
+bool Machine::follows(const Order& order) const {
+    if (!called_here()) return false;
+    // A market order that was called there itself: whatever was called behind it has counted on it. An exit can have
+    // its ticket from there although its call is an older one, and the account's order has it without a call.
+    if (order.margin || order.price.kind != Price::Market || !called_here(order.place)) return true;
+    return std::any_of(round_->turn.begin(), round_->turn.end(),
+                       [&](const Queued& row) { return &row.order == &order && row.exit; });
+}
+
+void Machine::count_here(const std::string& close) {
+    reset_book();
+    play_waiting([&](const Instruction& call) { return !close.empty() && call.key == close; });
+}
+
+void Machine::play_calls(const detail::Borrowed<bool(const Order&)>& stays) {
+    struct Row {
+        Ticket place;
+        Order* order;
+        const Cover* exit = nullptr;
+        bool gone = false; // the order was replaced, only its play is left
+    };
+    std::vector<Row, detail::Live<Row>> rows;
+    for (auto& order : state_.orders)
+        if (!order.margin && !order.terms.key.number() && called_here(order.place))
+            rows.push_back({order.place, &order});
+    for (auto& order : round_->replaced) rows.push_back({order.place, &order, nullptr, true});
+    for (const auto& call : cover())
+        if (!is_account_call(call.terms) && called_here(call.number)) rows.push_back({call.number, nullptr, &call});
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.place < b.place; });
+    reset_book();
+    Round round{match_, mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
+    Ticket last = 0; // the turn of a close that was called before
+    for (const auto& row : rows) {
+        if (auto* const order = row.order) {
+            // On a lot that has opened behind the call the close has a younger ticket. What was called later has its
+            // turn behind that one, too.
+            const bool market = order->price.kind == Price::Market;
+            if (!row.gone && market && order->place < last) {
+                changed_orders();
+                order->place = ++state_.tail;
+                tickets_moved();
+                requeued(row.place, order->place);
+            }
+            if ((row.gone || stays(*order)) && market && order->steps)
+                play(*order, order->side, order->steps, 0, row.place);
+            continue;
+        }
+        // It gets the units that a call would get now, and keeps its turn if they are the same. Only one at a price
+        // that a close before it has put to sleep waits for the fill of that close.
+        const bool closes = is_close(row.exit->legs);
+        round.look_at = closes ? row.place : 0;
+        for (const auto next : ranked(row.exit->scope)) {
+            auto& lot = state_.lots[next.index];
+            for (const auto& x : lot.exits) {
+                if (x.cover != row.place) continue;
+                if (closes || !x.asleep) review(lot, round, round.price, x.number);
+                break;
+            }
+            for (const auto& x : lot.exits)
+                if (closes && x.cover == row.place && !x.work.empty()) last = std::max(last, x.work.front().place);
+        }
+    }
+}
+
+void Machine::trade_first(const detail::Borrowed<bool()>& trade,
+                          const detail::Borrowed<bool(const Order&)>& for_all, const Order* here) {
     const auto against = [](Side side, Steps position) { return std::max<Steps>(0, -along(side, position)); };
     // Each order that waits, with the position as the calls ahead of it leave it. `look` can give
     // the order another size.
     const auto each = [&](const auto& look) {
         Steps position = held();
-        each_called([&](Ticket, Order* order, const Lot* lot, Steps steps) {
+        bool older = true;
+        each_called([&](Ticket place, const Instruction&, Order* order, const Lot* lot, Steps steps) {
+            const bool called = called_here(place);
+            if (here && !called) return;
+            // What was called in the middle of the round hasn't counted on the older calls.
+            if (called && std::exchange(older, false)) position = held();
             if (order) {
                 look(*order, position);
                 if (order->price.kind != Price::Market) return;
@@ -2757,30 +3100,45 @@ void Machine::trade_first(const detail::Borrowed<bool()>& trade) {
     each([&](const Order& order, Steps position) {
         seen.push_back({order.place, against(order.side, position)});
     });
+    // An exit of an entry can close units for which a close of the same entry was called.
+    const Name entry = here && here->close && here->price.kind != Price::Market ? here->close->id : Name{};
+    const Steps before = held();
     if (!trade()) return;
+    const Steps taken = std::abs(held() - before);
+    // An entry that was called twice has its own units alone: the first call has closed what stands against it.
+    const auto corrected = [&](Ticket place) {
+        for (const auto* round = round_; round; round = round->outer)
+            if (std::count(round->corrected.begin(), round->corrected.end(), place)) return true;
+        return false;
+    };
     auto row = seen.cbegin();
     each([&](Order& order, Steps position) {
         while (row != seen.cend() && row->place < order.place) ++row;
         if (row == seen.cend() || row->place != order.place) return;
         if (order.close.enters()) {
-            order.steps += against(order.side, position) - row->units;
+            if (!corrected(order.place)) order.steps += against(order.side, position) - row->units;
         } else if (order.close && order.price.kind == Price::Market) {
             // One that names no entry takes the lots on the side that they have now.
-            const bool any = order.close->id.empty(), all = any && order.steps >= row->units;
-            if (any && position) order.side = position > 0 ? Side::Sell : Side::Buy;
-            const Steps there = against(order.side, position);
-            order.steps = all ? there : std::min(order.steps, there);
+            const bool any = order.close->id.empty();
+            if (any) order.side = closing_side().value_or(order.side);
+            // What is held now, as far as the calls ahead of it leave it.
+            const Steps there = std::min(against(order.side, held()), against(order.side, position));
+            order.steps = any && for_all(order) ? there : std::min(order.steps, there);
+            // The exit's units are no longer the close's, as far as the entry has no others.
+            if (!entry.empty() && order.close->id == entry)
+                order.steps -= std::min(taken, std::max<Steps>(0, order.steps - held_by(order)));
         }
     });
 }
 
-void Machine::play_waiting() {
-    each_called([&](Ticket place, const Order* order, const Lot* lot, Steps steps) {
+void Machine::play_waiting(const detail::Borrowed<bool(const Instruction&)>& but) {
+    each_called([&](Ticket place, const Instruction& call, const Order* order, const Lot* lot, Steps steps) {
+        if ((round_ && !called_here(place)) || (but && but(call))) return;
         if (!order) {
             const auto side = exit_side(*lot);
-            return play({{}, side, steps, {}, {}, place}, side, steps, lot->number, false);
+            return play({{}, side, steps, {}, {}, place}, side, steps, lot->number, 0);
         }
-        if (order->price.kind == Price::Market && order->steps) play(*order, order->side, order->steps, 0, false);
+        if (order->price.kind == Price::Market && order->steps) play(*order, order->side, order->steps, 0, 0);
     });
 }
 
@@ -2842,7 +3200,7 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
         // units of its call: what it closes, its sign, and what its group has
         // taken since. A call that corrects none counts 0 for it. What comes
         // out can lie below zero.
-        const Steps older = same_member ? old->called() : 0;
+        const Steps older = same_member && in_book(*old) ? old->called() : 0;
         const Steps apart = on_side < 0 ? 0 : std::abs(difference(on_side, older));
         if (limit->steps) {
             own = std::min(own, difference(*limit->steps, apart));
@@ -2857,7 +3215,9 @@ Machine::Quote Machine::quote(Instruction terms, Side side, OrderSize size, Pric
     if (!total) return answered;
     next.steps = *total;
     why = Why::DirectionChange;
-    if (old != state_.orders.end() && !old->close && old->side != next.side) return answered;
+    // One that still has its turn in this round gives way, like those that the round has collected.
+    if (old != state_.orders.end() && !old->close && old->side != next.side
+        && (in_book(*old) || !round_->reached(*this, *old, old->working_price()))) return answered;
     why = Why::NoUnits;
     // The funds count what the order would leave of the position, so its
     // units go there with their sign.
@@ -2911,12 +3271,18 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
     const bool found = old != orders.end();
     check(found == (before != 0), "ticket", "a working order or zero", before);
     const bool amend = found && target.owns(*old, next);
-    if (next.close && !next.steps)
+    // In a round a close of everything waits for what the orders before it leave, also if there is nothing for it yet.
+    const bool waits = round_ && next.close && next.close->id.empty() && !next.steps && why == Why::None;
+    if (next.close && !next.steps && !waits)
         return {{why == Why::None ? What::Nothing : What::Refused,
                  next.terms.key, before, before, why, state_.here}};
     if (why == Why::UnrepresentableQuantity || why == Why::DirectionChange || (amend && why == Why::Money))
         return {{What::Refused, next.terms.key, before, before, why, state_.here}};
-    const bool correction = amend && next.price.kind == Price::Market;
+    // An older order that still has its turn in this round stays if the call makes none.
+    if (found && !next.steps && !waits && !in_book(*old) && round_->reached(*this, *old, old->working_price()))
+        return {{What::Refused, next.terms.key, before, before, why, state_.here}};
+    // If the book is without the older order, the new one plays as a whole.
+    const bool correction = amend && next.price.kind == Price::Market && in_book(*old);
     // The same order called again keeps its turn. Compare the working ticks,
     // not the raw call prices. Another size, tick, function or group takes a
     // new turn, also in the calculation that sent the first one.
@@ -2936,6 +3302,7 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
         old->steps = next.steps;
         old->lowered = 0;
         old->sent = next.sent;
+        if (round_ && correction) round_->corrected.push_back(before);
         return {{correction ? What::Corrected : What::Kept, old->terms.key,
                  before, before, Why::None, state_.here}};
     }
@@ -2946,11 +3313,12 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
         if (!book().balance().counts(change))
             return {{What::Refused, next.terms.key, before, before, Why::UnrepresentableQuantity, state_.here}};
         const auto [way, units] = correction ? as_trade(change) : std::pair(next.side, next.steps);
-        play(next, way, units);
+        // In a round the exits have their turns before it, so they stay awake.
+        play(next, way, units, 0, /*sleeps=*/round_ ? 0 : any_call);
         if (correction) next.close = old->close; // the fill still starts in the first scope
     }
     Outcomes result(output_);
-    if (next.steps) {
+    if (next.steps || waits) {
         const auto what = correction ? What::Corrected : found ? What::Replaced : What::Placed;
         result.push_back({what, next.terms.key, 0, before, Why::None, state_.here});
     } else {
@@ -2958,9 +3326,10 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
         result.push_back({what, next.terms.key, 0, 0, why, state_.here});
     }
     // The same order at another price or with other units. Only its row goes behind the
-    // others, but the client hears first that the old place is given up.
+    // others, but the client hears first that the old place is given up. In a round that would
+    // still be the older order, see called_here().
     if (continuing && next.steps && next.price.kind != Price::Market && !next.close
-        && member(target, *old, next) && may_move(*old)) {
+        && !round_ && member(target, *old, next) && may_move(*old)) {
         auto& order = *old;
         const std::size_t slot = old - orders.begin();
         removing_order(order);
@@ -2970,9 +3339,16 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
         assert(moved);
         join_round(order.terms.from, order.place);
     } else {
+        // What it has played stays in the book, also when the fills of this round are counted anew (trade_first()).
+        if (found && round_ && !correction && called_here(before) && old->price.kind == Price::Market)
+            round_->replaced.push_back(*old);
+        // It can have put exits to sleep, and its fill would have brought them a look.
+        if (found && !in_book(*old) && was_played(*old)) round_->owe(Round::Owed::All);
         if (found) displace(old, continuing, result);
-        if (!next.steps) return result;
+        if (!next.steps && !waits) return result;
         put_last(std::move(next));
+        if (round_) round_->called = true;
+        if (round_ && correction) round_->corrected.push_back(state_.tail);
     }
     index_orders();
     result.front().place = state_.tail;
@@ -3003,29 +3379,34 @@ void Machine::enqueue(From& from, const Group& group, Price::Kind kind, const Ma
 template<class Terms>
 void Machine::place_order(From& from, const Group& group, const Terms& terms, Side side, const Price& price,
                           Steps units, Order::Target&& target, bool no_side, bool armed, Steps lowered, bool again,
-                          const std::optional<double>& seed) {
+                          const std::optional<double>& seed, Ticket began) {
     if (seed) check_finite("Order::seed", *seed);
     const bool priced = price.kind != Price::Market;
     const bool closes = target && priced; // only a close at a price can have no side
     no_side = no_side && closes;
+    const bool wakes = closes && wake_closes(*target);
     enqueue(from, group, price.kind, [&](Ticket place, Ticket team) {
         // Variables, all of them: for a constant between the braces, or a field left out, the
         // compiler clears the whole row first.
-        bool margin = false;
+        bool margin = false, start_ahead = false;
         auto first_leg = Passage::Jump;
         Ticket joined = 0;
         std::uint64_t looked = 0;
-        Order next{terms(), side, units, price, std::move(target), place, armed, margin, team,
-                   first_leg, no_side, lowered, price, seed, joined, looked};
+        Order next{terms(), side, units, price, std::move(target), place, armed, margin, start_ahead, team,
+                   first_leg, no_side, lowered, price, seed, joined, looked, began};
         name_distance(next, market_);
+        // It begins here. Where trails go by that, a close without a lot waits for the first (take_side()).
+        if (priced && !began && !(market_.trail_meets_at_best && no_side && !closing_side(next))) next.began = place;
         // Without a side it has no ticks. An order at market has no level.
         if (closes) {
+            if (binds_exit(/*of_fill=*/next.terms.opened != 0) && closing_side(next)) put_to_sleep(next);
             if (!no_side) take_side(next, side);
         } else if (priced) {
             next.price = counts_from(price, side, next.terms, false);
         }
         return next;
     });
+    if (wakes) among_woken(orders().back());
     // An order sent anew leaves this to the next question about the queue.
     if (!again) index_orders();
 }
@@ -3047,7 +3428,7 @@ void Machine::place_sent(Sent&& call, Side side, const Price& price, Steps units
     check_level(units, price);
     const auto given = [&] { return call.terms(); };
     place_order(call.from, call.group, given, side, price, units, std::move(target), no_side, armed, lowered,
-                old.has_value(), seed);
+                old.has_value(), seed, call.began);
 }
 
 bool Machine::wait_at_market(Ticket number, std::uint64_t call, Side side, Steps units,
@@ -3058,7 +3439,19 @@ bool Machine::wait_at_market(Ticket number, std::uint64_t call, Side side, Steps
         return false;
     check(units >= 0, "steps", "at least 0", units);
     if (rows.size() >= max_unfilled_orders_) count_working_orders(false);
-    rows.push_back({number, ++state_.tail, call, units, side, target, Passage::Jump, funding});
+    // The row is made where it stays: a copy would wait for the words that have just been written.
+    struct Made {
+        Ticket number, place;
+        std::uint64_t call;
+        Steps units;
+        Side side;
+        State::AtMarket::Target target;
+        Funding funding;
+        operator State::AtMarket() const {
+            return {number, place, call, units, side, target, Passage::Jump, funding};
+        }
+    };
+    rows.emplace_back(Made{number, ++state_.tail, call, units, side, target, funding});
     changed_queue();
     return true;
 }
@@ -3108,10 +3501,11 @@ bool Machine::move_order(std::size_t slot, std::uint64_t number, Ticket call, st
     auto& old = orders[slot];
     if (anew && !may_move(old)) return false;
     const bool close = old.close.has_value(), no_side = anew ? close : old.no_side;
+    const bool wakes = close && wake_closes(*old.close);
     const Steps lowered = anew ? 0 : old.lowered;
     const Side met = old.side;
     const bool same = same_price(sent, old.sent);
-    bool stays = band && band->revision == book_revision_ && old.has_side() && !old.armed
+    bool stays = band && !wakes && band->revision == book_revision_ && old.has_side() && !old.armed
         && (close ? side_against(*old.close) : side) == met;
     // Where it counts from now on: a close once it has met its lots again.
     Price next = old.price;
@@ -3120,14 +3514,29 @@ bool Machine::move_order(std::size_t slot, std::uint64_t number, Ticket call, st
         else if (stays || !no_side) next = counts_from(sent, met, old.terms, true);
     }
     // The band and the index have its own level already, so that one moves none of their edges.
-    // Another level cuts both. The old one stays with them until a price comes that far.
-    const bool narrow = stays && !same && may_bound(old);
+    // Another level cuts both. The old one stays with them until a price comes that far. Whether
+    // it may have set the bound, its ticks in the index say.
+    if (stays && !same) stays = has_level(next);
+    bool narrow = false;
     Band own; // the ticks that leave it alone where it counts from now on
     if (stays && same) {
         own = standing_.levels[slot];
     } else if (stays) {
-        if (const auto cut = cut_band(next, met)) own = *cut;
-        else stays = false;
+        const auto& was = standing_.levels[slot];
+        assert(same_edges(was, leaves_alone(old)));
+        narrow = old.price.reached_above(met) ? !(was.above > standing_.ticks.above)
+                                              : !(was.below < standing_.ticks.below);
+        count_work(&order_action::TradeWork::indexed);
+        const bool up = next.reached_above(met);
+        const double tick = order_action::tick_index(next.level, market_.tick);
+        own.edge(up, tick);
+        // Without a tick these are the prices themselves.
+        if (market_.tick != 0) {
+            cut_band(up, tick);
+        } else {
+            band->edge(own);
+            band->turns.edge(own);
+        }
     }
 
     const bool remains = !anew || old.terms.group.kind == Group::None || stays_member(old);
@@ -3139,21 +3548,24 @@ bool Machine::move_order(std::size_t slot, std::uint64_t number, Ticket call, st
     }
     orders.to_back(slot);
     auto& order = old; // it stands where it stood
+    order.place = ++state_.tail;
     if (number) {
+        // It is another one now, and begins where place_order() lets it: without a lot not before the first.
+        if (order.terms.key.number() != number)
+            order.began = market_.trail_meets_at_best && !closing_side(order) ? 0 : order.place;
         order.terms.key.renumber(number);
         order.terms.lot_id.renumber(number);
     }
     order.terms.call = call;
     order.terms.batch = batch;
     order.terms.opened = 0;
-    order.place = ++state_.tail;
     order.side = side;
     order.steps = units;
     // The price as it was sent is read from here: a copy of what the caller has just written
     // would wait for each part of it.
     if (!same) order.sent = sent;
     order.price = no_side ? order.sent : next;
-    order.armed = false;
+    order.armed = order.start_ahead = false;
     order.first_leg = Passage::Jump;
     order.no_side = no_side;
     order.lowered = lowered;
@@ -3166,6 +3578,7 @@ bool Machine::move_order(std::size_t slot, std::uint64_t number, Ticket call, st
     changed_queue();
     if (!stays) {
         closes_ += order.ends_with_lots();
+        if (wakes) among_woken(order);
         return true;
     }
     changed_rows();
@@ -3196,7 +3609,7 @@ void Machine::reprice(std::size_t slot, Ticket call, std::uint64_t batch, const 
     move_order(slot, 0, call, batch, order.side, sent, order.steps, false);
 }
 
-std::optional<std::size_t> Machine::search_slot(std::uint64_t number, std::size_t likely) const {
+std::size_t Machine::search_slot(std::uint64_t number, std::size_t likely) const {
     const auto rows = orders().size();
     likely = std::min(likely, rows - 1);
     for (std::size_t asked = 0; asked < rows; ++asked) {
@@ -3204,21 +3617,24 @@ std::optional<std::size_t> Machine::search_slot(std::uint64_t number, std::size_
         ++rows_touched_;
         if (orders()[at].terms.key.number() == number) return at;
     }
-    return {};
+    return std::string::npos;
 }
 
 void Machine::take_out(std::size_t slot, bool looks) {
     const auto old = state_.orders.begin() + slot;
+    // What another one sends beside the calculations (sends_in) goes by a number. It was never played, so nothing in
+    // the projected book comes back with it.
+    const bool played = !sends_in() || !old->terms.key.number();
     leave(old->terms.group, std::exchange(old->team, 0), old->joined);
     erase_order(old);
-    if (!looks) return;
+    if (!looks || !played) return;
     look_at_lots();
     if (!shows_lots()) reset_book();
 }
 
-double Machine::first_best(const Order& order, double reached) const {
+double Machine::first_best(const Order& order, double reached, bool at_call) const {
     const bool buy = order.side == Side::Buy;
-    const auto grid = ticks_of(market_);
+    auto grid = ticks_of(market_);
     native_order::Trail trail{order.sent.limit, {}, {}, order.seed};
     if (!std::isnan(order.sent.level))
         trail.arm_price = market_.tick == 0 ? level_counts().wrapped(order.sent.level, /*above=*/!buy)
@@ -3228,16 +3644,111 @@ double Machine::first_best(const Order& order, double reached) const {
     // to come is met at its own level.
     if (reached == way.crossed) reached = way.level;
     if (trail.arm_price && ((way.falls && came_late(order.terms)) || reached == order.price.level
-                            || !native_matching::in_region(reached, order.price.level, /*le=*/buy)))
+                            || !native_matching::in_region(reached, order.price.level, /*le=*/buy))) {
         reached = *trail.arm_price;
+    } else if (market_.trail_meets_at_best && !at_call) {
+        // A print is the price itself. One that only counts as the start stands at the start.
+        if (trail.arm_price) {
+            const double start = native_matching::grid_level_tick(*trail.arm_price, grid.tick, /*up=*/!buy);
+            reached = buy ? std::min(start, reached) : std::max(start, reached);
+        }
+        grid.tick = 0;
+    }
     return native_matching::first_trail_best(
         trail, native_matching::trail_start_print(trail, reached, buy, grid), buy, grid);
 }
 
-double Machine::trail_print(double price, Side side) const {
+double Machine::trail_tick(double price, Side side) const {
     // Where the way has halted, the trails of both sides see the same tick: the next one ahead.
     const bool buy = way.halted && price == state_.here ? way.falls == true : side == Side::Buy;
     return native_matching::grid_best_print(price, buy, ticks_of(market_));
+}
+
+double Machine::trail_print(double price, Side side) const {
+    return market_.trail_meets_at_best ? price : trail_tick(price, side);
+}
+
+double Machine::start_tick(const Order& order) const {
+    const bool above = order.side == Side::Sell;
+    // Only a start of 0 that is none leaves no number (take_side()).
+    const double start = std::isnan(order.sent.level) ? 0 : level_counts().wrapped(order.sent.level, above);
+    return native_matching::grid_level_tick(start, ticks_of(market_).tick, above);
+}
+
+double Machine::start_of(const Order& order, bool falls) const {
+    return native_matching::grid_region_threshold(start_tick(order), /*le=*/falls, ticks_of(market_));
+}
+
+// A tick has two spellings, as a count times its size and as a decimal number. The count is the same.
+double Machine::tick_count(double tick) const {
+    const double size = ticks_of(market_).tick;
+    return size ? std::round(tick / size) : tick;
+}
+
+bool Machine::at_its_start(const Order& order) const {
+    return tick_count(trail_tick(state_.here, order.side)) == tick_count(start_tick(order));
+}
+
+std::optional<double> Machine::next_start(double price) {
+    std::optional<double> nearest;
+    if (!halts_at_starts) return nearest;
+    const auto comes_to = [&](const Order& order) {
+        const double start = start_tick(order), at = tick_count(start);
+        const double from = tick_count(trail_tick(state_.here, order.side));
+        const double to = tick_count(nearest ? *nearest : trail_tick(price, order.side));
+        if (from < to ? from < at && at < to : to < at && at < from) nearest = start;
+    };
+    each_trail([&](const Order& order) {
+        if (order.start_ahead && order.has_side()) comes_to(order);
+    });
+    // One that is still to start does so at this price.
+    const double tick = mark(price);
+    for (auto slot = first_due(tick); slot < orders().size(); slot = due_from(slot + 1, tick)) {
+        count_work(&order_action::TradeWork::queue_rows);
+        const auto& order = orders()[slot];
+        if (order.price.kind == Price::Trail && !order.armed && order.has_side() && std::isfinite(order.sent.level)
+            && order.price.reached(order.side, tick, market_.tick)) comes_to(order);
+    }
+    return nearest;
+}
+
+bool Machine::start_waits(double price) const {
+    return halts_at_starts && std::any_of(orders().begin(), orders().end(), [&](const Order& order) {
+        const auto own = order.working_price();
+        return own.kind == Price::Trail && order.has_side() && own.reached(order.side, price, market_.tick)
+            && on_tick_of(own, order.side, price);
+    });
+}
+
+std::optional<double> Machine::start_here(bool meets) {
+    std::optional<double> start;
+    trails_.each(state_.orders, [&](Order& order) {
+        if (!order.start_ahead || !order.has_side() || !at_its_start(order)) return;
+        order.start_ahead = !meets;
+        start = start_tick(order);
+    });
+    return start;
+}
+
+std::optional<double> Machine::meet_start() {
+    const auto start = start_here(/*meets=*/true);
+    if (!start) return start;
+    changed_prices();
+    way.start = true;
+    // Whoever trades where the way has halted here gets the price of that start.
+    if (way.halted && way.falls && way.crossed != state_.here) {
+        way.crossed = state_.here;
+        way.level = *start;
+    }
+    return start;
+}
+
+void Machine::keep_start_ahead(double start) {
+    auto& order = state_.orders.back();
+    assert(order.trailing());
+    order.start_ahead = true;
+    order.sent.level = start;
+    changed_prices();
 }
 
 void Machine::trail_from(Order& order, double best) const {
@@ -3259,23 +3770,63 @@ double Machine::best_after(double best, double price, Side side) const {
     return side == Side::Buy ? std::min(best, seen) : std::max(best, seen);
 }
 
-bool Machine::follow(Order& order, double print) const {
+bool Machine::follow(Order& order, double print) {
     count_work(&order_action::TradeWork::trail_looks);
     const double best = best_after(order.price.level, print, order.side);
     if (best == order.price.level) return false;
+    const double stop = order.price.limit;
     trail_from(order, best);
+    if (order.price.limit != stop) stop_moves(order);
     return true;
+}
+
+void Machine::give_places(bool in_round) {
+    if (round_ && !in_round) return; // the look of the round around this one is still on
+    trails_.each_better([&](Ticket place) {
+        const auto trail = previous(place); // it can have left in the turns behind that look
+        if (trail != state_.orders.end()) wake_closes(*trail->close, Passage::Continuous, trail->began);
+    });
+    changed_orders();
+    trails_.each_moved([&](Ticket old) {
+        const auto order = previous(old);
+        if (order == state_.orders.end()) return;
+        order->place = ++state_.tail;
+        if (order->trailing()) trails_.move(old, order->place, order - state_.orders.begin());
+        for (auto* round = round_; round; round = round->outer) round->moved(old, order->place);
+        requeued(old, order->place);
+    });
+    tickets_moved();
+}
+
+// A price counts for the lots that are held when it is shown. The lots held now see the one of this round. On a made bar
+// a lot that comes in the round counts the price with which the next stretch begins, if it is still held there: an
+// opening or a corner once more, behind the close the next opening. That takes a driver that shows the trails where a
+// stretch begins (show_new()). A script's walk doesn't, so there it counts the price of the round, as at a single trade.
+void Machine::held_lots_see(Round& round, bool made) {
+    trails_.each_new([&](Ticket place) { return !sent_since(*previous(place), round); });
+    round.on_bar = made || (shown_ != every_lot && round.passage() == Passage::Continuous && !round.jumps());
+    if (round.on_bar) shown_ = arrivals_;
 }
 
 bool Machine::follow(const Round* round, double print) {
     if (round && round->only_markets) return false;
-    const auto sees = [&](const Order& order) { return !round || !sent_since(order, *round); };
+    const bool on_bar = round && round->on_bar;
+    const auto sees = [&](const Order& order) {
+        return !round || (!sent_since(order, *round) && !(on_bar && trails_.is_new(order.place)));
+    };
     bool moved = false;
     trails_.each(state_.orders, [&](Order& order) {
-        if (order.has_side() && sees(order)) moved |= follow(order, print);
+        if (!order.has_side() || !sees(order) || !follow(order, print)) return;
+        moved = true;
+        if (!order.close || !sleeps_) return;
+        // With Market::trail_meets_at_best a look wakes them behind the orders, also where it comes ahead of them.
+        if (!round && market_.trail_meets_at_best) trails_.sees_better(order);
+        else wake_closes(*order.close, round ? round->passage() : Passage::Continuous, order.began);
     });
-    trails_.each_new([&](Ticket place) { return sees(*previous(place)); });
-    shown_ = round ? every_lot : arrivals_;
+    if (!on_bar) { // else held_lots_see() has said who counts which price
+        trails_.each_new([&](Ticket place) { return sees(*previous(place)); });
+        shown_ = round ? every_lot : arrivals_;
+    }
     if (moved) changed_prices();
     return moved;
 }
@@ -3284,7 +3835,7 @@ void Machine::bind_trails(const Eligible& eligible) {
     bool met = false;
     trails_.each(state_.orders, [&](Order& order) {
         // Every other close waits for its turn, and whoever keeps the orders hears of it.
-        if (order.has_side() || order.close->complete || !eligible(order)) return;
+        if (order.has_side() || order.close->complete || (eligible && !eligible(order))) return;
         const auto side = closing_side(order);
         if (!side) return;
         take_side(order, *side);
@@ -3302,16 +3853,23 @@ bool Machine::runs_from_call(const Order& close) const {
 }
 
 void Machine::take_side(Order& close, Side side) {
+    // A limit can leave it no units of these lots. One that a fill of this round has armed was asked right there: the
+    // fills behind that one don't count for it.
+    if (binds_exit(/*of_fill=*/true) && first_place(close.place)) put_to_sleep(close);
     close.side = side;
     close.no_side = false;
-    // What has started goes on from its best price.
+    if (!close.began) close.began = state_.tail;
+    // What has started goes on from its best price. On a made bar the price of the round counts for it if one of its lots
+    // was held when that was shown (held_lots_see()).
     if (close.trailing()) {
-        trails_.meets(close.place);
+        if (!round_ || !round_->on_bar || sent_since(close, *round_) || !had_lots(close, shown_))
+            trails_.meets(close.place);
         return trail_from(close, close.price.level);
     }
     // A start of 0 can be none. The trail has seen that price then.
     if (runs_from_call(close)) {
         close.sent.level = std::numeric_limits<double>::quiet_NaN();
+        close.start_ahead = halts_at_starts; // the way halts at 0 all the same
         const double seen = close.seed.value_or(0);
         close.seed = side == Side::Buy ? std::min(seen, 0.0) : std::max(seen, 0.0);
     }
@@ -3321,14 +3879,15 @@ void Machine::take_side(Order& close, Side side) {
     else close.price = counts_from(close.sent, side, close.terms, true);
 }
 
-// A close that has met no lots yet would trade against the first in its scope.
+// A close that has met no lots yet would trade against the first in its scope. Where a roster has nothing to close
+// it gets no side and waits. With one it would be due again each time it goes back from its price (offer()).
 std::optional<Side> Machine::closing_side(const Order& close) const {
     if (close.has_side()) return close.side;
     if (close.close->empty()) return {};
-    return side_against(*close.close);
+    return side_to_close(*close.close);
 }
 
-std::optional<Side> Machine::side_against(const Scope& scope) const {
+std::optional<Side> Machine::side_against_named(const Scope& scope) const {
     std::optional<Side> side;
     const auto first = [&](std::size_t, const Lot& lot) {
         side = exit_side(lot);
@@ -3337,12 +3896,25 @@ std::optional<Side> Machine::side_against(const Scope& scope) const {
     // Mostly it is the oldest lot of all.
     if (!lots().empty() && scope.takes(lots().front())) first(0, lots().front());
     else each_lot(scope, first);
-    return side;
+    // Lots below zero can have turned the position. Then there is nothing to close on their side.
+    return side == closing_side() ? side : std::nullopt;
 }
 
-Price Machine::closing_price(Price sent, Side side) const {
-    count_work(&order_action::TradeWork::close_prices);
-    if (market_.tick == 0) return counts_from(sent, side);
+bool Machine::can_trade(const Order& order, const Eligible& due) const {
+    if (order.has_side()) return due(order);
+    if (order.price.kind == Price::Market) return true;
+    if (order.price.kind == Price::Trail) return false;
+    const auto side = closing_side(order);
+    if (!side) return false;
+    auto met = order;
+    met.side = *side;
+    met.no_side = false;
+    met.price = counts_from(order.sent, *side, order.terms, true);
+    return due(met);
+}
+
+Price Machine::close_on_grid(Price sent, Side side) const {
+    if (market_.tick == 0) return counts_on_grid(sent, side);
     const auto grid = grid_.grid(market_.tick);
     const bool above = sent.reached_above(side);
     if (sent.kind == Price::Trail) { // its other number is a distance
@@ -3354,11 +3926,15 @@ Price Machine::closing_price(Price sent, Side side) const {
     return sent;
 }
 
-Steps Machine::held_by(const Order& close) const {
-    Steps units = 0;
-    for (const auto& lot : lots())
-        if (exit_side(lot) == close.side && close.close->takes(lot)) units += std::abs(lot.steps);
-    return units;
+// A lot below zero counts with its sign, so all that is held is the position. Nothing where that
+// is on the side of the close.
+Steps Machine::held_by(const Scope& scope, Side side) const {
+    Steps units = scope.takes_all() ? held() : 0;
+    if (!scope.takes_all()) each_lot(scope, [&](std::size_t, const Lot& lot) {
+        units = wrapped_sum(units, lot.steps);
+        return true;
+    });
+    return std::max<Steps>(0, along(other_side(side), units));
 }
 
 // Who has a turn at this price before a close that waits for its lots? An order that
@@ -3391,11 +3967,12 @@ struct Machine::Ahead {
         const auto reached = [&](const Price& price) {
             return round.reached(machine, order, price, machine.rides_best(order));
         };
-        return !order.margin && order.has_side() && !machine.jumped(order, round) && reached(order.working_price())
+        return !order.margin && order.has_side() && !machine.starts_behind(order, round)
+            && reached(order.working_price())
             && (order.armed || order.price.kind != Price::StopLimit
-                || reached({Price::Limit, order.price.limit}))
+                || reached({Price::Limit, machine.limit_at_stop(order, round)}))
             && round.eligible(order, *round.admitted) && !machine.sent_since(order, round)
-            && (order.armed || order.price.kind != Price::Trail
+            && (order.armed || order.price.kind != Price::Trail || machine.met_at_start(order, round)
                 || (round.visit != Visit::Calculation && trades(machine.started(order, round.chart))));
     }
 
@@ -3423,6 +4000,14 @@ struct Machine::Ahead {
 // of it have left. Whether the price has reached it plays no part.
 void Machine::meet_closes(Round& round, std::optional<std::uint64_t> batch) {
     if (!round.admitted || round.departs) return;
+    // Has every order of the queue its side? Then none has a lot to meet, and none ends for want of one.
+    if (standing_.counted() == orders().size() && !standing_.unmet) {
+        assert(closes_ == static_cast<std::size_t>(std::count_if(orders().begin(), orders().end(),
+            [](const Order& order) { return order.ends_with_lots(); })));
+        assert(std::none_of(orders().begin(), orders().end(),
+            [](const Order& order) { return order.closes_at_price() && !order.has_side(); }));
+        return;
+    }
     Ahead ahead{*this, round};
     if (lots().empty()) {
         // A batch that has the turn can still open a lot for its own closes.
@@ -3431,9 +4016,10 @@ void Machine::meet_closes(Round& round, std::optional<std::uint64_t> batch) {
     }
     closes_ = 0;
     bool unmet = false; // one that waits for no lot takes none of those held
+    count_work(&order_action::TradeWork::closes_sought, orders().size());
     for (auto& order : state_.orders) {
         closes_ += order.ends_with_lots();
-        if (order.has_side() || order.place <= round.after || (batch && order.terms.batch != *batch)
+        if (order.has_side() || order.place <= round.after || (batch && round.batch_of(order.terms) != *batch)
             || !round.eligible(order, *round.admitted)) continue;
         const auto side = closing_side(order);
         unmet |= !side && order.close->complete;
@@ -3466,14 +4052,15 @@ void Machine::end_unmet(Round& round, Ahead& ahead) {
 
 // A close at a price that has a side has it against a lot of its own that is held. One without a
 // side has none held, or its turn is still to come. Only a trail that names units has its side
-// from the call, whatever is held. The look goes over all orders, so it leaves out a long queue.
+// from the call, whatever is held. Beside lots below zero the position can turn while its lots stay.
+// Only orders that keep their prices close at one there, and each learns of it at its own turn
+// (held_by()). The look goes over all orders, so it leaves out a long queue.
 bool Machine::sides_follow(const Round* round) const {
     if (!closes_ || orders().size() > 256) return true;
     return std::all_of(orders().begin(), orders().end(), [&](const Order& order) {
         if (!order.closes_at_price() || order.close->closed_by) return true;
-        const auto side = side_against(*order.close);
-        if (!order.no_side) return side == order.side;
-        return !side || !round || round->departs || order.place <= round->after
+        if (!order.no_side) return side_against(*order.close) == order.side || order.terms.as_sent;
+        return !closing_side(order) || !round || round->departs || order.place <= round->after
             || !round->eligible(order, *round->admitted) || Ahead{*this, *round}.of(order);
     });
 }
@@ -3498,6 +4085,7 @@ void Machine::meet_lots(bool tell) {
         order.side = met.side;
         order.price = met.price;
         order.no_side = false;
+        if (!order.began) order.began = state_.tail; // as in take_side()
         standing_.ticks.edge(met.own);
         assert(same_edges(met.own, leaves_alone(order)));
         standing_.levels[met.slot] = met.own;
@@ -3511,18 +4099,21 @@ void Machine::meet_lots(bool tell) {
 // scope: at its own place, at the price it was sent with, with no side yet. False
 // if none can come. A trail that has started keeps its best price, and it has seen
 // the price at which it loses the last lot, unless it was sent behind that price, only
-// market orders have a turn there, or no price of the way has been shown since its lots
-// came. In a calculation outside of a visit it has seen
-// all that there was: a chart can close at a price that is none for it.
+// market orders have a turn there, no price of the way has been shown since its lots
+// came, or the trails have yet to look at it (Round::looks_later). In a calculation outside
+// of a visit it has seen all that there was: a chart can close at a price that is none for it.
 bool Machine::unbind(Order& close) {
     if (!close.close->waits_on(close.no_side)) return false;
-    const bool visited = round_ ? !round_->only_markets
-                                : newest_call != std::numeric_limits<std::uint64_t>::max();
+    bool visited = round_ ? !round_->only_markets
+                          : newest_call != std::numeric_limits<std::uint64_t>::max();
+    for (const auto* round = round_; round; round = round->outer) visited = visited && !round->looks_later();
     const bool unseen = shown_ != every_lot && trails_.is_new(close.place);
     if (!close.trailing()) close.price = close.sent;
     else if (visited && !unseen && close.terms.call <= newest_call) follow(close, state_.here);
     trails_.seen(close.place);
+    if (close.terms.from == From::Asleep) wake(close); // the next lot says anew
     close.no_side = true;
+    close.began = 0;
     changed_prices();
     return true;
 }
@@ -3533,6 +4124,82 @@ void Machine::queue_again(Order order) {
     closes_ += order.ends_with_lots();
     enter(order, orders().size());
     state_.orders.emplace_back(std::move(order));
+    tickets_moved();
+}
+
+void Machine::tickets_moved() noexcept {
+    for (auto* round = round_; round; round = round->outer) round->tickets_moved();
+}
+
+void Machine::name_closes(Round& round) const {
+    round.names = Round::Names::InVain;
+    if (round_ != &round) return; // nobody would tell it of a ticket that moves
+    // Each fill searches for its own lot, for the orders that came later and for every close that it
+    // has to ask anyway, and a search halves the rows with every step. The walk over all of them
+    // has to be longer than that.
+    std::size_t steps = 0;
+    for (auto rows = orders().size(); rows; rows /= 2) ++steps;
+    const auto pays = [&](std::size_t searches) { return searches * steps < orders().size(); };
+    if (!pays(2)) return;
+    auto& named = round.named.emplace(match_);
+    Ticket last = 0;
+    std::size_t others = 0; // that every fill has to ask
+    bool sorted = true;
+    for (const auto& order : orders()) {
+        count_work(&order_action::TradeWork::closes_sought);
+        if (order.place <= last) return;
+        last = order.place;
+        if (!order.close) continue;
+        const auto& own = *order.close;
+        const auto opening = own.set || own.closed_by || own.id.empty()
+            ? std::nullopt : Openings::number_of(own.id);
+        others += !opening;
+        const Round::Named next{opening.value_or(0), order.place};
+        sorted = sorted && (named.empty() || named.back().opening <= next.opening);
+        named.push_back(next);
+    }
+    if (!pays(others + 2)) return;
+    if (!sorted)
+        named.stable_sort([](const Round::Named& a, const Round::Named& b) { return a.opening < b.opening; });
+    round.last_named = state_.tail;
+    round.names = Round::Names::Listed;
+}
+
+Machine::Places Machine::named_closes(const Round& round, const Deal& deal) {
+    const auto& named = *round.named;
+    const auto& queue = orders();
+    Places rows;
+    rows.swap(close_storage_);
+    // The first of so many that isn't before what is looked for.
+    const auto search = [](std::size_t size, auto before) {
+        std::size_t first = 0;
+        while (first < size) {
+            count_work(&order_action::TradeWork::queued);
+            const auto middle = first + (size - first) / 2;
+            if (before(middle)) first = middle + 1;
+            else size = middle;
+        }
+        return first;
+    };
+    const auto row_from = [&](Ticket place) {
+        return search(queue.size(), [&](std::size_t row) { return queue[row].place < place; });
+    };
+    const auto find = [&](Ticket opening) {
+        auto next = search(named.size(), [&](std::size_t i) { return named[i].opening < opening; });
+        for (; next < named.size(); ++next) {
+            const auto close = named[next];
+            if (close.opening != opening) return;
+            const auto row = row_from(close.place);
+            if (row < queue.size() && queue[row].place == close.place) rows.push_back(row);
+        }
+    };
+    find(0);
+    for (const auto& cut : deal.taken)
+        if (!cut.remaining)
+            if (const auto opening = Openings::number_of(lots()[cut.index].id)) find(*opening);
+    for (auto row = row_from(round.last_named + 1); row < queue.size(); ++row) rows.push_back(row);
+    std::sort(rows.begin(), rows.end());
+    return rows;
 }
 
 // The units of an order that its roster does not hold yet wait for the next lot, at the
@@ -3557,6 +4224,14 @@ void Machine::end_closes(Round& round, const Deal& deal) {
     if (holdings_.live() == lots().size()) return;
     const bool empty = !holdings_.live();
     // Only a close that has just lost a lot of its own looks for another in the book.
+    const auto holds = [&](const Scope& own) {
+        bool found = false;
+        each_named(own.id, [&](std::size_t, const Lot& lot) {
+            found = lot.steps && own.names(lot.id);
+            return !found;
+        });
+        return found;
+    };
     const auto ends = [&](const Order& order) {
         if (!order.ends_with_lots()) return false;
         const auto& own = *order.close;
@@ -3564,9 +4239,7 @@ void Machine::end_closes(Round& round, const Deal& deal) {
         if (empty || own.empty()) return true;
         return std::any_of(deal.taken.begin(), deal.taken.end(), [&](const Taken& cut) {
             return !cut.remaining && own.names(lots()[cut.index].id);
-        }) && std::none_of(lots().begin(), lots().end(), [&](const Lot& lot) {
-            return lot.steps && own.names(lot.id);
-        });
+        }) && !holds(own);
     };
     for (auto* list : {&round.turn, &round.later}) {
         for (auto& due : *list) {
@@ -3581,17 +4254,48 @@ void Machine::end_closes(Round& round, const Deal& deal) {
         }
     }
     bool unmet = false; // one leaves before it has met its lots, as a cancelled order does
-    for (auto& order : state_.orders) {
-        if (!ends(order) || unbind(order)) continue;
+    std::size_t ended = 0, first = 0; // so many, and the row of the first of them
+    const auto ask = [&](std::size_t slot) {
+        count_work(&order_action::TradeWork::closes_sought);
+        auto& order = state_.orders[slot];
+        if (!ends(order) || unbind(order)) return;
+        if (!ended++) first = slot;
         unmet |= order.no_side || order.close->closed_by || !order.closes_at_price();
         if (money_) money_->lost_lots(order.terms);
         leave(order.terms.group, std::exchange(order.team, 0), order.joined);
+    };
+    // Behind the last lot of all no close has one any more.
+    using Names = Round::Names;
+    if (round.names == Names::None && round.walks >= 2 && !empty) name_closes(round);
+    if (round.names == Names::Listed && !empty) {
+        auto rows = named_closes(round, deal);
+#ifndef NDEBUG
+        std::size_t next = 0;
+        for (std::size_t slot = 0; slot < orders().size(); ++slot) {
+            if (next < rows.size() && rows[next] == slot) ++next;
+            else assert(!ends(orders()[slot]) && "a close that ends is not in the list");
+        }
+        assert(next == rows.size());
+#endif
+        for (const auto slot : rows) ask(slot);
+        rows.clear();
+        close_storage_.swap(rows);
+    } else {
+        ++round.walks;
+        for (std::size_t slot = 0; slot < orders().size(); ++slot) ask(slot);
     }
-    erase_orders(0, [&](const Order& order, std::size_t) {
-        if (!ends(order)) return false;
-        removing(order);
-        return true;
-    });
+    if (!ended) return;
+    if (ended == 1) {
+        removing(orders()[first]);
+        erase_row(first);
+    } else {
+        erase_orders(first, [&](const Order& order, std::size_t) {
+            if (!ended || !ends(order)) return false;
+            --ended;
+            removing(order);
+            return true;
+        });
+    }
     if (unmet) reset_book(); // the next call counts the lots that are left
 }
 
@@ -3600,6 +4304,7 @@ void Machine::rest_closes() {
     if (!closes_) return;
     for (auto& order : state_.orders)
         if (order.closes_at_price() && !order.no_side && order.close->empty()) unbind(order);
+    stops_to_back();
 }
 
 void Machine::join_round(From& from, Ticket ticket) {
@@ -3696,8 +4401,8 @@ bool Machine::act(const Group& group, Ticket team, const Turn* filled, Round* ro
     };
     // Look up the members, then take them in the order of the book: orders by
     // their rows, exits by their lots. A collected order has no row.
-    struct Found { Member::Kind kind; std::size_t row; };
-    storage::Rows<Found> members(match_);
+    decltype(found_storage_) members;
+    members.swap(found_storage_);
     bool at_turn = false;
     for (auto next = members_.lower_bound({team, 0});
          next != members_.end() && next->first.first == team; ++next) {
@@ -3705,22 +4410,18 @@ bool Machine::act(const Group& group, Ticket team, const Turn* filled, Round* ro
         if (row == std::string::npos) at_turn = true;
         else members.push_back({next->second.kind, row});
     }
-    members.stable_sort([](const Found& a, const Found& b) {
+    std::sort(members.begin(), members.end(), [](const Found& a, const Found& b) {
         return std::tie(a.kind, a.row) < std::tie(b.kind, b.row);
     });
     if (at_turn) act_on_turns(0);
-    struct Survivor {
-        bool own;
-        Ticket first;
-        std::size_t index, exit = std::string::npos, leg = 0;
-    };
-    storage::Rows<Survivor> queue(match_);
+    decltype(survivor_storage_) queue;
+    queue.swap(survivor_storage_);
     // A close that waits with nothing held is there for what this fill opens.
     const auto side_of = [&](const Order& order) {
         if (order.has_side() || !filled) return order.side;
         return closing_side(order).value_or(other_side(filled->order.side));
     };
-    bool removed = false;
+    std::size_t removed = 0, first_row = 0; // orders that leave the queue, and the first of their rows
     for (const auto& found : members) {
         if (found.kind != Member::Kind::Order) continue;
         auto& order = state_.orders[found.row];
@@ -3743,7 +4444,7 @@ bool Machine::act(const Group& group, Ticket team, const Turn* filled, Round* ro
             removing(order);
             members_.erase(std::pair{team, order.joined});
             order.place = 0;
-            removed = true;
+            if (!removed++) first_row = found.row;
         }
     }
     // An exit is only in a group whose fills lower its own side and end the other one.
@@ -3778,8 +4479,8 @@ bool Machine::act(const Group& group, Ticket team, const Turn* filled, Round* ro
     }
     // An exit takes its turn by its oldest leg. Keep its legs together,
     // and put the neighbours of the filling exit last.
-    queue.stable_sort([](const Survivor& a, const Survivor& b) {
-        return std::tie(a.own, a.first) < std::tie(b.own, b.first);
+    std::sort(queue.begin(), queue.end(), [](const Survivor& a, const Survivor& b) {
+        return std::tie(a.own, a.first, a.index, a.exit, a.leg) < std::tie(b.own, b.first, b.index, b.exit, b.leg);
     });
     for (const auto& member : queue) {
         const Ticket place = ++state_.tail;
@@ -3790,9 +4491,11 @@ bool Machine::act(const Group& group, Ticket team, const Turn* filled, Round* ro
             old = std::exchange(order.place, place);
             if (order.trailing()) trails_.move(old, place, member.index);
             round->moved(old, place);
+            tickets_moved();
         } else {
             auto& work = state_.lots[member.index].exits[member.exit].work;
             old = std::exchange(work.edit()[member.leg].place, place);
+            if (old <= told_) told_ = place;
         }
         // A reduction changes the turn, not where the price was met.
         if (const auto met = round->met.find(old)) {
@@ -3801,10 +4504,20 @@ bool Machine::act(const Group& group, Ticket team, const Turn* filled, Round* ro
         }
         requeued(old, place);
     }
-    if (removed) erase_orders(0, [](const Order& order, std::size_t) { return !order.place; });
+    members.clear();
+    queue.clear();
+    found_storage_.swap(members);
+    survivor_storage_.swap(queue);
+    const bool any = removed != 0;
+    if (removed == 1) erase_row(first_row);
+    else if (any) erase_orders(first_row, [&](const Order& order, std::size_t) {
+        if (!removed || order.place) return false;
+        --removed;
+        return true;
+    });
     if (!filled) lose_name(group);
     else if (!filled->rest) free_name(group, team); // an order that goes on is still a member
-    return removed;
+    return any;
 }
 
 Outcomes Machine::cancel_selected(const storage::Index<>& tickets, const Targets* targets) {
@@ -3844,8 +4557,13 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
     const auto& at_market = state_.at_market;
     if (std::any_of(at_market.begin(), at_market.end(), [&](const auto& row) { return listed(row.place); }))
         write_out();
+    // Is one among them that can have been played? What another one sends beside the calculations (sends_in) goes by
+    // a number and never is.
+    const bool two_send = sends_in() != 0;
+    bool played = false;
     bool removed = erase_orders(0, [&](const Order& o, std::size_t) {
         if (o.margin || !matches(o, o.joined, listed(o.place))) return false;
+        played |= !two_send || !o.terms.key.number();
         withdrawals.order(o);
         removing(o);
         return true;
@@ -3853,7 +4571,7 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
     removed |= erase_calls([&](const Cover& c) {
         if (!listed(c.number) || queued(c)) return false;
         withdrawn(c, result);
-        return true;
+        return played = true;
     });
     // A call can end while its orders on other lots keep working.
     // Withdrawing those alone does not undo earlier plays.
@@ -3868,6 +4586,7 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
         book_revision_ += erase_exits(lot, [&](const Exit& x) {
             const bool take = matches(x, x.number, targets ? target == x.number : listed(x.number));
             if (take) withdrawn(x, result);
+            played |= take;
             return take;
         });
     }
@@ -3877,7 +4596,11 @@ Outcomes Machine::remove_selected(const storage::Index<>& tickets, const Targets
             removed |= act(group, team, nullptr, nullptr, &withdrawals);
         else free_name(group, team);
     }
+    // Those that never were leave the lots and the projected book as they are.
+    if (removed && !played) return result;
     look_at_lots();
+    if (removed && ends_group)
+        for (auto* round = round_; round; round = round->outer) round->replaced.clear();
     if (removed) reset_book();
     return result;
 }
@@ -3897,12 +4620,13 @@ void Machine::ask_again(Lot& lot) {
 }
 
 // Gives every exit the units and the turn that are still to come to it.
-void Machine::look_at_lots() {
+void Machine::look_at_lots(Ticket through) {
     // While no lot has an exit there is no lot to ask.
     if (!exits_) {
         settled_ = book_revision_;
         return;
     }
+    if (round_ && !through) return round_->owe(Round::Owed::All);
     assert(std::all_of(lots().begin(), lots().end(), [](const Lot& lot) { return lot.due || stays(lot); }));
     const bool settled = settled_ == book_revision_;
 #ifdef NDEBUG
@@ -3910,6 +4634,7 @@ void Machine::look_at_lots() {
 #endif
     const auto before = book_revision_;
     Round round{match_, mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
+    round.look_at = through;
     auto due = due_lots();
     for (std::size_t i = 0; i < due.size(); ++i) {
         const auto index = due[i].index;
@@ -3932,7 +4657,37 @@ void Machine::look_at_lots() {
     assert(!settled || book_revision_ == before);
     // While a limit gives calls no order, a look can leave an exit to the first one behind the limit.
     const bool limited = limits_ && limits_->left_to_call(false) == 0;
-    if (book_revision_ == before && !limited) settled_ = before;
+    if (book_revision_ == before && !limited && !round_) settled_ = before; // in a round it passes over some
+}
+
+// All that had its turn in this round has traded. Now the exits that a call or a cancel in the middle of it would have
+// made anew in a calculation get their look. One that trades at this price has its turn here, ahead of the calls.
+bool Machine::late_look() {
+    auto& round = *round_;
+    const auto owed = std::exchange(round.owed, Round::Owed::None);
+    if (!exits_) return false;
+    assert(round.through); // an order has traded in it
+    // An older order can still wait for a later price. They get what it leaves.
+    reset_book();
+    each_called([&](Ticket place, const Instruction&, const Order* order, const Lot*, Steps) {
+        if (order && !called_here(place) && order->price.kind == Price::Market && order->steps)
+            play(*order, order->side, order->steps, 0, 0);
+    });
+    if (owed == Round::Owed::All) {
+        look_at_lots(round.through);
+        return true;
+    }
+    Round look{match_, mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
+    look.look_at = round.through;
+    for (const auto& call : cover()) {
+        if (is_account_call(call.terms) || !called_here(call.number)) continue;
+        const auto own = [&](const Exit& x) { return x.cover == call.number; };
+        for (const auto row : ranked(call.scope)) {
+            auto& lot = state_.lots[row.index];
+            if (std::any_of(lot.exits.begin(), lot.exits.end(), own)) review(lot, look, look.price);
+        }
+    }
+    return true;
 }
 
 Outcomes Machine::cancel_all(const Stays& stays) {
@@ -3953,7 +4708,10 @@ Outcomes Machine::cancel_all(const Stays& stays) {
         if (order.trailing()) trails_.remove(order.place);
     }
     // One that waits for its batch has left the queue.
-    for (auto* round = round_; round; round = round->outer) round->drop_calls();
+    for (auto* round = round_; round; round = round->outer) {
+        round->drop_calls();
+        round->replaced.clear();
+    }
     // Only the account's compulsory close has a scope in the margin slot.
     if (erase_orders(0, [&](const Order& o, std::size_t) { return goes(o) && (!o.margin || !o.close); }))
         changed_orders();
@@ -3982,30 +4740,48 @@ Outcomes Machine::cancel_all(const Stays& stays) {
     return result;
 }
 
+// In a round within another one, what that one has collected has its turn there all the same.
 void Machine::each_collected(const detail::Borrowed<void(const Order&)>& visit) const {
-    if (!round_) return;
-    for (const auto* list : {&round_->turn, &round_->later})
-        for (const auto& due : *list)
-            if (due.waits() && !due.exit && !due.order.margin) visit(due.order);
+    for (const auto* round = round_; round; round = round->outer)
+        for (const auto* list : {&round->turn, &round->later, &round->calls})
+            for (const auto& due : *list)
+                if (due.waits() && !due.exit && !due.order.margin) visit(due.order);
 }
 
 void Machine::end_collected(const detail::Borrowed<bool(const Order&, Ticket)>& goes, Outcomes& result) {
-    if (!round_) return;
     Withdrawals withdrawals{result, state_.here};
-    for (auto* list : {&round_->turn, &round_->later}) {
-        for (auto& due : *list) {
-            auto& order = due.order;
-            if (order.margin || !due.waits() || !goes(order, due.exit)) continue;
-            if (list == &round_->turn) --round_->pending;
-            if (due.exit) {
-                round_->collected.erase(due.exit);
-            } else {
-                withdrawals.order(order);
-                leave(order.terms.group, order.team, order.joined);
+    for (auto* round = round_; round; round = round->outer) {
+        for (auto* list : {&round->turn, &round->later}) {
+            for (auto& due : *list) {
+                auto& order = due.order;
+                if (order.margin || due.account || !due.waits() || !goes(order, due.exit)) continue;
+                if (list == &round->turn) --round->pending;
+                if (due.exit) {
+                    round->collected.erase(due.exit);
+                } else {
+                    if (was_played(order)) round->owe(Round::Owed::All); // as in submit()
+                    withdrawals.order(order);
+                    leave(order.terms.group, order.team, order.joined);
+                }
+                order.place = 0;
             }
-            order.place = 0;
         }
     }
+}
+
+void Machine::end_moved_exits() {
+    Outcomes result(output_);
+    end_collected([&](const Order& order, Ticket exit) {
+        const auto stands = [&](const Working& own) {
+            return own.steps && own.kind == order.price.kind && own.level == order.price.level;
+        };
+        for (const auto& lot : lots())
+            for (const auto& x : lot.exits)
+                if (exit && x.number == exit)
+                    return x.made == order.steps && x.scope.id == order.close->id
+                        && std::none_of(x.work.begin(), x.work.end(), stands);
+        return false;
+    }, result);
 }
 
 storage::Rows<Machine::RankedLot> Machine::ranked(const Scope& scope) {
@@ -4089,7 +4865,7 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
     double reached = at;
     std::array<Working, 2> work{};
     auto count = resolve(lot, legs, market_, round.chart, grid_, next, reached, wanted, state_.tail, now, work);
-    if (refuses(instruction)) count = 0; // the trail goes on, but there is no order
+    if (!left_to_exits()) count = 0; // the trail goes on, but there is no order
     release_start(x.cover, old, next.place);
     x.trail = next;
     if (money_ && next.best && (!old.best || old.place != next.place))
@@ -4100,11 +4876,23 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
     bool kept = count == x.work.size();
     const bool continuing = !x.asleep && x.terms.group == instruction.group
         && x.terms.call == instruction.call;
-    // A better price of its trail works like the exit called again.
+    // A better price of its trail works like the exit called again, without new terms. What it
+    // asks for is noted as the last call, so the script's call in the same words changes nothing.
     const bool called = target == x.number;
+    // The calls in a notice are made once more behind the older orders there (play_calls()). That
+    // is a call and no better price, so it can also lose its units.
+    const bool better = called && !terms && round.visit != Visit::Calculation;
+    // A better price that finds nothing left for the exit and moves none of its orders changes
+    // nothing: not their units, not the record and not the last call.
+    if (better && !units && continuing && kept && count
+        && std::equal(work.begin(), work.begin() + count, x.work.begin(), [](const Working& p, const Working& prev) {
+               return p.kind == prev.kind && p.level == prev.level;
+           })) {
+        if (round.visit == Visit::OnTheWay) round.made.insert(x.number);
+        return What::Kept;
+    }
     // A trail that waits for its start has no order, whatever units it will get.
     const bool empty = std::none_of(x.work.begin(), x.work.end(), working);
-    const bool trailing = old.place && old.place == next.place && old.offset == next.offset;
     for (std::size_t i = 0; i < count; ++i) {
         auto& p = work[i];
         p.client_terms = legs[p.leg].client_terms;
@@ -4124,18 +4912,27 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             else if (const auto number = scope.id.number()) p.entry = number;
             else if (!scope.id.empty()) p.entry = state_.seen_at.at({0, scope.id.letters()});
         }
+        // A cut has already assigned this price its size and turn.
+        const bool just_cut = !called && !x.asleep && prev
+            && round.reduced.count({x.number, p.kind}) && !prev->steps;
+        // A look that finds nothing left for the exit ends the memory of the last call.
         if (called) p.last_call = p.reservation;
-        else if (same && !(prev->last_call == came_back)) p.last_call = prev->last_call;
-        // Each price is compared for itself. A call leaves the order as its group left it if these
-        // terms are on record or, while the exit has units, were those of the last call. A look
-        // does so if the exit claims and gets just what is on record.
+        else if (same && units && !(prev->last_call == came_back)) p.last_call = prev->last_call;
+        // Each price is compared for itself. A call leaves the order as its group left it, also at
+        // zero, if these terms are on record or were those of the last call. A better price asks
+        // only what is on record. Any other look leaves the order if the exit claims and gets just
+        // that.
         if (same && p.reservation && (prev->reservation == p.reservation
                 ? called || units == wanted
-                : called && !empty && prev->last_call == p.reservation)) {
+                : called && !better && prev->last_call == p.reservation)) {
+            const Grant asked = *p.reservation;
+            // A call that repeats the last one leaves what is on record as it was. So the next
+            // look makes an order anew that stands beside it.
+            if (!better && prev->reservation) p.reservation = prev->reservation;
             p.place = prev->place;
             p.first_leg = prev->first_leg;
             p.steps = prev->steps;
-            if (Grant{prev->level, prev->steps, prev->client_terms} == *p.reservation) {
+            if (Grant{prev->level, prev->steps, prev->client_terms} == asked) {
                 priced(x.number, p);
             } else {
                 p.level = prev->level;
@@ -4147,10 +4944,7 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             }
             continue;
         }
-        // A cut has already assigned this price its size and turn.
-        if (!called && !x.asleep && prev
-            && round.reduced.count({x.number, p.kind})
-            && !prev->steps) {
+        if (just_cut) {
             p.place = prev->place;
             p.first_leg = prev->first_leg;
             p.steps = prev->steps;
@@ -4158,16 +4952,14 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
             const bool retain = same && Grant{prev->level, prev->steps} == Grant{p.level, units};
             p.place = retain ? prev->place : ++state_.tail;
             if (p.kind == Price::Limit) p.first_leg = retain ? prev->first_leg : round.passage();
-            // An emptied exit that has units again stands beside its old record. A stop that
-            // its trail has moved is on record where it stands now.
-            if (same && empty && prev->reservation && p.reservation
-                && !(trailing && p.kind == Price::Stop && prev->reservation->level != p.level))
-                p.reservation = prev->reservation;
+            // An emptied exit that has units again stands beside its old record, also where its
+            // trail has moved the stop since.
+            if (same && empty && prev->reservation && p.reservation) p.reservation = prev->reservation;
             kept &= retain;
         }
         priced(x.number, p);
     }
-    // A look that has made one of its orders anew ends the memory of the last call.
+    // A look that has made an order anew ends the memory of the last call.
     if (!called && !kept)
         for (auto& p : work) p.last_call.reset();
     // An exit that its group had emptied and that has units again is asked by the next look, also
@@ -4194,7 +4986,8 @@ What Machine::make(Lot& lot, Exit& x, Round& round, double at, Steps wanted, Ste
         x.wish = terms->wish;
     }
     legs_left_ += std::any_of(x.work.begin(), x.work.end(), [&](const Working& was) {
-        return std::none_of(work.begin(), end, [&](const Working& p) { return p.place == was.place; });
+        return was.place <= told_
+            && std::none_of(work.begin(), end, [&](const Working& p) { return p.place == was.place; });
     });
     x.work.assign(work.data(), work.data() + count);
     x.made = units;
@@ -4219,6 +5012,14 @@ What Machine::review(Lot& lot, Round& round, double at, Ticket target, const Cov
     }
     What result = What::Nothing;
     const auto side = exit_side(lot);
+    // A call in the middle of a round leaves every other exit as it is: what has put one to sleep or left it no units
+    // still has its turn there. It puts none to sleep either, as they have theirs before it. All that comes when these
+    // have traded: the older ones get their look (late_look()), and then each close that was called there its own, like
+    // the call of a calculation (play_calls()).
+    const bool amid = round_ && round.visit == Visit::Calculation && !round.look_at;
+    const auto left_alone = [&](const Exit& x) {
+        return amid || (round.look_at && is_close(x.legs) && x.cover > round.look_at);
+    };
     LotClaims claims{lot};
     for (auto& x : lot.exits) {
         const bool selected = target && x.number == target;
@@ -4226,24 +5027,29 @@ What Machine::review(Lot& lot, Round& round, double at, Ticket target, const Cov
         const Steps wanted = claims.take((next ? next->terms : x.terms).call, x.plan, &x);
         if (!selected && (birth || stays(x, wanted))) continue;
         ask_again(lot); // until a look leaves all of them as they are
+        if (!selected && left_alone(x)) continue;
         const bool market = at_market(next ? next->legs : x.legs);
         const Steps old = x.work.empty() ? 0 : x.work.front().steps;
         const bool fresh = x.asleep || (market && (selected || !old));
         // While a risk limit gives calls no order, one that stands stays as it was
         // made, also when its lot is cut. A round that has taken it trades it whole.
-        if (!fresh && !selected && x.made && refuses(x.terms)) continue;
+        const Steps left = left_to_exits();
+        if (!fresh && !selected && x.made && !left) continue;
         if (fresh && round.collected.count(x.number)) round.collected.set(x.number, false);
         // The position on the lot's side cuts the claim. Without one there is no grant. For a
         // market exit that is played already and still has its turn, that is what is held. Only
-        // an order of another batch leaves it its turn: with no batches this never asks.
-        const bool played = market && !fresh && ahead && x.terms.batch != ahead->terms.batch;
-        const Steps on_side = -sign(side) * reducible(next ? next->terms : x.terms, played ? held() : projected());
+        // an order of another batch leaves it its turn, or one that is older than a call in the
+        // middle of a round: with neither this never asks.
+        const bool played = market && !fresh && ahead
+            && (round.batch_of(x.terms) != round.batch_of(ahead->terms) || called_here(x.cover));
+        const Steps on_side = -sign(side) * std::clamp(played ? held() : projected(), -left, left);
         const Steps units = on_side > 0 ? std::min(wanted, on_side) : 0;
         const auto made = make(lot, x, round, at, wanted, units, target, next);
         if (selected) result = made;
         if (market && units) {
             const auto [way, more] = fresh ? std::pair(side, units) : as_trade(units - old);
-            play({x.terms, side, units, {}, {}, x.work.front().place, false}, way, more, lot.number);
+            const auto place = x.work.front().place;
+            play({x.terms, side, units, {}, {}, place, false}, way, more, lot.number, amid ? 0 : any_call);
             x.asleep = false;
         }
     }
@@ -4287,13 +5093,19 @@ bool Machine::has_exit_target(const Scope& scope) const {
     // With no lot in scope, only a working opening can carry the exit, or a
     // close at a price that waits for the same opening.
     if (has_named(scope.id)) return true;
-    const auto carries = [](const Order& order) {
-        return !order.margin && (!order.close || order.closes_at_price());
+    const auto carries = [&scope](const Order& order) {
+        // An exit without a name doesn't count on an order that goes by a number before that has traded.
+        return !order.margin && !(scope.id.empty() && order.terms.key.number())
+            && (!order.close || order.closes_at_price());
     };
     // Most scripts send an exit right behind its entry.
     if (!orders().empty() && carries(orders().back()) && scope.includes(orders().back().terms.lot_id)) return true;
     bool found = false;
     each_order(scope.id, [&](std::size_t, const Order& order) { return !(found = carries(order)); });
+    // One that a round has collected has left the queue, but still has its turn.
+    each_collected([&](const Order& order) {
+        found = found || (carries(order) && scope.includes(order.terms.lot_id));
+    });
     return found;
 }
 
@@ -4372,7 +5184,7 @@ Outcome Machine::reserve_cover(Cover&& next, Ticket replace) {
     const bool at_once = at_market(next.legs);
     if (at_once) {
         next.terms.group = {};
-        for (auto row : mine) sleep_exits(state_.lots[row.index]);
+        if (!round_) for (auto row : mine) sleep_exits(state_.lots[row.index]); // else see review()
     }
     // An accepted exit that names an id puts it in the table at the call. The id of the
     // call it replaces is there already. The table can still grow at every call.
@@ -4385,6 +5197,10 @@ Outcome Machine::reserve_cover(Cover&& next, Ticket replace) {
     }
     next.waiting = mine.empty();
     next.number = ++state_.tail;
+    if (round_) {
+        round_->called = true;
+        round_->owe(Round::Owed::Called);
+    }
     if (!at_once) join_round(next.terms.from, next.number);
     reserved(replace, next.number);
     Round round{match_, mark(state_.here), state_.here, From::NextPoint, Visit::Calculation};
@@ -4457,17 +5273,115 @@ bool Machine::as_called(const Cover& cover, Steps room) const {
     return same && waiting == cover.waiting && (!waiting || has_exit_target(cover.scope));
 }
 
-std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next) {
+Ticket Machine::ranked_since() {
+    if (named_.names != state_.seen.size() || named_.places != state_.name_places)
+        named_ = {state_.seen.size(), state_.name_places, state_.tail};
+    return named_.since;
+}
+
+// Made anew, such an exit would differ in its levels alone. An order that has got another one would
+// stand behind all others, and its first way would begin at this price.
+What Machine::move_exits(const Cover& call, Ticket before) {
+    // Does a call go through the lots as the last one did?
+    const bool ranked_alike = !call.scope.id.empty() || ranked_since() <= before;
+    const auto& legs = call.legs;
+    const bool by_lot = std::any_of(legs.begin(), legs.end(), [](const Leg& leg) { return leg.from_opening; });
+    auto& band = standing_.band;
+    bool bounded = band && band->revision == book_revision_;
+    std::optional<Side> side;
+    std::array<Working, 2> made{};
+    std::size_t count = 0, exits = 0, moved = 0;
+    Ticket orders = 0, first = std::numeric_limits<Ticket>::max(), last = 0;
+    each_named(call.scope.id, [&](std::size_t place, const Lot&) {
+        auto& lot = state_.lots[place];
+        for (auto& x : lot.exits) {
+            if (x.cover != before) continue;
+            x.cover = call.number;
+            x.legs = legs;
+            // Without a distance from the opening all lots of a side have the same levels.
+            if (by_lot || side != exit_side(lot)) {
+                side = exit_side(lot);
+                TrailState trail;
+                double reached = 0;
+                Ticket tail = 0;
+                count = resolve(lot, legs, market_, state_.here, grid_, trail, reached, 0, tail, {}, made);
+                for (std::size_t i = 0; i < count && bounded; ++i)
+                    bounded = cut_band({made[i].kind, *made[i].level}, *side).has_value();
+            }
+            assert(count == x.work.size());
+            const auto work = x.work.edit();
+            const auto orders_before = orders;
+            bool told = false;
+            for (std::size_t i = 0; i < count; ++i) {
+                auto& order = work[i];
+                const auto& next = made[i];
+                assert(order.kind == next.kind);
+                if (!(order.level == next.level)) {
+                    ++orders;
+                    told |= order.place <= told_;
+                    // It keeps its turn among the orders of its call.
+                    order.place = call.number + (order.place > before ? order.place - before : 0);
+                    order.first_leg = Passage::Jump;
+                    first = std::min(first, order.place);
+                    last = std::max(last, order.place);
+                }
+                const auto text = legs[next.leg].client_terms;
+                const bool same_text = order.client_terms == text;
+                order.level = next.level;
+                order.leg = next.leg;
+                order.client_terms = text;
+                if (order.reservation) order.reservation = order.last_call = Grant{next.level, order.steps, text};
+                if (!same_text) priced(x.number, order);
+            }
+            ++exits;
+            moved += orders != orders_before;
+            legs_left_ += told;
+        }
+    });
+    auto what = !exits ? What::Nothing : moved ? What::Replaced : What::Kept;
+    state_.tail += orders;
+    // If these are just the orders that the last call has sent, one behind the other, their places
+    // are right. Else they get them lot by lot, as if the exits were made anew.
+    if (orders && !(ranked_alike && moved == exits && first > call.number && last == state_.tail)) {
+        state_.tail = call.number;
+        for (const auto row : ranked(call.scope))
+            for (auto& x : state_.lots[row.index].exits) {
+                if (x.cover != call.number) continue;
+                what = What::Kept;
+                for (auto& order : x.work.edit()) {
+                    if (order.place < call.number) continue;
+                    order.place = ++state_.tail;
+                    what = What::Replaced;
+                }
+            }
+    }
+    // The look at the lots finds as little to do as before. The old levels can still bound the band.
+    settled_ += settled_ == book_revision_;
+    known_.revision = ++book_revision_;
+    if (bounded) {
+        band->revision = book_revision_;
+        standing_.narrow |= orders != 0;
+    }
+    assert(as_called(call, known_.room));
+    return what;
+}
+
+std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next, bool may_move) {
     const auto standing = find_call(next.scope, [ticket](const Cover& c) { return c.number == ticket; });
     if (standing == state_.cover.size()) return {};
     auto* const cover = &state_.cover[standing];
-    // A trail follows the price of the call, not its words alone.
-    const auto same_leg = [](const Leg& leg, const Leg& old) {
-        return leg.kind != Price::Trail && leg.kind == old.kind && leg.from_opening == old.from_opening
-            && same_number(leg_level(leg), old.level) && same_number(leg.offset, old.offset)
-            && leg.client_terms == old.client_terms;
+    bool moves = false;
+    // A trail follows the price of the call, not its words alone. A price that comes or goes is
+    // another order.
+    const auto same_leg = [&](const Leg& leg, const Leg& old) {
+        if (leg.kind == Price::Trail || leg.kind != old.kind || leg.from_opening != old.from_opening
+            || !same_number(leg.offset, old.offset) || leg.client_terms != old.client_terms) return false;
+        const double level = leg_level(leg);
+        if (same_number(level, old.level)) return true;
+        moves = true;
+        return may_move && !std::isnan(level) && !std::isnan(old.level);
     };
-    // Most calls that say something else have another price, so the prices come before the words.
+    // Most calls that say something else have other legs, so these come before the words.
     if (is_account_call(next.terms)
         || !std::equal(next.legs.begin(), next.legs.end(), cover->legs.begin(), cover->legs.end(), same_leg)
         || !same_words(*cover, next)) return {};
@@ -4486,16 +5400,22 @@ std::optional<Outcome> Machine::repeated(Ticket ticket, const Cover& next) {
     // question whether the table grows comes with every call.
     if (!cover->scope.id.letters().empty()) state_.seen_at.lookup(state_);
     cover->number = ++state_.tail;
-    bool covers = false;
-    each_named(cover->scope.id, [&](std::size_t place, const Lot&) {
-        for (auto& x : state_.lots[place].exits) {
-            if (x.cover != ticket) continue;
-            x.cover = cover->number;
-            covers = true;
-        }
-    });
+    auto what = What::Nothing;
+    if (moves) {
+        cover->legs = next.legs;
+        for (auto& leg : cover->legs.edit()) leg.level = leg_level(leg);
+        what = move_exits(*cover, ticket);
+    } else {
+        each_named(cover->scope.id, [&](std::size_t place, const Lot&) {
+            for (auto& x : state_.lots[place].exits) {
+                if (x.cover != ticket) continue;
+                x.cover = cover->number;
+                what = What::Kept;
+            }
+        });
+    }
     reserved(ticket, cover->number);
-    return Outcome{covers ? What::Kept : What::Nothing, cover->terms.key, 0, 0, Why::None, state_.here};
+    return Outcome{what, cover->terms.key, 0, 0, Why::None, state_.here};
 }
 
 void Machine::keep_cover(Cover&& next, Covers::iterator old) {
@@ -4549,6 +5469,13 @@ Due Machine::open(const Order& order, const Deal& deal, Round& round) {
     // From here on only the new lot gets exits.
     const auto gained = gains();
     const Name everything;
+    // A close of everything that was called in the middle of this round comes first of all.
+    const bool called = round_ && round_->called;
+    const auto comes_first = [&](const Cover& c) {
+        return called && c.scope.id.empty() && is_close(c.legs) && !is_account_call(c.terms) && called_here(c.number);
+    };
+    for (std::size_t i = 0; called && i < cover().size(); ++i)
+        if (comes_first(cover()[i])) attach(lot, cover()[i], round, true);
     for (bool general : {false, true}) {
         if (state_.cover.empty()) break;
         const auto& name = general ? everything : lot.id;
@@ -4556,7 +5483,7 @@ Due Machine::open(const Order& order, const Deal& deal, Round& round) {
         for (bool close : {true, false}) {
             calls_by_name_.each(cover(), name, [&](std::size_t place) {
                 auto& c = state_.cover[place];
-                if (is_close(c.legs) != close) return true;
+                if (is_close(c.legs) != close || comes_first(c)) return true;
                 c.waiting = false;
                 attach(lot, c, round, true);
                 return true;
@@ -4629,7 +5556,33 @@ Fills Machine::trade_at_once(Order order, double price, const AtTurn& receive) {
     Turn due{std::move(order), 0, 0};
     offer(due, round, fills, receive, 0);
     reset_book();
+    stops_to_back();
+    for (auto* other = round_; other; other = other->outer) collect_anew(*other);
     return fills;
+}
+
+// An order that isn't one of its batch has had its turn in the middle of this round. So what the round has
+// collected finds its place anew, behind this pass. An exit stands on its lot, if that is still open, and is
+// collected from there with the units it has now. An order has its new side and size already (trade_first).
+void Machine::collect_anew(Round& round) {
+    Queue made; // since this pass began
+    made.swap(round.later);
+    const auto again = [&](Queued& row) {
+        if (!row.waits()) return false;
+        if (row.exit) {
+            round.collected.erase(row.exit);
+            for (const auto& lot : lots())
+                for (const auto& x : lot.exits)
+                    if (x.number == row.exit) collect(lot, x, round, false);
+        } else {
+            round.enqueue(std::move(row.order));
+            round.later.back().account = row.account;
+        }
+        row.order.place = 0;
+        return true;
+    };
+    for (auto& row : made) again(row);
+    for (auto& row : round.turn) round.pending -= again(row);
 }
 
 // The turn while its receiver has it.
@@ -4684,6 +5637,8 @@ bool Machine::Take::run_past() const {
     return offer_->round.met.find(offer_->due.order.place).value_or(false);
 }
 
+bool Machine::Take::begins() const { return offer_->round.begins_for(offer_->machine, offer_->due.order); }
+
 void Machine::publish(Fills& fills, const Fill& fill) {
     // Retain both pools on the first published row, even for a refusal.
     if (!fills.output_) fills = Fills(output_, match_);
@@ -4703,9 +5658,13 @@ void Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
     if (resting || market) {
         // What have the turns before this one left of its lots?
         const Steps held = resting ? held_by(order) : 0;
-        const auto side = market ? side_against(*order.close) : std::nullopt;
+        const auto side = market ? side_to_close(*order.close) : std::nullopt;
         const bool found = held > 0 || side;
-        if (!found && roster) {
+        // Only an order without a side goes back from here, so no price reaches it before its next lot: one
+        // with a price loses its side, and at market a close has none while its roster is empty. Beside lots
+        // below zero a roster can hold lots and have nothing to close: the position is zero or on their other
+        // side, or they add up to nothing. Its close at market would be due here again at once, for ever.
+        if (!found && roster && (resting || order.close->empty())) {
             // It stands for other lots, in the place it has.
             if (resting) unbind(order);
             queue_again(std::move(order));
@@ -4727,9 +5686,9 @@ void Machine::offer(Turn& due, Round& round, Fills& fills, const AtTurn& receive
     const auto working = order.working_price();
     const bool limit = working.kind == Price::Limit;
     const double raw = round.booking(*this, order, trigger(working, order.side, order.terms));
-    // On no tick, the slippage is a plain sum.
-    const double price = order.terms.as_sent && !limit
-        ? raw + sign(order.side) * market_.slippage
+    // An order that keeps its prices goes on no tick. Its slippage is a plain sum, and a limit has none.
+    const double price = order.terms.as_sent
+        ? (limit ? raw : raw + sign(order.side) * market_.slippage)
         : market_.fill_price(raw, order.side, limit, working.level);
     const auto first = [&](const Lot& lot) {
         if (due.owner) return lot.number == due.owner;
@@ -4846,8 +5805,28 @@ void Machine::tell_arms(Fill& told) const {
     }
 }
 
-// What only an exit, a refusal, a call for lots or a receiver of whole fills needs stands in the
-// functions above, out of the way of every other turn.
+void Machine::close_up(std::size_t gone, std::size_t emptied, std::size_t front, std::size_t back) {
+    // Another empty lot than those that this trade has emptied stands there only if a
+    // restored book brought it along.
+    const bool known = emptied == gone;
+    std::size_t index = known ? front : 0, before = 0; // the common ones
+    const auto end = known ? back + 1 : lots().size();
+    if (end == gone) lots_by_name_.first_leave(lots(), gone);
+    else lots_by_name_.clear();
+    const auto from = state_.lots.begin() + static_cast<std::ptrdiff_t>(index);
+    const auto to = state_.lots.begin() + static_cast<std::ptrdiff_t>(end);
+    state_.lots.erase(std::remove_if(from, to, [&](const Lot& lot) {
+        const bool ahead = index++ < common_.lot;
+        if (lot.steps) return false;
+        lot_leaves(lot);
+        before += ahead;
+        return true;
+    }), to);
+    common_.lot -= before;
+}
+
+// What only an exit, a refusal, a call for lots, a lot that leaves others behind or a receiver of
+// whole fills needs stands in the functions above, out of the way of every other turn.
 void Machine::trade_turn(Deal& deal, const Turn& due, Round& round, double raw, double price,
                          const Preferred& first, const Affected& affected, const Scope* scope, Fill* told) {
     assert(!scope || std::all_of(lots().begin(), lots().end(),
@@ -4898,7 +5877,7 @@ void Machine::trade_turn(Deal& deal, const Turn& due, Round& round, double raw, 
     });
     if (money_ && !deal.taken.empty()) {
         // The lots taken can add up to zero or less. They stay on the other side.
-        const Steps closed = along(order.side, difference(rest, order.steps));
+        const Steps closed = along(order.side, wrapped_difference(rest, order.steps));
         booked({deal.taken.front().lot, closed, price, false, order.place, order.steps, deal.taken,
                 rest, lot_side(closed, false) == order.side});
     }
@@ -4906,37 +5885,35 @@ void Machine::trade_turn(Deal& deal, const Turn& due, Round& round, double raw, 
     lose();
     if (closes_ || round.closes) end_closes(round, deal);
     const std::size_t gone = lots().size() - holdings_.live();
-    if (gone && clean < lots().size()) {
-        // Another empty lot than those that this trade has emptied stands there only if a
-        // restored book brought it along.
-        const bool known = emptied == gone;
-        std::size_t index = known ? front : 0, before = 0; // the common ones
-        const auto end = known ? back + 1 : lots().size();
-        if (end == gone) lots_by_name_.first_leave(lots(), gone);
-        else lots_by_name_.clear();
-        const auto from = state_.lots.begin() + static_cast<std::ptrdiff_t>(index);
-        const auto to = state_.lots.begin() + static_cast<std::ptrdiff_t>(end);
-        state_.lots.erase(std::remove_if(from, to, [&](const Lot& lot) {
-            const bool ahead = index++ < common_.lot;
-            if (lot.steps) return false;
-            for (const auto& x : lot.exits) exit_gone(x);
-            before += ahead;
-            exits_ -= lot.exits.size();
-            state_.forget(lot);
-            return true;
-        }), to);
-        common_.lot -= before;
+    if (gone && gone == lots().size()) {
+        // Mostly nothing is left. Then no lot has to move.
+        lots_by_name_.first_leave(lots(), gone);
+        for (const auto& lot : lots()) lot_leaves(lot);
+        common_.lot -= std::min(common_.lot, gone);
+        state_.lots.clear();
+    } else if (gone && clean < lots().size()) {
+        close_up(gone, emptied, front, back);
     }
     if (due.owner && order.terms.takes_once()) end_general_call(order);
-    if (partial)
-        if (const auto i = find_lot(partial)) review(state_.lots[*i], round, price, 0, nullptr, false, &order);
-    // An instruction for which an order can still open stands for the next lot.
-    if (!state_.cover.empty() && lots().empty() && !deal.taken.empty())
-        erase_calls([](const Cover& c) { return !c.waiting; });
+    if (const auto i = partial ? find_lot(partial) : std::nullopt) {
+        review(state_.lots[*i], round, price, 0, nullptr, false, &order);
+        wake_at(state_.lots[*i], round.passage());
+    }
+    // An instruction for which an order can still open stands for the next lot. One that was called in the middle of
+    // this round is there for what the older orders leave, so also for the lot that such an order opens here.
+    if (!state_.cover.empty() && lots().empty() && !deal.taken.empty()) {
+        const bool leaves = rest && !called_here(order.place);
+        erase_calls([&](const Cover& c) {
+            return !c.waiting && !(leaves && called_here(c.number) && !is_account_call(c.terms));
+        });
+    }
     if (rest) {
         deal.opened = rest;
         const auto found = open(order, deal, round);
-        if (told) tell_arms(*told);
+        if (told) {
+            tell_arms(*told);
+            told_ = state_.tail;
+        }
         // A margin call found by that look goes into the queue behind the exits.
         if (money_) update(found, along(order.side, rest));
     }
@@ -4954,8 +5931,10 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end, 
     const auto reachable = may_reach(end) || (leaving && may_reach(mark(from)));
     if (!reachable && !exits_) return {};
     from = mark(from);
+    const auto unseen = unseen_level(/*falls=*/end < from);
     std::optional<double> stop, limit, other, inner;
-    // Says whether the price is met at `from`.
+    // Says whether the price is met at `from`. So is a stop that rides the unseen level there: the way that
+    // leaves doesn't see it, and it hides no other one.
     const auto consider = [&](Price price, Side side, const Instruction& terms, bool beyond = false) {
         const auto due = trigger(price, side, terms);
         // Between two ticks a level is asked with the prices themselves, from where the way stands.
@@ -4967,16 +5946,13 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end, 
         // A stop-limit that waits for its stop is one of the stops.
         auto& nearest = due.kind == Price::Stop || due.kind == Price::StopLimit ? stop
                       : due.kind == Price::Limit ? limit : other;
-        const bool met = due.reached(side, from, market_.tick, beyond && leaving);
+        const bool met = due.reached(side, from, market_.tick, beyond && leaving && due.level != unseen);
         if (!met && due.reached(side, nearest.value_or(end), market_.tick, beyond)) nearest = due.level;
         return met;
     };
     const auto next_point = [&] {
         // Decide visibility only after the nearest of each kind has hidden the rest.
         auto first = other;
-        auto unseen = market_.unseen;
-        // On a grid it counts from the same raw price as the level of an order that stands there.
-        if (unseen) unseen = native_matching::grid_region_threshold(*unseen, /*le=*/end < from, ticks_of(market_));
         for (const auto& level : {stop, limit}) {
             if (!level || level == unseen) continue;
             if (!first || (end > from ? *level < *first : *level > *first)) first = level;
@@ -4991,7 +5967,8 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end, 
         for (auto slot = due_from(0, end, start); slot < orders().size(); slot = due_from(slot + 1, end, start)) {
             count_work(&order_action::TradeWork::queue_rows);
             const auto& order = orders()[slot];
-            if (order.has_side() && consider(order.working_price(), order.side, order.terms, rides_best(order))
+            if (order.has_side() && !order.asleep()
+                && consider(order.working_price(), order.side, order.terms, rides_best(order))
                 && leaving && order.trailing()) return from;
         }
     if (!exits_) return next_point();
@@ -5011,10 +5988,10 @@ std::optional<double> Machine::next_to_tick(double from, double to, double end, 
     return next_point();
 }
 
-void Machine::begin_tick(double price) {
+void Machine::begin_tick(double price, bool waits) {
     ++state_.tick;
     state_.here = price;
-    state_.run_past.clear(); // one that had no turn at the last price is like any other now
+    if (!waits) state_.run_past.clear(); // one that had no turn at the last price is like any other now
 }
 
 Fills Machine::jump(double price, const AtTurn& receive) {
@@ -5022,7 +5999,8 @@ Fills Machine::jump(double price, const AtTurn& receive) {
 }
 
 Fills Machine::jump(double price, const AtTurn& receive, const Eligible& eligible,
-                    std::optional<std::uint64_t> announced, bool opens, std::uint64_t unasked, bool leaves) {
+                    std::optional<std::uint64_t> announced, bool opens, std::uint64_t unasked, bool leaves,
+                    bool made) {
     check_finite("price", price);
     begin_tick(price);
     // A jump must reach the same distance as a move, but trades at the opening price.
@@ -5031,6 +6009,9 @@ Fills Machine::jump(double price, const AtTurn& receive, const Eligible& eligibl
     round.unasked = unasked;
     round.opens = opens;
     if (leaves && market_.trail_meets_at_best) round.stood = arrivals_;
+    // It is shown ahead of every turn here, so the trails first meet the lots that a calculation has bought at once.
+    if (!round.stood) bind_trails(eligible);
+    if (made) held_lots_see(round, /*made=*/true);
     Fills fills;
     trade(round, fills, receive, eligible);
     return fills;
@@ -5067,7 +6048,7 @@ Fills Machine::point(double price, bool on_the_way, const AtTurn& receive) {
 }
 
 Fills Machine::point(double price, bool on_the_way, const AtTurn& receive, const Eligible& eligible,
-                     std::optional<double> onward) {
+                     std::optional<double> onward, bool turns_here) {
     check_finite("price", price);
     const double origin = state_.here;
     check_finite("from", origin);
@@ -5083,6 +6064,7 @@ Fills Machine::point(double price, bool on_the_way, const AtTurn& receive, const
     Round round{match_, tick, on_the_way ? tick : price, From::NextPoint,
                 on_the_way ? Visit::OnTheWay : Visit::Point};
     if (onward) round.onward = mark(*onward);
+    round.halts(*this);
     if (price == origin) {
         round.begins_here();
         ++state_.tick;
@@ -5091,7 +6073,7 @@ Fills Machine::point(double price, bool on_the_way, const AtTurn& receive, const
         if (eligible) take_call(round, eligible);
         // What the way here has run past unseen has its turn in this round if the way goes on from
         // here, and still waits for it if not.
-        if (onward) round.meet_run_past(*this);
+        if (onward && turns_here) round.meet_run_past(*this);
     } else {
         // The way of a limit whose stop is met here, or that a fill makes here, begins at this price.
         round.came = state_.tail;
@@ -5107,7 +6089,7 @@ Fills Machine::depart(double to, const AtTurn& receive, const Eligible& eligible
     round.onward = mark(to);
     round.departs = true;
     Fills fills;
-    rounds(round, fills, receive, eligible);
+    drain(round, fills, receive, eligible);
     return fills;
 }
 
@@ -5166,15 +6148,20 @@ bool Machine::push(const Lot& lot, Exit& x, double best, Pushed& pushed) {
         // Its own only comes nearer, so no fixed one takes the place back.
         auto& row = x.work.edit()[x.work.size() - 1];
         if (level != *row.level) {
+            legs_left_ += row.place <= told_;
             row.place = ++state_.tail;
-            ++legs_left_;
             row.reservation = Grant{level, x.made, row.client_terms};
         }
         row.level = level;
         if (!pushed.nearest || sign(side) * (level - *pushed.nearest) < 0) pushed.nearest = level;
     }
-    // A better price works like the exit called again.
-    for (auto& price : x.work.edit()) price.last_call = price.reservation;
+    // What a better price asks for is noted as the last call, as in make().
+    const auto asked = [&](const Working& price) {
+        return price.level ? std::optional{Grant{price.level, x.made, price.client_terms}} : std::nullopt;
+    };
+    if (std::any_of(x.work.begin(), x.work.end(),
+                    [&](const Working& price) { return !(price.last_call == asked(price)); }))
+        for (auto& price : x.work.edit()) price.last_call = asked(price);
     x.trail.best = best;
     pushed.any = true;
     assert(as_resolved(lot, x));
@@ -5266,7 +6253,7 @@ bool Machine::trails(Round& round, std::size_t first, std::optional<double> tick
     // One that is an order of its own starts at its turn and moves here. A print moves it ahead of
     // the round, unless the walk leaves that print again. What such a print has jumped over starts here.
     bool moved = follow(&round, print);
-    if (std::exchange(round.jumps, false)) moved |= start_jumped(round);
+    if (std::exchange(round.starts, false)) moved |= start_behind(round);
     if (!exits_ || std::none_of(lots().begin() + first, lots().end(), moves)) return moved;
     TrailRows exits = std::move(trail_rows_); // A halt inside this one finds none and makes its own.
     exits.clear();
@@ -5328,14 +6315,25 @@ std::optional<double> Machine::stands(double tick, std::size_t first, bool start
         // Opening jumps and observed arrivals take a carried call in the
         // first collection, before a fill can issue a new one.
         take_call(round, eligible);
-        // Such a print moves the trails that are orders before the first turn at it.
-        if (!round.stood) follow(&round, round.chart);
+        // Such a print moves the trails that are orders before the first turn at it, unless their stops
+        // are orders of their own.
+        if (!round.stood) {
+            follow(&round, round.chart);
+            stops_to_back();
+        }
     }
     const auto first = rounds(round, fills, receive, eligible);
-    // If the walk leaves the print again, a stop that has moved to it has its turn there (depart()).
-    if (round.stood) trails(round);
+    if (round.at_start) pass_start(round, fills, receive, eligible);
+    // If the walk leaves the price again, a stop that has moved to it has its turn there (depart(), and
+    // behind a single trade leave_leg()). What runs has seen the prices of a way already.
+    if (round.stood) {
+        if (round.visit == Visit::Opening || round.leg) trails(round);
+        else if (round.starts) start_behind(round);
     // Without an exit and an order of its own no trail stands.
-    else if (exits_ || closes_) trade_trails(round, first, fills, receive, eligible);
+    } else if (exits_ || closes_) {
+        trade_trails(round, first, fills, receive, eligible);
+    }
+    stops_to_back();
 }
 
 void Machine::trade_trails(Round& round, std::size_t first, Fills& fills, const AtTurn& receive,
@@ -5346,14 +6344,29 @@ void Machine::trade_trails(Round& round, std::size_t first, Fills& fills, const 
     if (start && trails(round)) rounds(round, fills, receive, eligible);
 }
 
+// No trail looks at the price behind these rounds, but one that has lost its last lot in them has seen it.
 void Machine::drain(Round& round, Fills& fills, const AtTurn& receive, const Eligible& eligible) {
     rounds(round, fills, receive, eligible);
+    stops_to_back();
 }
 
 // What the way here has run past unseen has its turn at once, unless a start stands here: that
-// one brings a second round.
+// one brings a second round. So does a fill that has sent the way back. And on the tick where the
+// way ends, its end comes first.
 void Machine::take_run_past(Round& round, Fills& fills, const AtTurn& receive, const Eligible& eligible) {
     if (state_.run_past.empty() || start_at(round.price)) return;
+    if (round.onward && (state_.here != round.price || on_one_tick(round.price, *round.onward)
+                         || (halts_at_starts && start_here(/*meets=*/false)))) return;
+    round.meet_run_past(*this);
+    drain(round, fills, receive, eligible);
+}
+
+// The way ends where a trail that is an order waited for its start, and the first round here has taken its lot. So no
+// start is left that would bring a second round, and what was run past has its turn at once, as behind the start of an
+// exit (Round::between).
+void Machine::pass_start(Round& round, Fills& fills, const AtTurn& receive, const Eligible& eligible) {
+    round.at_start = false;
+    if (state_.run_past.empty() || start_waits(round.price) || start_here(/*meets=*/false)) return;
     round.meet_run_past(*this);
     drain(round, fills, receive, eligible);
 }
@@ -5362,7 +6375,7 @@ void Machine::second(Round& round, Fills& fills, const AtTurn& receive, const El
     // Collect once, before any fill can send a call for the next turn.
     take_call(round, eligible);
     round.meet_run_past(*this);
-    rounds(round, fills, receive, eligible);
+    drain(round, fills, receive, eligible);
 }
 
 // Orders can remove a start. Decide whether the price is a halt
@@ -5371,14 +6384,16 @@ bool Machine::fills_and_trails(Round& round, Fills& fills, const AtTurn& receive
     // An opening call already collected by take_call is no longer in the queue.
     if (round.later.empty() && !Round::needed(*this, round.price)) return false;
     const auto first = rounds(round, fills, receive, eligible);
+    if (round.at_start) pass_start(round, fills, receive, eligible);
     const auto start = stands(round.price, first, round.starts_none(*this));
     trails(round, first, start);
+    stops_to_back();
     return start.has_value();
 }
 
 bool Machine::steps(Round& round, Fills& fills, const AtTurn& receive, const Eligible& eligible) {
     const bool start = fills_and_trails(round, fills, receive, eligible);
-    look(round.chart);
+    if (state_.here == round.chart) look(round.chart); // else a fill has sent the way back, and it comes here again
     return start;
 }
 
@@ -5402,6 +6417,8 @@ Machine::Round Machine::arrive(double price, Visit visit, const PriceLeg& leg,
         // its look and reply. Keep any call it sends for the end.
         do {
             round.between(*this, fills, receive);
+            // A limit that wakes here can stand at this very price. It has met it then, like one that never slept.
+            if ((sleeps_ || (closes_ && limit_closes())) && wake_at_starts(round)) drain(round, fills, receive, {});
             // Between two ticks the orders that count in ticks have been passed up to the last one.
             const double from = eligible && !on_a_tick(round.price)
                 ? tick_beside(round.price, price < round.price) : state_.here;
@@ -5427,8 +6444,9 @@ Fills Machine::observed(double price, const AtTurn& receive, const Eligible& eli
     // A print is a price of its own: the trails see it even where a start has just halted.
     auto round = arrive(price, Visit::Point, leg, fills, receive, eligible);
     round.announced = announced;
+    if (market_.trail_meets_at_best) round.stood = arrivals_;
+    else bind_trails(eligible); // as in jump()
     trade(round, fills, receive, eligible);
-    take_run_past(round, fills, receive, eligible);
     return fills;
 }
 
@@ -5437,8 +6455,9 @@ void Machine::met_print(const Eligible& met) {
     if (!state_.at_market.empty()) write_out();
     // The orders of the last calculation have rested already, as start() left
     // them. Nobody has to say of an order that has rested whether it met this print.
+    // One that the print has run past unseen meets it at its turn.
     for (auto it = state_.orders.begin() + standing_.rested; it != state_.orders.end(); ++it) {
-        if (it->first_leg == Passage::Continuous || (met && !met(*it))) continue;
+        if (it->first_leg == Passage::Continuous || state_.run_past.count(it->place) || (met && !met(*it))) continue;
         it->first_leg = Passage::Continuous;
         changed_queue();
     }
@@ -5451,13 +6470,18 @@ Fills Machine::halt(double price, Visit visit, const PriceLeg& leg, const AtTurn
     // A carried call joins the round of a live chart's state, or of an opening, at its place in
     // the queue. A closing jump leaves it available to the calculation.
     if (std::exchange(round.takes_call, false)) take_call(round);
+    round.comes_from(*this, leg.from);
+    round.halts(*this);
     round.opens = visit == Visit::Opening;
     if (round.opens) {
         round.announced = announced;
         take_call(round, eligible);
-        // As a print does, an opening moves the trails that are orders before the first turn at it.
-        follow(&round, round.chart);
     }
+    // The way has led up to this price with every lot that is held, so the trail of one that goes here counts it.
+    if (!round.opens) held_lots_see(round);
+    // As a print does, an opening moves the trails that are orders before the first turn at it. So does
+    // the end of a way, where no stop of theirs is met at its best price.
+    if (round.opens || !market_.trail_meets_at_best) follow(&round, round.chart);
     while (steps(round, fills, receive, eligible)) second(round, fills, receive, eligible);
     return fills;
 }
@@ -5474,7 +6498,11 @@ bool Machine::pass(double price, Visit visit, const PriceLeg& leg) {
         Round round{match_, leg.to, price, From::NextPoint, visit};
         round.leg = &leg;
         round.arrived_from(leg.from);
+        held_lots_see(round); // as in halt()
         trails(round);
+        stops_to_back(); // ahead of what the calculation at this price sends
+    } else if (visit == Visit::Opening || step_shows()) {
+        saw_quiet(/*every=*/leg.passage == Passage::Jump || shown_ == every_lot); // as in halt()
     }
     look(price);
     return true;
@@ -5507,24 +6535,32 @@ bool Machine::nothing_due(double price) {
         && book_revision_ == book;
 }
 
-Fills Machine::reply(const AtTurn& receive, const Eligible& eligible) {
+Fills Machine::reply(const AtTurn& receive, const Eligible& eligible, std::optional<double> onward) {
     const auto tick = Round::reachable_tick(*this, state_.here);
     if (!tick) return {};
     Round round{match_, *tick, state_.here};
+    if (onward) round.onward = mark(*onward);
+    round.halts(*this);
     round.begins_here();
     Fills fills;
     // Repeating a halt cannot make an order from a later decision eligible.
     second(round, fills, receive, eligible);
+    if (std::exchange(round.starts, false) && start_behind(round)) stops_to_back();
     made_here(round, fills, receive, eligible);
-    // A trail that didn't count the price of its call begins with the one from which the way goes on.
-    if (!market_.trail_counts_call && trails(round)) rounds(round, fills, receive, eligible);
+    // The trail of an exit that didn't count the price of its call begins with the one from which the
+    // way goes on.
+    if (exits_ && !market_.trail_counts_call && trails(round)) rounds(round, fills, receive, eligible);
     return fills;
 }
 
-Fills Machine::between(double price, PriceLeg* leg, const AtTurn& receive, const Eligible& eligible) {
+Fills Machine::between(double price, PriceLeg* leg, const AtTurn& receive, const Eligible& eligible,
+                       std::optional<double> onward) {
     Round round{call_pool(), price, price, From::NextPoint, Visit::OnTheWay};
     round.leg = leg;
     round.takes_call = leg && leg->takes_call;
+    if (onward) round.onward = mark(*onward);
+    round.comes_from(*this, state_.here);
+    round.halts(*this);
     Fills fills;
     round.between(*this, fills, receive, eligible);
     if (leg) { // for the round at the end of the leg
@@ -5534,9 +6570,19 @@ Fills Machine::between(double price, PriceLeg* leg, const AtTurn& receive, const
     return fills;
 }
 
+bool Machine::trail_waits_here() {
+    bool waits = false;
+    if (market_.trail_meets_at_best)
+        trails_.each(state_.orders, [&](Order& order) {
+            waits |= order.has_side() && !order.terms.as_sent
+                && order.working_price().reached(order.side, mark(state_.here), market_.tick);
+        });
+    return waits;
+}
+
 Fills Machine::leave_leg(const PriceLeg& leg, const AtTurn& receive, const Eligible& eligible) {
     Fills fills;
-    if (state_.run_past.empty() && !exits_) return fills;
+    if (state_.run_past.empty() && !exits_ && !trail_waits_here()) return fills;
     Round round{match_, leg.to, state_.here};
     round.leg = &leg;
     if (!state_.run_past.empty()) {
@@ -5549,9 +6595,16 @@ Fills Machine::leave_leg(const PriceLeg& leg, const AtTurn& receive, const Eligi
     for (const auto& lot : lots())
         for (const auto& x : lot.exits)
             if (x.trail.best == state_.here) collect(lot, x, round, false, eligible);
-    if (round.later.empty()) return fills;
-    round.after = state_.tail; // Only the exits made by these fills may follow. A call waits.
-    drain(round, fills, receive, eligible);
+    if (!round.later.empty()) {
+        round.after = state_.tail; // Only the exits made by these fills may follow. A call waits.
+        drain(round, fills, receive, eligible);
+    }
+    if (trail_waits_here()) {
+        Round rest{match_, leg.to, state_.here};
+        rest.leg = &leg;
+        rest.departs = true;
+        drain(rest, fills, receive, eligible);
+    }
     return fills;
 }
 
@@ -5576,8 +6629,11 @@ Fills Machine::after_close(const AtTurn& receive, const Eligible& eligible, bool
     Fills fills;
     second(round, fills, receive, eligible);
     made_here(round, fills, receive, eligible);
-    // The final look moves stops for the next opening.
+    // The final look moves stops for the next opening. On a made bar a lot that has come since the close was shown
+    // counts that opening (held_lots_see()).
+    round.on_bar = shown_ != every_lot;
     trails(round);
+    stops_to_back();
     return fills;
 }
 
@@ -5587,7 +6643,7 @@ bool Machine::call_follows(bool only_markets) const {
     const double tick = mark(state_.here);
     const auto call = std::find_if(first_possible_call(), orders().end(), [](const Order& o) { return o.margin; });
     return call != orders().end() && std::any_of(orders().begin(), call, [&](const Order& o) {
-        return (!only_markets || o.price.kind == Price::Market) && o.has_side()
+        return (!only_markets || o.price.kind == Price::Market) && o.has_side() && !o.asleep()
             && o.working_price().reached(o.side, tick, market_.tick);
     });
 }
@@ -5656,7 +6712,7 @@ bool Machine::start_trail(Ticket place, double price) {
     if (!started.has_side()) take_side(started, *side);
     if (!started.price.reached(*side, mark(price), market_.tick)) return false;
     *order = std::move(started);
-    begin_trail(order - state_.orders.begin(), price);
+    begin_trail(order - state_.orders.begin(), price, nullptr);
     return true;
 }
 
@@ -5667,48 +6723,98 @@ static double reached_start(const Order& order, double price) {
 }
 
 Order Machine::started(Order order, double price) const {
-    trail_from(order, first_best(order, reached_start(order, price)));
+    trail_from(order, first_best(order, reached_start(order, price), /*at_call=*/false));
     return order;
 }
 
-// A print that the walk leaves again lies beyond the start of this trail. The trail starts in the look
-// behind the orders there, if one of its lots stood before. A lot that comes at this price starts it
-// at once, and a start at this very price is met like a level.
-bool Machine::jumped(const Order& order, const Round& round) const {
-    if (!round.stood || order.armed || order.price.kind != Price::Trail || sees_opening(order.terms)
-        || on_tick_of(order.price, order.side, round.price)) return false;
-    if (!order.close) return true; // it names units, and waits for no lot
-    bool stood = false;
-    each_lot(*order.close, [&](std::size_t, const Lot& lot) {
-        stood = lot.arrival <= *round.stood;
-        return false; // the first one is the oldest
-    });
-    return stood;
+// It does if the walk leaves the print that has jumped over its start, or halts at starts, and one of
+// its lots stood before. A lot that comes at this price starts it at once, and so does a fill of this round
+// that has armed it, whatever was held before. Where the walk doesn't halt at starts, one at this very price
+// is met like a level.
+bool Machine::starts_behind(const Order& order, const Round& round) const {
+    if (!round.stood || order.armed || order.price.kind != Price::Trail || !round.first_ticket(order.place))
+        return false;
+    if (!halts_at_starts
+        && (sees_opening(order.terms) || on_tick_of(order.price, order.side, round.price))) return false;
+    return had_lots(order, *round.stood) && !met_at_start(order, round);
 }
 
-bool Machine::start_jumped(Round& round) {
+// The way to a single trade has come past the start of a trail. The trail itself looks behind the orders of that trade,
+// but the closes of its lots wake here, so they have their turn among these orders. Behind a limit that is reached
+// nobody wakes, and the trail has no stop to trade there either.
+bool Machine::wake_at_starts(const Round& round) {
+    bool woken = false;
+    for (auto slot = first_due(round.price); slot < orders().size(); slot = due_from(slot + 1, round.price)) {
+        auto& o = state_.orders[slot];
+        if (o.price.kind != Price::Trail || o.armed || !o.close || !o.has_side() || !round.over_start(*this, o))
+            continue;
+        if (limit_closes()) put_to_sleep(o);
+        else woken |= wake_closes(*o.close, round.passage(), o.began);
+    }
+    stops_to_back();
+    return woken;
+}
+
+bool Machine::had_lots(const Order& order, std::uint64_t stood) const {
+    if (!order.close) return true; // it names units, and waits for no lot
+    bool had = false;
+    each_lot(*order.close, [&](std::size_t, const Lot& lot) {
+        had = lot.arrival <= stood;
+        return false; // the first one is the oldest
+    });
+    return had;
+}
+
+// The start of the trail lies between the last price and this one, and so does its stop there. A price
+// on the tick of the start has come no farther, and one that sleeps has no stop.
+bool Machine::met_at_start(const Order& order, const Round& round) const {
+    if (!round.stood || !round.jumps() || order.armed || order.price.kind != Price::Trail
+        || order.terms.from == From::Asleep || order.terms.as_sent || sees_opening(order.terms)) return false;
+    return round.over_start(*this, order) && had_lots(order, *round.stood)
+        && started(order, order.price.level).working_price().reached(order.side, start_tick(order), market_.tick);
+}
+
+bool Machine::start_behind(Round& round) {
     bool started = false;
+    std::optional<double> start; // the one at which the price here stands
     for (auto slot = first_due(round.price); slot < orders().size(); slot = due_from(slot + 1, round.price)) {
         const auto& order = orders()[slot];
-        if (!order.has_side() || !order.price.reached(order.side, round.price, market_.tick) || !jumped(order, round)
-            || order.place <= round.after || !round.eligible(order, *round.admitted) || sent_since(order, round))
-            continue;
-        begin_trail(slot, round.chart);
+        if (!order.has_side() || !order.price.reached(order.side, round.price, market_.tick)
+            || !starts_behind(order, round) || order.place <= round.after
+            || !round.eligible(order, *round.admitted) || sent_since(order, round)) continue;
+        begin_trail(slot, round.chart, &round);
         started = true;
+        if (order.start_ahead && at_its_start(order)) start = start_tick(order);
     }
+    // Every running trail sees that tick in the same look (comes_to_start()).
+    if (start) show(*start);
     return started;
 }
 
-// The trail keeps its place. The report has the price that it has reached and its best one, which
-// can be from before and gives it its first stop.
-void Machine::begin_trail(std::size_t slot, double price) {
+// The report has the price that the trail has reached and its best one, which can be from before and
+// gives it its first stop. That stop comes with its order at the call, and in the round that has
+// brought the order. Later on it is one that has just come into being. Behind a limit that has been
+// reached no close gets one any more. A trail that has started on the way here, or that a fill has armed
+// here, had its order by then.
+void Machine::begin_trail(std::size_t slot, double price, const Round* round) {
     auto& order = state_.orders[slot];
+    const bool at_call = !round;
+    const bool late = order.close && limit_closes() && !sees_opening(order.terms)
+        && !(round_ && met_at_start(order, *round_));
+    // The way to a single trade has been at the start already, and the account has looked there (Run::pass_starts).
+    // A trail that a fill has armed at this trade has yet to see its start.
+    const bool passed = round && round->jumps() && round->over_start(*this, order) && !sees_opening(order.terms);
+    if (round_) name_price(order, *round_);
     const double reached = reached_start(order, price);
-    const double best = first_best(order, reached);
+    const double best = first_best(order, reached, at_call);
     if (money_)
         money_->activated(order.terms, order.place, {order.price, 0, best}, reached, order.side, order.steps, 0);
     trail_from(order, best);
+    if (halts_at_starts && std::isfinite(order.sent.level)) order.start_ahead = !passed; // until comes_to_start()
     trails_.add(order.place, slot);
+    if (!at_call && !(round_ && order.place > round_->through)) stop_moves(order);
+    if (late) put_to_sleep(order);
+    else if (order.close) wake_closes(*order.close, round_ ? round_->passage() : Passage::Jump, order.began);
     changed_prices();
 }
 
@@ -5720,8 +6826,46 @@ bool Machine::arm_limit(Order& order, double price) {
     // The stop consumed the jump. The limit works from this point.
     order.first_leg = Passage::Continuous;
     const auto old = std::exchange(order.place, ++state_.tail);
+    tickets_moved();
     requeued(old, order.place);
     return true;
+}
+
+// The first order that crosses in a place has reached its level as it was written, and that is the price there.
+void Machine::name_price(const Order& order, const Round& round) {
+    if (way.crossed == round.price || !round.crosses(*this, order)) return;
+    way.crossed = round.price;
+    way.level = level_counts().wrapped(order.sent.level, order.price.reached_above(order.side));
+}
+
+// Where the way crosses a stop, it stands at the raw price from which the stop counts. The limit behind it asks the
+// price of that place: the level of the stop itself, or of an order that has crossed there before and has reached
+// this stop, too. If the limit is good at that price, it has its turn here as well.
+double Machine::limit_at_stop(const Order& order, const Round& round) const {
+    const auto& due = order.price;
+    if (!round.crosses(*this, order)) return due.limit;
+    const bool above = due.reached_above(order.side);
+    const bool shared = way.crossed == round.price
+        && native_matching::in_region(way.level, due.level, /*le=*/!above);
+    const double here = shared ? way.level : level_counts().wrapped(order.sent.level, above);
+    if (!native_matching::in_region(here, due.limit, /*le=*/above)) return due.limit;
+    return above ? std::max(due.limit, due.level) : std::min(due.limit, due.level);
+}
+
+void Machine::meet_stop(Order& order, Round& round) {
+    const double limit = limit_at_stop(order, round);
+    name_price(order, round);
+    arm_limit(order, round.price);
+    round.at_stops |= std::exchange(order.price.limit, limit) != limit;
+}
+
+// A limit that has met its stop in this round and still waits behind it counts by itself from there on.
+void Machine::limits_wait(const Round& round) {
+    for (auto& order : state_.orders) {
+        if (order.price.kind != Price::StopLimit || !order.has_side() || order.place <= round.through) continue;
+        const double own = counts_from(order.sent, order.side, order.terms, order.close.has_value()).limit;
+        if (std::exchange(order.price.limit, own) != own) changed_prices();
+    }
 }
 
 std::size_t Machine::rounds(Round& round, Fills& fills, const AtTurn& receive, const Eligible& eligible) {
@@ -5735,25 +6879,43 @@ std::size_t Machine::rounds(Round& round, Fills& fills, const AtTurn& receive, c
         ~On() { round = before; }
     } on{round_, std::exchange(round_, &round)};
     round.outer = on.before;
+    const auto over = [&](std::size_t first) {
+        // What was called in a round within another one waits for the orders of that one, too.
+        if (auto* const outer = on.before) outer->owe(std::exchange(round.owed, Round::Owed::None));
+        if (!std::exchange(round.called, false)) return first;
+        if (auto* const outer = on.before) {
+            outer->called = true;
+            for (const auto& order : round.replaced) outer->replaced.push_back(order);
+            for (const auto place : round.corrected) outer->corrected.push_back(place);
+        } else {
+            calls_come();
+            round.owed = Round::Owed::None; // what the limit on entries takes away there has put no exit to sleep
+        }
+        round.replaced.clear();
+        round.corrected.clear();
+        return first;
+    };
     for (;;) {
         std::optional<std::uint64_t> traded;
         if (!state_.at_market.empty() && !round.inside()) {
             // The turn of a short row has one place, and the round around this one may have it.
             // Beside the account's order every order needs a whole row.
             if (on.before || !round.later.empty()) write_out();
-            else traded = trade_rows(round, fills, receive, eligible);
+            else trade_rows(round, fills, receive, eligible, traded);
         }
-        if (orders().empty() && !exits_ && round.later.empty()) return lots().size();
+        if (orders().empty() && !exits_ && round.later.empty()) return over(lots().size());
         const auto first = trade_batches(round, fills, receive, eligible, traded);
-        if (state_.at_market.empty() || round.inside()) return first;
+        if (std::exchange(round.at_stops, false)) limits_wait(round);
+        if (!state_.at_market.empty() && !round.inside()) continue;
+        if (on.before || round.owed == Round::Owed::None || !late_look()) return over(first);
     }
 }
 
 // An order in a short row stands alone in its batch, and as long as it waits nothing of another
 // kind does. So the next to trade is the first row that is due, with no list, index or batch to
 // look at. That goes on until none is due, or until something else stands.
-std::optional<std::uint64_t> Machine::trade_rows(Round& round, Fills& fills, const AtTurn& receive,
-                                                 const Eligible& eligible) {
+void Machine::trade_rows(Round& round, Fills& fills, const AtTurn& receive, const Eligible& eligible,
+                         std::optional<std::uint64_t>& traded) {
     const auto alone = [&] { return orders().empty() && !exits_; };
     auto& rows = state_.at_market;
     auto& due = market_turn_;
@@ -5786,16 +6948,18 @@ std::optional<std::uint64_t> Machine::trade_rows(Round& round, Fills& fills, con
             receive(order, round.price, *price, std::cref(takes), Take(turn), 0);
         }
         // An exit, the rest of this order or one sent in the middle of its turn.
-        if (!alone()) return batch;
+        if (!alone()) {
+            traded = batch;
+            return;
+        }
         batch_ended(batch);
-        if (!alone()) break;
+        if (!alone()) return;
         slot = 0; // whoever has heard of it can have cancelled or replaced any of them
     }
-    return {};
 }
 
 std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& receive, const Eligible& eligible,
-                                   std::optional<std::uint64_t> traded) {
+                                   const std::optional<std::uint64_t>& traded) {
     const auto ready = [&](const Order& order) {
         return !order.margin && order.place > round.after && round.eligible(order, eligible)
             && !sent_since(order, round);
@@ -5808,8 +6972,8 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         const auto due = order.working_price();
         if (!due.reached(order.side, round.price, market_.tick) || !round.reached(*this, order, due, rides_best(order)))
             return false;
-        const bool waits = jumped(order, round); // for the look behind the orders here
-        round.jumps |= waits;
+        const bool waits = starts_behind(order, round);
+        round.starts |= waits;
         return !waits;
     };
     const auto is_due = [&](const Order& order) { return reaches(order) && ready(order); };
@@ -5821,7 +6985,9 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     const auto turn_of = [&](const Order& o) {
         return priority(o, round.number(o), point_rank(o.working_price().kind, o.side));
     };
+    round.two_send = sends_in() != 0;
     std::uint64_t batch = 0; // The one that has the turn. The others wait for theirs.
+    const auto has_turn = [&](const Instruction& terms) { return round.batch_of(terms) == batch; };
     bool others = false; // An exit of another batch stands, or an order where it can trade.
     // The order that gave its batch the turn. While the book stands as it did
     // then, it needs no second look, and if it stands alone nobody else needs one.
@@ -5850,8 +7016,11 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
             if (slot != due) return false;
             due = due_from(slot + 1, round.price);
             count_work(&order_action::TradeWork::queue_rows);
-            if (o.terms.batch != batch || (closes && !o.closes_at_price()) || to_start(o)
-                || o.working_price().kind == Price::Limit || !(seen(o) || is_due(o))) return false;
+            const bool starts = to_start(o);
+            if (!has_turn(o.terms) || (closes && !o.closes_at_price())
+                || (starts ? !met_at_start(o, round) : o.working_price().kind == Price::Limit)
+                || !(seen(o) || is_due(o))) return false;
+            if (starts) begin_trail(slot, o.price.level, &round); // on the way here, where its stop was met
             removing(o);
             // A member still, but it waits for its turn elsewhere.
             if (o.team) members_[{o.team, o.joined}].row = std::string::npos;
@@ -5865,7 +7034,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         for (std::size_t i = first; i < lots().size(); ++i) {
             for (const auto& x : lots()[i].exits) {
                 count_work(&order_action::TradeWork::exit_rows);
-                if (x.terms.batch != batch) others = true;
+                if (!has_turn(x.terms)) others = true;
                 else collect(lots()[i], x, round, false, eligible);
             }
         }
@@ -5915,7 +7084,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
             const auto& lot = lots()[i];
             for (const auto& x : lot.exits) {
                 count_work(&order_action::TradeWork::exit_rows);
-                if (x.terms.batch != batch) {
+                if (!has_turn(x.terms)) {
                     limits.others = true;
                     continue;
                 }
@@ -5958,7 +7127,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         std::size_t nth = 0;
         for (const auto& lot : lots())
             for (const auto& x : lot.exits)
-                if (x.terms.batch == batch)
+                if (has_turn(x.terms))
                     due_prices(lot, x, round, of_limits, eligible, [&](const Working&, const Order& order) {
                         const Due due{turn_of(order), nth++, lot.arrival, x.number};
                         if (!first || due < *first) first = due;
@@ -5968,7 +7137,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     };
     // The price comes first: a stop beyond it is not asked for its birth.
     const auto meets_stop = [&](const Order& o) {
-        return o.terms.batch == batch && o.price.kind == Price::StopLimit && !o.armed && o.has_side()
+        return has_turn(o.terms) && o.price.kind == Price::StopLimit && !o.armed && o.has_side()
             && o.price.reached(o.side, round.price, market_.tick) && round.reached(*this, o, o.price) && ready(o);
     };
     // Trails look behind the fills of a price. One that has come to its start and whose stop this
@@ -5982,9 +7151,9 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         for (auto slot = first_due(round.price); slot < orders().size(); slot = due_from(slot + 1, round.price)) {
             count_work(&order_action::TradeWork::queue_rows);
             auto& o = state_.orders[slot];
-            if (to_start(o) && o.terms.batch == batch && is_due(o)) {
+            if (to_start(o) && has_turn(o.terms) && is_due(o) && !met_at_start(o, round)) {
                 if (starts_last(o)) last = true;
-                else begin_trail(slot, round.chart);
+                else begin_trail(slot, round.chart, &round);
             }
             if (!meets_stop(o)) continue;
             // All whose stops are reached here become limits at the back of the queue together, the
@@ -5996,7 +7165,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
                       [&](const Order* a, const Order* b) { return turn_of(*a) < turn_of(*b); });
             for (auto* next : met) {
                 const auto old = next->place;
-                arm_limit(*next, round.price);
+                meet_stop(*next, round);
                 round.moved(old, next->place);
                 const double here = next->terms.as_sent ? round.chart : round.price;
                 if (money_)
@@ -6009,9 +7178,23 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         for (auto slot = first_due(round.price); slot < orders().size(); slot = due_from(slot + 1, round.price)) {
             count_work(&order_action::TradeWork::queue_rows);
             const auto& o = orders()[slot];
-            if (to_start(o) && o.terms.batch == batch && is_due(o)) begin_trail(slot, round.chart);
+            if (to_start(o) && has_turn(o.terms) && is_due(o)) begin_trail(slot, round.chart, &round);
         }
         collect_orders(false);
+    };
+    // Which orders of another one stand between the batches of the calculations here (Round::batch_of)? A fill can
+    // bring one or take one away, so each question for the next turn asks this again.
+    const auto ask_others = [&] {
+        if (!round.two_send) return;
+        index_orders();
+        round.others_due.clear();
+        for (auto slot = first_due(round.price); slot < orders().size(); slot = due_from(slot + 1, round.price)) {
+            count_work(&order_action::TradeWork::queue_rows);
+            const auto& o = orders()[slot];
+            if (o.terms.key.number() && can_trade(o, is_due)) round.others_due.push_back(o.terms.batch);
+        }
+        std::sort(round.others_due.begin(), round.others_due.end());
+        limits.walked.reset(); // a batch of the same count can hold other exits now
     };
     struct Next {
         std::uint64_t batch;
@@ -6030,21 +7213,22 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
             return markets ? std::make_tuple(next.rank, next.batch, std::uint64_t{0})
                            : std::make_tuple(next.batch, std::uint64_t{next.priced}, next.rank);
         };
+        // Are they in order again? The one that stands behind a later batch is mostly among the
+        // last that came, so a look from the back soon meets it.
         auto& in_order = standing_.ascending;
-        const bool sorted = in_order;
-        // Else go through all of them, which says whether they are in order now.
-        if (!sorted && slot < orders().size()) {
-            slot = 0;
-            in_order = true;
+        if (!in_order && slot < orders().size()) {
+            auto behind = orders().size() - 1;
+            for (; behind && orders()[behind - 1].terms.batch <= orders()[behind].terms.batch; --behind)
+                count_work(&order_action::TradeWork::queue_rows);
+            in_order = !behind;
         }
-        for (; slot < orders().size(); slot = sorted ? due_from(slot + 1, round.price) : slot + 1) {
+        for (; slot < orders().size(); slot = due_from(slot + 1, round.price)) {
             count_work(&order_action::TradeWork::queue_rows);
             const auto& o = orders()[slot];
-            const auto own = o.terms.batch;
-            in_order &= !slot || orders()[slot - 1].terms.batch <= own;
+            const auto own = round.batch_of(o.terms);
             const bool priced = o.price.kind != Price::Market;
             if (!markets && best && own > best->batch) {
-                if (sorted) break;
+                if (in_order) break;
                 continue;
             }
             if (markets && priced) continue;
@@ -6054,18 +7238,20 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         if (markets || !exits_) return best;
         for (const auto& lot : lots()) {
             for (const auto& x : lot.exits) {
-                if (best && x.terms.batch >= best->batch) continue;
+                const auto own = round.batch_of(x.terms);
+                if (best && own >= best->batch) continue;
                 due_prices(lot, x, round, std::nullopt, eligible, [&](const Working&, const Order&) {
-                    best = Next{x.terms.batch, true, 0, 0};
+                    best = Next{own, true, 0, 0};
                 });
             }
         }
         return best;
     };
     // Has nobody else anything of its batch, and this order nothing to arm or start? As
-    // long as no batch lies behind a later one, its neighbours in the queue tell.
+    // long as no batch lies behind a later one, its neighbours in the queue tell. Where two
+    // send, others of its batch can stand farther away.
     const auto alone = [&](std::size_t slot) {
-        if (exits_ || !standing_.ascending) return false;
+        if (exits_ || !standing_.ascending || round.two_send) return false;
         const auto& o = orders()[slot];
         const auto beside = [&](std::size_t other) {
             return other < orders().size() && orders()[other].terms.batch == o.terms.batch;
@@ -6077,6 +7263,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     // orders go by their ranks.
     const auto next_batch = [&]() -> std::optional<std::uint64_t> {
         index_orders();
+        ask_others();
         auto slot = first_due(round.price);
         assert(!standing_.ascending
                || std::is_sorted(orders().begin(), orders().end(), [](const Order& a, const Order& b) {
@@ -6105,12 +7292,12 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         const auto next = next_batch();
         if (calls.empty()) return next;
         // They have no numbers, so they come before the market orders that have one.
-        const auto own = calls.front().order.terms.batch;
+        const auto own = round.batch_of(calls.front().order.terms);
         if (next && *next < own && !(found.place && round.number(orders()[found.slot]))) return next;
         // The others of their batch are collected beside them.
         found = {};
         const auto end = std::find_if(calls.begin(), calls.end(),
-                                      [&](const Queued& row) { return row.order.terms.batch != own; });
+                                      [&](const Queued& row) { return round.batch_of(row.order.terms) != own; });
         later.insert(later.end(), std::make_move_iterator(calls.begin()), std::make_move_iterator(end));
         calls.erase(calls.begin(), end);
         return own;
@@ -6136,12 +7323,13 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         return 0;
     }
     if (traded) {
-        batch = *traded;
+        batch = round.other_batch(*traded);
         bind_closes(round, batch);
         arm();
         if (closes_) collect_orders(true);
     } else {
         bind_closes(round);
+        ask_others();
         // The account's orders have left the queue already, and each goes with its batch: that of an
         // older one comes first. Batch 0 also begins where no order names a batch or a number.
         if (!later.empty()) {
@@ -6229,7 +7417,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
             auto least = queue.size();
             for (auto i = first_due(round.price); i < queue.size(); i = due_from(i + 1, round.price)) {
                 count_work(&order_action::TradeWork::queue_rows);
-                if (queue[i].terms.batch != batch) others = true;
+                if (!has_turn(queue[i].terms)) others = true;
                 else if (!to_start(queue[i]) && is_due(queue[i])
                          && (least == queue.size() || turn_of(queue[i]) < turn_of(queue[least]))) least = i;
             }
@@ -6304,23 +7492,55 @@ bool Machine::keeps_nothing(const Order& call) const {
 // Ask the queue, not the book: a cancellation resets the book while a close
 // still waits, and a close put to sleep stays played but does not trade.
 Steps Machine::position_at_turn(const Order& order) const {
+    Steps position = held();
+    // An entry or a close that was called in the middle of a round follows the lots until its turn. So it has the
+    // size for the lots as they are now, behind what was called there before it.
+    const bool here = (order.close || order.close.enters()) && called_here(order.place);
+    const auto counts = [&](Ticket place) { return !here || called_here(place); };
+    if (round_) {
+        // What a round has collected trades ahead of all that stands in the queue: the purchases first, and
+        // behind the others of its side what has come since this pass began.
+        const auto each = [&](const auto& use) {
+            for (const auto* list : {&round_->turn, &round_->later})
+                for (const auto& row : *list)
+                    if (row.waits() && !row.order.margin && counts(row.order.place)) use(row, list == &round_->later);
+        };
+        const Queued* found = nullptr;
+        bool since = false;
+        each([&](const Queued& row, bool later) {
+            if (&row.order != &order) return;
+            found = &row;
+            since = later;
+        });
+        const auto ahead = [&](const Queued& row, bool later) {
+            if (row.first != found->first) return row.first;
+            if (later != since) return since;
+            return later ? priority(row.order, row.number, row.rank)
+                               < priority(found->order, found->number, found->rank)
+                         : &row < found;
+        };
+        each([&](const Queued& row, bool later) {
+            if (&row != found && (!found || ahead(row, later))) position += row.order.change();
+        });
+        if (found) return position;
+    }
     const auto turn = [](Side side, Ticket place) {
         return std::make_pair(point_rank(Price::Market, side), place);
     };
     const auto own = turn(order.side, order.place);
-    Steps position = held();
+    const auto before = [&](Side side, Ticket place) { return turn(side, place) < own && counts(place); };
     for (const auto& other : orders())
-        if (!other.margin && other.price.kind == Price::Market && turn(other.side, other.place) < own)
+        if (!other.margin && other.price.kind == Price::Market && before(other.side, other.place))
             position += other.change();
     for (const auto& other : state_.at_market)
-        if (turn(other.side, other.place) < own) position += along(other.side, other.steps);
+        if (before(other.side, other.place)) position += along(other.side, other.steps);
     if (!exits_) return position;
     for (const auto& lot : lots()) {
         const auto side = exit_side(lot);
         for (const auto& x : lot.exits) {
-            if (x.asleep || is_account_call(x.terms)) continue;
+            if (x.asleep || is_account_call(x.terms) || (round_ && round_->collected.count(x.number))) continue;
             for (const auto& p : x.work)
-                if (p.kind == Price::Market && turn(side, p.place) < own) position += sign(side) * p.steps;
+                if (p.kind == Price::Market && before(side, p.place)) position += sign(side) * p.steps;
         }
     }
     return position;

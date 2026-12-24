@@ -8,8 +8,10 @@ Settlement books them once.
 A program trades through its orders: send the order (`submit`), or
 `execute_current` at the present price. No other call books an execution.
 
-A host class can also ask what an execution would do to the present book. These
-protected methods of `BacktestEngine` place no order and change no account.
+A host class can also ask what an execution would do to the present book:
+`inspect_native_settlement` answers with the units and the fee, and
+`project_native_settlement_v1` with the account as well. These
+protected methods of `NativeStrategyHost` place no order and change no account.
 They take an `execution::Action` and an `execution::Fill` from
 `<pineforge/execution.hpp>`. The values describe immediate effects:
 
@@ -131,7 +133,9 @@ because they open.
 ### In a group
 
 A fill of another order in the group doesn't stop the run either. In a group whose
-effect is `GroupEffect::Reduce` each fill takes its units off every other member,
+effect is `GroupEffect::Reduce` each fill takes its units off every other member.
+With `order_rules.group_ends_other_side` it takes them off the members on its own
+side and ends those on the other. The cut is
 counted in whole units as the book counts: 0.3 less 0.27 leaves 0.03. A member
 whose size comes at its turn keeps the cut until then. When less than one unit is
 left, the member ends. A cut doesn't look at the quantity grid.
@@ -149,12 +153,11 @@ and the spec digest folds the value only when it is present. It works with a
 declared grid as without one. Under it:
 
 - A close that comes within `t` of a boundary, the end of one of its scope's lots,
-  ends at that boundary. If the lot the request ends in would keep at most `t`,
-  it closes whole; if a whole lot leaves a rest above zero and at most `t` and the
-  next member lot is larger than `t`, that lot is not touched; if the next lot is
-  itself at most `t`, it closes whole instead, so dust behind a boundary is taken
-  rather than left (a request exactly at a boundary still ends there, as the exact
-  walk does). The scope's end is a boundary too: a `Reduce` or a crossing
+  ends at that boundary. A lot that would keep at most `t` closes whole. Where the
+  request goes at most `t` past the end of a lot, the next lot isn't touched. Only
+  if that lot is itself at most `t` does it close whole as well, so no dust stays
+  behind the boundary. A request exactly at a boundary ends there, as without a
+  tolerance. The scope's end is a boundary too: a `Reduce` or a crossing
   `Transact` at most `t` past the book closes the book and opens nothing.
 - The start of a lot is no boundary.
 
@@ -216,17 +219,21 @@ apply an execution.
 ## Costs and marked equity
 
 One fee covers the entire execution, including both legs of a reversal.
-Each lot closed or opened takes its proportion by units. No lot receives what
-is left over.
+A fee in percent or per unit is worked out for each lot closed or opened and added
+up. A fee per order, or one named in `Fill::commission_account`, is one sum already.
+The lots share the sum by units, the closes in their order and then the opening, and
+the last of them takes what is left, so the shares add up to it.
 
-The new lot stores its share and original quantity before its entry
-observation. Each later cut and the surviving units take their shares of that
-stored payment in proportion to the original quantity.
+The new lot keeps its share of the fee. Each later cut takes its part of what the
+lot still bears, in proportion to the units that it holds then, and the rest keeps
+what remains.
 Later fee schedule or FX changes do not rewrite a payment already made.
 
-With `NativeRunSpec::ten_digit_money` each of these shares is rounded to ten
-significant digits, independently of the others. So it is in a book whose run
-gives no such value.
+With `NativeRunSpec::ten_digit_money` every share is worked out from the fee and the
+size of the whole execution, for a later cut from those of the opening, and rounded
+to ten significant digits by itself. No lot takes what is left over.
+`inspect_native_settlement` and `project_native_settlement_v1` answer the same way
+when they are asked before the first run.
 
 An explicit `Fill::commission_account` overrides the modeled total and can
 represent a zero-fee waiver or a negative rebate. A nonfinite quote, or a
@@ -281,8 +288,6 @@ what each resulting lot makes at the mark less its paid cost, in roster order. W
 `ten_digit_money` it adds the resulting position's profit from its average price
 instead, the paid costs are one sum, and each closing row takes its share out of it.
 A projection is data: an order sent later trades against the book it meets then.
-Source percent sizing can consume a close-only projection's equity before resolving
-one reversal opening quantity.
 
 ## A script's fill
 

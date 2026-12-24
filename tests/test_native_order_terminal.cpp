@@ -93,7 +93,6 @@ int main() {
     proposal.resolved_price = 104;
     proposal.physical_action = Flatten{};
     proposal.scope = pineforge::execution::Book{};
-    proposal.pre_fill = PositionNonflat{1, Side::Long};
     proposal.inspected_closed_units = 1.0;
     proposal.inspected_opened_units = 0.0;
     proposal.inspected_current_ticket = 6;

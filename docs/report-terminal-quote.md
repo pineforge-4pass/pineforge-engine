@@ -15,11 +15,12 @@ host. It does not register a security feed, change execution bars, or extend the
 run.
 
 `PineStrategyHost::present_report` puts this quote into the report after
-completion. Only synthetic `open_at_end` rows change: exit time,
-price, net PnL, PnL percent, and commission. Their contribution to displayed net
-profit and the final equity point changes correspondingly. The existing report
-pipeline then derives display metrics from those projected rows and equity;
-these metrics are presentation, not stored execution statistics. Entry fields,
+completion. It changes the rows of positions that are still open
+(`open_at_end`): exit time, exit price, profit and profit in percent, less an
+exit fee worked out at the quote. Their `commission` is the entry fee already
+paid and stays. The last point of the equity curve gets the quote's time and
+keeps its amount, which goes by the run's own last price. The net profit stays,
+too: it holds closed trades and the fees paid for open ones. Entry fields,
 quantity, excursions, bar indexes, actual trades, hashes, trace and diagnostic
 counters, and preceding equity points stay unchanged.
 
@@ -61,9 +62,7 @@ reused host until explicitly cleared.
 Runtime fingerprint provenance includes the declared quote's timestamp, close
 and native feed SHA-256, even when inert. ON and OFF fingerprints differ, as do
 quotes differing in any of those three values; undeclared fingerprints retain
-their old shape. Displayed net profit is summed from the projected rows in
-report order, bit-equal to `metrics.all.net_profit`; last equity is initial
-capital plus that sum.
+their old shape.
 
 ## Presentation fields and known limits
 
@@ -72,10 +71,9 @@ fills, book and state remain byte-identical.
 
 | Group | Fields allowed to change |
 |---|---|
-| Synthetic `open_at_end` row | `exit_time`, tick-rounded `exit_price`, `pnl`, `pnl_pct`, `commission` |
-| Report / final equity point | `net_profit`; final `time_ms` and `equity` |
-| `metrics.all` and the open lot's side | Net/gross profit or loss and percentages, profit factor, average trade/win/loss and percentages, win/loss ratio, largest win/loss and percentages, commission, expectancy; counts, profitable percentage and streaks only on a PnL sign flip |
-| `metrics.equity` | Monthly/bar Sharpe and Sortino, CAGR and Calmar. Drawdown and run-up percentages stay fixed because both use the amounts and bases saved during execution. |
+| Synthetic `open_at_end` row | `exit_time`, tick-rounded `exit_price`, `pnl`, `pnl_pct` |
+| Final equity point | `time_ms` |
+| `metrics.equity` | Monthly/bar Sharpe and Sortino, CAGR and Calmar, through the final point's time. Drawdown and run-up percentages stay fixed because both use the amounts and bases saved during execution. |
 
 Account run-up and drawdown keep the execution path's result.
 The projected row retains its old `max_runup`, `max_drawdown` and

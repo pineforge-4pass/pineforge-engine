@@ -165,7 +165,8 @@ void source::PineStrategyHost::feed_aux_security_finer_for_chart_bar(int chart_i
         request.stepped = false;
         if (!request.served) continue;
         release_held_request_rows(state);
-        begin_request_slice(state, state.aggregator.bucket_open_ms(bars[begin].timestamp),
+        site.chart_row_ms = bars[begin].timestamp;  // of this feed
+        begin_request_slice(state, slice_opening(state, bars[begin].timestamp),
                             scheduler_.current_script_bar()->timestamp);
         request.rest = RequestInputs::Rest::ask;
     }

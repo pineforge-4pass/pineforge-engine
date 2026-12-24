@@ -128,7 +128,7 @@ MS_PER_YEAR = 365.25 * 86400.0 * 1000.0
 # which fires before report_free.
 # --------------------------------------------------------------------------
 
-_CAP_RE = re.compile(r"initial_capital_\s*=\s*([0-9][0-9eE+.\-]*)\s*;")
+_CAP_RE = re.compile(r"\bcfg\.initial_capital\s*=\s*([0-9][0-9eE+.\-]*)\s*;")
 
 
 def declared_initial_capital(strategy_dir: Path, default: float = 1_000_000.0) -> float:

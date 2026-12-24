@@ -1,6 +1,6 @@
 // A short lot is held, and in one bar the script enters long, enters short and closes both
-// names. A recording on TradingView holds that four times, once a day on BINANCE:ETHUSDT.P at
-// 15 minutes, 2025-06-02 to 2025-06-05, the full range covered: three times the position ends
+// names. A recording on TradingView holds that four times, once a day at 15 minutes,
+// 2025-06-02 to 2025-06-05, the full range covered: three times the position ends
 // flat, once a part of the short stays open and a later close of "Short" takes it. The run books
 // the recording's 13 rows one for one.
 #include <pineforge/bar.hpp>

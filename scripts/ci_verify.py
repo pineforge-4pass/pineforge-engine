@@ -618,7 +618,8 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 #   `line.get_price requires xloc.bar_index`: the message has other words
 #   `matrix.add_col on empty matrix: use add_row first`: the message is gone
 #   `ta.pivot_point_levels`: only a source comment still names it
-ADR_RULED_IDENTIFIERS_MIN = 193
+# 192 identifiers: `barstate_islast_` belongs to the script's host, not to the kernel.
+ADR_RULED_IDENTIFIERS_MIN = 192
 # 60: ADR-0001 lists three more ruled texts.
 # 64: ADR-0001 lists `matrix.inv`, `matrix.eigenvalues`, `matrix.rank`, `matrix.sort` for their stops.
 # Expectation corrected: 64 -> 68, because ADR-0001 also lists `matrix.eigenvectors`, `matrix.mult`, `matrix.diff` and `matrix.sum`.

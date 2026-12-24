@@ -3,6 +3,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/detail/script_store.hpp>
+#include <pineforge/map.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -43,6 +44,7 @@ public:
     }
     void on_source_bar(const Bar& bar) override {
         run_store = detail::ScratchRun::current();
+        if (loops) return make_maps();
         strategy_entry(bar_index_ % 2 ? "right" : "left", bar_index_ % 2 == 0);
         trace("value", bar.close);
         if (trades_.size() > TradeLedger::kResidentRows) {
@@ -52,6 +54,18 @@ public:
             if (held > fixed) ledger_peak = std::max(ledger_peak, held - fixed);
         }
     }
+    // A script whose loop makes a new map in every pass.
+    void make_maps() {
+        PineMap<int, double> map;
+        for (int pass = 0; pass < 1000; ++pass) {
+            map = PineMap<int, double>::new_();
+            for (int key = 0; key < 20; ++key) map.put(key, pass + key);
+            require(map.get(19) == pass + 19, "a new map lost a value");
+        }
+        script_pages = detail::map_current_store()->store->stats().pages_spilled;
+    }
+    bool loops = false;
+    std::uint64_t script_pages = std::numeric_limits<std::uint64_t>::max();
     std::size_t ledger_peak = 0;
     std::shared_ptr<detail::ScratchRun> run_store;
 };
@@ -118,7 +132,6 @@ std::vector<Share> shares() {
         {S::instruments, n.feed_window_bytes},
         {S::sites, n.site_window_bytes},
         {S::delivery, n.delivery_window_bytes},
-        {S::callers, n.caller_window_runs * Memory::caller_bytes, 2 * Memory::caller_bytes},
         {S::days, n.calendar_window_bytes},
         {S::notes, l.note_window_bytes},
         {S::definitions, l.order_window_bytes},
@@ -185,6 +198,19 @@ void check_split(std::uint64_t floor) {
             require(memory.limit(S::history) == CacheDefaults::default_history_owner_bytes,
                     "history at 64 MiB=" + std::to_string(memory.limit(S::history)));
     }
+}
+
+// What a loop keeps in small maps fits into the script's share of a usual total, so not one
+// page of the script's file is written.
+void check_small_maps(std::uint64_t floor) {
+    Example engine;
+    engine.loops = true;
+    constexpr std::uint64_t usual = 48 * 1024 * 1024; // what `auto` gives the stores above their least
+    require(engine.set(floor + usual) == 0, "NOT COMPARED refused total for the maps");
+    const std::vector<Bar> bar{{80, 81, 79, 80, 10, 1704067200000LL}};
+    const Result result(engine, bar);
+    require(engine.script_pages == 0, "a loop over small maps wrote " +
+            std::to_string(engine.script_pages) + " pages of the script's file");
 }
 
 // Compare floating point fields as bytes (including NaNs), never structure
@@ -265,6 +291,7 @@ int main() try {
     require(small.set(64 * 1024 * 1024, larger) == 0 &&
             small.cache_policy_config().receipt_tail_pages.capacity_bytes == larger, "larger override resized");
     check_split(floor);
+    check_small_maps(floor);
     // expectation corrected: more than the default -> the default, because of the decision
     // for the release after 2.0.0: "A total limit never gives a store more than its default
     // size; who wants a larger store sets that store alone."

@@ -70,7 +70,9 @@ PF_SAVED(order_machine::BookLot, id, steps, lot, below);
 PF_SAVED(order_machine::Order::Target, kind_, scope_);
 PF_SAVED(order_machine::Order, terms, side, steps, price, close, place, armed, margin, team, first_leg, no_side,
          lowered, sent, seed, joined);
+PF_SAVED_NOT(order_machine::Order, start_ahead, "only the run of a program has it, and none of these is saved");
 PF_SAVED_NOT(order_machine::Order, looked, "only spares a look for its group");
+PF_SAVED_NOT(order_machine::Order, began, "the run of a script never reads it, and none of a program is saved");
 PF_SAVED_BY_HAND(order_machine::OrderQueue, rows_, list_, size_);
 using ListOfLots = detail::RowList<order_machine::Lot, detail::Live<order_machine::Lot>>;
 PF_SAVED_BY_HAND(ListOfLots, rows_);
@@ -92,6 +94,7 @@ PF_SAVED_NOT(IndexOfKeys, size_, "counted as the rows come in");
 PF_SAVED_NOT(IndexOfKeys, deleted_, "places of rows that have left");
 using IndexOfNumbers = order_machine::storage::Index<std::uint64_t>;
 PF_SAVED(IndexOfNumbers, slots_);
+PF_SAVED(order_machine::Groups, table_, kind_, number_, alone_);
 using IndexOfTexts = order_machine::storage::Index<order_machine::storage::Text>;
 PF_SAVED(IndexOfTexts, slots_);
 PF_NEVER_SAVED(order_machine::storage::SavedName, "a name as its table keeps it; the name itself is saved");
@@ -108,6 +111,8 @@ PF_SAVED(order_machine::State, lots, orders, at_market, book, cover, seen, tail,
 PF_SAVED_NOT(order_machine::State, seen_at, "worked out from seen and name_places");
 
 PF_SAVED(order_machine::Machine::Way, to, falls, halted, crossed, level);
+PF_SAVED_NONE(order_machine::Machine::Way, "only the run of a program has them, and none of these is saved", start,
+              woken);
 PF_SAVED(order_machine::Machine::Common, row, lot, count);
 PF_SAVED(order_machine::Machine, before_calculation_, newest_call, way, common_, names_, members_);
 PF_SAVED_BY_HAND(order_machine::Machine, match_, output_, book_revision_, pushes_, state_);
@@ -126,6 +131,7 @@ PF_SAVED_NOT(order_machine::Machine, indexed_, "worked out from the lots");
 PF_SAVED_NOT(order_machine::Machine, arrivals_, "counted as the lots come back");
 PF_SAVED_NOT(order_machine::Machine, shown_, "only a program shows its trails the prices of a way");
 PF_SAVED_NOT(order_machine::Machine, trails_, "worked out from the orders");
+PF_SAVED_NOT(order_machine::Machine, sleeps_, "worked out from the orders");
 PF_SAVED_NOT(order_machine::Machine, due_looks_, "the first look behind a load asks every lot that has an exit");
 PF_SAVED_NOT(order_machine::Machine, lots_by_name_, "a table that is made when a name is asked for");
 PF_SAVED_NOT(order_machine::Machine, calls_by_name_, "a table that is made when a name is asked for");
@@ -135,17 +141,23 @@ PF_SAVED_NOT(order_machine::Machine, keys_asked_, "says when it is worth to make
 PF_SAVED_NOT(order_machine::Machine, found_, "a guess where a search begins");
 PF_SAVED_NOT(order_machine::Machine, standing_, "the prices between which nothing happens, worked out from the book");
 PF_SAVED_NOT(order_machine::Machine, known_, "only spares a look at exits that stand; the next call looks again");
+PF_SAVED_NOT(order_machine::Machine, named_, "only spares putting the lots in order; the next call puts them there again");
 PF_SAVED_NOT(order_machine::Machine, settled_, "only spares a look at lots that need nothing; the next one looks again");
 PF_SAVED_NOT(order_machine::Machine, order_revision_, "counts changes, so that an answer can be kept");
 PF_SAVED_NOT(order_machine::Machine, legs_left_, "counts changes, so that an answer can be kept");
+PF_SAVED_NOT(order_machine::Machine, told_, "behind a load every order counts as told");
 PF_SAVED_NOT(order_machine::Machine, losses_, "counts changes, so that an answer can be kept");
 PF_SAVED_NOT(order_machine::Machine, max_unfilled_orders_, "a rule of the run");
 PF_SAVED_NOT(order_machine::Machine, in_place_, "a rule of the run");
+PF_SAVED_NOT(order_machine::Machine, halts_at_starts, "a rule of the run");
 PF_SAVED_NOT(order_machine::Machine, round_, "nothing between two inputs");
 PF_SAVED_NOT(order_machine::Machine, market_turn_, "empty room");
 PF_SAVED_NOT(order_machine::Machine, lists_, "empty room");
 PF_SAVED_NOT(order_machine::Machine, exit_storage_, "empty room");
 PF_SAVED_NOT(order_machine::Machine, place_storage_, "empty room");
+PF_SAVED_NOT(order_machine::Machine, found_storage_, "empty room");
+PF_SAVED_NOT(order_machine::Machine, survivor_storage_, "empty room");
+PF_SAVED_NOT(order_machine::Machine, close_storage_, "empty room");
 PF_SAVED_NOT(order_machine::Machine, trail_rows_, "empty room");
 PF_SAVED_NOT(order_machine::Machine, bands_drawn_, "a count of work that tests read");
 PF_SAVED_NOT(order_machine::Machine, rows_touched_, "a count of work that tests read");
@@ -170,6 +182,7 @@ PF_SAVED_NOT(order_machine::Account, basis_, "added up from the lots");
 PF_SAVED_NOT(order_machine::Account, added_up_, "added up from the lots");
 PF_SAVED_NOT(order_machine::Account, settled_, "nothing between two inputs");
 PF_SAVED_NOT(order_machine::Account, left_, "nothing between two inputs");
+PF_SAVED_NOT(order_machine::Account, fee_left_, "nothing between two inputs");
 
 PF_SAVED(order_machine::LossStreak, previous_close_, count_);
 PF_SAVED(order_machine::Limits::State, day, fills, losses, peak, day_open, stops);

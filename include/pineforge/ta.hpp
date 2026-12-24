@@ -681,7 +681,7 @@ public:
 };
 
 // --- ATR ---
-
+//
 // The average moves with the calls. The true range reads the close one bar
 // back, never that of the last call: skipped bars move it too.
 class ATR {
@@ -807,7 +807,7 @@ public:
 };
 
 // --- WMA (Weighted Moving Average) ---
-
+//
 // The weights go over the last `length` bars. A bar that skipped the call or gave
 // no number shows the last number given, and a call without a number answers na.
 // The first value waits for `length` numbers.
@@ -1293,7 +1293,7 @@ public:
 };
 
 // --- CCI (Commodity Channel Index) ---
-
+//
 // The mean is that of the last `length` numbers, the deviation from it that of
 // the last `length` bars.
 class CCI {
@@ -1620,7 +1620,7 @@ public:
 };
 
 // --- COG (Center of Gravity) ---
-
+//
 // The weights go over the last `length` bars, the sum they are divided by over
 // the last `length` numbers.
 class COG {
@@ -1732,7 +1732,7 @@ public:
 };
 
 // --- TR (True Range as function) ---
-
+//
 // The range reads the close one bar back, never that of the last call. Where
 // there is none, handle_na decides between high - low and na.
 class TR {
@@ -1763,8 +1763,7 @@ public:
 class PercentileWindow {
     std::size_t length_;
     detail::TaSamples history_{detail::ta_share(2, 0)};
-    // Small windows rank in the vector itself. With paged ranks the
-    // vector exists only for callers requesting the entire result.
+    // Small windows rank in the vector, the others in the pages alone.
     std::vector<double> ranked_;
     std::optional<detail::TaSlots<double>> paged_;
     // Undo one interval shift. A missing value can itself be evicted.
@@ -1773,7 +1772,6 @@ class PercentileWindow {
         std::optional<double> evicted;
     } last_;
     void update(double src, bool replace);
-    const std::vector<double>* export_ranked();
 
 public:
     explicit PercentileWindow(int length);
@@ -1801,22 +1799,13 @@ public:
         double linear_interpolation(double percentage) const;
     };
     RankedView push_paged(double src);
-    RankedView repush_paged(double src);
-
-    // The ranked array once `length` values are held, else null.
-    const std::vector<double>* push(double src);
     // The bar's value replaced by `src` (a push when nothing was pushed yet).
-    const std::vector<double>* repush(double src);
+    RankedView repush_paged(double src);
 public:
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         observe_owned_members(out, history_, ranked_, paged_);
     }
 };
-
-// Shared nearest-rank selection for percentile windows. A null ranked window
-// answers na, and a non-null window is already sorted as PercentileWindow
-// maintains it.
-double nearest_rank_of(const std::vector<double>* ranked, double percentage);
 
 // --- PercentileNearestRank ---
 
@@ -2197,12 +2186,12 @@ public:
 // period's high, low and close, na for the levels a type does not define and
 // all na for a missing input; an unknown name answers P alone. Traditional,
 // Fibonacci, Classic and Camarilla are PivotPointLevels' formulas bit for bit.
-// Woodie and DM are a historical approximation kept for source compatibility:
-// this signature carries neither the next period's open, which Woodie's pivot
-// weights (it weights the close, and spaces R3..S4 as Classic does), nor the
-// period's open, which DM compares with the close (it branches on the close
-// meeting the high or the low). The overload below takes both, and
-// ta::PivotPointLevels is the TradingView form.
+// Woodie and DM throw std::invalid_argument: this signature carries neither
+// the next period's open, which Woodie's pivot weights, nor the period's own
+// open, which DM compares with the close. Up to version 1.16.0 both gave an
+// approximation here, which was not the standard formula. The overload below
+// takes both opens and gives every type; ta::PivotPointLevels is the
+// TradingView form.
 std::vector<double> pivot_point_levels(const std::string& method,
                                        double high, double low, double close);
 

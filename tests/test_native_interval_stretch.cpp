@@ -14,7 +14,8 @@
 //
 // How often a run asks its calendar follows from the days and their parts, not
 // from the bars: the numbers are worked out by hand, and twice the bars a day
-// ask no oftener.
+// ask no oftener. So it is where a bar of the chart opens at another time than
+// the hours have it.
 //
 // Source-free: this TU links the generic kernel alone.
 
@@ -288,6 +289,26 @@ struct Listener final : pineforge::NativeStrategyHost {
     }
 };
 
+pineforge::NativeRunSpec spec_of(const char* session, const char* input, const char* chart) {
+    pineforge::NativeRunSpec spec;
+    spec.identity = {"interval-stretch", 1};
+    spec.input_tf = input;
+    spec.script_tf = chart;
+    spec.ticker = "MOCK";
+    spec.tickerid = "TEST:MOCK";
+    spec.type = "stock";
+    spec.currency = "USD";
+    spec.timezone = "UTC";
+    spec.session = session;
+    spec.initial_capital = 100000.0;
+    spec.point_value = 1.0;
+    spec.account_fx = 1.0;
+    spec.price_tick = 0.01;
+    spec.fee_kind = pineforge::NativeFeeKind::CashPerExecution;
+    spec.fee_value = 0.0;
+    return spec;
+}
+
 struct Run {
     const char* session;
     const char* length;
@@ -327,23 +348,9 @@ void a_run_asks_once_a_stretch() {
             if (!at || at->next_input_open_ms <= open) return;
             open = at->next_input_open_ms;
         }
-        pineforge::NativeRunSpec spec;
-        spec.identity = {"interval-stretch", 1};
-        spec.input_tf = spec.script_tf = run.length;
-        spec.ticker = "MOCK";
-        spec.tickerid = "TEST:MOCK";
-        spec.type = "stock";
-        spec.currency = "USD";
-        spec.timezone = "UTC";
-        spec.session = run.session;
-        spec.initial_capital = 100000.0;
-        spec.point_value = 1.0;
-        spec.account_fx = 1.0;
-        spec.price_tick = 0.01;
-        spec.fee_kind = pineforge::NativeFeeKind::CashPerExecution;
-        spec.fee_value = 0.0;
         Listener host;
-        CHECK(host.configure_native(spec).status == pineforge::NativeSetupStatus::Applied);
+        CHECK(host.configure_native(spec_of(run.session, run.length, run.length)).status
+              == pineforge::NativeSetupStatus::Applied);
         host.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(host.last_error().empty());
         CHECK(host.bars == run.bars);
@@ -357,12 +364,68 @@ void a_run_asks_once_a_stretch() {
     }
 }
 
+// A run joins its chart from inputs of a minute and then from inputs of half a minute. A week whose
+// Monday is off opens on Tuesday, and the exchange can stamp its days in the break ahead of their
+// opening. Either way the inputs around such an opening stay in their stretch.
+struct Joined {
+    const char *name, *session, *chart;
+    std::int64_t first;  // the opening of Monday, the 6th of January 2025
+    bool monday_off;     // the 13th
+    bool stamped;        // daily bars of the exchange, an hour ahead of the opening
+    int bars;            // of the chart, up to Friday, the 24th
+};
+
+void a_moved_opening_asks_no_oftener() {
+    constexpr std::int64_t morning = kFrom + 5 * kDay + 9 * kHour + 30 * kMinute;
+    constexpr std::int64_t evening = kFrom + 4 * kDay + 18 * kHour;
+    constexpr std::int64_t until = kFrom + 23 * kDay + 17 * kHour;
+    const Joined runs[] = {{"weeks of whole days", "0930-1600:23456", "1W", morning, false, false, 3},
+                           {"a week that opens on Tuesday", "0930-1600:23456", "1W", morning, true, false, 3},
+                           {"days as the hours have them", "1800-1700:23456", "1D", evening, false, false, 15},
+                           {"days stamped in the break", "1800-1700:23456", "1D", evening, false, true, 15}};
+    for (const Joined& run : runs) {
+        scenario = run.name;
+        std::uint64_t questions[2]{}, past[2]{};
+        for (const bool halves : {false, true}) {
+            const char* const input = halves ? "30S" : "1";
+            const SessionCalendar cal = calendar(run.session, "UTC");
+            std::vector<pineforge::Bar> bars, days;
+            for (std::int64_t open = run.first; open < until;) {
+                if (!run.monday_off || open / kDay != kFrom / kDay + 12)
+                    bars.push_back({100.0, 101.0, 99.0, 100.0, 1.0, open});
+                if (run.stamped && open % kDay == 18 * kHour)
+                    days.push_back({100.0, 101.0, 99.0, 100.0, 1.0, open - kHour});
+                const auto at = interval_containing(cal, tf(input), open);
+                CHECK(at && at->next_input_open_ms > open);
+                if (!at || at->next_input_open_ms <= open) return;
+                open = at->next_input_open_ms;
+            }
+            auto spec = spec_of(run.session, input, run.chart);
+            if (run.monday_off) spec.session_holidays = {20250113};
+            Listener host;
+            CHECK(host.configure_native(spec).status == pineforge::NativeSetupStatus::Applied);
+            CHECK(days.empty() || host.set_native_security_feed("D", days.data(), static_cast<int>(days.size())));
+            host.run(bars.data(), static_cast<int>(bars.size()));
+            CHECK(host.last_error().empty());
+            CHECK(host.bars == run.bars);
+            questions[halves] = pineforge::NativeExecutionConsumerProbe::interval_resolutions(host);
+            past[halves] = pineforge::NativeExecutionConsumerProbe::past_the_clock(host);
+            std::printf("%-30s %6zu inputs %4llu questions, %4llu past the clock\n", scenario.c_str(),
+                        bars.size(), static_cast<unsigned long long>(questions[halves]),
+                        static_cast<unsigned long long>(past[halves]));
+        }
+        CHECK(questions[0] == questions[1]);
+        CHECK(past[0] == past[1]);
+    }
+}
+
 }  // namespace
 
 int main() {
     a_stretch_in_numbers();
     a_rule_zone_has_no_stretch();
     a_run_asks_once_a_stretch();
+    a_moved_opening_asks_no_oftener();
     // As in a run, the zone stays set between the questions.
     const pineforge::tz_util::ZoneRestoreScope as_in_a_run;
     every_bar_of_a_year();

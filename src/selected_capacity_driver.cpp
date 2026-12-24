@@ -208,8 +208,13 @@ bool resolve_primary(DriverResult& result, const SelectedPlanRequest& request,
     try {
         // Every supplied Primary row asks the native calendar, including
         // pretrim rows and the final partial bucket. No timestamp division.
-        input = nc::interval_containing(clock.calendar, clock.input, bar.timestamp, clock.memo);
+        // One of days or longer is read where the plan reads it.
         const bool raw_passthrough = clock.tolerant && clock.passthrough;
+        const std::int64_t at = !clock.tolerant || clock.passthrough || clock.input.is_fixed()
+            ? bar.timestamp
+            : internal::TradingPeriod::row_instant(bar.timestamp, calendar_period_for(clock.input.literal()),
+                                                   clock.calendar.timezone(), clock.calendar.literal());
+        input = nc::interval_containing(clock.calendar, clock.input, at, clock.memo);
         const std::int64_t input_open =
             raw_passthrough || !input ? bar.timestamp : input->open_ms;
         script = nc::chart_for_input(clock.calendar, clock.script, clock.input, input_open, clock.memo);

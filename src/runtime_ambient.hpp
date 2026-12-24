@@ -169,7 +169,7 @@ private:
 
 }  // namespace internal
 
-inline namespace engine_script_run_v23 { class BacktestEngine; }
+inline namespace engine_script_run_v23 { class NativeStrategyHost; }
 
 namespace internal {
 
@@ -177,7 +177,7 @@ namespace internal {
 // The expression can run another engine, so a reader checks that `engine` is
 // its own.
 struct RequestedBar {
-    const BacktestEngine& engine;
+    const NativeStrategyHost& engine;
     int sec_id;                             // -1: a request made while the script runs
     const std::string& timeframe;           // as registered; empty is the chart's
     const TimeframeAggregator& aggregator;  // cuts the request's bars from its rows
@@ -198,7 +198,7 @@ public:
         tl_requested_bar = &bar_;
     }
     template<class State>
-    RequestedBarScope(const BacktestEngine& engine, const State& state, std::int64_t index,
+    RequestedBarScope(const NativeStrategyHost& engine, const State& state, std::int64_t index,
                       std::int64_t open_ms) noexcept
         : RequestedBarScope(RequestedBar{engine, state.sec_id, state.tf, state.aggregator,
                                          index, open_ms}) {}

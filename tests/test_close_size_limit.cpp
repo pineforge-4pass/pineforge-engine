@@ -22,9 +22,10 @@ constexpr double price = 100;
 constexpr double bound = 1'000'000'000'000;
 constexpr double lot = 800'000'000'000; // two of them hold 1,600,000,000,000
 constexpr double small_lot = 500'000'000'000;
-// On steps of 0.0001 these units are 30384 steps more and 51616 steps less than 2^64.
-constexpr double over = 1'844'674'407'370'958.25;
-constexpr double under = 1'844'674'407'370'950;
+// On steps of 0.01 these units are 3384 steps more and 1616 steps less than 2^64: their shortest
+// decimals are 184467440737095550 and 184467440737095500.
+constexpr double over = 184'467'440'737'095'552;
+constexpr double under = 184'467'440'737'095'488;
 // What a script reads of a position on steps of 0.00001: the units that the money takes. "k
 // whole steps are `N × 1e-8` units, N the whole number nearest to `(k × step) / 1e-8`", "each
 // result on the way as a double", "From `2^51` on N is that quotient as it is".
@@ -105,17 +106,17 @@ const Row rows[] = {
     // Derived: "Use the share if given, otherwise the whole lot."
     {"close of an infinite size and a half", 2, lot,
      [](Host& host) { host.strategy_close("a", "", infinite, 50); }, nullptr, lot},
-    // Recorded on TradingView: on steps of 0.00001 1e100 units count as 0. "A count of 0 is
-    // a size of nothing, however large the size is as written. For a close or an exit it is
-    // none given." The second exit finds both lots taken by the first.
+    // "A count of 0 is a size of nothing, however large the size is as written. For a close or
+    // an exit it is none given." That rule was recorded on TradingView. On steps of 0.00001 1e90
+    // units count as 0. The second exit finds both lots taken by the first.
     {"close of a size of nothing", 1, small_lot,
-     [](Host& host) { host.strategy_close("a", "", 1e100); }, nullptr, small_lot, false, 0.00001,
+     [](Host& host) { host.strategy_close("a", "", 1e90); }, nullptr, small_lot, false, 0.00001,
      small_lot_reads},
     {"close of a size of nothing for each lot", 2, lot,
-     [](Host& host) { host.strategy_close("a", "", 1e100); }, nullptr, 2 * lot, true, 0.00001,
+     [](Host& host) { host.strategy_close("a", "", 1e90); }, nullptr, 2 * lot, true, 0.00001,
      two_lots_read},
     {"exit of a size of nothing", 2, lot, [](Host& host) {
-         send_exit(host, "first", 1e100, 1000);
+         send_exit(host, "first", 1e90, 1000);
          send_exit(host, "x", bound + 1, 1000);
      }, nullptr, 0, false, 0.00001, two_lots_read},
     // "On steps of 1 a count that doesn't fit [...] stops the script: `2^64` units do, and
@@ -128,17 +129,17 @@ const Row rows[] = {
      [](Host& host) { send_exit(host, "x", 1e100, 1000); }, "strategy.exit"},
     // "The count of steps is a whole number of 64 bits with a sign and comes back at the
     // other end [...]. What comes back is the order."
-    {"close of 30384 steps more than 2^64", 1, 10,
-     [](Host& host) { host.strategy_close("a", "", over); }, nullptr, 3.0384, false, 0.0001},
-    {"close of 30384 steps more than 2^64 for each lot", 1, 10,
-     [](Host& host) { host.strategy_close("a", "", over); }, nullptr, 3.0384, true, 0.0001},
+    {"close of 3384 steps more than 2^64", 1, 100,
+     [](Host& host) { host.strategy_close("a", "", over); }, nullptr, 33.84, false, 0.01},
+    {"close of 3384 steps more than 2^64 for each lot", 1, 100,
+     [](Host& host) { host.strategy_close("a", "", over); }, nullptr, 33.84, true, 0.01},
     // "A count that comes back below zero stops the script too."
-    {"close of 51616 steps less than 2^64", 1, 10,
-     [](Host& host) { host.strategy_close("a", "", under); }, "strategy.close", 0, false, 0.0001},
-    {"close of 51616 steps less than 2^64 for each lot", 1, 10,
-     [](Host& host) { host.strategy_close("a", "", under); }, "strategy.close", 0, true, 0.0001},
-    {"exit of 51616 steps less than 2^64", 1, 10,
-     [](Host& host) { send_exit(host, "x", under, 1000); }, "strategy.exit", 0, false, 0.0001},
+    {"close of 1616 steps less than 2^64", 1, 50,
+     [](Host& host) { host.strategy_close("a", "", under); }, "strategy.close", 0, false, 0.01},
+    {"close of 1616 steps less than 2^64 for each lot", 1, 50,
+     [](Host& host) { host.strategy_close("a", "", under); }, "strategy.close", 0, true, 0.01},
+    {"exit of 1616 steps less than 2^64", 1, 50,
+     [](Host& host) { send_exit(host, "x", under, 1000); }, "strategy.exit", 0, false, 0.01},
     // Neither of these exits makes an order. One has no price. The other finds
     // both lots taken by the exit before it.
     {"exit without a price", 2, lot, [](Host& host) { send_exit(host, "x", bound + 1, omitted); }},

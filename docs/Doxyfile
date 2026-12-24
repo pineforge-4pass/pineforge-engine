@@ -114,8 +114,11 @@ INPUT                  = groups.dox \
                          ../examples/native \
                          ../src/source \
                          pages/index.md \
+                         pages/lessons.md \
                          pages/getting-started.md \
                          pages/install.md \
+                         pages/mac-without-docker.md \
+                         pages/upgrading-2.0.md \
                          pages/integration-cmake.md \
                          pages/lifecycle.md \
                          pages/fill-model.md \

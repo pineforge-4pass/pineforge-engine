@@ -5,10 +5,12 @@
 #include <string>
 #include <system_error>
 
+#include <pineforge/engine.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/session_time.hpp>
+#include <pineforge/timeframe.hpp>
 
 #if defined(__linux__)
 #include <dlfcn.h>
@@ -610,6 +612,28 @@ static void test_marked_session_clocks() {
     closes("1000-1200U1245-1500:23", "60", 720, 0);
     // The hours that a script hands over have no bar in a break.
     CHECK(is_na(pine_time_close(first + 720 * minute, "60", counted, "UTC", "60")));
+
+    // A feed can have a bar at 13:45. "Written as extended hours, 0845-1345E0845-1346, the minute
+    // belongs to the bar before it" (docs/pages/mtf.md), so both end at 13:46.
+    constexpr char longer[] = "0845-1345E0845-1346";
+    closes(longer, "15", 810, 826);
+    closes(longer, "15", 825, 826);
+    closes(longer, "1", 825, 826);
+    closes(longer, "15", 826, 0);
+    // So they do by the word for the same hours, where the symbol names them.
+    {
+        SymInfo symbol;
+        symbol.timezone = "UTC";
+        symbol.session = symbol.regular_hours = longer;
+        const internal::TradingCalendarScope named(nullptr, nullptr, &symbol);
+        const auto by_word = [&](int at) {
+            return pine_time_close(first + at * minute, "15", "regular", "", "15", symbol.timezone, symbol.session);
+        };
+        CHECK(by_word(795) == first + 810 * minute);
+        CHECK(by_word(810) == first + 826 * minute);
+        CHECK(by_word(825) == first + 826 * minute);
+        CHECK(is_na(by_word(826)));
+    }
 
     const std::string dates = "0800-1100#20200101/" + joined + "#20200102/1030-1700";
     CHECK(pine_session_ismarket(dates, "UTC", first - day + 500 * minute));

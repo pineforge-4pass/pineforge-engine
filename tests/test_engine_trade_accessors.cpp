@@ -647,6 +647,9 @@ static void test_chart_time_close_close_stamps() {
         // day of 1800-1700 begins at 18:00, so the session that ends at 17:00
         // holds the stamp.
         {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741039200000LL},
+        // Sun 2025-03-02 17:00 ET: Sunday doesn't trade, so no session ends
+        // there. The bar is Monday's.
+        {"1D", "1800-1700", "America/New_York", 1740952800000LL, 1741039200000LL},
         // The day of 1700-1700 starts at 17:00 ET: the stamp opens it.
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.

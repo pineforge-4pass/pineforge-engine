@@ -5,14 +5,17 @@
 // at midnight. Where a calendar day holds the bar, ta.vwap's default anchor,
 // timeframe.change("D") and session.isfirstbar restart on the evening bar
 // together with time_tradingday, and not at midnight. A bar no calendar day
-// holds keeps the midnight boundary the session text gives it. So does one that
-// a shorter calendar day leaves out inside the hours of its date: ta.vwap and
-// timeframe.change("D") restart once on that date.
+// holds keeps the midnight boundary the session text gives it. Where the text
+// gives hours, a bar that a shorter calendar day leaves out is in no day:
+// timeframe.change("D") waits for the listed opening, and behind an early close
+// time_tradingday is na and the next day begins without a change. ta.vwap
+// restarts with the first bar of each date.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
 
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -76,9 +79,10 @@ std::vector<std::int64_t> stock_hours() {
 }
 
 // Each bar's typical price is above every earlier one, so the average equals
-// the bar's own typical price exactly on the bar where it restarts.
+// the bar's own typical price exactly on the bar where it restarts. `others`
+// are the bars whose values do not all follow their date.
 bool check(const char* label, const char* hours, const Days& days,
-           const std::vector<std::int64_t>& stamps, bool first_bars) {
+           const std::vector<std::int64_t>& stamps, bool first_bars, const std::vector<Read>& others = {}) {
     std::vector<Bar> bars;
     std::vector<std::int64_t> dates;
     for (const std::int64_t t : stamps) {
@@ -117,17 +121,41 @@ bool check(const char* label, const char* hours, const Days& days,
         // The first bar opens the run's first day; every later bar opens a
         // day exactly where its date differs from the bar before.
         const bool opens = i == 0 || dates[i] != dates[i - 1];
-        const bool changes = i > 0 && opens;
-        if (a.date != dates[i] || a.vwap_restarts != opens || a.day_changes != changes
-            || (first_bars && a.first_bar != opens)) {
+        Read want{a.stamp, dates[i], opens, i > 0 && opens, opens};
+        for (const auto& other : others)
+            if (other.stamp == a.stamp) want = other;
+        if (a.date != want.date || a.vwap_restarts != want.vwap_restarts || a.day_changes != want.day_changes
+            || (first_bars && a.first_bar != want.first_bar)) {
             std::fprintf(stderr, "FAIL %s at %lld: trading day/vwap restarts/day changes/"
                          "first bar expected %lld/%d/%d/%d got %lld/%d/%d/%d\n", label,
-                         (long long)a.stamp, (long long)dates[i], opens, changes, opens,
-                         (long long)a.date, a.vwap_restarts, a.day_changes, a.first_bar);
+                         (long long)a.stamp, (long long)want.date, want.vwap_restarts, want.day_changes,
+                         want.first_bar, (long long)a.date, a.vwap_restarts, a.day_changes, a.first_bar);
             return false;
         }
     }
     return true;
+}
+
+// A daily chart in New York whose bars are stamped at midnight there (5:00 UTC) or in UTC. The
+// days go from 9:30 to 16:00. Day 2 is a day off that traded: it counts for day 3, and one bar
+// holds both. The stamp of that bar lies inside the listed day, each other one beside its day.
+// Every bar behind the first changes the day.
+bool check_daily_bars(int stamped) {
+    const auto opens = [](int d) { return at(d, 14) + hour / 2; };
+    const Days days{{opens(1), at(1, 21)}, {opens(2), at(3, 21)}, {opens(4), at(4, 21)}};
+    std::vector<Bar> bars;
+    for (const int d : {1, 3, 4}) bars.push_back({100.0, 100.0, 100.0, 100.0, 1.0, at(d, stamped)});
+    Chart chart;
+    chart.set_syminfo_timezone("America/New_York");
+    chart.set_syminfo_session("0930-1600:23456");
+    const bool told = chart.set_symbol_calendar(days);
+    chart.run(bars.data(), static_cast<int>(bars.size()), "1D", "1D");
+    std::string changes;
+    for (const auto& read : chart.reads) changes += read.day_changes ? '1' : '0';
+    if (told && chart.last_error().empty() && changes == "011") return true;
+    std::fprintf(stderr, "FAIL daily bars stamped at %d:00 UTC: day changes expected 011 got %s '%s'\n",
+                 stamped, changes.c_str(), chart.last_error().c_str());
+    return false;
 }
 }  // namespace
 
@@ -141,6 +169,17 @@ int main() {
     // hours earlier. Its session begins with the listed opening, its date does not.
     const Days shorter{{at(1, 9) + hour / 2, at(1, 16)}, {at(2, 10) + hour / 2, at(2, 13) + hour / 2},
                        {at(3, 9) + hour / 2, at(3, 16)}};
-    const bool left_out = check("with bars beside a listed day", "0930-1600", shorter, stock_hours(), false);
-    return listed && plain && left_out ? 0 : 1;
+    // expectation corrected: the second day changed the day at 09:30 -> at 10:30, because a bar
+    // beside the listed hours is in no day (docs/pages/mtf.md: a bar outside the hours has no
+    // time("D"), and the first bar inside them begins the day). The date from 13:30 on -> na, and
+    // a change at 09:30 of the third day -> none, because TradingView shows it so behind the early
+    // closes of five days of two American shares, on 15-minute charts.
+    const auto half = hour / 2, none = na<std::int64_t>();
+    const std::vector<Read> beside{
+        {at(2, 9) + half, at(2, 0), true, false, false}, {at(2, 10) + half, at(2, 0), false, true, true},
+        {at(2, 13) + half, none, false, false, false}, {at(2, 14) + half, none, false, false, false},
+        {at(2, 15) + half, none, false, false, false}, {at(3, 9) + half, at(3, 0), true, false, true}};
+    const bool left_out = check("with bars beside a listed day", "0930-1600", shorter, stock_hours(), false, beside);
+    const bool at_midnight = check_daily_bars(5), at_midnight_utc = check_daily_bars(0);
+    return listed && plain && left_out && at_midnight && at_midnight_utc ? 0 : 1;
 }

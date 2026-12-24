@@ -44,10 +44,7 @@ public:
     // the number whose place it takes.
     void room(std::uint64_t number) {
         const auto& last = last_[number % lasts];
-        if (last.slot == none || look(block_of(last.number)) != nowhere) return;
-        if (directory_.size() < 2 * (blocks_ + 1)) grow();
-        if (free_ == none && pages_.size() == pages_.capacity())
-            pages_.reserve(std::max<std::size_t>(2, 2 * pages_.size()));
+        if (last.slot != none) room_to_keep(last.number);
     }
     // For a number that is not here.
     void set(std::uint64_t number, std::uint32_t slot) noexcept {
@@ -103,6 +100,13 @@ private:
         page.slot[0] = std::exchange(free_, entry.page);
         --blocks_;
         close(at);
+    }
+    // Room for keep().
+    [[gnu::noinline]] void room_to_keep(std::uint64_t number) {
+        if (look(block_of(number)) != nowhere) return;
+        if (directory_.size() < 2 * (blocks_ + 1)) grow();
+        if (free_ == none && pages_.size() == pages_.capacity())
+            pages_.reserve(std::max<std::size_t>(2, 2 * pages_.size()));
     }
     // Writes a number that is alive to its page.
     [[gnu::noinline]] void keep(const Last& old) noexcept {
@@ -214,6 +218,8 @@ public:
         return at_priority(Key::priority(*rows_[slot]));
     }
     std::size_t at_priority(std::uint64_t priority) const noexcept {
+        // An order that trades at market mostly is the first.
+        if (!empty() && queue_.front().priority == priority) return 0;
         const auto at = place(priority);
         return at < size() && queue_[at].priority == priority ? at : size();
     }
@@ -247,7 +253,9 @@ public:
     void insert(std::size_t at, Row&& row) noexcept {
         const auto number = Key::number(row), priority = Key::priority(row);
         ++body_->carried;
-        put(at, number, priority, std::move(row));
+        const auto slot = put(number, std::move(row));
+        if (at == size()) queue_.emplace_back(priority, slot);
+        else queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(at), Place{priority, slot});
     }
     // A new row behind all others. What `make` gives is made where it stays.
     template <class Make>
@@ -256,7 +264,9 @@ public:
             const Make& make;
             operator Row() const { return make(); }
         };
-        return put(size(), number, priority, Made{make});
+        const auto slot = put(number, Made{make});
+        queue_.emplace_back(priority, slot);
+        return *rows_[slot];
     }
     void erase(std::size_t at) noexcept { erase(at, Key::number((*this)[at])); }
     // The same for a row that no longer says its number.
@@ -319,23 +329,22 @@ private:
     std::uint32_t slot_of(std::uint64_t number) const noexcept {
         return body_ ? body_->numbers.find(number) : NumberPages::none;
     }
-    template <class... From>
-    Row& put(std::size_t at, std::uint64_t number, std::uint64_t priority, From&&... from) noexcept {
+    // Writes a row to a place of its own, and answers which. The code that makes one stands here
+    // once, whether a row had this place before or not.
+    template <class From>
+    std::uint32_t put(std::uint64_t number, From&& from) noexcept {
         auto& body = *body_;
-        std::uint32_t slot;
-        if (body.free.empty()) {
-            slot = static_cast<std::uint32_t>(body.rows.size());
-            body.rows.emplace_back(std::in_place, std::forward<From>(from)...);
-        } else {
-            slot = body.free.back();
-            body.free.pop_back();
-            body.rows[slot].emplace(std::forward<From>(from)...);
-        }
+        if (body.free.empty()) body.add_place();
+        const std::uint32_t slot = body.free.back();
+        body.free.pop_back();
+        auto& row = body.rows[slot];
+        // A free place has no row. Told so, the compiler leaves out the code that takes one apart.
+        assert(!row && "a free place has a row");
+        if (row) __builtin_unreachable();
+        row.emplace(std::forward<From>(from));
         ++moved_;
         body.numbers.set(number, slot);
-        if (at == size()) queue_.emplace_back(priority, slot);
-        else queue_.insert(queue_.begin() + static_cast<std::ptrdiff_t>(at), Place{priority, slot});
-        return *rows_[slot];
+        return slot;
     }
 
     struct Place {
@@ -350,6 +359,12 @@ private:
         NumberPages numbers;
         std::size_t held = 0; // there is room for so many rows
         std::uint64_t carried = 0;
+
+        // One more, for which reserve() has made room. A run needs few and uses them again.
+        [[gnu::noinline]] void add_place() noexcept {
+            free.push_back(static_cast<std::uint32_t>(rows.size()));
+            rows.emplace_back();
+        }
     };
 
     std::vector<Place, Live<Place>> queue_;

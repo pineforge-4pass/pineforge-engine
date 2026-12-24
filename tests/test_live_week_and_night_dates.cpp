@@ -251,6 +251,14 @@ const std::vector<Tape> tapes{
       {"the Thursday's day part", at(march(29), 1000)},
       {"the Thursday's evening", at(march(29), 1900)}},
      at(march(29), 1500)},
+    {"Friday off, but it trades, and so do the evenings beside it", {20010330}, {}, days(march(19), april(6)),
+     {{"the middle of that week", at(march(28), 1100)},
+      {"the Thursday's day part", at(march(29), 1000)},
+      {"the Thursday's evening", at(march(29), 1900)},
+      {"the day part of the day off", at(march(30), 1000)},
+      {"the evening of the day off", at(march(30), 1900)},
+      {"the Monday's day part", at(april(2), 1000)}},
+     at(march(29), 1500)},
 };
 }  // namespace
 

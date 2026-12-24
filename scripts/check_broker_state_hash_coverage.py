@@ -29,18 +29,17 @@ SOURCE_CLASSES = {
 NESTED_STRUCTS = {
     "PineStrategyConfig", "StrategyOverrides", "StagedConfiguration", "StagedInstrumentFeed",
     "PineRiskState",
-    "RetainedBegin", "DeferredBoundaryInput", "PineSecurityEvalState",
+    "RetainedBegin", "PineSecurityEvalState",
     "HistoricalSecurityProjection", "DeferredAuxBar",
 }
 
-# These three DELTA-review defects belong to the concurrently landing hash
-# projection repair.  Naming their exact bad forms here makes this checker
-# reject every *new* void/constant/out-of-region fold now and fail closed as
-# soon as the sibling repair removes one (the integration merge then deletes
-# the stale debt row rather than silently preserving it).
-PINNED_HASH_DEBT: set[str] = set()  # L8g settled the three sibling-lane debts (A41(2)); keep empty
+# Faults of the hash projection that are known and not mended yet, each by its
+# exact bad form. The check refuses every other void, constant or out-of-region
+# fold, and it fails as soon as a mend removes a listed one. There is none: keep
+# it empty.
+PINNED_HASH_DEBT: set[str] = set()
 
-# R4-D L10z review fix 7: explicit waivers for PineScheduler caches that live
+# Explicit waivers for PineScheduler caches that live
 # outside the @source-state regions (so `durable_members` never sees them) and
 # are pure derived lookups over already-hashed state. Each entry is enforced
 # fail-closed below: the member must still exist as a mutable cache field in
@@ -365,7 +364,7 @@ def main(root: Path = ROOT) -> int:
             field for field in nested
             if not re.search(rf"\.{re.escape(field)}\b", source_hash)
         )
-        debt_errors: list[str] = []  # the L8d sibling-lane pins were settled by L8g (A41(2)) and removed at MERGE-L8
+        debt_errors: list[str] = []  # there is no known debt
         if missing or unknown or redundant or nested_missing or debt_errors or cache_errors:
             print("check_broker_state_hash_coverage: "
                   f"missing={missing}, unknown_waivers={unknown}, redundant_waivers={redundant}",
@@ -384,7 +383,7 @@ def main(root: Path = ROOT) -> int:
               f"{len(generic)} generic members, {len(source)} source-adapter members, "
               f"{len(nested)} nested fields, {len(waivers)} waivers, "
               f"{len(SCHEDULER_CACHE_WAIVERS)} scheduler cache waivers, "
-              f"{len(PINNED_HASH_DEBT)} pinned sibling-lane debts, OK")
+              f"{len(PINNED_HASH_DEBT)} pinned debts, OK")
         return 0
     except (OSError, ValueError) as error:
         print("check_broker_state_hash_coverage: " + str(error), file=sys.stderr)

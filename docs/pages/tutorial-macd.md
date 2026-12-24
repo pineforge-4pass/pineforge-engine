@@ -113,6 +113,12 @@ docker run --rm \
 jq '.summary' report.json
 ```
 
+The report also holds a warning, `symbol_facts_by_default`. The container knows the
+prices alone, so it took trading around the clock and a price step of 0.01. Both are
+right for this symbol. For another one give its facts in a file, because hours and
+price step decide which orders fill: `PINEFORGE_SYMINFO`, described in
+[`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md).
+
 The image transpiles the `.pine` with its own codegen and runs it on its own
 engine, so it gives the numbers of the engine release it carries; the hub's
 1.0.0 image (engine v1.0.0, codegen 1.0.0) gives Path A's numbers above.
@@ -220,6 +226,7 @@ is a self-contained, runnable example targeting a specific use case.
 
 ## What to read next
 
+- [Lessons](@ref lessons) — this strategy on your own bars, then a strategy of your own
 - [Lifecycle](@ref lifecycle) — the four-step strategy-handle pipeline
 - [Configuration](@ref configuration) — every override knob
 - [Report schema](@ref report_schema) — every field in `pf_report_t`

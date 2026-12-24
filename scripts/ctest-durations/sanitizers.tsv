@@ -78,7 +78,6 @@ test_abi_receipt_commands	0.89
 test_abi_receipt_registry	0.26
 test_abi_receipt_skips	1.35
 test_accounting_reconciliation	39.55
-test_adapter_auxiliary_disk	321.84
 test_adapter_close_quantity_step	20.15
 test_adapter_cohort_origin_release	254.29
 test_adapter_command_allocations	41.95
@@ -93,7 +92,6 @@ test_adapter_grid_relower	36.47
 test_adapter_growth_storage	24.84
 test_adapter_host_view_memo	43.20
 test_adapter_htf_relower	42.04
-test_adapter_idpair_ram	13.40
 test_adapter_in_place_reads	0.01
 test_adapter_lookup_index_scaling	111.28
 test_adapter_lookup_index_witness	45.71
@@ -312,7 +310,6 @@ test_determinism_reproducibility	41.35
 test_dev_na_recompute	6.99
 test_direct_short_reversal_affordability_l4b	28.87
 test_disk_id_table	9.13
-test_disk_id_table_ram	6.90
 test_dmi_parity	13.37
 test_doc_anchor_table_rows	0.16
 test_drawing_bound_checkpoint_cost	14.17
@@ -486,10 +483,8 @@ test_htf_session_close_completion	0.32
 test_htf_weekly_lookahead	0.01
 test_id_adapter_storage	243.38
 test_id_cohort_storage	7.24
-test_id_pair_ordered_fold	388.13
 test_id_pair_scratch_query_names_candidate	0.61
 test_id_pair_store	12.61
-test_id_pair_store_ram	23.93
 test_id_table_cache_cold	35.19
 test_id_table_cache_policy	136.02
 test_id_table_cache_shared	7.75
@@ -801,8 +796,6 @@ test_live_state_hash_recording_l4d	44.15
 test_live_trade_accessors_l4d	0.01
 test_local_time_lock_free_hit	12.35
 test_lower_tf_caller_work	0.49
-test_lower_tf_parse_extra	0.12
-test_lower_tf_seconds_suffix	11.60
 test_ltf_buffer_no_leak	39.03
 test_ltf_lookahead_calling_open_tapes	0.01
 test_ltf_lookahead_first_bucket	0.01
@@ -923,8 +916,6 @@ test_native_bar_views_l15a	0.11
 test_native_bar_views_l15b	10.42
 test_native_batch_log_presize	35.95
 test_native_c_abi_stream_l3a	31.63
-test_native_calc_identity	18.25
-test_native_calc_plan	13.75
 test_native_calc_timing	0.24
 test_native_calendar	15.18
 test_native_calendar_driver_contract	0.34
@@ -1267,12 +1258,10 @@ test_private_fixture_guards	7.20
 test_private_fixture_reads	6.05
 test_private_fixture_reads_controls	153.87
 test_private_marker_rows_registration	3.52
-test_privmoves_compare_fold	24.86
 test_privmoves_compare_openings	0.40
 test_privmoves_compare_roots	0.61
 test_privmoves_compare_tables	10.20
 test_privmoves_directory	0.14
-test_privmoves_jail_fold	38.36
 test_privmoves_jail_openings	0.92
 test_privmoves_jail_roots	0.90
 test_privmoves_jail_tables	8.01

@@ -8,9 +8,9 @@ reports are the same.
 usage: test_native_live_saved_run.py pineforge-live STRATEGY [CASE]
 
 STRATEGY is the library of native_live_saved_run_strategy.cpp. It can be a converted script of
-data/saved_run instead: first.pine for the case first, market.pine for market and limited, and
-exits.pine for exits, ticks, order_events and ratios. TMPDIR, or else the working directory, has
-to lie on a disk.
+data/saved_run instead: first.pine for the case first, market.pine for market and limited,
+exits.pine for exits, ticks, order_events and ratios, and requests.pine for requests and
+requests_killed. TMPDIR, or else the working directory, has to lie on a disk.
 """
 import contextlib
 import itertools
@@ -21,6 +21,7 @@ import random
 import re
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,9 @@ WARMUP = 200
 SCRIPTS = {"first": ("", "bars"), "market": ("market", "bars"), "exits": ("exits", "bars"),
            "ticks": ("exits", "ticks"), "order_events": ("exits", "bars", "--order-events"),
            "ratios": ("exits", "bars", "--ratio-interval", "7"),
-           "finer": ("market", "bars", "--input-tf", "15")}
+           "finer": ("market", "bars", "--input-tf", "15"),
+           "requests": ("requests", "bars"), "requests_killed": ("requests", "bars"),
+           "requests_changed": ("requests", "bars")}
 NOT_SAVED = "pineforge-live: notice: the state of this run is not saved, "
 NOT_USED = "pineforge-live: notice: the saved state is not used, and every input is played again: "
 
@@ -205,12 +208,12 @@ def ratios(runner):
 
 def limited(runner):
     """A run with one limit for the memory of its process goes on from the state of a run without
-    one, and the other way round. Under a limit, too, a state of no use is passed over, and every
-    input is played again."""
-    limit = ("--process-memory-limit", "auto")
-    runner.run("a", *limit)
-    goes_on(runner, runner.stops("a"), ((), limit, (), limit))
-    runner.options += limit
+    one, and the other way round. So does a run that is started again with twice the limit. Under
+    a limit, too, a state of no use is passed over, and every input is played again."""
+    auto, limit, twice = (("--process-memory-limit", value) for value in ("auto", str(1 << 29), str(1 << 30)))
+    runner.run("a", *auto)
+    goes_on(runner, (5, *runner.stops("a")), ((), limit, twice, (), auto))
+    runner.options += auto
     played_again(runner, "c", runner.state("b")[:-7], ".*saved state")
 
 
@@ -257,27 +260,47 @@ def first_state(runner, further):
 
 def older(runner):
     """The state is much older than the last input, as when no save came through for long. The
-    inputs behind it are played, over the whole report that the ledger keeps behind input 1024."""
-    runner.put_state("b", first_state(runner, 1050))
+    inputs behind it are played, over the whole report that the ledger keeps behind input 1024.
+    Behind a newer state nothing needs that report. A start from there does not read it, and so it
+    does not find that the report is damaged."""
+    old, newest = first_state(runner, 1050), runner.state("b")
+    for ledger, state, behind in ("c", old, 50), ("d", newest, 1100):
+        shutil.copy(runner.work / "b", runner.work / ledger)
+        with contextlib.closing(sqlite3.connect(runner.work / ledger)) as store:
+            store.executescript("DROP TRIGGER report_checkpoint_no_update;"
+                                "UPDATE report_checkpoints SET payload = payload || ' ' WHERE input_cursor = 1024;")
+        runner.put_state(ledger, state)
+        said, _ = runner.run(ledger, "--max-events", "1")
+        assert loaded(behind, 1100 - behind) in said, said
+        assert ("payload_hash_mismatch" in said) == (behind < 1024), (ledger, said)
+    runner.put_state("b", old)
     said, _ = runner.run("b")
     assert loaded(50, 1050) in said, said
     same_end(runner, "b")
 
 
-def killed(runner):
-    """A run that is killed in the middle leaves a ledger and a state with which the next goes on."""
-    runner.run("a")
-    given, inputs = 60, 0
-    with subprocess.Popen(runner.command("b", feed="-"), cwd=runner.work, env=runner.environment,
-                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as child:
+@contextlib.contextmanager
+def under_way(runner, ledger, given):
+    """A run that has taken so many inputs and waits for the next one."""
+    inputs = 0
+    with subprocess.Popen(runner.command(ledger, feed="-"), cwd=runner.work, env=runner.environment,
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as child:
         child.stdin.write(runner.lines(given).encode())
         child.stdin.flush()
         while inputs < given:
             assert child.poll() is None, "NOT COMPARED: the run has ended"
             time.sleep(0.01)
             with contextlib.suppress(sqlite3.OperationalError), contextlib.closing(
-                    sqlite3.connect(f"file:{runner.work / 'b'}?mode=ro", uri=True)) as store:
+                    sqlite3.connect(f"file:{runner.work / ledger}?mode=ro", uri=True)) as store:
                 inputs, = store.execute("SELECT COUNT(*) FROM inputs").fetchone()
+        yield child
+
+
+def killed(runner):
+    """A run that is killed in the middle leaves a ledger and a state with which the next goes on."""
+    runner.run("a")
+    given = 60
+    with under_way(runner, "b", given) as child:
         child.kill()
     said, _ = runner.run("b")
     print(said, flush=True)
@@ -288,7 +311,7 @@ def killed(runner):
 
 def not_written(runner):
     """A run that can't be saved says so once and before its first input, and goes on like one that
-    is saved."""
+    is saved. In run C the reason is gone after a while, so its clean stop saves it."""
     runner.run("a")
     (runner.work / "b.state.new").mkdir()
     said, _ = runner.run("b")
@@ -296,6 +319,12 @@ def not_written(runner):
     assert said.index(NOT_SAVED) < said.index("before the first new input the strategy holds"), said
     assert not (runner.work / "b.state").exists()
     same_end(runner, "b", saved=False)
+    (runner.work / "c.state.new").mkdir()
+    with under_way(runner, "c", 40) as child:
+        (runner.work / "c.state.new").rmdir()
+        said = child.communicate(runner.lines(len(runner.feed))[len(runner.lines(40)):].encode())[1].decode()
+    assert child.returncode == 0 and said.count(NOT_SAVED) == 1, (child.returncode, said)
+    same_end(runner, "c")
 
 
 def played_again(runner, ledger, state, reason, *options):
@@ -318,6 +347,41 @@ def damaged(runner):
               *(good[:at] + bytes([good[at] ^ 0xFF]) + good[at + 1:] for at in places)]
     for index, state in enumerate(states):
         played_again(runner, f"damaged{index}", state, ".*saved state")
+
+
+def check_number(data, begin):
+    """That of include/pineforge/save/value.hpp."""
+    value, whole = 14695981039346656037, len(data) // 8 * 8
+    words = (data[at:at + 8] for at in (*range(0, whole, 8), whole))
+    for word in (begin, len(data), *(int.from_bytes(some, "little") for some in words)):
+        value = (value ^ word) * 1099511628211 % 2**64
+        value ^= value >> 32
+    return value
+
+
+def with_another_number(state, old, new):
+    """The saved state as somebody leaves it who changes a number in it and puts the check numbers
+    right. Its blocks are those of include/pineforge/save/file.hpp."""
+    old, new = struct.pack("<d", old), struct.pack("<d", new)
+    at, blocks = len(b"PineForge saved state\n") + 12, 0
+    changed = state[:at]
+    while at < len(state):
+        word = int.from_bytes(state[at:at + 4], "little")
+        block = state[at + 4:at + 4 + (word & 0x7FFFFFFF)].replace(old, new)
+        changed += state[at:at + 4] + block + check_number(block, blocks << 32 | word).to_bytes(8, "little")
+        at, blocks = at + 4 + len(block) + 8, blocks + 1
+    return changed
+
+
+def requests_changed(runner):
+    """Each request that the script makes while it runs keeps this number, and in the saved state
+    it is another one. Its check numbers fit, but the loaded run has another state number."""
+    number = 271828.1828
+    good = first_state(runner, 5)
+    assert good.count(struct.pack("<d", number)) == 3 and with_another_number(good, number, number) == good, (
+        "NOT COMPARED: the state isn't laid out as this test reads it")
+    played_again(runner, "c", with_another_number(good, number, number + 1),
+                 "the loaded run has another state number than the saved one\n")
 
 
 def foreign(runner):
@@ -367,7 +431,8 @@ def forgotten(runner):
 
 CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited, "started": started,
          "quiet": quiet, "finer": finer, "older": older, "killed": killed, "not_written": not_written,
-         "damaged": damaged, "foreign": foreign, "listed": listed, "changed": changed, "forgotten": forgotten}
+         "damaged": damaged, "foreign": foreign, "listed": listed, "changed": changed, "forgotten": forgotten,
+         "requests_killed": killed, "requests_changed": requests_changed}
 
 
 def main(program, library, case="first"):

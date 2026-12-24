@@ -55,7 +55,7 @@ if __name__ == "__main__":
 
 import pytest
 
-from kept_pages import compares_memory
+from kept_pages import compares_memory, on_one_processor
 from test_batch_process_memory import ASK_THE_PLAN, CHANNEL, beside_a_channel, size_to_order
 
 sys.path.insert(0, str(ROOT / "docker"))
@@ -231,8 +231,9 @@ def start(files, options, *, limit=None, area=None, no_files=False, image=None, 
                    *(f"--env={name}={value}" for name, value in settings.items()), image, *command]
         environment = None
     began = time.monotonic()
-    result = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True)
+    with on_one_processor():
+        result = subprocess.run(command, env=environment, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True)
     seconds = time.monotonic() - began
     said = result.stderr.splitlines()  # a run that fails may say why in front of the numbers
     assert said and (len(said) == 1 or result.returncode), (result.returncode, result.stderr[-4000:])

@@ -16,7 +16,7 @@ import sys
 import tempfile
 import time
 
-from kept_pages import compares_memory
+from kept_pages import compares_memory, on_one_processor
 from test_batch_aux_security import FEED, FRAME, HEADER, MINUTE, START, bar
 from test_batch_memory_limit import FIXED_CLOCK, FLAG, RUN_JSON, SMALLEST, USAGE, launch, through_entrypoint
 
@@ -119,8 +119,9 @@ def failure(command, status, settings=()):
 def timed(command, work, settings=()):
     """The output and exit code of a run, the most memory the system saw it use, and its time."""
     end = work / "end"
-    output = launch([sys.executable, "-I", "-S", "-c", STARTER, end, *command], 0,
-                    extra={**FIXED_CLOCK, **dict(settings)})
+    with on_one_processor():
+        output = launch([sys.executable, "-I", "-S", "-c", STARTER, end, *command], 0,
+                        extra={**FIXED_CLOCK, **dict(settings)})
     code, peak, seconds = end.read_text(encoding="utf-8").split()
     return output, int(code), int(peak), float(seconds)
 
@@ -910,6 +911,8 @@ def memory_files_channel(script, work, count):
     assert blocks, "NOT COMPARED: the run gives no block to a disk by itself"
     settings[PLACE_VARIABLE] = "memory"
     (*asked, _, _), more = given_to_a_disk(lambda: beside_a_channel(command, work, settings, folder=False))
+    # The program that ships reads no clock from a test.
+    usual[0], asked[0] = (without(report, "elapsed_seconds") for report in (usual[0], asked[0]))
     assert asked == usual and more == 0, (more, blocks)
 
 
@@ -945,6 +948,19 @@ def many_trades(script, work, trades):
     assert ended and rows < int(ended[1]) <= trades, told
     _, closed, fits = left_in_files([*command, TRADES, str(trades)], work, rows, settings)
     assert closed == trades and fits, (closed, "more in files than the plan has room for")
+
+
+def made_requests(script, work, rows):
+    """A script that makes 21 requests as it runs keeps to the files that its plan names, and without
+    a disk to the size of the container, because a request leaves nothing for a bar gone by."""
+    command = [*script, "--ohlcv", long_prices(work / "quarters.csv", rows, 15), "--input-tf", "15",
+               "--script-tf", "15"]
+    limits = ([], [LIMIT, "auto", WORK_LIMIT, "auto"],
+              [*IN_MEMORY, CONTAINER, str(plan(command)["container_bytes"])])
+    usual, *held = (without(launch([*command, *options], 0, extra=FIXED_CLOCK), "elapsed_seconds")
+                    for options in limits)
+    assert closed_trades(usual) == rows // 1000, f"NOT COMPARED: {closed_trades(usual)} closed trades"
+    assert held == [usual, usual], "another report"
 
 
 def limit_for_files(command, work):
@@ -1602,6 +1618,8 @@ def run(case, runner, module, missing, work):
         many_trades(script, work, int(case.split("_")[2]))
     elif case.startswith("harness_many_trades_"):  # the same with the Python program
         many_trades([sys.executable, "-B", RUN_JSON, "--so", module], work, int(case.split("_")[3]))
+    elif case.startswith("made_requests_"):
+        made_requests(script, work, int(case.split("_")[2]))
     elif case.startswith("files_series_"):
         every_series(unspilled, chart, work, int(case.split("_")[2]))
     elif case.startswith("files_"):

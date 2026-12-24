@@ -177,17 +177,19 @@ void count_program(const NativeRunSpec* spec, MemoryParts& parts) noexcept {
     // Its level lies beside each order, and a plain one at market has a short row before. A
     // trail is an order like any other, and each order can be the member of a group. It can wait
     // for another one to open or have such children, and be a close that meets its lots at the
-    // next price or loses them to a fill. One price can arm or end all of them, by a list. The
-    // newest ones have a row in the book of requests too, and what was asked beside it. The
-    // trails that run have a list of their places and rows. One that has left stays in it until
-    // the next price, when another can already run in its place.
+    // next price or loses them to a fill. One price can arm or end all of them, by a list, and a
+    // fill that ends a lot lists the closes that it has to ask. The newest ones have a row in the
+    // book of requests too, and what was asked beside it. The trails that run have a list of
+    // their places and rows. One that has left stays in it until the next price, when another
+    // can already run in its place.
     const auto requests = std::min<std::uint64_t>(made, native_order::ResidentRows::book);
     const auto orders = plus(
         times(growing_slots(made), order_machine::OrderQueue::row_bytes + sizeof(order_machine::Band)
                                        + sizeof(order_machine::State::AtMarket)
                                        + order_machine::Children::row_bytes + kNumberBytes
                                        + order_machine::Machine::met_bytes()
-                                       + sizeof(NativeOrderLink::Close) + sizeof(void*)),
+                                       + sizeof(NativeOrderLink::Close) + sizeof(void*)
+                                       + sizeof(std::size_t)),
         times(growing_slots(times(made, 2)), 2 * sizeof(order_machine::Ticket)),
         times(made, order_machine::Machine::member_bytes()), turn_bytes(made),
         times(growing_slots(requests), sizeof(std::optional<native_order::LiveRequest>) + kRequestPlaceBytes));
@@ -271,6 +273,8 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
         run.script_tf.empty() ? run.input_tf : run.script_tf);
     for (const auto& one : own) {
         feed = plus(feed, heap_bytes(one.tf), heap_bytes(one.bars));
+        // A run of shorter rows can hold days, weeks and months twice (open_native_feeds).
+        if (calendar_period_for(one.tf) != CalendarPeriod::NONE) feed = plus(feed, heap_bytes(one.bars));
         if (chart && internal::native_feed_period(one.tf) == chart) chart_copy = false;
     }
     // Beside a finer feed the run keeps the chart rows as a feed of their own.

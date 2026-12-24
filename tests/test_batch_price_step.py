@@ -88,11 +88,14 @@ def named(runner, module, work):
 
 
 def two(runner, module, work):
-    """Prices on the steps: the report is that of the run that names the step, byte for byte."""
+    """Prices on the steps: the report is that of the run that names the step, byte for byte, but
+    for one word: the warning on the symbol counts the step among what nobody gave."""
     plain = both(runner, module, work, [ON_A_STEP] * 6)
     silent(plain)
-    elapsed = rb'"elapsed_seconds":[^,]*,'
+    elapsed, not_given = rb'"elapsed_seconds":[^,]*,', b'"mintick":0.01,'
     for (_, report), (_, other) in zip(plain, both(runner, module, work, [ON_A_STEP] * 6, {"mintick": 0.01})):
+        assert report.count(not_given) == 1 and not_given not in other, (report[:2000], other[:2000])
+        report = report.replace(not_given, b"")
         assert re.sub(elapsed, b"", report) == re.sub(elapsed, b"", other), (report[:2000], other[:2000])
 
 

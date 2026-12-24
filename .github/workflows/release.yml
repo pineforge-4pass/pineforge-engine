@@ -12,7 +12,8 @@ name: Release
 # rehearse: it computes the version, stamps and resets the run-failure
 # catalog diff, builds, installs, verifies and packs every tarball (the
 # tarballs and the catalog assets are kept as workflow artifacts), and
-# commits, tags, releases, uploads and dispatches nothing.
+# commits, tags, releases, uploads and dispatches nothing. Tick `counted` to
+# compile the x86_64 libraries from counts of a training run (docs/ci.md).
 #
 # The run-failure catalog (docker/run_failure_codes.json) ships as release
 # assets: run_failure_codes-<tag>.json, the catalog itself, and
@@ -62,6 +63,21 @@ on:
         default: ''
       dry_run:
         description: 'Rehearse: build and verify the tarballs; commit, tag, release, upload and dispatch nothing'
+        required: false
+        type: boolean
+        default: false
+      counted:
+        description: 'Compile the x86_64 libraries from counts of a training run'
+        required: false
+        type: boolean
+        default: false
+      mac_build_fails:
+        description: 'With dry_run: make the Mac build fail, to see the release go on without its file'
+        required: false
+        type: boolean
+        default: false
+      live_build_fails:
+        description: 'With dry_run: make the build of the live programs fail, to see the release go on without them'
         required: false
         type: boolean
         default: false
@@ -446,6 +462,7 @@ jobs:
           NEXT: ${{ needs.release.outputs.version }}
           TAG: ${{ needs.release.outputs.tag }}
           DRY_RUN: ${{ inputs.dry_run }}
+          COUNTED: ${{ inputs.counted }}
         run: |
           set -euo pipefail
           test -f .github/engine-toolchain-image.txt
@@ -455,7 +472,7 @@ jobs:
           [[ "${ENGINE_TOOLCHAIN_IMAGE}" =~ ^us-central1-docker\.pkg\.dev/gen-lang-client-0864094636/engine-release-toolchains/engine-toolchain-bookworm@sha256:[0-9a-f]{64}$ ]]
           export ENGINE_TOOLCHAIN_IMAGE
           bash scripts/build_prebuilt_bookworm.sh \
-            "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}" "${SOURCE_SHA}" "${NEXT}" "${TAG}" "${DRY_RUN}"
+            "${GITHUB_WORKSPACE}" "${RUNNER_TEMP}" "${SOURCE_SHA}" "${NEXT}" "${TAG}" "${DRY_RUN}" "${COUNTED}"
 
       - name: Verify the staged version
         env:
@@ -707,6 +724,253 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The archive for Apple's processors. upload does not wait for it, so a failed
+  # build here never holds the release back: upload-macos adds the file to the
+  # release when it is there and says so on the release when it is not.
+  prebuilt-macos:
+    needs: release
+    runs-on: macos-26
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.digest }}
+
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.dry_run && github.sha || needs.release.outputs.sha }}
+          fetch-depth: 0   # the version helper still observes the git sha
+          persist-credentials: false
+
+      - name: Assert tag still names the emitted release commit
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::invalid emitted release sha: ${SHA}" >&2
+            exit 1
+          fi
+          test "$(git rev-parse "refs/tags/${TAG}^{commit}")" = "${SHA}"
+
+      - name: Write the dry run's VERSION
+        if: ${{ inputs.dry_run }}
+        env:
+          NEXT: ${{ needs.release.outputs.version }}
+        run: printf '%s\n' "${NEXT}" > VERSION
+
+      - name: Refuse the Mac build in a rehearsal that asks for it
+        if: ${{ inputs.dry_run && inputs.mac_build_fails }}
+        run: |
+          echo "::error::this rehearsal asked for a failing Mac build"
+          exit 1
+
+      - name: Build, pack and check the Mac archive
+        id: pack
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          NEXT: ${{ needs.release.outputs.version }}
+        run: bash scripts/build_prebuilt_macos.sh "${TAG}" "${NEXT}" .
+
+      - name: Keep the verified tarball as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: prebuilt-macos-arm64
+          path: |
+            ${{ steps.pack.outputs.tarball }}
+            ${{ steps.pack.outputs.sha256 }}
+          if-no-files-found: error
+          retention-days: 7
+
+  # Ready programs for live prices, so that a user needs no compiler: pineforge-live
+  # from this tree and pineforge-feed from one fixed commit of pineforge-data, together
+  # in one archive for each kind of processor. As with the Mac archive nothing waits for
+  # these jobs, so a failed build never holds the release back: upload-live adds what was
+  # built and says on the release what is missing.
+  prebuilt-live-x86:
+    needs: release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.digest }}
+
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.dry_run && github.sha || needs.release.outputs.sha }}
+          fetch-depth: 0   # the version helper still observes the git sha
+          persist-credentials: false
+
+      - name: Assert tag still names the emitted release commit
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::invalid emitted release sha: ${SHA}" >&2
+            exit 1
+          fi
+          test "$(git rev-parse "refs/tags/${TAG}^{commit}")" = "${SHA}"
+
+      - name: Write the dry run's VERSION
+        if: ${{ inputs.dry_run }}
+        env:
+          NEXT: ${{ needs.release.outputs.version }}
+        run: printf '%s\n' "${NEXT}" > VERSION
+
+      - name: Refuse the live build in a rehearsal that asks for it
+        if: ${{ inputs.dry_run && inputs.live_build_fails }}
+        run: |
+          echo "::error::this rehearsal asked for a failing build of the live programs"
+          exit 1
+
+      - name: Read which commit of the feed this release takes
+        id: feed
+        run: |
+          set -euo pipefail
+          test "$(wc -l < .github/live-feed-commit.txt)" -eq 1
+          commit="$(cat .github/live-feed-commit.txt)"
+          [[ "${commit}" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout the feed at that commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-data
+          ref: ${{ steps.feed.outputs.commit }}
+          path: pineforge-data
+          persist-credentials: false
+
+      - name: Install the libraries that go into the programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libeigen3-dev libsqlite3-dev libssl-dev zlib1g-dev
+
+      - name: Build the pinned libcurl
+        id: curl
+        uses: ./.github/actions/setup-live-curl
+
+      - name: Build, pack and try the live programs
+        id: pack
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          NEXT: ${{ needs.release.outputs.version }}
+          FEED_COMMIT: ${{ steps.feed.outputs.commit }}
+          CURL_DIR: ${{ steps.curl.outputs.curl-dir }}
+        run: |
+          set -euo pipefail
+          test "$(git -C pineforge-data rev-parse HEAD)" = "${FEED_COMMIT}"
+          bash scripts/build_prebuilt_live.sh "${TAG}" "${NEXT}" linux-x86_64 pineforge-data "${CURL_DIR}"
+
+      - name: Keep the verified tarball as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: prebuilt-live-linux-x86_64
+          path: |
+            ${{ steps.pack.outputs.tarball }}
+            ${{ steps.pack.outputs.sha256 }}
+          if-no-files-found: error
+          retention-days: 7
+
+  prebuilt-live-arm:
+    needs: release
+    runs-on: ubuntu-22.04-arm
+    permissions:
+      contents: read
+    outputs:
+      tarball: ${{ steps.pack.outputs.tarball }}
+      sha256: ${{ steps.pack.outputs.digest }}
+
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.dry_run && github.sha || needs.release.outputs.sha }}
+          fetch-depth: 0   # the version helper still observes the git sha
+          persist-credentials: false
+
+      - name: Assert tag still names the emitted release commit
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::invalid emitted release sha: ${SHA}" >&2
+            exit 1
+          fi
+          test "$(git rev-parse "refs/tags/${TAG}^{commit}")" = "${SHA}"
+
+      - name: Write the dry run's VERSION
+        if: ${{ inputs.dry_run }}
+        env:
+          NEXT: ${{ needs.release.outputs.version }}
+        run: printf '%s\n' "${NEXT}" > VERSION
+
+      - name: Refuse the live build in a rehearsal that asks for it
+        if: ${{ inputs.dry_run && inputs.live_build_fails }}
+        run: |
+          echo "::error::this rehearsal asked for a failing build of the live programs"
+          exit 1
+
+      - name: Read which commit of the feed this release takes
+        id: feed
+        run: |
+          set -euo pipefail
+          test "$(wc -l < .github/live-feed-commit.txt)" -eq 1
+          commit="$(cat .github/live-feed-commit.txt)"
+          [[ "${commit}" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout the feed at that commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-data
+          ref: ${{ steps.feed.outputs.commit }}
+          path: pineforge-data
+          persist-credentials: false
+
+      - name: Install the libraries that go into the programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libeigen3-dev libsqlite3-dev libssl-dev zlib1g-dev
+
+      - name: Build the pinned libcurl
+        id: curl
+        uses: ./.github/actions/setup-live-curl
+
+      - name: Build, pack and try the live programs
+        id: pack
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          NEXT: ${{ needs.release.outputs.version }}
+          FEED_COMMIT: ${{ steps.feed.outputs.commit }}
+          CURL_DIR: ${{ steps.curl.outputs.curl-dir }}
+        run: |
+          set -euo pipefail
+          test "$(git -C pineforge-data rev-parse HEAD)" = "${FEED_COMMIT}"
+          bash scripts/build_prebuilt_live.sh "${TAG}" "${NEXT}" linux-aarch64 pineforge-data "${CURL_DIR}"
+
+      - name: Keep the verified tarball as a workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: prebuilt-live-linux-aarch64
+          path: |
+            ${{ steps.pack.outputs.tarball }}
+            ${{ steps.pack.outputs.sha256 }}
+          if-no-files-found: error
+          retention-days: 7
+
   upload:
     needs: [release, prebuilt-x86, prebuilt-arm]
     runs-on: ubuntu-24.04
@@ -761,6 +1025,164 @@ jobs:
           gh release upload "${TAG}" \
             "artifacts/x86/${X86_TARBALL}" "artifacts/x86/${X86_TARBALL}.sha256" \
             "artifacts/arm/${ARM_TARBALL}" "artifacts/arm/${ARM_TARBALL}.sha256" --clobber
+
+  # Adds the Mac archive to the release, or says on the release and in the run's
+  # summary that there is none. Nothing waits for this job.
+  upload-macos:
+    needs: [release, prebuilt-macos]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the Mac tarball
+        if: ${{ needs.prebuilt-macos.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: prebuilt-macos-arm64
+          path: artifacts/macos
+
+      - name: Verify the Mac tarball against the build output
+        if: ${{ needs.prebuilt-macos.result == 'success' }}
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          MAC_TARBALL: ${{ needs.prebuilt-macos.outputs.tarball }}
+          MAC_SHA256: ${{ needs.prebuilt-macos.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          [[ "${MAC_TARBALL}" == "pineforge-${TAG}-macos-arm64.tar.gz" ]]
+          [[ "${MAC_SHA256}" =~ ^[0-9a-f]{64}$ ]]
+          test -f "artifacts/macos/${MAC_TARBALL}"
+          test ! -L "artifacts/macos/${MAC_TARBALL}"
+          printf '%s  %s\n' "${MAC_SHA256}" "artifacts/macos/${MAC_TARBALL}" | sha256sum --check --strict -
+          # Recreate the sidecar from the independently verified build output.
+          printf '%s  %s\n' "${MAC_SHA256}" "${MAC_TARBALL}" > "artifacts/macos/${MAC_TARBALL}.sha256"
+
+      - name: Add the Mac file to the release
+        if: ${{ needs.prebuilt-macos.result == 'success' && !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          MAC_TARBALL: ${{ needs.prebuilt-macos.outputs.tarball }}
+        run: |
+          set -euo pipefail
+          gh release upload "${TAG}" \
+            "artifacts/macos/${MAC_TARBALL}" "artifacts/macos/${MAC_TARBALL}.sha256" --clobber
+          # A run of this job that failed before may have said there was no file.
+          line="This release has no file for Macs; its build failed."
+          gh release view "${TAG}" --json body --jq .body | tr -d '\r' > notes.md
+          if grep -Fxq "${line}" notes.md; then
+            grep -Fxv "${line}" notes.md > notes.new || true
+            gh release edit "${TAG}" --notes-file notes.new
+          fi
+
+      - name: Say that this release has no file for Macs
+        if: ${{ needs.prebuilt-macos.result != 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          line="This release has no file for Macs; its build failed."
+          echo "${line}" >> "${GITHUB_STEP_SUMMARY}"
+          if [[ "${DRY_RUN}" == "true" ]]; then exit 0; fi
+          gh release view "${TAG}" --json body --jq .body > notes.md
+          grep -Fxq "${line}" notes.md && exit 0
+          printf '\n%s\n' "${line}" >> notes.md
+          gh release edit "${TAG}" --notes-file notes.md
+
+  # Adds the ready live programs to the release, and says on the release and in the
+  # run's summary which are missing. Nothing waits for this job.
+  upload-live:
+    needs: [release, prebuilt-live-x86, prebuilt-live-arm]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the live programs for x86_64
+        if: ${{ needs.prebuilt-live-x86.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: prebuilt-live-linux-x86_64
+          path: artifacts/live
+
+      - name: Download the live programs for arm64
+        if: ${{ needs.prebuilt-live-arm.result == 'success' }}
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: prebuilt-live-linux-aarch64
+          path: artifacts/live
+
+      - name: Verify the live programs against the build outputs
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          X86_RESULT: ${{ needs.prebuilt-live-x86.result }}
+          X86_SHA256: ${{ needs.prebuilt-live-x86.outputs.sha256 }}
+          ARM_RESULT: ${{ needs.prebuilt-live-arm.result }}
+          ARM_SHA256: ${{ needs.prebuilt-live-arm.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]]
+          verify() {  # <platform> <result of its build> <sha256 from its build>
+            if [[ "$2" != success ]]; then return 0; fi
+            local tarball="pineforge-live-${TAG}-$1.tar.gz"
+            [[ "$3" =~ ^[0-9a-f]{64}$ ]]
+            test -f "artifacts/live/${tarball}"
+            test ! -L "artifacts/live/${tarball}"
+            printf '%s  %s\n' "$3" "artifacts/live/${tarball}" | sha256sum --check --strict -
+            # Recreate the sidecar from the independently verified build output.
+            printf '%s  %s\n' "$3" "${tarball}" > "artifacts/live/${tarball}.sha256"
+          }
+          verify linux-x86_64 "${X86_RESULT}" "${X86_SHA256}"
+          verify linux-aarch64 "${ARM_RESULT}" "${ARM_SHA256}"
+
+      - name: Add the live programs to the release
+        if: ${{ !inputs.dry_run && (needs.prebuilt-live-x86.result == 'success' || needs.prebuilt-live-arm.result == 'success') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Only checked archives and their sums lie in this folder.
+          gh release upload "${TAG}" artifacts/live/pineforge-live-* --clobber
+
+      - name: Say which live programs this release does not have
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          X86_RESULT: ${{ needs.prebuilt-live-x86.result }}
+          ARM_RESULT: ${{ needs.prebuilt-live-arm.result }}
+        run: |
+          set -euo pipefail
+          : > notes.md
+          if [[ "${DRY_RUN}" != "true" ]]; then
+            gh release view "${TAG}" --json body --jq .body | tr -d '\r' > notes.md
+          fi
+          cp notes.md before.md
+          # A line stands in the notes only while its build has failed: a later run of
+          # this job that has the file takes the line out again.
+          note() {  # <result of the build> <line>
+            if [[ "$1" != success ]]; then
+              echo "$2" >> "${GITHUB_STEP_SUMMARY}"
+              if ! grep -Fxq "$2" notes.md; then printf '\n%s\n' "$2" >> notes.md; fi
+            elif grep -Fxq "$2" notes.md; then
+              grep -Fxv "$2" notes.md > notes.new || true
+              mv notes.new notes.md
+            fi
+          }
+          note "${X86_RESULT}" "This release has no ready live programs for Linux on x86_64; their build failed."
+          note "${ARM_RESULT}" "This release has no ready live programs for Linux on arm64; their build failed."
+          if [[ "${DRY_RUN}" != "true" ]] && ! cmp -s before.md notes.md; then
+            gh release edit "${TAG}" --notes-file notes.md
+          fi
 
 
   # Notify the pineforge-release hub AFTER the tarballs are uploaded — the hub

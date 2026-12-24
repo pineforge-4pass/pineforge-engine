@@ -23,7 +23,7 @@ void BacktestEngine::hash_source_extension(BrokerStateHashSink& sink) const {
     sink.s("source:none");
 }
 
-bool BacktestEngine::hash_fixed_security_clocks(BrokerStateHashSink& f) const noexcept {
+bool StrategyRequests::hash_fixed_security_clocks(BrokerStateHashSink& f) const noexcept {
     // No bytes for an evaluator that never entered the opt-in clock.
     bool present = false;
     for (const auto& state : security_eval_states_) {
@@ -60,16 +60,6 @@ uint64_t BacktestEngine::order_fill_digest() const {
     const uint64_t digest = as_native_consumer(consumer).order_fill_digest(*this);
     as_native_consumer(consumer).request_core().rethrow_book_read_failure();
     return digest;
-}
-
-uint64_t BacktestEngine::broker_state_hash_projection() const {
-    const IExecutionConsumer& consumer = execution_consumer();
-    const std::uint64_t execution = consumer.continuation_hash();
-    // The fold cannot throw: a read of the spilled book that failed inside it
-    // was carried by the core and is thrown here, never folded as a hash it
-    // cut short.
-    as_native_consumer(consumer).request_core().rethrow_book_read_failure();
-    return broker_state_hash_from_execution_hash(execution);
 }
 
 uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
@@ -130,12 +120,6 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
     f.u(broker_fill_event_seq_);
 
     f.d(account_currency_fx_broker_rate_);
-    if (account_fx_identity_) { // These host inputs were not folded with the active rates.
-        f.s("account-fx:identity"); f.d(account_currency_fx_);
-        f.u(account_currency_fx_rates_.size());
-        for (auto ts : account_currency_fx_timestamps_) f.i(ts);
-        for (auto rate : account_currency_fx_rates_) f.d(rate);
-    }
     if (account_currency_fx_scalar_supplied_) f.s("account-currency-fx-scalar:supplied");
     f.d(gross_profit_sum_);
     f.d(gross_loss_sum_);
