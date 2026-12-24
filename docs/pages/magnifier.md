@@ -82,8 +82,10 @@ quiet interval has no trade, even when the session is open. The magnifier
 walks the available bars in order and adds no bar, price, calculation or
 fill for an empty interval. History tick coverage counts only occupied
 slots and their points. It still requires a feed at sufficient resolution
-with increasing timestamps on the input grid. On an all-day calendar, a
-whole chart interval with no input between chart bars remains a gap.
+with increasing timestamps on the input grid. A chart interval without any
+input has no bar, as in a run that calculates once a bar. Without the
+magnifier single input bars may be missing, too, and early and late bars
+count.
 
 Each intrabar is the symbol's regular bar of that timeframe. Fixed intrabars count
 from the session open on a 24x7 UTC symbol (00:00), NSE (09:15) and NYSE (09:30).

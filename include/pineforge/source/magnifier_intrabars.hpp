@@ -92,8 +92,8 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const ChartLookup& lookup);
 // The same rows, handed over one after the other. Only the row being built is
 // held; the writer may change it or move it away. `own_hours` are the dates
-// with hours of their own, for the rows as for the path, and no bar is missing
-// on the `days_off`. On a chart of single days trading there opens the next day.
+// with hours of their own, for the rows as for the path. On a chart of single
+// days trading on one of the `days_off` opens the next day.
 // With `nights` the rows tell for which day a night counts, as where no list of all trading days does.
 // Such a list, or null, names the dates that trade although the hours leave them out, as a Saturday.
 void visit_history_tick_window(

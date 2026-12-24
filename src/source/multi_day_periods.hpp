@@ -11,9 +11,13 @@
 // counts too, except beside declared days of hours with a night apart from the
 // day, where it goes on into the next one. A continuous midnight grid counts
 // every day. A break within the day does not change a declared day mask.
+// A daily bar that is stamped when its day has ended counts for the next date.
+// It shows trading on its own one alone: Friday's makes no Saturday count.
 //
 // Where the bars end the days, count the feeds' dates in their range. Where a
-// list or the hours do, a scheduled date needs no bar.
+// list or the hours do, a scheduled date needs no bar. A list of all trading
+// days counts from its first day to its last one, in one count with the hours
+// before it and behind it.
 // The first period is the one of the first held date. Bars outside the hours
 // hold no date. Where the feeds begin with one, the periods begin with the last
 // one of the year before.
@@ -107,6 +111,9 @@ struct MultiDayFeeds {
     std::string session;             ///< the symbol's session
     bool exchange_calendar = false;  ///< the held sessions are the trading dates
     bool single_dates = false;       ///< with days = 1: every trading date is a period
+    /// A chart looks for each daily bar on the day that holds its stamp. One at the close of a day counts for
+    /// the next date, so the periods begin with the one that holds the first bar's own day.
+    bool from_own_day = false;
     /// Without bars: the scheduled periods, beginning with the last one of the
     /// year before this instant's.
     std::optional<std::int64_t> scheduled_from;
@@ -226,6 +233,18 @@ struct Params {
     // A missing zone stays empty even if parsed as UTC.
     bool use_zone = false;
     bool use_session = false;
+    mutable std::optional<bool> at_a_close, at_the_close_before;
+    // Whether the daily bars are stamped where their own day ends, as a share's at 16:00, or where the day
+    // before does. Asked at the first stamp between two days: most files have none.
+    bool stamped_at_a_close() const {
+        if (!at_a_close) at_a_close = daily_chart && internal::days_end_at_stamps(chart, n_chart, zone(), hours());
+        return *at_a_close;
+    }
+    bool stamped_at_the_close_before() const {
+        if (!at_the_close_before) at_the_close_before = daily_chart
+            && internal::stamped_at_the_close_before(chart, n_chart, zone(), hours());
+        return *at_the_close_before;
+    }
     const native_calendar::SessionCalendar& schedule() const {
         return shared_calendar ? *shared_calendar : calendar;
     }
@@ -237,6 +256,8 @@ struct Params {
     }
     std::int64_t first = 0;       // the first and last session day any feed holds
     std::int64_t last = 0;
+    std::optional<std::int64_t> own_day;  // the day of the first daily bar's stamp, where a chart begins with it
+    std::int64_t begins() const { return own_day ? std::min(first, *own_day) : first; }
     std::int64_t begin = 0;       // the first period is the last one that opens by this day
     std::int64_t first_year = 0;  // the year of that day
     std::int64_t last_year = 0;   // the year after the last held day's, the last one planned
@@ -252,14 +273,32 @@ inline std::int64_t daily_instant(std::int64_t stamp, const std::string& zone,
     return internal::TradingPeriod::counting_instant(stamp, zone, calendar.literal());
 }
 
+// The day on which a daily bar shows trading, with its opening where that isn't the day it counts for. A stamp
+// between two days counts for the later one. On the date on which the earlier one has ended the bar is that
+// day's own. Where the hours leave that date out, as on a Sunday, it is so only if they leave out the next one,
+// too. A stamp at midnight, by the exchange's clock or by UTC, carries its date.
+inline HeldDay shown_day(const HeldDay& day, const std::string& zone, const std::string& hours,
+                         const native_calendar::SessionCalendar& calendar) {
+    const auto stamp = day.value;
+    if (stamp % kMsPerDay == 0 || session_covered_instant_ms(stamp, zone, hours) == stamp) return day;
+    const auto date_of = [&](std::int64_t ms) { return session_close_date(ms + 1, zone); };
+    const auto date = date_of(stamp);
+    if (stamp == wall_minute_ms(date * 1440, zone)) return day;
+    const auto ended = session_period_close_ms(stamp - 1, zone, hours, CalendarPeriod::DAY);
+    if (ended > stamp || date_of(ended) != date) return day;
+    const auto own = native_calendar::session_day_at(calendar, stamp - 1);
+    const auto trades = [&](std::int64_t on) { return includes_date(calendar.on_day(on).trading_days(), on); };
+    return own && (trades(own->ordinal) || !trades(day.ordinal)) ? HeldDay{own->ordinal, own->origin_ms} : day;
+}
+
 // Read the first bar of each session, whether it came with the feed or
 // arrived later. A daily chart supplies its own stamp on every bar. With
 // `session_opens` its date is the one of the session that the stamp stands for.
 class SessionReader {
 public:
-    bool read(std::int64_t ts, bool own_open, const native_calendar::SessionCalendar& calendar,
+    bool read(std::int64_t stamp, bool own_open, const native_calendar::SessionCalendar& calendar,
               const std::string& zone, const std::string& hours, HeldDay& out, bool session_opens = false) {
-        if (own_open && session_opens) ts = daily_instant(ts, zone, calendar);
+        const auto ts = own_open && session_opens ? daily_instant(stamp, zone, calendar) : stamp;
         if (!own_open && origin_ <= ts && ts < next_origin_) return false;
         if (!own_open && !internal::TradingCalendarScope::holds_chart_open(
                 ts, zone, calendar.literal())) return false;
@@ -270,7 +309,7 @@ public:
                 own && !internal::TradingCalendarScope::corrected_day(ts, zone, calendar.literal())) {
                 origin_ = wall_minute_ms(own->opens, calendar.timezone());
                 next_origin_ = wall_minute_ms(own->closes, calendar.timezone());
-                out = {own->date, own_open ? ts : origin_};
+                out = {own->date, own_open ? stamp : origin_};
                 return true;
             }
         }
@@ -282,7 +321,7 @@ public:
         next_origin_ = calendar.dated() && !day->spans.empty()
             ? day->spans.back().second : day->next_origin_ms;
         out.ordinal = day->ordinal;
-        out.value = own_open ? ts : session_period_open_ms(ts, zone, calendar.literal(), CalendarPeriod::DAY);
+        out.value = own_open ? stamp : session_period_open_ms(ts, zone, calendar.literal(), CalendarPeriod::DAY);
         // Behind a night the usual hours file a date that they leave out, such as a Saturday, under the
         // next one. With hours of its own it is a date by itself, and the next one begins behind it.
         if (const auto own = internal::TradingCalendarScope::corrected_day(ts, zone, calendar.literal());
@@ -413,6 +452,45 @@ private:
     bool live_;
 };
 
+// The opening of the first date that trades behind the day which ends at `stamp`. By the hours, the days off and the
+// dates that a daily bar shows, as PeriodWalk counts them: behind a day off that can be a Saturday. None where the
+// bars alone tell the dates, up to the last one that is held: each of them has one of its own then. Nor in a file
+// that doesn't stamp its bars at the end of their day: a time between two days is none of its bars there.
+inline std::optional<std::int64_t> first_traded_opening(const Params& params, std::int64_t stamp) {
+    if (!params.stamped_at_a_close()) return std::nullopt;
+    const auto& calendar = params.schedule();
+    const auto &zone = params.zone(), &hours = params.hours();
+    const auto opening = internal::TradingPeriod::behind_its_day(stamp, zone, calendar.literal());
+    const auto day = native_calendar::session_day_at(calendar, opening);
+    if (!day || (params.exchange_calendar && day->ordinal <= params.last)) return std::nullopt;
+    const auto shown = [&](std::int64_t date) {
+        std::int64_t live = 0;
+        if (params.live && params.live->find(date, live)) return true;
+        const auto* const end = params.chart + params.n_chart;
+        const auto* bar = std::lower_bound(params.chart, end, wall_minute_ms((date - 1) * 1440, zone),
+            [](const Bar& one, std::int64_t ms) { return one.timestamp < ms; });
+        const auto until = wall_minute_ms((date + 2) * 1440, zone);
+        SessionReader reader;
+        for (HeldDay held; bar != end && bar->timestamp < until; ++bar)
+            if (reader.read(bar->timestamp, true, calendar, zone, hours, held)
+                && shown_day(held, zone, hours, calendar).ordinal == date) return true;
+        return false;
+    };
+    // The hours can pass over a day off, and with it over the Saturday behind it. So begin right behind the day that
+    // ends here. No market rests longer than a month.
+    const auto ended = native_calendar::session_day_at(calendar, stamp - 1);
+    const auto from = ended ? std::min(ended->ordinal + 1, day->ordinal) : day->ordinal;
+    for (auto date = from; date < from + 31; ++date) {
+        const auto filed = internal::TradingCalendarScope::corrected_day(0, zone, calendar.literal(), date);
+        const auto& part = calendar.on_day(date);
+        const auto mask = part.trading_days();
+        if (filed ? filed->date != date
+                  : !includes_date(mask, date) && !(allows_extra_date(part, mask) && shown(date))) continue;
+        return date == day->ordinal ? std::optional<std::int64_t>(opening) : unheld_stamp(params, date);
+    }
+    return std::nullopt;
+}
+
 // Both date lookups feed the same year count and opening clock. The walk that
 // proves a plan ends with its last year; the one a source reads goes on.
 template<class Days>
@@ -423,9 +501,9 @@ public:
           held_(params),
           without_(without),
           goes_on_(goes_on),
-          year_(params.first_year),
-          day_(native_calendar::native_civil_days(params.first_year, 1, 1)),
-          year_end_(native_calendar::native_civil_days(params.first_year + 1, 1, 1)) {}
+          year_(params.first_year) {
+        begin_year();
+    }
 
     // The next period's open; false at the end, or when the partition is
     // refused (failed()).
@@ -467,7 +545,9 @@ public:
             return false;
         }
         std::int64_t at = open.value;
-        if (!open.held) {
+        if (open.listed) {
+            at = *open.listed;
+        } else if (!open.held) {
             const auto projected = unheld_stamp(*params_, open.date);
             if (!projected) {
                 failed_ = true;
@@ -478,9 +558,15 @@ public:
             const auto& calendar = params_->schedule();
             at = session_period_open_ms(daily_instant(at, params_->zone(), calendar), params_->zone(),
                                         calendar.literal(), CalendarPeriod::DAY);
+        } else if (params_->stamped_at_a_close()) {
+            // The bar of a short day that nobody told can be the first one on its date. It lies behind the opening.
+            // Behind a day off it can count for a date before this one, such as a Saturday that trades.
+            const auto opens = unheld_stamp(*params_, open.date).value_or(at);
+            const auto counts_for = first_traded_opening(*params_, at);
+            at = counts_for && *counts_for < opens ? opens : std::min(at, opens);
         }
         // Its first row can come ahead of a date with hours of its own that lies before this one.
-        at = internal::TradingCalendarScope::behind_own_dates(
+        if (!open.listed) at = internal::TradingCalendarScope::behind_own_dates(
             std::numeric_limits<std::int64_t>::max(), at, params_->zone(), params_->schedule().literal(), open.date);
         if (has_previous_ && at <= previous_) {
             failed_ = true;
@@ -511,11 +597,79 @@ private:
         std::int64_t date = 0;   // the trading date (days since 1970-01-01)
         bool held = false;       // a feed holds it
         std::int64_t value = 0;  // its stamp when held
+        std::optional<std::int64_t> listed{};  // its opening on the list of all trading days
     };
+
+    // The run's list of all trading days, null without one.
+    const SessionDates* list() const {
+        using Scope = internal::TradingCalendarScope;
+        const auto* const days = Scope::symbol_in_force(params_->zone(), params_->schedule().literal())
+            ? Scope::days_in_force() : nullptr;
+        return days && !days->empty() ? days : nullptr;
+    }
+
+    // The trading date of one of its days.
+    std::int64_t listed_date(const SessionDates& days, std::size_t at) const {
+        return internal::TradingCalendarScope::trading_date_of(days[at], params_->zone(),
+                                                               params_->schedule().literal());
+    }
+
+    // The first date about which the list decides: the one that the usual hours have where its first day opens, or
+    // open next. That day can begin with trading on days off, ahead of its own date, and they count for it.
+    std::int64_t decides_from(const SessionDates& days) const {
+        const auto date = listed_date(days, 0);
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        const auto day = native_calendar::session_day_at(params_->schedule(), session_covered_instant_ms(
+            days.front().first, params_->zone(), params_->schedule().literal()));
+        return day ? std::min(day->ordinal, date) : date;
+    }
+
+    // The count begins anew. In a year that the list knows from the first day on, a day that closes behind
+    // this midnight is the year's first one (dated_period).
+    void begin_year() {
+        day_ = native_calendar::native_civil_days(year_, 1, 1);
+        year_end_ = native_calendar::native_civil_days(year_ + 1, 1, 1);
+        count_ = 0;
+        const auto& zone = params_->zone();
+        const auto* const days = list();
+        if (days) list_from_ = decides_from(*days);
+        by_list_ = days && list_from_ < year_end_;
+        if (!by_list_) return;
+        const auto week_before = std::upper_bound(days->begin(), days->end(),
+            wall_minute_ms((day_ - 7) * 1440, zone), [](std::int64_t ms, const auto& day) { return ms < day.second; });
+        listed_ = std::max(listed_, static_cast<std::size_t>(week_before - days->begin()));
+        while (listed_ < days->size() && listed_date(*days, listed_) < day_) ++listed_;
+        if (listed_ > 0 && session_close_date((*days)[listed_ - 1].second, zone) >= day_) count_ = 1;
+    }
+
+    // Whether the list decides about this date, as it does from where its first day opens up to its last date.
+    // `open` stays empty where it leaves the date out.
+    bool on_list(std::int64_t date, std::optional<std::int64_t>& open) {
+        const auto* const days = by_list_ ? list() : nullptr;
+        if (!days || date < list_from_) return false;
+        while (listed_ < days->size() && listed_date(*days, listed_) < date) ++listed_;
+        if (listed_ >= days->size()) return false;
+        if (listed_date(*days, listed_) == date) open = (*days)[listed_].first;
+        return true;
+    }
+
+    // Whether a bar shows trading on `date`: the one at `stamp`, if `held`, that counts for it, or a daily one
+    // that is stamped when the date has ended and counts for the next (shown_day). In a file that stamps each day
+    // where the one before it closes a bar shows the day it counts for: one at Friday's close a Saturday.
+    bool traded(std::int64_t date, bool held, std::int64_t stamp) {
+        if (!params_->daily_chart) return held;
+        const auto shows = [&](std::int64_t counted, std::int64_t at) {
+            if (params_->stamped_at_the_close_before()) return counted == date;
+            return shown_day({counted, at}, params_->zone(), params_->hours(), params_->schedule()).ordinal == date;
+        };
+        std::int64_t next = 0;
+        return (held && shows(date, stamp)) || (params_->live && params_->live->find(date, next))
+            || (held_.find(date + 1, next) && shows(date + 1, next));
+    }
 
     // The walk is already on trading dates. Select by that date, not by the
     // civil day of the opening instant. Cache the default mask per active part.
-    bool scheduled(std::int64_t date, bool held) {
+    bool scheduled(std::int64_t date, bool held, std::int64_t stamp) {
         if (const auto filed = internal::TradingCalendarScope::corrected_day(
                 0, params_->zone(), params_->schedule().literal(), date))
             return filed->date == date;
@@ -524,7 +678,7 @@ private:
             active_ = &part;
             mask_ = part.trading_days();
         }
-        return includes_date(mask_, date) || (held && allows_extra_date(part, mask_));
+        return includes_date(mask_, date) || (allows_extra_date(part, mask_) && traded(date, held, stamp));
     }
 
     // The opens of every year from the first held day's on: the year's trading
@@ -537,9 +691,7 @@ private:
                 if (year_end_ >= kCalendarEnd
                     || (year_ >= p.last_year && (!goes_on_ || count_ == 0))) return false;
                 ++year_;
-                day_ = native_calendar::native_civil_days(year_, 1, 1);
-                year_end_ = native_calendar::native_civil_days(year_ + 1, 1, 1);
-                count_ = 0;
+                begin_year();
                 continue;
             }
             const std::int64_t d = day_++;
@@ -550,19 +702,24 @@ private:
                 return false;
             }
             bool trading = false;
-            if (p.exchange_calendar && d >= p.first && d <= p.last) {
+            std::optional<std::int64_t> listed;
+            if (on_list(d, listed)) {
+                trading = listed.has_value();
+            } else if (p.exchange_calendar && d >= p.first && d <= p.last) {
                 trading = is_held;
             } else {
-                trading = scheduled(d, is_held);
+                trading = scheduled(d, is_held, value);
             }
             if (!trading) continue;
             if (without_ && !is_held && d > p.first && d < p.last
-                && includes_date(native_calendar::SessionCalendar::weekdays(), d) && !without_->count++)
+                && includes_date(native_calendar::SessionCalendar::weekdays(), d)
+                && !traded(d, is_held, value) && !without_->count++)
                 without_->first = d;
             if (count_++ % p.days == 0) {
                 open.date = d;
                 open.held = is_held;
                 open.value = value;
+                open.listed = listed;
                 return true;
             }
         }
@@ -576,9 +733,12 @@ private:
     std::uint8_t mask_ = 0;
     bool goes_on_;
     std::int64_t year_;
-    std::int64_t day_;
-    std::int64_t year_end_;
+    std::int64_t day_ = 0;
+    std::int64_t year_end_ = 0;
     std::int64_t count_ = 0;
+    bool by_list_ = false;        // whether the list of all trading days decides about dates up to this year's end
+    std::int64_t list_from_ = 0;  // the first date about which it does
+    std::size_t listed_ = 0;      // the first of its days that doesn't lie behind the walk
     Open ahead_;
     bool has_ahead_ = false;
     bool started_ = false;
@@ -633,6 +793,11 @@ public:
         const auto after = std::upper_bound(recent_.begin(), recent_.end(), ms);
         next = after == recent_.end() ? next_ : *after;
         return next > ms;
+    }
+
+    std::optional<std::int64_t> traded_behind(std::int64_t stamp) const override {
+        NativeDayPartitionScope nominal(nullptr);
+        return first_traded_opening(*params_, stamp);
     }
 
     std::size_t stamps_held() const override { return recent_.size() + (has_next_ ? 1u : 0u); }
@@ -793,6 +958,11 @@ public:
         return next > ms;
     }
 
+    std::optional<std::int64_t> traded_behind(std::int64_t stamp) const override {
+        NativeDayPartitionScope nominal(nullptr);
+        return first_traded_opening(*params_, stamp);
+    }
+
     std::size_t stamps_held() const override { return recent_.size() + (has_next_ ? 1u : 0u); }
 
     void observe_owned_storage(OwnedStorage& out) const noexcept override {
@@ -860,8 +1030,8 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_rescanned_source(
     scan_bounds(params->chart, params->n_chart, params->daily_chart);
     scan_bounds(params->aux, params->n_aux, false);
     if (!any) return nullptr;
-    params->begin = params->first;
-    params->first_year = native_calendar::native_civil_date(params->first).year;
+    params->begin = params->begins();
+    params->first_year = native_calendar::native_civil_date(params->begin).year;
     params->last_year = native_calendar::native_civil_date(params->last).year + 1;
     std::int64_t first_stamp = 0;
     std::int64_t last_stamp = 0;
@@ -960,6 +1130,9 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     // Reuse the feed's calendar for continuous sessions. Only explicit
     // windows that together cover the full day need a midnight clock.
     params->use_session = !params->every_day || calendar.all_day();
+    if (feeds.from_own_day && feeds.daily_chart && params->n_chart)
+        if (const auto own = native_calendar::session_day_at(calendar, params->chart[0].timestamp))
+            params->own_day = own->ordinal;
     auto from = feeds.scheduled_from;
     bool holds = false;
     if (!from) {
@@ -973,7 +1146,7 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
         if (holds && !held.ordered()) return detail::make_rescanned_source(std::move(params), without);
         from = detail::begins_outside(*params);
         if (!holds && !from) return nullptr;
-        params->begin = params->first;
+        params->begin = params->begins();
     }
     if (from) {
         const auto day = native_calendar::session_day_at(calendar, *from);

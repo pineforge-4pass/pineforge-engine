@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 // A requested week or month without bars of its own is built from the exchange's daily bars: "first
@@ -15,6 +17,13 @@
 // (docs/pages/native-engine.md, "Inherited TradingView calibration"). So the first day counts, too, where
 // the run begins behind it, and where its bars are missing there. A script and a program read the same.
 // A script has a week that opened before its first bar where security_range_start_ms lies before it.
+// The first day on file can open later than the hours, as one stamped at 18:00 where these are 1700-1700.
+// Its week and its month have the exchange's prices all the same.
+// The run can have bars from 17:00 on there. Then "a daily bar stamped at 18:00 lasts from 18:00 to 18:00, and
+// its date is still that of the hours that hold its stamp" (docs/pages/mtf.md). So the bar of 17:00 behind it
+// doesn't move it into the next week or month, and a bar of two days ends with the hours of its second date. That
+// of 17:00 on a Sunday belongs to Monday's day, and so to its week: a program's bar opens with it, and a script
+// shows the stamp as the time (the same page).
 // The run's bars trade at 100 and the daily ones far above, so each value tells where it is from. The
 // dates and the prices are made up.
 
@@ -35,11 +44,15 @@ Stamp before(Stamp date) {
 
 struct Market {
     const char* hours;
-    bool night;  // the day opens at 15:00 on the trading date before its own
+    bool night;            // the day opens at 15:00 on the trading date before its own
+    bool evening = false;  // it opens at 18:00 on the calendar day before
+    bool earlier = false;  // the run has the bar of 17:00 there as well
 };
-constexpr Market markets[]{{"0900-1700:23456", false}, {"1500-0500,0845-1345:23456", true}};
+constexpr Market markets[]{{"0900-1700:23456", false}, {"1500-0500,0845-1345:23456", true},
+                           {"1700-1700", false, true}, {"1700-1700", false, true, true}};
 
 Stamp opening(const Market& market, Stamp date) {
+    if (market.evening) return at(date - 1, 18 * 60);
     return market.night ? at(before(date), 15 * 60) : at(date, 9 * 60);
 }
 
@@ -80,13 +93,17 @@ constexpr const char* periods[]{"W", "M"};
 // The complete bars of each request, in their order.
 struct Script final : source::PineStrategyHost {
     std::vector<Bar> complete[2];
+    std::vector<std::pair<Stamp, Stamp>> pairs;  // when each bar of two days opens and closes
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         for (int i = 0; i < 2; ++i) register_security_eval(i, periods[i], input_tf_, false, false);
+        register_security_eval(2, "2D", input_tf_, false, false);
     }
     void evaluate_security(int id, const Bar& bar, bool whole) override {
-        if (whole) complete[id].push_back(bar);
+        if (!whole) return;
+        if (id < 2) complete[id].push_back(bar);
+        else pairs.emplace_back(bar.timestamp, time_close());
     }
     void on_source_bar(const Bar&) override {}
 };
@@ -120,13 +137,42 @@ bool compare(const std::string& name, Host& host, bool ready, const std::vector<
         const auto& firsts = i ? c.months : c.weeks;
         const auto& got = host.complete[i];
         for (std::size_t n = 0; n < std::max(firsts.size(), got.size()); ++n) {
-            const auto want = n < firsts.size() ? text(joined(market, c, firsts[n], i == 1)) : "none";
+            auto bar = n < firsts.size() ? joined(market, c, firsts[n], i == 1) : Bar{};
+            // expectation corrected for a program: 18:00 -> 17:00, because the bar of 17:00 on a Sunday belongs to
+            // Monday's day (see above).
+            const auto in_front = [&](const Bar& row) { return row.timestamp == bar.timestamp - 60 * minute; };
+            if (market.earlier && std::is_same_v<Host, Program> && std::any_of(rows.begin(), rows.end(), in_front))
+                bar.timestamp -= 60 * minute;
+            // When such a first one opens is the target of test_cfd_holiday_week_month_confirm.cpp.
+            if (market.evening && n < std::min(firsts.size(), got.size()) && firsts[n] == c.first_official)
+                bar.timestamp = got[n].timestamp;
+            const auto want = n < firsts.size() ? text(bar) : "none";
             const auto have = n < got.size() ? text(got[n]) : "none";
             if (have == want) continue;
             ok = false;
             std::cerr << "FAIL " << name << ", " << periods[i] << ' ' << n + 1 << ": expected " << want << ", got "
                       << have << '\n';
         }
+    }
+    return ok;
+}
+
+// On hours from 17:00 to 17:00 the first date begins on the evening before. The second one is the next that
+// trades. A bar of two days that the run begins in the middle of is left out.
+bool pairs_close(const std::string& name, const Script& script) {
+    bool ok = script.pairs.size() > 1;
+    if (!ok)
+        std::cerr << "NOT COMPARED " << name << ", 2D: expected two bars or more, got " << script.pairs.size() << '\n';
+    for (std::size_t n = 1; n < script.pairs.size(); ++n) {
+        const auto& [open, close] = script.pairs[n];
+        auto second = open / (1440 * minute) + 1;
+        do ++second;
+        while (!trades(second));
+        const Stamp want = at(second, 17 * 60);
+        if (close == want) continue;
+        ok = false;
+        std::cerr << "FAIL " << name << ", 2D " << n + 1 << " from " << open << ": expected time_close " << want
+                  << ", got " << close << '\n';
     }
     return ok;
 }
@@ -141,10 +187,12 @@ bool check(const Market& market, const Case& c) {
             for (int hour = 0; hour < hours; ++hour)
                 rows.push_back({100, 100, 100, 100, 1, from + hour * 60 * minute});
         };
-        part(opening(market, date), market.night ? 14 : 8);
+        // In front of the first day on file it would lie on a day that the file doesn't have.
+        if (market.earlier && date > c.first_official) part(at(date - 1, 17 * 60), 1);
+        part(opening(market, date), market.evening ? 23 : market.night ? 14 : 8);
         if (market.night) part(at(date, 8 * 60 + 45), 5);
     }
-    const auto name = std::string(c.name) + ", " + market.hours;
+    const auto name = std::string(c.name) + ", " + market.hours + (market.earlier ? ", bars from 17:00 on" : "");
 
     Script script;
     script.set_syminfo_timezone("UTC");
@@ -172,7 +220,8 @@ bool check(const Market& market, const Case& c) {
     Program program;
     const bool configured = program.configure_native(spec).status == NativeSetupStatus::Applied;
 
-    const bool read = compare("a script, " + name, script, taken, rows, market, c);
+    bool read = compare("a script, " + name, script, taken, rows, market, c);
+    if (market.earlier && c.last - c.first > 20) read &= pairs_close("a script, " + name, script);
     return compare("a program, " + name, program, configured, rows, market, c) && read;
 }
 }  // namespace

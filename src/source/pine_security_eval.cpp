@@ -81,6 +81,15 @@ bool rows_divide(const std::string& rows, const std::string& timeframe) {
     return (tf_is_monthly(timeframe) && !tf_is_monthly(rows) ? kSecPerDay : bar) % row == 0;
 }
 
+// Where the next trading day opens behind the early close of a date. The run's days have to be in force.
+std::int64_t opening_behind(std::int64_t close, const std::string& tz, const std::string& session) {
+    using Days = internal::TradingCalendarScope;
+    const auto own = Days::corrected_day(close, tz, session);
+    const auto day = Days::listed_day(own ? own->date : internal::session_trading_date(close, tz, session),
+                                      tz, session);
+    return session_covered_instant_ms(day ? day->usual_close : close, tz, session);
+}
+
 [[noreturn]] void missing_security_feed(const std::string& symbol, const std::string& tf,
                                        const RunFailureArgs& args = {}) {
     throw coded<std::runtime_error>(
@@ -301,45 +310,97 @@ void source::PineStrategyHost::dispatch_requested_slot(
 }
 
 bool source::PineStrategyHost::shows_chart_stamps(const std::string& timeframe) const {
-    // Each bar that a request shows asks this. Reading the text costs the most, so it comes last.
+    // Each bar that a request shows asks this. Reading the texts costs the most, so it comes last. Beside
+    // rows of a day the official bars have the stamps of these already (stamped_as_rows).
     return (script_tf_seconds_ <= 0 || script_tf_seconds_ >= kSecPerDay) && !foreign_context_
         && std::any_of(native_security_feeds_.begin(), native_security_feeds_.end(),
                        [](const NativeSecurityFeed& feed) { return !feed.opened.empty(); })
-        && !internal::tf_is_shorter_than_day(timeframe);
+        && !internal::tf_is_shorter_than_day(timeframe) && internal::tf_is_shorter_than_day(input_tf_);
 }
 
 std::int64_t source::PineStrategyHost::chart_stamp(const std::string& timeframe, std::int64_t open) const {
     if (!shows_chart_stamps(timeframe)) return open;
     const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(open);
-    if (!chart || chart->eligible_open_ms != open || chart->open_ms == open) return open;
-    return begins_with_last_day_on_file(timeframe, open) ? open : chart->open_ms;
+    if (!chart || chart->open_ms == open) return open;
+    // By the hours a chart bar can open two days behind its first date, a Saturday that trades. The day or the
+    // week that opens there lies inside the chart bar then. A month that holds both dates opens with it.
+    const auto opened = opening_behind_stamp(*chart);
+    if (opened != open && (chart->eligible_open_ms != open
+            || internal::timeframe_changes(opened, open, timeframe, syminfo_.timezone, syminfo_.session))) return open;
+    return goes_on_behind_file(timeframe, open) ? open : chart->open_ms;
 }
 
-bool source::PineStrategyHost::begins_with_last_day_on_file(const std::string& timeframe, std::int64_t open) const {
+bool source::PineStrategyHost::goes_on_behind_file(const std::string& timeframe, std::int64_t open) const {
     const auto unit = calendar_period_for(timeframe);
     // The chart's own weeks and months have the chart's own times, and those of the exchange have theirs.
     if (unit < CalendarPeriod::WEEK || is_chart_timeframe(timeframe)
         || requested_feed_index(native_security_feeds_, timeframe) >= 0) return false;
-    // Where all trading days are listed, only several months show their opening.
-    const auto frame = native_calendar::parse_timeframe(timeframe);
-    const bool several_months = unit == CalendarPeriod::MONTH && frame && frame->count() > 1;
-    if (!symbol_calendar_.empty() && !several_months) return false;
     const int days = requested_feed_index(native_security_feeds_, "D");
     if (days < 0) return false;
-    const auto& file = native_security_feeds_[static_cast<std::size_t>(days)].rows();
-    return !file.empty() && file.back().timestamp <= open;
+    const auto& file = native_security_feeds_[static_cast<std::size_t>(days)];
+    if (file.rows().empty()) return false;
+    const bool one_day = file.rows().back().timestamp <= open;  // the file has its first day alone, or none
+    if (symbol_calendar_.empty())
+        return one_day || (!file.behind.empty()
+            && requested_open_ms(timeframe, file.behind.front(), nullptr, false) <= open);
+    // Where all trading days are listed, only several months show their opening.
+    const auto frame = native_calendar::parse_timeframe(timeframe);
+    return one_day && unit == CalendarPeriod::MONTH && frame && frame->count() > 1;
 }
 
-std::int64_t source::PineStrategyHost::shown_time(const std::string& timeframe, std::int64_t open, std::int64_t stamp) {
-    if (stamp == open) return open;
+bool source::PineStrategyHost::carries_stamps(const std::string& timeframe) const {
     const auto frame = native_calendar::parse_timeframe(timeframe);
-    return frame && frame->count() > 1 && calendar_period_for(timeframe) == CalendarPeriod::DAY ? open : stamp;
+    return is_chart_timeframe(timeframe) || !frame || frame->count() == 1
+        || calendar_period_for(timeframe) != CalendarPeriod::DAY;
+}
+
+std::int64_t source::PineStrategyHost::shown_time(
+        const std::string& timeframe, std::int64_t open, std::int64_t stamp) const {
+    return stamp == open || carries_stamps(timeframe) ? stamp : open;
 }
 
 std::int64_t source::PineStrategyHost::opening_of_stamp(const std::string& timeframe, std::int64_t stamp) const {
     if (!shows_chart_stamps(timeframe)) return stamp;
     const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(stamp);
-    return chart && chart->open_ms == stamp ? chart->eligible_open_ms : stamp;
+    return chart && chart->open_ms == stamp ? opening_behind_stamp(*chart) : stamp;
+}
+
+// The opening that `ask` finds by this many rows. Each row that a request takes can ask again.
+template<class Run, class Ask>
+static std::int64_t kept_opening(Run* run, std::int64_t open, std::size_t rows, bool of_chart, const Ask& ask) {
+    if (!run) return ask();
+    auto& kept = run->read_openings;
+    const auto known = std::find_if(kept.begin(), kept.end(), [&](const auto& answer) {
+        return answer.open == open && answer.rows == rows && answer.of_chart == of_chart;
+    });
+    if (known != kept.end()) return known->shown;
+    const std::int64_t shown = ask();
+    kept[run->next_read_opening++ % kept.size()] = {open, shown, rows, of_chart};
+    return shown;
+}
+
+std::int64_t source::PineStrategyHost::opening_behind_stamp(const native_calendar::NativeInterval& chart) const {
+    const auto stamp = chart.open_ms, by_hours = chart.eligible_open_ms;
+    if (by_hours <= stamp) return by_hours;
+    const auto rows = calendar_input();
+    return kept_opening(detail::timeframe_change_state(*this), stamp, rows.size(), true, [&]() -> std::int64_t {
+        const auto* const first = std::lower_bound(rows.begin(), rows.end(), stamp,
+            [](const Bar& row, std::int64_t ms) { return row.timestamp < ms; });
+        // A live run keeps no rows behind its warmup. Its bars are stamped where they open.
+        if (first == rows.end() && !scheduler_.retains_stream()) return by_hours;
+        const auto at = first == rows.end() ? stamp : first->timestamp;
+        if (at >= by_hours) return by_hours;
+        // A row outside all hours, such as a late one of the day before, doesn't open the bar. Neither does
+        // trading that counts for the date of that opening, as on a day off.
+        using Days = internal::TradingCalendarScope;
+        const auto trading_days = scoped_trading_days();
+        const NativeDayPartitionScope by_clock(nullptr);  // the same answer wherever it is asked first
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const bool trades = dated_session(symbol_calendar_, at) || session_trades_at(session, tz, at)
+            || Days::holds_extra_date(at, tz, session, true);
+        if (!trades || !internal::timeframe_changes(at, by_hours, "1D", tz, session)) return by_hours;
+        return std::clamp(session_period_open_ms(at, tz, session, CalendarPeriod::DAY), stamp, at);
+    });
 }
 
 std::int64_t source::PineStrategyHost::calling_open_ms(const internal::RequestedBar& calling) const {
@@ -348,10 +409,63 @@ std::int64_t source::PineStrategyHost::calling_open_ms(const internal::Requested
         ? open : opening_by_rows(open);
 }
 
+std::int64_t source::PineStrategyHost::read_stamp(const std::string& timeframe, std::int64_t stamp) const {
+    // This bar has opened with a row, so nothing in front of it is still to come.
+    return calendar_period_for(timeframe) == CalendarPeriod::NONE
+            || (shows_chart_stamps(timeframe) && carries_stamps(timeframe))
+        ? stamp : opening_by_mondays(stamp);
+}
+
+std::int64_t source::PineStrategyHost::newest_row_ms() const {
+    const auto rows = calendar_input();
+    const auto newest = rows.empty() ? current_bar_.timestamp : std::max(rows.back().timestamp, current_bar_.timestamp);
+    // A request is worked out ahead of the chart bar that opens it.
+    const auto* const request = running_request();
+    return request ? std::max(newest, request->open_ms) : newest;
+}
+
+std::optional<bool> source::PineStrategyHost::mondays_open_on_friday(std::int64_t ms) const {
+    // Where the usual hours open the next week: with the night of a Monday, on Friday's evening.
+    const auto monday = [&] {
+        const NativeDayPartitionScope nominal(nullptr);
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        return session_period_close_ms(ms, syminfo_.timezone, syminfo_.session, CalendarPeriod::WEEK);
+    }();
+    const auto shown = evening_on_file(monday, std::nullopt, true);
+    return shown ? std::optional(*shown == monday) : std::nullopt;
+}
+
+std::int64_t source::PineStrategyHost::read_opening(std::int64_t open) const {
+    const auto shown = opening_by_mondays(open);
+    if (foreign_context_ || syminfo_.session_holidays.empty()) return shown;
+    const auto newest = newest_row_ms();
+    if (shown <= newest) return shown;
+    const auto night = [&] {
+        const internal::TradingCalendarScope lists(nullptr, nullptr, &syminfo_);
+        return internal::TradingCalendarScope::night_over_days_off(shown, syminfo_.timezone, syminfo_.session);
+    }();
+    return night && *night > newest && mondays_open_on_friday(*night) == std::optional(true) ? *night : shown;
+}
+
+std::int64_t source::PineStrategyHost::opening_by_mondays(std::int64_t open) const {
+    // A script can ask this on every bar, and most hours have no such night.
+    const auto& hours = calendar_hours();
+    if (foreign_context_ || !hours || hours->dated() || !native_calendar::splits_overnight(*hours)) return open;
+    return kept_opening(detail::timeframe_change_state(*this), open, calendar_input().size(), false,
+                        [&] { return opening_by_rows(open, std::nullopt, true); });
+}
+
 std::int64_t source::PineStrategyHost::opening_by_rows(
-        std::int64_t open, std::optional<std::int64_t> row_ms) const {
-    // A row of a day or longer shows no evening.
-    if (row_unit() != CalendarPeriod::NONE) return open;
+        std::int64_t open, std::optional<std::int64_t> row_ms, bool read_by_script) const {
+    return evening_on_file(open, row_ms, read_by_script).value_or(open);
+}
+
+std::optional<std::int64_t> source::PineStrategyHost::evening_on_file(
+        std::int64_t open, std::optional<std::int64_t> row_ms, bool read_by_script) const {
+    // A row of a day or longer shows no evening. Only the stamp of a daily bar can.
+    const auto unit = row_unit();
+    const bool stamps = read_by_script && unit == CalendarPeriod::DAY;
+    if (unit != CalendarPeriod::NONE && !stamps) return open;
     // Each bar can ask this, and most hours have no such night: those of the run tell it at once. The memo
     // goes with the thread's own copy of them, and with another one it would begin anew each time.
     const auto& own_copy = calendar_hours();
@@ -364,34 +478,67 @@ std::int64_t source::PineStrategyHost::opening_by_rows(
     const auto date = native_calendar::session_day_ordinal(*hours, open, memo);
     const auto any_day = native_calendar::hours_on_any_day(*hours, memo);
     if (!date || date == native_calendar::session_day_ordinal(any_day.calendar, open, any_day.memo)) return open;
-    // A date with hours of its own opens with them.
+    // The list of all trading days can have a day before that date there, such as a Saturday.
+    const auto* const listed = dated_session(symbol_calendar_, open);
+    if (listed && internal::session_trading_date(listed->second, syminfo_.timezone, syminfo_.session) < *date)
+        return open;
+    // A date with hours of its own opens with them. So can that day before it, and then it has this evening.
     const auto civil = native_calendar::native_civil_date(*date);
     const auto key = civil.year * 10000 + civil.month * 100 + civil.day;
     const auto& corrections = syminfo_.session_corrections;
     if (std::any_of(corrections.begin(), corrections.end(), [key](const auto& day) { return day.first == key; })) {
-        const internal::TradingCalendarScope lists(nullptr, nullptr, &syminfo_);
-        const auto own = internal::TradingCalendarScope::corrected_day(
-            open, syminfo_.timezone, syminfo_.session, *date);
+        using Days = internal::TradingCalendarScope;
+        const Days lists(nullptr, nullptr, &syminfo_);
+        const auto held = Days::corrected_day(open, syminfo_.timezone, syminfo_.session);
+        if (held && held->date < *date) return open;
+        const auto own = Days::corrected_day(open, syminfo_.timezone, syminfo_.session, *date);
         return own && !own->carried ? std::max(open, own->bounds.open) : open;
     }
     const auto rows = calendar_input();
-    const auto trades = [&](const std::pair<std::int64_t, std::int64_t>& part) {
-        const auto from = std::max(part.first, open);
-        if (row_ms && from <= *row_ms && *row_ms < part.second) return true;
+    const auto held = [&](std::int64_t from, std::int64_t until) {
         const auto first = std::lower_bound(rows.begin(), rows.end(), from,
             [](const Bar& row, std::int64_t ms) { return row.timestamp < ms; });
-        return first != rows.end() && first->timestamp < part.second;
+        return first != rows.end() && (stamps ? first->timestamp == from : first->timestamp < until);
+    };
+    const auto trades = [&](const std::pair<std::int64_t, std::int64_t>& part) {
+        const auto from = std::max(part.first, open);
+        return (row_ms && from <= *row_ms && *row_ms < part.second) || held(from, part.second);
+    };
+    const auto day_at = [&](std::int64_t ms) {
+        return native_calendar::session_day_at(any_day.calendar, ms, any_day.memo);
     };
     // The first part of the hours that has a row, on any date up to this one. A row outside them shows nothing.
-    for (auto day = native_calendar::session_day_at(any_day.calendar, open, any_day.memo);
-         day && day->ordinal <= *date;
-         day = native_calendar::session_day_at(any_day.calendar, day->next_origin_ms, any_day.memo)) {
+    const auto usual_night = day_at(open);
+    auto evening = open;  // right in front of the date
+    for (auto day = usual_night; day && day->ordinal <= *date; day = day_at(day->next_origin_ms)) {
+        evening = day->origin_ms;
         const auto part = std::find_if(day->spans.begin(), day->spans.end(), trades);
         if (part == day->spans.end()) continue;
-        // A row by day leaves open when the night was.
-        return day->ordinal == *date && part == day->spans.begin() ? day->origin_ms : open;
+        if (day->ordinal < *date) return open;
+        if (part == day->spans.begin()) return evening;
+        break;  // A row by day leaves open when the night was.
     }
-    return open;
+    if (!read_by_script || !usual_night || rows.empty()) return std::nullopt;
+    // The market trades the nights of its Mondays on one evening. So the Monday before tells, or the one
+    // behind, and so on. Where the data begin later or have ended, as a live run's history has, the nearest
+    // ones in them do.
+    constexpr std::int64_t hour = 3'600'000, week = 168 * hour;
+    const auto nearest = std::max<std::int64_t>(
+        std::max(rows.front().timestamp - open, open - rows.back().timestamp) / week, 1);
+    for (auto away = nearest; away < nearest + 3; ++away) {
+        for (const auto weeks : {-away, away}) {
+            // Three hours into the night, so that a clock change in between doesn't leave it.
+            auto day = day_at(open + weeks * week + 3 * hour);
+            const auto last = day ? day->ordinal + (*date - usual_night->ordinal) : 0;
+            const auto by_night = [&] {
+                return day && !day->spans.empty() && held(day->spans.front().first, day->spans.front().second);
+            };
+            if (by_night()) return open;
+            while (day && day->ordinal < last) day = day_at(day->next_origin_ms);
+            if (by_night()) return evening;
+        }
+    }
+    return std::nullopt;
 }
 
 void source::PineStrategyHost::dispatch_pine_request(
@@ -423,7 +570,8 @@ void source::PineStrategyHost::dispatch_pine_request(
     {
         PineRequestDeliveryScope delivery_scope(*this, state.sec_id, delivery, bar.timestamp);
         dispatch_requested_slot(state, pine, bar,
-                                shown_time(state.tf, bar.timestamp, chart_stamp(state.tf, bar.timestamp)));
+                                read_stamp(state.tf, shown_time(state.tf, bar.timestamp,
+                                                                chart_stamp(state.tf, bar.timestamp))));
     }
     pine.last_request_delivery = delivery;
     // An earlier chart bar took this requested bar first (scheduler_release_held_requests).
@@ -669,17 +817,57 @@ bool source::PineStrategyHost::longer_timeframe(const std::string& timeframe, co
     return finer_timeframe(chart, timeframe) || internal::joined_by_calendar(timeframe, chart);
 }
 
+std::optional<std::int64_t> source::PineStrategyHost::end_by_usual_opening(
+        std::int64_t ms, std::int64_t close) const {
+    // Where neither is in force, `close` goes by the usual opening itself, as beside another symbol's bars.
+    const auto* const listed = internal::TradingCalendarScope::days_in_force();
+    const auto* const on_file = active_native_day_partition();
+    const bool by_list = listed && !listed->empty(), by_file = on_file && !on_file->late_opens.empty();
+    if ((!by_list && !by_file) || foreign_context_ || script_tf_seconds_ <= 0
+        || script_tf_seconds_ >= kSecPerDay || !native_aggregates_input_bars()) return std::nullopt;
+    const auto& run = NativeExecutionConsumer::bound(*this);
+    const auto bar = run.script_inputs(ms);
+    if (!bar || close == bar->next_period_open_ms) return std::nullopt;
+    const auto* const day = by_list ? dated_session(*listed, ms) : nullptr;
+    const auto usual = internal::TradingCalendarScope::usual_day(ms, syminfo_.timezone, syminfo_.session);
+    std::optional<std::int64_t> opening;
+    if (day) {
+        opening = day->first;
+    } else if (usual && by_file) {
+        const auto& late = on_file->late_opens;
+        const auto* const found = std::lower_bound(late.begin(), late.end(), usual->from);
+        if (found != late.end() && *found < usual->close) opening = *found;
+    }
+    const auto first = opening ? run.script_calendar_interval(*opening) : std::nullopt;
+    if (!first || first->open_ms == *opening) return std::nullopt;
+    if (day && bar->open_ms < day->second && day->second <= bar->next_period_open_ms) return day->second;
+    // It ends with the hours in front of a break and at their close, unless the list trades on behind that.
+    const auto traded = bar->last_traded_close_ms;
+    const bool goes_on = traded <= bar->open_ms || (day && usual && traded == usual->close);
+    return goes_on ? bar->next_period_open_ms : traded;
+}
+
 std::optional<std::int64_t> source::PineStrategyHost::chart_bar_end(std::int64_t chart_open) const {
     const auto close = chart_bar_close_ms(chart_open);
-    if (!is_na(close) && close > joined_opening(chart_open)) return close;
+    const auto& run = NativeExecutionConsumer::bound(*this);
+    if (!is_na(close) && close > joined_opening(chart_open)) {
+        if (const auto end = end_by_usual_opening(chart_open, close)) return end;
+        // The exchange can stamp a day at midnight, while the evening before it still trades. The bar of a date
+        // with that evening alone carries the stamp, too, and doesn't end with the next day.
+        const auto own = !foreign_context_ && detail::quiet_reads(*this).calendar_open_for(chart_open) < chart_open
+            ? run.script_calendar_interval(chart_open) : std::nullopt;
+        return own && own->next_period_open_ms < close ? own->last_traded_close_ms : close;
+    }
     // The hours hold no bar for a stamp in a break or outside them, where a chart bar can open. And on a
     // date that the exchange's daily bars leave out, the day before has ended already. Behind a date that
     // they alone have, a chart bar carries the stamp of that date, but it doesn't end there.
-    const auto& run = NativeExecutionConsumer::bound(*this);
     const auto bar = run.script_calendar_interval(chart_open);
     if (!bar) return std::nullopt;
     const auto open = native_aggregates_input_bars() ? bar->open_ms : chart_open;
     auto end = end_of_bar(open, bar->last_traded_close_ms, script_tf_);
+    // A date that the hours leave out, such as a Saturday that trades in the evening alone, has no close in
+    // them. A chart bar that the run joins from its rows holds all of these.
+    if (end <= open && native_aggregates_input_bars()) return bar->next_period_open_ms;
     // The next chart bar can open before that, behind a break in the hours. On a date that they
     // don't name only the chart's grid tells it. A bar beside the grid keeps its full length.
     while (open == bar->open_ms && end > open) {
@@ -700,8 +888,19 @@ std::int64_t source::PineStrategyHost::end_of_bar(
     const auto frame = native_calendar::parse_timeframe(timeframe);
     const auto cell = hours && frame
         ? native_calendar::interval_containing(*hours, *frame, open) : std::nullopt;
-    return cell && cell->next_input_open_ms > open
+    const auto end = cell && cell->next_input_open_ms > open
         ? std::min(open + length, cell->next_input_open_ms) : open + length;
+    // Hours with a night apart from the day that name their days put the night of a Monday on Friday's evening. A
+    // market that trades it on Sunday's closes it at the same time of the day, and so any part of a date that the
+    // hours leave out.
+    if (!hours || hours->dated()
+        || !session_grid_policy::night_leg_first(syminfo_.session, syminfo_.timezone, open)) return end;
+    const auto any_day = native_calendar::hours_on_any_day(*hours, native_calendar::window_calendar_memo(*hours));
+    const auto day = native_calendar::session_day_at(any_day.calendar, open, any_day.memo);
+    if (day)
+        for (const auto& part : day->spans)
+            if (part.first <= open && open < part.second) return std::min(end, part.second);
+    return end;
 }
 
 std::int64_t source::PineStrategyHost::calling_bar_end() const {
@@ -724,38 +923,92 @@ std::int64_t source::PineStrategyHost::chart_inputs_end(std::int64_t end) const 
     const auto trading_days = scoped_trading_days();
     if (!trading_days.passed_close(end, tz, session)) return last_moment(end, tz, session);
     const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(end);
-    return chart && chart->open_ms < end ? chart->next_period_open_ms : end;
+    if (!chart || chart->open_ms >= end) return end;
+    if (row_unit() == CalendarPeriod::NONE) return chart->next_period_open_ms;
+    // The next row of a day or longer can be stamped ahead of its opening, at the usual close.
+    const auto rows = calendar_input();
+    const auto* const next = std::lower_bound(rows.begin(), rows.end(), end,
+        [](const Bar& row, std::int64_t ms) { return row.timestamp < ms; });
+    return next == rows.end() ? chart->next_period_open_ms : std::min(next->timestamp, chart->next_period_open_ms);
 }
 
-std::int64_t source::PineStrategyHost::calling_inputs_end() const {
-    const auto end = calling_bar_end(), until = chart_inputs_end(end);
+std::int64_t source::PineStrategyHost::calling_inputs_end(const std::string* rows) const {
+    // Over history the rows tell it. Where they can't, as in a live run, the hours and the lists do. The
+    // exchange's own bar isn't made of the rows: it ends with the dates that it covers, or ahead of that with
+    // the last row before its next one.
+    const auto behind = rows ? row_behind_calling_bar(*rows) : std::nullopt;
+    const bool by_rows = behind && !official_bars(calling_timeframe());
+    const auto end = by_rows ? *behind : calling_bar_end(), until = by_rows ? *behind : chart_inputs_end(end);
     const auto* calling = calling_request();
     if (!calling) return until;
     auto rows_end = until;
-    // A bar that is shorter than the chart's has its own cell.
-    const auto width = until == end ? 0 : std::int64_t{1000} * internal::tf_to_clock_seconds(calling_timeframe());
-    if (width > 0 && width < 1000 * kSecPerDay)
-        rows_end = std::max(end, std::min(until, calling->open_ms + width));
+    if (const auto& timeframe = calling_timeframe(); until != end) {
+        // Behind an early close it has the rows that late_request_bar gives a bar of its length.
+        if (calendar_period_for(timeframe) == CalendarPeriod::NONE) {
+            // A bar that is shorter than the chart's has its own cell.
+            const std::int64_t seconds = internal::tf_to_clock_seconds(timeframe);
+            if (seconds > 0) rows_end = std::min(until, calling->open_ms + 1000 * seconds);
+            const auto* const asks = request_delivery_stack_.empty() ? nullptr : &request_delivery_stack_.back();
+            const bool ahead = asks && (asks->runtime_cursor ? asks->runtime_cursor->lookahead_on
+                                                             : pine_security_state(asks->sec_id).lookahead_on);
+            const auto late = late_request_bar(timeframe, seconds, end, ahead);
+            // A bar of whole hours can have none of them (LateRequestBar::own).
+            if (late) rows_end = std::min(rows_end, late->own ? end : late->rows_end);
+            rows_end = std::max(rows_end, end);
+        } else if (!made_of_chart_days() && passed_early_close(end)) {
+            rows_end = end;
+        } else if (finer_timeframe(timeframe, script_tf_) || calling_looks_ahead()) {
+            // The chart bar goes on with other days, also behind the last one of a week. Without lookahead a
+            // longer bar is given out at the end of the chart bar, and those have come by then.
+            const auto trading_days = scoped_trading_days();
+            rows_end = std::max(end, std::min(until, opening_behind(end, syminfo_.timezone, syminfo_.session)));
+        }
+    }
+    if (!by_rows) rows_end = before_late_dates(rows_end);
+    if (behind) rows_end = std::min(rows_end, *behind);
     // A bar can be given out ahead of the end that the hours name, as several days are whose last
     // date is off. Without lookahead it has no more rows then than its chart bar, and neither has a
     // bar inside of it. With lookahead that holds for a bar shorter than the chart's, which can go on
-    // behind the chart bar as well.
+    // behind the chart bar as well, and over history for one in the chart's own timeframe.
+    const bool history = rows && !scheduler_.retains_stream();
     auto chart_open = std::numeric_limits<std::int64_t>::min();
     for (auto bar = request_delivery_stack_.rbegin(); bar != request_delivery_stack_.rend(); ++bar) {
         if (const auto* const made = bar->runtime_cursor) {
-            if (made->lookahead_on && !made->finer_.value_or(false)) return rows_end;
+            const bool own = history && made->chart_timeframe == script_tf_ && is_chart_timeframe(made->timeframe);
+            if (made->lookahead_on && !made->finer_.value_or(false) && !own) return rows_end;
             chart_open = made->chart_open;
             continue;
         }
         const auto& registered = pine_security_state(bar->sec_id);
-        if (registered.lookahead_on && !registered.calling_open_latches_first) return rows_end;
+        const bool own = history && std::any_of(security_eval_states_.begin(), security_eval_states_.end(),
+            [&](const SecurityEvalState& state) {
+                return state.sec_id == bar->sec_id && is_chart_timeframe(state.tf);
+            });
+        if (registered.lookahead_on && !registered.calling_open_latches_first && !own) return rows_end;
         // One that takes the chart bar itself reads it ahead of that bar's first row.
         const auto* const taken = scheduler_.current_script_bar();
         chart_open = taken ? std::max(registered.chart_row_ms, taken->timestamp) : registered.chart_row_ms;
     }
     if (chart_open == std::numeric_limits<std::int64_t>::min()) return rows_end;  // ahead of the first row
-    const auto chart = NativeExecutionConsumer::bound(*this).script_inputs(chart_open);
-    return chart ? std::min(rows_end, chart->next_period_open_ms) : rows_end;
+    const auto& run = NativeExecutionConsumer::bound(*this);
+    const auto chart = run.script_inputs(chart_open);
+    if (!chart) return rows_end;
+    rows_end = std::min(rows_end, chart->next_period_open_ms);
+    if (!history) return rows_end;
+    // The next chart bar can open ahead of that, and then its first row tells it.
+    const auto held = known_request_rows(*rows);
+    const auto from = [&](std::int64_t at) {
+        return std::lower_bound(held.begin(), held.end(), at,
+            [](const Bar& row, std::int64_t ms) { return row.timestamp < ms; });
+    };
+    const auto in_chart_bar = [&](const Bar& row) {
+        const auto its = run.script_inputs(row.timestamp);
+        return its && its->open_ms == chart->open_ms;
+    };
+    const auto *const first = from(chart_open), *const last = from(rows_end);
+    if (first >= last || !in_chart_bar(*first)) return rows_end;
+    const auto* const next = std::partition_point(first, last, in_chart_bar);
+    return next == last ? rows_end : next->timestamp;
 }
 
 std::optional<std::int64_t> source::PineStrategyHost::chart_bar_known_until(
@@ -799,10 +1052,12 @@ bool source::PineStrategyHost::goes_on_from(std::int64_t ms) const {
     return false;
 }
 
-bool source::PineStrategyHost::has_late_rows() const {
-    // Under the word "extended" every row counts by the hours of the chart.
-    if (foreign_context_ || syminfo_.session_kind == "extended"
-        || (syminfo_.session_corrections.empty() && symbol_calendar_.empty())) return false;
+bool source::PineStrategyHost::has_late_rows(bool by_hours) const {
+    // Under the word "extended" every row counts by the hours of the chart. A row of a day or longer has all the
+    // trading of its dates, also where it is stamped at an early close.
+    if (foreign_context_ || (!by_hours && syminfo_.session_kind == "extended")
+        || (syminfo_.session_corrections.empty() && symbol_calendar_.empty())
+        || (tf_is_daily_or_higher(input_tf_) && !scheduler_uses_aux_security_feed())) return false;
     if (scheduler_.retains_stream()) return true;  // one can still come
     using Known = ChartClock::LateRows;
     auto& known = chart_clock_.late_rows;
@@ -821,23 +1076,47 @@ bool source::PineStrategyHost::has_late_rows() const {
     return some;
 }
 
-std::optional<std::int64_t> source::PineStrategyHost::passed_early_close(std::int64_t row_ms, bool print) const {
-    if (!has_late_rows()) return std::nullopt;
+std::optional<std::int64_t> source::PineStrategyHost::passed_early_close(std::int64_t row_ms, bool by_hours) const {
+    if (!has_late_rows(by_hours)) return std::nullopt;
     const auto trading_days = scoped_trading_days();
     const auto &tz = syminfo_.timezone, &session = syminfo_.session;
     const auto close = trading_days.passed_close(row_ms, tz, session);
-    return close && trading_days.behind_early_close(row_ms, tz, session, print) ? close : std::nullopt;
+    return close && trading_days.behind_early_close(row_ms, tz, session, by_hours) ? close : std::nullopt;
+}
+
+bool source::PineStrategyHost::made_of_chart_days(const std::string* requested) const {
+    if (script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) return false;
+    const auto* its = &calling_timeframe();
+    if (requested && finer_timeframe(*requested, *its)) return false;
+    for (auto bar = request_delivery_stack_.rbegin(); bar != request_delivery_stack_.rend(); ++bar) {
+        const auto* const asks = bar->runtime_cursor ? &bar->runtime_cursor->chart_timeframe : &script_tf_;
+        if (finer_timeframe(*its, *asks)) return false;
+        its = asks;
+    }
+    return true;
 }
 
 std::optional<source::LateRequestBar> source::PineStrategyHost::late_request_bar(
-        const std::string& timeframe, std::int64_t seconds, std::int64_t row_ms) const {
-    if (seconds <= 0 || seconds >= kSecPerDay || seconds == script_tf_seconds_) return std::nullopt;
+        const std::string& timeframe, std::int64_t seconds, std::int64_t row_ms, bool ahead) const {
+    if (seconds <= 0 || seconds >= kSecPerDay
+        || (seconds == script_tf_seconds_ && is_chart_timeframe(calling_timeframe()))) return std::nullopt;
     constexpr std::int64_t quarter = 900, hour = 3600;
     const bool whole_hours = seconds % hour == 0;
     const auto close = passed_early_close(row_ms, whole_hours);
     if (!close) return std::nullopt;
     LateRequestBar bar{*close, *close, *close};
     if (seconds > quarter && !whole_hours) return bar;
+    // Whole hours were recorded on regular hours in one piece within one date. On any other ones the close ends
+    // such a bar without lookahead, too. No bar has the rows in the rest of its hours, and later ones have theirs.
+    const auto* const hours = whole_hours && !ahead
+        ? native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone) : nullptr;
+    if (hours && (syminfo_.session_kind == "extended" || hours->windows().size() > 1
+                  || !native_calendar::within_one_date(*hours))) {
+        const auto frame = native_calendar::parse_timeframe(timeframe);
+        const auto cell = frame ? native_calendar::interval_containing(*hours, *frame, row_ms) : std::nullopt;
+        if (!cell || cell->open_ms < *close || row_ms >= cell->last_traded_close_ms) return bar;
+        return LateRequestBar{cell->open_ms, cell->last_traded_close_ms, cell->last_traded_close_ms, false, true};
+    }
     // The bars count on from the last one of the day.
     const auto trading_days = scoped_trading_days();
     if (const auto last = trading_days.listed_bar(*close - 1, timeframe, syminfo_.timezone, syminfo_.session))
@@ -850,12 +1129,12 @@ std::optional<source::LateRequestBar> source::PineStrategyHost::late_request_bar
 }
 
 std::optional<source::LateRequestBar> source::PineStrategyHost::late_request_bar(
-        const TimeframeAggregator& requested, const std::string& timeframe, std::int64_t row_ms) const {
+        const TimeframeAggregator& requested, const std::string& timeframe, std::int64_t row_ms,
+        bool ahead) const {
     if (!requested.is_active()) return std::nullopt;
     if (requested.calendar_period() == CalendarPeriod::NONE)
-        return late_request_bar(timeframe, requested.target_seconds(), row_ms);
-    // On a chart of days each row is the chart bar's own.
-    if (script_tf_seconds_ <= 0 || script_tf_seconds_ >= kSecPerDay) return std::nullopt;
+        return late_request_bar(timeframe, requested.target_seconds(), row_ms, ahead);
+    if (!has_late_rows() || made_of_chart_days(&timeframe)) return std::nullopt;
     const auto close = passed_early_close(row_ms);
     if (!close) return std::nullopt;
     const auto trading_days = scoped_trading_days();
@@ -898,10 +1177,10 @@ Bar source::PineStrategyHost::up_to_early_close(
 }
 
 source::LateRequestRows source::PineStrategyHost::late_request_rows(
-        const TimeframeAggregator& requested, const std::string& timeframe) const {
-    if (!has_late_rows()) return {};
-    return {[this, &requested, &timeframe](std::int64_t row_ms) {
-                return late_request_bar(requested, timeframe, row_ms);
+        const TimeframeAggregator& requested, const std::string& timeframe, bool ahead) const {
+    if (!has_late_rows(true)) return {};
+    return {[this, &requested, &timeframe, ahead](std::int64_t row_ms) {
+                return late_request_bar(requested, timeframe, row_ms, ahead);
             },
             [this, &requested, &timeframe](const Bar& row, const std::string& rows) {
                 return up_to_early_close(row, rows, requested, timeframe);
@@ -940,7 +1219,7 @@ bool source::PineStrategyHost::waits_for_chart_bar(
         return !cursor.lower_array && chart_open && runtime_contexts().history_enabled()
             && waits_behind_first_bar(cursor, row_ms, *chart_open);
     if (cursor.lower_array) {
-        const auto trading_days = scoped_trading_days();
+        const auto trading_days = scoped_trading_days(true);
         const auto &tz = syminfo_.timezone, &session = syminfo_.session;
         // The print at the close makes no element of its own.
         if (trading_days.holds_chart_open(row_ms, tz, session)
@@ -949,10 +1228,26 @@ bool source::PineStrategyHost::waits_for_chart_bar(
                 ? cursor.aggregator.bucket_open_ms(row_ms) : row_ms, chart_open.value_or(row_ms),
             [&](std::int64_t at) { return array_row_from(cursor.timeframe, at); });
     }
+    if (evening_waits(cursor, row_ms)) return true;
     if (!has_late_rows() || !finer_timeframe(cursor.timeframe, script_tf_)) return false;
     return waits_for_chart_bar(cursor.aggregator, cursor.timeframe, row_ms,
         chart_open ? *chart_open : NativeExecutionConsumer::bound(*this).chart_bar_opening(
             row_ms, internal::tf_to_clock_seconds(input_tf_)));
+}
+
+bool source::PineStrategyHost::evening_waits(const PineRuntimeSecurityCursor& cursor, std::int64_t row_ms) const {
+    if (native_security_feeds_.empty() || cursor.period_ != CalendarPeriod::DAY || !native_aggregates_input_bars()
+        || tf_multiplier(cursor.timeframe) != 1 || calendar_period_for(script_tf_) < CalendarPeriod::WEEK) return false;
+    const auto* const file = official_bars(cursor.timeframe);
+    if (!file) return false;
+    using Days = internal::TradingCalendarScope;
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const auto trading_days = scoped_trading_days();
+    const auto day = Days::usual_day(row_ms, tz, session);
+    if (!day || row_ms < day->close || !Days::evening_until(row_ms, tz, session, true)) return false;
+    const auto next = std::upper_bound(file->begin(), file->end(), row_ms,
+        [](std::int64_t ms, const Bar& bar) { return ms < bar.timestamp; });
+    return next != file->begin() && std::prev(next)->timestamp >= day->close;
 }
 
 source::PineScheduler::InputView source::PineStrategyHost::known_request_rows(const std::string& input) const {
@@ -1004,6 +1299,7 @@ const Bar* source::PineStrategyHost::known_row_behind(
 bool source::PineStrategyHost::chart_bar_ends_between(
         std::int64_t row_ms, std::int64_t next_ms, std::int64_t close,
         std::optional<std::int64_t> caller_close) const {
+    if (calling_request()) caller_close = calling_inputs_end();
     if (caller_close) return close <= *caller_close && *caller_close <= next_ms;
     const auto& run = NativeExecutionConsumer::bound(*this);
     // Each row is a chart bar, or lies beside one.
@@ -1014,7 +1310,7 @@ bool source::PineStrategyHost::chart_bar_ends_between(
 
 AggregatedBar source::PineStrategyHost::take_request_input(
         TimeframeAggregator& aggregator, const Bar& row, const std::string& input, const std::string& target,
-        std::optional<int64_t> next, std::optional<int64_t> caller_close, bool confirmed,
+        bool ahead, std::optional<int64_t> next, std::optional<int64_t> caller_close, bool confirmed,
         const SessionDates& dates, const std::string& timezone, const std::string& session,
         bool open_is_held, internal::KeptPeriods* kept, const CallingBar* calling) {
     if (!foreign_context_)
@@ -1022,22 +1318,23 @@ AggregatedBar source::PineStrategyHost::take_request_input(
                 aggregator, row, target, next)) return *day;
     std::optional<NativeDayPartitionScope> by_hours;
     if (leaves_out_chart_days(aggregator, row.timestamp)) by_hours.emplace(nullptr);
-    const auto late = late_request_bar(aggregator, target, row.timestamp);
-    const auto after = next ? late_request_bar(aggregator, target, *next) : std::nullopt;
+    const auto late = late_request_bar(aggregator, target, row.timestamp, ahead);
+    const auto after = next ? late_request_bar(aggregator, target, *next, ahead) : std::nullopt;
     const auto& bar = late ? late : after;
     if (!bar || !bar->takes(row.timestamp) || row.timestamp < bar->open) {
         // No bar of this length has a late row, and one that ends with the day is over.
         if (late)
             return aggregator.has_pending_bucket() && !late->goes_on
                 ? aggregator.complete_pending_bucket() : AggregatedBar{aggregator.current(), false, 0};
-        // Such a row behind this one tells nothing of its bar either, but the next one that counts.
-        if (after && !after->takes(*next)) {
+        // Such a row behind this one tells nothing of its bar either, but the next one that counts. Nor does one
+        // with a bar of its own.
+        if (after && (after->own || !after->takes(*next))) {
             const auto rows = known_request_rows(input);
             const auto* counts = std::upper_bound(rows.begin(), rows.end(), *next,
                 [](std::int64_t ms, const Bar& held) { return ms < held.timestamp; });
             counts = std::find_if(counts, rows.end(), [&](const Bar& held) {
-                const auto its = late_request_bar(aggregator, target, held.timestamp);
-                return !its || its->takes(held.timestamp);
+                const auto its = late_request_bar(aggregator, target, held.timestamp, ahead);
+                return !its || (!its->own && its->takes(held.timestamp));
             });
             next = counts == rows.end() ? std::nullopt : std::optional<int64_t>(counts->timestamp);
         }
@@ -1066,7 +1363,12 @@ AggregatedBar source::PineStrategyHost::take_request_input(
     }
     const auto end = std::max(row.timestamp + aggregator.input_seconds() * 1000,
                               caller_close.value_or(row.timestamp));
-    const bool over = !goes_on && (bar->ended_early() || end >= bar->close);
+    // Such a bar of its own ends with the last row of its day, also ahead of its hours, and a row of a later day
+    // tells which that is. A live run names the next one that is due, and another late one can come before it.
+    const auto held = scheduler_.retained_input();
+    const bool day_over = bar->own && next && !after
+        && (!scheduler_.retains_stream() || (!held.empty() && *next <= held.back().timestamp));
+    const bool over = !goes_on && (bar->ended_early() || end >= bar->close || day_over);
     auto result = aggregator.feed(taken, SessionPeriod{bar->open, bar->close}, over ? bar->close : bar->close - 1);
     // One that has been given out at the early close goes on with this row.
     if (over) result.is_complete = true;
@@ -1075,8 +1377,8 @@ AggregatedBar source::PineStrategyHost::take_request_input(
 
 bool source::PineStrategyHost::request_bar_ended(
         const TimeframeAggregator& aggregator, const std::string& timeframe,
-        std::int64_t chart_open) const {
-    if (!aggregator.has_pending_partial()) return false;
+        std::int64_t chart_open, bool calendar_too) const {
+    if (calendar_too ? !aggregator.has_pending_bucket() : !aggregator.has_pending_partial()) return false;
     const auto trading_days = scoped_trading_days();
     const auto known = chart_bar_known_until(chart_open);
     if (!known) return false;
@@ -1164,7 +1466,7 @@ bool source::PineStrategyHost::behind_days_close(
         const std::string& timeframe, std::int64_t open, std::int64_t calling_open,
         const std::function<std::optional<std::int64_t>(std::int64_t)>& row_from) const {
     if (tf_is_daily_or_higher(timeframe)) return false;
-    const auto trading_days = scoped_trading_days();
+    const auto trading_days = scoped_trading_days(true);
     const auto &tz = syminfo_.timezone, &session = syminfo_.session;
     const auto behind = [&](std::int64_t at) {
         using Days = internal::TradingCalendarScope;
@@ -1190,8 +1492,10 @@ bool source::PineStrategyHost::behind_days_close(
         const auto asks = foreign_context_ ? std::numeric_limits<std::int64_t>::max()
             : calling ? calling->open_ms : NativeExecutionConsumer::bound(*this).chart_bar_opening(
                 calling_open, internal::tf_to_clock_seconds(input_tf_));
-        return !behind(open < asks ? session_intraday_bucket_open_ms(
-            open, internal::tf_to_clock_seconds(chart), tz, session) : asks);
+        const auto seconds = internal::tf_to_clock_seconds(chart);
+        // An outer request of 30, 45 or 90 minutes had no bar there that could hold it (late_request_bar).
+        if (calling && open < asks && seconds > 900 && seconds % 3600 != 0) return true;
+        return !behind(open < asks ? session_intraday_bucket_open_ms(open, seconds, tz, session) : asks);
     }
     // A calling bar of a day or longer takes none that was over before it opened: the bar before it
     // has left that one out (publish_lower_tf_range).
@@ -1241,6 +1545,7 @@ void source::PineStrategyHost::finish_pending_request_bar(SecurityEvalState& sta
         && same_requested_bucket(state, tail.bar)) return;
     state.current_sub_bar_count = tail.sub_bar_count;
     substitute_native_security_bar(state, tail.bar);
+    take_chart_days(state, tail.bar);
     pine.apply_heikin_ashi(tail.bar, true);
     state.eval_complete_count++;
     pine.last_published_label = tail.bar.timestamp;
@@ -1268,7 +1573,8 @@ void source::PineStrategyHost::begin_request_chart_bar(
 // 17:00 ET falls in the break before the 18:00 session. It reads the
 // previous session's 16:45 ET bucket, which is Friday's on a Sunday stamp.
 bool source::PineStrategyHost::opens_behind_chart_bar(
-        std::int64_t opening_ms, std::int64_t chart_open_ms, std::int64_t first_row_ms) const {
+        const std::string& timeframe, std::int64_t opening_ms, std::int64_t chart_open_ms,
+        std::int64_t first_row_ms) const {
     if (opening_ms <= chart_open_ms) return false;
     // The run's lists can open a day later than its hours do. A chart bar that began in these hours
     // begins with that day then, and with its first requested bar. Trading on a day off opens no day
@@ -1283,10 +1589,20 @@ bool source::PineStrategyHost::opens_behind_chart_bar(
         return day ? std::optional(day->first) : std::nullopt;
     }();
     if (!listed || opening_ms > *listed) return true;
-    const NativeDayPartitionScope nominal(nullptr);
-    const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
-    return !session_trades_at(session, tz, chart_open_ms)
-        || session_period_open_ms(*listed, tz, session, CalendarPeriod::DAY) > chart_open_ms;
+    const bool begins_in_hours = [&] {
+        const NativeDayPartitionScope nominal(nullptr);
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        return session_trades_at(session, tz, chart_open_ms)
+            && session_period_open_ms(*listed, tz, session, CalendarPeriod::DAY) <= chart_open_ms;
+    }();
+    if (!begins_in_hours) return true;
+    // A bar that isn't shorter than the chart's is read from its opening on, in a live run as far as it has come.
+    if (calendar_period_for(timeframe) != CalendarPeriod::NONE || !finer_timeframe(timeframe, script_tf_)) return false;
+    // Of shorter ones it "reads one of the requested bars that close in the chart bar" (docs/pages/mtf.md). A first
+    // one that goes on behind the chart bar comes with the next chart bar.
+    const auto trading_days = scoped_trading_days();
+    const auto end = chart_bar_end(first_row_ms);
+    return end && end_of_bar(opening_ms, own_close(opening_ms, timeframe), timeframe) > *end;
 }
 
 std::int64_t source::PineStrategyHost::shown_chart_open(
@@ -1311,7 +1627,7 @@ void source::PineStrategyHost::begin_request_slice(
     pine.slice_open_label = opening_ms;
     request_inputs(state).same_bar_until = std::numeric_limits<std::int64_t>::min();
     pine.first_bucket_published = pine.calling_open_latches_first
-        && opens_behind_chart_bar(opening_ms, chart_open_ms, pine.chart_row_ms);
+        && opens_behind_chart_bar(state.tf, opening_ms, chart_open_ms, pine.chart_row_ms);
     // With gaps on, a chart bar in which no finer bar closes has no value.
     if (pine.gaps_on && pine.calling_close_completes_partial) clear_security(state.sec_id);
 }
@@ -1627,10 +1943,11 @@ int64_t source::PineStrategyHost::requested_open_ms(
         }
     }
     const auto covered = internal::TradingCalendarScope::counted_at(instant, tz, session);
-    // An input before the open or behind the close is in the week or month of the day before it,
-    // also where the session behind it opens the next one. Several of them go by that session.
+    // An input before the open or behind the close is in the week or month of the day before it, also
+    // where the session behind it opens the next one, and so is a day's bar that is stamped at its own
+    // close. Several of them go by that session.
     if (!began && aggregator && unit >= CalendarPeriod::WEEK && request->count() == 1 && covered != input_ms
-        && aggregator->input_seconds() < kSecPerDay && aggregator->period_changes(input_ms, covered))
+        && aggregator->period_changes(input_ms, covered))
         return aggregator->bucket_open_ms(input_ms);
     const auto foreign = foreign_context_
         ? native_calendar::parse_session(session, tz, native_calendar::as_written) : std::nullopt;
@@ -1854,12 +2171,15 @@ void source::PineStrategyHost::dispatch_partial_request(
     auto& pine = pine_security_state(state.sec_id);
     // Regular hours that open inside a chart bar show from the next one on.
     const auto period = state.aggregator.calendar_period();
-    if (takes_regular_hours(period) && shown_opening(period, bar.timestamp) > chart_opening(state)) return;
+    if ((takes_regular_hours(period) || shown_by_stamp(period, bar.timestamp))
+        && shown_opening(period, bar.timestamp) > chart_opening(state)) return;
     // Transform a copy so later observations still fold into the raw bar.
     pine.apply_heikin_ashi(bar, false);
     ++state.eval_partial_count;
     dispatch_pine_request(state, bar, false, state.eval_complete_count, ends_with_input);
 }
+
+static constexpr auto opens_before = [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; };
 
 // All of these rows as one bar, with the stamp of the first.
 static Bar joined_rows(const Bar* row, const Bar* const end) {
@@ -1871,6 +2191,103 @@ static Bar joined_rows(const Bar* row, const Bar* const end) {
         bar.volume += row->volume;
     }
     return bar;
+}
+
+std::int64_t source::PineStrategyHost::reads_file_until(
+        NativeSecurityFeed& feed, const std::string& timeframe, bool lookahead, std::int64_t chart_open,
+        const internal::TradingCalendarScope& trading_days, std::optional<std::int64_t>& chart_end) const {
+    const auto& rows = feed.rows();
+    const bool own = is_chart_timeframe(timeframe);
+    // With lookahead the script reads the bar that opened last by the chart bar's
+    // opening. Without it a bar belongs to the chart bar in which it closes. The
+    // bars before it enter the requested history in the same feed order.
+    auto until = chart_open;
+    if (lookahead) {
+        // The stamp of a chart of days can lie before that opening, as midnight does.
+        const auto bar = shows_chart_stamps(timeframe)
+            ? NativeExecutionConsumer::bound(*this).script_calendar_interval(until) : std::nullopt;
+        if (bar) until = std::max(until, opening_behind_stamp(*bar));
+        until = opening_by_rows(until);
+        // The last one by then hasn't opened yet if it is stamped behind that opening. The chart's own
+        // timeframe has the chart bar.
+        const auto next = std::upper_bound(rows.begin(), rows.end(), until,
+            [](std::int64_t ms, const Bar& bar) { return ms < bar.timestamp; });
+        if (next != rows.begin() && !own) {
+            const auto open = std::prev(next)->timestamp;
+            if (opened_by_stamp(calendar_period_for(timeframe), open).value_or(open) > until) until = open - 1;
+        }
+        return until;
+    }
+    if (!chart_end) {
+        chart_end = chart_bar_end(chart_open).value_or(na<std::int64_t>());
+        // A bar behind an early close belongs to the next chart bar (waits_for_chart_bar).
+        if (is_na(*chart_end) || !passed_early_close(*chart_end)) chart_end = chart_inputs_end(*chart_end);
+    }
+    until = *chart_end;
+    // The bar that opened last by then, on file or beside it.
+    static const std::vector<std::int64_t> none;
+    const auto& beside = own ? none : openings_beside(feed);
+    // Without a list of all trading days a week or a month of the chart closes with the hours of its last day.
+    // An evening behind that, such as a Saturday's, lies in the chart bar that the run joins from its rows.
+    if (symbol_calendar_.empty() && calendar_period_for(script_tf_) >= CalendarPeriod::WEEK
+        && native_aggregates_input_bars()) {
+        const auto behind = std::lower_bound(beside.begin(), beside.end(), until);
+        const auto chart = behind == beside.end() ? std::nullopt
+            : NativeExecutionConsumer::bound(*this).script_calendar_interval(chart_open);
+        if (chart && *behind < chart->next_period_open_ms) until = chart->next_period_open_ms;
+    }
+    const auto filed = std::lower_bound(rows.begin(), rows.end(), until, opens_before);
+    const auto made = std::lower_bound(beside.begin(), beside.end(), until);
+    if (filed == rows.begin() && made == beside.begin()) return until;
+    const auto open = made == beside.begin() ? std::prev(filed)->timestamp
+        : filed == rows.begin() ? *std::prev(made) : std::max(std::prev(filed)->timestamp, *std::prev(made));
+    // The days on file say for which date a night counts, as for the requested days that are
+    // put together from rows.
+    const detail::RequestedDayPartitionScope chart_days(
+        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+        calendar_period_for(timeframe) == CalendarPeriod::DAY && chart_dates_requests(trading_days, open));
+    const auto close = end_of_bar(open, own_close(open, timeframe), timeframe);
+    // The hours can end the last bar of a short day behind that day. Only a
+    // bar that goes on in the next chart bar has to wait. Outside the hours
+    // that one begins where the chart bar ends.
+    const auto bar = close > until
+        ? NativeExecutionConsumer::bound(*this).script_calendar_interval(until - 1) : std::nullopt;
+    if (bar && (close > bar->next_period_open_ms || bar->last_traded_close_ms <= bar->open_ms)) return open;
+    const auto unit = calendar_period_for(timeframe);
+    if (own || unit < CalendarPeriod::WEEK) return until;
+
+    // The hours don't know every date that trades. A week isn't over, either, while a later chart bar holds
+    // rows of it, such as those of a Saturday in the chart's next month.
+    using Days = internal::TradingCalendarScope;
+    const auto given = rows_beside_file();
+    const auto row_unit = calendar_period_for(given.timeframe);
+    const auto seconds = request_clock_seconds(given.timeframe);
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const Days by_date(nullptr, &symbol_calendar_, &syminfo_, early_openings());
+    const NativeDayPartitionScope by_rows(nullptr);
+    const auto instant = [&](const Bar& row) {
+        return row_unit == CalendarPeriod::NONE ? row.timestamp
+            : internal::TradingPeriod::row_instant(row.timestamp, row_unit, tz, session);
+    };
+    const auto* const later = std::find_if(
+        std::lower_bound(given.rows.begin(), given.rows.end(), until, opens_before), given.rows.end(),
+        [&](const Bar& row) {
+            return Days::holds_bar(instant(row), seconds, tz, session, false, true)
+                || Days::holds_evening(instant(row), tz, session);
+        });
+    // Behind the next bar of the file or beside it the row belongs to that one.
+    if (later == given.rows.end() || (filed != rows.end() && filed->timestamp <= instant(*later))
+        || (made != beside.end() && *made <= instant(*later))) return until;
+    const auto first_date = [&](std::int64_t ms) {
+        return internal::joined_period(internal::session_period_key(ms, tz, session, CalendarPeriod::DAY), unit,
+                                       tf_multiplier(timeframe)).first;
+    };
+    const auto& run = NativeExecutionConsumer::bound(*this);
+    const auto chart = run.script_calendar_interval(chart_open);
+    const auto other = run.script_calendar_interval(later->timestamp);
+    return chart && other && chart->open_ms != other->open_ms
+        && first_date(instant(*later)) == first_date(internal::TradingPeriod::file_instant(open, unit, tz, session))
+        ? open : until;
 }
 
 void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart) {
@@ -1890,54 +2307,18 @@ void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart
             if (native_security_feeds_changed_ || index >= native_security_feeds_.size())
                 throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                     "native security feeds changed during the run");
-            const auto& rows = native_security_feeds_[index].rows();
-            const auto& later = native_security_feeds_[index].behind;
-            // With lookahead the script reads the bar that opened last by the chart bar's
-            // opening. Without it a bar belongs to the chart bar in which it closes. The
-            // bars before it enter the requested history in the same feed order.
-            auto until = chart.timestamp;
-            if (pine.lookahead_on) {
-                // The stamp of a chart of days can lie before that opening, as midnight does.
-                const auto bar = shows_chart_stamps(state.tf)
-                    ? NativeExecutionConsumer::bound(*this).script_calendar_interval(until) : std::nullopt;
-                if (bar) until = std::max(until, bar->eligible_open_ms);
-                until = opening_by_rows(until);
-            } else {
-                if (!chart_end) {
-                    chart_end = chart_bar_end(chart.timestamp).value_or(na<std::int64_t>());
-                    // A bar behind an early close belongs to the next chart bar (waits_for_chart_bar).
-                    if (is_na(*chart_end) || !passed_early_close(*chart_end))
-                        chart_end = chart_inputs_end(*chart_end);
-                }
-                until = *chart_end;
-                const auto behind = std::lower_bound(rows.begin(), rows.end(), until,
-                    [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
-                if (behind != rows.begin()) {
-                    const auto next = std::lower_bound(later.begin(), later.end(), until);
-                    const auto open = next != later.begin() ? *std::prev(next) : std::prev(behind)->timestamp;
-                    // The days on file say for which date a night counts, as for the requested days that are
-                    // put together from rows. A week or a month is over with the last date of the hours, also
-                    // where the exchange's bar of it holds a Saturday behind that one.
-                    const detail::RequestedDayPartitionScope chart_days(
-                        NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
-                        calendar_period_for(state.tf) == CalendarPeriod::DAY
-                            && chart_dates_requests(trading_days, open));
-                    const auto close = end_of_bar(open, own_close(open, state.tf), state.tf);
-                    // The hours can end the last bar of a short day behind that day. Only a
-                    // bar that goes on in the next chart bar has to wait. Outside the hours
-                    // that one begins where the chart bar ends.
-                    const auto bar = close > until
-                        ? NativeExecutionConsumer::bound(*this).script_calendar_interval(until - 1)
-                        : std::nullopt;
-                    if (bar && (close > bar->next_period_open_ms
-                                || bar->last_traded_close_ms <= bar->open_ms)) until = open;
-                }
-            }
+            auto& feed = native_security_feeds_[index];
+            const auto& rows = feed.rows();
             const bool own = is_chart_timeframe(state.tf);
+            const auto evening = own ? evening_bar(chart.timestamp, rows) : std::nullopt;
+            auto until = reads_file_until(feed, state.tf, pine.lookahead_on, chart.timestamp, trading_days,
+                                          chart_end);
+            // Its own bar on file belongs to that chart bar, also where it is stamped when the evening opens.
+            if (evening && !pine.lookahead_on) until = evening->bar.next_period_open_ms;
+            else if (evening && evening->on_file) until = std::max(until, evening->on_file->timestamp);
             // A chart bar holds a date that nobody told of, such as a Saturday, together with the next one,
             // and the file can have a bar for each. In the chart's own timeframe they are one bar, too.
             if (own && !pine.lookahead_on) {
-                const auto opens_before = [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; };
                 const Bar* const end = std::lower_bound(rows.data(), rows.data() + rows.size(), until, opens_before);
                 const Bar* const first = std::lower_bound(rows.data(), end, chart.timestamp, opens_before);
                 if (end - first > 1) {
@@ -1946,16 +2327,18 @@ void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart
                     pine.last_published_label = end[-1].timestamp;
                 }
             }
-            feed_native_request_rows(state, pine, rows, until, pine.lookahead_on);
-            // Behind the file's last bar the chart's own bars go on, and its rows make shorter ones.
-            if (!own) {
-                feed_rows_behind_file(state, pine, later, until, pine.lookahead_on);
-            } else if (lies_behind(chart, rows)) {
-                feed_whole_request_row(state, pine, chart);
-            } else if (!pine.lookahead_on && count > 0 && state.feed_count == count) {
-                // Between two bars of the file a chart bar that has none there, such as a stray Sunday's, reads
-                // itself. The file goes on from its own last bar: the next one can have opened by now.
-                const auto label = pine.last_published_label;
+            if (own) feed_native_request_rows(state, pine, rows, until, pine.lookahead_on);
+            else feed_file_and_rows(state, pine, feed, until, pine.lookahead_on);
+            // In the chart's own timeframe a chart bar that the file lacks reads itself. So does, without
+            // lookahead, a day, a week or a month that has none between two bars of the file, such as a stray
+            // Sunday's. The file goes on from its own last bar: the next one can have opened by now.
+            const auto reads_itself = [&] {
+                return lacks_chart_bar(feed, chart) || (calendar_period_for(script_tf_) != CalendarPeriod::NONE
+                    && (evening ? reads_evening(pine.lookahead_on) : !pine.lookahead_on)
+                    && count > 0 && state.feed_count == count);
+            };
+            if (own && reads_itself()) {
+                const auto label = state.feed_count ? pine.last_published_label : security_data_start_ms_;
                 feed_whole_request_row(state, pine, chart);
                 pine.last_published_label = label;
             }
@@ -1965,8 +2348,11 @@ void source::PineStrategyHost::publish_native_intrabar_requests(const Bar& chart
 }
 
 void source::PineStrategyHost::install_official_periods(PineRuntimeSecurityCursor& cursor) const {
-    if (native_security_feeds_.empty() || foreign_context_ || cursor.lower_array
-        || !cursor.aggregator.is_active() || cursor.period_ == CalendarPeriod::NONE) return;
+    if (native_security_feeds_.empty() || foreign_context_ || !cursor.aggregator.is_active()) return;
+    // One of minutes counts from where the exchange's own bar opens its day, which can be late.
+    if (cursor.period_ == CalendarPeriod::NONE && !chart_day_partition_.late_opens.empty())
+        cursor.aggregator.set_native_day_opens(chart_day_partition_.late_opens);
+    if (cursor.lower_array || cursor.period_ == CalendarPeriod::NONE) return;
     int feed = requested_feed_index(native_security_feeds_, cursor.timeframe);
     // A week or a month without bars of its own is made of the exchange's days.
     if (feed < 0 && cursor.period_ != CalendarPeriod::DAY) feed = requested_feed_index(native_security_feeds_, "D");
@@ -1981,19 +2367,190 @@ void source::PineStrategyHost::install_official_periods(PineRuntimeSecurityCurso
     const auto trading_days = scoped_trading_days();
     const NativeDayPartitionScope usual(nullptr);
     const auto place = static_cast<std::size_t>(feed);
-    const auto periods = native_feed_periods(place, rows, count);
-    cursor.aggregator.set_native_periods(periods.stamps, periods.trade_instants,
-        calendar_period_for(native_security_feeds_[place].tf), report_scratch_directory());
+    const auto unit = calendar_period_for(native_security_feeds_[place].tf);
+    const auto evenings = unit == CalendarPeriod::DAY && cursor.period_ > unit
+        ? evenings_beside_days(place, rows, count) : std::vector<std::int64_t>{};
+    const auto periods = native_feed_periods(place, rows, count, evenings);
+    cursor.aggregator.set_native_periods(periods.stamps, periods.trade_instants, unit, report_scratch_directory(),
+                                         evenings);
+}
+
+static constexpr auto opens_behind = [](std::int64_t ms, const Bar& bar) { return ms < bar.timestamp; };
+
+void source::PineStrategyHost::take_official_prices(const PineRuntimeSecurityCursor& cursor, Bar& bar) const {
+    if (native_security_feeds_.empty() || foreign_context_) return;
+    const bool of_chart = is_chart_timeframe(cursor.timeframe);
+    int feed = requested_feed_index(native_security_feeds_, cursor.timeframe);
+    // The chart's own weeks and months stay as they are.
+    const bool of_days = feed < 0 && cursor.period_ >= CalendarPeriod::WEEK && !of_chart;
+    if (of_days) feed = requested_feed_index(native_security_feeds_, "D");
+    if (feed < 0) return;
+    const auto& file = native_security_feeds_[static_cast<std::size_t>(feed)];
+    const Bar* const begin = file.rows().data();
+    const Bar* const behind = begin + file.rows().size();
+    const auto opens_before = [](const Bar& row, std::int64_t ms) { return row.timestamp < ms; };
+    const auto trading_days = scoped_trading_days();
+    const Bar *first = behind, *end = behind;
+    if (of_chart && !calling_request()) {
+        const auto chart = NativeExecutionConsumer::bound(*this).script_calendar_interval(bar.timestamp);
+        if (!chart) return;
+        first = std::lower_bound(begin, behind, chart->open_ms, opens_before);
+        end = std::lower_bound(first, behind, chart->next_period_open_ms, opens_before);
+        // A bar on file counts for the session that opens behind its stamp. With hours of its own a date can open
+        // later than it is stamped, and so does the chart bar.
+        const auto counts_from = [&](const Bar& row, std::int64_t ms) {
+            return internal::TradingCalendarScope::counted_at(row.timestamp, syminfo_.timezone, syminfo_.session) >= ms;
+        };
+        while (end != first && counts_from(end[-1], chart->next_period_open_ms)) --end;
+        while (first != begin && counts_from(first[-1], chart->open_ms)) --first;
+        // With lookahead a chart bar shows the bar at its opening.
+        if (cursor.lookahead_on && first != end) end = first + 1;
+    } else {
+        const auto &tz = cursor.timezone, &session = cursor.session;
+        const auto label = [&](std::int64_t at) {
+            const auto listed = symbol_calendar_.empty() || !cursor.requested_ ? std::nullopt
+                : dated_period(symbol_calendar_, at, *cursor.requested_, tz, session);
+            return listed ? listed->open : cursor.aggregator.bar_label_ms(at);
+        };
+        // The stamps of days, weeks and months are the aggregator's own periods.
+        const auto label_of = [&](const Bar& row) {
+            const auto at = row.timestamp;
+            if (cursor.aggregator.has_native_periods()) return label(at);
+            return label(cursor.period_ == CalendarPeriod::NONE
+                             ? internal::TradingCalendarScope::trades_from(at, tz, session)
+                             : session_covered_instant_ms(at, tz, session));
+        };
+        const auto rows = request_chart(cursor.timeframe).rows;
+        auto its = label(bar.timestamp);
+        // The first day on file can open later on its date than the hours say.
+        if (internal::opens_late(its, begin->timestamp, rows.data(), static_cast<int>(rows.size()), tz, session))
+            its = label_of(*begin);
+        first = std::lower_bound(begin, behind, its, opens_before);
+        while (first != begin && label_of(first[-1]) == its) --first;
+        for (end = first; end != behind && label_of(*end) == its;) ++end;
+        while (first != end && outside_request_data(first->timestamp)) ++first;
+        // Where the rows go on in this week or month behind the exchange's last day, they make all of it.
+        if (of_days && end == behind && !file.behind.empty() && label(file.behind.front()) == its) return;
+    }
+    if (first == end) return;
+    const auto opening = bar.timestamp;
+    // Of two bars for one period the later one has its final prices.
+    bar = of_days || of_chart ? joined_rows(first, end) : end[-1];
+    bar.timestamp = opening;
+}
+
+void source::PineStrategyHost::take_chart_days(const SecurityEvalState& state, Bar& bar) const {
+    if (!scheduler_uses_aux_security_feed() || foreign_context_ || state.native_feed_index >= 0
+        || !state.aggregator.several_days() || !internal::same_timeframe(script_tf_, "1D")) return;
+    const auto requested = native_calendar::parse_timeframe(state.tf);
+    const auto label = [&](std::int64_t at) {
+        const auto listed = symbol_calendar_.empty() || !requested ? std::nullopt
+            : dated_period(symbol_calendar_, at, *requested, syminfo_.timezone, syminfo_.session);
+        return listed ? listed->open : state.aggregator.bar_label_ms(at);
+    };
+    // The stamp of a day can lie ahead of its session, and behind the first finer row of its bar.
+    const auto label_of = [&](const Bar& row) {
+        return label(state.aggregator.input_instant_ms(row.timestamp, script_tf_));
+    };
+    auto now = pine_security_state(state.sec_id).chart_row_ms;
+    if (const auto* const chart = scheduler_.current_script_bar()) now = std::max(now, chart->timestamp);
+    const auto days = request_chart().rows;
+    const auto its = label(bar.timestamp);
+    const Bar* end = std::upper_bound(days.begin(), days.end(), now, opens_behind);
+    while (end != days.begin() && label_of(end[-1]) > its) --end;
+    const Bar* first = end;
+    while (first != days.begin() && label_of(first[-1]) == its) --first;
+    if (first == end) return;
+    const auto opening = bar.timestamp;
+    bar = joined_rows(first, end);
+    bar.timestamp = opening;
+}
+
+bool source::PineStrategyHost::reads_beside_file(const PineRuntimeSecurityCursor& cursor, Bar& chart) {
+    if (native_security_feeds_.empty() || foreign_context_ || calling_request()
+        || calendar_period_for(script_tf_) != CalendarPeriod::NONE || !is_chart_timeframe(cursor.timeframe))
+        return true;
+    const int place = requested_feed_index(native_security_feeds_, cursor.timeframe);
+    if (place < 0) return true;
+    auto& feed = native_security_feeds_[static_cast<std::size_t>(place)];
+    const auto& file = feed.rows();
+    const auto open = chart.timestamp;
+    const auto next = std::lower_bound(file.begin(), file.end(), open, opens_before);
+    const bool on_file = next != file.end()
+        && (next->timestamp == open || next->timestamp < chart_bar_end(open).value_or(open));
+    if (on_file || opens_at(feed, open)) return true;
+    if (next == file.begin() || std::prev(next)->timestamp <= cursor.slot_open) return false;
+    chart = *std::prev(next);
+    return true;
+}
+
+void source::PineStrategyHost::feed_earlier_official_bars(
+        PineRuntimeSecurityCursor& cursor, const PineRuntimeSecurityCursor::Delivery& publish) {
+    if (cursor.lower_array || !official_bars(cursor.timeframe)) return;
+    const auto rows = request_chart(cursor.timeframe).rows;
+    if (rows.empty()) return;
+    // Those of the requested bar that holds the first row come with it (pine_feed_security_eval_state).
+    const auto until = [&, row = rows.front().timestamp] {
+        const auto trading_days = scoped_trading_days();
+        const auto chart = is_chart_timeframe(cursor.timeframe)
+            ? NativeExecutionConsumer::bound(*this).script_calendar_interval(row) : std::nullopt;
+        return chart ? chart->open_ms : cursor.aggregator.is_active() ? cursor.aggregator.bucket_open_ms(row) : row;
+    }();
+    // An evaluation can change the feeds, so each bar is looked up anew.
+    for (auto from = security_data_start_ms_; const auto* bars = official_bars(cursor.timeframe);) {
+        const auto next = std::lower_bound(bars->begin(), bars->end(), from,
+            [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+        if (next == bars->end() || next->timestamp >= until) break;
+        from = next->timestamp + 1;
+        publish(Bar(*next), true);
+    }
+    // The first bar that the rows make is the first one of the run all the same.
+    cursor.slot_open = std::numeric_limits<std::int64_t>::min();
+}
+
+bool source::PineStrategyHost::reads_file_alone(const PineRuntimeSecurityCursor& cursor) const {
+    return cursor.no_loaded_bars && !cursor.lower_array && !foreign_context_ && !calling_request()
+        && requested_feed_index(native_security_feeds_, cursor.timeframe) >= 0;
+}
+
+void source::PineStrategyHost::feed_from_file(
+        PineRuntimeSecurityCursor& cursor, std::int64_t input_ms, bool own_bar,
+        const std::function<void()>& begin_chart, const PineRuntimeSecurityCursor::Delivery& publish) {
+    auto open = input_ms;
+    if (!own_bar && native_aggregates_input_bars()) {
+        const auto& run = NativeExecutionConsumer::bound(*this);
+        const auto chart = run.script_calendar_interval(input_ms);
+        if (!chart) return;
+        open = run.chart_open_for(chart->open_ms);
+    }
+    if (cursor.chart_open == open) return;  // one more input of the same chart bar
+    cursor.chart_open = open;
+    cursor.sub_bar_index = 0;
+    begin_chart();
+    const auto until = [&] {
+        const auto trading_days = scoped_trading_days();
+        const auto place = requested_feed_index(native_security_feeds_, cursor.timeframe);
+        std::optional<std::int64_t> chart_end;
+        return reads_file_until(native_security_feeds_[static_cast<std::size_t>(place)], cursor.timeframe,
+                                cursor.lookahead_on, open, trading_days, chart_end);
+    }();
+    // An evaluation can change the feeds, so each bar is looked up anew.
+    for (const auto* bars = official_bars(cursor.timeframe); bars && cursor.next_row < bars->size();
+         bars = official_bars(cursor.timeframe)) {
+        const Bar bar = (*bars)[cursor.next_row];
+        if (cursor.lookahead_on ? bar.timestamp > until : bar.timestamp >= until) break;
+        ++cursor.next_row;
+        if (!request_input_excluded(cursor.timeframe, bar.timestamp, &cursor.aggregator, cursor.lookahead_on,
+                                    cursor.begun())) publish(bar, true);
+    }
 }
 
 void source::PineStrategyHost::feed_native_request_rows(
         SecurityEvalState& state, PineSecurityEvalState& pine, const std::vector<Bar>& rows,
         int64_t boundary, bool inclusive) {
     auto row = state.feed_count
-        ? std::upper_bound(rows.begin(), rows.end(), pine.last_published_label,
-            [](std::int64_t ms, const Bar& bar) { return ms < bar.timestamp; })
-        : std::lower_bound(rows.begin(), rows.end(), security_data_start_ms_,
-            [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+        ? std::upper_bound(rows.begin(), rows.end(), pine.last_published_label, opens_behind)
+        : std::lower_bound(rows.begin(), rows.end(), security_data_start_ms_, opens_before);
     while (row != rows.end() && (inclusive ? row->timestamp <= boundary : row->timestamp < boundary)) {
         if (feed_whole_request_row(state, pine, *row++) && native_security_feeds_changed_)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
@@ -2001,36 +2558,214 @@ void source::PineStrategyHost::feed_native_request_rows(
     }
 }
 
-bool source::PineStrategyHost::lies_behind(const Bar& chart, const std::vector<Bar>& file) const {
-    if (file.empty()) return true;
-    const auto unit = calendar_period_for(script_tf_);
-    if (unit == CalendarPeriod::NONE) return chart.timestamp > file.back().timestamp;
-    // The stamps of both can lie beside their sessions, as at midnight.
-    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
-    const auto date = [&](std::int64_t ms) { return internal::session_period_key(ms, tz, session, unit); };
-    return date(dated_instant(chart.timestamp, tz, session))
-        > date(internal::TradingPeriod::file_instant(file.back().timestamp, unit, tz, session));
+source::PineStrategyHost::RequestChart source::PineStrategyHost::rows_beside_file() const {
+#ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
+    if (aux_security_feed_enabled())
+        return {{aux_security_bars_.data(), aux_security_bars_.size()}, security_input_tf_};
+#endif
+    return {scheduler_.retained_input(), input_tf_};
 }
 
-void source::PineStrategyHost::feed_rows_behind_file(
-        SecurityEvalState& state, PineSecurityEvalState& pine, const std::vector<int64_t>& openings,
+void source::PineStrategyHost::feed_file_and_rows(
+        SecurityEvalState& state, PineSecurityEvalState& pine, NativeSecurityFeed& feed,
         int64_t boundary, bool inclusive) {
-    const auto rows = scheduler_.retained_input();
-    const auto opens_before = [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; };
-    auto at = state.feed_count
-        ? std::upper_bound(openings.begin(), openings.end(), pine.last_published_label) : openings.begin();
-    while (at != openings.end() && (inclusive ? *at <= boundary : *at < boundary)) {
-        const auto open = *at++;
-        const Bar* row = std::lower_bound(rows.begin(), rows.end(), open, opens_before);
-        const Bar* const end = at == openings.end() ? rows.end()
-            : std::lower_bound(row, rows.end(), *at, opens_before);
-        if (row == end) continue;
-        Bar bar = joined_rows(row, end);
-        bar.timestamp = open;
+    const auto& file = feed.rows();
+    // The bars of the file that open before it come first.
+    const auto take = [&](const Bar& bar) {
+        feed_native_request_rows(state, pine, file, bar.timestamp, false);
         if (feed_whole_request_row(state, pine, bar) && native_security_feeds_changed_)
             throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                 "native security feeds changed during the run");
+    };
+    const auto rows = rows_beside_file();
+    if (const auto unit = calendar_period_for(state.tf); unit != CalendarPeriod::NONE) {
+        const auto& openings = openings_beside(feed);
+        // A date with late bars alone has no opening among these. Its bars are in no requested bar, and not in
+        // the one before it either. Where a night stands apart from the day, the rows tell the openings themselves.
+        const auto own_rows = [&](const Bar* first, const Bar* end, std::int64_t open) {
+            const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+            if (calendar_period_for(rows.timeframe) != CalendarPeriod::NONE
+                || session_grid_policy::night_leg_first(session, tz, open)) return end;
+            const internal::TradingCalendarScope by_date(nullptr, &symbol_calendar_, &syminfo_, early_openings());
+            const NativeDayPartitionScope by_rows(nullptr);
+            return std::partition_point(first, end, [&](const Bar& row) {
+                return session_period_open_ms(row.timestamp, tz, session, unit) <= open;
+            });
+        };
+        auto next = state.feed_count
+            ? std::upper_bound(openings.begin(), openings.end(), pine.last_published_label) : openings.begin();
+        while (next != openings.end() && (inclusive ? *next <= boundary : *next < boundary)) {
+            const auto open = *next++;
+            const auto filed = std::upper_bound(file.begin(), file.end(), open, opens_behind);
+            auto until = filed == file.end() ? std::numeric_limits<std::int64_t>::max() : filed->timestamp;
+            if (next != openings.end()) until = std::min(until, *next);
+            const Bar* const first = std::lower_bound(rows.rows.begin(), rows.rows.end(), open, opens_before);
+            const Bar* const end = own_rows(
+                first, std::lower_bound(first, rows.rows.end(), until, opens_before), open);
+            if (first == end) continue;
+            Bar bar = joined_rows(first, end);
+            bar.timestamp = open;
+            take(bar);
+        }
+    } else if (rows_divide(rows.timeframe, state.tf)) {
+        while (const auto bar = bar_beside_file(pine, state.tf, feed, boundary, inclusive)) take(*bar);
     }
+    feed_native_request_rows(state, pine, file, boundary, inclusive);
+}
+
+const std::vector<Bar>& source::PineStrategyHost::dated_bars(const NativeSecurityFeed& feed) const {
+    return internal::tf_is_shorter_than_day(input_tf_) ? feed.rows() : feed.bars;
+}
+
+const std::vector<std::int64_t>& source::PineStrategyHost::openings_beside(NativeSecurityFeed& feed) const {
+    if (feed.beside) return *feed.beside;
+    auto& beside = feed.beside.emplace();
+    const auto given = rows_beside_file();
+    const auto unit = calendar_period_for(feed.tf);
+    const auto frame = native_calendar::parse_timeframe(feed.tf);
+    // The rows don't show how many days, weeks or months a bar of several of them has.
+    if (unit == CalendarPeriod::NONE || !frame || frame->count() > 1 || given.rows.empty()
+        || !rows_divide(given.timeframe, feed.tf)) return beside;
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const internal::TradingCalendarScope trading_days(nullptr, &symbol_calendar_, &syminfo_, early_openings());
+    const NativeDayPartitionScope by_rows(nullptr);
+    const auto& file = dated_bars(feed);
+    const auto date_of = [&](std::int64_t ms) { return internal::session_period_key(ms, tz, session, unit); };
+    const auto on_file = [&](const Bar& bar) {
+        return date_of(internal::TradingPeriod::file_instant(bar.timestamp, unit, tz, session));
+    };
+    const auto first = on_file(file.front()), last = on_file(file.back());
+    if (const auto row_unit = calendar_period_for(given.timeframe); row_unit != CalendarPeriod::NONE) {
+        // The stamp of a daily row doesn't tell for which date a night apart from the day counts.
+        if (session_grid_policy::night_leg_first(session, tz, given.rows.front().timestamp)) return beside;
+        // A week or a month opens with the first of its days.
+        std::optional<std::int64_t> before;
+        for (const Bar& row : given.rows) {
+            const auto date = date_of(internal::TradingPeriod::row_instant(row.timestamp, row_unit, tz, session));
+            if ((date < first || date > last) && (unit == CalendarPeriod::DAY || date != before))
+                beside.push_back(row.timestamp);
+            before = date;
+        }
+        return beside;
+    }
+    const auto openings = [&](std::optional<std::int64_t> behind, const Bar* end, std::optional<std::int64_t> stamp) {
+        return internal::openings_behind(behind, unit, tz, session, symbol_calendar_, given.rows.data(),
+                                         static_cast<int>(end - given.rows.begin()), CalendarPeriod::NONE,
+                                         report_scratch_directory(), stamp);
+    };
+    const Bar* const front = std::lower_bound(given.rows.begin(), given.rows.end(), file.front().timestamp,
+                                              opens_before);
+    beside = openings(std::nullopt, front, std::nullopt);  // no bar of the file lies before those
+    while (!beside.empty() && date_of(beside.back()) >= first) beside.pop_back();
+    const auto opened = file.back().timestamp, stamp = feed.bars.back().timestamp;
+    const auto behind = openings(opened, given.rows.end(), stamp == opened ? std::nullopt : std::optional(stamp));
+    beside.insert(beside.end(), behind.begin(), behind.end());
+    return beside;
+}
+
+std::optional<Bar> source::PineStrategyHost::bar_beside_file(
+        PineSecurityEvalState& pine, const std::string& timeframe, NativeSecurityFeed& feed,
+        int64_t boundary, bool inclusive) {
+    const auto given = rows_beside_file();
+    const auto& rows = given.rows;
+    // The next row to look at. The ones that are asked for lie near it.
+    auto& at = pine.next_row;
+    if (at >= rows.size()) return std::nullopt;
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const auto length = request_clock_seconds(timeframe) * std::int64_t{1000};
+    const auto last = inclusive ? boundary : boundary - 1;
+    const auto& file = feed.rows();
+    // The first bar of the file behind that row.
+    auto later = std::upper_bound(file.begin(), file.end(), rows[at].timestamp, opens_behind);
+    const auto row_from = [&](std::int64_t ms) {
+        auto from = std::min(at + 1, rows.size());
+        std::size_t width = 1;
+        for (; from + width < rows.size() && rows[from + width].timestamp < ms; width *= 2) from += width;
+        const Bar* const end = rows.begin() + std::min(from + width, rows.size());
+        return static_cast<std::size_t>(std::lower_bound(rows.begin() + from, end, ms, opens_before) - rows.begin());
+    };
+    // time() of this timeframe tells to which bar a row belongs, and that it lies outside the hours.
+    const auto opening = [&](std::size_t row) {
+        return pine_time(rows[row].timestamp, timeframe, "", "", given.timeframe, tz, session);
+    };
+    while (at < rows.size()) {
+        const auto ms = rows[at].timestamp;
+        while (later != file.end() && later->timestamp <= ms) ++later;
+        const auto filed = later == file.end() ? std::numeric_limits<std::int64_t>::max() : later->timestamp;
+        const auto covered = later == file.begin() ? ms : std::min(std::prev(later)->timestamp + length, filed);
+        const auto open = covered > ms ? na<std::int64_t>() : opening(at);
+        if ((is_na(open) ? ms : open) > last) break;
+        if (is_na(open)) {
+            // A bar of the file holds it, or the hours don't: up to the next bar, or the next session.
+            at = row_from(covered > ms ? covered : session_covered_instant_ms(ms, tz, session));
+            continue;
+        }
+        // The rows of a bar lie together.
+        auto end = at + 1, beyond = row_from(open + length);
+        if (opening(beyond - 1) == open) end = beyond;
+        while (end < beyond) {
+            const auto middle = end + (beyond - end) / 2;
+            if (opening(middle) == open) end = middle + 1;
+            else beyond = middle;
+        }
+        const auto latest = rows[end - 1].timestamp;
+        // One that goes on in the next chart bar comes with that one, unless the script looks ahead.
+        if (!inclusive && latest >= boundary) break;
+        const auto from = std::exchange(at, filed <= latest ? row_from(filed) : end);
+        if (filed <= latest || !opens_at(feed, open)) continue;
+        Bar bar = joined_rows(rows.begin() + from, rows.begin() + end);
+        bar.timestamp = open;
+        return bar;
+    }
+    return std::nullopt;
+}
+
+bool source::PineStrategyHost::opens_at(NativeSecurityFeed& feed, int64_t ms) const {
+    const auto minute = [&](std::int64_t at) {
+        const auto& tz = syminfo_.timezone;
+        return static_cast<std::size_t>(pineforge::local_hour(at, tz) * 60 + pineforge::local_minute(at, tz));
+    };
+    if (feed.times.none())
+        for (const Bar& bar : feed.rows()) feed.times.set(minute(bar.timestamp));
+    return feed.times.test(minute(ms));
+}
+
+bool source::PineStrategyHost::lacks_chart_bar(NativeSecurityFeed& feed, const Bar& chart) const {
+    const auto& file = dated_bars(feed);
+    const auto unit = calendar_period_for(script_tf_);
+    if (unit == CalendarPeriod::NONE) {
+        const auto open = chart.timestamp;
+        const auto next = std::lower_bound(file.begin(), file.end(), open, opens_before);
+        if (next != file.end() && (next->timestamp == open || next->timestamp < chart_bar_end(open).value_or(open)))
+            return false;
+        return opens_at(feed, open);
+    }
+    // The stamps of both can lie beside their sessions, as at midnight.
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const auto date = [&](std::int64_t ms) { return internal::session_period_key(ms, tz, session, unit); };
+    const auto on_file = [&](const Bar& bar) {
+        return date(internal::TradingPeriod::file_instant(bar.timestamp, unit, tz, session));
+    };
+    const auto shown = date(dated_instant(chart.timestamp, tz, session));
+    return shown < on_file(file.front()) || shown > on_file(file.back());
+}
+
+std::optional<source::PineStrategyHost::EveningBar> source::PineStrategyHost::evening_bar(
+        std::int64_t chart_open, const std::vector<Bar>& file) const {
+    if (!native_aggregates_input_bars() || foreign_context_ || calendar_period_for(script_tf_) != CalendarPeriod::DAY
+        || tf_multiplier(script_tf_) != 1) return std::nullopt;
+    const auto bar = NativeExecutionConsumer::bound(*this).script_calendar_interval(chart_open);
+    // Ahead of the file and behind it nothing is missing there.
+    if (!bar || file.empty() || bar->next_period_open_ms <= file.front().timestamp
+        || file.back().timestamp < bar->open_ms) return std::nullopt;
+    const auto rows = scheduler_.retained_input();
+    const auto* const first = std::lower_bound(rows.begin(), rows.end(), bar->open_ms, opens_before);
+    const auto trading_days = scoped_trading_days();
+    if (first == rows.end() || first->timestamp >= bar->next_period_open_ms
+        || !internal::TradingCalendarScope::evening_until(first->timestamp, syminfo_.timezone, syminfo_.session, true))
+        return std::nullopt;
+    const auto filed = std::lower_bound(file.begin(), file.end(), bar->open_ms, opens_before);
+    return EveningBar{*bar, filed != file.end() && filed->timestamp < bar->next_period_open_ms ? &*filed : nullptr};
 }
 
 bool source::PineStrategyHost::feed_whole_request_row(
@@ -2043,7 +2778,16 @@ bool source::PineStrategyHost::feed_whole_request_row(
     }
     // As for inputs, the open of the period decides. A clipped feed can
     // stamp its first row inside a day that was already open.
-    if (request_input_excluded(state, bar.timestamp)) return false;
+    if (request_input_excluded(state, bar.timestamp)) {
+        if (!pine.takes_chart_bar() || calendar_period_for(state.tf) < CalendarPeriod::WEEK) return false;
+        // The hours can date the first row of the chart's first week or month to the one before it, as they do
+        // the evening ahead of a Friday off, which opens a Saturday that trades. The chart's own days know it,
+        // and by them the data begin with that bar (set_request_data_start).
+        const detail::RequestedDayPartitionScope chart_days(
+            NativeExecutionConsumer::bound(*this).pump_ambient(), chart_day_partition_,
+            chart_dates_requests(scoped_trading_days(), bar.timestamp));
+        if (request_input_excluded(state.tf, bar.timestamp, nullptr, true, state.feed_count != 0)) return false;
+    }
     pine.apply_heikin_ashi(bar, true);
     state.current_sub_bar_count = 1;
     ++state.feed_count;
@@ -2086,7 +2830,7 @@ std::size_t source::PineStrategyHost::publish_lower_tf_range(
         SecurityEvalState& state, PineSecurityEvalState& pine, const Rows& rows,
         std::optional<std::int64_t> before_chart) {
     const bool publish = !before_chart;
-    const auto trading_days = scoped_trading_days();
+    const auto trading_days = scoped_trading_days(true);
     internal::AmbientEmaSeedingScope warmup(
         NativeExecutionConsumer::bound(*this).pump_ambient(), true);
     const detail::RequestedDayPartitionScope chart_day(
@@ -2370,11 +3114,12 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         return !NativeExecutionConsumer::bound(*this).chart_bar_counts(
             state.aggregator, input_bar.timestamp, syminfo_.timezone, syminfo_.session);
     };
-    // On a chart within the day an early or a late bar is in no day, week or month.
+    // On a chart within the day an early or a late bar is in no day, week or month, but in the evening of a
+    // date that has nothing inside its hours.
     if (in_days && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
         const auto held = [&](int64_t at) {
-            return internal::TradingCalendarScope::holds_bar(at, script_tf_seconds_, syminfo_.timezone,
-                                                             syminfo_.session, state.aggregator.holds_every_date());
+            return internal::TradingCalendarScope::takes_bar(state.aggregator, at, script_tf_seconds_,
+                syminfo_.timezone, syminfo_.session, state.aggregator.holds_every_date());
         };
         const bool counts = close_ms ? held(*close_ms - static_cast<int64_t>(script_tf_seconds_) * 1000)
                                      : !chart_input || held(input_bar.timestamp);
@@ -2442,7 +3187,9 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     internal::AmbientEmaSeedingScope _na_warmup_scope(
         NativeExecutionConsumer::bound(*this).pump_ambient(), true);
 
-    const bool regular = takes_regular_hours(state.aggregator.calendar_period());
+    const auto unit = state.aggregator.calendar_period();
+    const bool regular = takes_regular_hours(unit)
+        || (pine.lookahead_on && shown_by_stamp(unit, pine.chart_row_ms));
     const auto chart_ms = regular ? chart_opening(state) : pine.chart_row_ms;
     // One step to the period that the chart bar reads, the one that holds its first
     // row. Only a forming last input moves the value within a chart bar.
@@ -2629,7 +3376,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         ? AggregatedBar{state.aggregator.merge(taken), false, state.aggregator.merged_bars(), false,
                         std::nullopt, merges}
         : outside ? *outside
-        : take_request_input(state.aggregator, taken, feed_tf, state.tf,
+        : take_request_input(state.aggregator, taken, feed_tf, state.tf, pine.lookahead_on,
             next_ms, close_ms, !pine.lookahead_on, symbol_calendar_, syminfo_.timezone, syminfo_.session,
             open_is_held, &request.periods);
     ab.merges.until = std::min(ab.merges.until, open_until);
@@ -2643,7 +3390,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         && (pine.lookahead_on || state.aggregator.target_seconds() != kSecPerDay
             || request.periods.target.holds(input_bar.timestamp)))
         request.periods.merges = ab.merges;
-    const auto late_bar = late_request_bar(state.aggregator, state.tf, input_bar.timestamp);
+    const auto late_bar = late_request_bar(state.aggregator, state.tf, input_bar.timestamp, pine.lookahead_on);
     // An input of a chart bar that is left out ends nothing.
     if (!ab.sub_bar_count) {
         clear_gapped_request(state, pine);
@@ -2680,14 +3427,21 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (ab.earlier_completion && already_read(ab.earlier_completion->bar)) ab.earlier_completion.reset();
     if (ab.is_complete && already_read(ab.bar)) ab = {state.aggregator.current(), false, 1};
     // Behind the end that the hours give a bar more inputs can come for it, as those of a
-    // Saturday for its week. The bar goes on in its place.
-    if (!ab.is_complete && already_read(ab.bar))
+    // Saturday for its week. The bar goes on in its place, with its Heikin-Ashi opening.
+    if (!ab.is_complete && already_read(ab.bar)) {
         state.eval_complete_count = pine.last_request_delivery.requested_slot;
+        pine.ha_prev_close = pine.ha_prev_open;
+    }
     // The hours can also have ended one there that was read as still running. No later input
-    // says so again, and the one that opens the next period counts it.
+    // says so again, and the one that opens the next period counts it, as it was shown last.
     if (scheduler_.retains_stream() && pine.last_request_delivery.requested_slot == state.eval_complete_count
-        && !same_requested_bucket(state, ab.earlier_completion ? ab.earlier_completion->bar : ab.bar))
+        && !same_requested_bucket(state, ab.earlier_completion ? ab.earlier_completion->bar : ab.bar)) {
         ++state.eval_complete_count;
+        if (pine.ha_seeded) {
+            pine.ha_prev_open = (pine.ha_prev_open + pine.ha_prev_close) / 2;
+            pine.ha_prev_close = state.latest_close;
+        }
+    }
     // A request fed here can still have a partial bar when its session ends.
     if (!ab.is_complete && !pine.lookahead_on && state.aggregator.has_pending_partial()
         && state.aggregator.target_seconds() == kSecPerDay && !symbol_calendar_day(input_bar.timestamp)) {
@@ -2708,9 +3462,12 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         const bool reaches_close = input_seconds > 0
             && input_bar.timestamp + static_cast<int64_t>(input_seconds) * 1000
                 >= session_close;
+        // A date can trade behind its close alone. That evening is one bar, up to its last row.
+        const bool evening = next_ms && input_bar.timestamp >= session_close
+            && state.aggregator.bucket_open_ms(*next_ms) == state.aggregator.bucket_open_ms(input_bar.timestamp);
         // The chart bar can go on behind the close of a date that ends early. The day doesn't.
         const bool goes_on = next_ms && !late_request_bar(state.aggregator, state.tf, *next_ms)
-            && trading_days.passed_close(*next_ms, syminfo_.timezone, syminfo_.session)
+            && (evening || trading_days.passed_close(*next_ms, syminfo_.timezone, syminfo_.session))
             && NativeExecutionConsumer::bound(*this).chart_bar_counts(
                 state.aggregator, *next_ms, syminfo_.timezone, syminfo_.session);
         if (next_session || (reaches_close && !goes_on)) {
@@ -2726,6 +3483,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (ab.earlier_completion) {
         auto& earlier = *ab.earlier_completion;
         substitute_native_security_bar(state, earlier.bar);
+        take_chart_days(state, earlier.bar);
         pine.apply_heikin_ashi(earlier.bar, true);
         state.current_sub_bar_count = earlier.sub_bar_count;
         ++state.eval_complete_count;
@@ -2744,6 +3502,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
         // print), before any Heikin-Ashi derivation. Partial (lookahead_on)
         // peeks keep the running aggregate.
         substitute_native_security_bar(state, ab.bar);
+        take_chart_days(state, ab.bar);
         // A live run gives a bar of whole hours out at an early close and again with each later
         // row. It keeps its place in the request's history and its Heikin-Ashi opening.
         const bool again = late_bar && !pine.lookahead_on && state.eval_complete_count > 0
@@ -3229,6 +3988,35 @@ bool source::PineStrategyHost::run_foreign_site_bar(
     return true;
 }
 
+// The last day of the list that opens ahead of `ms`.
+static const SessionDates::value_type* last_day_before(const SessionDates& days, std::int64_t ms) {
+    const auto* const next = std::lower_bound(days.begin(), days.end(), ms,
+        [](const auto& day, std::int64_t at) { return day.first < at; });
+    return next == days.begin() ? nullptr : next - 1;
+}
+
+// Where a chart bar of a day or longer ends by the list of all trading days: with the last of them that opens in
+// it. Behind that the usual hours can trade on, behind an early close, over a day off or up to a late opening. None
+// where the list doesn't have the next day.
+static std::optional<std::int64_t> end_by_list(const native_calendar::NativeInterval& bar, const SessionDates& days) {
+    const auto* const day = last_day_before(days, bar.next_period_open_ms);
+    if (!day || day + 1 == days.end() || day->second <= bar.open_ms || bar.next_period_open_ms < day->second)
+        return std::nullopt;
+    return day->second;
+}
+
+// A chart bar within the day that opens at `open` ends with its day on the list, where that closes ahead of `end`.
+// In a long day each date has its own part. Behind the close a bar keeps its length.
+static std::int64_t end_with_listed_day(std::int64_t open, std::int64_t end, const SessionDates& days,
+                                        const SymInfo& symbol) {
+    const auto* const day = last_day_before(days, end);
+    if (!day) return end;
+    const auto part = date_in_long_day(*day, std::max(open, day->first), symbol.timezone, symbol.session);
+    const auto close = part ? part->second : day->second;
+    return close <= open || end <= close ? end
+        : std::min(end, last_moment(close, symbol.timezone, symbol.session));
+}
+
 // TradingView merges another symbol's bars into a chart bar by the chart bar's
 // own period:
 //   lookahead_off: the last requested bar closed by the chart bar's close;
@@ -3237,8 +4025,12 @@ bool source::PineStrategyHost::run_foreign_site_bar(
 // That period is the chart bar's interval in the chart's calendar, so it does
 // not matter whether the chart's bars came in or are cut from finer ones. A bar
 // within the day closes where time_close shows it, as for a request of the chart's
-// own symbol: in front of a break that the hours count, behind its last trade. On a
-// calendar (D/W/M) chart the bar also spans time to time_close. Its rows can show that the
+// own symbol: in front of a break that the hours count, behind its last trade. A day
+// that closes early cuts it there, by hours of its own or by the list of all trading days
+// (end_with_listed_day). As recorded on TradingView, such a bar shows what ends at the cut
+// and nothing that ends behind it, and an array has no element from there. On a
+// calendar (D/W/M) chart the bar also spans time to time_close. With a list of all trading days
+// it ends with the last one in it (end_by_list). Without one its rows can show that the
 // night in front of a day off opens the next bar: then it ends with the day before that night,
 // and the next one with the day for which the night counts.
 // As recorded on TradingView, a daily bar can have a timestamp in a
@@ -3251,6 +4043,7 @@ bool source::PineStrategyHost::run_foreign_site_bar(
 std::int64_t source::PineStrategyHost::foreign_merge_limit(
         const ForeignSecuritySite& site, MergingChartBar& chart) const {
     const bool array = site.kind == ForeignSecuritySite::Kind::IntrabarArray;
+    const bool within_day = script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay;
     if (!chart.usual_close_ms && (array || (chart.calendar && !site.lookahead))) {
         // By the usual hours, whether the chart bar opens or its script runs.
         const internal::TradingCalendarScope no_list(nullptr, nullptr, nullptr);
@@ -3258,18 +4051,21 @@ std::int64_t source::PineStrategyHost::foreign_merge_limit(
             NativeExecutionConsumer::bound(*this).pump_ambient(), nullptr);
         chart.usual_close_ms = chart_bar_end(chart.open_ms).value_or(na<std::int64_t>());
     }
-    if (array && !chart.calendar) return *chart.usual_close_ms;
-    if (!site.lookahead && script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay) {
+    const bool closes_early = !symbol_calendar_.empty() || !syminfo_.session_corrections.empty();
+    if (array && !chart.calendar && !(within_day && closes_early)) return *chart.usual_close_ms;
+    if (!site.lookahead && within_day) {
         if (!chart.shown_close_ms) {
-            // A date with hours of its own ends its last chart bar with them.
+            // A date with hours of its own ends its last chart bar with them, and so does a day of the list.
             const internal::TradingCalendarScope own_hours(nullptr, nullptr, &syminfo_);
             const internal::AmbientDayPartitionScope no_days(
                 NativeExecutionConsumer::bound(*this).pump_ambient(), nullptr);
             // The usual length takes a search of the calendar: only for a bar that the hours don't hold.
             const auto end = chart_bar_end(chart.open_ms);
-            chart.shown_close_ms = end ? *end : end_of_bar(chart.open_ms, chart.open_ms, script_tf_);
+            chart.shown_close_ms = end_with_listed_day(chart.open_ms,
+                end ? *end : end_of_bar(chart.open_ms, chart.open_ms, script_tf_), symbol_calendar_, syminfo_);
         }
-        return *chart.shown_close_ms;
+        // The usual hours end an array also on a day off that trades.
+        return array ? std::min(*chart.usual_close_ms, *chart.shown_close_ms) : *chart.shown_close_ms;
     }
     if (!std::exchange(chart.asked, true))
         chart.interval = NativeExecutionConsumer::bound(*this).script_calendar_interval(chart.open_ms);
@@ -3285,6 +4081,11 @@ std::int64_t source::PineStrategyHost::foreign_merge_limit(
     if (site.lookahead) limit = std::max(limit, evening_behind_left_out(chart.open_ms).value_or(limit));
     else if (const auto day = left_out_day(chart.open_ms)) return day->spans.back().second;
     if (!site.lookahead) {
+        if (!chart.listed_close_ms) {
+            const auto end = interval ? end_by_list(*interval, symbol_calendar_) : std::nullopt;
+            chart.listed_close_ms = end.value_or(na<std::int64_t>());
+        }
+        if (!is_na(*chart.listed_close_ms)) return *chart.listed_close_ms;
         const auto usual = *chart.usual_close_ms;
         const auto next = NativeExecutionConsumer::bound(*this).early_opening_behind(chart.open_ms);
         const bool ends_early = next && chart.open_ms < limit && limit < *next && *next < usual;
@@ -3328,7 +4129,14 @@ int source::PineStrategyHost::merge_foreign_site(
     const auto limit = foreign_merge_limit(site, chart);
     if (limit < site.due_ms) return shown;
     const bool array = site.kind == ForeignSecuritySite::Kind::IntrabarArray;
-    const auto chart_open_ms = chart.open_ms;
+    // A week or a month that the run joins opens with its first day that trades, as its time shows. The
+    // other symbol can trade ahead of that day.
+    auto chart_open_ms = chart.open_ms;
+    if (array && chart.calendar) {
+        if (!std::exchange(chart.asked, true))
+            chart.interval = NativeExecutionConsumer::bound(*this).script_calendar_interval(chart.open_ms);
+        if (chart.interval) chart_open_ms = std::max(chart_open_ms, chart.interval->open_ms);
+    }
     const auto views = NativeExecutionConsumer::bound(*this).bar_views();
     const auto* slot = views.instrument_feed_count == 0
         ? nullptr : views.instrument_feeds[site.feed];
@@ -4096,13 +4904,17 @@ auto source::PineStrategyHost::request_rows(const internal::RequestedBar& bar) c
     }
     const auto& tf = bar.timeframe.empty() ? script_tf_ : bar.timeframe;
     const auto* site = bar.sec_id >= 0 ? &pine_security_state(bar.sec_id) : nullptr;
-    if (site) {
+    // One that was made during the run reads such a file where every row of the run is longer (feed_from_file).
+    const bool asks_file = site || (!native_security_feeds_.empty()
+        && finer_timeframe(tf, reads_feed_beside_chart(tf) ? security_input_tf_ : input_tf_));
+    if (asks_file) {
         const int feed = requested_feed_index(native_security_feeds_, tf);
         if (feed >= 0) {
             const auto& supplied = native_security_feeds_[static_cast<std::size_t>(feed)].rows();
             own.view = {supplied.data(), supplied.size()};
+            if (!site) return rows;
         }
-        if (site->uses_native_intrabar_feed() || site->takes_chart_bar()) {
+        if (site && (site->uses_native_intrabar_feed() || site->takes_chart_bar())) {
             // The bars of the chart are cut from its rows, never from the feed beside them.
             if (site->takes_chart_bar()) input.view = request_chart(tf).rows;
             return rows;

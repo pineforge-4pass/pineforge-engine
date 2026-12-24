@@ -64,6 +64,11 @@ const std::vector<Row> rows{
     {"with a day off in front", "1800-1700", "1700F2-1200F1,1700-1700",
      {{{-360, 990}}, -360, 1020, {}},
      {{{-1860, -750}, {-420, 990}}, -1860, 1020, {}}, 9},
+    // The same with a night in front of the day part. From 21:00 on the 8th, 1440 + 180 = 1620 minutes ahead of the
+    // date, the usual hours still count the 8th, which has closed at 11:30.
+    {"a night in front of a day part, with a day off", "2200-2300,0900-1130:23456", "2100F2-2300F2,0900-1130",
+     {{{-120, -90}, {540, 660}}, -120, 690, {}},
+     {{{-1620, -1530}, {540, 660}}, -1620, 690, {}}, 9},
 };
 
 class Reader final : public source::PineStrategyHost {

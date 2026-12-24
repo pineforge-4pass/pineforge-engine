@@ -20,6 +20,8 @@ PF_SAVED_NONE(TradeLedger::State, "rows that somebody has read, kept to spare a 
               cache_allocation_failed, cache_direct, materialized, project_text, published, cache_max_bytes,
               cache_rows, cache, cache_count, cache_allocated_slots, cache_generation, cache_failed_population,
               cache_stats, uncached, cache_diagnostics, at_hand, at_hand_reads);
+PF_SAVED_NONE(TradeLedger::State, "how many of these rows stay; its readers show that once more", cache_grows,
+              kept_pages, old_pages, visited, crossings, crossed_at, lost, gone_first, gone_last);
 PF_SAVED_NONE(TradeLedger::State, "added up as the rows come back", sealed_percent, before_resident_percent,
               total_percent, first_percent_replacement);
 PF_SAVED_NONE(TradeLedger::State, "from the start: the account and the book beside it", account, book, leads);

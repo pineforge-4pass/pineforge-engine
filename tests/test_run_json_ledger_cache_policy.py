@@ -180,11 +180,15 @@ def test_real_descriptor_presence_and_repeated_run_setup(wrapper, runtime):
             assert runtime.ledger_fixture_run(state, initial + 3) == 0
             assert runtime.ledger_fixture_rows(state) == (
                 default_rows if capacity is None else 0 if capacity == 0 else initial)
-            reads = runtime.ledger_fixture_read(state, 0)
+            # The run has read each row once. expectation corrected: without a size 0 reads -> some,
+            # because pineforge.h says of it: "The run keeps the newest rows then, and more of them
+            # up to this size when readers come back."
+            assert 0 < runtime.ledger_fixture_read(state, 0) < (1 << 64) - 1
             if capacity is None:
-                assert reads == 0
-            else:
-                assert 0 < reads < (1 << 64) - 1
+                # Who goes from page to page of 256 rows once more finds them all from then on.
+                for index in range(256, 2048, 256):
+                    runtime.ledger_fixture_read(state, index)
+                assert runtime.ledger_fixture_read(state, 0) == 0
     finally:
         runtime.ledger_fixture_free(state)
 

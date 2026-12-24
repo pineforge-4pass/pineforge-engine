@@ -332,7 +332,8 @@ def test_sink_csv_is_forward_only_and_keeps_the_legacy_cells(tmp_path, monkeypat
     assert rows[1]["Engine range-end"] == ""
     assert rows[-1]["Qty"] == "923941.16"
     assert rows[0]["Adverse excursion USD"] == "0.000000"
-    assert rows[0]["Net PnL"] == "-0.000000"
+    # expectation corrected: -0.000000 -> 0.000000, because a value that rounds to zero has no sign.
+    assert rows[0]["Net PnL"] == "0.000000"
     running = 0.
     for trade, pair in zip(trade_fixture(), reversed(rows[::2])):
         running += trade["pnl"]

@@ -68,9 +68,12 @@ struct Tape {
     std::vector<std::pair<int, const char*>> own;  // dates with hours of their own
     Pieces pieces;
     std::vector<Start> starts;
-    // An evening before a day off that trades opens the next week and month. Only its
-    // own bars tell that it does. Before this first one a live run can't name the end
-    // of the week and of the month, so those two values are not compared there.
+    // Behind a day off the next week and month open with the evening in front of that
+    // day: "it opens on the trading date before its own, so behind a day off on the last
+    // one that traded" (docs/pages/timeframes.md). So a live run names the end of the week
+    // and of the month before that evening comes. Where the next date has hours of its own,
+    // or this market leaves that evening out, only the bars tell. Before this first one of
+    // them the two values are not compared then.
     Stamp opened = 0;
 };
 
@@ -240,17 +243,24 @@ const std::vector<Tape> tapes{
      {{"the middle of the week before", at(march(28), 1100)},
       {"the Friday's day part", at(march(30), 1000)},
       {"the first evening bar of the day off", at(april(2), 1500)},
-      {"the evening of the day off", at(april(2), 1900)}}},
+      {"the evening of the day off", at(april(2), 1900)}},
+     at(april(2), 1500)},
     {"Monday off, no evening beside it trades", {20010402}, {},
      joined({days(march(19), march(30)), days(april(3), april(6))}),
      {{"the middle of the week before", at(march(28), 1100)},
-      {"the Friday's day part", at(march(30), 1000)}}},
+      {"the Friday's day part", at(march(30), 1000)}},
+     at(april(3), 845)},
     {"Friday off, the evening before it trades, Monday has its day part alone", {20010330}, {{20010402, "0845-1345"}},
      joined({days(march(19), march(29)), {evening(march(29))}, days(april(2), april(6))}),
      {{"the middle of that week", at(march(28), 1100)},
       {"the Thursday's day part", at(march(29), 1000)},
       {"the Thursday's evening", at(march(29), 1900)}},
      at(march(29), 1500)},
+    {"Friday off, the evening before it trades", {20010330}, {},
+     joined({days(march(19), march(29)), {evening(march(29))}, days(april(2), april(6))}),
+     {{"the middle of that week", at(march(28), 1100)},
+      {"the Thursday's day part", at(march(29), 1000)},
+      {"the Thursday's evening", at(march(29), 1900)}}},
     {"Friday off, but it trades, and so do the evenings beside it", {20010330}, {}, days(march(19), april(6)),
      {{"the middle of that week", at(march(28), 1100)},
       {"the Thursday's day part", at(march(29), 1000)},
@@ -259,6 +269,13 @@ const std::vector<Tape> tapes{
       {"the evening of the day off", at(march(30), 1900)},
       {"the Monday's day part", at(april(2), 1000)}},
      at(march(29), 1500)},
+    // The Monday opens its week and April. Their first four bars come ahead of the usual evening, and the
+    // requested bars hold them. Before, a live run gave the first one out as a week and a month of its own.
+    {"Monday has a night of its own, an hour early on Sunday", {}, {{20010402, "1400-0500,0845-1345"}},
+     joined({days(march(19), march(30), 2), {{at(april(1), 1400), at(april(2), 445)}}, days(april(2), april(6))}),
+     {{"the middle of the week before", at(march(28), 1100)},
+      {"the Friday's day part", at(march(30), 1000)},
+      {"the day part after the weekend", at(april(2), 1000)}}},
 };
 }  // namespace
 

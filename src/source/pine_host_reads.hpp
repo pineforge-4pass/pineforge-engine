@@ -144,12 +144,15 @@ inline std::string timeframe_of_rows(const Bar* bars, int n, const std::string& 
     return own > 0 ? chart_tf : detect_timeframe(bars, n);
 }
 
-// The symbol with `dates` behind the hours of single dates that the run has listed. Null without any.
+// The symbol with `dates` behind the hours of single dates that the run has listed. One without hours is a
+// day off (EarlyOpenings::bars_of). Null without any.
 inline std::shared_ptr<const SymInfo> with_dates(const SymInfo& symbol, const SessionCorrections& dates) {
     if (dates.empty()) return nullptr;
     auto dated = std::make_shared<SymInfo>(symbol);
-    auto& listed = dated->session_corrections;
-    listed.insert(listed.end(), dates.begin(), dates.end());
+    for (const auto& date : dates) {
+        if (date.second.empty()) dated->session_holidays.push_back(date.first);
+        else dated->session_corrections.push_back(date);
+    }
     return dated;
 }
 
@@ -202,6 +205,43 @@ struct TimeframeChangeState : NativeHostState {
     };
     std::array<CountedAnswer, 8> answers;
     std::size_t next_answer = 0;
+    // The same for openings that the rows of the history move (PineStrategyHost::read_opening), and for those
+    // of the chart's bars (opening_behind_stamp).
+    struct ReadOpening {
+        std::int64_t open = 0, shown = 0;  // by the hours, and by these rows
+        std::size_t rows = 0;
+        bool of_chart = false;  // `open` is the stamp of a chart bar
+    };
+    std::array<ReadOpening, 16> read_openings;
+    std::size_t next_read_opening = 0;
+    // The outer bars whose end a request inside of them asked for last, each with the first row behind it
+    // (PineStrategyHost::row_behind_calling_bar).
+    struct OuterBar {
+        std::int64_t opened = 0;
+        std::uint64_t instance = 0;  // of a request that is made while the script runs, else 0
+        int sec_id = 0;
+        std::string rows;  // the timeframe of the rows, and these from the first one on
+        const Bar* first = nullptr;
+        std::size_t count = 0;
+        std::optional<std::int64_t> behind;
+    };
+    static constexpr std::size_t kOuterBars = 32;
+    std::vector<OuterBar> outer_bars;
+    std::size_t next_outer_bar = 0;  // the row to replace once all are in use
+    // The last steps of time() and time_close() over the periods of a timeframe, as timeframe_bars_back
+    // counts them. `open` and `end` are those of the period that they began from; a step back has no
+    // `end` of its own. `inside` is the chart bar that the last step found in the period it led to,
+    // `bar` the chart bar that asked last, and `close` what time_close() says, once it has asked.
+    struct SteppedPeriod {
+        std::string timeframe;
+        int steps = 0;
+        std::int64_t open = 0, end = 0, reached = 0, inside = 0, bar = 0;
+        std::optional<std::int64_t> close;
+        internal::CalendarMark mark;
+    };
+    static constexpr std::size_t kSteppedPeriods = 32;
+    std::vector<SteppedPeriod> stepped;
+    std::size_t next_stepped = 0;  // the row to replace once all are in use
     // The input shared by requests and time() beyond a stream's warmup.
     multi_day_detail::SessionReader live_reader;
     multi_day_detail::LiveDays live_days;
@@ -217,16 +257,35 @@ struct TimeframeChangeState : NativeHostState {
     static constexpr std::size_t kTextPeriods = 32;
     std::vector<TextPeriod> text_periods;
     std::size_t next_text_period = 0;  // the row to replace once all are in use
+    // What time() and time_close() of days, weeks and months have said over history. On a chart within the day
+    // the bars of one window of the hours lie in one trading day and share it. On a longer one the bars up to
+    // the last day of a week or a month, or of several, share theirs, and `bar` is the one that was asked for.
+    struct WindowTime {
+        std::string timeframe, chart;
+        bool closes = false;
+        std::int64_t from = 0, until = 0, time = 0;
+        std::int64_t bar = std::numeric_limits<std::int64_t>::min();
+    };
+    std::array<WindowTime, 16> window_times;
+    std::size_t next_window_time = 0;
+    bool in_window_time = false;  // while one of them is worked out
+    // The last bar of such a longer chart that asked: its stamp, an instant inside its session, and whether
+    // the list of all trading days has that one.
+    struct DatedBar {
+        std::int64_t stamp = std::numeric_limits<std::int64_t>::min(), inside = 0;
+        bool listed = false;
+    } dated_bar;
     // What the chart's bars tell about openings that the hours leave open.
     std::optional<internal::EarlyOpenings> openings;
     // A live run doesn't keep its rows. For the print at the close of a day it notes the newest one,
     // the end of its session day and of that day's hours, and the last row of the day before, all
     // of them without early trading. Also whether the rows so far have shown trading outside the
     // hours (TradingCalendarScope::first_outside), and each close whose row belongs to the day that
-    // ended there.
+    // ended there. And the first row of the newest day: behind the hours it says that this date trades in
+    // the evening alone.
     struct LiveCloses {
         static constexpr auto none = std::numeric_limits<std::int64_t>::min();
-        std::int64_t newest = none, close = none, until = none, day_before = none;
+        std::int64_t newest = none, close = none, until = none, day_before = none, first = none;
         bool outside = false;
         std::vector<std::int64_t> prints;
     } live_closes;

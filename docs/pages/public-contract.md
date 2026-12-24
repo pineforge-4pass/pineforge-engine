@@ -259,10 +259,11 @@ run's `session` on a trading day. Its only argument, `session`, is the
 string the run used. A chart of days, weeks or months that the run joins from
 shorter bars leaves such bars out and raises it at its start, with two more
 arguments: `bars`, how many of the history it left out, and `hint`, how to count
-them. Charts whose own bars last a day or longer and sessions that cover the
-whole day do not raise it. `time("D")` and `timeframe.change("D")` begin
-the day with the first bar inside the session. A chart with bars before
-the open or after the close gives the run's `session` the hours the chart
+them. On hours with a night apart from the day, such as `1500-0500,0845-1345`, it
+keeps every bar and does not raise it. Charts whose own bars last a day or longer
+and sessions that cover the whole day do not raise it either. `time("D")` and
+`timeframe.change("D")` begin the day with the first bar inside the session. A chart
+with bars before the open or after the close gives the run's `session` the hours the chart
 covers and sets `session_kind` to `extended`: a day then begins with the
 first early bar, and early and late bars count in a requested day, week
 or month if the run has no `regular_hours`. With them `session.ismarket` and
@@ -271,19 +272,20 @@ every bar is in the market (@ref mtf). (In a script `syminfo.session`
 is the kind, `regular` or `extended`, not the hours.) Setting
 `extended_hours` alone does not change the session.
 
-`days_stamped_at_a_close` appears once per historical or live run, at site -1, when the
-chart's own daily, weekly or monthly bars are stamped at a close that is followed by an
-opening on the same date, such as 17:00 beside `1800-1700`; a weekly bar on Friday at 17:00
-is one. Each such bar counts for the period that ends at its stamp. Its arguments are
-`session`, the string the run used, and `hours_to_give`, the hours for a file whose bars
-begin at their stamps, such as `1700-1700`.
+`days_stamped_at_a_close` appears once per historical or live run, at site -1, when the run's
+own daily, weekly or monthly bars are stamped at the session's close, such as 16:00 beside
+`0930-1600`. Stamp them at its opening; else a requested week or month can begin with its last
+day, come a bar late, or in a live run end without its last day. Its arguments are `hint` and
+`session`, the string the run used. Bars stamped at midnight do not raise it, nor do those that
+count for the session which opens next, such as 17:00 beside `1800-1700` (@ref mtf), unless one
+of the daily bars is stamped there on Friday.
 
 `bars_on_unnamed_day` appears once per historical or live run, at site -1, when a chart
 bar opens inside the hours on a date that these don't name and the script requests a day
 or several days. Its arguments are `first_day` (`yyyy-mm-dd`), the first such date, `hint`
 and `session`. The date counts as a trading day, or for the next one where a night stands apart
-from the day (@ref mtf). A date in the list of single dates
-(#strategy_add_syminfo_session_correction) does not raise it.
+from the day, or for none where the list of all trading days leaves it out, too (@ref mtf). A
+date in the list of single dates (#strategy_add_syminfo_session_correction) does not raise it.
 
 `chart_bars_from_usual_opening` appears once per historical or live run, at site -1, when the
 list of all trading days (`symbol_calendar_days`) opens a day at another time than the hours

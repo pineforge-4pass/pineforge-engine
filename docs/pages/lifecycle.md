@@ -78,11 +78,12 @@ The last bar is over in each of these cases:
 - Its rows reach the end of its trading by the market's hours. A print exactly at
   the close is such a row. Hours that name no days mean Monday to Friday, so a
   week of a stock ends with Friday's close. Without hours the market never
-  closes, and the week ends on Sunday at midnight. On a date that the hours
-  leave out, such as a Saturday with a special session, they do not say when
-  trading is over. The bar of that day is over when a row of a later date comes,
-  or at its close if `strategy_add_syminfo_session_correction` gives the date its
-  hours.
+  closes, and the week ends on Sunday at midnight. A date that the hours leave
+  out can trade all the same, such as a Saturday with a special session. Its
+  trading ends at the close that the hours have on any other date. If its rows
+  end earlier, the bar of that day waits for a row of a later date. Give the date
+  its own hours with `strategy_add_syminfo_session_correction`, and the bar is
+  over where these close.
 - The days that the run was given leave no trading in it behind the last row. A
   week ends on Thursday when Friday is a holiday, and a bar of 60 minutes ends
   with a day that closes early. `strategy_add_syminfo_session_holiday`,

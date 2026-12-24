@@ -105,13 +105,18 @@ bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, i
         // The opening of a chart bar answers for all of its inputs.
         const auto chart = seconds > aggregator.input_seconds()
             ? NativeExecutionConsumer::bound(*this).script_calendar_interval(at) : std::nullopt;
-        return Hours::holds_bar(chart ? chart->eligible_open_ms : at, seconds, timezone, session,
+        return Hours::takes_bar(aggregator, chart ? chart->eligible_open_ms : at, seconds, timezone, session,
                                 aggregator.holds_every_date());
     }
-    // One of a day or longer asks for the hours themselves.
+    // One of a day or longer asks for the hours themselves. A date that trades behind them alone has a chart
+    // bar of its own, and it counts, also for several days and beside early and late trading. So does one that
+    // the list of all days leaves out. A requested day needs it among the exchange's own ones.
+    const bool of_days = script_tf_seconds_ < 0 || script_tf_seconds_ >= kSecPerDay;
     return (syminfo_.session_kind != "extended"
-            && Hours::holds_bar(at, aggregator.input_seconds(), timezone, session))
-        || session_covered_instant_ms(at, timezone, session) == at;
+            && Hours::holds_bar(at, aggregator.input_seconds(), timezone, session, false, true))
+        || Hours::opens_in_own_day(at, aggregator.input_seconds(), timezone, session)
+        || session_covered_instant_ms(at, timezone, session) == at
+        || (Hours::evening_until(at, timezone, session, of_days) && !aggregator.lacks_date(at));
 }
 
 std::optional<int64_t> BacktestEngine::next_for_request(const TimeframeAggregator& aggregator, int64_t at,
@@ -122,9 +127,6 @@ std::optional<int64_t> BacktestEngine::next_for_request(const TimeframeAggregato
         const auto& run = NativeExecutionConsumer::bound(*this);
         const auto chart = run.script_calendar_interval(at), other = run.script_calendar_interval(*next);
         if (!chart || (other && other->open_ms == chart->open_ms)) return next;
-        // A date that trades behind its hours alone is a chart bar of its own, and it counts.
-        if (run.hours_alone() && TradingCalendarScope::late_alone_until(at, *next, syminfo_.timezone, syminfo_.session))
-            return next;
         at = chart->open_ms;
     }
     if (!counts_for_request(aggregator, at)) return next;
@@ -147,6 +149,8 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
     }
     const Bar& bar = dated ? *dated : fed_bar;
     if (next) next = aggregator.input_instant_ms(*next, input);
+    // Behind a day that is stamped at its close the bar of the next one is due, also where none is known.
+    else next = aggregator.next_due(bar.timestamp, input);
     const auto& consumer = NativeExecutionConsumer::bound(*this);
     // The listed day of the input is looked up once for all the questions below.
     const bool listed = !dates.empty() && aggregator.is_active();
@@ -186,7 +190,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                 open.reset();
             }
         }
-        if (open && !TradingCalendarScope::holds_bar(*open, seconds, timezone, session,
+        if (open && !TradingCalendarScope::takes_bar(aggregator, *open, seconds, timezone, session,
                                                      aggregator.holds_every_date()))
             return {aggregator.current(), false, 0};
         held_until = open ? TradingCalendarScope::chart_open_until(*open, timezone, session) : bar.timestamp;
@@ -303,7 +307,7 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
                             horizon = bar.timestamp;
                     } else if (horizon >= period->close && in_period(*next)
                                && consumer.listed_instant(aggregator, *next, aggregator.input_seconds(),
-                                                          timezone, session) != *next) {
+                                                          timezone, session) < *next) {
                         // The chart bar that reaches the close goes on behind it.
                         horizon = at;
                     }
@@ -395,7 +399,8 @@ AggregatedBar BacktestEngine::aggregate_security_input(
     // Trading on a listed day off opens the day, the week or the month behind it.
     const bool within_day = state.aggregator.calendar_period() == CalendarPeriod::NONE;
     TradingCalendarScope trading_days(nullptr, &daily_stamp_calendar_, &syminfo_, within_day ? nullptr : keeper,
-                                      keeper, &NativeExecutionConsumer::print_at, this);
+                                      keeper, &NativeExecutionConsumer::print_at, this, nullptr,
+                                      &NativeExecutionConsumer::row_before);
     // Only the word "regular" keeps a bar out of a day.
     if (syminfo_.session_kind != "regular") trading_days.count_every_bar();
     // On the grid of a chart a night apart from the day counts on every date.

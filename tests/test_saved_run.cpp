@@ -39,7 +39,7 @@ constexpr double none = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kHour = 3'600'000, kStart = 1'736'121'600'000; // 6 January 2025
 constexpr std::int32_t kOffInSpring = 20250312, kOffInAutumn = 20251127; // days off, a Wednesday and a Thursday
 constexpr std::int32_t kOffInWinter = 20250217;                          // and a Monday
-constexpr std::int32_t kOffOnFriday = 20250314;                          // for a chart of weeks
+constexpr std::int32_t kOffOnFriday = 20250314;                          // for a chart of weeks, or a Saturday
 
 // Limited has the orders of Exits under strategy.risk. Huge has those of Market, and from bar 250
 // on so many units that the book counts them in a larger one. Called sells short for all the money
@@ -55,9 +55,11 @@ enum class Orders { None, Market, Exits, ByName, Limited, Huge, Called };
 // tells, and no dates are counted. With NightAndSaturday a live Saturday trades behind its night, and
 // its first bar ends the chart's day with that date. With NightAndPrints the day session goes on for a
 // minute behind its close, and the history has a row of its own there. The run joins it to the bar before
-// it, and so must a load.
+// it, and so must a load. With EveningOff the day off in the history trades in the evening alone. So the
+// run takes it for a trading day and out of its list, and so must a load. With OffBeforeSaturday a live
+// day off trades in front of such a Saturday. It counts for that one, which only its bars show.
 enum class Hours { Always, NightAndDay, NightAndSaturday, NightAndPrints, NewYork, Saturdays, DaysOff, AllDays,
-                   KnownDays };
+                   KnownDays, EveningOff, OffBeforeSaturday };
 constexpr bool with_a_night(Hours hours) {
     return hours == Hours::NightAndDay || hours == Hours::NightAndSaturday || hours == Hours::NightAndPrints;
 }
@@ -107,19 +109,21 @@ public:
             set_syminfo_timezone("Asia/Taipei");
             set_syminfo_session(game.hours == Hours::NightAndPrints ? "1500-0500,0845-1345E0845-1346"
                                                                     : "1500-0500,0845-1345");
-        } else if (game.hours == Hours::NewYork || game.hours == Hours::DaysOff) {
+        } else if (game.hours == Hours::NewYork || game.hours == Hours::DaysOff || game.hours == Hours::EveningOff) {
             set_syminfo_timezone("America/New_York");
             set_syminfo_session("0930-1600:23456");
             for (const auto date : {kOffInSpring, kOffInAutumn}) add_session_holiday(date);
+            if (game.hours == Hours::EveningOff) add_session_holiday(kOffInWinter);
         } else if (game.hours == Hours::AllDays || game.hours == Hours::KnownDays) {
             set_syminfo_timezone("America/New_York");
             set_syminfo_session("0930-1600:23456");
             set_symbol_calendar(all_days(game.listed_off()));
             if (game.hours == Hours::KnownDays) add_session_holiday(kOffInWinter);
-        } else if (game.hours == Hours::Saturdays) {
+        } else if (game.hours == Hours::Saturdays || game.hours == Hours::OffBeforeSaturday) {
             set_syminfo_timezone("America/New_York");
             set_syminfo_session("0930-1600");
             set_syminfo_string("type", "stock"); // the days with bars count
+            if (game.hours == Hours::OffBeforeSaturday) add_session_holiday(kOffOnFriday);
         }
     }
 
@@ -379,13 +383,16 @@ SessionDates all_days(std::int32_t off) {
 // The same prices on Mondays to Fridays in New York, in bars of an hour, of a day or of a week.
 // Behind the first 200 bars the clocks change, and one of the days off comes there, too.
 std::vector<Bar> new_york(int n, const std::string& chart, Hours hours) {
-    const bool saturdays = hours == Hours::Saturdays;
+    const bool saturdays = hours == Hours::Saturdays || hours == Hours::OffBeforeSaturday,
+               rests = hours == Hours::NewYork || hours == Hours::EveningOff;
     auto bars = feed(n);
     std::size_t i = 0;
     for (auto day = day_of(chart == "60" ? 20250127 : chart == "1D" ? 20250106 : 20210104); i < bars.size(); ++day) {
         if (weekday(day) == 0 || (weekday(day) == 6 && !saturdays) || (chart == "1W" && weekday(day) != 1)) continue;
-        if (hours == Hours::NewYork && (day == day_of(kOffInSpring) || day == day_of(kOffInAutumn))) continue;
-        const std::int64_t begins = opening(day), last = chart == "60" ? begins + kDayInNewYork : begins + 1;
+        if (rests && (day == day_of(kOffInSpring) || day == day_of(kOffInAutumn))) continue;
+        const bool evening = hours == Hours::EveningOff && day == day_of(kOffInWinter);  // from 18:00 to 20:00
+        const std::int64_t begins = opening(day) + (evening ? 17 * kHour / 2 : 0),
+            last = begins + (chart != "60" ? 1 : evening ? 2 * kHour : kDayInNewYork);
         for (auto time = begins; time < last && i < bars.size(); time += kHour) bars[i++].timestamp = time;
     }
     return bars;
@@ -899,6 +906,10 @@ int main() {
                                   false, 0, Hours::KnownDays, 60, false, "1D", true},
                              Game{"no order, days in New York from hours, early bars in the history", Orders::None,
                                   false, 0, Hours::NewYork, 60, false, "1D", true, true},
+                             Game{"no order, days in New York from hours, the evening of a day off in the history",
+                                  Orders::None, false, 0, Hours::EveningOff, 60, false, "1D", true},
+                             Game{"no order, days in New York from hours, a live day off and a Saturday behind it",
+                                  Orders::None, false, 0, Hours::OffBeforeSaturday, 60, false, "1D", true},
                              // The run reads such a day at its opening, and so does the load with the history.
                              Game{"no order, weeks in New York from days", Orders::None, false, 0, Hours::NewYork,
                                   kMinutesOfADay, false, "1W", true},

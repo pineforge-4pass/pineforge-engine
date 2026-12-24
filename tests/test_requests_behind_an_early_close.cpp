@@ -17,9 +17,17 @@
 // later ones follow, each over at the end of its hours. So do bars of 15 minutes. A bar of any other
 // length, a day, several days and a week have only rows that open before the close, and none of 30, 45
 // or 90 minutes follows (docs/pages/timeframes.md, "Holidays and dates with hours of their own"). That
-// rule was recorded on TradingView. The tables are worked out from it for a market, dates, rows and
-// prices that are made up: how many minutes the requested bar opens and ends from the chart bar's
-// opening, and the row whose close it has. A price names its row: 151215 is that of the 15th at 12:15.
+// rule was recorded on TradingView for regular hours in one piece within one date. On other hours a bar
+// of whole hours ends at the close as well, unless it has lookahead (the same page). The tables are
+// worked out from these rules for a market, dates, rows and prices that are made up: how many minutes
+// the requested bar opens and ends from the chart bar's opening, and the row whose close it has. A
+// price names its row: 151215 is that of the 15th at 12:15.
+//
+// What time_close says of a bar behind that close is the end that it has on a usual day, at 15:30 at the
+// latest, for the chart's own bar and for a requested one.
+// expectation corrected: the bars of 60 and 240 minutes from 15:00 and 13:00 on ended at 16:00 and 17:00
+// -> at 15:30, because "a bar behind such a close ends as on a usual day" (docs/pages/timeframes.md), as
+// in version 1.16.0. Nothing is recorded for it.
 
 namespace {
 using namespace pineforge;
@@ -161,12 +169,12 @@ const char* name_of(Told told) {
                                                                       : "its own hours and the list";
 }
 
-bool tell(Script& script, Told told) {
-    if (told != Told::list && !script.add_session_correction(20350615, "0900-1230")) return false;
+bool tell(Script& script, Told told, const char* own = "0900-1230", int until = early) {
+    if (told != Told::list && !script.add_session_correction(20350615, own)) return false;
     if (told == Told::hours) return true;
     SessionDates days;
     for (const int date : {4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22})
-        days.emplace_back(at(date, opens), at(date, date == friday ? early : closes));
+        days.emplace_back(at(date, opens), at(date, date == friday ? until : closes));
     return script.set_symbol_calendar(days);
 }
 
@@ -243,12 +251,12 @@ const std::vector<Line> on_quarters{
     {friday, 765, 15, {"-45/-15/151215", "-45/-15/151245", "-45/-15/151215", "-225/-15/151245", "-225/-15/151215",
                        "-45/-15/151245", "-225/-15/151245", "-5985/151215", "-1665/151215", "-3105/151215"}},
     {friday, 885, 15, {"-165/-135/151215", "-45/15/151445", "-165/-135/151215", "-345/-135/151245",
-                       "-345/-135/151215", "-45/15/151445", "-105/135/151500", "-6105/151215", "-1785/151215",
+                       "-345/-135/151215", "-45/15/151445", "-105/45/151500", "-6105/151215", "-1785/151215",
                        "-3225/151215"}},
     {friday, 900, 15, {"-180/-150/151215", "-60/0/151445", "-180/-150/151215", "-360/-150/151245",
-                       "-360/-150/151215", "0/60/151500", "-120/120/151500", "-6120/151215", "-1800/151215",
+                       "-360/-150/151215", "0/30/151500", "-120/30/151500", "-6120/151215", "-1800/151215",
                        "-3240/151215"}},
-    {monday, 540, 15, {"-4140/-4110/151215", "-3960/-3900/151500", "-4140/-4110/151215", "-4080/-3840/151500",
+    {monday, 540, 15, {"-4140/-4110/151215", "-3960/-3930/151500", "-4140/-4110/151215", "-4080/-3930/151500",
                        "-4320/-4110/151215", "0/60/180945", "0/240/181245", "-10080/151215", "-5760/151215",
                        "-7200/151215"}},
 };
@@ -262,12 +270,12 @@ const std::vector<Line> on_live_quarters{
     {friday, 765, 15, {"-45/-15/151215", "-45/-15/151245", "-45/-15/151215", "-225/-15/151245", "-225/-15/151215",
                        "-45/-15/151245", "-225/-15/151245", "-5985/151215", "-1665/151215", "-3105/151215"}},
     {friday, 885, 15, {"-165/-135/151215", "-45/15/151445", "-165/-135/151215", "-345/-135/151245",
-                       "-345/-135/151215", "-45/15/151445", "-105/135/151445", "-6105/151215", "-1785/151215",
+                       "-345/-135/151215", "-45/15/151445", "-105/45/151445", "-6105/151215", "-1785/151215",
                        "-3225/151215"}},
     {friday, 900, 15, {"-180/-150/151215", "-60/0/151445", "-180/-150/151215", "-360/-150/151245",
-                       "-360/-150/151215", "0/60/151500", "-120/120/151500", "-6120/151215", "-1800/151215",
+                       "-360/-150/151215", "0/30/151500", "-120/30/151500", "-6120/151215", "-1800/151215",
                        "-3240/151215"}},
-    {monday, 540, 15, {"-4140/-4110/151215", "-3960/-3900/151500", "-4140/-4110/151215", "-4080/-3840/151500",
+    {monday, 540, 15, {"-4140/-4110/151215", "-3960/-3930/151500", "-4140/-4110/151215", "-4080/-3930/151500",
                        "-4320/-4110/151215", "0/60/180900", "0/240/180900", "-10080/151215", "-5760/151215",
                        "-7200/151215"}},
 };
@@ -305,10 +313,119 @@ bool longer_requests(Told told, Quarters way) {
                 script, played, live ? on_live_quarters : on_quarters);
 }
 
+// "With hours over midnight a bar of whole hours holds the later bars of its hours only with lookahead. Without it
+// the chart bar that reaches the close ends it as well, as recorded on TradingView for two futures and ten early
+// closes, and the rest of its hours is in no bar. The bars of whole hours behind that follow, and the last bar of
+// the day ends the last of them. By the same ground it is so with a break or with a night apart, and on a chart
+// with `session_kind` `extended`" (docs/pages/timeframes.md). The recordings have the hours
+// 1800-1700 and ask for "240" on 60 minutes and for "60" on 15. The bars behind the close go on showing that bar,
+// and the requested day turns on the same chart bar. So with lookahead the requests show what the chart above
+// shows, and without it no chart bar has a price from behind its own end.
+const std::vector<Ask> whole_hours{{"60"}, {"240"}}, whole_hours_ahead{{"60", true}, {"240", true}};
+
+const std::vector<Line> up_to_the_close{
+    {friday, 720, 0, {"-60/151145", "-1380/141515"}},
+    {friday, 735, 0, {"-15/151215", "-195/151215"}},
+    {friday, 750, 0, {"-30/151215", "-210/151215"}},
+    {friday, 765, 0, {"-45/151215", "-225/151215"}},
+    {friday, 885, 0, {"-45/151445", "-345/151215"}},
+    {friday, 900, 0, {"0/151500", "-120/151500"}},
+    {monday, 540, 0, {"-3960/151500", "-4080/151500"}},
+};
+// With a break from 12:00 to 12:30 this Friday closes where the break begins. The count of hours goes on over
+// it, so the bar of 240 minutes from 09:00 would last until 13:00, or it begins anew behind it.
+const std::vector<Line> up_to_the_break{
+    {friday, 705, 0, {"-45/151145", "-165/151145"}},
+    {friday, 750, 0, {"-90/151145", "-210/151145"}},
+    {friday, 765, 0, {"-45/151245", "-225/151145"}},
+    {friday, 885, 0, {"-45/151445", "-345/151145"}},
+    {friday, 900, 0, {"0/151500", "-120/151500"}},
+    {monday, 540, 0, {"-3960/151500", "-4080/151500"}},
+};
+const std::vector<Line> up_to_the_other_part{
+    {friday, 705, 0, {"-45/151145", "-165/151145"}},
+    {friday, 750, 0, {"-90/151145", "-210/151145"}},
+    {friday, 765, 0, {"-105/151145", "-225/151145"}},
+    {friday, 885, 0, {"-135/151245", "-345/151145"}},
+    {friday, 900, 0, {"-30/151500", "-150/151500"}},
+    {monday, 540, 0, {"-3990/151500", "-4110/151500"}},
+};
+
+// The hours of a market and those of this Friday, from 09:00 to 15:30 in UTC. "A live run can't know" the day's last
+// bar. "There the last of them ends with its hours or with the next day's first bar" (the same page). So at 15:00
+// it shows the requested bar before the one that Friday's last row lies in.
+struct OtherHours {
+    const char *name, *zone, *usual, *own;
+    int closes;  // Friday
+    const std::vector<Line>& shows;
+    std::vector<std::string> live;  // at 15:00 on Friday
+};
+const OtherHours other_hours[]{
+    {"with extended hours", "UTC", "0900-1530", "0900-1230", 750, up_to_the_close, {"-60/151445", "-360/151215"}},
+    {"with hours over midnight", "Etc/GMT+11", "2200-0430", "2200-0130", 750, up_to_the_close,
+     {"-60/151445", "-360/151215"}},
+    {"with a break", "UTC", "0900-1200U1230-1530", "0900-1200", 720, up_to_the_break, {"-60/151445", "-360/151145"}},
+    {"with two parts", "UTC", "0900-1200,1230-1530", "0900-1200", 720, up_to_the_other_part,
+     {"-150/151245", "-360/151145"}},
+};
+
+// The rows up to Thursday are the warmup of a live run, and the others come to it one by one.
+bool go_live(Script& script, const std::vector<Bar>& rows) {
+    const auto known = static_cast<std::size_t>(std::count_if(rows.begin(), rows.end(),
+        [](const Bar& row) { return row.timestamp < at(friday, 0); }));
+    bool taken = script.stream_begin(rows.data(), static_cast<int>(known), "15", "15");
+    for (auto i = known; taken && i < rows.size(); ++i) taken = script.stream_push_bar(rows[i]);
+    return taken && script.stream_end(false);
+}
+
+bool ends_at_the_close(Told told, const OtherHours& market, bool live) {
+    auto rows = rows_of(15, opens, late_quarters);
+    if (market.closes < early)
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const Bar& row) {
+            const auto time = row.timestamp / minute % 1440;
+            return market.closes <= time && time < early;
+        }), rows.end());
+    Script script(whole_hours, rows);
+    script.set_syminfo_timezone(market.zone);
+    script.set_syminfo_session(market.usual);
+    const bool extended = &market == other_hours;
+    bool played = tell(script, told, market.own, market.closes)
+        && (!extended || script.set_syminfo_string("session_kind", "extended"));
+    auto want = market.shows;
+    if (live) {
+        want[want.size() - 2].shows = market.live;
+        played = played && go_live(script, rows);
+    } else if (played) {
+        script.run(rows.data(), static_cast<int>(rows.size()), "15", "15");
+    }
+    return same(std::string("a chart of 15 minutes ") + market.name + (live ? ", live" : "") + ", told by "
+                    + name_of(told),
+                script, played, want);
+}
+
+const std::vector<Line> ahead_with_extended_hours{
+    {friday, 720, 0, {"0/151245", "-180/151245"}},
+    {friday, 735, 0, {"-15/151245", "-195/151245"}},
+    {friday, 750, 0, {"-30/151245", "-210/151245"}},
+    {friday, 765, 0, {"-45/151245", "-225/151245"}},
+    {friday, 885, 0, {"-45/151445", "-105/151500"}},
+    {friday, 900, 0, {"0/151500", "-120/151500"}},
+    {monday, 540, 0, {"0/180945", "0/181245"}},
+};
+
+bool ahead_on_extended_hours(Told told) {
+    const auto rows = rows_of(15, opens, late_quarters);
+    Script script(whole_hours_ahead, rows);
+    const bool played = tell(script, told) && script.set_syminfo_string("session_kind", "extended");
+    if (played) script.run(rows.data(), static_cast<int>(rows.size()), "15", "15");
+    return same(std::string("a chart of 15 minutes with extended hours, told by ") + name_of(told), script, played,
+                ahead_with_extended_hours);
+}
+
 // Shorter requests, arrays and the chart's own bars on the chart of 60 minutes. The run cuts its bars
 // from the rows, or has the rows in a feed beside them. A chart bar that opens before the close reads
-// and holds only bars that open before it, and one that opens behind it has its own. It lasts its full
-// hour. With lookahead a chart bar without a row at its opening keeps the last bar before that.
+// and holds only bars that open before it, and one that opens behind it has its own. With lookahead a
+// chart bar without a row at its opening keeps the last bar before that.
 const std::vector<Ask> shorter{{"30"}, {"15"}, {"45"}, {"30", true}, {"15", true}, {"30", false, true},
                                {"15", false, true}, {"45", false, true}, {"60", false, false, true}};
 
@@ -317,8 +434,8 @@ const std::vector<Line> on_hours{
                        "2 0/151200 15/151215", "1 0/151215", "0/30/151245"}},
     {friday, 840, 60, {"-120/151215", "45/151445", "-120/151215", "-120/151215", "-75/151245", "0", "1 45/151445",
                        "0", "0/60/151445"}},
-    {friday, 900, 60, {"-180/151215", "0/151500", "-180/151215", "-180/151215", "0/151500", "0", "1 0/151500", "0",
-                       "0/60/151500"}},
+    {friday, 900, 30, {"-180/151215", "0/151500", "-180/151215", "-180/151215", "0/151500", "0", "1 0/151500", "0",
+                       "0/30/151500"}},
     {monday, 540, 60, {"30/180945", "45/180945", "0/180930", "0/180915", "0/180900", "2 0/180915 30/180945",
                        "4 0/180900 15/180915 30/180930 45/180945", "1 0/180930", "0/60/180945"}},
 };
@@ -401,11 +518,7 @@ bool one_row_at_the_close(Told told, bool prints, bool live) {
     if (!live) {
         if (played) script.run(rows.data(), static_cast<int>(rows.size()), "15", "15");
     } else {
-        const auto known = static_cast<std::size_t>(std::count_if(rows.begin(), rows.end(),
-            [](const Bar& row) { return row.timestamp < at(friday, 0); }));
-        played = played && script.stream_begin(rows.data(), static_cast<int>(known), "15", "15");
-        for (auto i = known; played && i < rows.size(); ++i) played = script.stream_push_bar(rows[i]);
-        played = played && script.stream_end(false);
+        played = played && go_live(script, rows);
     }
     auto want = live ? one_live_row : one_late_row;
     // Thursday ends at the usual close. Without the list its last hours go on with the row there.
@@ -447,7 +560,7 @@ const std::vector<Line> half_hours{
     {friday, 690, 0, {"-30/60/151230", "-150/60/151230", "-150/60/151130", "-150/60/151130"}},
     {friday, 750, 0, {"-90/0/151230", "-210/0/151230", "-210/0/151130", "-210/0/151130"}},
     {friday, 810, 0, {"-150/-60/151230", "-270/-60/151230", "-270/-60/151130", "-270/-60/151130"}},
-    {monday, 570, 0, {"-4110/-3990/151330", "-4110/-3870/151330", "-4350/-4140/151130", "-30/360/181430"}},
+    {monday, 570, 0, {"-4110/-3990/151330", "-4110/-3960/151330", "-4350/-4140/151130", "-30/360/181430"}},
 };
 const std::vector<Line> one_half_hour{
     half_hours[0],
@@ -475,6 +588,11 @@ int main() {
             ok &= longer_requests(told, way);
         // The list alone says of no bar that it may be missing.
         if (told != Told::list) ok &= longer_requests(told, Quarters::live);
+        ok &= ahead_on_extended_hours(told);
+        for (const auto& market : other_hours) {
+            ok &= ends_at_the_close(told, market, false);
+            if (told != Told::list) ok &= ends_at_the_close(told, market, true);
+        }
         for (const auto way : {Hours::cut, Hours::beside, Hours::handed_in, Hours::handed_in_beside})
             ok &= shorter_requests(told, way);
         for (const bool alone : {false, true}) ok &= rows_on_the_half_hour(told, alone);

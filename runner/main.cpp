@@ -1119,7 +1119,7 @@ std::optional<pineforge::native_calendar::PeriodBounds> early_bar(const Config& 
     if (!calendar::joins_dates(*config.input_clock, *config.chart_clock)) return std::nullopt;
     const auto holding = [&](std::int64_t at) {
         return calendar::early_period(*config.input_calendar, config.input_symbol, *config.chart_clock, at,
-                                      config.input_calendar_memo);
+                                      config.input_calendar_memo, calendar::fixed_bucket_ms(*config.input_clock));
     };
     const auto bar = holding(timestamp);
     // A closing print lies behind the trading that it ends.
@@ -1129,6 +1129,24 @@ std::optional<pineforge::native_calendar::PeriodBounds> early_bar(const Config& 
 std::int64_t chart_open(const Config& config, std::int64_t timestamp) {
     if (const auto early = early_bar(config, timestamp)) timestamp = early->next_open_ms - 1;
     return interval_at(config, *config.chart_clock, timestamp).eligible_open_ms;
+}
+// Trading on a listed day off counts for the next date that trades. That can be a weekend day, which its
+// bars alone show. Whether the one at `timestamp` is such a bar, behind one at `begun` on the day off.
+bool behind_day_off(const Config& config, std::int64_t begun, std::int64_t timestamp) {
+    using Days = pineforge::internal::TradingCalendarScope;
+    if (!pineforge::native_calendar::joins_dates(*config.input_clock, *config.chart_clock)) return false;
+    pineforge::internal::EarlyOpenings openings;
+    openings.unit = pineforge::calendar_period_for(config.input_clock->literal());
+    Days::note_early_opening(begun, config.input_symbol, openings);
+    return Days::name_shown_date(timestamp, config.input_symbol, openings, false);
+}
+// Whether the finer input bar at `timestamp` goes on in the chart bar that began with the one at `begun`.
+// `before` is the one before it. On a daily chart the day off and such a weekend day are one bar. A bar of
+// several dates has begun with the day off by then and goes on.
+bool same_chart_bar(const Config& config, std::int64_t begun, std::int64_t before, std::int64_t timestamp) {
+    if (pineforge::native_calendar::single_days(*config.chart_clock) && behind_day_off(config, begun, before))
+        begun = before;
+    return behind_day_off(config, begun, timestamp) || chart_open(config, begun) == chart_open(config, timestamp);
 }
 // The label of the chart bar that begins with the finer input bar at `timestamp`. A bar of days, weeks
 // or months carries the opening of its first day that trades, by the listed days too.
@@ -1140,6 +1158,7 @@ std::int64_t chart_label(const Config& config, std::int64_t timestamp) {
     const auto& symbol = config.input_symbol;
     pineforge::internal::EarlyOpenings openings;
     openings.unit = pineforge::calendar_period_for(config.input_clock->literal());
+    openings.width_ms = pineforge::native_calendar::fixed_bucket_ms(*config.input_clock);
     Days::note_early_opening(timestamp, symbol, openings);
     const Days days(nullptr, nullptr, &symbol, &openings);
     return Days::first_traded_open(slot.eligible_open_ms, slot.next_period_open_ms, symbol.timezone,
@@ -1190,6 +1209,14 @@ bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, s
     return calendar::follows_on_any_day(*config.input_calendar, *config.input_clock, timestamp, possible,
                                         config.input_calendar_memo, quiet) && chart_open(config, possible) == opens;
 }
+// The same for the chart bar `part`, whose last input bar so far is the one at `last`.
+bool part_goes_on(const Config& config, const pineforge::SymInfo& listed, const pf_bar_t& part, std::int64_t last,
+                  std::int64_t quiet = pineforge::native_calendar::kNothingSaid) {
+    // One of several dates that began with a day off ends with its week or month, not with such a weekend day.
+    const bool begins_early = pineforge::native_calendar::joins_days(*config.input_clock, *config.chart_clock)
+        && behind_day_off(config, part.timestamp, last);
+    return chart_bar_goes_on(config, listed, begins_early ? part.timestamp : last, quiet);
+}
 // Gives the input bars in `part` to the strategy as one chart bar.
 template <class Give>
 void hand_over(const Config& config, std::optional<pf_bar_t>& part, const Give& give) {
@@ -1199,12 +1226,12 @@ void hand_over(const Config& config, std::optional<pf_bar_t>& part, const Give& 
     give(whole);
 }
 // Cuts chart bars out of finer input bars. The strategy gets a chart bar with the last input bar
-// that is due in it, or else, and where it `waits`, with the first one of the next chart bar.
+// that is due in it, or else, and where it `waits`, with the first one of the next chart bar. The input
+// bar before this one was at `before`.
 template <class Waits, class Give>
 void gather(const Config& config, const pineforge::SymInfo& listed, std::optional<pf_bar_t>& part,
-            const pf_bar_t& bar, const Waits& waits, const Give& give) {
-    if (part && chart_open(config, part->timestamp) != chart_open(config, bar.timestamp))
-        hand_over(config, part, give);
+            std::int64_t before, const pf_bar_t& bar, const Waits& waits, const Give& give) {
+    if (part && !same_chart_bar(config, part->timestamp, before, bar.timestamp)) hand_over(config, part, give);
     if (part) {
         part->high = std::max(part->high, bar.high);
         part->low = std::min(part->low, bar.low);
@@ -1213,7 +1240,7 @@ void gather(const Config& config, const pineforge::SymInfo& listed, std::optiona
     } else {
         part = bar;
     }
-    if (!chart_bar_goes_on(config, listed, bar.timestamp) && !waits()) hand_over(config, part, give);
+    if (!part_goes_on(config, listed, *part, bar.timestamp) && !waits()) hand_over(config, part, give);
 }
 // A market that publishes no volume sends null, or leaves the field out.
 double volume_of(const Json &event, const char *field) {
@@ -1321,7 +1348,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             if (b.high < std::max(b.open, b.close) || b.low > std::min(b.open, b.close) || b.volume < 0)
                 throw std::runtime_error("native confirmed bar has invalid OHLCV");
             if (in_none) name_late_bar(c, b.timestamp);
-            else gather(c, c.input_symbol, cursor.chart_bar, b, waits, give);
+            else gather(c, c.input_symbol, cursor.chart_bar, cursor.bar_timestamp, b, waits, give);
         }
         cursor.bar_timestamp = b.timestamp;
     } else if (type == "time") {
@@ -1335,7 +1362,8 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             s.check(s.advance(s.state, ts));
         else if (ts < std::max(cursor.quiet_until, input_close(c, cursor.bar_timestamp)))
             throw std::runtime_error("native stream refused: native time advance regresses the decision floor");
-        else if (cursor.chart_bar && !chart_bar_goes_on(c, c.input_symbol, cursor.bar_timestamp, ts) && !waits())
+        else if (cursor.chart_bar && !part_goes_on(c, c.input_symbol, *cursor.chart_bar, cursor.bar_timestamp, ts)
+                 && !waits())
             hand_over(c, cursor.chart_bar, give);
         cursor.quiet_until = ts;
     } else if (type == "stream_end") {
@@ -1868,9 +1896,12 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         usual.timezone = c.input_symbol.timezone;
         usual.session = c.input_symbol.session;
         std::size_t whole = 0;
-        for (const auto bar : warmup)
-            gather(c, usual, cursor.chart_bar, bar, [] { return false; },
+        auto before = warmup.front().timestamp;
+        for (const auto bar : warmup) {
+            gather(c, usual, cursor.chart_bar, before, bar, [] { return false; },
                    [&](const pf_bar_t& chart) { warmup[whole++] = chart; });
+            before = bar.timestamp;
+        }
         if (!whole)
             throw std::runtime_error("warmup requires at least one bar");
         warmup.resize(whole);

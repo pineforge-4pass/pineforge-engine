@@ -481,13 +481,14 @@ class TradeCsvTests(unittest.TestCase):
                      pnl=4.123456789, pnl_pct=5.123456789, max_runup=6.123456789,
                      max_drawdown=0.000000123456789, _engine_total=7.123456789,
                      entry_incarnation=42, open_at_end=True)
+        # expectation corrected: -0.000000 -> 0.000000, because a value that rounds to zero has no sign.
         original = (
             b"Trade #,Type,Date and time,Price,Qty,Net PnL,Net PnL %,Favorable excursion USD,"
             b"Adverse excursion USD,Cumulative PnL,Engine entry incarnation,Engine range-end\r\n"
             b"1,Exit long,1970-01-01 00:01,12.987654,3.12345679,4.123457,5.1235,"
-            b"6.123457,-0.000000,7.123457,,open\r\n"
+            b"6.123457,0.000000,7.123457,,open\r\n"
             b"1,Entry long,1970-01-01 00:00,10.123457,3.12345679,4.123457,5.1235,"
-            b"6.123457,-0.000000,7.123457,42,\r\n"
+            b"6.123457,0.000000,7.123457,42,\r\n"
         )
         source = Mock(counts={"T": 1})
         source.records.return_value = [trade]
@@ -548,8 +549,17 @@ class TradeCsvTests(unittest.TestCase):
     def test_small_runup_uses_six_places(self):
         self.assertEqual(self.export(1.0)[0]["Favorable excursion USD"], "0.000000")
 
-    def test_small_drawdown_keeps_its_sign_when_rounded(self):
-        self.assertEqual(self.export(1.0)[0]["Adverse excursion USD"], "-0.000000")
+    def test_a_value_that_rounds_to_zero_has_no_sign(self):
+        # expectation corrected: a small drawdown was printed as -0.000000.
+        for sink in (False, True):
+            with self.subTest(sink=sink):
+                row = self.export(-1e-9, sink=sink)[0]
+                self.assertEqual([row["Net PnL"], row["Adverse excursion USD"], row["Cumulative PnL"]],
+                                 ["0.000000"] * 3)
+        self.assertEqual(runner._trade_cells("Net PnL %", [-0.00001, -10.0, -0.0001])[0],
+                         ["0.0000", "-10.0000", "-0.0001"])
+        self.assertEqual(runner._trade_cells("Net PnL", [-10.0, -0.0, -0.000001])[0],
+                         ["-10.000000", "0.000000", "-0.000001"])
 
     def test_cumulative_profit_rounds_after_summing_the_ledger(self):
         for sink in (False, True):
@@ -746,7 +756,10 @@ class TradeBlockTests(unittest.TestCase):
                 fixed = [f"{each:.6f}" for each in numbers]
                 full = [repr(each) for each in numbers]
                 fixed[1] = runner.format_trade_qty(trade["qty"])
-                fixed[3] = full[3] = f"{trade['pnl_pct']:.4f}"
+                fixed[3] = f"{trade['pnl_pct']:.4f}"
+                # A value that rounds to zero has no sign.
+                fixed = [text[1:] if text in ("-0.000000", "-0.0000") else text for text in fixed]
+                full[3] = fixed[3]
                 shown = [runner._tv_number(each, 64 if place == 1 else 32)
                          for place, each in enumerate(numbers)]
                 start = [number, f"{side.title()} {direction}",

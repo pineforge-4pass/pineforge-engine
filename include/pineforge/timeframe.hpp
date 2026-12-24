@@ -491,8 +491,10 @@ struct NativeDayPartition {
 /// one on an earlier session-day (a holiday-merged bar), one at or after its
 /// session-day's scheduled close (a venue dating its daily bars at midnight or
 /// at the close; an evening session the template does not hold, 18:00 IST on
-/// 2024-11-01, whose end it cannot know either), and one the input shows the
-/// day already trading before. Strictly increasing, as the stamps; empty for
+/// 2024-11-01, whose end it cannot know either), one the input shows the
+/// day already trading before, and one at a time of day at which most of these
+/// days trade before their stamp, as in a file cut at 18:00 beside 1700-1700.
+/// Strictly increasing, as the stamps; empty for
 /// non-increasing stamps. Without `input_bars` nothing contradicts a late stamp.
 std::vector<int64_t> native_late_day_opens(const std::string& tz,
                                            const std::string& session,
@@ -554,10 +556,15 @@ private:
 /// A capped builder shares its immutable stamps with the partition.
 /// With the trading days `days` of an exchange calendar ({open, close} real
 /// ms, sorted and disjoint), the last stamp, which has no next stamp, takes
-/// calendar_trade_instant() as its trade instant; empty `days`: no dating.
+/// calendar_trade_instant() as its trade instant, and so does the one on whose
+/// listed day the input ends, and those behind it; empty `days`: no dating.
 /// `file_stamp` is the stamp that this last bar has in its file, where it has
 /// been laid on another opening (internal::opened_rows): at midnight it says
-/// the bar's date.
+/// the bar's date. With `whole_days` the chart's bars are days or longer. Such
+/// a bar holds a date that the hours leave out together with the next one that
+/// they name, and so does the last bar on file, if its stamp says nothing else.
+/// `at_openings`: the file itself has its bars at these stamps. Then the next one
+/// can say for which date a night counts that has no input.
 bool build_native_day_partition(NativeDayPartition& out,
                                 const std::string& tz,
                                 const std::string& session,
@@ -566,7 +573,8 @@ bool build_native_day_partition(NativeDayPartition& out,
                                 std::size_t projection_cache_bytes,
                                 const std::string& scratch_directory = {},
                                 const SessionDates& days = {},
-                                std::optional<int64_t> file_stamp = std::nullopt);
+                                std::optional<int64_t> file_stamp = std::nullopt,
+                                bool whole_days = false, bool at_openings = false);
 
 /// The trade instant of a daily stamp under the calendar `days` ({open,
 /// close} real ms, sorted and disjoint): the last instant of the first listed
@@ -602,13 +610,11 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, int64_t ms,
     const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session);
 // The same for a caller that has found the listed `day` of `ms` already. `grid`
 // takes the answers for later instants, as far as they are known without
-// another question; it stays empty where they are not. `whole_bars` asks for the end
-// that time_close shows. Where U joins a night and a day, a pause inside a longer day
-// then cuts no bar. Else a bar ends there with its trading, where a request has it.
-// Within the day a longer day has the hours of each of its dates, and no bar in between.
+// another question; it stays empty where they are not. Within the day a longer day has
+// the hours of each of its dates, and no bar in between.
 std::optional<SessionPeriod> dated_period(const SessionDates& dates, const SessionDates::value_type& day,
     int64_t ms, const native_calendar::Timeframe& tf, const std::string& tz, const std::string& session,
-    internal::BarGrid* grid = nullptr, bool whole_bars = false);
+    internal::BarGrid* grid = nullptr);
 // The end of the bar that holds `ms`, as above, with such a `grid`.
 int64_t session_intraday_bucket_end_ms(int64_t ms, int64_t bucket_sec, const std::string& tz,
                                        const std::string& session, internal::BarGrid& grid);
@@ -908,6 +914,8 @@ public:
     /// input never came.
     bool has_pending_bucket() const;
     AggregatedBar complete_pending_bucket();
+    /// The stamp of the first input of the current bar, which can open later than the bar's label says.
+    int64_t first_input_ms() const { return observed_first_ms_; }
 
     /// Last completed aggregated bar.
     Bar last_completed() const;
@@ -952,10 +960,13 @@ public:
     /// Empty vectors (the default) leave every nominal rule bit-identical;
     /// RATIO / PASSTHROUGH ignore the call. Mismatched sizes or
     /// non-increasing stamps install nothing.
+    /// `evenings` are those of the stamps that aren't on file: each is the first input of a date that
+    /// trades behind its hours alone. The hours alone tell its week and its month.
     void set_native_periods(const internal::PeriodStamps& stamps,
                             const internal::TradeInstants& trade_instants,
                             CalendarPeriod feed_period,
-                            const std::string& directory = {});
+                            const std::string& directory = {},
+                            const std::vector<int64_t>& evenings = {});
 
     /// A period partition generated on demand rather than stored: what
     /// set_native_period_source installs where set_native_periods installs
@@ -988,6 +999,10 @@ public:
         // Older stamp-only sources remain valid for security aggregation.
         // A chart partition additionally supplies its adjacent opens.
         virtual bool period_bounds(int64_t, int64_t&, int64_t&) { return false; }
+        // The opening of the first date that trades behind the day which ends at this stamp. A day's row that
+        // is stamped at the end of its day counts for that date. Empty for the rows of any other file, and
+        // where the rows alone tell the dates: each row has one of its own then.
+        virtual std::optional<int64_t> traded_behind(int64_t) const { return std::nullopt; }
         // A live row comes at this time. Told before anybody asks where it belongs.
         // True if its date moves an opening that the source has told.
         virtual bool note_live(int64_t) { return false; }
@@ -1091,6 +1106,16 @@ public:
     void set_hours_end_bars(bool on) { hours_end_bars_ = on; }
     bool hours_end_bars() const { return hours_end_bars_; }
 
+    /// Whether the run's days are stamped at their own close, as a share's at 16:00
+    /// (internal::days_end_at_stamps). Set it before the first input.
+    void set_days_end_at_stamps(bool on) { days_end_at_stamps_ = on; }
+
+    /// When the input behind a day stamped so is due: at the close of the next day that
+    /// trades. The day ends at its stamp, so where no later input is known this one tells
+    /// whether a week or a month goes on, as it will once it has come. Nothing for every
+    /// other input and for a period of days.
+    std::optional<int64_t> next_due(int64_t stamp, const std::string& input_tf) const;
+
     /// Whether the bar that holds the input at `ms` still ends after `end_ms`,
     /// the end of the chart bar that holds the input. A bar within a day ends
     /// by its width or where the hours of the day cut it, days, weeks and
@@ -1110,6 +1135,11 @@ public:
     /// leave out, so that none of these days, weeks or months holds it
     /// (internal::TradingPeriod::left_out).
     bool leaves_out(int64_t ms) const;
+
+    /// Whether the exchange's own days, by which this aggregator of days goes, have no bar of the
+    /// date of the input at `ms`. If that date trades in the evening alone, no requested day holds it
+    /// (internal::TradingCalendarScope::evening_until).
+    bool lacks_date(int64_t ms) const;
 
     /// Where a period of several weeks or months is counted from. By default each count
     /// runs on over the years. Set it before set_native_periods and the first input.
@@ -1232,11 +1262,14 @@ private:
     // The same partition generated rather than stored (set_native_period_source);
     // native_stamps_ is empty while a source is installed.
     std::shared_ptr<PeriodSource> native_source_;
+    // Those of the stamps that aren't on file (the evenings of set_native_periods). Mostly empty.
+    std::vector<int64_t> native_evenings_;
     // RATIO: the late day opens the grid starts from (set_native_day_opens).
     internal::PeriodStamps native_late_opens_;
     // set_early_close_completes: the next-input-bar completion applies.
     bool early_close_completes_ = true;
     bool hours_end_bars_ = false;  // set_hours_end_bars
+    bool days_end_at_stamps_ = false;  // set_days_end_at_stamps
     internal::WeekCount week_count_ = internal::WeekCount::from_1969;
 
     Bar current_bar_{};
@@ -1256,6 +1289,8 @@ private:
     void merge_into_current(const Bar& bar);
     // Index of the native period holding `ms` (-1 before the first stamp).
     int native_index(int64_t ms) const;
+    // Whether an evening that the feed lacks opens the period of the input at `ms`, or the next one.
+    bool evening_begins_period(int64_t ms) const;
     std::optional<int64_t> counted_day_close(int64_t ms, std::optional<int64_t> next_input_ms) const;
     // close_ahead for any instant, also one that is not the end of an input.
     bool closes_after(int64_t ms, int64_t end_ms) const;
@@ -1290,15 +1325,22 @@ PeriodStamps two_leg_trading_day_stamps(const std::string& tz, const std::string
 
 // Where the run's rows go on behind the last bar of an official file, which opens at `last`: the
 // openings of the later days, weeks or months (`unit`, as the file's bars), as these rows show them.
+// All that they show if no bar lies before them.
 // A date opens one if a row of it lies in the hours, beside early and late trading in the regular
-// ones, as the exchange's own bars have it. Rows of a day are the days themselves (`row_unit`).
+// ones, as the exchange's own bars have it, or if it trades behind its hours alone (late_alone_until).
+// Rows of a day are the days themselves (`row_unit`).
 // `listed` is the list of all trading days, and `file_stamp` as for build_native_day_partition. A date
 // that goes on into the next one (TradingPeriod::ExtraDay) opens that one's bar.
-std::vector<int64_t> openings_behind(int64_t last, CalendarPeriod unit, const std::string& tz,
+std::vector<int64_t> openings_behind(std::optional<int64_t> last, CalendarPeriod unit, const std::string& tz,
                                      const std::string& session, const SessionDates& listed,
                                      const Bar* rows, int n, CalendarPeriod row_unit,
                                      const std::string& scratch_directory,
                                      std::optional<int64_t> file_stamp = std::nullopt);
+
+// Whether the week or the month that the hours open at `usual` is the one whose first day on file opens
+// at `filed`. That day can open later on its date, as with its first trade. No row lies in between then.
+bool opens_late(int64_t usual, int64_t filed, const Bar* rows, int n, const std::string& tz,
+                const std::string& session);
 
 // The dates supplied for the symbol being evaluated. A nested evaluation
 // borrows its own calendar and returns the previous one when it finishes.
@@ -1326,18 +1368,27 @@ struct KeptAnswers {
     Stretch window;
     // A window on a date that the exchange's daily bars don't leave out (TradingPeriod::left_out).
     Stretch filed;
+    // The time behind the hours of a date in which its bars count, and one in which they don't
+    // (TradingCalendarScope::holds_evening).
+    Stretch evening, late;
     // The session days of the last instants.
     FeedCalendar clock;
-    // What TradingCalendarScope::first_outside has found in the rows of the run.
-    std::optional<int64_t> outside;
+    // What TradingCalendarScope::first_outside has found in the rows of the run, and in those of
+    // the feeds beside them.
+    struct Outside {
+        const Bar* rows = nullptr;
+        int64_t first = std::numeric_limits<int64_t>::max();
+    };
+    Outside outside[3];
 };
 // The session day of the bars at hand. In `time` every instant has the same
-// openings of its day, its week and its month: who finds one of them out leaves
-// it here for the bars to come.
+// openings and closes of its day, its week and its month: who finds one of them
+// out leaves it here for the bars to come.
 struct KeptDay {
     KeptAnswers::Stretch time;
-    bool longer = false;              // its week and its month are known to stay, too
-    std::optional<int64_t> opens[3];  // of the day, the week and the month
+    bool longer = false;               // its week and its month are known to stay, too
+    std::optional<int64_t> opens[3];   // of the day, the week and the month
+    std::optional<int64_t> closes[3];  // the same, as a chart of shorter bars reads them
     // The part of the day that trades in `parted`: where it opens, if another part lies before
     // it, and where it closes, if one lies behind it.
     KeptAnswers::Stretch parted;
@@ -1356,6 +1407,9 @@ struct EarlyOpenings {
     SessionDates holidays;
     // The unit of these bars, where they are a day or longer (trades_from).
     CalendarPeriod unit = CalendarPeriod::NONE;
+    // How long each of them is, where that is shorter than a day. One that opens in a break of the hours and
+    // reaches the window behind it trades there (holds_bar). Without it such a bar shows nothing.
+    int64_t width_ms = 0;
     // Set for hours that open on both evenings beside a weekend, when the bars
     // are intraday: only those show which evening trades.
     bool evenings = false;
@@ -1366,7 +1420,9 @@ struct EarlyOpenings {
     // The last Monday whose evening the bars have shown.
     int64_t last_weekend = std::numeric_limits<int64_t>::min();
     // The dates that the hours leave out and that have a bar of their own on a chart of the
-    // exchange's own days, such as a Saturday that trades: as yyyymmdd, with the usual hours.
+    // exchange's own days, such as a Saturday that trades: as yyyymmdd, with the usual hours. Any
+    // other bars show one only where trading on a day off counts for it (name_shown_dates). Without
+    // hours it is one more day off (name_shown_date).
     std::vector<std::pair<std::int32_t, std::string>> bars_of;
     // The symbol with these dates among its hours of single dates. A scope lends it in place of
     // the symbol: then each of them counts as if the run had listed it. Null without any.
@@ -1404,13 +1460,18 @@ public:
     // Asks `run` for the instant that its bar stamped `ms` stands for (date_in_force). The stamp of
     // a bar of days can lie ahead of its session, as at midnight, in the day before.
     using AskInstant = int64_t (*)(const void* run, int64_t ms);
+    // Asks `run` for a bar before `ms`: the last one, or in a live run another one of the same day. The least
+    // number where there is none.
+    using AskRow = int64_t (*)(const void* run, int64_t ms);
     // The answers are kept with the openings. A scope that must not read those
-    // names them as `keeper` instead. Without `print_at` no bar is a print at the close, and
-    // without `stands_for` each one stands for its stamp.
+    // names them as `keeper` instead. Without `print_at` no bar is a print at the close, without
+    // `stands_for` each one stands for its stamp, and without `row_before` none counts in the evening
+    // alone (holds_evening). `of_days` is a chart whose bars take a day or longer (evening_until).
     TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
                          const SymInfo* symbol, const EarlyOpenings* openings = nullptr,
                          const EarlyOpenings* keeper = nullptr, AskPrint print_at = nullptr,
-                         const void* run = nullptr, AskInstant stands_for = nullptr);
+                         const void* run = nullptr, AskInstant stands_for = nullptr,
+                         AskRow row_before = nullptr, bool of_days = false);
     ~TradingCalendarScope();
     TradingCalendarScope(const TradingCalendarScope&) = delete;
     TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
@@ -1457,6 +1518,9 @@ public:
     };
     static std::optional<FiledDate> filed_day(int64_t ms, int64_t date, const std::string& tz,
                                               const std::string& session);
+    // The trading date of a day on the list of all trading days, as the usual hours number it.
+    static int64_t trading_date_of(const TradingSessions::value_type& listed, const std::string& tz,
+                                   const std::string& session);
     // The close of its date for a bar that opens at or behind it, where the run names this close:
     // by hours of the date's own, which lead, or by the list of all trading days, if the usual
     // hours end the date at another time. Empty for every other bar. Hours that are open all day
@@ -1538,10 +1602,12 @@ public:
     // The opening of the trading day that holds `ms` when it began with
     // trading on a listed holiday; `filed` is corrected_day's answer. Without
     // bars to ask, the window that holds `ms` is the first one known. Hours of
-    // the date's own lead where they name an earlier opening.
+    // the date's own lead where they name an earlier opening. `width_ms` is the
+    // length of a bar that opens at `ms`, or 0 (EarlyOpenings::width_ms).
     static std::optional<int64_t> early_open(int64_t ms, const std::string& tz,
                                              const std::string& session,
-                                             const std::optional<CorrectedDay>& filed);
+                                             const std::optional<CorrectedDay>& filed,
+                                             int64_t width_ms = 0);
     // A day in minutes, "1440", is the part of a trading day that trades at `ms`. A comma in
     // the hours parts a day, and trading on a day off, which counts for a later date, is a part
     // of its own. Recorded on TradingView. `day` is the opening, or the close, of the whole
@@ -1553,6 +1619,19 @@ public:
     // Whether `ms` lies on a day that the symbol lists as off, and no bar has
     // shown that it trades: then no bar opens there.
     static bool day_off(int64_t ms, const std::string& tz, const std::string& session);
+    // The same for a time without bars, as behind the last one, on hours with a night apart from the
+    // day. The night in front of days off opens the date behind them, so it trades, which shows nothing
+    // about their day parts, and none opens on the evening of the last one. Where the bars show that
+    // Monday's night trades on Sunday, each night lies on the evening before its date.
+    static bool rests(int64_t ms, const std::string& tz, const std::string& session);
+    // Whether `ms` lies in the night on the evening of a date that trades only by hours of its own, such as
+    // a Saturday. The next date that trades opens there, while the usual hours have that night on an evening
+    // before the Saturday.
+    static bool night_behind_own_date(int64_t ms, const std::string& tz, const std::string& session);
+    // From `ms`, where session_trades_at, day_off or rests leave the market closed, in steps of `stride`
+    // the next instant at which they can say something else. A window of the hours is open or closed
+    // as a whole. Near hours of single dates and a list of all trading days it is the next step.
+    static int64_t past_closed(int64_t ms, int64_t stride, const std::string& tz, const std::string& session);
     // The trading date of a bar that corrected_day answers for, and of every
     // other bar in a trading day that began on a listed holiday.
     static std::optional<int64_t> filed_date(int64_t ms, const std::string& tz,
@@ -1575,10 +1654,18 @@ public:
     static int64_t behind_own_dates(int64_t ms, int64_t open, const std::string& tz,
                                     const std::string& session,
                                     std::optional<int64_t> date = std::nullopt);
+    // On hours with a night in front of the day, a day behind days off opens with the night in front of
+    // the first of them. That night, where the usual hours open such a day at `open`. None on other hours,
+    // for a date with hours of its own, without a day off there, and where they open no day at `open`.
+    static std::optional<int64_t> night_over_days_off(int64_t open, const std::string& tz,
+                                                      const std::string& session);
     // Hours that open on both evenings beside a weekend answer Friday's as the
     // `open` of a day, a week or a month. Sunday's instead, when the bars show
     // that this one trades and `ms` does not lie before it. Else it opens behind
-    // a date with hours of its own that lies in between (behind_own_dates).
+    // a date with hours of its own that lies in between (behind_own_dates). The
+    // same goes for a Saturday that nobody told: where the days that the bars or
+    // the daily feed have dated end with it, the next date opens on the evening
+    // right before that date.
     static int64_t evening_open(int64_t ms, int64_t open, const std::string& tz,
                                 const std::string& session);
     // Whether `ms` lies in the one of those evenings that does not trade.
@@ -1588,6 +1675,17 @@ public:
     static void find_early_openings(const SymInfo& symbol, const Bar* bars, std::size_t n,
                                     EarlyOpenings& openings);
     static void note_early_opening(int64_t ms, const SymInfo& symbol, EarlyOpenings& openings);
+    // Trading on a day off counts for the next date that trades. That can be one which the hours
+    // leave out and no list has, such as a Saturday: a bar in its day part shows it. Puts such dates
+    // among the openings' own (EarlyOpenings::bars_of), so that a run goes by them as if it had
+    // listed them.
+    static void name_shown_dates(const SymInfo& symbol, const Bar* bars, std::size_t n,
+                                 EarlyOpenings& openings);
+    // The same for a bar that has just come. True for the first one of such a date. A live chart of
+    // weeks or months has opened its next bar with the day off by then and stays with it: there the
+    // date counts `as_day_off` as well.
+    static bool name_shown_date(int64_t ms, const SymInfo& symbol, EarlyOpenings& openings,
+                                bool as_day_off);
     // When a bar stamped `ms` begins to trade, as far as its stamp tells. That of a bar of
     // `unit`, a day or longer, can carry only a date (TradingPeriod::labelled). Such a bar
     // trades in the session that it stands for, not at midnight.
@@ -1596,16 +1694,50 @@ public:
     // "extended" and after count_every_bar, else when the hours hold it or when
     // it is the print at their close. For a requested bar that holds `every_date`
     // (TimeframeAggregator::holds_every_date) no list and no named day leaves a
-    // date out that has no hours of its own.
+    // date out that has no hours of its own. A date that the list of all trading
+    // days leaves out between two of its days is no day where the hours name
+    // theirs without it. For a week, a month and a chart of a day or longer
+    // its bars count all the same (`off_list`).
     static bool holds_chart_open(int64_t ms, const std::string& tz, const std::string& session,
-                                 bool every_date = false);
+                                 bool every_date = false, bool off_list = false);
     // Whether the bar at `ms` opens at the close of a day (closing_day) and is the print there. Such
     // a bar belongs to the day that ends there. The hours alone can't tell it from the first late
     // bar, the rows of the run do (has_print).
     static bool closing_print(int64_t ms, const std::string& tz, const std::string& session);
-    // The instant by which a bar within the day is counted: its own where the hours hold it or it
-    // is the print at their close, else the next opening (session_covered_instant_ms).
+    // Whether a bar that opens at `ms` trades behind the hours of a date that has nothing inside them, such as
+    // an evening on a holiday (late_alone_until). Such a bar is that date's own trading: a requested day, week
+    // or month takes it. It opens outside the hours all the same, so time("D") has no day there.
+    static bool holds_evening(int64_t ms, const std::string& tz, const std::string& session) {
+        return evening_until(ms, tz, session).has_value();
+    }
+    // The midnight that ends such an evening, or nothing for any other bar. With early and late trading a
+    // chart within the day counts every bar as it is, so there only one `of_days` or longer has such an evening.
+    // The run's own clock knows it of its chart.
+    static std::optional<int64_t> evening_until(int64_t ms, const std::string& tz, const std::string& session,
+                                                bool of_days = false);
+    // Whether `request`, of a day or longer, takes it, by holds_bar, opens_inside and holds_evening. Several
+    // days leave such an evening out, and so does a day of the exchange's that has none of that date.
+    static bool takes_bar(const TimeframeAggregator& request, int64_t ms, int64_t seconds, const std::string& tz,
+                          const std::string& session, bool every_date = false);
+    // Where the list of all trading days opens a date inside the bar of `seconds` that opens at `ms`, ahead of
+    // these hours. The chart counts its bars from the usual opening, so a date that the list opens at another
+    // time, as late in the morning or in the evening, can have such a bar. All of it counts for that date.
+    // Nothing where the count starts again in between, since the chart's bar ends there.
+    static std::optional<int64_t> opens_inside(int64_t ms, int64_t seconds, const std::string& tz,
+                                               const std::string& session);
+    // The same for a bar of a day or longer. It holds the whole of its first date, also the part behind a comma:
+    // where a night doesn't trade, the list opens its date with the day part, over a weekend three days later.
+    static std::optional<int64_t> opens_in_day(int64_t ms, const std::string& tz, const std::string& session);
+    // Whether a chart of days has a row of that length in its bar of this date, as one in the evening. The
+    // usual hours count a row ahead of an early morning for the date before, and so does that chart.
+    static bool opens_in_own_day(int64_t ms, int64_t seconds, const std::string& tz, const std::string& session);
+    // The instant by which a bar within the day is counted: its own where the hours hold it, where it
+    // is the print at their close or trades in such an evening, else the next opening
+    // (session_covered_instant_ms).
     static int64_t counted_at(int64_t ms, const std::string& tz, const std::string& session);
+    // From when on the hours trade next: at `ms` itself also in a night that counts for a later day, as the
+    // one before a weekend does, where session_covered_instant_ms gives the usual opening of that day.
+    static int64_t trades_from(int64_t ms, const std::string& tz, const std::string& session);
     // The last instant of that day for the print at its close, by which the hours of a listed day
     // know it. Every other bar keeps its own.
     static int64_t instant_in_day(int64_t ms, const std::string& tz, const std::string& session);
@@ -1615,18 +1747,29 @@ public:
     struct UsualDay {
         int64_t from, close, until;
         bool trades;
+        // Whether it trades within a listed day of several dates: also when the list ends that one with a
+        // date that the hours leave out, such as a Saturday.
+        bool trades_in(const SessionDates::value_type& day) const {
+            return trades || (from < day.second && day.second <= until);
+        }
     };
     static std::optional<UsualDay> usual_day(int64_t ms, const std::string& tz, const std::string& session);
     // The same day with the close that the run gives it: that of the date's own hours or of the list
     // of all days, where they name one, else the usual one.
     static std::optional<UsualDay> closing_day(int64_t ms, const std::string& tz, const std::string& session);
     // The instant that dates an official bar which opens at `stamp`: that of the last of its rows
-    // inside the usual hours, on an extended chart its regular ones, if the run knows them. `rows`
-    // are all before the next official bar. One behind the close tells nothing, since it can be an
-    // early row of the next trading date, some days later, or the late one of a date without a bar.
-    // Without a row inside the hours it is the last one within a day of `stamp`.
-    static int64_t dating_instant(int64_t stamp, const Bar* rows, std::size_t count, const std::string& tz,
-                                  const std::string& session);
+    // inside the usual hours, on an extended chart its regular ones, if the run knows them. If it
+    // doesn't, only the rows of the date of `stamp` can be the last, but on hours that run over a
+    // night. The day that holds `stamp` in `listed`, the list of all trading days, can join dates: then
+    // its rows can, up to its close. `rows` are all before the next official bar, which opens at `next`.
+    // One behind the close tells nothing, since it can be an early row of the next trading date, some days
+    // later, or the late one of a date without a bar. Nor does one in the session that holds `next`: where
+    // the hours leave no close between two days, as 1700-1700 does, a file can stamp its bars at 18:00, and
+    // that row is of the next bar's date. Nor do the regular rows of a later weekday without a bar, such as a
+    // day off that trades for a date with late trading alone, if the day of `stamp` has one itself. Without a
+    // row inside the hours it is the last one within a day of `stamp`.
+    static int64_t dating_instant(int64_t stamp, int64_t next, const Bar* rows, std::size_t count,
+                                  const std::string& tz, const std::string& session, const SessionDates& listed);
     // Whether `rows` have the print at the close `ms` of a day: the last row of this day. A later
     // one shows that the market trades on, so the row at the close is a late one. Early trading of
     // the next date shows nothing of this. A file that has traded outside its hours before has no
@@ -1646,9 +1789,10 @@ public:
     // Whether a row lies in the early trading before the hours of its date.
     static bool traded_early(int64_t row, const SymInfo& symbol);
     // The same for a bar whose length is known. One that opens in a break of the hours and
-    // trades behind it counts for the day in which it trades.
+    // trades behind it counts for the day in which it trades. So does one that opens in the usual
+    // hours of a date that the list of all trading days opens later (opens_inside).
     static bool holds_bar(int64_t ms, int64_t seconds, const std::string& tz, const std::string& session,
-                          bool every_date = false);
+                          bool every_date = false, bool off_list = false);
     // Whether the hours hold a bar that opens at `ms`, also on a date that they
     // don't trade by themselves: the bar shows that it does, whether or not they name
     // their days. Hours of several entries say themselves which dates trade. After
@@ -1695,15 +1839,18 @@ public:
                                                const std::string& session);
     // Whether a bar that opens at `ms` comes behind the early close of a listed day,
     // while the usual hours still run. Such a bar has no day. The print at that close
-    // has one, and only `print` lets it be one of these bars.
+    // has one, and so has every bar where `session_kind` is "extended". They are such
+    // bars only with `by_hours`, which asks the hours alone.
     static bool behind_early_close(int64_t ms, const std::string& tz, const std::string& session,
-                                   bool print = false);
+                                   bool by_hours = false);
     // Borrow the symbol's own lists, without a daily feed or its openings.
     static TradingCalendarScope scheduled(const std::string& tz, const std::string& session);
 private:
     friend struct TradingPeriod;
     bool matches(const std::string& tz, const std::string& session) const;
     static bool holds_on_any_date(const native_calendar::SessionCalendar& hours);
+    static std::optional<int64_t> opens_within(int64_t ms, int64_t length, const std::string& tz,
+                                               const std::string& session);
     // What the owner of the openings keeps for this symbol, empty after a change
     // of anything it depends on. Null outside a run and without such an owner.
     KeptAnswers* kept_answers() const;
@@ -1716,6 +1863,8 @@ private:
     AskPrint print_at_;
     const void* run_;
     AskInstant stands_for_;
+    AskRow row_before_;
+    const bool of_days_;
     std::optional<SessionPeriod> input_day_;
     bool every_bar_ = false, named_days_ = false;
 };
@@ -1733,22 +1882,29 @@ struct TradingPeriod {
     // for a day off, with the night before it. It stands apart, as a trading day of its own, on hours that
     // name no days and where the run lists hours for it. Else a request of days counts it for the next
     // date that the hours name, and so does one of weeks or months with lookahead on a chart of days or
-    // longer. Any other week or month is its own. The hours leave it out already, so listing it as a day
-    // off changes nothing.
+    // longer. Any other week or month is its own. Where the run lists that next date as a day off, there is
+    // no day for it to go on into, and it stands apart, too. The hours leave it out already, so listing it
+    // as a day off itself changes nothing.
     enum class ExtraDay { none, apart, goes_on };
     static ExtraDay extra_day(int64_t date, const std::string& tz, const std::string& session);
     static ExtraDay extra_day(const NativeDayPartition& days, std::size_t index);
+    // Whether hours that name their days leave out `date`, and nobody has told the run that it trades. The
+    // exchange's own daily bar of a later date can hold it then, also of one behind days off.
+    static bool untold_date(int64_t date, const std::string& tz, const std::string& session);
     // The number by which a request of days counts the day at `index` (session_day_index), and the
     // first of the days with that number.
     static int64_t requested_day(const NativeDayPartition& days, std::size_t index);
     static std::size_t first_requested_day(const NativeDayPartition& days, std::size_t index);
     // Whether a bar at `ms` lies on a date that the exchange's daily bars leave out, and so in no
     // period of `count` days, or of weeks or months that end before its own date. Beside a chart with
-    // early and late trading these bars have the regular hours alone, where the run is told them: a
-    // date without a trade in them has none. What the run tells of single dates and its list of all
-    // trading days come first.
-    static bool left_out(int64_t ms, const std::string& tz, const std::string& session,
-                         CalendarPeriod unit, int count, WeekCount weeks);
+    // early and late trading these bars have the regular hours alone: a date without a trade in them
+    // has none. On hours that run over a night the run has to be told them, and so for several days,
+    // which are made of its rows. Hours that it tells of a single date come first. Trading on a day off has
+    // a bar or none with the later date for which it counts. A date that only its list of all trading days
+    // names has no bar all the same. In a run without daily bars the exchange's own weeks or months tell it.
+    // The last one of them by `ms` opens at `own`.
+    static bool left_out(int64_t ms, const std::string& tz, const std::string& session, CalendarPeriod unit,
+                         int count, WeekCount weeks, std::optional<int64_t> own);
     // Whether one of the exchange's daily bars opens with the date of `ms`, also with a date that the
     // hours leave out.
     static bool has_own_bar(int64_t ms, const std::string& tz, const std::string& session);
@@ -1756,27 +1912,36 @@ struct TradingPeriod {
     // date is not on file. A day of the feed that joins several dates counts for each of them.
     static std::optional<int64_t> on_file(int64_t open, const std::string& tz, const std::string& session);
     // An instant of the session that the label of a bar of `unit`, a day or longer, stands for.
-    // The label can lie outside it: at its close, or before its opening. At midnight, by the
+    // The label can lie outside it: at its close, or before its opening. At a close of hours in
+    // one stretch that open again on the same date it is the next session. At midnight, by the
     // exchange's clock or by UTC, it carries only a date and stands for the session of that
     // date, whatever trades at the label itself. A week or a month can be dated on a day without
     // trading: it stands for the next one with some. A label on a day on file stays as it is, and
     // so does a time of day inside the usual hours of a listed day off: it shows that this trades.
     static int64_t labelled(int64_t label, CalendarPeriod unit, const std::string& tz,
                             const std::string& session);
+    // Whether it carries only a date.
+    static bool only_a_date(int64_t label, const std::string& tz);
     // The instant at which a row of `unit`, a day or longer, counts for a longer bar: inside the
     // session that its stamp stands for, which can open behind the stamp. A stamp at the close of
-    // its session stays: the next session can follow it, and a row's length counts from it.
+    // its own session stays: the next session can follow it, and a row's length counts from it.
     static int64_t row_instant(int64_t stamp, CalendarPeriod unit, const std::string& tz,
                                const std::string& session);
     // The instant by which days are counted for a day's row. One that is stamped at a close counts for the
     // session that opens next: the next day on the list of all trading days, or by the hours.
     static int64_t counting_instant(int64_t stamp, const std::string& tz, const std::string& session);
+    // The same in a file whose days are stamped where they end (days_end_at_stamps). There a stamp inside the
+    // hours ends its day, too: that day has closed early, and nobody has told the run.
+    static int64_t behind_its_day(int64_t stamp, const std::string& tz, const std::string& session);
     // The same for a bar of an official file beside rows of a day or longer. As beside shorter rows
     // (opened_rows), a stamp from a close on stands for the session that opens next.
     static int64_t file_instant(int64_t stamp, CalendarPeriod unit, const std::string& tz,
                                 const std::string& session) {
         return std::max(row_instant(stamp, unit, tz, session), session_covered_instant_ms(stamp, tz, session));
     }
+    // The close of the next day that trades, for a row that is stamped at the close of its own day: the next one on
+    // the list of all trading days, or the next one by the hours and the days off. Nothing for any other stamp.
+    static std::optional<int64_t> next_close(int64_t stamp, const std::string& tz, const std::string& session);
     // The stamp that such a row has on a chart of the exchange: the opening of that session, also
     // where a stamp that carries only a date lies inside it. Any other stamp inside it stays.
     // Where a night opens on the trading date before its own, the row behind listed days off
@@ -1795,6 +1960,14 @@ struct TradingPeriod {
     static std::optional<TradingPeriod> around(int64_t ms, const std::string& tz,
                                                const std::string& session,
                                                CalendarPeriod unit, int count);
+    // Until when later bars surely lie in the same week or month, or the same `count` of them, as the bar at
+    // `ms`, an instant inside its session: up to the end of the last day in it that trades, or of the time
+    // around `ms` without a date that the run lists by itself. `ms` where that isn't known, as on a date
+    // that the usual hours or the list of all trading days leave out.
+    static int64_t shared_until(int64_t ms, const std::string& tz, const std::string& session,
+                                CalendarPeriod unit, int count);
+    // Whether a day on the list of all trading days holds `ms`. Without a list every instant counts.
+    static bool on_list(int64_t ms, const std::string& tz, const std::string& session);
     // For a symbol that lists days: only when a list of days changes the last
     // traded endpoint, or the chart's own bars date the days (charted_days).
     static std::optional<int64_t> dated_close(int64_t ms, const std::string& tz,
@@ -1809,12 +1982,18 @@ struct TradingPeriod {
 // (TradingPeriod::row_opening) as its stamp. Empty where every row has that stamp already.
 std::vector<Bar> dated_rows(const Bar* rows, std::size_t count, CalendarPeriod unit,
                             const std::string& tz, const std::string& session);
-// The hours that these bars of days, weeks or months would open with, where their stamps lie at a
-// close and the hours open again on the same date: "1700-1700" for days stamped at 17:00 beside
-// "1800-1700". Empty where no stamp lies so, as at a stock's 16:00, and where the bars are plainly
-// stamped at the end of their own day: then Friday's close is among them.
-std::string hours_from_a_close(const Bar* rows, std::size_t count, CalendarPeriod unit,
-                               const std::string& tz, const std::string& session);
+// Whether these bars, each of `unit`, are stamped at the close of their own session, as a share's at
+// 16:00. Not where they count for the session that opens next, unless one of the days has the last
+// close of a week. A stamp at midnight carries only a date.
+bool stamped_at_a_close(const Bar* rows, std::size_t count, CalendarPeriod unit,
+                        const std::string& tz, const std::string& session);
+// Whether daily bars are stamped where the day before theirs closes, a Monday's on the Sunday. By the usual hours
+// some of the first ones lie on a date on which no day has closed and one opens then. Such a file has a bar behind
+// Friday's close, too, where the Saturday trades. One of days stamped at their own close has it in every week.
+bool stamped_at_the_close_before(const Bar* rows, std::size_t count, const std::string& tz,
+                                 const std::string& session);
+// Whether they are stamped at the close of their own day, and not at that of the day before.
+bool days_end_at_stamps(const Bar* rows, std::size_t count, const std::string& tz, const std::string& session);
 // The bars of an official file, each of `unit`, at the openings that they have among rows shorter
 // than a day: each opens with the session that its stamp stands for. A stamp at midnight carries
 // only a date. One behind the opening of its session, as that of the regular hours on a chart
@@ -1823,7 +2002,13 @@ std::string hours_from_a_close(const Bar* rows, std::size_t count, CalendarPerio
 // behind the first rows of theirs, or the part behind a night opens there: the day begins with its
 // night, also without a row. A stamp at a close or in a break counts from the opening behind it,
 // since it covers the session that opens next, as recorded for bars stamped at 17:00 where trading
-// begins at 18:00. Around the clock every stamp stays: nothing tells a date from an opening. The
+// begins at 18:00. So does one on the evening before inside that evening's own hours, if the file has
+// more bars at that time of day on dates without trading ahead of one that trades, as Sundays, than on
+// dates with trading ahead of one that the hours leave out, as Fridays.
+// Where the hours leave no close between two days, as 1700-1700 does, a daily bar keeps a stamp inside its
+// session and lasts from there to the same time on the next day at most. A session that opens behind that,
+// such as a Sunday's of 17:00 behind a Friday's bar of 18:00, is the next bar's, and this one opens with it.
+// Around the clock every stamp stays: nothing tells a date from an opening. The
 // openings come from the list of all trading days, if there is one: a date that it leaves out stands
 // for the next one on it. Without a list so does a date that the hours leave out, unless rows trade on
 // it. A night before a weekend comes from the rows. Such a date can go on into the next one
@@ -1832,6 +2017,12 @@ std::string hours_from_a_close(const Bar* rows, std::size_t count, CalendarPerio
 std::vector<Bar> opened_rows(const std::vector<Bar>& bars, CalendarPeriod unit, const std::string& tz,
                              const std::string& session, const SessionDates& days, const Bar* rows, int n,
                              const std::string& scratch_directory);
+// The same beside rows of a day, whose stamps can lie beside their sessions as well: each bar has the
+// stamp of the row of its own date, a week or a month that of its first date. A bar without such a row
+// opens with its session. Empty where every bar keeps its stamp.
+std::vector<Bar> stamped_as_rows(const std::vector<Bar>& bars, CalendarPeriod unit, const std::string& tz,
+                                 const std::string& session, const SessionDates& days, const Bar* rows, int n,
+                                 const std::string& scratch_directory);
 // Some of the rows of a run: stretches of them, each from its first row up to the one behind its last,
 // and how many rows these are.
 struct RowStretches {

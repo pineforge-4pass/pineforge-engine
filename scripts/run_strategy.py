@@ -6545,15 +6545,16 @@ def _utc_minutes(times):
 
 
 def _trade_cells(column, numbers):
-    """One column of a block three times: fixed decimals, full precision, TradingView's digits."""
+    """One column of a block three times: fixed decimals, full precision, TradingView's digits.
+    In fixed decimals a value that rounds to zero has no sign."""
     shown = _tv_numbers(numbers, _TV_NUMBER_BITS[column])
     if column == "Net PnL %":
-        percent = ("%.4f " * len(numbers) % tuple(numbers)).split()
+        percent = ("%.4f " * len(numbers) % tuple(numbers)).replace("-0.0000 ", "0.0000 ").split()
         return percent, percent, shown
     if column == "Qty":
         fixed = list(map(format_trade_qty, numbers))
     else:
-        fixed = ("%.6f " * len(numbers) % tuple(numbers)).split()
+        fixed = ("%.6f " * len(numbers) % tuple(numbers)).replace("-0.000000 ", "0.000000 ").split()
     return fixed, list(map(repr, numbers)), shown
 
 

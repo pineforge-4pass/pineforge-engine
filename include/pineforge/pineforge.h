@@ -1012,9 +1012,9 @@ typedef uint32_t pf_cache_kind_t;
  *  R * TradeLedger::kLedgerEntryBytes + ceil(R / 256) * sizeof(void*) <= capacity_bytes
  *  (360 bytes per decoded entry and 8 bytes per page pointer on LP64).
  *  Omitting this entry selects the provisional default of 67,108,864 bytes
- *  (64 MiB), which holds 186,397 entries on LP64 and never grows with the
- *  retained history; a failed optional allocation retries only after the
- *  retained population has doubled since the failed attempt, and the first
+ *  (64 MiB). The run keeps the newest rows then, and more of them up to this
+ *  size when readers come back. A failed optional allocation retries only after
+ *  the retained population has doubled since the failed attempt, and the first
  *  failure remains observable until clear. Retirement and a rewind release
  *  every optional page. Every present ledger entry selects an explicit finite
  *  row policy, including an allowance equal to the default or to 65,536 rows

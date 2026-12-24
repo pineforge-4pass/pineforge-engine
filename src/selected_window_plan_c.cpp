@@ -241,6 +241,7 @@ pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanReque
             feeds.chart = kept;
             feeds.n_chart = static_cast<int>(n);
             feeds.daily_chart = pineforge::internal::tf_to_clock_seconds(request.input_tf) == 86400;
+            feeds.from_own_day = true;
             feeds.aux = reinterpret_cast<const pineforge::Bar*>(listed.security_rows);
             feeds.n_aux = static_cast<std::size_t>(listed.security_row_count);
             feeds.tz = symbol.timezone;

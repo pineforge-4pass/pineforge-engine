@@ -96,9 +96,11 @@ PF_SAVED_NOT(TimeframeAggregator, native_stamps_, "from the start: the days of a
 PF_SAVED_NOT(TimeframeAggregator, native_group_open_, "from the start: the days of an installed feed");
 PF_SAVED_NOT(TimeframeAggregator, native_last_bound_, "from the start: the days of an installed feed");
 PF_SAVED_NOT(TimeframeAggregator, native_source_, "from the start: the days of an installed feed");
+PF_SAVED_NOT(TimeframeAggregator, native_evenings_, "from the start: the days of an installed feed");
 PF_SAVED_NOT(TimeframeAggregator, native_late_opens_, "from the start: the days of an installed feed");
 PF_SAVED_NOT(TimeframeAggregator, early_close_completes_, "from the start; that of a request comes with the request");
 PF_SAVED_NOT(TimeframeAggregator, hours_end_bars_, "from the start");
+PF_SAVED_NOT(TimeframeAggregator, days_end_at_stamps_, "from the start");
 PF_SAVED_NOT(TimeframeAggregator, week_count_, "from the start");
 
 template<>

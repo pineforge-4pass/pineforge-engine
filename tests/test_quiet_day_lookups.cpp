@@ -13,15 +13,17 @@
 #include <vector>
 
 // What the calendar says about an ordinary day is looked up once, not again for
-// each of its bars: for timeframe.change("D") and that of a week or a month, for
-// time("D"), time("W") and time("M"), for the day of ta.vwap, for a daily request
-// that is built from finer bars, and for the finer bars that a chart of days or
-// weeks shares out among its own. Where a day has only two bars, nothing is worked
+// each of its bars: for timeframe.change("D") and that of a week or a month, for time()
+// and time_close() of a day, a week, a month or several of them, for the day of ta.vwap,
+// for a daily request that is built from finer bars, and for the finer bars that a
+// chart of days or weeks shares out among its own. A night apart from its day
+// part is looked up once, too. Where a day has only two bars, nothing is worked
 // out for a third one, and ta.vwap reads the date that the first one found. A symbol
 // that lists a holiday and a short day in each month needs no more lookups than one
 // that lists none. On a date that the hours leave out, such as a Saturday that trades,
-// the bars of one window are alike from the second one on. The hours, dates and prices
-// are made up.
+// the bars of one window are alike from the second one on. On a chart of days weeks and
+// months, or several of them, are looked up for their first bar alone. The hours, dates
+// and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -33,7 +35,7 @@ constexpr std::size_t bars_a_day = 24;       // of 15 minutes, from 09:00 to 15:
 
 // The chart has bars of 15 minutes. The finer ones have 5: the chart is built
 // from them, or they lie beside it.
-enum Shape { Change, FinerInput, FinerFeed, LongerChange, Openings, Average };
+enum Shape { Change, FinerInput, FinerFeed, LongerChange, Openings, Closes, Average };
 
 const char* name_of(Shape shape) {
     switch (shape) {
@@ -41,7 +43,8 @@ const char* name_of(Shape shape) {
         case FinerInput: return "finer input";
         case FinerFeed: return "finer feed";
         case LongerChange: return "timeframe.change of a day, a week and a month";
-        case Openings: return "time of a day, a week and a month";
+        case Openings: return "time of days, weeks and months";
+        case Closes: return "time_close of days, weeks and months";
         case Average: return "ta.vwap";
     }
     return "";
@@ -65,7 +68,7 @@ public:
     }
 
     int days = 0;                        // the days that began, or the completed daily bars
-    int longer = 0;                      // the weeks and months that began
+    int longer = 0;                      // the longer periods that began
     std::vector<std::uint64_t> lookups;  // as each bar of the chart begins its calculation
     std::vector<std::uint64_t> asked;    // in each calculation
 
@@ -86,14 +89,16 @@ private:
             longer += change("W");
             longer += change("M");
         }
-        if (shape_ == Openings) {
-            const auto opening = [&](const char* tf, Stamp& before) {
-                const Stamp now = pine_time(bar.timestamp, tf, "", "", chart_, syminfo_.timezone, syminfo_.session);
+        if (shape_ == Openings || shape_ == Closes) {
+            const auto begins = [&](const char* tf, Stamp& before) {
+                const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
+                const Stamp now = shape_ == Openings ? pine_time(bar.timestamp, tf, "", "", chart_, zone, hours)
+                                                     : pine_time_close(bar.timestamp, tf, "", "", chart_, zone, hours);
                 return now != std::exchange(before, now);
             };
-            days += opening("D", opened_[0]);
-            longer += opening("W", opened_[1]);
-            longer += opening("M", opened_[2]);
+            days += begins("D", bounds_[0]);
+            const char* const others[]{"W", "M", "2D", "2W", "3M"};
+            for (std::size_t i = 0; i < 5; ++i) longer += begins(others[i], bounds_[i + 1]);
         }
         if (shape_ == Average) {
             // The price is the number of the bar: only the first of a day is its own average.
@@ -106,7 +111,7 @@ private:
 
     const Shape shape_;
     const char* const chart_;
-    Stamp last_ = 0, opened_[3] = {};
+    Stamp last_ = 0, bounds_[6] = {};
     ta::VWAP average_;
 };
 
@@ -132,7 +137,7 @@ std::optional<std::uint64_t> count(Shape shape, bool lists) {
     if (shape == FinerFeed) ok = host.set_aux_security_feed(finer.data(), finer_count, "5") && ok;
     if (ok && shape == FinerInput) host.run(finer.data(), finer_count, "5", "15");
     else if (ok) host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
-    const bool asks_longer = shape == LongerChange || shape == Openings;
+    const bool asks_longer = shape == LongerChange || shape == Openings || shape == Closes;
     if (!ok || host.last_run_status() != 0 || !host.last_error().empty()
         || host.lookups.size() != chart.size() || host.days < 14 || (asks_longer && host.longer < 2)) {
         std::cerr << "NOT COMPARED " << name_of(shape) << (lists ? ", dates listed" : ", no dates") << ": expected "
@@ -143,6 +148,40 @@ std::optional<std::uint64_t> count(Shape shape, bool lists) {
     }
     constexpr std::size_t wednesday = 7 * bars_a_day;
     return host.lookups[wednesday + bars_a_day - 2] - host.lookups[wednesday + (shape >= LongerChange ? 2 : 1)];
+}
+
+// Two weeks of a market whose date begins with a night apart from its day part. The lookups that the script
+// itself makes from the third bar of the second Wednesday's night to its last: it has 51 bars.
+bool night_apart(Shape shape, std::uint64_t most) {
+    std::vector<Bar> bars;
+    std::size_t third = 0, behind = 0;
+    for (int date = 0; date < 12; ++date) {
+        if (date % 7 > 4) continue;
+        const auto add = [&](int from, int until) {  // in minutes from the midnight that begins the date
+            for (int time = from; time < until; time += 15)
+                bars.push_back({100, 100, 100, 100, 1, monday + date * day_ms + time * minute});
+        };
+        if (date == 9) third = bars.size() + 2;
+        add(-300, 465);
+        if (date == 9) behind = bars.size();
+        add(510, 800);
+    }
+    Host host(shape);
+    host.set_syminfo_session("1900-0745,0830-1320:23456");
+    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    if (host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != bars.size()
+        || host.days < 9 || host.longer < 1) {
+        std::cerr << "NOT COMPARED " << name_of(shape) << ", a night apart: expected " << bars.size()
+                  << " bars, 9 days or more, a week or more and no error, got " << host.asked.size() << " bars, "
+                  << host.days << " days, " << host.longer << " weeks and months, '" << host.last_error() << "'\n";
+        return false;
+    }
+    std::uint64_t asked = 0;
+    for (auto i = third; i < behind; ++i) asked += host.asked[i];
+    if (asked <= most) return true;
+    std::cerr << "FAIL " << name_of(shape) << ", a night apart: expected at most " << most
+              << " lookups for the bars of a night, got " << asked << '\n';
+    return false;
 }
 
 // A chart of four hours has two bars a day. No third one reads what the second could
@@ -213,6 +252,75 @@ std::optional<std::uint64_t> count_before(const char* chart_tf, int minutes, Dat
     std::cerr << "NOT COMPARED finer bars of " << chart_tf << ", " << name_of(dates) << ": expected " << chart.size()
               << " bars and no error, got " << host.lookups.size() << " bars, '" << host.last_error() << "'\n";
     return std::nullopt;
+}
+
+// A chart of days that asks when these periods open and close, with the lookups that each bar takes for it.
+class OnDays final : public source::PineStrategyHost {
+public:
+    std::vector<std::uint64_t> asked;
+    std::string wrong;  // the first answer that isn't the one of a question by itself
+
+    explicit OnDays(std::vector<std::string> periods) : periods_(std::move(periods)) {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("0900-1500:23456");
+    }
+
+private:
+    void on_source_bar(const Bar& bar) override {
+        const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
+        std::vector<Stamp> said;
+        const auto before = tz_util::ZoneRestoreScope::calendar_lookups_for_test;
+        for (const auto& period : periods_) {
+            said.push_back(pine_time(bar.timestamp, period, "", "", "1D", zone, hours));
+            said.push_back(pine_time_close(bar.timestamp, period, "", "", "1D", zone, hours));
+        }
+        asked.push_back(tz_util::ZoneRestoreScope::calendar_lookups_for_test - before);
+        for (std::size_t i = 0; i < said.size() && wrong.empty(); ++i) {
+            const auto& period = periods_[i / 2];
+            const auto want = i % 2 ? pineforge::pine_time_close(bar.timestamp, period, "", "", "1D", zone, hours)
+                                    : pineforge::pine_time(bar.timestamp, period, "", "", "1D", zone, hours);
+            if (said[i] != want)
+                wrong = (i % 2 ? "time_close(\"" : "time(\"") + period + "\") on bar " + std::to_string(asked.size())
+                    + ": expected " + std::to_string(want) + ", got " + std::to_string(said[i]);
+        }
+    }
+
+    const std::vector<std::string> periods_;
+};
+
+// Eighteen weeks from Monday to Friday. One Wednesday has no bar, and the list leaves it out.
+bool periods_on_a_chart_of_days(bool listed) {
+    constexpr int dates = 18 * 7, missing = 37;
+    std::vector<Bar> bars;
+    std::vector<std::pair<int, int>> places;  // the week and the month of each bar
+    internal::TradingSessions::Values days;
+    for (int date = 0; date < dates; ++date) {
+        if (date % 7 > 4 || date == missing) continue;
+        const Stamp opens = monday + date * day_ms + 9 * 60 * minute;
+        bars.push_back({100, 100, 100, 100, 1, opens});
+        days.emplace_back(opens, opens + 6 * 60 * minute);
+        places.emplace_back(date / 7, native_calendar::native_civil_date(monday / day_ms + date).month);
+    }
+    const std::string name = listed ? "a chart of days, all of them listed" : "a chart of days";
+    OnDays few({"W"}), many({"W", "M", "2W", "3M", "12M"});
+    for (auto* const host : {&few, &many}) {
+        bool ok = !listed || host->set_symbol_calendar(internal::TradingSessions(days));
+        if (ok) host->run(bars.data(), static_cast<int>(bars.size()), "1D", "1D");
+        ok = ok && host->last_run_status() == 0 && host->last_error().empty() && host->asked.size() == bars.size();
+        if (ok && host->wrong.empty()) continue;
+        std::cerr << (ok ? "FAIL " : "NOT COMPARED ") << name << ": " << (ok ? host->wrong
+            : "expected " + std::to_string(bars.size()) + " bars and no error, got "
+                + std::to_string(host->asked.size()) + ", '" + host->last_error() + "'") << '\n';
+        return false;
+    }
+    // A bar that begins none of them asks only for its own date, however many of them the script reads.
+    for (std::size_t i = 1; i < bars.size(); ++i) {
+        if (places[i] != places[i - 1] || many.asked[i] <= few.asked[i]) continue;
+        std::cerr << "FAIL " << name << ": expected no more than the " << few.asked[i] << " lookups of two questions for"
+                  << " ten on bar " << i + 1 << ", inside its week and its month, got " << many.asked[i] << '\n';
+        return false;
+    }
+    return true;
 }
 
 // The last regular session is Friday, January 12. Looking back from the 22nd
@@ -313,7 +421,8 @@ int main() {
     ok &= weeks_back(false);
     ok &= weeks_back(true);
     ok &= changed_dates();
-    for (const auto shape : {Change, FinerInput, FinerFeed, LongerChange, Openings, Average}) {
+    for (const auto shape : {LongerChange, Openings, Closes}) ok = night_apart(shape, most) && ok;
+    for (const auto shape : {Change, FinerInput, FinerFeed, LongerChange, Openings, Closes, Average}) {
         const auto plain = count(shape, false), listed = count(shape, true);
         if (plain && listed && *plain <= most && *listed <= *plain) continue;
         ok = false;
@@ -337,5 +446,6 @@ int main() {
                       << *few << " lookups of bars of half an hour for bars of a minute, got " << *many << '\n';
         }
     }
+    for (const bool listed : {false, true}) ok = periods_on_a_chart_of_days(listed) && ok;
     return ok ? 0 : 1;
 }

@@ -626,7 +626,8 @@ SourceRun source_run(Count n) {
             add(io.pwrite, ledger[i].pwrite);
         }
         validate(result.io);
-        require(host.closed_trade_count() > closes_before, "The measured trades are vacuous");
+        result.trades = host.closed_trade_count();
+        require(result.trades > closes_before, "The measured trades are vacuous");
         require(host.stream_end(), "Trading stream end failed");
         validate_trading(host, driver);
         measured = canonical(host);

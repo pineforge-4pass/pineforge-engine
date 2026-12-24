@@ -312,16 +312,22 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on) {
     for (auto& feed : native_security_feeds_) {
         feed.opened.clear();
         feed.behind.clear();
+        feed.beside.reset();
+        feed.times.reset();
         const auto unit = calendar_period_for(feed.tf);
         if (unit == CalendarPeriod::NONE) continue;
-        if (row_unit == CalendarPeriod::NONE)
-            feed.opened = internal::opened_rows(feed.bars, unit, syminfo_.timezone, syminfo_.session,
-                                                daily_stamp_calendar_, rows, n, report_scratch_directory());
+        if (row_unit == CalendarPeriod::NONE || row_unit == CalendarPeriod::DAY) {
+            const auto lay = row_unit == CalendarPeriod::DAY ? internal::stamped_as_rows : internal::opened_rows;
+            feed.opened = lay(feed.bars, unit, syminfo_.timezone, syminfo_.session, daily_stamp_calendar_, rows, n,
+                              report_scratch_directory());
+        }
         // The rows don't show how many days, weeks or months a bar of several of them has.
         const auto frame = native_calendar::parse_timeframe(feed.tf);
+        // Beside rows of a day the last bar is dated by its stamp in the file (TradingPeriod::file_instant).
+        const auto& last = row_unit == CalendarPeriod::NONE ? feed.rows() : feed.bars;
         if (carry_on && !feed.bars.empty() && frame && frame->count() == 1)
             feed.behind = internal::openings_behind(
-                feed.rows().back().timestamp, unit, syminfo_.timezone, syminfo_.session, daily_stamp_calendar_,
+                last.back().timestamp, unit, syminfo_.timezone, syminfo_.session, daily_stamp_calendar_,
                 rows, n, row_unit, report_scratch_directory(), last_file_stamp(feed.bars, feed.rows()));
     }
 }
@@ -350,7 +356,7 @@ static void keep_late_opens_on_file(internal::PeriodStamps& late, const std::vec
 // Sun 17:00 CT is Tuesday's). Both sequences are sorted, so one merge pass over
 // the input bars serves every bar of the feed.
 BacktestEngine::NativePeriods BacktestEngine::native_feed_periods(
-        std::size_t feed, const Bar* input_bars, int n_input) const {
+        std::size_t feed, const Bar* input_bars, int n_input, const std::vector<int64_t>& evenings) const {
     if (input_bars == nullptr || n_input < 0) n_input = 0;
     const detail::FeedTimes input(input_bars);
     const auto& directory = report_scratch_directory();
@@ -364,11 +370,13 @@ BacktestEngine::NativePeriods BacktestEngine::native_feed_periods(
         return k < bars.size() ? bars[k].timestamp : behind[k - bars.size()];
     };
     const bool daily = internal::native_feed_period(tf) == internal::daily_feed_period;
+    const bool of_days = calendar_period_for(input_tf_) == CalendarPeriod::DAY;
     const auto unit = calendar_period_for(tf);
     const auto &tz = syminfo_.timezone, &session = syminfo_.session;
     NativePeriods np;
-    np.stamps.reserve(count, directory, io);
-    np.trade_instants.reserve(count, directory, io);
+    np.stamps.reserve(count + evenings.size(), directory, io);
+    np.trade_instants.reserve(count + evenings.size(), directory, io);
+    auto evening = evenings.begin();
     // The chart's own days date the last bar: a night counts for the next date that trades.
     const NativeDayPartitionScope chart_days(chart_day_partition_.empty() ? nullptr : &chart_day_partition_);
     int j = 0;
@@ -386,21 +394,72 @@ BacktestEngine::NativePeriods BacktestEngine::native_feed_periods(
                 && internal::session_period_key(time, tz, session, unit)
                     == internal::session_period_key(stamp, tz, session, unit);
         };
-        while (j < n_input && (input[j] < next || goes_on(input[j]))) ++j;
+        // Behind the last bar the hours or the list tell where the next period opens. A day's row can have a stamp less
+        // than a day ahead of the session for which it counts, and so ahead of that opening.
+        const auto lies_within = [&](int64_t time) {
+            if (time >= next) return goes_on(time);
+            return !last || !of_days || next - time > kMsPerDay
+                || internal::TradingPeriod::row_instant(time, CalendarPeriod::DAY, tz, session) < next;
+        };
+        while (j < n_input && lies_within(input[j])) ++j;
         int64_t last_in_period = internal::TradingCalendarScope::dating_instant(
-            stamp, input_bars, static_cast<std::size_t>(j), tz, session);
+            stamp, next, input_bars, static_cast<std::size_t>(j), tz, session, daily_stamp_calendar_);
         // All rows of the last week or month count for it, and it ends behind the last of them.
         if (last && unit >= CalendarPeriod::WEEK && j > 0) last_in_period = std::max(last_in_period, input[j - 1]);
         // The daily stamp with no next stamp: a given exchange calendar
         // dates it by the listed day holding it (the next trading day for
         // a night window before a non-trading day), as the chart's own
-        // partition does (prepare_chart_day_partition).
-        if (last && daily && !daily_stamp_calendar_.empty())
-            last_in_period = calendar_trade_instant(daily_stamp_calendar_, stamp, last_in_period);
+        // partition does (prepare_chart_day_partition). So it does for the
+        // day in which the input ends, and behind that.
+        const auto& listed = daily_stamp_calendar_;
+        if (daily && !listed.empty() && (last || (j == n_input && dated_session(listed, stamp))))
+            last_in_period = calendar_trade_instant(listed, stamp, last_in_period);
         np.stamps.push_back(stamp);
         np.trade_instants.push_back(last_in_period);
+        for (; !last && evening != evenings.end() && *evening < next; ++evening) {
+            np.stamps.push_back(*evening);
+            np.trade_instants.push_back(*evening);
+        }
     }
     return np;
+}
+
+std::vector<int64_t> BacktestEngine::evenings_beside_days(
+        std::size_t feed, const Bar* input_bars, int n_input) const {
+    using Days = internal::TradingCalendarScope;
+    std::vector<int64_t> found;
+    // A chart within the day that has early and late trading counts no such evening.
+    const bool within_day = script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay;
+    if (!input_bars || n_input <= 0 || !internal::tf_is_shorter_than_day(input_tf_)
+        || (within_day && syminfo_.session_kind == "extended")) return found;
+    const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+    const auto* const end = input_bars + n_input;
+    const auto same_period = [&](int64_t a, int64_t b) {
+        // The evening of a day off is that date's own, so neither a list nor these days count it for another one.
+        const NativeDayPartitionScope by_hours(nullptr);
+        const Days no_lists(nullptr, nullptr, nullptr);
+        const auto same = [&](CalendarPeriod unit) {
+            return internal::session_period_key(a, tz, session, unit)
+                == internal::session_period_key(b, tz, session, unit);
+        };
+        return same(CalendarPeriod::WEEK) && same(CalendarPeriod::MONTH);
+    };
+    const auto& days = native_security_feeds_[feed].rows();
+    for (std::size_t k = 1; k < days.size(); ++k) {
+        const auto before = days[k - 1].timestamp, next = days[k].timestamp;
+        // Nearly every bar is followed by that of the next date.
+        for (auto day = Days::usual_day(before, tz, session); day && day->until < next;) {
+            const auto opens = day->until;
+            const auto* const first = std::lower_bound(input_bars, end, opens,
+                [](const Bar& row, int64_t ms) { return row.timestamp < ms; });
+            if (first == end || first->timestamp >= next) break;
+            day = Days::usual_day(first->timestamp, tz, session);
+            if (day && first != input_bars && first->timestamp >= day->close && !same_period(before, first->timestamp)
+                && Days::late_alone_until(first[-1].timestamp, first->timestamp, tz, session))
+                found.push_back(first->timestamp);
+        }
+    }
+    return found;
 }
 
 void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars,
@@ -450,11 +509,17 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         }
     } implicit_chart_feed_guard{native_security_feeds_, pushed_chart_feed};
     // Registration can precede the run's calendar. Apply it to every
-    // request, including those without a matching native feed.
+    // request, including those without a matching native feed. So with
+    // the rows, which show how a file stamps its days.
+    const bool at_stamps = input_bars != nullptr && n_input > 0
+        && calendar_period_for(input_tf_) == CalendarPeriod::DAY
+        && internal::days_end_at_stamps(input_bars, static_cast<std::size_t>(n_input),
+                                        syminfo_.timezone, syminfo_.session);
     for (auto& request : security_eval_states_) {
         request.native_feed_index = -1;
         request.native_bars_by_label.clear();
         request.fixed_clock = FixedPeriodClock{};
+        request.aggregator.set_days_end_at_stamps(at_stamps);
         apply_request_calendar(request.aggregator);
     }
 
@@ -473,15 +538,18 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
     // partitions share their immutable stamps, never the trade instants.
     std::optional<NativePeriods> current;
     std::size_t selected = keys.size();
+    bool with_evenings = false;
     const auto& directory = report_scratch_directory();
-    const auto periods = [&](std::size_t f) -> const NativePeriods& {
-        if (selected != f) {
+    const auto periods = [&](std::size_t f, const std::vector<int64_t>& evenings = {}) -> const NativePeriods& {
+        if (selected != f || with_evenings == evenings.empty()) {
             current.reset();
-            current = native_feed_periods(f, input_bars, n_input);
+            current = native_feed_periods(f, input_bars, n_input, evenings);
             selected = f;
+            with_evenings = !evenings.empty();
         }
         return *current;
     };
+    std::optional<std::vector<int64_t>> evenings;  // of the daily feed
     // (d) The daily feed also dates where each day OPENED: a stamp later than
     // its session-day's day stamp, with no input bar of that day before it,
     // opens a day that traded late (native_late_day_opens), and an intraday
@@ -521,13 +589,29 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         // aggregator labels its own buckets.
         const auto requested = daily_stamp_calendar_.empty() ? std::nullopt
             : native_calendar::parse_timeframe(state.tf);
+        // Beside rows of a day the stamp is that of a row, and at midnight it lies ahead of its session.
         const auto scheduled = [&](int64_t stamp) {
-            return requested ? dated_period(daily_stamp_calendar_, stamp, *requested,
-                syminfo_.timezone, syminfo_.session) : std::nullopt;
+            return requested ? dated_period(daily_stamp_calendar_, state.aggregator.input_instant_ms(stamp),
+                *requested, syminfo_.timezone, syminfo_.session) : std::nullopt;
         };
+        // A date that trades in the evening alone has a bar of its own, stamped behind the hours. The
+        // session that begins next is another day.
+        const bool in_days = state.aggregator.calendar_period() != CalendarPeriod::NONE;
         const auto nominal_label = [&](int64_t stamp) {
-            return state.aggregator.bar_label_ms(session_covered_instant_ms(
-                stamp, syminfo_.timezone, syminfo_.session));
+            const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+            const bool evening = in_days && internal::TradingCalendarScope::holds_evening(stamp, tz, session);
+            return state.aggregator.bar_label_ms(evening ? stamp : session_covered_instant_ms(stamp, tz, session));
+        };
+        // A script's first week or month on file opens with the hours, also where its first day opens
+        // later on file. Its prices are found at either opening.
+        const auto file_at_usual_opening = [&] {
+            auto& filed = state.native_bars_by_label;
+            const auto unit = state.aggregator.calendar_period();
+            if (unit < CalendarPeriod::WEEK || !filed.size) return;
+            const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+            const Bar first = labels->rows[filed.begin].bar;
+            const auto usual = session_period_open_ms(first.timestamp, tz, session, unit);
+            if (internal::opens_late(usual, first.timestamp, input_bars, n_input, tz, session)) filed.put(usual, first);
         };
         // (a) A feed of the requested timeframe itself: one native bar per
         // bucket, its stamps the evaluator's period partition (a calendar
@@ -565,6 +649,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 if (!first_label_ms || bar.timestamp >= *first_label_ms)
                     state.native_bars_by_label.put(label, bar);
             }
+            file_at_usual_opening();
             break;
         }
         if (state.native_feed_index >= 0) continue;
@@ -590,9 +675,10 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
         }
         for (std::size_t i = 0; i < native_security_feeds_.size(); ++i) {
             if (keys[i] != internal::daily_feed_period) continue;
-            const auto& np = periods(i);
+            if (!evenings) evenings = evenings_beside_days(i, input_bars, n_input);
+            const auto& np = periods(i, *evenings);
             state.aggregator.set_native_periods(np.stamps, np.trade_instants,
-                                                CalendarPeriod::DAY, directory);
+                                                CalendarPeriod::DAY, directory, *evenings);
             const auto& days = native_security_feeds_[i].rows();
             bool open = false;
             int64_t period_open = 0;
@@ -628,6 +714,7 @@ void BacktestEngine::prepare_native_security_feeds(const Bar* input_bars, int n_
                 return key == period_open;
             };
             if (open && (behind.empty() || !rows_go_on())) state.native_bars_by_label.put(label, bucket);
+            file_at_usual_opening();
             state.native_feed_index = static_cast<int>(i);
             break;
         }
@@ -671,7 +758,8 @@ void BacktestEngine::prepare_chart_day_partition(const Bar* input_bars,
                                    syminfo_.session, stamps, input_bars, n_input,
                                    cache_policy_for_run().feed_calendar_pages.capacity_bytes,
                                    report_scratch_directory(), daily_stamp_calendar_,
-                                   behind.empty() ? last_file_stamp(feed.bars, feed.rows()) : std::nullopt);
+                                   behind.empty() ? last_file_stamp(feed.bars, feed.rows()) : std::nullopt,
+                                   calendar_period_for(script_tf_) != CalendarPeriod::NONE, feed.opened.empty());
         keep_late_opens_on_file(chart_day_partition_.late_opens, behind);
         return;
     }

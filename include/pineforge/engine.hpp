@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <bitset>
 #include <deque>
 #include <vector>
 #include <string>
@@ -2502,12 +2503,17 @@ protected:
         std::string tf;
         int64_t seconds = 0;  // full day/week duration; -1 for a monthly feed
         std::vector<Bar> bars;
-        // The same bars at the openings that they have among the run's rows, where one of
-        // them has another stamp (open_native_feeds).
+        // The same bars at the openings that they have among the run's rows, or beside rows of a
+        // day with the stamps of these, where one of them has another stamp (open_native_feeds).
         std::vector<Bar> opened;
         // Where a script's rows go on behind these bars: when the later days, weeks or months
         // open by the rows. No bar is on file for them.
         std::vector<int64_t> behind;
+        // Found when a request first needs them. The same on both sides of these bars: when the days,
+        // weeks or months open in front of the first one and behind the last one. And at which
+        // minutes of the local day bars within the day open.
+        std::optional<std::vector<int64_t>> beside;
+        std::bitset<1440> times;
         const std::vector<Bar>& rows() const { return opened.empty() ? bars : opened; }
     };
     std::vector<NativeSecurityFeed> native_security_feeds_;

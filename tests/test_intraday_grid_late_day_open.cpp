@@ -184,6 +184,23 @@ void test_late_day_opens() {
     CHECK(native_late_day_opens("America/Chicago", "1700-1600:23456", {saturday + 2 * kQuarter}, nullptr, 0)
               .size() == 1);
 
+    // "Where most of them have an input bar before such a stamp, a day without one has not opened
+    // late either" (docs/pages/native-engine.md): five days cut at 18:00 beside hours from 17:00
+    // on, and only the third one lacks the bar of 17:00. Where none of them has it, all open then.
+    std::vector<Bar> most, none;
+    std::vector<std::int64_t> cut;
+    for (int day = 19; day < 24; ++day) {
+        cut.push_back(ist_ms(2025, 10, day, 18, 0));
+        Bar bar = bars.front();
+        bar.timestamp = cut.back() - 4 * kQuarter;
+        if (day != 21) most.push_back(bar);
+        bar.timestamp = cut.back();
+        most.push_back(bar);
+        none.push_back(bar);
+    }
+    CHECK(native_late_day_opens(kTz, "1700-1700", cut, most.data(), static_cast<int>(most.size())).empty());
+    CHECK(native_late_day_opens(kTz, "1700-1700", cut, none.data(), static_cast<int>(none.size())) == cut);
+
     // No input to contradict it: the late stamp stands.
     CHECK(native_late_day_opens(kTz, kSession, stamps, nullptr, 0).size() == 1);
 

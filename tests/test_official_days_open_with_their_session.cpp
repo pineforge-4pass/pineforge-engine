@@ -19,14 +19,28 @@
 // - midnight, by the exchange's clock or by UTC, carries only a date (docs/pages/timeframes.md);
 // - on a chart with early bars the regular opening lies behind the first rows of its day, and the
 //   day begins with "the first early bar" (docs/pages/mtf.md). Where the run is told the regular
-//   hours, lookahead shows the new day from their opening on (the same page). A chart that begins in
-//   the middle of a day has no earlier row there, but the other bars of the file show its habit;
+//   hours, lookahead shows the new day from their opening on (the same page). Where it isn't, the
+//   stamp tells this opening: the bar shows it as its time, and with lookahead it shows from there
+//   on. So does the longer bar that begins with this day. Recorded on TradingView
+//   on a 15-minute chart of a US share with the hours 0400-2000: with lookahead "D" turned on the bar
+//   of 09:30 on each of 33 days, "2D" did so at ten of its starts, "3D" at seven and "W" on Monday's
+//   bar in eight weeks. "M" isn't recorded and follows the same rule. Several days, a week or a month
+//   that began on a date before the data show nothing, as recorded where something had traded in them
+//   by then. Where nothing had, TradingView shows the bar (recorded, too), but a run
+//   can't tell. A chart that begins in the middle of a day has no earlier row there, but the other
+//   bars of the file show its habit;
 // - between two sessions, from the very close on, it stands for the session that opens next
-//   (docs/pages/mtf.md), also on the evening before a Monday and in front of a Monday off.
-// So each request reads the same as with stamps at the openings, its time too: a day, two days, a
-// week, a month and four hours, known before the run or made during it, also inside of another
-// request of either kind, which "runs as on a chart of the outer timeframe" (the same page), with a
-// list of all trading days, which leaves some out, and without it. With gaps only
+//   (docs/pages/mtf.md), also on the evening before a Monday and in front of a Monday off;
+// - on the evening before it can lie inside the hours of that evening's own date, as 18:00 beside 0400-2000. The
+//   file's bars for Mondays, which lie on Sundays then, tell that each one stands for the next day (the same page);
+// - at the opening of the part behind a night it counts from the evening, also where that night has no
+//   row. Recorded on TradingView for two futures markets: the first day behind a holiday opens with its
+//   evening, also where nobody traded that night. It opens in the morning only where the calendar gives
+//   that date hours of its own.
+// But for a stamp inside the day each request reads the same as with stamps at the openings, its time
+// too: a day, two days, a week, a month and four hours, known before the run or made during it, also
+// inside of another request of either kind, which "runs as on a chart of the outer timeframe" (the
+// same page), with a list of all trading days, which leaves some out, and without it. With gaps only
 // one chart bar has the value (the same page). The script's own days are the same as well. A Friday
 // that trades for a short time and is joined with Monday, as TradingView stamps it, stays one bar, in
 // Monday's week, whether the run knows the day off or not. A night counts for the next date that
@@ -42,7 +56,8 @@
 // has no official bar. Its row lies in front of the next one and ends the one before, but it doesn't
 // date that one, which has the regular hours alone. A chart of days has the official stamps itself, and
 // a request for its days shows the same time. Such a chart bar ends with its own rows, also where it
-// shows the close of the day before. The dates and the prices are made up.
+// shows the close of the day before. An extended chart that isn't told its regular hours reads a Friday
+// that is joined with Monday like any other chart. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -74,7 +89,7 @@ struct Market {
     const char* regular;  // the regular hours that the run is told, from `inside` on, or null
 };
 
-// New York is five hours behind UTC, Chicago six. Taipei is eight ahead and Seoul nine, so that
+// New York is five hours behind UTC, Chicago six. Asia/Taipei is eight ahead and Seoul nine, so that
 // midnight UTC is Seoul's opening.
 const Market markets[]{
     {"early and late bars", "America/New_York", "0400-2000", 300, 120, {{240, 1200, false}}, 570, nullptr},
@@ -88,10 +103,11 @@ const Market markets[]{
 };
 bool every_day(const Market& market) { return std::string(market.hours) == "24x7"; }
 
-enum Stamped { at_the_opening, at_midnight, at_midnight_utc, inside_the_day, at_the_close, on_the_evening };
+enum Stamped { at_the_opening, at_midnight, at_midnight_utc, inside_the_day, at_the_close, on_the_evening,
+               inside_the_day_before };
 constexpr const char* stamp_names[]{"at the opening", "at midnight", "at midnight UTC", "behind the first rows",
-                                    "at the close before", "on the evening before"};
-constexpr bool between_sessions(Stamped stamped) { return stamped == at_the_close || stamped == on_the_evening; }
+                                    "at the close before", "on the evening before", "inside the day before"};
+constexpr bool ahead_of_the_day(Stamped stamped) { return stamped >= at_the_close; }
 
 struct Form {
     const char* name;
@@ -105,6 +121,7 @@ struct Form {
     int off = 0;                  // a date without trading, told only beside a `saturday`
     int late = 0;                 // a date with its last row alone
     int saturday = 0;             // it trades, although the hours name Monday to Friday, or beside `off`
+    bool extended = false;        // an extended chart that isn't told its regular hours
 };
 bool names_days(const Form& form) { return form.saturday && !form.off; }
 const Form forms[]{
@@ -120,6 +137,8 @@ const Form forms[]{
     {", on a chart of days, weeks of the exchange, all trading days listed", "W", true, false, false, false, "1D"},
     {", a Friday joined with Monday", "D", false, true},
     {", a Friday off joined with Monday", "D", false, true, true},
+    {", a Friday joined with Monday on an extended chart", "D", false, true, false, false, nullptr, last_date, 0, 0, 0,
+     true},
     {", a Monday with a late row alone", "D", false, false, false, false, nullptr, last_date, 0, 28},
     {", a Monday off before the last date", "D", false, false, false, false, nullptr, 36, 35},
     {", a Saturday at the end", "D", false, false, false, false, nullptr, 26},
@@ -350,7 +369,8 @@ Data data(const Market& market, const Form& form, Stamped stamped) {
             const Stamp stamp = joined ? joined : stamped == at_midnight ? on(first, 0)
                 : stamped == at_midnight_utc ? utc(first) : stamped == inside_the_day ? on(date, market.inside)
                 : stamped == at_the_close ? on(began ? first - 1 : closed, close)
-                : stamped == on_the_evening ? on((began ? first : date) - 1, close + 30) : start;
+                : stamped == on_the_evening ? on((began ? first : date) - 1, close + 30)
+                : stamped == inside_the_day_before ? on(date - 1, close - 120) : start;
             all.official.push_back({500, 600, 400, 0, 0, stamp});
         }
         period = first;
@@ -369,6 +389,7 @@ bool play(const Market& market, const Form& form, Stamped stamped, const Data& a
         ok = ok && chart.set_syminfo_string("session_kind", "extended")
             && chart.set_syminfo_string("extended_hours", market.hours)
             && chart.set_syminfo_string("regular_hours", market.regular);
+    if (form.extended) ok = ok && chart.set_syminfo_string("session_kind", "extended");
     if (form.told) ok = ok && chart.add_session_holiday(20300100 + friday);
     if (form.saturday && form.off) ok = ok && chart.add_session_holiday(20300100 + form.off);
     if (form.listed) ok = ok && chart.set_symbol_calendar(all.list);
@@ -388,7 +409,6 @@ std::ostream& fail(const Market& market, const Form& form, Stamped stamped) {
 
 // With gaps only one chart bar has the value: with lookahead the first one of the requested bar,
 // without it the one that ends it. On both the same request without gaps shows another bar than before.
-// Of a request made during the run only the bar is compared, not whose prices it has.
 bool with_gaps(const Market& market, const Form& form, Stamped stamped, const Chart& chart) {
     bool ok = true;
     for (std::size_t request = 0; request < inside_from; ++request) {
@@ -397,9 +417,26 @@ bool with_gaps(const Market& market, const Form& form, Stamped stamped, const Ch
             const auto &kept = chart.bars[i][request - whole], &got = chart.bars[i][request];
             const bool other = kept.time != (i ? chart.bars[i - 1][request - whole].time : 0);
             const auto want = other ? kept : Shown{};
-            if (request < requests ? same(want, got) : want.time == got.time) continue;
+            if (same(want, got)) continue;
             fail(market, form, stamped) << named(request) << " on chart bar " << i + 1 << " of " << chart.bars.size()
                                         << ": expected time/close/volume " << want << ", got " << got << '\n';
+            ok = false;
+            break;
+        }
+    }
+    return ok;
+}
+
+// A request that the script makes while it runs shows the same as the one that was known before the run.
+bool both_ways(const Market& market, const Form& form, Stamped stamped, const Chart& chart) {
+    bool ok = true;
+    for (std::size_t request = 0; request < requests; ++request) {
+        for (std::size_t i = 0; i < chart.bars.size(); ++i) {
+            const auto &want = chart.bars[i][request], &got = chart.bars[i][request + requests];
+            if (same(want, got)) continue;
+            fail(market, form, stamped) << named(request + requests) << " on chart bar " << i + 1 << " of "
+                                        << chart.bars.size() << ": expected time/close/volume " << want
+                                        << " as before the run, got " << got << '\n';
             ok = false;
             break;
         }
@@ -428,9 +465,50 @@ bool alone(const Market& market, const Form& form, Stamped stamped, const Data& 
     return ok;
 }
 
+// On a chart within the day a stamp behind the first rows of a day says from when on its bar shows,
+// where the run isn't told the regular hours. One at the opening of the part behind a night doesn't.
+bool shows_by_stamp(const Market& market, const Form& form, Stamped stamped) {
+    return stamped == inside_the_day && market.inside != market.day.back().from && !market.regular && !form.chart;
+}
+
+// What the requests show then, by what they show with stamps at the openings. A bar has its own stamp
+// for a time, or that of its first day. With lookahead it shows from the first chart bar on that opens
+// then or later, and until then the one before it stays. What is asked inside of it goes along.
+std::vector<std::vector<Shown>> by_stamps(const Form& form, const Data& usual, const Data& other,
+                                          const Chart& opening) {
+    const auto stamp_of = [&](std::size_t request, Stamp time) {
+        // Beside official weeks a day, two days and a month come from the rows.
+        const std::string asked = asked_timeframe(request);
+        if (asked == "240" || (*form.feed != 'D' && asked != form.feed)) return time;
+        for (std::size_t bar = 0; bar < usual.official.size(); ++bar)
+            if (usual.official[bar].timestamp == time) return other.official[bar].timestamp;
+        return time;
+    };
+    auto all = opening.bars;
+    for (std::size_t request = 0; request < all_requests; ++request) {
+        Shown next;  // the bar that waits for its stamp
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            auto& shown = all[i][request];
+            const Shown before = i ? all[i - 1][request] : Shown{};
+            if (request >= inside_from) {
+                const auto around = outer_of(request);
+                if (all[i][around].time != stamp_of(around, opening.bars[i][around].time)) shown = before;
+                continue;
+            }
+            shown.time = stamp_of(request, shown.time);
+            if (!looks_ahead(request)) continue;
+            if (shown.time) next = shown;
+            const bool opens = next.time && next.time <= opening.times[i];
+            shown = opens ? next : has_gaps(request) ? Shown{} : before;
+            if (opens && has_gaps(request)) next = {};
+        }
+    }
+    return all;
+}
+
 // Whose official close the known requests of a day and of a week have on each chart bar: without
 // lookahead of the last one that is over with the bar, with it of the one that holds the bar.
-bool official(const Market& market, const Form& form, const Data& all, const Chart& chart) {
+bool official(const Market& market, const Form& form, Stamped stamped, const Data& all, const Chart& chart) {
     const auto last_of = [&](int number) {  // the last official date of a week, or 0
         int last = 0;
         for (const auto& bar : all.official)
@@ -445,7 +523,8 @@ bool official(const Market& market, const Form& form, const Data& all, const Cha
         if (i && dates[i - 1] != date) before = dates[i - 1];
         const bool new_week = !before || week(before) != week(date);
         const auto time = (chart.times[i] - utc(date)) / minute - market.behind_utc;
-        const bool early = market.regular && !form.chart && time < market.inside;
+        const bool early = ((market.regular && !form.chart) || shows_by_stamp(market, form, stamped))
+            && time < market.inside;
         const int want[]{next != date ? date : before, early ? before : date,
                          last_of(week(next) != week(date) ? week(date) : week(date) - 1),
                          last_of(early && new_week ? week(date) - 1 : week(date))};
@@ -457,22 +536,23 @@ bool official(const Market& market, const Form& form, const Data& all, const Cha
             if (in_days && *form.feed != 'D') continue;
             const double close = want[request] ? official_close(want[request]) : 0, got = chart.bars[i][request].close;
             if (got == close) continue;
-            fail(market, form, at_the_opening) << named(request) << " on chart bar " << i + 1 << " of " << dates.size()
-                                               << ", minute " << time << " of date " << date
-                                               << ": expected the official close " << close << ", got " << got << '\n';
+            fail(market, form, stamped) << named(request) << " on chart bar " << i + 1 << " of " << dates.size()
+                                        << ", minute " << time << " of date " << date
+                                        << ": expected the official close " << close << ", got " << got << '\n';
             return false;
         }
     }
     return true;
 }
 
-// Everything reads as with stamps at the openings.
-bool as_opened(const Market& market, const Form& form, Stamped stamped, const Chart& opening, const Chart& chart) {
+// Everything reads as with stamps at the openings, or as these tell it for a stamp inside the day (by_stamps).
+bool as_opened(const Market& market, const Form& form, Stamped stamped, const Chart& opening,
+               const std::vector<std::vector<Shown>>& wanted, const Chart& chart) {
     bool ok = true;
     for (std::size_t request = 0; request < all_requests; ++request) {
         std::size_t wrong = 0, at = 0;
         for (std::size_t i = 0; i < chart.bars.size(); ++i) {
-            const auto &want = opening.bars[i][request], &got = chart.bars[i][request];
+            const auto &want = wanted[i][request], &got = chart.bars[i][request];
             // On a chart of days the times are the chart's own (own_times). The exchange has no bar of two
             // days, so this one shows its opening, as in 1.16.0.
             const bool own_time = form.chart && request < inside_from && std::string(asked_timeframe(request)) != "2D";
@@ -482,11 +562,11 @@ bool as_opened(const Market& market, const Form& form, Stamped stamped, const Ch
         if (!wrong) continue;
         ok = false;
         fail(market, form, stamped) << named(request) << ": " << wrong << " of " << chart.bars.size()
-                                    << " chart bars are not as with stamps at the opening, number " << at + 1
-                                    << " first: expected time/close/volume " << opening.bars[at][request] << ", got "
+                                    << " chart bars are not as stamps at the opening tell it, number " << at + 1
+                                    << " first: expected time/close/volume " << wanted[at][request] << ", got "
                                     << chart.bars[at][request] << '\n';
     }
-    const bool shows_an_end = form.chart && std::string(form.chart) == "1D" && between_sessions(stamped);
+    const bool shows_an_end = form.chart && std::string(form.chart) == "1D" && ahead_of_the_day(stamped);
     for (std::size_t word = 0; word < std::size(day_words); ++word) {
         // Of the script's own words a chart of days shares the end of a bar and its date.
         if (form.chart && !(shows_an_end && word % 2 != 0)) continue;
@@ -526,12 +606,23 @@ bool check(const Market& market, const Form& form, int& by_kernel) {
     if (!play(market, form, at_the_opening, usual, opening)) return false;
     bool ok = with_gaps(market, form, at_the_opening, opening);
     ok &= alone(market, form, at_the_opening, usual, opening, by_kernel);
+    ok &= both_ways(market, form, at_the_opening, opening);
+    if (form.extended) {  // no row lies outside the hours, so it reads the same as any other chart
+        Form other = form;
+        other.extended = false;
+        Chart chart;
+        ok &= play(market, other, at_the_opening, usual, chart)
+            && as_opened(market, form, at_the_opening, chart, chart.bars, opening);
+    }
     // Before its rows come nobody tells that such a Friday counts for the next week.
-    ok &= *form.feed == 'M' || (form.joined && !form.told) || official(market, form, usual, opening);
-    for (const auto stamped : {at_midnight, at_midnight_utc, inside_the_day, at_the_close, on_the_evening}) {
+    ok &= *form.feed == 'M' || (form.joined && !form.told) || official(market, form, at_the_opening, usual, opening);
+    for (const auto stamped : {at_midnight, at_midnight_utc, inside_the_day, at_the_close, on_the_evening,
+                               inside_the_day_before}) {
         // No row shows where January opened. And around the clock nothing lies between two days.
         if (stamped == inside_the_day && (!market.inside || *form.feed == 'M')) continue;
-        if (between_sessions(stamped) && every_day(market)) continue;
+        if (ahead_of_the_day(stamped) && every_day(market)) continue;
+        // Months open on any weekday, so their bars don't tell whether they are stamped on the evening before.
+        if (stamped == inside_the_day_before && *form.feed == 'M') continue;
         const auto other = data(market, form, stamped);
         // Midnight can be the opening itself.
         if (std::equal(usual.official.begin(), usual.official.end(), other.official.begin(),
@@ -543,7 +634,14 @@ bool check(const Market& market, const Form& form, int& by_kernel) {
         }
         ok &= with_gaps(market, form, stamped, chart);
         ok &= alone(market, form, stamped, other, chart, by_kernel);
-        ok &= as_opened(market, form, stamped, opening, chart);
+        ok &= both_ways(market, form, stamped, chart);
+        // expectation corrected: a bar stamped behind the first rows of its day shows from these rows on, with the
+        // opening for a time -> from its stamp on, with that for a time, because TradingView does so (recorded,
+        // see above). The bar that joins Friday with Monday is stamped at Friday's opening here, too.
+        const bool by_stamp = shows_by_stamp(market, form, stamped);
+        if (by_stamp && !form.joined) ok &= official(market, form, stamped, other, chart);
+        ok &= as_opened(market, form, stamped, opening,
+                        by_stamp ? by_stamps(form, usual, other, opening) : opening.bars, chart);
         ok &= !form.chart || *form.feed != 'D' || own_times(market, form, stamped, other, chart);
     }
     return ok;
@@ -591,10 +689,106 @@ bool begins_with_its_night() {
     return ok;
 }
 
+// Behind a day off, Thursday the 24th here, the next night can trade on the evening of that day, as recorded
+// (test_chart_monday_opens_on_sunday.cpp). A bar stamped on this evening ahead of the night stands for the session
+// that opens next, too. Laid on Wednesday's opening, it would show Friday's prices from there on.
+bool stands_for_the_day_behind_a_day_off() {
+    const auto at = [](int date, int hour, int past) { return utc(date) + (hour * 60 + past) * minute; };
+    std::vector<Bar> rows, bars;
+    for (const Stamp row : {at(22, 19, 0), at(23, 8, 30), at(24, 19, 0), at(25, 8, 30)})
+        rows.push_back({100, 100, 100, 100, 1, row});
+    for (const Stamp stamp : {at(22, 18, 0), at(24, 18, 0)}) bars.push_back({500, 600, 400, 500, 1, stamp});
+    SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = "1900-0745,0830-1320:23456";
+    symbol.session_holidays = {20300124};
+    const internal::TradingCalendarScope told(nullptr, nullptr, &symbol);
+    auto opened = internal::opened_rows(bars, CalendarPeriod::DAY, symbol.timezone, symbol.session, {}, rows.data(),
+                                        static_cast<int>(rows.size()), "");
+    if (opened.empty()) opened = bars;  // every bar keeps its stamp
+    const Stamp want[]{at(22, 19, 0), at(24, 19, 0)};
+    bool ok = true;
+    for (std::size_t i = 0; i < std::size(want); ++i) {
+        if (opened[i].timestamp == want[i]) continue;
+        std::cerr << "FAIL behind a day off, bar " << i + 1 << ": expected the opening " << want[i] << ", got "
+                  << opened[i].timestamp << '\n';
+        ok = false;
+    }
+    return ok;
+}
+
+// Hours without a close between two days: "There a daily bar stamped at 18:00 lasts from 18:00 to 18:00 [...]. So
+// Friday's bar ends with Friday, and the trading of a Sunday from 17:00 on belongs to Monday's" (docs/pages/mtf.md),
+// which is that of the 21st here. The row of 17:00 on any other evening stays in the bar before it, whether the file
+// stamps each of its bars at 18:00 or this one alone.
+bool takes_a_sundays_first_hour() {
+    constexpr int dates[]{17, 18, 21, 22, 23};
+    const auto at = [](int date, int hour) { return utc(date) + hour * 60 * minute; };
+    const struct {
+        const char* name;
+        int late;  // the date whose bar alone is stamped at 18:00, or 0 for each of them
+        bool row;  // whether the run has a row of 17:00 in front of such a stamp
+        bool listed;
+    } cases[]{{"each bar at 18:00", 0, true, false},
+              {"each bar at 18:00, the days listed", 0, true, true},
+              {"each bar at 18:00 and no row in front of it", 0, false, false},
+              {"a single bar at 18:00", 22, true, false},
+              {"a single bar at 18:00 and no row in front of it", 22, false, false}};
+    bool ok = true;
+    for (const auto& one : cases) {
+        std::vector<Bar> rows, bars;
+        SessionDates list;
+        for (const int date : dates) {
+            const bool late = !one.late || date == one.late;
+            for (const int hour : {17, 18, 34})
+                if (hour > 17 || one.row || !late) rows.push_back({100, 100, 100, 100, 1, at(date - 1, hour)});
+            bars.push_back({500, 600, 400, 500, 1, at(date - 1, late ? 18 : 17)});
+            if (one.listed) list.emplace_back(at(date - 1, 17), at(date, 17));
+        }
+        auto opened = internal::opened_rows(bars, CalendarPeriod::DAY, "UTC", "1700-1700", list, rows.data(),
+                                            static_cast<int>(rows.size()), "");
+        if (opened.empty()) opened = bars;  // every bar keeps its stamp
+        for (std::size_t i = 0; i < std::size(dates); ++i) {
+            const Stamp want = dates[i] == 21 && one.row ? at(20, 17) : bars[i].timestamp;
+            if (opened[i].timestamp == want) continue;
+            std::cerr << "FAIL hours without a close, " << one.name << ", bar " << i + 1 << ": expected the opening "
+                      << want << ", got " << opened[i].timestamp << '\n';
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// A regular opening, 09:30 here, lies inside the hours, too. The bars for Fridays tell that such stamps lie on
+// their own dates, also where the file holds one for a Sunday without a row.
+bool keeps_its_own_dates() {
+    const auto at = [](int date, int hour, int past) { return utc(date) + (hour * 60 + past) * minute; };
+    std::vector<Bar> rows, bars;
+    for (const int date : {18, 21, 22, 25})
+        for (const int hour : {4, 10}) rows.push_back({100, 100, 100, 100, 1, at(date, hour, 0)});
+    constexpr int dates[]{18, 20, 21, 22, 25};
+    for (const int date : dates) bars.push_back({500, 600, 400, 500, 1, at(date, 9, 30)});
+    auto opened = internal::opened_rows(bars, CalendarPeriod::DAY, "UTC", "0400-2000", {}, rows.data(),
+                                        static_cast<int>(rows.size()), "");
+    if (opened.empty()) opened = bars;  // every bar keeps its stamp
+    bool ok = true;
+    for (std::size_t i = 0; i < std::size(dates); ++i) {
+        const Stamp want = at(dates[i], 4, 0);
+        if (opened[i].timestamp == want) continue;
+        std::cerr << "FAIL stamps at the regular opening, bar " << i + 1 << ": expected the opening " << want
+                  << ", got " << opened[i].timestamp << '\n';
+        ok = false;
+    }
+    return ok;
+}
+
 // The exchange's own daily bars have the regular hours alone. So one for a Saturday, which these hours leave
 // out, says that it traded in them, and a file without it says that it didn't, whatever the rows show
-// (docs/pages/mtf.md). A week that the script asks for while it runs is made of the rows in these hours. With
-// lookahead it has the price of the last one, the Saturday's or the Friday's.
+// (docs/pages/mtf.md). With lookahead a week that the script asks for while it runs has the close of the last
+// one, the Saturday's or the Friday's.
+// expectation corrected: the close of that date's last row in these hours -> the exchange's own close, because
+// "the prices of such a week or month are those of whole chart bars, unless you hand in the exchange's own bars
+// of that timeframe or of a day" (the same page), whichever way the script asks.
 bool saturday_by_the_file() {
     const Market& market = markets[1];  // told its regular hours
     constexpr int saturday = 26, tuesday = 22;
@@ -609,18 +803,151 @@ bool saturday_by_the_file() {
                 [](const Bar& bar) { return bar.close == official_close(saturday); }));
         Chart chart;
         if (!play(market, form, at_the_opening, all, chart)) return false;
-        double want = 0;
         std::size_t at = 0;  // the first chart bar of that week's Tuesday
-        for (std::size_t i = 0; i < all.rows.size(); ++i) {
-            const auto time = (all.rows[i].timestamp - utc(all.dates[i])) / minute - market.behind_utc;
-            if (all.dates[i] == (held ? saturday : saturday - 1) && time < 960) want = all.rows[i].close;
-            if (all.dates[i] < tuesday) at = i + 1;
-        }
-        const double got = chart.bars[at][request].close;
+        while (all.dates[at] < tuesday) ++at;
+        const double want = official_close(held ? saturday : saturday - 1), got = chart.bars[at][request].close;
         if (got == want) continue;
         std::cerr << "FAIL " << market.name << form.name << (held ? "" : " that the exchange's file leaves out") << ", "
                   << named(request) << " on Tuesday: expected the close " << want << ", got " << got << '\n';
         ok = false;
+    }
+    return ok;
+}
+
+// Monday's night can trade on Sunday's evening. A requested day or week that begins with it opens there
+// (test_periods_open_on_the_mondays_evening.cpp), and so do two days that begin with it, also on a chart of
+// days with the exchange's own bars beside it.
+bool two_days_from_sundays_evening() {
+    constexpr int evening = -300;  // 19:00 on the date before
+    const Market market{"a night on Sunday's evening", "America/Chicago", "1900-0745,0830-1320", 360, 120,
+                        {{evening, 465, false}, {510, 800, false}}, 510, nullptr};
+    const Form form{", on a chart of days", "D", false, false, false, false, "1D"};
+    const auto all = data(market, form, at_midnight);
+    Chart chart;
+    if (!play(market, form, at_midnight, all, chart)) return false;
+    // The first one of its two days. They count from the year's first trading date on.
+    const auto first_of = [](int date) {
+        int dates = 0, before = 0;
+        for (int other = 1; other < date; ++other) {
+            if (other % 7 > 4) continue;
+            ++dates;
+            before = other;
+        }
+        return dates % 2 ? before : date;
+    };
+    bool ok = true;
+    for (const std::size_t request : {std::size_t{6}, std::size_t{7}, requests + 6, requests + 7}) {
+        for (std::size_t i = 0; i < chart.bars.size(); ++i) {
+            const int date = all.traded[i], now = first_of(date);
+            const int over = now != date ? now : i ? first_of(all.traded[i - 1]) : 0;
+            const int first = looks_ahead(request) ? now : over;
+            // Two days that began before the chart don't show.
+            const Stamp want = first < first_date ? 0 : utc(first) + (market.behind_utc + evening) * minute;
+            const Stamp got = chart.bars[i][request].time;
+            if (got == want) continue;
+            fail(market, form, at_midnight) << named(request) << " on chart bar " << i + 1 << ": expected the opening "
+                                            << want << ", got " << got << '\n';
+            ok = false;
+            break;
+        }
+    }
+    return ok;
+}
+
+// A chart that has one request with lookahead, known before the run and, if `makes`, once more made during it.
+struct Ahead final : source::PineStrategyHost {
+    struct Asked final : RuntimeContextEvaluator {
+        source::PineRuntimeSecurityCursor cursor;
+        Stamp time = 0;
+
+        explicit Asked(source::PineRuntimeSecurityCursor made) : cursor(std::move(made)) {}
+        void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent& event) override {
+            cursor.feed(event, [&](const Bar& bar, bool) { time = bar.timestamp; }, [] {});
+        }
+        std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+    };
+    std::vector<std::pair<Stamp, Stamp>> times;  // of the bar that both kinds show on each chart bar, or 0
+
+    Ahead(const char* asked, bool makes) : asked_(asked), makes_(makes) { runtime_contexts().enable_history(); }
+
+private:
+    const std::string asked_;
+    const bool makes_;
+    Stamp known_ = 0;
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, asked_, input_tf_, true, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool) override { known_ = bar.timestamp; }
+    void on_source_bar(const Bar&) override {
+        auto made = known_;
+        if (makes_) {
+            auto& service = runtime_contexts();
+            const auto handle = service.get_or_create({1, asked_, service.active_context()}, [&] {
+                return std::make_unique<Asked>(make_runtime_security_cursor(asked_, true, false, false));
+            });
+            service.advance(handle, runtime_security_frontier());
+            made = dynamic_cast<const Asked&>(service.published(handle)).time;
+        }
+        times.emplace_back(known_, made);
+    }
+};
+
+// A chart of weeks or of months goes by the stamps as well: with lookahead the last requested bar shows that isn't
+// stamped behind the chart bar's own opening (docs/pages/mtf.md). Recorded on TradingView for US shares: on a daily
+// chart the hour shows that opens with the chart's bar, a requested day shows from its stamp on, and weekly bars are
+// stamped at 09:30. So such a week shows Monday's day. One that opens at 04:00 is a made form. By the same rule the
+// last day before it shows there, whether the exchange stamps the week so or the run joins it from rows that begin
+// then. A longer bar goes by the stamp of its first day: the week that began before the month shows.
+bool charts_of_weeks_go_by_the_stamps() {
+    const struct {
+        const char *name, *rows, *chart, *asked;
+        int week, day;           // the minutes at which weekly rows and the exchange's days are stamped
+        int until;               // the last date: the last one of a week or of February
+        std::vector<int> dates;  // the first date of the bar that shows on each chart bar, or 0
+    } scenes[]{
+        {"weekly rows stamped at 09:30", "1W", "1W", "D", 570, 570, 39, {14, 21, 28, 35}},
+        {"weekly rows stamped at 04:00", "1W", "1W", "D", 240, 570, 39, {0, 18, 25, 32}},
+        {"weeks joined from 04:00 on", "120", "1W", "D", 0, 570, 39, {0, 18, 25, 32}},
+        {"weeks joined from 04:00 on, days stamped there", "120", "1W", "D", 0, 240, 39, {14, 21, 28, 35}},
+        {"months joined from 04:00 on", "120", "1M", "W", 0, 570, 59, {0, 28}}};
+    bool ok = true;
+    for (const auto* market : {&markets[0], &markets[1]}) {
+        for (const auto& scene : scenes) {
+            const Form form{"", "D", false, false, false, false, nullptr, scene.until};
+            const auto all = data(*market, form, scene.day == market->inside ? inside_the_day : at_the_opening);
+            std::vector<Bar> weeks;
+            for (std::size_t i = 0; i < all.traded.size(); ++i)
+                if (!i || week(all.traded[i]) != week(all.traded[i - 1]))
+                    weeks.push_back({100, 100, 100, 100, 1,
+                                     utc(all.traded[i]) + (market->behind_utc + scene.week) * minute});
+            const auto& rows = scene.week ? weeks : all.rows;
+            Ahead chart(scene.asked, !scene.week);  // nobody has rows for one made beside weekly rows
+            chart.set_syminfo_timezone(market->zone);
+            chart.set_syminfo_session(market->hours);
+            const auto days = static_cast<int>(all.official.size());
+            bool played = chart.set_native_security_feed("D", all.official.data(), days);
+            if (market->regular)
+                played = played && chart.set_syminfo_string("session_kind", "extended")
+                    && chart.set_syminfo_string("regular_hours", market->regular);
+            if (played) chart.run(rows.data(), static_cast<int>(rows.size()), scene.rows, scene.chart);
+            if (!played || !chart.last_error().empty() || chart.times.size() != scene.dates.size()) {
+                std::cerr << "NOT COMPARED " << market->name << ", " << scene.name << ": got " << chart.times.size()
+                          << " chart bars and '" << chart.last_error() << "'\n";
+                ok = false;
+                continue;
+            }
+            const auto date_of = [](Stamp time) { return time ? static_cast<int>((time - utc(0)) / day) : 0; };
+            for (std::size_t i = 0; i < scene.dates.size(); ++i) {
+                const int known = date_of(chart.times[i].first), made = date_of(chart.times[i].second);
+                if (known == scene.dates[i] && made == scene.dates[i]) continue;
+                std::cerr << "FAIL " << market->name << ", " << scene.name << ", \"" << scene.asked
+                          << "\" with lookahead on chart bar " << i + 1 << ": expected the date " << scene.dates[i]
+                          << ", got " << known << " and " << made << " made during the run\n";
+                ok = false;
+            }
+        }
     }
     return ok;
 }
@@ -629,7 +956,12 @@ bool saturday_by_the_file() {
 int main() {
     bool ok = leaves_the_next_session();
     ok &= begins_with_its_night();
+    ok &= stands_for_the_day_behind_a_day_off();
+    ok &= takes_a_sundays_first_hour();
+    ok &= keeps_its_own_dates();
     ok &= saturday_by_the_file();
+    ok &= two_days_from_sundays_evening();
+    ok &= charts_of_weeks_go_by_the_stamps();
     int by_kernel = 0;
     for (const auto& market : markets)
         for (const auto& form : forms)

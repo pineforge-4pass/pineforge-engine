@@ -113,7 +113,9 @@ a day then begins with the first early bar. A requested day, week or month and
 Setting `extended_hours` alone does not do this.
 A chart of days, weeks or months that is joined from shorter bars leaves out the bars
 outside the session. The warning then also has `args.bars`, how many of them there were,
-and `args.hint`. With `session_kind` `extended` the chart holds every bar.
+and `args.hint`. With `session_kind` `extended` the chart holds every bar, and so it does
+without the warning on hours with a night apart from the day, such as
+`1500-0500,0845-1345`.
 
 The marker records the checked host profile and successful native admission.
 It is not independent OS jail proof or a fresh backend query at report time;

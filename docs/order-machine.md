@@ -373,6 +373,7 @@ A pending limit entry with the same id neither delays nor resizes a close, in ei
 With calculation on every historical tick, the close trades in the second round at the open or extreme where it is sent.
 Under FIFO the list of trades shows a close for one unit at the oldest lot, whichever lot the order has taken it from (rule 15).
 A close of all lots takes every lot.
+Under FIFO, with one lot held: when a smaller entry on the same side stands between two closes of all lots in one calculation, the second close takes only what P still shows, the entry's size. So a part of the old lot stays with the new one. With several lots held the second close does nothing, and all of the old lots go (both recorded).
 
 Under FIFO: for ordinary sizes, `strategy.close` beside a market entry of the same id uses only the lots open at the call.
 `strategy.close_all` also uses only open lots.

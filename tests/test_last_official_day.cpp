@@ -172,6 +172,19 @@ std::vector<Row> rows() {
     Row& closes = add(overnight, "a chart of days, the file stamped at the closes before", friday, friday);
     closes.days = true;
     closes.stamp = Stamp::HourBefore;
+    // Behind the file a Saturday that only its bars show is a day of its own if the run lists the Monday behind it
+    // as off: "The Saturday's week and its month stay its own", and the evening behind it "is Tuesday's"
+    // (docs/pages/mtf.md).
+    Row& off = add(night_weekdays, "the file ends on Tuesday, a Saturday before a listed day off", tuesday, two_weeks);
+    off.saturday = date(2027, 3, 6);
+    off.off = week_later;
+    off.told = Told::Holiday;
+    // The file goes on behind the chart, and Friday is off there, which nobody told. The night of such hours "opens on
+    // the trading date before its own" (docs/pages/timeframes.md), so Monday's bar has the stamp of Thursday's evening.
+    // The next one opens on Monday's evening: so Monday trades, and its bar is in no week that ends on Thursday.
+    for (const Hours* hours : {&night, &night_weekdays})
+        add(*hours, "the chart ends on Thursday and the file on Tuesday, Friday is off", date(2027, 3, 9),
+            date(2027, 3, 4)).off = date(2027, 3, 5);
     return table;
 }
 

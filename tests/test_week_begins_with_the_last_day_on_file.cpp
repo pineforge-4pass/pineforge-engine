@@ -18,11 +18,12 @@
 //
 //   request.security(syminfo.tickerid, "W", time)
 //
-// is the opening of a week that begins with the last day on file, on each of its chart bars. "As recorded on
-// TradingView, a finished week shows on its last daily bar, its time is the opening of its first day"
-// (test_requests_on_rows_at_midnight.cpp). It is the same for two weeks, a month and three months, with
-// lookahead and without it, known before the run or made during it, and for three months also where the run
-// has a list of all trading days. No other week or month is compared. The dates and the prices are made up.
+// is the opening of the week in which the file ends, on each of its chart bars, whether that week begins with
+// the last day on file or before it. "As recorded on TradingView, a finished week shows on its last daily
+// bar, its time is the opening of its first day" (test_requests_on_rows_at_midnight.cpp). It is the same for
+// two weeks, a month and three months, with lookahead and without it, known before the run or made during it.
+// Where the run has a list of all trading days, only three months that begin with that day are compared. The
+// dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -46,10 +47,9 @@ Stamp number(std::size_t timeframe, Stamp date) {
 
 struct Case {
     const char* zone;
-    int behind_utc;                  // the clock of the market, in hours
-    Stamp on_file;                   // the last date of the exchange's file
-    std::vector<std::size_t> begun;  // the timeframes of which a bar begins on that date
-    bool listed = false;             // whether the run has a list of all trading days
+    int behind_utc;       // the clock of the market, in hours
+    Stamp on_file;        // the last date of the exchange's file
+    bool listed = false;  // whether the run has a list of all trading days
 
     Stamp opening(Stamp date) const { return (date * 24 + behind_utc + 9) * hour; }
     static Stamp midnight(Stamp date) { return date * 24 * hour; }  // by UTC, as the file has it
@@ -140,43 +140,48 @@ bool check(const Case& c) {
         ok = false;
         break;
     }
-    for (std::size_t request = 0; request < requests; ++request)
-        for (const auto timeframe : c.begun) {
-            if (timeframe != asked(request)) continue;
-            const Stamp begun = number(timeframe, c.on_file), want = c.opening(c.on_file);
-            std::size_t compared = 0, wrong = 0, at = 0;
-            Stamp over = -1;  // the last period that is over
-            for (std::size_t i = 0; i < dates.size(); ++i) {
-                const Stamp now = number(timeframe, dates[i]);
-                // Behind the chart's last bar comes Monday the 1st of July.
-                if (number(timeframe, i + 1 < dates.size() ? dates[i + 1] : last_day + 3) != now) over = now;
-                if ((looks_ahead(request) ? now : over) != begun) continue;
-                ++compared;
-                if (chart.shown[i][request] != want && !wrong++) at = i;
-            }
-            if (compared && !wrong) continue;
-            std::cerr << "FAIL " << c.name() << ", \"" << timeframes[timeframe] << '"'
-                      << (looks_ahead(request) ? " with lookahead" : "")
-                      << (request < known ? "" : ", made during the run") << ": " << wrong << " of " << compared
-                      << " chart bars show another time, number " << at + 1 << " of the chart first: expected " << want
-                      << ", got " << chart.shown[at][request] << '\n';
-            ok = false;
+    for (std::size_t request = 0; request < requests; ++request) {
+        const auto timeframe = asked(request);
+        if (c.listed && timeframe != 3) continue;
+        const Stamp cut = number(timeframe, c.on_file);  // the period in which the file ends
+        Stamp first = c.on_file, last = c.on_file;
+        while (first > first_day && number(timeframe, first - 1) == cut) --first;
+        while (last < last_day && number(timeframe, last + 1) == cut) ++last;
+        while (!trades(first)) ++first;
+        while (!trades(last)) --last;
+        if (last == c.on_file) continue;  // the file holds all of it
+        const Stamp want = c.opening(first);
+        std::size_t compared = 0, wrong = 0, at = 0;
+        Stamp over = -1;  // the last period that is over
+        for (std::size_t i = 0; i < dates.size(); ++i) {
+            const Stamp now = number(timeframe, dates[i]);
+            // Behind the chart's last bar comes Monday the 1st of July.
+            if (number(timeframe, i + 1 < dates.size() ? dates[i + 1] : last_day + 3) != now) over = now;
+            if ((looks_ahead(request) ? now : over) != cut) continue;
+            ++compared;
+            if (chart.shown[i][request] != want && !wrong++) at = i;
         }
+        if (compared && !wrong) continue;
+        std::cerr << "FAIL " << c.name() << ", \"" << timeframes[timeframe] << '"'
+                  << (looks_ahead(request) ? " with lookahead" : "") << (request < known ? "" : ", made during the run")
+                  << ": " << wrong << " of " << compared << " chart bars show another time, number " << at + 1
+                  << " of the chart first: expected " << want << ", got " << chart.shown[at][request] << '\n';
+        ok = false;
+    }
     return ok;
 }
 }  // namespace
 
 int main() {
-    enum : std::size_t { week, two_weeks, month, three_months };
     bool ok = true;
     // Midnight by UTC is that of the market, or 19:00 there on the evening before.
     for (const auto& [zone, behind_utc] : {std::pair{"UTC", 0}, std::pair{"Etc/GMT+5", 5}}) {
-        ok &= check({zone, behind_utc, on(4, 1), {week, two_weeks, month, three_months}});
-        ok &= check({zone, behind_utc, on(4, 1), {three_months}, true});
-        ok &= check({zone, behind_utc, on(4, 8), {week}});
-        ok &= check({zone, behind_utc, on(4, 15), {week, two_weeks}});
-        ok &= check({zone, behind_utc, on(5, 1), {month}});
-        ok &= check({zone, behind_utc, on(6, 3), {week, month}});
+        // The first and the second day of all four, then the last day of a week, of two weeks, of a month inside
+        // a week and of a week and a month, and the first day of a week, of two weeks and of two months.
+        for (const Stamp on_file : {on(4, 1), on(4, 2), on(4, 5), on(4, 12), on(4, 30), on(5, 31), on(4, 8),
+                                    on(4, 15), on(5, 1), on(6, 3)})
+            ok &= check({zone, behind_utc, on_file});
+        ok &= check({zone, behind_utc, on(4, 1), true});
     }
     return ok ? 0 : 1;
 }

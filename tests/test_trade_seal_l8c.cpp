@@ -624,6 +624,11 @@ void quiet_bars_look_at_no_row() {
     const auto lookups = [&](int quiet) {
         Reversals host(false);
         host.last = 4 * 9;
+        // A ledger counts the looks at rows that it has decoded, and one with a number of rows
+        // decodes what goes into the report.
+        CacheDefaults cache;
+        cache.ledger_rows = CacheCapacity{TradeLedger::cache_capacity_bytes(256)};
+        host.set_cache_policy(cache);
         const auto bars = tape(host.last + quiet);
         install(host, directory.file());
         host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);

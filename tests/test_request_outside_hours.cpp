@@ -40,8 +40,18 @@ const std::vector<Stretch> paused{{930, 1200}, {1330, 1600}};
 // the hourly bar of 11:30 ends at 12:15, where the hours open again and the next one with them.
 const std::vector<Stretch> saturday{{6215, 6400}, {8130, 8400}, {8415, 8715}};
 const std::vector<Stretch> around_saturday{{5600, 6600}, {8000, 9000}};
-// Wednesday is a short day, and its last hourly bar ends with it. Then the first one of Thursday.
+// Wednesday is a short day, and its last hourly bar ends with it. Then the first one of Thursday. The date's own
+// hours say it, or the list of all trading days. Another symbol trades on, and TradingView shows nothing of that:
+// recorded on the hourly bar of 12:30 of a day until 13:00, a value of "15" is the one that
+// closes at 13:00, and arrays of "5" and "15" have six and two elements.
 const std::vector<Stretch> shortened{{930, 1300}, {3330, 3430}};
+const auto listed_short = shortened;
+// By the list Wednesday trades in the evening alone, and that ends inside of an hour.
+const std::vector<Stretch> evening{{1630, 1715}, {3330, 3430}};
+// The list has Wednesday and Thursday as one day, as where Wednesday is off and trades for Thursday. Wednesday ends
+// by its usual hours all the same, and Thursday closes early. A bar of four hours ends with each of the two.
+const std::vector<Stretch> joined_dates{{930, 1600}, {3330, 3700}};
+const std::vector<Stretch> around_joined_dates{{800, 1800}, {3200, 4200}};
 // The bars that an exchange gives itself, and those of another symbol, begin before the
 // chart, trade in its breaks and go on behind it.
 const std::vector<Stretch> traded{{800, 1800}};
@@ -162,9 +172,18 @@ bool hand_in(Host& host, const Row& row) {
     if (&row.bars == &weekend
         && !host.set_symbol_calendar({{friday + 570 * minute, friday + 960 * minute}})) return false;
     if (&row.bars == &shortened && !host.add_session_correction(20300102, "0930-1300")) return false;
+    const auto listed = [&](int opens, int closes) {
+        return host.set_symbol_calendar({{midnight + opens * minute, midnight + closes * minute},
+                                         {midnight + 2010 * minute, midnight + 2400 * minute}});
+    };
+    if (&row.bars == &listed_short && !listed(570, 780)) return false;
+    if (&row.bars == &evening && !listed(990, 1035)) return false;
+    if (&row.bars == &joined_dates
+        && !host.set_symbol_calendar({{midnight + 570 * minute, midnight + 2220 * minute}})) return false;
     const int width = std::stoi(row.timeframe);
     const auto bars = bars_of(width, &row.bars == &thin ? by_hours
-        : &row.bars == &saturday ? around_saturday : traded);
+        : &row.bars == &saturday ? around_saturday
+        : &row.bars == &joined_dates ? around_joined_dates : traded);
     if (row.ask == Ask::Official) return host.set_native_security_feed(row.timeframe, bars.data(), count(bars));
     if (row.ask != Ask::OtherValue && row.ask != Ask::OtherArray) return true;
     std::vector<std::int64_t> closes;
@@ -209,6 +228,9 @@ int main() {
     const std::vector<std::string> quarter_ends{"915", "930", "945", "1000", "1545", "1600", "1615", "1630"};
     const std::vector<std::string> hour_ends{"900", "930", "1030", "1600", "1700"};
     const std::vector<std::string> paused_ends{"1030", "1130", "1230", "1430", "1530", "1600"};
+    // What another symbol trades behind the short day comes in no chart bar.
+    const std::vector<std::string> short_arrays{"945 1000 1015 1030", "1045 1100 1115 1130", "1145 1200 1215 1230",
+                                                "1245 1300", ""};
     constexpr const char* breaks = "0930-1200U1330-1600:23456";
 
     const std::vector<Row> rows{
@@ -243,6 +265,16 @@ int main() {
         // On Thursday the last bar of Wednesday is still the last one.
         {"another symbol on a date with hours of its own", Ask::OtherValue, "15", "60", shortened,
          {Way::Chart, Way::Joined}, {"1030", "1130", "1230", "1300", "1800"}},
+        {"another symbol on a short day of the list", Ask::OtherValue, "15", "60", listed_short,
+         {Way::Chart, Way::Joined}, {"1030", "1130", "1230", "1300", "1800"}},
+        {"an array of another symbol on a date with hours of its own", Ask::OtherArray, "15", "60", shortened,
+         {Way::Chart, Way::Joined}, short_arrays},
+        {"an array of another symbol on a short day of the list", Ask::OtherArray, "15", "60", listed_short,
+         {Way::Chart, Way::Joined}, short_arrays},
+        {"another symbol on an evening alone, by the list", Ask::OtherValue, "15", "60", evening,
+         {Way::Chart, Way::Joined}, {"1715", "1800"}, "0930-1600:23456", false},
+        {"another symbol on two dates that the list has as one day", Ask::OtherValue, "15", "240", joined_dates,
+         {Way::Chart, Way::Joined}, {"1330", "1600", "3700"}, "0930-1600:23456", false},
     };
     bool ok = true;
     for (const auto& row : rows)

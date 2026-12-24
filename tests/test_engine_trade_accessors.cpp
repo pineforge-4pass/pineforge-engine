@@ -616,12 +616,12 @@ static void test_chart_time_close_intraday_session_grid() {
     }
 }
 
-// A D / W bar a feed stamps at its session's close -- 16:00 ET on an equity,
-// 16:00 CT on CME's 1700-1600 -- is the bar of the session that closes there
-// (lane W12-ENG-TIME; W11-ENG-TIME-COLOR's reviewer): its time_close is its
+// A D / W bar a feed stamps at its session's close, 16:00 ET on an equity, is
+// the bar of the session that closes there: its time_close is its
 // own stamp, as the kernel reads a raw label (the calendar interval that
-// holds it), not the next session's close. A stamp that is also where a
-// session day opens (17:00 ET on 1700-1700, or
+// holds it), not the next session's close. Where hours in one stretch open again
+// on the same date, it is the bar of the session that opens next. A stamp that
+// is also where a session day opens (17:00 ET on 1700-1700, or
 // 17:00 CT) opens that session, and one past the close, in the break, is the
 // next session's (test_chart_time_close_gap_stamps). TradingView stamps its
 // own bars at the open, so no tape reaches this.
@@ -639,14 +639,16 @@ static void test_chart_time_close_close_stamps() {
         {"1D", "0930-1600", "America/New_York", 1741035600000LL, 1741035600000LL},
         // Fri 2025-03-07 16:00 ET: the week that closes there.
         {"1W", "0930-1600", "America/New_York", 1741381200000LL, 1741381200000LL},
-        // Mon 16:00 CT under 1700-1600: Monday's CME session.
-        {"1D", "1700-1600", "America/Chicago", 1741039200000LL, 1741039200000LL},
+        // Mon 17:00 ET under 1800-1700: the hours open again on that date, so it is
+        // Tuesday's bar, as in 1.16.0 and as recorded on TradingView for daily bars
+        // of a metal (tests/test_foreign_break_stamp_tapes.cpp).
+        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
+        // Mon 16:00 CT under 1700-1600 is the same instant of the same hours.
+        // expectation corrected: the stamp itself -> Tue 16:00 CT, because these
+        // hours open again on that date, too (docs/pages/mtf.md).
+        {"1D", "1700-1600", "America/Chicago", 1741039200000LL, 1741125600000LL},
         // Controls: Mon 17:00 CT opens Tuesday's CME session.
         {"1D", "1700-1600", "America/Chicago", 1741042800000LL, 1741125600000LL},
-        // expectation corrected: Tue 17:00 ET -> the stamp itself, because the
-        // day of 1800-1700 begins at 18:00, so the session that ends at 17:00
-        // holds the stamp.
-        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741039200000LL},
         // Sun 2025-03-02 17:00 ET: Sunday doesn't trade, so no session ends
         // there. The bar is Monday's.
         {"1D", "1800-1700", "America/New_York", 1740952800000LL, 1741039200000LL},
@@ -654,9 +656,8 @@ static void test_chart_time_close_close_stamps() {
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.
         {"1D", "0930-1600", "America/New_York", 1741039200000LL, 1741122000000LL},
-        // The same for a week, stamped Friday 17:00 ET. expectation corrected
-        // for 1800-1700: the next Friday 17:00 -> the stamp itself.
-        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741384800000LL},
+        // The same for a week, stamped Friday 17:00 ET: the next week's, as in 1.16.0.
+        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
         {"1W", "1700-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
         // Stamped at 18:00, where the hours 1800-1700 begin, a day and a week
         // end as they always did: Tue 17:00 ET and Fri 17:00 ET.

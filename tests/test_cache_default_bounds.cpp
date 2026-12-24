@@ -721,7 +721,10 @@ bool check_external_pages() {
 // A short run stays within its first pages and makes no file. A longer one keeps the rest in
 // its one file. The run itself reads back less than it wrote, 249,048 bytes of 1,095,392 for
 // the longer one here. Its report and the texts asked for behind it go through the file
-// again, 1,346,776 bytes with the run's own, so the whole may be up to twice what was written.
+// again, 1,772,760 bytes with the run's own, so the whole may be up to twice what was written.
+// A library with its debug checks folds every closed trade once more when the run ends
+// (NativeExecutionConsumer::verify_closed_rows). It reads records for it, and the pages that had to
+// make room come back for the report: 589,824 bytes more here, less than all records in whole pages.
 bool check_resident(const Bar* bars, int size, unsigned files) {
     Brackets host;
 #if defined(__linux__) && defined(__LP64__)
@@ -755,7 +758,11 @@ bool check_resident(const Bar* bars, int size, unsigned files) {
 #if defined(__linux__) && defined(__LP64__)
     spill_io::active = false;
     const long written = spill_io::written_bytes;
-    if (spill_io::creations != files || during > written || spill_io::read_bytes > 2 * written) {
+    const long checked = PINEFORGE_LIBRARY_DEBUG_CHECKS
+        ? static_cast<long>(trades * TradeLedger::kRecordBytes + 2 * page_bytes) : 0;
+    std::printf("resident %d: read back %ld bytes in the run, %ld in all, of %ld written; %zu trades\n",
+                size, during, spill_io::read_bytes, written, trades);
+    if (spill_io::creations != files || during > written || spill_io::read_bytes > 2 * written + checked) {
         std::fprintf(stderr, "FAIL resident %d: creations %u/%u, read back %ld bytes in the run, %ld in all, of %ld written\n",
                      size, spill_io::creations, files, during, spill_io::read_bytes, written);
         return false;

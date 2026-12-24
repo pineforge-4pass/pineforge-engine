@@ -1948,12 +1948,11 @@ void sink_trade_capture_and_reads_are_bounded(Directory& directory, int first_mo
     const auto page_table_bytes = ((rows + 255) / 256) * sizeof(void*);
     const auto point_bytes = sizeof(pf_equity_point_t);
     const auto curve_line_bytes = detail::ReadThroughCache::line_bytes(point_bytes);
-    // Every population below holds fewer rows than the default cache (215,070),
-    // so each row owns the slot of its ordinal and the pages follow the
-    // population: 1,000 rows lie on four whole pages of 256 slots (1,024 slots),
-    // 70,000 on 274 pages (70,144 slots), 100,000 on 391 pages (100,096 slots),
-    // each behind the page table. The plateau past the cap, where the cache stops
-    // growing with the trade count, is witnessed by test_report_sink_trade_residency.
+    // The heap bounds below have room for all rows of a population in the cache:
+    // 1,000 rows lie on four whole pages of 256 slots (1,024 slots), 70,000 on
+    // 274 pages (70,144 slots), 100,000 on 391 pages (100,096 slots), each behind
+    // the page table. test_report_sink_trade_residency witnesses that the memory
+    // stops growing with the trade count.
     const auto small_slots = ledger_oracle::touched_slots(rows, 1000, 0, 1000);
     const auto capped_slots = ledger_oracle::touched_slots(rows, 70000, 0, 70000);
     const auto large_slots = ledger_oracle::touched_slots(rows, 100000, 0, 100000);
@@ -1984,9 +1983,8 @@ void sink_trade_capture_and_reads_are_bounded(Directory& directory, int first_mo
             selected ? "trades-selected-100k.ndjson" : observed
                 ? "trades-observed-100k.ndjson" : "trades-ordinary-100k.ndjson",
             100000, selected, false, false, observed);
-        // Both populations are below the declared cap, so each has committed
-        // exactly the pages its own ordinals reach. Compare their actual heap
-        // usage, not just a large ceiling.
+        // Compare the actual heap usage of two large populations, not just a
+        // large ceiling.
         const auto capped = trade_capture_and_read_storage(directory,
             selected ? "trades-selected-70k.ndjson" : observed
                 ? "trades-observed-70k.ndjson" : "trades-ordinary-70k.ndjson",
@@ -1998,14 +1996,12 @@ void sink_trade_capture_and_reads_are_bounded(Directory& directory, int first_mo
                     large.largest_request, large.peak_live);
         // Count EVERY replaceable allocation and temporary buffer. A cache
         // allocated before this interval is covered by the exact resident-byte
-        // assertions too. Each run must retain exactly the pages its own ordinals
-        // reach (4, 274 and 391 pages), never the whole declared constant.
-        CHECK(small.ledger_cache_bytes
-              == fixed_bytes + page_table_bytes + small_slots * TradeLedger::kLedgerEntryBytes);
-        CHECK(capped.ledger_cache_bytes
-              == fixed_bytes + page_table_bytes + capped_slots * TradeLedger::kLedgerEntryBytes);
-        CHECK(large.ledger_cache_bytes
-              == fixed_bytes + page_table_bytes + large_slots * TradeLedger::kLedgerEntryBytes);
+        // assertions too. The program reads no trade, and the report reads each
+        // of them where it lies, so no run makes a page ("The rows that go into
+        // a report need no page", docs/pages/memory-management.md).
+        CHECK(small.ledger_cache_bytes == fixed_bytes);
+        CHECK(capped.ledger_cache_bytes == fixed_bytes);
+        CHECK(large.ledger_cache_bytes == fixed_bytes);
         const auto window = report_sink::kScratchWindowBytes;
         // The ordinary reader keeps kScratchWindowPoints complete shared
         // lines, each with its own metadata (docs/design/tail-page-windows.md).
@@ -2026,11 +2022,9 @@ void sink_trade_capture_and_reads_are_bounded(Directory& directory, int first_mo
         CHECK(small.largest_request <= small_budget && small.peak_live <= small_budget);
         CHECK(capped.largest_request <= budget && large.largest_request <= budget);
         CHECK(capped.peak_live <= budget && large.peak_live <= budget);
-        // The cache may already be populated when capture counting begins, or
-        // its pages may be allocated while capture reads the ledger. Permit
-        // the exact resident-page difference in the peak's upper envelope,
-        // but do not require those pages to have been allocated in this scope.
-        // The independent resident-byte assertions above pin their geometry.
+        // Permit the difference that the pages of all rows would make in the
+        // peak's upper envelope. The independent resident-byte assertions
+        // above show that no run holds one of them.
         const auto page_growth = (large_slots - capped_slots) * TradeLedger::kLedgerEntryBytes;
         CHECK(large.peak_live <= capped.peak_live + page_growth + window);
         CHECK(capped.peak_live <= large.peak_live + window);

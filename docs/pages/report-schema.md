@@ -537,24 +537,23 @@ A chart of days, weeks or months that the run joins from shorter bars leaves the
 bars out. It goes by the clock on every date, so a Saturday beside `1700-1630:23456`
 keeps its bars inside the hours, and a date that trades behind them alone keeps those.
 With such a chart `args` also holds `bars` (integer), how many bars of the history it left
-out, and `hint` (string), how to count them.
+out, and `hint` (string), how to count them. On hours with a night apart from the day, such
+as `1500-0500,0845-1345`, such a chart keeps every bar and does not warn.
 
-`days_stamped_at_a_close` appears once when the chart's own bars last a day, a week or a
-month and are stamped at a time where the run's `session` ends a day and opens again on the
-same date, such as 17:00 beside `1800-1700`. Each of these bars then counts for the day, the
-week or the month that ends at its stamp. In many files the bars begin there instead: daily
-bars from Sunday to Thursday at 17:00, weekly bars on Friday at 17:00. Those would count a
-day or a week too early. Give such a run the hours in `args.hours_to_give` (string), here
-`1700-1700`. If your bars do end at their stamps, the hours are right as they are.
-`args.session` is the session string the run used. Daily bars with one stamped on Friday
-end there, so they don't raise it, and neither do a stock's bars at 16:00, since nothing
-opens again on that date.
+`days_stamped_at_a_close` appears once when the run's own daily, weekly or monthly bars are
+stamped at the session's close, such as a share's daily bars at 16:00 beside `0930-1600`. Stamp
+them at its opening; else a requested week or month can begin with its last day, come a bar
+late, or in a live run end without its last day. `args` holds `hint` (string), what to do, and
+`session` (string), the hours that the run used. Bars stamped at midnight tell a date and don't
+raise it. Nor do those at 17:00 beside `1800-1700`, which count for the day that opens at 18:00
+(@ref mtf), unless one of the daily bars is stamped there on Friday, when nothing opens.
 
 `bars_on_unnamed_day` appears once when a chart bar opens inside the hours of the run's
 `session` on a date that these don't name, such as a Saturday beside `0930-1600:23456`,
 and the script requests a day or several days. The date counts as a trading day all the
 same, or for the next one where a night stands apart from the day, as in
-`1500-0500,0845-1345:23456` (@ref mtf).
+`1500-0500,0845-1345:23456`. Where the list of all trading days leaves it out, too, its bars
+are in no day of a chart within the day (@ref mtf).
 `args` holds `first_day` (string, `yyyy-mm-dd`), the first such date;
 `hint` (string), what became of it and what to do; and `session` (string), the hours that
 the run used. With the date and its hours in `session_corrections` it does not appear.

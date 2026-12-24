@@ -348,6 +348,7 @@ bool finer_requests(bool late) {
             if (!host.set_native_security_feed(std::to_string(15 * width), bars.data(), count(bars)))
                 return false;
         }
+        host.input = &hours;
         host.run(hours.data(), count(hours), "60", "60");
         return true;
     });
@@ -437,6 +438,18 @@ bool empty_hours() {
         host.input = &fine;
         if (!host.set_chart_bars(hours.data(), count(hours))) return false;
         host.run(fine.data(), count(fine), "15", "60", 1);
+        return true;
+    });
+    // Of 15 minutes the run has only the exchange's own bars, and those have every hour.
+    const auto quarters = bars_of(1, false);
+    std::vector<Request> finer;
+    add(finer, {"15", true, {{0, 0}, {4, 4}, {8, 8}, {12, 12}, {16, 16}, {20, 20}, {24, 24}, {28, 28}}});
+    add(finer, {"15", false, {{3, 3}, {7, 7}, {11, 11}, {15, 15}, {19, 19}, {23, 23}, {27, 27}, {31, 31}}});
+    ok &= check("bars of the requested timeframe, and an input that lacks two hours", finer, [&](Host& host) {
+        host.input = &coarse;
+        if (!host.set_chart_bars(hours.data(), count(hours))
+            || !host.set_native_security_feed("15", quarters.data(), count(quarters))) return false;
+        host.run(coarse.data(), count(coarse), "30", "60", 1);
         return true;
     });
     // The chart's bars have the prices, and the input only the way inside them. So a request that
@@ -541,6 +554,21 @@ std::vector<Bar> bars_without(const std::vector<int>& missing, int bars, int wid
     return out;
 }
 
+// These rows in bars of `width` minutes, counted from `start` on.
+std::vector<Bar> joined(const std::vector<Bar>& list, int width) {
+    std::vector<Bar> out;
+    for (const Bar& row : list) {
+        const auto opens = row.timestamp - (row.timestamp - start) % (width * minute);
+        if (out.empty() || out.back().timestamp != opens) {
+            out.push_back(row);
+            out.back().timestamp = opens;
+        }
+        out.back().high = row.high;
+        out.back().close = row.close;
+    }
+    return out;
+}
+
 // A chart that the run makes from rows, both in minutes. Its bars are counted from `start` on.
 struct Joined {
     const char *rows, *chart;
@@ -602,18 +630,7 @@ bool last_rows_missing() {
     // minutes, and the last one ends a bar of 240 minutes. The second one lies inside a bar of 45
     // minutes, which ends in the next hour.
     const std::vector<int> missing{3, 7, 15};
-    const auto fine = bars_without(missing, rows, 15, start);
-    std::vector<Bar> hours;
-    for (const Bar& row : fine) {
-        const auto opens = row.timestamp - row.timestamp % (60 * minute);
-        if (hours.empty() || hours.back().timestamp != opens) {
-            hours.push_back(row);
-            hours.back().timestamp = opens;
-        }
-        Bar& hour = hours.back();
-        hour.high = row.high;
-        hour.close = row.close;
-    }
+    const auto fine = bars_without(missing, rows, 15, start), hours = joined(fine, 60);
     std::vector<Request> ended;
     add(ended, {"30", false, {{2, 2}, {6, 6}, {10, 11}, {14, 14}, {18, 19}, {22, 23}, {26, 27}, {30, 31}}});
     add(ended, {"120", false, {none, {0, 6}, {0, 6}, {8, 14}, {8, 14}, {16, 23}, {16, 23}, {24, 31}}});
@@ -699,9 +716,71 @@ bool last_rows_missing() {
         host.run(weeks.data(), count(weeks), "720", "W");
         return true;
     });
+    const auto own_weeks = joined(weeks, 7 * 1440);
+    ok &= check("a feed beside the chart's weeks, the first one without its last row", days, [&](Host& host) {
+        host.input = &own_weeks;
+        if (!host.set_aux_security_feed(weeks.data(), count(weeks), "720")) return false;
+        host.run(own_weeks.data(), count(own_weeks), "W", "W");
+        return true;
+    });
+    // The same chart with every row, and the data end on a Wednesday at noon. The last week's array has
+    // the days that have begun, the Wednesday with the one row that it has.
+    const auto until_noon = bars_without({}, 14 * (static_cast<int>(chart_bars) - 1) + 5, 720, start);
+    const auto weeks_until_noon = joined(until_noon, 7 * 1440);
+    std::vector<Request> days_so_far{each_day};
+    days_so_far.front().elements.front().back() = 13;
+    days_so_far.front().elements.back() = {99, 101, 102};
+    ok &= check("a feed beside the chart's weeks that ends inside the last one", days_so_far, [&](Host& host) {
+        host.input = &weeks_until_noon;
+        if (!host.set_aux_security_feed(until_noon.data(), count(until_noon), "720")) return false;
+        host.run(weeks_until_noon.data(), count(weeks_until_noon), "W", "W");
+        return true;
+    });
     ok &= live_ways(", a chart of weeks, the first one without its last row", weeks_of_halves, weeks, 4,
                     days, days);
+
+    // The fourth and the last week lack their last row. Each of them ends a longer request, also where
+    // the data end with it. A day inside the chart bar is over once a later row shows it, so the last
+    // week still shows Saturday.
+    const auto holed = bars_without({55, 111}, 14 * static_cast<int>(chart_bars), 720, start);
+    const auto holed_weeks = joined(holed, 7 * 1440);
+    std::vector<Request> beside_weeks;
+    add(beside_weeks,
+        {"2W", false, {none, {0, 27}, {0, 27}, {28, 54}, {28, 54}, {56, 83}, {56, 83}, {84, 110}}});
+    add(beside_weeks,
+        {"4W", false, {none, none, none, {0, 54}, {0, 54}, {0, 54}, {0, 54}, {56, 110}}});
+    add(beside_weeks,
+        {"D", false, {{12, 13}, {26, 27}, {40, 41}, {54, 54}, {68, 69}, {82, 83}, {96, 97}, {108, 109}}});
+    ok &= check("a feed beside the chart's weeks, the last one without its last row", beside_weeks, [&](Host& host) {
+        host.set_syminfo_type("crypto");
+        host.input = &holed_weeks;
+        if (!host.set_aux_security_feed(holed.data(), count(holed), "720")) return false;
+        host.run(holed_weeks.data(), count(holed_weeks), "W", "W");
+        return true;
+    });
     return ok;
+}
+
+// A chart of quarters that runs on its own bars. A request for months finds only the exchange's own
+// ones there.
+bool months_of_quarters() {
+    std::vector<Bar> months, quarters;
+    for (int month = 0; month < 12; ++month) {
+        const std::int64_t opens = native_calendar::native_civil_days(1973, month + 1, 1) * 1440 * minute;
+        months.push_back({price(month), price(month) + 1, price(month) - 1, price(month), 1, opens});
+        if (month % 3 == 0) quarters.push_back(months.back());
+        quarters.back().high = months.back().high;
+        quarters.back().close = months.back().close;
+    }
+    std::vector<Request> requests;
+    add(requests, {"M", true, {{0, 0}, {3, 3}, {6, 6}, {9, 9}}});
+    add(requests, {"M", false, {{2, 2}, {5, 5}, {8, 8}, {11, 11}}});
+    return check("the exchange's months beside a chart of quarters", requests, [&](Host& host) {
+        host.input = &quarters;
+        if (!host.set_native_security_feed("M", months.data(), count(months))) return false;
+        host.run(quarters.data(), count(quarters), "3M", "3M");
+        return true;
+    });
 }
 
 // Chart bars of several days. A month can open inside a week, a week inside five days, and on a
@@ -1139,6 +1218,130 @@ bool day_that_opens_late(bool all_days, bool own_hours) {
     return ok;
 }
 
+// The chart's own bars can lie off the grid of the hours: here on the full hour, from 10:00 to 16:00,
+// beside hours from 9:30 on. The periods of a request begin with the hours. "A chart bar belongs to the
+// period in which it opens", with lookahead it sees "the period that holds the chart bar's start", and
+// without it "the last period that has ended by the chart bar's end" (docs/pages/mtf.md). A chart bar
+// opens at its own stamp, whatever bar the hours would have there.
+bool bars_off_the_grid() {
+    constexpr int opens = 570, closes = 960, first = 600, hours = 6, days = 2;  // in minutes, and so many bars a day
+    bool ok = true;
+    for (const int width : {60, 15}) {  // of the rows: the chart's bars alone, or a feed beside them
+        const int in_day = hours * 60 / width, each = 60 / width;
+        const auto opening = [&](int row) { return first + row % in_day * width; };
+        const auto bars = [&](int rows_each) {
+            std::vector<Bar> out;
+            for (int row = 0; row < days * in_day; row += rows_each) {
+                const int last = row + rows_each - 1;
+                out.push_back({price(row), price(last) + 1, price(row) - 1, price(last),
+                               static_cast<double>(rows_each), start + (row / in_day * 1440 + opening(row)) * minute});
+            }
+            return out;
+        };
+        const auto fine = bars(1), chart = bars(each);
+        std::vector<Request> requests;
+        // Whole chart bars fill 120 and 240 minutes, also where they go on behind the end of the period.
+        for (const int length : each > 1 ? std::vector<int>{90, 150} : std::vector<int>{90, 120, 150, 240})
+            for (const bool ahead : {true, false}) {
+                const auto number = [&](int row) { return (opening(row) - opens) / length; };
+                Request request{std::to_string(length), ahead, {}};
+                for (int bar = 0; bar < days * hours; ++bar) {
+                    const int end = opening(bar * each) + 60;
+                    int row = ahead ? bar * each : bar * each + each - 1;
+                    const auto over = [&] {  // the short last one ends with the day
+                        return row / in_day < bar / hours
+                            || std::min(opens + (number(row) + 1) * length, closes) <= end;
+                    };
+                    while (!ahead && row >= 0 && !over()) --row;
+                    Span held{row, row};
+                    const auto same = [&](int other) {
+                        return other >= 0 && other / in_day == row / in_day && number(other) == number(row);
+                    };
+                    while (row >= 0 && same(held.first - 1)) --held.first;
+                    while (row >= 0 && same(held.last + 1)) ++held.last;
+                    request.reads.push_back(held);
+                }
+                add(requests, request);
+            }
+        ok &= check(width == 60 ? "the chart's bars alone, off the grid of the hours"
+                                : "a feed beside the chart's bars, off the grid of the hours",
+                    requests, [&](Host& host) {
+            host.set_syminfo_session("0930-1600");
+            host.input = &chart;
+            if (each > 1 && !host.set_aux_security_feed(fine.data(), count(fine), std::to_string(width))) return false;
+            host.run(chart.data(), count(chart), "60", "60");
+            return true;
+        });
+    }
+    return ok;
+}
+
+// The exchange's own bars of 90 minutes or of an hour stand beside the chart's hourly ones, and the chart has
+// late bars, from 16:00 on. The file ends with the hours. So no late bar is in one of its bars or makes one,
+// whichever way the request is made: the last bar of the day stays up to the next day's. "Within the day a bar
+// counts as missing if others open at the same time on some other day: a file of the regular hours lacks no
+// early bar" (docs/pages/mtf.md). On a day that the file doesn't have the chart's bars make the request's, and
+// that day ends with the hours as well. Where the chart lacks the last bar of its hours and the file has it,
+// the first late bar shows that one.
+bool late_bars_beside_own_ones() {
+    constexpr int in_day = 10, regular = 7, days = 3;
+    const auto opens = [](int bar) { return bar < regular ? 570 + bar * 60 : 960 + (bar - regular) * 60; };
+    const std::vector<Span> each{{0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}};
+    const std::vector<int> itself{0, 1, 2, 3, 4, 5, 6, 6, 6, 6};
+    // The bars of a day by the chart bars that open in them, and which of them each chart bar reads.
+    const struct {
+        int width, missing;  // in minutes, and the number of the bar that the chart lacks
+        std::vector<Span> held;
+        std::vector<int> with, without;  // lookahead
+    } files[]{
+        {90, -1, {{0, 1}, {2, 2}, {3, 4}, {5, 5}, {6, 6}}, {0, 0, 1, 2, 2, 3, 4, 4, 4, 4},
+         {-1, 0, 1, 1, 2, 3, 4, 4, 4, 4}},
+        {60, -1, each, itself, itself},
+        {60, in_day + regular - 1, each, itself, itself}};
+    bool ok = true;
+    for (const auto& file : files) {
+        const auto timeframe = std::to_string(file.width);
+        std::vector<Bar> chart;
+        for (int row = 0; row < days * in_day; ++row)
+            if (row != file.missing)
+                chart.push_back({price(row), price(row) + 1, price(row) - 1, price(row), 1,
+                                 start + (row / in_day * 1440 + opens(row % in_day)) * minute});
+        std::vector<Request> requests;
+        for (const bool ahead : {true, false}) {
+            Request request{timeframe, ahead, {}};
+            for (int row = 0; row < days * in_day; ++row) {
+                if (row == file.missing) continue;
+                const int bar = (ahead ? file.with : file.without)[static_cast<std::size_t>(row % in_day)];
+                const int from = (row / in_day - (bar < 0 ? 1 : 0)) * in_day;
+                const Span span = bar < 0 ? file.held.back() : file.held[static_cast<std::size_t>(bar)];
+                request.reads.push_back(from < 0 ? none : Span{from + span.first, from + span.last});
+            }
+            requests.push_back(request);
+            request.gaps = true;
+            requests.push_back(request);
+        }
+        for (const auto& [first, last] : {std::pair<int, int>{0, 2}, {0, 1}, {1, 2}}) {  // the days on file
+            std::vector<Bar> own;
+            for (int day = first; day <= last; ++day)
+                for (std::size_t bar = 0; bar < file.held.size(); ++bar) {
+                    const int from = day * in_day + file.held[bar].first, to = day * in_day + file.held[bar].last;
+                    own.push_back({price(from), price(to) + 1, price(from) - 1, price(to), 1,
+                                   start + (day * 1440 + 570 + static_cast<int>(bar) * file.width) * minute});
+                }
+            ok &= check("late bars beside the exchange's own bars, on file from day " + std::to_string(first)
+                            + " to day " + std::to_string(last)
+                            + (file.missing < 0 ? "" : ", the chart lacks a bar"), requests, [&](Host& host) {
+                host.set_syminfo_session("0930-1600");
+                host.input = &chart;
+                if (!host.set_native_security_feed(timeframe, own.data(), count(own))) return false;
+                host.run(chart.data(), count(chart), "60", "60");
+                return true;
+            });
+        }
+    }
+    return ok;
+}
+
 // The short Wednesday, but nobody tells the run that it ends at 13:00. By the usual hours its last
 // bar of an hour and of two would go on until 13:30, and the one of 20 minutes from 12:50 until
 // 13:10. Without a list a requested bar that an early end cuts comes with the day's last bar
@@ -1185,6 +1388,61 @@ bool bars_that_go_on() {
         for (const int from : {4 * 1440, 5 * 1440})  // behind Thursday and behind Friday
             for (const Way way : {Way::bars, Way::trades}) ok &= compare(way, from);
     }
+    return ok;
+}
+
+// The night before a weekend counts for Monday. The exchange has its bars of 40 minutes in it all the same, and
+// here the chart has 15 minutes, of which none make up 40. "With lookahead off, a chart bar sees the last period
+// that has ended by the chart bar's end. With lookahead on, it sees the period that holds the chart bar's start"
+// (docs/pages/mtf.md), with the exchange's prices, here 1,000 above the chart's. That holds for a request made
+// before the run or during it, whether the hours name their days, and beside the exchange's daily bars, too,
+// which are stamped on the evening before. The count begins with the night and again with the day.
+bool nights_before_a_weekend() {
+    constexpr int step = 15, length = 40, above = 1000;
+    const struct {
+        int evening, date;
+    } days[]{{3, 4}, {4, 7}, {7, 8}};  // Friday, Monday and Tuesday
+    std::vector<Bar> chart, own, daily;
+    Request asked[]{{std::to_string(length), true, {}}, {std::to_string(length), false, {}}};
+    const auto flat = [](double level, int at) {
+        return Bar{level, level + 1, level - 1, level, 1, start + at * minute};
+    };
+    for (const auto& day : days)
+        for (const bool night : {true, false}) {
+            const int opens = night ? day.evening * 1440 + 900 : day.date * 1440 + 525;
+            const int closes = opens + (night ? 840 : 300);
+            // The last one of a day is short.
+            const int first = count(own), bars = (closes - opens + length - 1) / length;
+            if (night) daily.push_back(flat(above, opens));
+            for (int number = 0; number < bars; ++number)
+                own.push_back(flat(price(above + first + number), opens + number * length));
+            for (int at = opens; at < closes; at += step) {
+                chart.push_back(flat(price(count(chart)), at));
+                const int over = at + step < closes ? (at + step - opens) / length : bars;
+                for (Request& request : asked) {
+                    const int shown = first + (request.ahead ? (at - opens) / length : over - 1);
+                    request.reads.push_back(shown < 0 ? none : Span{above + shown, above + shown});
+                }
+            }
+        }
+    std::vector<Request> requests;
+    for (Request request : asked) {
+        requests.push_back(request);
+        request.gaps = true;
+        requests.push_back(request);
+    }
+    bool ok = true;
+    for (const char* hours : {"1500-0500,0845-1345", "1500-0500,0845-1345:23456"})
+        for (const bool with_days : {false, true})
+            ok &= check(std::string("own bars in the night before a weekend, ") + hours
+                            + (with_days ? ", beside daily bars" : ""), requests, [&](Host& host) {
+                host.set_syminfo_session(hours);
+                host.input = &chart;
+                if (!host.set_native_security_feed(std::to_string(length), own.data(), count(own))
+                    || (with_days && !host.set_native_security_feed("1D", daily.data(), count(daily)))) return false;
+                host.run(chart.data(), count(chart), std::to_string(step), std::to_string(step));
+                return true;
+            });
     return ok;
 }
 
@@ -1747,12 +2005,16 @@ int main() {
     ok &= finer_arrays(false);
     ok &= finer_arrays(true);
     ok &= last_rows_missing();
+    ok &= months_of_quarters();
     ok &= periods_inside_a_chart_bar();
     ok &= market_with_hours();
     ok &= day_that_opens_late(false, true);
     for (const bool own_hours : {false, true}) ok &= day_that_opens_late(true, own_hours);
+    ok &= bars_off_the_grid();
+    ok &= late_bars_beside_own_ones();
     ok &= short_day_that_nobody_tells();
     ok &= bars_that_go_on();
+    ok &= nights_before_a_weekend();
     ok &= daily_bars_at_midnight();
     ok &= trades_by_a_short_bar();
     ok &= rows_behind_a_close();

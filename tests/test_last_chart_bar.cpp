@@ -84,6 +84,7 @@ struct Case {
     Stamp end = 0;                // series_end_ms
     bool magnified = false;
     bool fills = false;           // whether the order fills there
+    bool everywhere = false;      // over a range and by a C++ strategy, too
 };
 
 // The opens of the bars that a C++ strategy calculates.
@@ -299,11 +300,25 @@ int main() {
         // midnight. The hours of a stock end it on Friday at 16:00.
         {"Friday's row without hours", "1D", "1W", all_day, daily(18), {at(7, 0)}, false},
         {"Friday's row with hours", "1D", "1W", stock, daily(18), two_weeks, false},
-        // "On a date that the hours leave out, such as a Saturday with a special
-        // session, they do not say when trading is over": the 12th is one. With
-        // hours of its own it ends at 13:00.
+        // The hours leave the 12th out, a Saturday. "Its trading ends at the close
+        // that the hours have on any other date", and "if its rows end earlier, the
+        // bar of that day waits". With hours of its own it ends at 13:00.
+        // expectation corrected: the 11th alone -> the 11th and the 12th, because
+        // such a date is over at the usual close. 1.16.0 calculated this bar, too.
         {"a Saturday that trades", "30", "1D", stock,
-         joined(rows(30, at(11, 930), at(11, 1600)), rows(30, at(12, 930), at(12, 1600))), {at(11, 930)}, true},
+         joined(rows(30, at(11, 930), at(11, 1600)), rows(30, at(12, 930), at(12, 1600))),
+         {at(11, 930), at(12, 930)}, true, {}, {}, 0, 0, false, false, true},
+        {"a Saturday whose rows end at 13:00", "30", "1D", stock,
+         joined(rows(30, at(11, 930), at(11, 1600)), rows(30, at(12, 930), at(12, 1300))), {at(11, 930)}, true,
+         {}, {}, 0, 0, false, false, true},
+        {"a Saturday whose rows end at a break", "30", "1D", "0900-1130,1230-1500",
+         joined(joined(rows(30, at(11, 900), at(11, 1130)), rows(30, at(11, 1230), at(11, 1500))),
+                rows(30, at(12, 900), at(12, 1130))),
+         {at(11, 900)}, true, {}, {}, 0, 0, false, false, true},
+        // The hour from 15:30 has half an hour of trading.
+        {"a Saturday on an hour chart", "30", "60", stock,
+         joined(rows(30, at(11, 1430), at(11, 1600)), rows(30, at(12, 1430), at(12, 1600))),
+         {at(11, 1430), at(11, 1530), at(12, 1430), at(12, 1530)}, false, {}, {}, 0, 0, false, false, true},
         {"a Saturday with hours of its own", "30", "1D", stock,
          joined(rows(30, at(11, 930), at(11, 1600)), rows(30, at(12, 930), at(12, 1300))),
          {at(11, 930), at(12, 930)}, true, {{}, {12}, {}}},
@@ -373,11 +388,11 @@ int main() {
         const bool own_dates = !c.days.off.empty() || !c.days.early.empty();
         // The days that a run was given end the last bar of a range as well.
         for (const bool in_range : {false, true}) {
-            if (in_range && !own_dates && c.days.calendar.empty()) break;
+            if (in_range && !own_dates && !c.everywhere && c.days.calendar.empty()) break;
             failures += !run(c, false, in_range);
             if (c.every_tick) failures += !run(c, true, in_range);
             // A C++ strategy lists its days off and its short days too.
-            if (own_dates && c.days.calendar.empty()) failures += !run_program(c, in_range);
+            if ((own_dates || c.everywhere) && c.days.calendar.empty()) failures += !run_program(c, in_range);
         }
     }
     failures += !goes_on("an end set for a live run", true);

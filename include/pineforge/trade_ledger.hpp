@@ -33,8 +33,10 @@ class StrategyTrades;
 // mutable/sealed descriptors use the existing run-owned positional scratch
 // files. In a run's shared file each of the two goes out when its place is
 // full. A separate, budgeted read cache retains numeric records and up to
-// kCacheStringBytes of decoded string bytes per row. The default uses a fixed
-// byte allowance and associative eviction, independent of retained history.
+// kCacheStringBytes of decoded string bytes per row. A size that somebody sets
+// is a fixed byte allowance with associative eviction, independent of retained
+// history. A run without one keeps the newest rows and as many more as its
+// readers come back to, up to the default allowance (set_cache_auto).
 // Wider rows retain their numeric records in the cache and use scratch only
 // for string reads.
 // Owning Trade values still belong to readers.
@@ -130,8 +132,12 @@ public:
     void set_scratch_directory(const std::string&);
     const std::string& scratch_directory() const;
     // Configure before the first append/spill; clear() preserves policy intent.
-    // Compatibility spelling: select the provisional fixed default byte cap.
-    // No history-sized AUTO allocation or reindex remains.
+    // The provisional default byte cap, taken as readers need it. A run has this
+    // when nobody has set a size. It keeps the newest rows, three pages of them
+    // at first, and two pages of older rows for a reader who passes by. One who
+    // walks again over rows that had to go gets all pages from there on kept;
+    // one who time and again reads further back than what stays gets twice as
+    // many. No row that is kept moves for that.
     void set_cache_auto();
     // Inclusive bytes for entry payload, tags, packed replacement ranks and
     // the directory. All size_type values [0,SIZE_MAX] are valid. Zero or less
@@ -172,6 +178,8 @@ public:
     // existing cache; no rebuild or coexisting allocation. Retirement may release every hot page,
     // so a ledger that gives its rows up caches a new row only when it leaves the window of
     // descriptors before anybody has read it.
+    // After set_cache_auto() all pages are whole. Row n lies in the page of its number, and only the
+    // newest pages and up to two older ones are here at a time, never more than the default allows.
     // The fixed base (with the zero-row read workspace), directory and entry pages count once.
     size_type cache_resident_bytes() const;
     enum class CacheBypassReason : std::uint32_t { none, allocation_failed };
@@ -330,8 +338,8 @@ private:
     struct State;
     // The exit time of a row where it lies, without a decoded copy.
     std::int64_t seal_time(size_type global) const;
-    // A row on its way into the report. A ledger that gives its rows up hands each one
-    // out once, so it reads the row where it lies and keeps no decoded copy.
+    // A row on its way into the report, which wants each one once. A ledger that gives its rows
+    // up or that nobody has given a size reads it where it lies and keeps no decoded copy.
     Trade report_row(size_type global) const;
 
     struct CloseFacts {
@@ -406,7 +414,8 @@ private:
         size_type end = 0; // the number of rows
         // So many of the newest rows are at hand: each lies in the cache at its own number, and stays
         // there while a page of further rows is booked. So this falls to zero a page before the rows
-        // no longer fit there one for one. Where rows are given up it is always zero.
+        // no longer fit there one for one. Where only the newest pages are kept it never reaches back
+        // to the first of these. Where rows are given up it is always zero.
         mutable size_type at_hand = 0;
         mutable CacheEntry** cache = nullptr; // the pages of rows
         size_type direct_trades = 0; // rows the host booked itself; their count travels with the rows

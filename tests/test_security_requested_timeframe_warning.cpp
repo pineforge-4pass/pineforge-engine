@@ -640,25 +640,31 @@ void outside_hours_left_out() {
     }
 }
 
-// Bars of days or weeks can be stamped at a time where the hours end a day and soon open again. Then
-// each counts for the day that ends there, and the run says which hours open the days at that time.
+// Bars of days or weeks can be stamped at the close of their own session. The run says so once, and what
+// to do. Bars that count for the session which opens next, or whose stamp is only a date, are right.
 void days_stamped_at_a_close() {
     struct Row {
         const char* name;
         const char* hours;
-        int hour, first, last;  // the time in New York, and the weekdays from Sunday, 0
+        int clock, first, last;  // the time in New York as hhmm, and the weekdays from Sunday, 0
         const char* timeframe;
-        const char* give;       // null: no warning
+        const char* called;      // what the warning calls the bars; null: no warning
     };
     const Row rows[] = {
-        {"days from 17:00", "1800-1700", 17, 0, 4, "D", "1700-1700"},
-        {"days from 17:00, with their days named", "1800-1700:23456", 17, 0, 4, "D", "1700-1700:23456"},
-        {"weeks from Friday, 17:00", "1800-1700", 17, 5, 5, "W", "1700-1700"},
-        {"days that end at 17:00", "1800-1700", 17, 1, 5, "D", nullptr},
-        {"days from 18:00", "1800-1700", 18, 0, 4, "D", nullptr},
-        {"days from 17:00 beside their own hours", "1700-1700", 17, 0, 4, "D", nullptr},
-        {"a stock's days that end at 16:00", "0930-1600", 16, 1, 5, "D", nullptr},
-        {"a stock's weeks that end at 16:00", "0930-1600", 16, 5, 5, "W", nullptr},
+        {"a share's days at 16:00", "0930-1600", 1600, 1, 5, "D", "daily"},
+        {"a share's weeks at 16:00", "0930-1600", 1600, 5, 5, "W", "weekly"},
+        {"a share's days at 09:30", "0930-1600", 930, 1, 5, "D", nullptr},
+        {"gold's days at 17:00", "1800-1700", 1700, 0, 4, "D", nullptr},
+        {"gold's days at 17:00, with their days named", "1800-1700:23456", 1700, 0, 4, "D", nullptr},
+        {"gold's weeks from Friday, 17:00", "1800-1700", 1700, 5, 5, "W", nullptr},
+        {"gold's days at 18:00", "1800-1700", 1800, 0, 4, "D", nullptr},
+        // Nothing opens on Friday's evening, so these are stamped where they end.
+        {"days at 17:00, one on Friday", "1800-1700", 1700, 1, 5, "D", "daily"},
+        {"days at 17:00, one on Friday, with their days named", "1800-1700:23456", 1700, 1, 5, "D", "daily"},
+        {"days at 17:00 beside hours without a break", "1700-1700", 1700, 0, 4, "D", nullptr},
+        {"dates at midnight, where the hours end", "0930-0000", 0, 1, 6, "D", nullptr},
+        {"dates at midnight UTC, where the hours end", "0930-1900", 1900, 0, 5, "D", nullptr},
+        {"days of a market that never closes", "0000-0000", 0, 0, 6, "D", nullptr},
     };
     for (const auto& row : rows) {
         const int per_week = row.last - row.first + 1;
@@ -667,11 +673,15 @@ void days_stamped_at_a_close() {
             // Sunday, 7 January 2024, comes six days after the tape's first bar. New York is five
             // hours behind UTC.
             const int day = 6 + i / per_week * 7 + row.first + i % per_week;
-            bars[static_cast<std::size_t>(i)].timestamp = start_ms + (24 * day + row.hour + 5) * hour_ms;
+            bars[static_cast<std::size_t>(i)].timestamp =
+                start_ms + (24 * day + row.clock / 100 + 5) * hour_ms + row.clock % 100 * (hour_ms / 60);
         }
-        const std::string expected = row.give
-            ? "[{\"args\":{\"hours_to_give\":\"" + std::string(row.give) + "\",\"session\":\"" + row.hours
-                + "\"},\"code\":\"days_stamped_at_a_close\"}]" : "[]";
+        const std::string expected = row.called
+            ? std::string(R"([{"args":{"hint":"The run's )") + row.called
+                + R"( bars are stamped at the session's close. Stamp them at its opening; else a requested week )"
+                  R"(or month can begin with its last day, come a bar late, or in a live run end without its last )"
+                  R"(day.","session":")" + row.hours + R"("},"code":"days_stamped_at_a_close"}])"
+            : "[]";
         for (const bool live : {false, true}) {
             SecurityHost host;
             host.requests.clear();
@@ -1011,6 +1021,9 @@ void a_date_beside_named_days() {
     const auto goes_on = unnamed_day_warning(
         "2024-01-06", night_apart, "the hours don't name this date, so its bars count for the next trading day; if the"
                                    " market traded on it, list it with its hours in session_corrections");
+    constexpr const char* in_no_day =
+        "neither the hours nor the list of all trading days name this date, so its bars are in no day;"
+        " if the market traded on it, put it on the list";
     const struct {
         const char* name;
         const char* hours;
@@ -1021,6 +1034,7 @@ void a_date_beside_named_days() {
         std::string expected;
         bool until_noon = false;  // The list of all trading days has the Saturday, up to 12:00.
         bool friday_night = true;  // Hours over midnight trade then. Otherwise their week opens on Sunday evening.
+        bool left_out = false;  // That list has every other date and leaves the Saturday out.
     } rows[] = {
         {"no request", six_hours, "", false, "60", {}, "[]"},
         {"no request, hours over midnight", over_midnight, "", false, "60", {}, "[]"},
@@ -1038,8 +1052,12 @@ void a_date_beside_named_days() {
         {"a week", six_hours, "W", false, "60", {}, "[]"},
         {"a day, and the date is listed", six_hours, "D", false, "60", {{20240106, "0900-1500"}}, "[]"},
         {"a day, and the date is listed with fewer hours than bars", six_hours, "D", false, "60", {}, "[]", true},
+        {"a day, and the list of all trading days leaves the date out", six_hours, "D", false, "60", {},
+         unnamed_day_warning("2024-01-06", six_hours, in_no_day), false, true, true},
         {"a day, and the hours name no days", "0900-1500", "D", false, "60", {}, "[]"},
         {"a day, hours over midnight", over_midnight, "D", false, "60", {}, taken_at_night},
+        {"a day, hours over midnight, and the list of all trading days leaves the date out", over_midnight, "D", false,
+         "60", {}, unnamed_day_warning("2024-01-06", over_midnight, in_no_day), false, true, true},
         {"a week, hours over midnight", over_midnight, "W", false, "60", {}, "[]"},
         {"a month, hours over midnight, chosen during the run", over_midnight, "M", true, "60", {}, "[]"},
         {"a day, a night apart from the day", night_apart, "D", false, "60", {}, goes_on},
@@ -1060,14 +1078,15 @@ void a_date_beside_named_days() {
         set_hours(host, "stock", row.hours);
         for (const auto& day : row.listed)
             require(host.add_session_correction(day.first, day.second), "the date was refused");
-        std::vector<std::pair<std::int64_t, std::int64_t>> all;
-        for (std::size_t day = 0; row.until_noon && day < days.size(); ++day) {
-            const auto open = start_ms + (static_cast<std::int64_t>(day) * 24 + 9) * hour_ms;
-            if (days[day]) all.emplace_back(open, open + (day == 5 ? 3 : 6) * hour_ms);
-        }
-        require(all.empty() || host.set_symbol_calendar(all), "the list was refused");
         const std::string hours = row.hours;
         const bool night = hours.rfind("1800-", 0) == 0;
+        std::vector<std::pair<std::int64_t, std::int64_t>> all;
+        for (std::size_t day = 0; (row.until_noon || row.left_out) && day < days.size(); ++day) {
+            const auto open = start_ms + (static_cast<std::int64_t>(day) * 24 + (night ? -6 : 9)) * hour_ms;
+            const int length = day == 5 ? (row.until_noon ? 3 : 0) : night ? 23 : 6;
+            if (days[day] && length) all.emplace_back(open, open + length * hour_ms);
+        }
+        require(all.empty() || host.set_symbol_calendar(all), "the list was refused");
         auto hourly = hours == night_and_day ? nights_and_days
             : night ? hours_of(row.friday_night ? nights : sunday_evenings, -6) : hours_of(days, 9);
         if (hours == night_apart) {

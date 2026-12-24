@@ -14,9 +14,10 @@
 // On a chart with early and late bars a requested bar of a week or of several days holds the regular
 // hours alone. "With lookahead on, the new day shows from the first chart bar that opens at 09:30 or
 // later" (docs/pages/mtf.md), and a longer bar shows with its first day. The run can count a date there
-// on which nothing trades: a Monday off that is missing among the days off it is told, or a date off
-// where the list of all trading days begins inside the year, so that the usual dates are counted. Then
-// the bar shows from the regular opening of the next date on, not with that date's early bars. That
+// on which nothing trades: a day off with which a week or five days begin, if it is missing among the
+// days off that the run is told. Then the bar shows from the regular opening of the next date on, not
+// with that date's early bars. The list of all trading days leaves such a date out, also where it begins
+// inside the year, and there the bar begins with that next date itself. That
 // holds for the run's first such bar and for a later one, in a request that is written in the script
 // and in one that is made while it runs. The data begin on a Friday, inside a week and inside five
 // days. Such a bar "that began before your data reads `na`" (docs/pages/upgrading-2.0.md). The k-th row
@@ -45,6 +46,10 @@ struct Scene {
 int week(int day) { return day / 7; }
 // The dates of 2025 before day 0 are Wednesday, Thursday and Friday.
 int five_days(int day) { return (3 + day - day / 7 * 2) / 5; }
+// A run that is told that day 9 is off doesn't count it.
+int five_told_days(int day) { return (3 + day - day / 7 * 2 - (day > 9)) / 5; }
+// The list leaves days 9 and 16 out.
+int five_listed_days(int day) { return (3 + day - day / 7 * 2 - (day > 9) - (day > 16)) / 5; }
 
 // What generated code builds for a request that is made while the script runs.
 struct Made final : RuntimeContextEvaluator {
@@ -103,14 +108,21 @@ bool check(const Scene& scene, const std::string& regular_hours, int shows_from,
         }
     std::vector<std::string> want;
     std::string shown;
-    for (const int day : scene.days)
+    const int first_bar = scene.requested_bar(scene.days.front());
+    int last_bar = first_bar;
+    for (const int day : scene.days) {
+        const int bar = scene.requested_bar(day);
+        // Behind its first day the bar goes on with each chart bar that trades in the regular hours.
+        const int from = bar != last_bar ? shows_from : regular_open;
         for (int clock = first_early; clock < late_close; ++clock) {
-            const int bar = scene.requested_bar(day), number = static_cast<int>(want.size()) + 1;
+            const int number = static_cast<int>(want.size()) + 1;
             // A live run shows the requested bar as far as it has come.
-            if (bar != scene.requested_bar(scene.days.front()) && clock >= shows_from && clock < regular_close)
+            if (bar != first_bar && clock >= from && clock < regular_close)
                 shown = rows_of(held.at(bar).first, live ? number : held.at(bar).second);
             want.push_back(shown);
         }
+        last_bar = bar;
+    }
 
     Script script(scene.timeframe);
     bool taken = script.set_syminfo_string("session_kind", "extended")
@@ -134,7 +146,8 @@ bool check(const Scene& scene, const std::string& regular_hours, int shows_from,
                 && script.stream_advance_time(rows[k].timestamp + hour);
         taken = taken && script.stream_end();
     }
-    const auto name = std::string(scene.timeframe) + " beside " + regular_hours + (live ? ", live" : ", over history");
+    const auto name = std::string(scene.timeframe) + " beside " + regular_hours
+        + (scene.told_off ? "" : ", by the list") + (live ? ", live" : ", over history");
     if (!taken || !script.last_error().empty() || script.reads.size() != want.size()) {
         std::cerr << "NOT COMPARED " << name << ": expected " << want.size() << " chart bars, got "
                   << script.reads.size() << ", '" << script.last_error() << "'\n";
@@ -158,8 +171,13 @@ int main() {
     const Scene scenes[]{
         // Three Mondays are off, and the run is told of the second one, 20 January.
         {"W", {4, 8, 9, 10, 11, 15, 16, 17, 18, 22, 23, 24, 25}, 20250120, week},
-        // Days 9 and 16 are off, and each of them would begin five days.
-        {"5D", {4, 7, 8, 10, 11, 14, 15, 17, 18}, 0, five_days},
+        // Days 9 and 16 are off, and each of them would begin five days. The run is told of a later day off alone.
+        {"5D", {4, 7, 8, 10, 11, 14, 15, 17, 18}, 20250127, five_days},
+        // The same days by the list of all trading days, which begins inside the year.
+        // expectation corrected: "54-108" -> "54-124" from day 10 at 9:00 on, because the five days that begin
+        // there go on to day 17 and not to day 15: bars of several days count with the usual hours "up to the
+        // first listed day" (docs/pages/timeframes.md), and by the list from there on.
+        {"5D", {4, 7, 8, 10, 11, 14, 15, 17, 18}, 0, five_listed_days},
     };
     bool ok = true;
     for (const auto& scene : scenes) {
@@ -167,5 +185,12 @@ int main() {
         // These hours open inside the chart bar of 09:00. It counts, and the next one shows them.
         ok &= check(scene, "0930-1600", regular_open + 1, false);
     }
+    // So it does in a live run that is told of each day off: the third Monday, and day 9.
+    const Scene told[]{
+        {"W", {4, 7, 8, 9, 10, 11, 15, 16, 17, 18, 21, 22, 23, 24, 25}, 20250120, week},
+        {"5D", {4, 7, 8, 10, 11, 14, 15, 16, 17, 18}, 20250115, five_told_days},
+    };
+    for (const auto& scene : told)
+        for (const bool live : {false, true}) ok &= check(scene, "0930-1600", regular_open + 1, live);
     return ok ? 0 : 1;
 }

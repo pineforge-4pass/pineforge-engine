@@ -423,16 +423,22 @@ static void first_window_open() {
     check("24x7", UTC, date, utc_ms(2025, 6, 10, 23));
 }
 
-// A daily bar that is stamped where a session closes is the bar of that session. On 1800-1700 none
-// closes on a Sunday, also where the hours name no days. So the bar stamped there at 17:00 is
-// Monday's.
+// A daily bar that is stamped where hours in one stretch close and open again on the same date is the
+// bar of the session that opens next (docs/pages/mtf.md), also on a Sunday, on which none closes. Other
+// hours don't open again there: the bar is that of the session which closes.
 static void daily_bar_stamped_at_a_close() {
-    const auto sunday = utc_ms(2025, 6, 8, 21), monday = utc_ms(2025, 6, 9, 21);
+    const auto sunday = utc_ms(2025, 6, 8, 21), monday = utc_ms(2025, 6, 9, 21), tuesday = utc_ms(2025, 6, 10, 21);
     for (const char* days : {"", ":23456"}) {
         const auto session = std::string("1800-1700") + days;
         CHECK_EQ_MS(pine_time_close(sunday, "D", "", "", "D", NY, session), monday);
-        CHECK_EQ_MS(pine_time_close(monday, "D", "", "", "D", NY, session), monday);
+        // expectation corrected: monday -> tuesday, because the hours open again at 18:00 on that date. This
+        // is the value of 1.16.0.
+        CHECK_EQ_MS(pine_time_close(monday, "D", "", "", "D", NY, session), tuesday);
     }
+    const auto close = utc_ms(2025, 6, 9, 20), day_part = utc_ms(2025, 6, 9, 5, 45);
+    CHECK_EQ_MS(pine_time_close(close, "D", "", "", "D", NY, "0930-1600"), close);
+    // A night that stands apart from the day opens at 15:00.
+    CHECK_EQ_MS(pine_time_close(day_part, "D", "", "", "D", "Asia/Taipei", "1500-0500,0845-1345"), day_part);
 }
 
 int main() {

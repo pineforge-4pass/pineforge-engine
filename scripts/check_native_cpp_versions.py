@@ -228,6 +228,11 @@ BAR_VIEW_READS = {
         'const auto told = args.bars[args.n - 1].timestamp;',
     ),
     'src/source/pine_security_eval.cpp': (
+        # dated_bars and openings_beside: in front of the exchange's own bars and behind
+        # them a request goes on with the run's rows. The stamps in the file date its
+        # first and its last bar; no price, no close.
+        'return internal::tf_is_shorter_than_day(input_tf_) ? feed.rows() : feed.bars;',
+        'const auto opened = file.back().timestamp, stamp = feed.bars.back().timestamp;',
         # daily_interval: finds the requested symbol's daily bar whose close
         # follows a time and reads that bar's open, the trading day's bounds.
         'const auto* end = feed.close_ms + feed.close_count;',
@@ -310,8 +315,9 @@ BAR_VIEW_READS = {
         'const auto first_ms = chart_begin(native_calendar::parse_timeframe(state.spec->script_tf), retained_.bars);',
         'consumed_script_cursor_->next(retained_.bars[i]);',
         'auto first_ms = chart_begin(chart_tf, retained_.bars);',
-        # Without a list of all trading days the times of the rows show which nights open a joined bar early.
-        'detail::run_consumer(host).join_nights(retained_.bars.data(), retained_.bars.size());',
+        # Without a list of all trading days the times of the rows show which nights open a joined bar early, and
+        # which Saturday trades behind a day off. None is kept behind the calls.
+        'const auto& rows = retained_.bars;',
         # The list of all trading days says which rows open a joined bar. None is kept behind the call.
         'consumer.set_trading_days(host, host.symbol_calendar(), retained_.bars.data(), retained_.bars.size());',
         # A run with an end leaves out the rows behind its last chart bar.

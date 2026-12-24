@@ -23,7 +23,7 @@ using namespace pineforge;
 using Stamp = std::int64_t;
 
 constexpr Stamp minute = 60'000;
-// Thursday, 17 July 2031, 0:00 in Taipei, eight hours ahead of UTC.
+// Thursday, 17 July 2031, 0:00 in Asia/Taipei, eight hours ahead of UTC.
 constexpr Stamp thursday = (native_calendar::native_civil_days(2031, 7, 17) * 1440 - 480) * minute;
 constexpr int friday = 1440, saturday = 2 * 1440, monday = 4 * 1440;  // minutes behind that
 constexpr char by_day[] = "0845-1345E0845-1346", with_break[] = "1000-1200E1000-1205U1245-1500";

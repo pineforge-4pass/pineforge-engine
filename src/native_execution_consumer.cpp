@@ -4907,8 +4907,18 @@ std::int64_t NativeExecutionConsumer::listed_instant(
         const TimeframeAggregator& requested, std::int64_t stamp, std::int64_t seconds,
         const std::string& timezone, const std::string& session) const {
     using Days = internal::TradingCalendarScope;
+    // A row of a day or longer that is stamped at a close lies neither behind that close nor ahead of the next day.
+    // It goes by its stamp, on a short day and in front of a listed Saturday as on all others.
+    if (seconds >= kSecPerDay && internal::TradingPeriod::counting_instant(stamp, timezone, session) != stamp)
+        return stamp;
     if (requested.calendar_period() != CalendarPeriod::NONE) {
         if (const auto within = Days::instant_in_day(stamp, timezone, session); within != stamp) return within;
+        const bool finer = script_tf_.is_fixed() && seconds * 1000 < native_calendar::fixed_bucket_ms(script_tf_);
+        const auto chart = finer ? script_calendar_interval(stamp) : std::nullopt;
+        const auto from = chart ? chart->open_ms : stamp;
+        const auto length = chart ? (chart->next_period_open_ms - from) / 1000 : seconds;
+        const auto opens = Days::opens_inside(from, length, timezone, session);
+        if (opens && stamp < *opens) return *opens;
     }
     const auto close = Days::passed_close(stamp, timezone, session);
     return close && chart_bar_opening(stamp, seconds) < *close ? *close - 1 : stamp;
@@ -4986,6 +4996,31 @@ bool NativeExecutionConsumer::open_input_slot(
         calendar_, last_accepted_input_ ? &*last_accepted_input_ : nullptr, at, slot, calendar_memo_);
 }
 
+std::optional<native_calendar::PeriodBounds>
+NativeExecutionConsumer::counted_chart_bar(std::int64_t at) const {
+    if (!input_tf_.is_fixed()) return std::nullopt;
+    if (native_calendar::PeriodBounds bar; script_period_.source)
+        return script_period_.source->period_bounds(at, bar.open_ms, bar.next_open_ms) ? std::optional(bar)
+                                                                                      : std::nullopt;
+    const auto early = early_day_at(at);
+    return early ? std::optional(native_calendar::PeriodBounds{early->open_ms, early->next_period_open_ms})
+                 : std::nullopt;
+}
+
+bool NativeExecutionConsumer::open_with_chart_bar(
+        std::int64_t at, native_calendar::NativeInterval& cell) const {
+    if (!input_tf_.is_fixed() || (!script_period_.source && early_days_.empty())) return false;
+    // The first print of the forming input says it for all of them.
+    const bool formed = has_forming_ && cell.open_ms <= forming_.timestamp
+        && forming_.timestamp < cell.next_period_open_ms;
+    const auto bar = formed ? std::nullopt : counted_chart_bar(at);
+    const auto opens = formed ? forming_.timestamp : bar ? bar->open_ms : cell.open_ms;
+    // Live a bar that opens with trading on a day off is known behind its first input (label_live_bar).
+    if (opens <= cell.open_ms || opens > at) return false;
+    cell = native_calendar::opened_with_bar(cell, opens);
+    return true;
+}
+
 // A label ahead of its bar's calendar open is looked up as that open (day_label_origin). This instant
 // has an answer of its own, so the stretch around `at` ends beside it. A label behind the open, as that
 // of a week whose first days don't trade, ends nothing: every instant around it is itself.
@@ -5021,6 +5056,13 @@ NativeExecutionConsumer::input_interval_resolved(std::int64_t timestamp) const {
         answer = single_answer(timestamp, timestamp_partition(timestamp));
     if (!answer) return std::nullopt;
     if (open_input_slot(timestamp, answer->interval)) return answer->interval;
+    if (open_with_chart_bar(timestamp, answer->interval)) {
+        answer = single_answer(timestamp, answer->interval);
+    } else if (const auto bar = counted_chart_bar(timestamp)) {
+        // The cells in which this bar and the next one open aren't among those of a stretch.
+        if (answer->from_ms <= bar->open_ms) answer->from_ms = answer->interval.open_ms;
+        answer->through_ms = std::min(answer->through_ms, bar->next_open_ms - 1);
+    }
     const bool labelled = !day_labels_.empty();
     // The closed time in front of a row that has an interval of its own has the usual one.
     const bool parted = weeks_of_days && (active_bar_views_.trading_days || !early_days_.empty());
@@ -5051,11 +5093,13 @@ NativeExecutionConsumer::script_interval_resolved(std::int64_t timestamp) const 
     } else if (script_period_.source || alone || native_calendar::can_straddle(input_tf_, script_tf_)) {
         std::optional<native_calendar::NativeInterval> interval;
         if (script_period_.source) {
+            // A label can lie in the bar before its own, so its opening is asked. The count reads the stamps
+            // of days itself.
+            const auto asked = input_tf_.is_fixed() ? at : timestamp;
             native_calendar::PeriodBounds bounds;
-            if (script_period_.source->period_bounds(
-                    timestamp, bounds.open_ms, bounds.next_open_ms))
+            if (script_period_.source->period_bounds(asked, bounds.open_ms, bounds.next_open_ms))
                 interval = native_calendar::interval_containing(
-                    calendar_, script_tf_, input_tf_, timestamp, bounds, calendar_memo_);
+                    calendar_, script_tf_, input_tf_, asked, bounds, calendar_memo_);
             if (const auto close = interval ? native_calendar::left_out_close(
                     calendar_, bounds, active_bar_views_.trading_days) : std::nullopt)
                 interval->last_traded_close_ms = *close;
@@ -5268,7 +5312,12 @@ void NativeExecutionConsumer::set_trading_days(const NativeStrategyHost& host, c
                                                const Bar* bars, std::size_t n) {
     const auto* const symbol = listed_symbol();
     const bool weeks = native_calendar::weeks_or_months(script_tf_);
-    if (days.empty() || !symbol || !(weeks || native_calendar::joins_one_day(input_tf_, script_tf_))) return;
+    if (days.empty() || !symbol) return;
+    // Behind a history of the chart's own bars trades can make its days, and then a day on the list that begins
+    // with trading on a day off is one bar (early_input_at). An own bar stays with its date.
+    if (run_is_stream_ && native_calendar::single_days(input_tf_) && native_calendar::single_days(script_tf_)
+        && native_calendar::within_one_date(calendar_)) active_bar_views_.trading_days = &days;
+    if (!(weeks || native_calendar::joins_one_day(input_tf_, script_tf_))) return;
     auto found = native_calendar::early_days(calendar_, *symbol, input_tf_, script_tf_, bars, n,
                                              calendar_memo_, &days, true);
     // Days of the chart move only around a date that the hours leave out. Where a day on the list spans
@@ -5284,11 +5333,9 @@ void NativeExecutionConsumer::set_trading_days(const NativeStrategyHost& host, c
     prepare_day_labels(host, bars, static_cast<int>(n));
 }
 
-void NativeExecutionConsumer::join_nights(const Bar* bars, std::size_t n) {
-    const auto* const symbol = listed_symbol();
-    if (!symbol) return;
+void NativeExecutionConsumer::join_nights(const SymInfo& symbol, const Bar* bars, std::size_t n) {
     left_out_dates_ = true;
-    auto found = native_calendar::early_days(calendar_, *symbol, input_tf_, script_tf_, bars, n,
+    auto found = native_calendar::early_days(calendar_, symbol, input_tf_, script_tf_, bars, n,
                                              calendar_memo_, nullptr, true);
     if (found == early_days_) return;
     early_days_ = std::move(found);
@@ -13335,6 +13382,7 @@ bool NativeExecutionConsumer::begin_timeframe_subscriptions(
         windows.series_calendar->answers.hours = &calendar_;
         windows.series_calendar->answers.days = &engine.daily_stamp_calendar_;
         windows.series_calendar->answers.unit = calendar_period_for(spec.input_tf);
+        windows.series_calendar->answers.width_ms = native_calendar::fixed_bucket_ms(input_tf_);
         const auto bytes = requests_.instance_->policy.subscription_cache_bytes;
         const auto limit = windows.series.allowance<TimeframeSubscription>(
             bytes, spec.subscriptions.size());
@@ -13811,8 +13859,8 @@ bool NativeExecutionConsumer::feed_aggregated_subscription(
     // week or month (aggregate_request_input), and the next one that counts tells
     // whether these go on.
     if (next && in_days) {
-        internal::TradingCalendarScope hours(
-            nullptr, &engine.daily_stamp_calendar_, &symbol, nullptr, &calendar.answers, &print_at, &engine);
+        internal::TradingCalendarScope hours(nullptr, &engine.daily_stamp_calendar_, &symbol, nullptr,
+                                             &calendar.answers, &print_at, &engine, nullptr, &row_before);
         if (!series_on_chart_grid()) hours.keep_to_named_days();
         auto at = subscription.auxiliary ? subscription.auxiliary_cursor : static_cast<std::size_t>(index) + 1;
         const auto following = [&]() -> std::optional<std::int64_t> {
@@ -14148,7 +14196,8 @@ bool NativeExecutionConsumer::deliver_timeframe_bar(
         // Trading on a listed day off opens the bar with the next date that trades.
         if (subscription.tf.is_calendar())
             bounds = native_calendar::early_period(
-                calendar_, engine.syminfo_, subscription.tf, first_ms, calendar_memo_);
+                calendar_, engine.syminfo_, subscription.tf, first_ms, calendar_memo_,
+                native_calendar::fixed_bucket_ms(built_from));
     }
     auto interval = bounds
         ? native_calendar::interval_containing(
@@ -14487,6 +14536,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         if (realtime_labels && !admit_stream_interval(engine, bar, calendar_successor)) return false;
     }
     label_live_bar(bar.timestamp);
+    if (realtime_labels) (void)open_with_chart_bar(bar.timestamp, interval);
     native_calendar::NativeInterval script_slot;
     if (!read_script_interval(interval.open_ms, script_slot)) {
         processing_input_ = false;
@@ -16920,6 +16970,7 @@ bool NativeExecutionConsumer::preflight_ticks(NativeStrategyHost& engine, const 
         }
         (void)open_input_slot(tick.timestamp, *interval);
         if (const auto early = early_input_at(tick.timestamp)) interval = early;
+        (void)open_with_chart_bar(tick.timestamp, *interval);
         // A day that is its own input can end with its trading, and a shorter bar with the close of a
         // date's own hours. Its later prints are in no bar.
         const bool ended = last_accepted_input_ && interval->open_ms == last_accepted_input_->open_ms
@@ -17089,7 +17140,8 @@ bool NativeExecutionConsumer::finalize_elapsed_input(NativeStrategyHost& engine,
     // there, the quiet time of that day is in none.
     const auto* const listed = script_tf_.is_calendar() && !script_period_.source ? listed_symbol() : nullptr;
     const auto in_a_bar = [&](int64_t ms) {
-        const auto next = listed ? native_calendar::early_chart_bar(calendar_, *listed, script_tf_, ms, calendar_memo_)
+        const auto next = listed ? native_calendar::early_chart_bar(calendar_, *listed, script_tf_, ms, calendar_memo_,
+                                                                    nullptr, native_calendar::fixed_bucket_ms(input_tf_))
                                  : std::nullopt;
         const auto chart = next ? script_interval_at(ms) : std::nullopt;
         return !chart || chart->next_period_open_ms >= next->next_open_ms;
@@ -17132,6 +17184,15 @@ bool NativeExecutionConsumer::print_at(const void* engine, std::int64_t close, s
         static_cast<std::size_t>(run.subscription_input_n_), host.syminfo_, spec->closing_prints);
 }
 
+std::int64_t NativeExecutionConsumer::row_before(const void* engine, std::int64_t ms) {
+    const auto& run = bound(*static_cast<const NativeStrategyHost*>(engine));
+    const auto* const rows = run.subscription_input_bars_;
+    if (!rows || !run.input_tf_.is_fixed()) return ms - 1;
+    const auto* const next = std::lower_bound(rows, rows + run.subscription_input_n_, ms,
+        [](const Bar& bar, std::int64_t at) { return bar.timestamp < at; });
+    return next == rows ? std::numeric_limits<std::int64_t>::min() : next[-1].timestamp;
+}
+
 // A close, a break or a day off can end a chart's bar before its nominal end. The next input,
 // which would complete it otherwise, can then lie a night or a weekend away. Quiet time makes no
 // bar, so the bar's own last input can lie long before the time told.
@@ -17140,15 +17201,24 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
     // A late input lasts as long as every other one. Its chart bar has been calculated.
     if (forms_late()) return true;
     const auto slot = has_forming_ ? input_interval_resolved(last_print_time_ms_) : std::nullopt;
-    const auto bar = script_.has_data ? std::optional(script_.interval)
+    auto bar = script_.has_data ? std::optional(script_.interval)
         : slot ? script_calendar_interval(slot->open_ms) : std::nullopt;
     if (!bar || (!ends_run && print_due(engine, bar->open_ms, told))) return true;
-    // On a date that the hours leave out, such as a Saturday that trades all the same, they don't
-    // say when its trading is over. It goes on until the next date.
+    bar = native_calendar::ended_by_list(calendar_, *bar, active_bar_views_.trading_days);
+    // On a date that the hours leave out, such as a Saturday that trades all the same, trading is over
+    // where they close on any other date. What opens behind that close goes on until the next date.
     const auto last = slot ? last_print_time_ms_ : last_accepted_input_ ? last_accepted_input_->open_ms : bar->open_ms;
-    const auto date = last > bar->last_traded_close_ms && told < bar->next_period_open_ms
-        ? native_calendar::session_day_at(calendar_, last, calendar_memo_) : std::nullopt;
-    if (date && date->spans.empty() && told < date->next_origin_ms) return true;
+    if (last >= bar->last_traded_close_ms && told < bar->next_period_open_ms) {
+        const auto close = native_calendar::close_on_any_day(calendar_, last, bar->open_ms, bar->next_period_open_ms,
+                                                             calendar_memo_);
+        if (close && last < *close) {
+            if (told < *close) return true;
+            bar->last_traded_close_ms = *close;
+        } else if (last > bar->last_traded_close_ms) {
+            const auto date = native_calendar::session_day_at(calendar_, last, calendar_memo_);
+            if (date && date->spans.empty() && told < date->next_origin_ms) return true;
+        }
+    }
     // A closing print can be all that a chart's bar gets.
     const bool print_alone = script_.has_data && spec_ptr()->closing_prints
         && native_calendar::trading_ends_at(calendar_, engine.syminfo_, bar->open_ms, calendar_memo_);
@@ -17258,10 +17328,26 @@ bool NativeExecutionConsumer::in_evening_off(const SymInfo& symbol, std::int64_t
         && internal::TradingCalendarScope::in_traded_evening(*inside_ms(), at, symbol);
 }
 
+// Ahead of a live trade at `at`. Trades can make the chart's days themselves, and such a day goes on from
+// trading on a day off up to the next date that trades. The first trade on a Saturday shows that this date is
+// that one. The bar ends with it then, as it does behind whole rows (label_live_bar). With a night in front of
+// the day it goes on.
+void NativeExecutionConsumer::end_forming_day(std::int64_t at) {
+    if (!has_forming_ || !left_out_dates_ || early_days_.empty()
+        || pairing_.pairing != native_calendar::TimeframePairing::Passthrough
+        || !native_calendar::within_one_date(calendar_)) return;
+    const auto* const symbol = listed_symbol();
+    const auto day = early_day_at(at);
+    if (!symbol || !day || day->open_ms != forming_.timestamp) return;
+    if (native_calendar::note_early_day(calendar_, *symbol, input_tf_, script_tf_, at, early_days_, calendar_memo_,
+                                        active_bar_views_.trading_days, last_print_time_ms_)) clock_.clear();
+}
+
 bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const TradeTick& tick) {
     processing_input_ = true;
     select_input_mode(InputMode::ObservedTicks);
     if (tick.timestamp < decision_floor_ms_) told_ms_ = tick.timestamp;
+    end_forming_day(tick.timestamp);
     // A print at a D bar's moved label is its bar's, as the script interval
     // below reads it (day_label_origin).
     auto interval = native_calendar::interval_containing(
@@ -17279,7 +17365,10 @@ bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const Tra
         processing_input_ = false;
         return false;
     }
-    if (!beside) label_live_bar(tick.timestamp);
+    if (!beside) {
+        label_live_bar(tick.timestamp);
+        (void)open_with_chart_bar(tick.timestamp, *interval);
+    }
     // A script bar that its own last input never sealed is calculated before
     // this print opens the next one, in the confirmed path's order
     // (consume_confirmed_input): the point below is built after that
@@ -17580,6 +17669,7 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
                 if (forming_interval) {
                     (void)open_input_slot(forming_.timestamp, *forming_interval);
                     if (const auto early = early_input_at(forming_.timestamp)) forming_interval = early;
+                    (void)open_with_chart_bar(forming_.timestamp, *forming_interval);
                     if (!finalize_observed_tick_slot(engine, *forming_interval,
                                                      NativeCompletionKind::PartialFinalized)) {
                         return false;
@@ -20348,6 +20438,7 @@ ScriptBucketCursor::ScriptBucketCursor(const NativeRunSpec& spec,
     own->calendar = native_calendar::parse_session(session_, timezone_, native_calendar::as_written);
     if (own->calendar) own->kept.hours = &*own->calendar;
     own->kept.days = own->trading_days;
+    if (input) own->kept.width_ms = native_calendar::fixed_bucket_ms(*input);
     own_hours_ = std::move(own);
 }
 

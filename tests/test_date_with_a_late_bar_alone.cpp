@@ -18,19 +18,28 @@
 // chart bar ends ahead of its own opening. So
 // - a request shorter than the chart shows the last row of each chart bar;
 // - a requested week with lookahead shows no price of a later week, on the chart and inside of another
-//   request.
-// It is the same whether a request is written in the script or made while that runs. The dates and the
-// prices are made up.
+//   request;
+// - a requested day shows no price of a later date, also where the exchange stamps its days at midnight UTC.
+//   That is 19:00 of the evening before in New York, so the bar of such an hour alone has the next day's stamp.
+// It is the same whether a request is written in the script or made while that runs, whether or not the run
+// is told the regular hours, and with a list of all trading days, which names that date, too. The dates and
+// the prices are made up.
 
 namespace {
 using namespace pineforge;
 using Stamp = std::int64_t;
 
-// Four weeks from Monday, the 5th of May 2031. The market trades from 06:00 to 18:00, with the regular
-// hours from 09:00 to 15:00.
-constexpr int dates = 28, opens = 6, regular_opens = 9, closes = 18;
-constexpr Stamp at(int date, int hour) {
-    return ((native_calendar::native_civil_days(2031, 5, 5) + date) * 24 + hour) * 3'600'000;
+// Four weeks from a Monday of 2031. In January New York is five hours behind UTC, in which the times count.
+struct Market {
+    const char *zone, *hours, *regular;
+    int month, monday;
+    int opens, regular_opens, closes;
+};
+constexpr Market markets[]{{"UTC", "0600-1800", "0900-1500", 5, 5, 6, 9, 18},
+                           {"America/New_York", "0400-2000", "1000-1600", 1, 6, 9, 15, 25}};
+constexpr int dates = 28;
+constexpr Stamp at(const Market& market, int date, int hour) {
+    return ((native_calendar::native_civil_days(2031, market.month, market.monday) + date) * 24 + hour) * 3'600'000;
 }
 // A Wednesday, a Friday and the Monday behind it have only their last hour.
 constexpr bool late_alone(int date) { return date == 2 || date == 11 || date == 14; }
@@ -39,16 +48,17 @@ struct Data {
     std::vector<Bar> rows, official;
     std::vector<int> dates;  // of each row
 };
-Data data(int stamped) {
+Data data(const Market& market, int stamped) {
     Data all;
     for (int date = 0; date < dates; ++date) {
         if (date % 7 > 4) continue;
-        for (int hour = late_alone(date) ? closes - 1 : opens; hour < closes; ++hour) {
+        for (int hour = late_alone(date) ? market.closes - 1 : market.opens; hour < market.closes; ++hour) {
             const double price = 100 + static_cast<double>(all.rows.size());
-            all.rows.push_back({price, price, price, price, 1, at(date, hour)});
+            all.rows.push_back({price, price, price, price, 1, at(market, date, hour)});
             all.dates.push_back(date);
         }
-        if (!late_alone(date)) all.official.push_back({500, 600, 400, 500.0 + date, 1000, at(date, stamped)});
+        if (!late_alone(date))
+            all.official.push_back({500, 600, 400, 500.0 + date, 1000, at(market, date, stamped)});
     }
     return all;
 }
@@ -59,9 +69,10 @@ struct Asked {
     const char* timeframe;
     bool ahead;
 };
-enum Request : std::size_t { shorter, whole_week, inner_week, requests };
+enum Request : std::size_t { shorter, whole_week, one_day, inner_week, requests };
 constexpr Asked asked[requests]{{"\"120\"", "120", false},
                                 {"\"W\" with lookahead", "W", true},
+                                {"\"D\"", "D", false},
                                 {"\"W\" with lookahead inside of a \"120\"", "W", true}};
 using AllShown = std::array<double, requests>;
 
@@ -122,21 +133,29 @@ int date_of(const Data& all, double close) {
     return close < 100 ? -1 : all.dates.at(static_cast<std::size_t>(close) - 100);
 }
 
-// `days` is the length of a chart bar. The exchange's bars are stamped at this hour of their dates.
-bool check(const char* timeframe, int days, int stamped) {
-    const auto all = data(stamped);
+// `days` is the length of a chart bar. The exchange's bars are stamped at this hour of their dates. The run
+// can be `told` the regular hours, and it can have a list of all trading days.
+bool check(const Market& market, const char* timeframe, int days, int stamped, bool told, bool listed) {
+    const auto all = data(market, stamped);
     std::vector<std::size_t> last;  // the last row of each chart bar
-    for (std::size_t i = 0; i < all.rows.size(); ++i)
-        if (i + 1 == all.rows.size() || all.dates[i + 1] / days != all.dates[i] / days) last.push_back(i);
+    std::vector<std::pair<Stamp, Stamp>> list;
+    for (std::size_t i = 0; i < all.rows.size(); ++i) {
+        const int date = all.dates[i];
+        if (i + 1 == all.rows.size() || all.dates[i + 1] / days != date / days) last.push_back(i);
+        if (i == 0 || all.dates[i - 1] != date)
+            list.emplace_back(at(market, date, market.opens), at(market, date, market.closes));
+    }
 
-    const auto name = std::string("on a chart of ") + timeframe + ", the exchange's bars stamped at "
-        + std::to_string(stamped) + ":00";
+    const auto name = std::string(market.zone) + ", on a chart of " + timeframe + ", the exchange's bars stamped at "
+        + std::to_string(stamped) + ":00 UTC" + (told ? "" : ", the regular hours not told")
+        + (listed ? ", all trading days listed" : "");
     Chart chart;
-    chart.set_syminfo_timezone("UTC");
-    chart.set_syminfo_session("0600-1800");
+    chart.set_syminfo_timezone(market.zone);
+    chart.set_syminfo_session(market.hours);
     const bool ready = chart.set_syminfo_string("session_kind", "extended")
-        && chart.set_syminfo_string("extended_hours", "0600-1800")
-        && chart.set_syminfo_string("regular_hours", "0900-1500")
+        && chart.set_syminfo_string("extended_hours", market.hours)
+        && (!told || chart.set_syminfo_string("regular_hours", market.regular))
+        && (!listed || chart.set_symbol_calendar(list))
         && chart.set_native_security_feed("D", all.official.data(), static_cast<int>(all.official.size()));
     if (ready) chart.run(all.rows.data(), static_cast<int>(all.rows.size()), "60", timeframe);
     if (!ready || chart.last_run_status() != 0 || !chart.last_error().empty() || chart.shown[0].size() != last.size()) {
@@ -158,10 +177,10 @@ bool check(const char* timeframe, int days, int stamped) {
             if (shown[shorter] != all.rows[row].close)
                 fail(shorter) << "the price " << all.rows[row].close << " of its last row, got " << shown[shorter]
                               << '\n';
-            for (const auto request : {whole_week, inner_week}) {
-                const int got = date_of(all, shown[request]);
-                if (got < 0 || got > sunday)
-                    fail(request) << "a price from before the date " << sunday + 1 << ", got " << shown[request]
+            for (const auto request : {whole_week, one_day, inner_week}) {
+                const int got = date_of(all, shown[request]), until = request == one_day ? date : sunday;
+                if (got < 0 || got > until)
+                    fail(request) << "a price from before the date " << until + 1 << ", got " << shown[request]
                                   << " of the date " << got << '\n';
             }
         }
@@ -172,9 +191,15 @@ bool check(const char* timeframe, int days, int stamped) {
 
 int main() {
     bool ok = true;
-    for (const int stamped : {0, regular_opens}) {
-        ok &= check("1D", 1, stamped);
-        ok &= check("1W", 7, stamped);
+    for (const auto& market : markets) {
+        for (const bool told : {true, false}) {
+            for (const bool listed : {false, true}) {
+                for (const int stamped : {0, market.regular_opens}) {
+                    ok &= check(market, "1D", 1, stamped, told, listed);
+                    ok &= check(market, "1W", 7, stamped, told, listed);
+                }
+            }
+        }
     }
     return ok ? 0 : 1;
 }

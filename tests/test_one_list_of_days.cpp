@@ -142,6 +142,21 @@ const std::vector<Market> markets{
          {at(16, 1445), -1, "", 0, at(17, 900)},
          {at(17, 1230), 0, "", 1, at(17, 1115)},
      }},
+    // Saturday, the 19th, trades with Friday's evening ahead of it, and Monday opens on its own evening. The
+    // hours name no days and leave the Saturday out by themselves.
+    {"a Saturday behind its night", "1700-0100,0900-1500", "60", 60,
+     {{at(17, 1700), at(18, 0)}, {at(18, 900), at(18, 1400)}, {at(18, 1700), at(19, 0)},
+      {at(19, 900), at(19, 1400)}, {at(19, 1700), at(20, 0)}, {at(21, 900), at(21, 1400)}},
+     {}, {{19, "1700-0100,0900-1500"}},
+     {{at(17, 1700), at(18, 1500)}, {at(18, 1700), at(19, 1500)}, {at(19, 1700), at(21, 1500)},
+      {at(21, 1700), at(22, 1500)}},
+     {
+         {at(19, 0), -1, "", 0, at(19, 900)},
+         {at(18, 2300), -2, "", 0, at(19, 900)},
+         {at(19, 1100), 0, "", 1, at(19, 1000)},
+         {at(19, 1100), 0, "120", 1, at(19, 900)},
+         {at(18, 2300), -2, "D", -2, at(21, 1700)},
+     }},
 };
 
 class Reader final : public source::PineStrategyHost {

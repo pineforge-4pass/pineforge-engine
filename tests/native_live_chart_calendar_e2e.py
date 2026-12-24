@@ -453,6 +453,20 @@ def prove_weekend_bars(root, runner, library):
     equal(reports[0], reports[1], "weekly close with Sunday in the feed")
     equal(reports[0], reports[2], "weekly close with Friday in the warmup")
 
+    # Friday the 17th, listed as off, opens the next week's bar, and a Saturday behind it goes on with that.
+    traded = [daily(day) for day in (6, 7, 8, 9, 10, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24)]
+    traded[10].update(h=110, c=109)
+    whole = [dict(daily(6), v=5000), dict(daily(13), v=4000), dict(daily(17), h=110, v=7000)]
+    reports = []
+    for input_tf, history, live in (("W", whole[:1], whole[1:]), ("D", traded[:6], traded[6:])):
+        ledger = target / f"day-off-{input_tf}.sqlite"
+        write_csv(warmup, history)
+        write_events(feed, [*(dict(type="bar", bar=bar) for bar in live), dict(type="time", ts=daily(27)["ts_open"])])
+        checked(base + ["--syminfo", "session_holidays=20250117", "--input-tf", input_tf, "--ledger", ledger])
+        reports.append(checked([runner, "report", "--ledger", ledger])["report"])
+    assert reports[0]["input_bars_processed"] == len(whole), reports[0]["input_bars_processed"]
+    equal(reports[0], reports[1], "weekly bar that a day off opens, with a Saturday behind it")
+
     # Sunday can follow Friday without a Saturday. It cannot replace Friday.
     write_csv(warmup, days[:-2])
     write_events(feed, [dict(type="bar", bar=days[-1])])
@@ -484,7 +498,7 @@ def prove_weekend_close(root, runner, library):
         assert metrics["source_timestamp_ms"] == closing, (timeframe, closing, metrics)
 
 
-def prove_parts_of_listed_days(root, runner, oracle, library):
+def prove_parts_of_listed_days(root, runner, oracle, library, saturday=()):
     # A chart bar that is cut out of 15-minute bars ends with the last one that the listed days
     # leave in it, not with the next day's first: the reports are those of whole chart bars, at the
     # short day's end and at the feed's. The 14th ends at 12:00 and the 15th has no bars. The 17th is
@@ -495,19 +509,22 @@ def prove_parts_of_listed_days(root, runner, oracle, library):
     # make the days behind a history of daily bars.
     # expectation corrected: on the daily chart a bar for the 17th and one for the 20th -> one bar of
     # both, because docs/pages/timeframes.md gives trading on a date that is off to the next trading date.
+    # With a `saturday` that trades, which no list has, that next date is the 18th. In front of it the 17th
+    # trades to its usual close: a live run asks for the bars that a weekday lacks before a weekend's.
     config = dict(symbol="TEST:EXAMPLE", timezone="America/New_York", chart_timezone="UTC", session="0930-1600",
                   inputs=[], overrides=[])
     lists = [["session_corrections", "20250114=0930-1200"], ["session_holidays", "20250115"],
              ["session_holidays", "20250117"]]
     parts = []
-    for day, quarters in ((13, range(26)), (14, range(10)), (16, range(26)), (17, [*range(4), *range(8, 12)]),
-                          (20, range(26)), (21, range(26))):
+    for day, quarters in ((13, range(26)), (14, range(10)), (16, range(26)),
+                          (17, [*range(4), *range(8, 26 if saturday else 12)]),
+                          *saturday, (20, range(26)), (21, range(26))):
         opening = datetime(2025, 1, day, 9, 30, tzinfo=ZoneInfo(config["timezone"]))
         parts.append([dict(ts_open=int((opening + index * timedelta(minutes=15)).timestamp() * 1000),
                            o=100 + index, h=102 + index, l=99 + index, c=101 + index, v=1000)
                       for index in quarters])
     for timeframe, width, trading_days in (("60", 4, parts),
-                                           ("D", 40, [*parts[:3], parts[3] + parts[4], parts[5]])):
+                                           ("D", 60, [*parts[:3], parts[3] + parts[4], *parts[5:]])):
         whole = [[dict(day[start], h=group[-1]["h"], c=group[-1]["c"], v=1000 * len(group))
                   for start in range(0, len(day), width) for group in [day[start:start + width]]]
                  for day in trading_days]
@@ -541,7 +558,7 @@ def prove_parts_of_listed_days(root, runner, oracle, library):
         equal(bars_and_trades(backtest), bars_and_trades(reports[2]), f"{timeframe} chart bars backtest/live")
         if timeframe != "D":
             continue
-        # The time is said at each day's close, also on the 17th. That bar goes on with the 20th.
+        # The time is said at each day's close, also on the 17th. That bar goes on with the next day.
         trades, sequence = [], 0
         for day in parts[3:]:
             for bar in day:
@@ -705,6 +722,7 @@ def main():
         prove_weekend_bars(root, args.runner, args.library)
         prove_weekend_close(root, args.runner, args.library)
         prove_parts_of_listed_days(root, args.runner, args.oracle, args.library)
+        prove_parts_of_listed_days(root / "saturday", args.runner, args.oracle, args.library, [(18, range(26))])
         prove_first_days(root, args.runner, args.library)
         prove_listed_days(root, args.runner, args.oracle, args.library)
         (root / "matrix.json").write_text(json.dumps(receipts, indent=2))

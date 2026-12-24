@@ -146,8 +146,11 @@ std::optional<Asked> run(const Request& request, int minutes) {
     const int read = request.reads == Reads::ended ? minutes : width;
     const int traded = closes - opens + (request.evenings ? night - dusk : 0);
     // A day, a week and a month have the official prices of the daily bars, on a daily chart the
-    // chart's own. One of these has a volume of one. Two days are put together from the bars.
-    const bool of_days = (request.daily || request.served) && request.timeframe[0] > '9';
+    // chart's own. One of these has a volume of one. Beside the exchange's daily bars two days are put
+    // together from the finer ones.
+    // expectation corrected: a volume of 720 and 3600 for two days on a daily chart -> 10, because they
+    // are made of the chart's own days now, as their close shows on TradingView (recorded).
+    const bool of_days = request.daily || (request.served && request.timeframe[0] > '9');
     const double volume = !request.periods ? 0 : weeks * 5 * (of_days ? 1 : traded / read);
     if (!taken || host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != chart.size()
         || host.periods != request.periods || host.volume != volume) {

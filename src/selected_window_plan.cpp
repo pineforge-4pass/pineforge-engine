@@ -237,8 +237,15 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
     if (!held) return false;
     input = *held;
     if (clock.periods) {
+        nc::PeriodBounds bar;
+        if (clock.input_tf.is_fixed() && clock.periods->period_bounds(timestamp, bar.open_ms, bar.next_open_ms)
+            && bar.open_ms <= timestamp)
+            input = nc::opened_with_bar(input, bar.open_ms);
         held = counted_bar(clock, memo, input.open_ms);
     } else {
+        const auto bar = clock.input_tf.is_fixed() ? nc::early_day(
+            clock.calendar, clock.script_tf, clock.input_tf, clock.early, timestamp, memo) : std::nullopt;
+        if (bar && bar->open_ms <= timestamp) input = nc::opened_with_bar(input, bar->open_ms);
         held = nc::early_day(clock.calendar, clock.script_tf, clock.input_tf, clock.early, input.open_ms, memo);
         if (!held) held = nc::chart_for_input(
             clock.calendar, clock.script_tf, clock.input_tf, input.open_ms, memo);
@@ -262,9 +269,31 @@ void learn_early_days(Clock& clock, const Bar* rows, std::size_t count) {
     hours.session = clock.calendar.literal();
     nc::SessionDayMemo memo;
     learn_own_hours(clock, memo);
-    clock.early = nc::early_days(clock.calendar, clock.symbol ? *clock.symbol : hours, clock.input_tf,
+    const SymInfo& told = clock.symbol ? *clock.symbol : hours;
+    internal::EarlyOpenings shown;
+    if (!clock.trading_days || clock.trading_days->empty())
+        internal::TradingCalendarScope::name_shown_dates(told, rows, count, shown);
+    clock.early = nc::early_days(clock.calendar, shown.dated ? *shown.dated : told, clock.input_tf,
                                  clock.script_tf, rows, count, memo, clock.trading_days, true);
 }
+
+// Where both evenings of a weekend are open, the rows of one weekend also speak for another, as for the run's
+// labels (first_day_labels). With the market's own days plan_listed_rows has these evenings in force.
+struct Weekends {
+    SymInfo hours;
+    internal::EarlyOpenings shown;
+    std::optional<internal::TradingCalendarScope> in_force;
+
+    Weekends(const Clock& clock, const Bar* rows, std::size_t count) {
+        if (!clock.tolerant || !nc::opens_both_evenings(clock.calendar)
+            || !nc::shows_evening(clock.calendar, clock.input_tf, clock.script_tf)) return;
+        hours.timezone = clock.calendar.timezone();
+        hours.session = clock.calendar.literal();
+        shown.evenings = true;
+        internal::TradingCalendarScope::find_early_openings(hours, rows, count, shown);
+        in_force.emplace(nullptr, nullptr, &hours, &shown);
+    }
+};
 
 // The time that a chart bar shows, by the first of its rows, as the consumer
 // labels it (first_day_labels). The evening that its rows show is for the run of a script.
@@ -655,10 +684,14 @@ SelectedPrimaryPlan plan_listed_rows(const Bar* rows, std::size_t count,
     openings.hours = &clock.calendar;
     openings.days = &days.trading_days;
     openings.unit = calendar_period_for(request.input_tf);
+    openings.width_ms = nc::fixed_bucket_ms(clock.input_tf);
     openings.evenings = nc::opens_both_evenings(clock.calendar)
         && internal::tf_is_shorter_than_day(request.input_tf);
-    internal::TradingCalendarScope::find_early_openings(days.symbol, rows, count, openings);
-    const internal::TradingCalendarScope in_force(nullptr, &days.trading_days, &days.symbol, &openings);
+    if (nc::within_one_date(clock.calendar))
+        internal::TradingCalendarScope::name_shown_dates(days.symbol, rows, count, openings);
+    const SymInfo& symbol = openings.dated ? *openings.dated : days.symbol;
+    internal::TradingCalendarScope::find_early_openings(symbol, rows, count, openings);
+    const internal::TradingCalendarScope in_force(nullptr, &days.trading_days, &symbol, &openings);
     learn_early_days(clock, rows, count);
     // Rows out of order are refused by the walk, which names them.
     if (days.chart_bars
@@ -836,6 +869,7 @@ SelectedPrimaryPlan plan_primary(const Bar* rows, std::size_t count, const Selec
         const auto dated = read_rows(clock, rows, count);
         if (days) return plan_listed(clock.read, count, request, clock);
         learn_early_days(clock, clock.read, count);
+        const Weekends evenings(clock, clock.read, count);
         return plan_rows(clock.read, count, request, clock);
     } catch (const std::bad_alloc&) {
         throw;

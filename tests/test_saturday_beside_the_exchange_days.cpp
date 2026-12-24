@@ -20,8 +20,7 @@
 // before the run or made during it, with lookahead or without, on a chart of an hour and on one of days,
 // also while the data end with the Saturday. A file that has a bar for the Saturday says the other thing:
 // the date is a day of its own, in the week and the month of its date. The same goes for a run that is told
-// of the date by the list of all trading days or by hours of its own. A request that is made during the run
-// can show the price of its last row in place of the exchange's. So there the row counts and not the price.
+// of the date by the list of all trading days or by hours of its own.
 //
 // On a chart of days a request for a day without lookahead "gives the chart's own bars" (the same page), one for
 // each of them. A run that nobody told has the Saturday in Monday's bar, and the file's two bars are one there,
@@ -186,15 +185,9 @@ bool check(const std::string& name, const std::vector<Bar>& rows, const std::vec
             ok = false;
             continue;
         }
-        for (std::size_t i = 0; i < count; ++i) {
-            // Made during the run a day on a chart of days is the chart bar itself, whatever the file says.
-            if (made && std::string(chart) == "1D" && std::string(requests[i].timeframe) == "D") continue;
+        for (std::size_t i = 0; i < count; ++i)
             for (const auto& bar : script.reads) {
-                double want = expected(requests[i], days, bar.first, bar.last), got = bar.values[i];
-                if (made) {
-                    want = std::fmod(want, 1000);  // the number of its last row
-                    got = std::fmod(got, 1000);
-                }
+                const double want = expected(requests[i], days, bar.first, bar.last), got = bar.values[i];
                 if (got == want || (std::isnan(got) && std::isnan(want))) continue;
                 ok = false;
                 std::cerr << "FAIL [" << scene << "] " << requests[i].timeframe
@@ -202,7 +195,6 @@ bool check(const std::string& name, const std::vector<Bar>& rows, const std::vec
                           << " to " << bar.last << ": expected " << want << ", got " << got << '\n';
                 break;
             }
-        }
         if (made || chart != std::string("1D")) continue;
         // The last chart bar can end behind the data. It shows no bar of its own then.
         for (std::size_t at = 0; at < script.reads.size(); ++at) {
@@ -279,5 +271,8 @@ int main() {
         // A stamp on Friday's evening doesn't tell yet whose bar it is. One at midnight has Monday's date.
         ok &= check("the data end with the Saturday", cut, begun, true, Nothing, chart);
     }
+    // On a chart of days it is Monday's, as the chart's own bar is, which holds the Saturday. That one isn't over
+    // here, so no chart bar has the Saturday's prices, and the week before shows none.
+    ok &= check("the data end with the Saturday", cut, begun, false, Nothing, "1D");
     return ok ? 0 : 1;
 }

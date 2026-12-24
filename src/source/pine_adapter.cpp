@@ -577,12 +577,15 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                     auto market = symbol;
                     market.timezone = timezone;
                     market.session = session;
-                    const auto opens = [&](std::size_t i) {
-                        const auto stamp = rows.timestamp(i);
-                        if (!ranged) return stamp;
+                    const auto name_of = [&](std::int64_t stamp) {
                         const auto named = std::lower_bound(chart_labels.begin(), chart_labels.end(), stamp,
                             [](const auto& entry, std::int64_t at) { return entry.second < at; });
-                        if (named == chart_labels.end() || named->second != stamp) return stamp;
+                        return named != chart_labels.end() && named->second == stamp ? &*named : nullptr;
+                    };
+                    const auto opens = [&](std::size_t i) {
+                        const auto stamp = rows.timestamp(i);
+                        const auto* const named = ranged ? name_of(stamp) : nullptr;
+                        if (!named) return stamp;
                         const auto period =
                             native_calendar::interval_containing(*cal, *chart, named->first, memo);
                         NativeExecutionConsumer::DayLabels joined;
@@ -593,12 +596,24 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                             NativeExecutionConsumer::merge_day_labels({*named}, {}, joined, &range),
                             named->first);
                     };
+                    // The next bar with input can be one that was not handed in. There the hours say where
+                    // this one is over.
+                    const auto is_over = [&](std::size_t i, std::int64_t at) {
+                        if (!cal || (chart->is_calendar() && !labelled)) return false;
+                        const auto stamp = rows.timestamp(i);
+                        const auto* const named = name_of(stamp);
+                        const auto open = named ? named->first : stamp;
+                        const auto period = native_calendar::interval_containing(*cal, *chart, open, memo);
+                        return period && period->open_ms == open && at >= period->next_period_open_ms;
+                    };
                     const auto* first = args.bars;
                     const auto* end = first + args.n;
                     for (std::size_t i = 0; i < rows.size() && opens(i) <= last; ++i) {
-                        first = std::lower_bound(first, end, cut(i),
+                        const auto from = cut(i);
+                        first = std::lower_bound(first, end, from,
                             [](const Bar& bar, std::int64_t t) { return bar.timestamp < t; });
-                        if (first == end || (i + 1 < rows.size() && first->timestamp >= cut(i + 1))) {
+                        if (first == end || (i + 1 < rows.size() && first->timestamp >= cut(i + 1))
+                            || (first->timestamp > from && is_over(i, first->timestamp))) {
                             chart_only.push_back(rows[i]);
                             chart_only.back().timestamp = opens(i);
                         }
@@ -727,7 +742,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
             shown, chart_only, [&](HistoryTickCoverage& row) {
                 if (!labels.empty() && row.chart_open_ms && !pine->recorded_chart_bar(*row.chart_open_ms))
                     row.chart_open_ms = NativeExecutionConsumer::chart_label(labels, *row.chart_open_ms);
-                // A bar behind the end of the run has no row. A gap before it goes with it.
+                // A bar behind the end of the run has no row.
                 const auto& first = row.available_from_ms;
                 if ((first ? row.chart_open_ms.value_or(*first) : row.chart_end_ms.value_or(end_ms)) > end_ms)
                     return;

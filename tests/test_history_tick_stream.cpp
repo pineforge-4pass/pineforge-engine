@@ -110,14 +110,19 @@ void the_start_ends_inside_a_bar() {
     CHECK(live.seen.open == 107 && live.seen.high == 116 && live.seen.low == 105 && live.seen.close == 109);
     CHECK(live.stream_end(false));
 
-    // Without its second minute the first bar is refused, in a run over history and at the start of a live one.
-    auto gap = bars;
-    gap.erase(gap.begin() + 1);
-    Script backtest(true), refused(true);
-    backtest.run(gap.data(), 4, "1", "3", false);
-    CHECK(!refused.stream_begin(gap.data(), 4, "1", "3"));
-    CHECK(backtest.last_error().find("incomplete chart input") != std::string::npos);
-    CHECK(refused.last_error() == backtest.last_error());
+    // Without one of its minutes the first bar is made of the others, in a run over history and at the
+    // start of a live one.
+    Script whole(true);
+    CHECK(whole.stream_begin(bars.data(), 6, "1", "3"));
+    for (const int lost : {0, 1, 2}) {
+        auto gap = bars;
+        gap.erase(gap.begin() + lost);
+        Script backtest(true), started(true);
+        backtest.run(gap.data(), 5, "1", "3", false);
+        CHECK(started.stream_begin(gap.data(), 5, "1", "3"));
+        CHECK(backtest.last_error().empty() && backtest.calculations == 4 * 2);
+        CHECK(started.last_error().empty() && started.calculations == whole.calculations);
+    }
 }
 
 void ticks_are_back_over_history() {

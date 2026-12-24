@@ -2033,8 +2033,9 @@ protected:
     bool requests_wait_for_close() const;
     void apply_request_calendar(TimeframeAggregator&) const;
     // Sets each bar of the official feeds of a day or longer to the opening of the session
-    // that its stamp stands for, as the run's rows show it. Rows that last a day themselves
-    // leave the feeds as they were given. With `carry_on` a feed that ends before the rows do
+    // that its stamp stands for, as the run's rows show it. Beside rows of a day it has the
+    // stamp of the row of its date (stamped_as_rows). Longer rows leave the feeds as they were
+    // given. With `carry_on` a feed that ends before the rows do
     // goes on without bars, with the openings that these show behind it (openings_behind): the
     // days on file alone then make no week or month in which the rows go on. A program's own
     // series doesn't ask for that. It is made of the bars that the program gave.
@@ -2046,7 +2047,12 @@ protected:
         internal::PeriodStamps stamps;
         internal::TradeInstants trade_instants;
     };
-    NativePeriods native_feed_periods(std::size_t feed, const Bar* input_bars, int n_input) const;
+    // `evenings` are periods as well, for the weeks and the months that are made of these days.
+    NativePeriods native_feed_periods(std::size_t feed, const Bar* input_bars, int n_input,
+                                      const std::vector<int64_t>& evenings = {}) const;
+    // The first rows of the dates that trade behind their hours alone (TradingCalendarScope::evening_until),
+    // that a feed of days lacks, and that lie in another week or month than its bar before them.
+    std::vector<int64_t> evenings_beside_days(std::size_t feed, const Bar* input_bars, int n_input) const;
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
     void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);

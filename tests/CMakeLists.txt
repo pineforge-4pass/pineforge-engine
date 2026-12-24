@@ -7691,6 +7691,20 @@ if(TARGET test_joined_chart_inside_the_hours)
 endif()
 # --- lane joined-chart-inside-the-hours end ---
 
+# --- lane listed-day-takes-its-first-row begin ---
+# It plans its range by the C functions, which the engine's archive doesn't hold.
+if(TARGET test_listed_day_takes_its_first_row)
+    target_link_libraries(test_listed_day_takes_its_first_row PRIVATE pineforge_window_plan)
+endif()
+# --- lane listed-day-takes-its-first-row end ---
+
+# --- lane early-row-opens-its-chart-bar begin ---
+# It plans its range by the C functions, which the engine's archive doesn't hold.
+if(TARGET test_early_row_opens_its_chart_bar)
+    target_link_libraries(test_early_row_opens_its_chart_bar PRIVATE pineforge_window_plan)
+endif()
+# --- lane early-row-opens-its-chart-bar end ---
+
 # --- lane lower-tf-request-callers begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     if(CMAKE_BUILD_TYPE STREQUAL "Debug")
@@ -8997,6 +9011,12 @@ target_compile_options(test_result_file PRIVATE -Wall -Wextra -Wpedantic -Wconve
 target_compile_definitions(test_result_file PRIVATE
     PINEFORGE_RESULT_FILES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/result_file")
 # --- lane result-file end ---
+# --- lane cache-default-bounds begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    # The debug library reads every closed trade once more. The test's own flags don't tell which one it is.
+    target_compile_definitions(test_cache_default_bounds PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
+endif()
+# --- lane cache-default-bounds end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

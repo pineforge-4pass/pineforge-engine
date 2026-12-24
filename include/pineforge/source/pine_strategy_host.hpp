@@ -136,8 +136,9 @@ struct PineRuntimeSecurityCursor {
     std::string timeframe, chart_timeframe, timezone, session;
     bool lookahead_on = false, gaps_on = false, lower_array = false;
     bool heikinashi = false, ha_seeded = false;
-    // Every row of the run is coarser: na or an empty array, as for a
-    // registered request (PineSecurityEvalState::no_loaded_bars).
+    // Every row of the run is coarser. Without the exchange's own bars of this timeframe
+    // (PineStrategyHost::reads_file_alone) it is na or an empty array, as for a registered
+    // request (PineSecurityEvalState::no_loaded_bars).
     bool no_loaded_bars = false;
     bool series_selected_timeframe = false;
     double ha_open = 0, ha_close = 0, latest_close = na<double>(), previous_close = na<double>();
@@ -151,7 +152,8 @@ struct PineRuntimeSecurityCursor {
     std::int64_t slot_chart = std::numeric_limits<std::int64_t>::min();
     std::int64_t prior_input = std::numeric_limits<std::int64_t>::min();
     // The first of the run's rows that this request has not read yet
-    // (PineStrategyHost::read_request_periods, feed_historical_request).
+    // (PineStrategyHost::read_request_periods, feed_historical_request), or of
+    // the exchange's own bars (feed_from_file).
     std::size_t next_row = 0;
     // The opening of the first bar the request reads (PineStrategyHost::limit_security_bars).
     std::int64_t first_bar_ms = std::numeric_limits<std::int64_t>::min();
@@ -320,6 +322,7 @@ struct LateRequestBar {
     std::int64_t open = 0, close = 0;
     std::int64_t rows_end = 0;  // each of its rows opens before this
     bool goes_on = false;       // with a later day, as a week can that takes none of this day's late rows
+    bool own = false;           // it has late rows alone, and the last one of its day ends it
     bool takes(std::int64_t row_ms) const noexcept { return row_ms < rows_end; }
     // It opened before that close, which ends it, whatever comes for it later.
     bool ended_early() const noexcept { return close < rows_end; }
@@ -1254,12 +1257,20 @@ private:
     std::optional<Bar> own_chart_bar(std::int64_t open) const;
     // The unit of the bars in calendar_input, where they are a day or longer.
     CalendarPeriod row_unit() const;
+    // Whether these are days that are stamped at their own close (internal::days_end_at_stamps).
+    bool days_end_at_stamps() const;
     // The instant at which the week and the month of a bar are read. A bar that came as a day,
     // or as a longer one, has the ones of the session that its label stands for.
     std::int64_t dated_instant(std::int64_t bar_ms, const std::string& tz, const std::string& session) const;
     // The instant by which days are counted for such a bar. A day's bar that is stamped at the close of a day
     // counts for the session that opens next, although its own times are those of the day that ends there.
     std::int64_t counting_instant(std::int64_t bar_ms) const;
+    // A chart counts its bars from the usual opening. Where the list of all trading days opens the date later,
+    // inside this bar, the bar counts for that date and not for the day before it: from the listed opening on.
+    // Any other bar has its own time. The second one asks only for a chart bar of a day or longer that the run
+    // joins from shorter ones: a bar that came as a day tells its opening by its stamp.
+    std::int64_t listed_opening_in(std::int64_t bar_ms) const;
+    std::int64_t joined_day_instant(std::int64_t bar_ms) const;
     // The exchange's own daily bar at `bar_ms` can be that of a date which the hours leave out, as a Saturday
     // that trades to make up for a day off. With a night ahead of the day its stamp is Friday's evening, which
     // the hours count for Monday. The time of the next bar tells, since that one opens before the hours end
@@ -1438,18 +1449,42 @@ private:
     // days or longer can carry other stamps, those that they came with. A requested bar of such a
     // length shows the stamp of the chart bar that opens with it (chart_stamp), and the requests
     // inside of it count from its opening (calling_open_ms). The exchange has no bars of several days,
-    // so these show their opening (shown_time). So does a week or a month of which the exchange's file has
-    // the first day alone, as its last one, or none (begins_with_last_day_on_file).
+    // so these show their opening (shown_time), unless they are the chart's own bars (carries_stamps).
+    // So does a week or a month that goes on behind the exchange's last day (goes_on_behind_file).
     bool shows_chart_stamps(const std::string& timeframe) const;
+    bool carries_stamps(const std::string& timeframe) const;
     std::int64_t chart_stamp(const std::string& timeframe, std::int64_t open) const;
-    bool begins_with_last_day_on_file(const std::string& timeframe, std::int64_t open) const;
-    static std::int64_t shown_time(const std::string& timeframe, std::int64_t open, std::int64_t stamp);
+    bool goes_on_behind_file(const std::string& timeframe, std::int64_t open) const;
+    std::int64_t shown_time(const std::string& timeframe, std::int64_t open, std::int64_t stamp) const;
     std::int64_t opening_of_stamp(const std::string& timeframe, std::int64_t stamp) const;  // the way back
+    // Where a chart bar opens that can be stamped ahead of that. The usual hours tell it, but not of a Saturday
+    // that trades and comes first in a bar of several days: there its first row does.
+    std::int64_t opening_behind_stamp(const native_calendar::NativeInterval& chart) const;
     std::int64_t calling_open_ms(const internal::RequestedBar& calling) const;
     // Where the trading day opens that the usual hours open at `open`. With a night ahead of the day they
     // put that of a Monday on Friday's evening, and a market can trade it on Sunday's. The first row from
     // `open` on that lies in the hours, on whatever date, shows it: one on file or the one at `row_ms`.
-    std::int64_t opening_by_rows(std::int64_t open, std::optional<std::int64_t> row_ms = std::nullopt) const;
+    std::int64_t opening_by_rows(std::int64_t open, std::optional<std::int64_t> row_ms = std::nullopt,
+                                 bool read_by_script = false) const;
+    // The same, or none where no row tells it.
+    std::optional<std::int64_t> evening_on_file(std::int64_t open, std::optional<std::int64_t> row_ms,
+                                                bool read_by_script) const;
+    // The same as a script reads it. The exchange's own daily bar shows the evening, too, if it is stamped
+    // where that opens. And where no row shows this night, the market's other Mondays tell on which evening
+    // it trades. Another symbol's times stay. Worked out once for each opening.
+    std::int64_t opening_by_mondays(std::int64_t open) const;
+    // Whether the rows show that the market trades the nights of its Mondays on Friday's evening. None where
+    // they have no Monday's night. `ms` lies in the week before the nearest one that is asked for.
+    std::optional<bool> mondays_open_on_friday(std::int64_t ms) const;
+    // The last row that the run knows, or the bar at work, if that is later.
+    std::int64_t newest_row_ms() const;
+    // The opening of a day as a script reads it. Where no row has come that far, the run's list tells of a day
+    // off: the night in front of it opens the day behind it (night_over_days_off). So it is on a market whose
+    // rows show a Monday's night on Friday's evening. One that trades these on Sunday's evening has each night
+    // right in front of its date, and without any Monday's night the usual hours go on.
+    std::int64_t read_opening(std::int64_t open) const;
+    // The time of a requested bar as a script reads it.
+    std::int64_t read_stamp(const std::string& timeframe, std::int64_t stamp) const;
     void dispatch_pine_request(SecurityEvalState&, const Bar&, bool publication,
                                std::int64_t requested_slot, bool actual_complete);
     std::uint64_t request_caller_id(const RequestCallerKey&);
@@ -1643,6 +1678,7 @@ private:
         bool asked = false;
         std::optional<std::int64_t> usual_close_ms;  // by the usual hours
         std::optional<std::int64_t> shown_close_ms;  // where time_close shows it, within the day
+        std::optional<std::int64_t> listed_close_ms;  // of a day or longer, by the list of all trading days, or na
         std::optional<native_calendar::NativeInterval> interval;
         // Behind the chart's last bar of an earlier date: up to when its hours don't trade,
         // and that date. None in a day, before the first bar and on hours round the clock.
@@ -1770,17 +1806,47 @@ private:
     // The chart bar's step of the requests that take the chart's bars as they are
     // (RequestInputs::by_chart_bars). One that the run left out comes before it.
     void feed_chart_bar_rows();
+    // Up to where a request that isn't longer than the chart's bars reads the exchange's own bars of its timeframe
+    // on the chart bar that opens at `chart_open`: with lookahead those that open by then, else those that open
+    // before it. `chart_end` keeps the end of that chart bar for the next request.
+    std::int64_t reads_file_until(NativeSecurityFeed&, const std::string& timeframe, bool lookahead,
+                                  std::int64_t chart_open, const internal::TradingCalendarScope& trading_days,
+                                  std::optional<std::int64_t>& chart_end) const;
     // The requests whose rows are whole bars: official ones, or the chart's own.
     void publish_native_intrabar_requests(const Bar& chart);
     void feed_native_request_rows(SecurityEvalState&, PineSecurityEvalState&,
                                   const std::vector<Bar>&, int64_t boundary, bool inclusive);
-    // Goes on behind the last of them with the later days, weeks or months that open at `openings`
-    // (NativeSecurityFeed::behind). The run's own rows make these, for a request that is shorter than
-    // the chart's bars.
-    void feed_rows_behind_file(SecurityEvalState&, PineSecurityEvalState&,
-                               const std::vector<int64_t>& openings, int64_t boundary, bool inclusive);
-    // Whether a chart bar is later than every bar of a file of its own timeframe.
-    bool lies_behind(const Bar& chart, const std::vector<Bar>& file) const;
+    // Where such a file lacks a bar, a request that is shorter than the chart's bars has one of the rows
+    // (rows_beside_file) in its place.
+    void feed_file_and_rows(SecurityEvalState&, PineSecurityEvalState&, NativeSecurityFeed&,
+                            int64_t boundary, bool inclusive);
+    // The bars of a file with the stamps that tell their dates (TradingPeriod::file_instant). Beside rows of a
+    // day these are the file's own, whatever stamps the bars have taken from the rows.
+    const std::vector<Bar>& dated_bars(const NativeSecurityFeed&) const;
+    // Of days, weeks and months a file lacks those in front of its first bar and behind its last one:
+    // when they open. A session without a bar between two bars isn't missing. The bar before it lasts
+    // over it, as one of the exchange does over a holiday that it joins with the next day.
+    const std::vector<int64_t>& openings_beside(NativeSecurityFeed&) const;
+    // Within the day also those between two bars: the next one that comes by `boundary`, if there is one.
+    // The rows have to divide it, and `next_row` of the request goes on over them.
+    std::optional<Bar> bar_beside_file(PineSecurityEvalState&, const std::string& timeframe, NativeSecurityFeed&,
+                                       int64_t boundary, bool inclusive);
+    // Whether a file within the day has bars at this time of day at all. One of the regular hours has
+    // none of a chart's early and late bars, and these aren't missing.
+    bool opens_at(NativeSecurityFeed&, int64_t ms) const;
+    // Whether a file of the chart's own timeframe lacks a chart bar in the same sense.
+    bool lacks_chart_bar(NativeSecurityFeed&, const Bar& chart) const;
+    // The chart bar of a date that trades behind its hours alone, such as the evening of a Saturday or of a
+    // holiday, on a chart of days that the run joins from its rows. `on_file` is its bar among the exchange's
+    // own days, which can be stamped anywhere on that date, or null. Nothing for any other chart bar.
+    struct EveningBar {
+        native_calendar::NativeInterval bar;
+        const Bar* on_file;
+    };
+    std::optional<EveningBar> evening_bar(int64_t chart_open, const std::vector<Bar>& file) const;
+    // Where the file lacks that date, a requested day is the chart bar itself. With lookahead it stays the one
+    // before.
+    static constexpr bool reads_evening(bool lookahead) { return !lookahead; }
     // Whether the request took the bar. One before its first bar is left out.
     bool feed_whole_request_row(SecurityEvalState&, PineSecurityEvalState&, Bar);
     void publish_lower_tf_arrays();
@@ -1818,9 +1884,10 @@ private:
     std::int64_t slice_opening(const SecurityEvalState&, std::int64_t first_row_ms,
                                std::int64_t* until = nullptr) const;
     // Whether the requested bar that opens at `opening_ms` opens behind the chart bar that opens at
-    // `chart_open_ms`. That one keeps the requested bar before it then.
-    bool opens_behind_chart_bar(std::int64_t opening_ms, std::int64_t chart_open_ms,
-                                std::int64_t first_row_ms) const;
+    // `chart_open_ms`. That one keeps the requested bar before it then. So it does where the list opens a
+    // day inside of it and the first requested bar of that day goes on behind it.
+    bool opens_behind_chart_bar(const std::string& timeframe, std::int64_t opening_ms,
+                                std::int64_t chart_open_ms, std::int64_t first_row_ms) const;
     // The opening that a finer request takes for the chart bar that the run opens at `open_ms`.
     std::int64_t shown_chart_open(std::int64_t open_ms, std::int64_t first_row_ms) const;
     struct RowPeriods;  // what these and opens_later_period ask (pine_scheduler.cpp)
@@ -1836,29 +1903,41 @@ private:
     // input where the run's bars stop before it.
     std::optional<std::int64_t> chart_bar_end(std::int64_t chart_open) const;
     std::optional<std::int64_t> chart_bar_known_until(std::int64_t chart_open) const;
+    // The first of these on a date that opens inside a chart bar, by the list of all trading days or by the
+    // exchange's own bars, as far as they are in force. time_close() counts from that opening then and gives
+    // `close` for the bar at `ms`. The chart bars that the run joins from its rows count from the usual one.
+    // Nothing on any other date.
+    std::optional<std::int64_t> end_by_usual_opening(std::int64_t ms, std::int64_t close) const;
     // The end of a bar within a day that opens at `open`, where the hours say `close`. An
     // early or a late bar has no later close there: it lasts as long as its timeframe says,
     // but not beyond the next opening of the hours.
     std::int64_t end_of_bar(std::int64_t open, std::int64_t close, const std::string& timeframe) const;
     // Up to when a bar of `timeframe` that opens at `open` takes its rows. time_close() can show an
-    // earlier end inside a long listed day (shown_close), and for 1440 minutes one that lies a moment
-    // behind the day's close (part_close).
+    // earlier end inside a long listed day (shown_close) and behind an early close (shown_end), and for
+    // 1440 minutes one that lies a moment behind the day's close (part_close).
     std::int64_t own_close(std::int64_t open, const std::string& timeframe) const;
     // What time_close() shows for the bar of `timeframe`, shorter than a day, that holds `ms`, where the
     // hours say `close`. They have none, or an earlier one, for a bar outside of them and for one in a
-    // break: it shows the end by which the run goes there. The bar that is being read opens at `ms`.
+    // break: it shows the end by which the run goes there. Behind the early close of a listed day the bar
+    // shows the end that it has on a usual day. The bar that is being read opens at `ms`.
     std::int64_t shown_end(std::int64_t ms, std::int64_t close, const std::string& timeframe) const;
     // The end of the bar that asks for a request: that of a registered request, or the chart's.
     std::int64_t calling_bar_end() const;
     // Up to when the inputs of that bar open, and those of a chart bar that is over at `end`. The
     // chart bar that reaches the close of a date's own hours holds the inputs of its cell behind
     // that close, too, and any other that ends with a day those of the moment for which the hours
-    // go on (last_moment).
-    std::int64_t calling_inputs_end() const;
+    // go on (last_moment). `rows` is the timeframe of the rows that a request inside of the bar reads:
+    // over history they say it themselves (row_behind_calling_bar).
+    std::int64_t calling_inputs_end(const std::string* rows = nullptr) const;
+    // Over history the opening of the first row that a request inside of that bar doesn't read, if the bar
+    // has lookahead: the one behind the last row that the bar took, by the question that put it together, or
+    // the greatest time where the data end with it. None in a live run, for a bar that is made of no rows,
+    // and where a chart bar that still forms can go on with it.
+    std::optional<std::int64_t> row_behind_calling_bar(const std::string& rows) const;
     std::int64_t chart_inputs_end(std::int64_t end) const;
-    // Whether the requested bar in progress is over by then.
-    bool request_bar_ended(const TimeframeAggregator&, const std::string& timeframe,
-                           std::int64_t chart_open) const;
+    // Whether the requested bar in progress is over by then. One of days, weeks or months counts if asked for.
+    bool request_bar_ended(const TimeframeAggregator&, const std::string& timeframe, std::int64_t chart_open,
+                           bool calendar_too = false) const;
     // The same for a bar longer than the chart's and for one of days, weeks or months,
     // where the last row of the chart bar is missing.
     bool request_ends_without_row(const SecurityEvalState&, std::int64_t chart_open) const;
@@ -1891,33 +1970,43 @@ private:
     // ones follow on its grid, each over at the end of its hours. So do those of 15 minutes, and
     // shorter ones go with them. A bar of 30, 45 or 90 minutes, or of any other length within the
     // day, has only rows from before the close, and none follows. The same goes for a day, a week
-    // or a month on a chart within the day. Nothing for every other row, and for bars of the
-    // chart's own timeframe or of the rows' own.
+    // or a month that isn't made of whole chart bars. Nothing for every other row, and for bars of
+    // the chart's own timeframe or of the rows' own. Inside another request the bar of that one
+    // stands for the chart bar in all of this, as on a chart of its timeframe. Both shares had
+    // regular hours in one piece within one date. On an extended chart and on hours over midnight,
+    // with a break or with a night apart the close ends a bar of whole hours as well: no bar has the
+    // rows in the rest of its hours, and later ones have bars of their own (LateRequestBar::own).
+    // With lookahead (`ahead`) a bar of whole hours has every row of these on all hours.
     std::optional<LateRequestBar> late_request_bar(const TimeframeAggregator&, const std::string& timeframe,
-                                                   std::int64_t row_ms) const;
+                                                   std::int64_t row_ms, bool ahead = false) const;
     std::optional<LateRequestBar> late_request_bar(const std::string& timeframe, std::int64_t seconds,
-                                                   std::int64_t row_ms) const;
+                                                   std::int64_t row_ms, bool ahead = false) const;
+    // Whether a requested bar of days or longer is made of whole bars of a chart of days or longer,
+    // with all rows that these have. It is not where it, or a request around it, is finer than the
+    // bar that asks for it. None: the bar that asks itself.
+    bool made_of_chart_days(const std::string* requested = nullptr) const;
     // A bar of the timeframe `rows` can open before that close and go on behind it, as the chart's
     // own does. This is what a request takes of it whose bars have none of the rows from there: the
     // prices up to the close, where finer rows of the run tell them, else the whole bar.
     Bar up_to_early_close(const Bar& row, const std::string& rows, const TimeframeAggregator& requested,
                           const std::string& timeframe) const;
     // Both questions for all rows of a request, empty where none of them can lie there.
-    LateRequestRows late_request_rows(const TimeframeAggregator&, const std::string& timeframe) const;
+    LateRequestRows late_request_rows(const TimeframeAggregator&, const std::string& timeframe, bool ahead) const;
     // Whether the run can have such a row, and whether the next one of its history from `ms` on is one.
-    bool has_late_rows() const;
+    bool has_late_rows(bool by_hours = false) const;
     bool goes_on_from(std::int64_t ms) const;
     // The early close that a row lies behind, also one at that close itself. Nothing for the print
-    // there, which belongs to its day as at the usual one (TradingCalendarScope::closing_print). To a
-    // bar of whole hours it is a row like the others there, and that one asks with `print`.
-    std::optional<std::int64_t> passed_early_close(std::int64_t row_ms, bool print = false) const;
+    // there, which belongs to its day as at the usual one (TradingCalendarScope::closing_print), nor
+    // on an extended chart, whose days have every row. To a bar of whole hours these are rows like the
+    // others there, and that one asks with `by_hours`, here and in has_late_rows.
+    std::optional<std::int64_t> passed_early_close(std::int64_t row_ms, bool by_hours = false) const;
     // aggregate_request_input for the requests of a script. A row behind an early close goes by
     // late_request_bar. Over history the chart bar that reaches that close shows a bar of whole
     // hours with all of its rows, as recorded on TradingView: its last row brings the later ones
     // along, and they are passed over in their own turn. A live run doesn't know them. It gives
-    // the bar out at the close, and with each of them once more.
+    // the bar out at the close, and with each of them once more. `ahead`: a request with lookahead.
     AggregatedBar take_request_input(TimeframeAggregator&, const Bar& row, const std::string& input,
-                                     const std::string& target, std::optional<int64_t> next,
+                                     const std::string& target, bool ahead, std::optional<int64_t> next,
                                      std::optional<int64_t> caller_close, bool confirmed,
                                      const SessionDates& dates, const std::string& timezone,
                                      const std::string& session, bool open_is_held = false,
@@ -1936,6 +2025,10 @@ private:
     // behind_days_close takes for the bar that asks. With lookahead it is the chart bar's first row.
     bool waits_for_chart_bar(PineRuntimeSecurityCursor&, std::int64_t row_ms,
                              std::optional<std::int64_t> chart_open = std::nullopt) const;
+    // Whether the row is one of an evening alone (evening_bar) that the exchange's own days stamp behind the
+    // hours. A chart of weeks or months that the run joins from its rows is over with these hours, so a requested
+    // day of that date comes with the next chart bar.
+    bool evening_waits(const PineRuntimeSecurityCursor&, std::int64_t row_ms) const;
     // With lookahead a chart bar reads one bar of a finer request, the one that holds its opening. The
     // rows behind that bar wait, as feed_request_row holds back those of a registered request, and
     // where none holds the opening all rows do. `chart_stamp` names a chart bar beside a second feed.
@@ -1948,7 +2041,8 @@ private:
     // The first of them behind `row_ms`, none if there is no later one. Beside a feed a chart bar that
     // has no row there counts as one itself in a request that isn't finer (feed_chart_bar_without_rows).
     const Bar* known_row_behind(const std::string& input, const std::string& timeframe, std::int64_t row_ms) const;
-    // Whether the chart bar of the row at `row_ms` reaches `close` and doesn't hold the row at `next_ms`.
+    // Whether the bar that asks, with the row at `row_ms`, reaches `close` and doesn't hold the row at
+    // `next_ms`: the chart bar, or inside another request the bar of that one.
     bool chart_bar_ends_between(std::int64_t row_ms, std::int64_t next_ms, std::int64_t close,
                                 std::optional<std::int64_t> caller_close) const;
     // Recorded on TradingView, on a chart within the day with early and late bars: a requested
@@ -1957,17 +2051,42 @@ private:
     // request inside one of minutes is on a chart within the day, whatever the run's own chart is.
     // `asks` is the timeframe of the bar that asks for it. None: the one that asks now.
     bool takes_regular_hours(CalendarPeriod period, const std::string* asks = nullptr) const;
+    bool on_chart_within_day(const std::string* asks) const;
+    // A run that doesn't know them can have the exchange's own bars, stamped where they open and so behind
+    // the first rows of their day. The requested bar that holds `ms` then shows from this stamp on, or
+    // from `ms` on if that is later. None where the stamp is only a date, the opening itself or that of a
+    // later part of the hours, and where it lies between two sessions or on a date without trading before.
+    std::optional<std::int64_t> shown_by_stamp(CalendarPeriod period, std::int64_t ms,
+                                               const std::string* asks = nullptr) const;
+    // The same on any chart and in any run. On a chart of several days, of weeks or of months the last
+    // requested bar shows that isn't stamped behind the chart bar's own opening.
+    std::optional<std::int64_t> opened_by_stamp(CalendarPeriod period, std::int64_t ms) const;
+    std::optional<std::int64_t> inner_stamp(const NativeSecurityFeed& feed, std::size_t at) const;
+    // Where the requested bar counts as open from that opens at `opening`: at its stamp, if that lies
+    // behind `chart_open`, where the chart bar opens.
+    std::int64_t stamped_opening(const SecurityEvalState& state, std::int64_t opening,
+                                 std::int64_t chart_open) const;
+    bool shows_by_stamps() const;  // whether a bar on the run's own chart can do so
     // The opening that such a request shows for a bar that opens at `open` by the chart's hours.
     // With lookahead the bar shows from the first chart bar on that opens then or later.
     std::int64_t shown_opening(CalendarPeriod period, std::int64_t open, const std::string* asks = nullptr) const;
     // Up to when the inputs open that belong to such a bar of one or several days, from `open` to `end`,
     // for what is asked inside it. Its last date can have none of the regular hours, as a Saturday that
-    // trades and that they don't name. That one counts as a day, but has no input in the bar.
+    // trades and that they don't name. That one counts as a day, but has no input in the bar. A date that
+    // trades in the evening alone (TradingCalendarScope::holds_evening) ends with that.
     std::int64_t regular_days_end(std::int64_t open, std::int64_t end) const;
+    // Where the inputs end of several days with lookahead whose bar is over at `end`. The regular hours can
+    // name the last date, and all its rows lie beside them, as a late one alone. It has no input in the bar
+    // either, which shows ahead of it.
+    std::int64_t before_late_dates(std::int64_t end) const;
     // The same for a bar of weeks or months, whose `end` is the last close by the hours. A date behind it
-    // that these leave out, such as a Saturday, belongs to the bar as well if it trades. One that goes on
-    // into the next date belongs to the bar behind where dates_go_on(), and beside the exchange's own bar.
+    // that these leave out, such as a Saturday, belongs to the bar as well if it trades, also in the evening
+    // alone. One that goes on into the next date belongs to the bar behind where dates_go_on(), and beside
+    // the exchange's own bar. With lookahead no date of a later week or month does, also where the exchange's
+    // bars leave it out and so count its rows for this one.
     std::int64_t weeks_end(std::int64_t open, std::int64_t end) const;
+    // Whether the request whose bar runs now has lookahead, and so shows that bar ahead of its end.
+    bool calling_looks_ahead() const;
     // Whether a date that goes on into the next one (TradingPeriod::ExtraDay) counts for that one's week and
     // month in what runs now. On a chart of days, weeks or months it does, as the chart's own bar goes on. A
     // request inside another one is on a chart of that one's timeframe: a requested day goes on as well, and
@@ -2140,9 +2259,9 @@ private:
                                      std::optional<std::int64_t> published, std::int64_t stamp,
                                      const native_calendar::NativeInterval& chart,
                                      const std::function<void(const AggregatedBar&)>& publish);
-    // That chart bar, up to its last input (NativeExecutionConsumer::script_inputs). A list of all
-    // trading days can open a day off the grid of the usual hours, by which the run's calendar goes.
-    // The chart's own bars count from there, so each of them opens at its stamp.
+    // That chart bar, up to its last input (NativeExecutionConsumer::script_inputs). The chart's own
+    // bars can lie off the grid of the usual hours, by which the run's calendar goes: as they come, or
+    // on a day that a list of all trading days opens at another time. Each of them opens at its stamp.
     std::optional<native_calendar::NativeInterval> chart_bar_inputs(std::int64_t stamp) const;
     // The installed official bars of a timeframe, or null.
     const std::vector<Bar>* official_bars(const std::string& timeframe) const;
@@ -2174,6 +2293,25 @@ private:
     // The exchange's own bars say how far each day, week or month goes, for a request known only
     // during the run as for the others (prepare_native_security_feeds).
     void install_official_periods(PineRuntimeSecurityCursor&) const;
+    // And a bar that the rows of such a request have made takes the prices of the exchange's own one, or for
+    // a week or a month without any those of its days (substitute_native_security_bar). In the chart's own
+    // timeframe those count that open in the chart bar (publish_native_intrabar_requests).
+    void take_official_prices(const PineRuntimeSecurityCursor&, Bar& bar) const;
+    // On a chart of days beside a finer second feed, a finished bar of several days has the prices of the
+    // chart's own days, as a week and a month have them. Recorded on TradingView.
+    void take_chart_days(const SecurityEvalState&, Bar& bar) const;
+    // Whether such a request of the chart's own timeframe reads this chart bar beside a file within the day: one
+    // that is in the file or that it lacks (lacks_chart_bar), but no other one, such as a late bar beside a file
+    // of the regular hours. There `chart` becomes the last bar of the file, if the request hasn't read that yet.
+    bool reads_beside_file(const PineRuntimeSecurityCursor&, Bar& chart);
+    // The exchange's own bars from before the run's first row come first.
+    void feed_earlier_official_bars(PineRuntimeSecurityCursor&, const PineRuntimeSecurityCursor::Delivery&);
+    // Whether such bars of its very timeframe are all that a request known only during the run has: every row of
+    // the run is longer. Then it reads them as a registered one does (reads_file_until), for the chart bar that
+    // the input at `input_ms` begins. A chart bar without any input (`own_bar`) opens there itself.
+    bool reads_file_alone(const PineRuntimeSecurityCursor&) const;
+    void feed_from_file(PineRuntimeSecurityCursor&, std::int64_t input_ms, bool own_bar,
+                        const std::function<void()>& begin_chart, const PineRuntimeSecurityCursor::Delivery&);
     // All that a request known only during the run has from its timeframe and from the run.
     // `rows` is the timeframe of the rows that it groups; without it each row is one of its bars.
     void bind_runtime_security_cursor(PineRuntimeSecurityCursor&, const std::string* rows) const;
@@ -2257,6 +2395,9 @@ private:
     // The bars that a request of this timeframe is put together from: the chart's own where it
     // takes them whole (takes_whole_chart_bars), else those of request_chart().
     RequestChart request_chart(const std::string& timeframe) const;
+    // The rows that make the bars which a file of the exchange lacks: those of a second feed if the run
+    // has one, as for every other request.
+    RequestChart rows_beside_file() const;
     // The chart's bars over history where they were handed in beside a finer input. One that is
     // missing there is made from its inputs, as the run makes it.
     PineScheduler::InputView chart_bar_rows() const;
@@ -2300,6 +2441,8 @@ private:
     void clear_aux_security_chart_ranges();
     void prepare_aux_security_chart_ranges(const Bar*, int, const std::string&);
     std::int64_t aux_security_last_period_ms(std::int64_t open) const;
+    // The end of the chart bar that opens at `open`, by which its rows end a requested bar.
+    std::optional<std::int64_t> aux_security_close_ms(std::int64_t open) const;
     std::optional<std::int64_t> aux_security_calling_close_ms() const;
     void feed_aux_history(const ::pineforge::detail::AuxBars& bars, int64_t first_chart_open);
     void feed_aux_security_for_chart_bar(int);
@@ -2973,22 +3116,24 @@ private:
     bool hours_end_requests() const { return lists_trading_days() || !data_end_days() || days_meet(); }
     // `keep`: the caller asks on every bar, so the answers are kept for it.
     internal::EarlyOpenings* early_openings(bool keep = false) const;
-    // The symbol as a scope lends it: with the dates that the chart's own daily bars show.
+    // The symbol as a scope lends it: with the dates that only its bars show.
     const SymInfo& dated_symbol(const internal::EarlyOpenings* openings) const noexcept {
         return openings && openings->dated ? *openings->dated : syminfo_;
     }
-    // Whether these show one, such as a Saturday that trades (EarlyOpenings::bars_of).
+    // Whether these show one, such as a Saturday that trades (EarlyOpenings::bars_of). On other charts
+    // than one of days that takes a listed day off.
     bool shows_left_out_dates() const {
-        if (foreign_context_ || script_tf_seconds_ != 86'400) return false;
+        if (foreign_context_ || (script_tf_seconds_ != 86'400 && syminfo_.session_holidays.empty())) return false;
         const auto* const openings = early_openings();
         return openings && openings->dated;
     }
     internal::TradingCalendarScope scoped_trading_days(bool keep = false) const;
     // Whether the row that holds `ms` is the print at the close `close` of a day, for the
     // PineStrategyHost `host` (TradingCalendarScope::AskPrint). History tells it by its rows
-    // (TradingCalendarScope::has_print). In a live run nobody knows yet what follows on the newest
-    // day, so the rows before it answer by the same rule. A print can also still have to come: the
-    // feed has announced them, or it ended the day before with one.
+    // (TradingCalendarScope::has_print), or where the chart's own bars have none at that time by
+    // those of a feed beside them. In a live run nobody knows yet what follows on the newest day,
+    // so the rows before it answer by the same rule. A print can also still have to come: the feed
+    // has announced them, or it ended the day before with one.
     static bool print_at(const void* host, std::int64_t close, std::int64_t ms);
     // The instant that the bar of `host` with this stamp stands for (TradingCalendarScope::AskInstant).
     // It can open behind the stamp, but not ahead of it.
@@ -3029,6 +3174,10 @@ private:
     // call that wrote its hours itself skips one.
     bool shows_text_period(std::int64_t ms, const std::string& tf, const std::string& session,
                            const std::string& tz) const;
+    // Whether a call of time() or time_close() asks for a day, a week, a month or several of them by the chart's
+    // own hours, in a calculation of the chart over history. Then one window of the hours has one answer.
+    bool asks_for_window_time(const std::string& tf, const std::string& session, const std::string& tz,
+                              const std::string& sym_tz, const std::string& sym_session) const;
     // Whether time() without such hours reads the symbol's own days at `ms`.
     bool reads_own_days(std::int64_t ms, const std::string& session, const std::string& tz) const;
     // The opening or the close of the N-day period `steps` periods on from the

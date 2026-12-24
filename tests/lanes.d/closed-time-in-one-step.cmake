@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_closed_time_in_one_step)
+pineforge_add_unit_test(test_closed_time_in_one_step)

@@ -1,6 +1,7 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -18,9 +19,14 @@
 // that of the earlier bar's week.
 // "Trading on a day that is off counts for the next trading day" (docs/pages/timeframes.md). So a Friday
 // that the run lists as off, and that trades all the same, opens the next week.
+// The night in front of such a Friday does so, too, also where the data end ahead of it and no row shows it:
+// "it opens on the trading date before its own, so behind a day off on the last one that traded" (the same
+// page). The file can go on behind that night then, with stamps that carry only the date.
 // On a chart of days a week and a month end with their last trading day. The file shows which one that
 // is. Behind the file only later rows could, and they come after the bar that asks. There the usual
 // hours say it.
+// So does time_close("D") with bars_back = -1 on the chart's last bar. With a night apart the next bar comes
+// on Friday's evening, which trades for Monday: that day closes on Monday, and none does on the Saturday.
 // The markets and their dates are made up. (A live run takes no bars of the exchange.)
 
 namespace {
@@ -43,6 +49,7 @@ struct Row {
     bool days = false;  // a chart of days made of hourly rows, else one of hours
     Time off = 0;       // a Friday off
     bool told = false;  // the run lists it, and it trades all the same. Else it has no row
+    bool dates = false;  // the file stamps its days at midnight, else at their opening
 };
 constexpr Row rows[]{
     {"the day alone, the file ends with the chart", false, on(2, 26), on(2, 26)},
@@ -55,6 +62,9 @@ constexpr Row rows[]{
     {"the day alone, a listed Friday trades in its last bar", false, on(2, 22), on(2, 22), false, on(2, 19), true},
     {"a night apart, a listed Friday trades behind the file", true, on(2, 18), on(2, 22), false, on(2, 19), true},
     {"a night apart, a listed Friday trades in its last bar", true, on(2, 22), on(2, 22), false, on(2, 19), true},
+    {"a night apart, the data end ahead of a listed Friday", true, on(2, 18), on(2, 18), false, on(2, 19), true},
+    {"the same, the file ends a week before", true, on(2, 11), on(2, 18), false, on(2, 19), true},
+    {"the same, the file goes on behind it", true, on(2, 24), on(2, 18), false, on(2, 19), true, true},
     {"a chart of days, a Friday is off behind the file", false, on(2, 17), on(2, 22), true, on(2, 19)},
     {"a chart of days, a Friday is off in the file", false, on(2, 22), on(2, 22), true, on(2, 19)},
     {"a chart of days, the month's last Friday is off behind the file", false, on(2, 25), on(3, 1), true, on(2, 26)},
@@ -87,7 +97,7 @@ std::vector<Day> days_of(const Row& row) {
 }
 
 struct Look {
-    Time week, week_end, month_end, earlier_week_end, new_week;
+    Time week, week_end, month_end, earlier_week_end, next_day_end, new_week;
 };
 
 struct Reader final : source::PineStrategyHost {
@@ -101,6 +111,7 @@ struct Reader final : source::PineStrategyHost {
         };
         looks.push_back({pine_time(now, "W", "", "", chart, zone, hours), close("W"), close("M"),
                          pine_time_offset(now, 2, "W", "", "", 0, true),
+                         pine_time_offset(now, -1, "D", "", "", 0, true),
                          !looks.empty() && tf_change(before_, now, "W", zone, hours)});
         before_ = now;
     }
@@ -113,15 +124,17 @@ bool check(const Row& row) {
     const auto days = days_of(row);
     std::vector<Bar> input, file;
     std::vector<std::size_t> day_at;  // the trading day of each chart bar
-    for (std::size_t d = 0; days[d].date <= row.chart; ++d) {
+    for (std::size_t d = 0; days[d].date <= std::max(row.chart, row.file); ++d) {
         const double price = 100 + static_cast<double>(d);
         for (const auto& [from, until] : days[d].trades) {
+            if (days[d].date > row.chart) break;
             for (auto at = from; at < until; at += hour) {
                 input.push_back({price, price, price, price, 1, at});
                 if (!row.days || at == days[d].opens()) day_at.push_back(d);
             }
         }
-        if (days[d].date <= row.file) file.push_back({price, price, price, price, 1, days[d].opens()});
+        if (days[d].date > row.file) continue;
+        file.push_back({price, price, price, price, 1, row.dates ? days[d].date * day : days[d].opens()});
     }
 
     Reader reader;
@@ -175,6 +188,8 @@ bool check(const Row& row) {
             [&](Index i) { return end(day_at[i], month_of); });
     compare("time_close(\"W\") two bars back", [&](Index i) { return i < 2 ? 0 : looks[i].earlier_week_end; },
             [&](Index i) { return i < 2 ? 0 : end(day_at[i - 2], week_of); });
+    compare("time_close(\"D\") one bar ahead", [&](Index i) { return looks[i].next_day_end; },
+            [&](Index i) { return days[i + 1 < day_at.size() ? day_at[i + 1] : day_at[i] + 1].closes(); });
     compare("timeframe.change(\"W\")", [&](Index i) { return looks[i].new_week; },
             [&](Index i) -> Time { return i > 0 && opening(day_at[i], week_of) != opening(day_at[i - 1], week_of); });
     return ok;

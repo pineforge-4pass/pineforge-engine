@@ -273,7 +273,7 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
         run.script_tf.empty() ? run.input_tf : run.script_tf);
     for (const auto& one : own) {
         feed = plus(feed, heap_bytes(one.tf), heap_bytes(one.bars));
-        // A run of shorter rows can hold days, weeks and months twice (open_native_feeds).
+        // A run of rows of a day or shorter can hold days, weeks and months twice (open_native_feeds).
         if (calendar_period_for(one.tf) != CalendarPeriod::NONE) feed = plus(feed, heap_bytes(one.bars));
         if (chart && internal::native_feed_period(one.tf) == chart) chart_copy = false;
     }

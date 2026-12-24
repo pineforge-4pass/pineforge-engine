@@ -138,6 +138,9 @@ public:
     // successor at the end of warmup. The largest instant marks the end of a batch.
     static std::optional<std::int64_t> retained_open_after(
         const void* scheduler, std::size_t position) noexcept;
+    // The last row of the PineStrategyHost `host` before `ms`, or in a live run the first one of the same
+    // day (TradingCalendarScope::AskRow). A member of the host would hide a strategy's own function.
+    static std::int64_t row_before(const void* host, std::int64_t ms);
     // The open of the script bar published last, before the run's first none.
     std::optional<std::int64_t> last_published_script_open() const noexcept {
         if (last_published_script_open_ms_ == std::numeric_limits<std::int64_t>::min())

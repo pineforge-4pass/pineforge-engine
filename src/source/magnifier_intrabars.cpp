@@ -262,7 +262,7 @@ void visit_history_tick_window(
     if (any_day) any_day_memo.own_hours(*any_day, own_hours);
     beside_memo.own_hours(*usual, own_hours, true);
     const bool beside = beside_memo.has_own_hours();
-    // The hours and the run's lists, as a look for a missing bar reads them.
+    // The hours and the run's lists.
     SymInfo listed;
     listed.timezone = usual->timezone();
     listed.session = usual->literal();
@@ -283,7 +283,7 @@ void visit_history_tick_window(
         if (b && (b->last_traded_close_ms <= t || b->next_period_open_ms <= t)) b.reset();
         return b;
     };
-    // Whether trading ends at t. One more bar there, a closing print, counts if it is there, and is not due.
+    // Whether trading ends at t. One more bar there is a closing print.
     const auto closes_at = [](const cal::SessionCalendar& hours, std::int64_t t, cal::SessionDayMemo& days) {
         return t > std::numeric_limits<std::int64_t>::min() && cal::in_session(hours, t - 1, days)
             && !cal::in_session(hours, t, days);
@@ -294,10 +294,6 @@ void visit_history_tick_window(
         auto b = closes_at(hours, t, days) ? cal::chart_for_input(hours, *chart, *source, t, days) : std::nullopt;
         if (b) b->last_traded_close_ms = t + 1;
         return b;
-    };
-    // Whether a bar at t would lie beside a date's own hours: it counts if it is there, and is not due.
-    const auto beside_at = [&](std::int64_t t) {
-        return beside && !cal::in_session(*usual, t, usual_memo) && cal::in_session(*usual, t, beside_memo);
     };
     // The weekday mask controls which bars trade, not where the declared
     // legs open. Include the other leg even at a masked week's edge.
@@ -338,6 +334,14 @@ void visit_history_tick_window(
             row.required_points = row.actual_points = points_per_bar;
             row.path_kind = "chart OHLC only";
             continue;
+        }
+        // An early or a late bar lies in no hours. The run's chart has it all the same, in the cell
+        // that it has on the clock, and the magnifier has no smaller bar there.
+        const bool beside_hours = !b && chart->is_fixed();
+        if (beside_hours) {
+            b = cal::chart_for_input(*usual, *chart, *source, opens, usual_memo);
+            if (b && b->next_period_open_ms <= opens) b.reset();
+            if (b) b->last_traded_close_ms = b->next_period_open_ms;
         }
         if (!b) {
             auto& row = add(prototype);
@@ -395,20 +399,6 @@ void visit_history_tick_window(
                 : std::gcd(b->next_period_open_ms - b->open_ms, leg_clock);
             prototype.required_input_clock = clock_name(required_ms);
         }
-        // Not every time without a bar is a gap: one is due by the hours and by the run's lists.
-        const auto due = cal::schedule_at(*calendar, begin).all_day() && current
-                && current->chart_end_ms < begin
-            ? cal::missing_bar(*usual, listed, *chart, *current->chart_open_ms, begin, usual_memo)
-            : std::nullopt;
-        if (due) {
-            auto gap = prototype;
-            gap.chart_open_ms = due;
-            gap.chart_end_ms = begin;
-            gap.missing_from_ms = gap.chart_open_ms;
-            gap.missing_to_ms = begin;
-            gap.reason = "missing chart interval in history tick input";
-            add(gap);
-        }
         auto& row = add(prototype);
         const Bar* chart_first = first;
         auto row_end = end;
@@ -436,33 +426,13 @@ void visit_history_tick_window(
             row.available_to_ms = last + std::min(source_ms, row_end - last);
         }
         first = next;
-        if (!magnified) {
-            row.required_slots = row.actual_slots = 0;
-            row.required_points = row.actual_points = points_per_bar;
-            row.path_kind = "chart OHLC only";
-            if (source_ms < chart_ms && chart_ms % source_ms == 0) {
-                // An input is due for each bar of its timeframe that trades, and none in a pause of
-                // the hours. Where such a bar opens in a pause, the input has the time of that opening
-                // or of the first trade.
-                Intervals bars;
-                const Bar* p = chart_first;
-                for (auto t = b->open_ms; t < end;) {
-                    const auto due_bar = bars.containing(*calendar, *source, t, memo);
-                    const auto past = due_bar && due_bar->next_period_open_ms > t
-                        ? due_bar->next_period_open_ms : t + source_ms;
-                    const auto trades = due_bar ? due_bar->eligible_open_ms : t;
-                    if (p != next && (p->timestamp == t || p->timestamp == trades)) {
-                        ++p;
-                        // The time behind the close that counts for the last bar can have inputs of its own.
-                        while (p != next && p->timestamp < past && (p->timestamp - t) % source_ms == 0) ++p;
-                    } else if ((!due_bar || trades < due_bar->last_traded_close_ms) && !beside_at(t)) {
-                        missing(row, trades, std::min(past, end));
-                    }
-                    t = past;
-                }
-                if (p != next && p->timestamp == end && closes_at(*calendar, end, memo)) ++p;
-                if (row.missing_from_ms || p != next) row.reason = "incomplete chart input";
-            }
+        if (!magnified || beside_hours) {
+            // The inputs that are there make the chart bar, as in a run that calculates once a bar.
+            // A feed in the magnifier's own timeframe is walked as it is, also beside the hours.
+            const int walked = magnified && supplied ? static_cast<int>(next - chart_first) : 0;
+            row.required_slots = row.actual_slots = walked;
+            row.required_points = row.actual_points = points_per_bar * std::max(walked, 1);
+            row.path_kind = walked ? "retained lower" : "chart OHLC only";
             continue;
         }
         auto slot = cal::interval_containing(*calendar, *lower, begin, memo);

@@ -351,6 +351,18 @@ int main() {
     each_way({"an hour in a week with early bars", {"W"}, {"60"}, {"80 79", "160 159"}}, early);
     each_way({"the hours of a week with early bars", {"W"}, hours, week_hours}, early);
 
+    // Six hours a day, and on Saturday the rows 31 and 32, two hours in the evening alone. "Such an evening is
+    // that date's own trading" (docs/pages/mtf.md), so an hour in that day is one of them, also in a live run.
+    // By trades the last hour is still open when the day is read, and no hours say that the day ends with it.
+    Feed evening{bars_of(38, 60), "60", "0900-1500:23456"};
+    for (int k = 0; k < 38; ++k) {
+        const int hour = k < 30 ? k / 6 * 24 + 9 + k % 6 : k < 32 ? 5 * 24 + 18 + k - 30 : 7 * 24 + 9 + k - 32;
+        evening.rows[static_cast<std::size_t>(k)].timestamp = midnight + hour * 60 * minute;
+    }
+    for (const auto way : {Way::Batch, Way::Bars})
+        run({"an hour in a day that trades in the evening alone", {"D", true}, {"60"},
+             {"6 5", "12 11", "18 17", "24 23", "30 29", "32 31", "38 37"}}, evening, way);
+
     // A live run knows its first three rows from the start. From then on it shows what has
     // come of a bar with lookahead, and takes every trade. An array cannot change what it
     // holds, so it takes a row when the row is over.

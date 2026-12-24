@@ -240,7 +240,10 @@ int64_t source::PineStrategyHost::aux_security_last_period_ms(int64_t open) cons
 std::optional<int64_t> source::PineStrategyHost::aux_security_calling_close_ms() const {
     // The engine's own bar can stand at its close already: a chart bar gathered
     // from smaller ones calculates there.
-    const auto open = scheduler_.current_script_bar()->timestamp;
+    return aux_security_close_ms(scheduler_.current_script_bar()->timestamp);
+}
+
+std::optional<int64_t> source::PineStrategyHost::aux_security_close_ms(int64_t open) const {
     if (script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay)
         return open + script_tf_seconds_ * int64_t{1000};
     const CalendarPeriod chart_period = calendar_period_for(script_tf_);
@@ -415,7 +418,8 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
             const bool within_a_day = script_tf_seconds_ > 0 && script_tf_seconds_ < kSecPerDay;
             request.opening = slice_opening(state, first_ms, within_a_day ? &request.opening_until : nullptr);
         }
-        begin_request_slice(state, request.opening, calling_bar->timestamp);
+        begin_request_slice(state, stamped_opening(state, request.opening, calling_bar->timestamp),
+                            calling_bar->timestamp);
         request.site = &pine;
         // A site that the second feed serves takes that feed's bars only. One of whole
         // bars has had its own (publish_native_intrabar_requests), an array of the chart's
@@ -437,18 +441,18 @@ void source::PineStrategyHost::feed_aux_security_for_chart_bar(int chart_index) 
         if (i + 1 < aux_security_bars_.size()) next = aux_security_bars_.timestamp(i + 1);
         // A chart bar without finer bars gives its own candle, before any later finer bar.
         if (calling_bar_complete && idx + 1 < aux_security_chart_begin_.size()
-            && aux_security_chart_begin_[idx + 1] == missing) {
+            && aux_security_chart_begin_[idx + 1] == missing)
             if (const auto open = next_chart_open()) next = open;
-        }
-        for (std::size_t state_index = 0; state_index < security_eval_states_.size();
-             ++state_index) {
+        // Behind the last chart bar no input shows that a longer period is over. The hours tell it.
+        const bool last = calling_bar_complete && !next && !historical_tail_enabled();
+        for (std::size_t state_index = 0; state_index < security_eval_states_.size(); ++state_index) {
             auto& state = security_eval_states_[state_index];
             auto& request = request_inputs_[state_index];
             if (!request.served) continue;
-            // The calendar stands for the whole chart bar. After the first step
-            // most bars ask it nothing.
-            if (feed_settled_input(state, request, aux_bar, calling_bar_complete, next)) continue;
-            feed_request_row(state, aux_bar, calling_bar_complete, next, close);
+            const auto after = last && longer_timeframe(state.tf, script_tf_) ? next_chart_open() : next;
+            // The calendar stands for the whole chart bar. After the first step most bars ask it nothing.
+            if (feed_settled_input(state, request, aux_bar, calling_bar_complete, after)) continue;
+            feed_request_row(state, aux_bar, calling_bar_complete, after, close);
         }
     }
 

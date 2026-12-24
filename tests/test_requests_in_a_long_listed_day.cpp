@@ -21,7 +21,9 @@
 // there alone. That holds where the day off has one late row, where rows are missing around it, for a
 // request that the script makes while it runs, beside a second feed, beside the chart's own bars, and
 // in a live run, where the caller names the quiet time. A run can also be told the day off by its date,
-// without the list or beside it, and reads the same. The dates and the prices are made up.
+// without the list or beside it, and reads the same. The next date can be a Saturday, which the list alone
+// names: it keeps the usual hours, too, also where the list opens the day off with its late row. The dates
+// and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -36,11 +38,14 @@ constexpr Stamp at(int date, int time) {
     return ((native_calendar::native_civil_days(2030, 1, 7) + date) * 1440 + 300 + time) * minute;
 }
 
-// The rows of Thursday, which is off, and how many Wednesday lacks at its end.
+// The rows of the day off, how many the day before it lacks at its end, which date is off, Thursday or Friday,
+// and from when on it trades by the list.
 struct Case {
     const char* name;
-    std::vector<int> thursday;
+    std::vector<int> traded;
     int lacks = 0;
+    int off = 3;
+    int from = opens;
 };
 const std::vector<Case> cases{
     {"one late row", {955}},
@@ -49,16 +54,17 @@ const std::vector<Case> cases{
     {"a last hour without its last rows", {940}},
     {"one late row behind a day without its last row", {955}, 1},
     {"one late row behind a day without its last half hour", {955}, 6},
+    {"one late row on a Friday, ahead of a Saturday", {955}, 0, 4, 955},
 };
 
-// Every price counts the rows from Monday on. Friday is a usual day.
+// Every price counts the rows from Monday on. The date behind the day off is a usual day.
 std::vector<Bar> rows_of(const Case& test) {
     std::vector<Bar> rows;
-    for (int date = 0; date < 5; ++date) {
+    for (int date = 0; date <= test.off + 1; ++date) {
         std::vector<int> times;
-        for (int time = opens; time < closes - (date == 2 ? test.lacks * step : 0); time += step)
+        for (int time = opens; time < closes - (date == test.off - 1 ? test.lacks * step : 0); time += step)
             times.push_back(time);
-        for (const int time : date == 3 ? test.thursday : times) {
+        for (const int time : date == test.off ? test.traded : times) {
             const auto price = static_cast<double>(rows.size() + 1);
             rows.push_back({price, price, price, price, 1, at(date, time)});
         }
@@ -192,11 +198,12 @@ bool check(const Case& test, int width, Way way, Told told) {
                          << told_names[told] << ": ";
     };
     Host host;
-    const bool listed = told == ByItsDate
-        || host.set_symbol_calendar({{at(0, opens), at(0, closes)}, {at(1, opens), at(1, closes)},
-                                     {at(2, opens), at(2, closes)}, {at(3, opens), at(4, closes)},
-                                     {at(7, opens), at(7, closes)}});
-    const bool played = listed && (told == ByTheList || host.add_session_holiday(20300110))
+    SessionDates days;
+    for (int date = 0; date < test.off; ++date) days.emplace_back(at(date, opens), at(date, closes));
+    days.emplace_back(at(test.off, test.from), at(test.off + 1, closes));
+    days.emplace_back(at(7, opens), at(7, closes));
+    const bool listed = told == ByItsDate || host.set_symbol_calendar(days);
+    const bool played = listed && (told == ByTheList || host.add_session_holiday(20300107 + test.off))
         && play(host, way, rows, own, timeframe.c_str());
     if (!played || !host.last_error().empty() || host.reads.size() != chart.size()) {
         say("NOT COMPARED") << "expected " << chart.size() << " chart bars without an error, got "
@@ -229,7 +236,10 @@ int main() {
     for (const auto& test : cases)
         for (const int width : {60, 240})
             for (int way = Joined; way < ways; ++way)
-                for (int told = ByTheList; told < tellings; ++told)
+                for (int told = ByTheList; told < tellings; ++told) {
+                    // The date alone doesn't tell of the Saturday, and that one is played over history.
+                    if (test.off == 4 && (told == ByItsDate || way == Live)) continue;
                     ok &= check(test, width, static_cast<Way>(way), static_cast<Told>(told));
+                }
     return ok ? 0 : 1;
 }

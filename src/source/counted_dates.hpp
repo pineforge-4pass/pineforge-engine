@@ -1,9 +1,10 @@
 #pragma once
 
-// The periods of several days, weeks or months on a market that lists its
-// trading days. The list decides where it reaches, the ordinary count
-// (multi_day_periods.hpp) everywhere else. A run and the plan of a range
-// count by this one rule.
+// The periods of one or several days, of weeks or months on a market that
+// lists its trading days. The list decides where it reaches, the ordinary
+// count (multi_day_periods.hpp) everywhere else. That one goes on from the
+// list's last day, also inside the period in which the list ends. A run and
+// the plan of a range count by this one rule.
 
 #include "multi_day_periods.hpp"
 
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -62,6 +64,10 @@ public:
         next = opened(next);
         return true;
     }
+    std::optional<int64_t> traded_behind(int64_t stamp) const override {
+        [[maybe_unused]] const auto scope = market_.scope();
+        return ordinary_->traded_behind(stamp);
+    }
     bool note_live(int64_t ms) override { return market_.note_live(ms); }
     int64_t last_stamp() const override { return ordinary_->last_stamp(); }
     std::size_t stamps_held() const override { return ordinary_->stamps_held(); }
@@ -92,7 +98,7 @@ private:
         const auto early = Days::early_open(at, tz, session, Days::corrected_day(at, tz, session));
         return std::min(open, early.value_or(open));
     }
-    bool listed(int64_t ms, int64_t& open, int64_t& next) const {
+    bool listed(int64_t ms, int64_t& open, int64_t& next) {
         const SessionDates& dates = market_.trading_days();
         const native_calendar::SessionCalendar* hours = market_.hours();
         if (dates.empty() || !hours) return false;
@@ -103,16 +109,32 @@ private:
         if (!bounds) return false;
         const auto after = std::lower_bound(it, dates.end(), bounds->close,
             [](const auto& row, int64_t end) { return row.first < end; });
-        if (after == dates.end()) return false;
+        if (after != dates.end()) next = after->first;
+        else if (!next_by_hours(ms, *bounds, next)) return false;
         open = bounds->open;
-        next = after->first;
         return true;
+    }
+    // Behind the list's last day the hours open the next one, on a chart of single days. This last day can open
+    // with a night that the hours count for a day off behind it, and it holds that night all the same. Several
+    // days ask the list by themselves, and a week or a month goes on behind it. Asked once: the ordinary count
+    // starts anew for a time before the one that it was asked last.
+    bool next_by_hours(int64_t ms, const SessionPeriod& last_day, int64_t& next) {
+        if (tf_.unit() != native_calendar::TimeframeUnit::Day || tf_.count() != 1) return false;
+        constexpr auto never = std::numeric_limits<int64_t>::min();
+        if (behind_list_.first != last_day.close) {
+            int64_t open = 0;
+            const bool known = ordinary_->period_bounds(last_day.close - 1, open, next);
+            behind_list_ = {last_day.close, known ? next : never};
+        }
+        next = behind_list_.second;
+        return ms < next;
     }
     OwnedAllocator<CountedDates> allocation_;
     Market market_;
     native_calendar::Timeframe tf_;
     std::shared_ptr<Source> ordinary_;
     int64_t last_bar_;
+    std::pair<int64_t, int64_t> behind_list_{};  // the close of the list's last day, and the next opening
 };
 
 }  // namespace pineforge::source

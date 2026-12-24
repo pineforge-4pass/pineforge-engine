@@ -445,6 +445,12 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
                                                int64_t ms,
                                                SessionDayMemo& memo);
 
+// Where trading ends on the date that holds `ms` if the hours leave this date out, such as a Saturday that
+// trades: at the close that they have on any other date. A bar from `open` to `next_open` can end before
+// that. None on a date that they name or that has hours of its own, and where the bar lies outside them.
+std::optional<int64_t> close_on_any_day(const SessionCalendar& calendar, int64_t ms, int64_t open,
+                                        int64_t next_open, SessionDayMemo& memo);
+
 // Whether trading in a chart bar ends with `input`, the last one it gets.
 // `print` is the time of an input that is the bar's only one.
 inline bool trading_ends_with(const SessionCalendar& calendar, const NativeInterval& script,
@@ -455,6 +461,10 @@ inline bool trading_ends_with(const SessionCalendar& calendar, const NativeInter
     // last-traded close; a feed that merely stops mid-interval does not.
     if (script.last_traded_close_ms > script.eligible_open_ms)
         return input.last_traded_close_ms >= script.last_traded_close_ms;
+
+    // On a date that the hours leave out they give no input a close. It ends with its own slot there.
+    if (const auto close = close_on_any_day(calendar, input.open_ms, script.open_ms, script.next_period_open_ms, memo))
+        return std::max(input.last_traded_close_ms, input.next_period_open_ms) >= *close;
 
     // A closing print can open a bucket with no traded time. Only the
     // print at the final span end qualifies, not a break or a later label.
@@ -586,15 +596,17 @@ inline bool shows_evening(const SessionCalendar& calendar, const Timeframe& inpu
 int64_t evening_by_row(const SessionCalendar& calendar, int64_t open, int64_t first, SessionDayMemo& memo);
 // Trading on a day off that `symbol` lists belongs to the next date that trades. The
 // period of `tf` with that date, when trading at `ms` opens it early. None for any
-// other instant.
+// other instant. `width_ms` is the length of a row that opens at `ms`, or 0: only with it a
+// row that opens in a break of the hours can trade (TradingCalendarScope::early_open).
 std::optional<PeriodBounds> early_period(const SessionCalendar& calendar, const SymInfo& symbol,
-                                         const Timeframe& tf, int64_t ms, SessionDayMemo& memo);
+                                         const Timeframe& tf, int64_t ms, SessionDayMemo& memo,
+                                         int64_t width_ms = 0);
 // The same for a bar of the chart. One of several dates whose last ones are off ends as the
 // first of them opens. A list of all trading days, where there is one, says both, too: there a
 // day can begin in the bar before its own.
 std::optional<PeriodBounds> early_chart_bar(const SessionCalendar& calendar, const SymInfo& symbol,
                                             const Timeframe& chart, int64_t ms, SessionDayMemo& memo,
-                                            const SessionDates* trading_days = nullptr);
+                                            const SessionDates* trading_days = nullptr, int64_t width_ms = 0);
 // The bars of a chart that these inputs open so: when each one opens and when the next one
 // does, in order of time. Of several dates also those that end so, by the lists alone. With
 // `nights` also the held_nights, unless a list of all trading days names the day of each night.
@@ -602,6 +614,8 @@ std::optional<PeriodBounds> early_chart_bar(const SessionCalendar& calendar, con
 // as a Saturday, where the list, hours of its own or its rows say that it trades. With the night in
 // front of it that is a day of its own, and its week and its month hold it. Hours that name their
 // days let it go on into the next one, but not where a held night opens a later day right behind it.
+// On hours within one date it is a day of its own by the hours alone, and the list has it only where
+// trading on a day off, which counts for it, has opened that day.
 // The usual hours don't know when such a bar is over: `close` says so.
 struct EarlyDay {
     int64_t first = 0, second = 0;
@@ -624,8 +638,9 @@ EarlyDays held_nights(const SessionCalendar& calendar, const SymInfo& symbol, co
                       const Timeframe& chart, const Bar* bars, std::size_t count, SessionDayMemo& memo);
 // Adds the bar that trading at `ms` opens so. True where that changes the list. In a run whose list
 // has the dates that the hours leave out, a live row tells of them, too: `row_before` is the time of
-// the row before it. On a chart of days the first one behind the night ends the day with that date. A
-// week has been given out on Friday by then and stays as it is.
+// the row before it. On a chart of days the first one behind the night, or on hours within one date the
+// first one behind trading on a day off, ends the day with that date. A week has been given out on Friday
+// by then and stays as it is.
 bool note_early_day(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input,
                     const Timeframe& chart, int64_t ms, EarlyDays& days, SessionDayMemo& memo,
                     const SessionDates* trading_days = nullptr, std::optional<int64_t> row_before = std::nullopt);
@@ -645,6 +660,19 @@ std::optional<NativeInterval> row_beside_left_out(const SessionCalendar& calenda
 // of that date is over then.
 std::optional<int64_t> left_out_close(const SessionCalendar& calendar, const PeriodBounds& bounds,
                                       const SessionDates* trading_days);
+// A chart's bar with the end for which a live run waits. On hours within one date the last day that the list
+// has in it can go on behind the end by the hours, on a date that they leave out. Any other bar as it is.
+NativeInterval ended_by_list(const SessionCalendar& calendar, NativeInterval bar, const SessionDates* trading_days);
+// The cell of an input within the day, on a chart whose bars the trading dates count. By the list of all trading
+// days such a bar can open inside a cell of the usual hours, as an evening that trades alone does. The cell
+// began in the bar before. So the input opens with its own bar, at `bar_open`.
+inline NativeInterval opened_with_bar(NativeInterval cell, int64_t bar_open) {
+    if (cell.open_ms >= bar_open) return cell;
+    cell.open_ms = bar_open;
+    cell.eligible_open_ms = std::max(cell.eligible_open_ms, bar_open);
+    cell.last_traded_close_ms = std::max(cell.last_traded_close_ms, bar_open);
+    return cell;
+}
 // The one of them that holds `ms`, if one does. The days off behind the last trading of a
 // bar of several dates still count for it.
 std::optional<NativeInterval> early_day(const SessionCalendar& calendar, const Timeframe& chart,

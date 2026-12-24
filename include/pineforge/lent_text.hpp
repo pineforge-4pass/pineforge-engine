@@ -14,6 +14,8 @@ namespace pineforge {
 // std::string, and it turns into one by itself.
 //
 // It is good until the script's calculation ends. Trades come, change and leave between two of them.
+// A program that trades inside its own call keeps the text of an open trade only until that trade,
+// and that of a closed one until 256 more trades have closed.
 class LentText : public std::string_view {
     std::unique_ptr<char[]> own_; // null: the text lies with the engine
 

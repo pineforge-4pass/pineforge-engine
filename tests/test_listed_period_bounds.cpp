@@ -73,9 +73,12 @@ struct Tape {
     Stamp last;               // the bar with which every period ends,
     const char* open_period;  // but for this one, if any
     std::vector<Start> starts;
-    // Trading that counts for the day after a day off opens the next period. Only its
-    // own bars tell that it takes place. Before this first one a live run can't name the
-    // end of several days, of weeks and of months, so it is not compared there.
+    // Trading that counts for the day after a day off opens the next period. A live run
+    // knows that of the evening in front of that day: "it opens on the trading date before
+    // its own, so behind a day off on the last one that traded" (docs/pages/timeframes.md).
+    // Any other, and that of a next date with hours of its own, only the bars tell. Before
+    // this first one of them the end of several days, of weeks and of months is not
+    // compared.
     Stamp opened = 0;
 };
 
@@ -282,7 +285,16 @@ const std::vector<Tape> tapes{
      at(june(28), 1330), nullptr,
      {{"the week before", at(june(20), 1100)},
       {"the last day part", at(june(28), 1000)},
-      {"the evening", at(june(29), 1900)}}},
+      {"the evening", at(june(29), 1900)}},
+     at(june(29), 1500)},
+    // Monday's night, on the Friday before, tells the live run that this market trades it there.
+    {"Friday off, the evening before it trades", with_evening, thursday_120, {},
+     joined({{evening(june(15))}, days(with_evening, june(18), june(28)), {evening(june(28))},
+             days(with_evening, july(2), july(13))}),
+     at(june(28), 1330), nullptr,
+     {{"the week before", at(june(20), 1100)},
+      {"the last day part", at(june(28), 1000)},
+      {"the evening", at(june(28), 1900)}}},
     {"Friday's day part ends early", with_evening, friday_120, {{20010629, "1500-0500,0845-1200"}},
      joined({days(with_evening, june(18), june(28)),
              {evening(june(28)), {at(june(29), 845), at(june(29), 1145)}, evening(june(29))},

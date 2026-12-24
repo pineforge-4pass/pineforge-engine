@@ -199,8 +199,10 @@ public:
     // hours leave out is a day of its own, also on a chart of days (native_calendar::EarlyDay).
     void set_trading_days(const NativeStrategyHost& host, const SessionDates& days, const Bar* bars, std::size_t n);
     // Asked for there by a host without such a list whose requests count a night for the next day
-    // part that has rows. Its chart does the same then (native_calendar::held_nights).
-    void join_nights(const Bar* bars, std::size_t n);
+    // part that has rows. Its chart does the same then (native_calendar::held_nights). `symbol` can
+    // list more dates than the run was told: those that its rows alone show
+    // (TradingCalendarScope::name_shown_dates).
+    void join_nights(const SymInfo& symbol, const Bar* bars, std::size_t n);
     // That list, if a day on it begins in the chart's bar before its own. Else null.
     const SessionDates* days_across_bars() const noexcept {
         return active_bar_views_.days_across_bars ? active_bar_views_.trading_days : nullptr;
@@ -290,8 +292,6 @@ public:
     std::pair<const Bar*, std::size_t> rows_so_far() const noexcept;
     // How many rows of its history the run has left out there, because they lie outside the hours.
     std::size_t rows_left_out() const noexcept { return left_out_; }
-    // Whether its chart holds the trading in the hours alone (keep_rows_in_hours).
-    bool hours_alone() const noexcept { return hours_alone_; }
     // Read-only chart population over the admitted native intervals. Counts
     // lazy boundary seals and a final natural close or opted-in batch tail,
     // independently of the request-completion preview.
@@ -334,7 +334,8 @@ public:
                           bool on_listed_day = false) const;
     // The instant by which that list knows an input of `seconds` length. The chart bar that reaches
     // the close of a listed day can hold inputs behind it, and they count with the day's last
-    // instant. So does the print at a close for a requested day, week or month.
+    // instant. So does the print at a close for a requested day, week or month. The chart bar in
+    // which a listed day opens can hold inputs ahead of it, and for these they count with its opening.
     std::int64_t listed_instant(const TimeframeAggregator& requested, std::int64_t stamp, std::int64_t seconds,
                                 const std::string& timezone, const std::string& session) const;
     // Where the chart bar opens that holds such an input. One as long as the chart's bars is one
@@ -357,6 +358,9 @@ public:
     // series of the NativeStrategyHost `engine` (TradingCalendarScope::AskPrint). The inputs of a
     // batch tell it. A live run knows only whether its feed sends such prints.
     static bool print_at(const void* engine, std::int64_t close, std::int64_t ms);
+    // The last input before `ms`, for the same series (TradingCalendarScope::AskRow). A live run has none
+    // of its rows, and says that there is one right before.
+    static std::int64_t row_before(const void* engine, std::int64_t ms);
     // The interval of an input, before the run has accepted any.
     std::optional<native_calendar::NativeInterval> input_calendar_interval(
             std::int64_t stamp) const {
@@ -368,6 +372,12 @@ public:
         if (!native_calendar::in_extension(calendar_, ms, calendar_memo_)) return false;
         const auto input = native_calendar::interval_containing(calendar_, input_tf_, ms, calendar_memo_);
         return input && input->open_ms < ms;
+    }
+    // When the next input opens behind the one that holds `ms`: `usual`, by the usual hours alone, or before
+    // that where a date with hours of its own comes first.
+    std::int64_t next_opening(std::int64_t ms, std::int64_t usual) const {
+        const auto input = native_calendar::interval_containing(calendar_, input_tf_, ms, calendar_memo_);
+        return input && input->next_input_open_ms > ms ? std::min(input->next_input_open_ms, usual) : usual;
     }
     // `slot` is that of the row at `stamp`: the same, ended where the row itself ends.
     native_calendar::NativeInterval ended_with_row(const native_calendar::NativeInterval& slot,
@@ -2045,6 +2055,12 @@ private:
     // for an input or a print at `at`, opens on the evening that trades before a
     // Monday (native_calendar::open_with_input). True until that input is in.
     bool open_input_slot(std::int64_t at, native_calendar::NativeInterval& slot) const;
+    // The bar of a chart of days or longer that holds an input within the day at `at`, where the trading
+    // dates or the lists tell when it opens. Nothing on other charts and for the bars of the usual hours.
+    std::optional<native_calendar::PeriodBounds> counted_chart_bar(std::int64_t at) const;
+    // Such a bar can open inside `cell`, the one that the usual hours give an input or a print at `at`: the
+    // input opens with it then (native_calendar::opened_with_bar). True where that moves the opening.
+    bool open_with_chart_bar(std::int64_t at, native_calendar::NativeInterval& cell) const;
     // The chart's own bars or the installed daily feed date the script's D bars
     // (prepare_day_labels, native_execution_consumer.cpp): per bar a stamp
     // labels, the bar's calendar open and that stamp, ascending in both. A bar of
@@ -2091,6 +2107,7 @@ private:
     // The label of a live chart bar that the input at `input_ms` opens. Asked
     // before the first lookup of that bar, so its label never moves.
     void label_live_bar(std::int64_t input_ms);
+    void end_forming_day(std::int64_t at);
     std::int64_t calendar_open_for(std::int64_t label) const;
     // The instant a lookup by `timestamp` reads the calendar at: a label a
     // stamp moved before its bar's calendar open names that bar, so it reads

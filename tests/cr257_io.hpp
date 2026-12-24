@@ -94,6 +94,7 @@ public:
 struct SourceRun {
     Context context;
     Counters io;
+    Count trades = 0; // closed ones
 };
 
 SourceRun source_run(Count n);

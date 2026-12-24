@@ -1221,11 +1221,12 @@ so its trades, its requests and its report are those of a run on chart bars.
   if no finer bar can come in it after that time.
 - On a daily chart trading on a listed day off belongs to the next day that trades, as in
   a backtest. The strategy gets both as one bar, with the last finer bar of that next day.
-  Bars of a weekend between the two, which a feed can hold when the hours name no days,
-  end that bar in a live run. A backtest counts them into it.
+  A weekend day of which the feed has bars can be that next day, too.
 - A week or a month that ends with listed days off goes to the strategy with the last
   finer bar of its last day that trades. Trading on these days off opens the next week or
-  month, as in a backtest.
+  month, as in a backtest. Bars of a weekend day behind such a day off go on in that next
+  one. A backtest that joins its chart from finer bars counts both into the week or month
+  before.
 - With `--syminfo closing_prints=1` the last chart bar of a day waits for the closing
   print, one more finer bar stamped at the close itself, and holds it. A later bar or a
   `time` behind the close hands it over without one. If the setting is missing, such a

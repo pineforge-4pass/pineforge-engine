@@ -680,6 +680,22 @@ struct TradeLedger::State : Front {
     size_type cache_rows = TradeLedger::cache_rows_for_capacity(
         CacheCapacity{kDefaultLedgerCacheMaxBytes});
     mutable size_type cache_count = 0, cache_allocated_slots = 0;
+    // A run whose ledger nobody has given a size keeps the newest pages of rows, a few at first. Two
+    // older pages have room beside them. So a reader who passes by once needs no more, however far it
+    // goes, and only one who comes back makes the ledger keep more: see visit(). Each kept page has
+    // the place of its number in the table. The table goes round, but not while a row is at hand.
+    static constexpr size_type kFewPages = 3;
+    static constexpr size_type kMostPages = kDefaultLedgerCacheMaxBytes
+        / (kCachePageSlots * kLedgerEntryBytes + sizeof(CachePage));
+    static constexpr size_type kNowhere = std::numeric_limits<size_type>::max() - 1;
+    struct OldPage { CachePage rows; size_type page; };
+    bool cache_grows = false;
+    mutable size_type kept_pages = kFewPages;
+    // The one that somebody came to last stands first.
+    mutable std::array<OldPage, 2> old_pages{{{nullptr, kNowhere}, {nullptr, kNowhere}}};
+    mutable size_type visited = kNowhere; // the page that a reader came to last
+    mutable size_type crossings = 0, crossed_at = 0, lost = 0;
+    mutable size_type gone_first = kNowhere, gone_last = 0; // the older pages that had to go lie between these
     static constexpr size_type kCacheGenerationStep = 1024;
     mutable size_type cache_generation = kCacheGenerationStep;
     mutable size_type cache_failed_population = 0;
@@ -736,7 +752,7 @@ struct TradeLedger::State : Front {
     // Called after the number of rows changed: the mapping from rows to slots depends on whether
     // the ledger still fits the cache, so every flip drops the cached rows (a generation bump).
     void sync_cache_mode() {
-        const bool direct = end <= cache_rows;
+        const bool direct = grows() || end <= cache_rows;
         if (direct != cache_direct) {
             cache_direct = direct;
             invalidate_cache();
@@ -748,8 +764,28 @@ struct TradeLedger::State : Front {
     size_type cache_page_slots(size_type page_index) const {
         return std::min(kCachePageSlots, cache_rows - page_index * kCachePageSlots);
     }
+    // Where rows are given up the pages go with them, whoever set their number.
+    bool grows() const noexcept { return cache_grows && !retiring; }
+    size_type last_page() const noexcept { return (end - 1) / kCachePageSlots; }
+    bool keeps(size_type page) const noexcept { return last_page() - page < kept_pages; }
+    // From this page on all stay while one more page of rows is booked. The one before it goes then.
+    size_type first_safe_page() const noexcept {
+        const auto pages = last_page() + 2;
+        return pages > kept_pages ? pages - kept_pages : 0;
+    }
+    size_type place_of(size_type page) const noexcept { return cache_grows ? page % kMostPages : page; }
+    CachePage page_here(size_type page) const noexcept {
+        if (keeps(page)) return cache[place_of(page)];
+        for (const auto& old : old_pages)
+            if (old.rows && old.page == page) return old.rows;
+        return nullptr;
+    }
     [[gnu::always_inline]] CacheEntry* cache_entry(size_type global) const {
         if (!cache || cache_rows == 0) return nullptr;
+        if (grows()) {
+            const auto rows = page_here(global / kCachePageSlots);
+            return rows ? rows + global % kCachePageSlots : nullptr;
+        }
         const auto slot = cache_slot(global);
         const auto& page = cache[slot >> 8];
         return page ? &page[slot & (kCachePageSlots - 1)] : nullptr;
@@ -805,14 +841,53 @@ struct TradeLedger::State : Front {
         }
     }
     // Whether a row lies in the cache at its own number, and will while a page of further rows is
-    // booked: they all fit there one for one.
+    // booked: they all fit there one for one, and its page is one of those that stay.
     bool in_place(size_type global) const {
         if (retiring || end + kCachePageSlots > cache_rows) return false;
+        if (cache_grows && global / kCachePageSlots < first_safe_page()) return false;
         const auto* entry = cache_entry(global);
         return entry && current(*entry) && entry->global == global;
     }
+    // Keep so many of the newest pages from now on, as far as the default size goes.
+    void keep(size_type pages) const noexcept {
+        kept_pages = std::min(pages, kMostPages - old_pages.size());
+        crossings = lost = 0;
+        gone_first = kNowhere;
+        gone_last = 0;
+        for (auto& old : old_pages) {
+            if (!old.rows || !keeps(old.page)) continue;
+            if (auto& place = cache[place_of(old.page)]; !place) place = std::exchange(old.rows, nullptr);
+        }
+    }
+    // A reader comes to a row. What is kept is too little for it
+    // - when it goes from door to door where the pages had to go: it walks there once more, and all
+    //   pages from the first of them on are kept;
+    // - when readers cross the border of what stays again and again, or ask for pages that had to go
+    //   again and again: then twice as many are kept.
+    // Programs read the rows at hand without a word to the ledger. So it counts those who cross the
+    // border at the last row in front of it, and each number of rows once: that is one walk.
+    static constexpr size_type kOftenCrossed = 4, kOftenLost = 64;
+    [[gnu::always_inline]] void visit(size_type global) const noexcept {
+        if (!cache_grows || retiring) return;
+        const auto page = global / kCachePageSlots;
+        if (page != visited) enter(page);
+        if (global % kCachePageSlots == kCachePageSlots - 1 && page + 1 == first_safe_page()) cross();
+    }
+    [[gnu::noinline]] void enter(size_type page) const noexcept {
+        const auto from = std::exchange(visited, page);
+        if (gone_first <= page && page <= gone_last && !page_here(page)) {
+            if (from == page + 1 || page == from + 1) keep(std::max(2 * kept_pages, last_page() - gone_first + 3));
+            else if (++lost == kOftenLost) keep(2 * kept_pages);
+        } else if (old_pages[1].page == page) {
+            std::swap(old_pages[0], old_pages[1]);
+        }
+    }
+    [[gnu::noinline]] void cross() const noexcept {
+        if (std::exchange(crossed_at, end) != end && ++crossings == kOftenCrossed) keep(2 * kept_pages);
+    }
     void invalidate_cache() const {
         cache_count = at_hand = 0;
+        visited = kNowhere;
         // Generations make publication/rewind invalidation O(1).
         // Even the wraparound fallback touches at most the configured budget.
         if (cache_generation > std::numeric_limits<size_type>::max() - kCacheGenerationStep) {
@@ -821,6 +896,9 @@ struct TradeLedger::State : Front {
                     if (cache[page])
                         for (size_type i = 0; i < cache_page_slots(page); ++i)
                             cache[page][i].generation = 0;
+            for (auto& old : old_pages)
+                if (old.rows)
+                    for (size_type i = 0; i < kCachePageSlots; ++i) old.rows[i].generation = 0;
             cache_generation = kCacheGenerationStep;
         } else {
             cache_generation += kCacheGenerationStep;
@@ -878,23 +956,67 @@ struct TradeLedger::State : Front {
         }
         return true;
     }
+    // Null where there is no memory for one.
+    CachePage new_page(size_type slots) const noexcept {
+        auto* storage = static_cast<CachePage>(allocate_cache_storage(slots * sizeof(CacheEntry)));
+        if (!storage) return nullptr;
+        for (size_type i = 0; i < slots; ++i)
+            ::new (static_cast<void*>(storage + i)) CacheEntry{};
+        cache_allocated_slots += slots;
+#ifdef PINEFORGE_READ_COUNTERS
+        observe_cache_size();
+#endif
+        return storage;
+    }
+    // Other rows take this page over.
+    void clear_page(CachePage rows) const noexcept {
+        for (size_type i = 0; i < kCachePageSlots; ++i) {
+            if (current(rows[i])) --cache_count;
+            rows[i].generation = 0;
+        }
+    }
+    // The page of a row that comes in, for a ledger that grows.
+    CachePage open_page(size_type page) const noexcept {
+        if (const auto here = page_here(page)) return here;
+        if (keeps(page)) return cache[place_of(page)] = new_page(kCachePageSlots);
+        // An older one drives out the one that somebody came to before the last.
+        std::swap(old_pages[0], old_pages[1]);
+        auto& old = old_pages[0];
+        if (old.rows) {
+            gone_first = std::min(gone_first, old.page);
+            gone_last = std::max(gone_last, old.page);
+            clear_page(old.rows);
+        } else {
+            old.rows = new_page(kCachePageSlots);
+        }
+        old.page = page;
+        return old.rows;
+    }
+    // The newest row is the first of its page. The oldest page that is kept makes way for it, unless
+    // readers crossed the border of what stays since the last page began: they would want it back.
+    void begin_page() noexcept {
+        if (crossings != 0) keep(2 * kept_pages);
+        visited = kNowhere;
+        if (const auto page = last_page(); page >= kept_pages) {
+            auto& oldest = cache[place_of(page - kept_pages)];
+            auto& place = cache[place_of(page)];
+            if (oldest && !place) {
+                clear_page(oldest);
+                place = std::exchange(oldest, nullptr);
+            }
+        }
+        // The rows of the page that goes next are at hand no more.
+        at_hand = std::min(at_hand, end - 1 - first_safe_page() * kCachePageSlots);
+    }
     CacheEntry* ensure_cache_entry(size_type global) const noexcept {
         if (!ensure_cache()) return nullptr;
+        if (grows()) {
+            const auto rows = open_page(global / kCachePageSlots);
+            return rows ? rows + global % kCachePageSlots : nullptr;
+        }
         const auto slot = cache_slot(global);
         auto& page = cache[slot >> 8];
-        if (!page) {
-            const auto slots = cache_page_slots(slot >> 8);
-            auto* storage = static_cast<CacheEntry*>(
-                allocate_cache_storage(slots * sizeof(CacheEntry)));
-            if (!storage) return nullptr;
-            for (size_type i = 0; i < slots; ++i)
-                ::new (static_cast<void*>(storage + i)) CacheEntry{};
-            page = storage;
-            cache_allocated_slots += slots;
-#ifdef PINEFORGE_READ_COUNTERS
-            observe_cache_size();
-#endif
-        }
+        if (!page && !(page = new_page(cache_page_slots(slot >> 8)))) return nullptr;
         auto* entries = page + (slot & (kCachePageSlots - 1));
         const auto ways = cache_ways(slot);
         CacheEntry* victim = entries;
@@ -915,6 +1037,12 @@ struct TradeLedger::State : Front {
             ::operator delete(static_cast<void*>(cache[page]));
             cache[page] = nullptr;
         }
+        for (auto& old : old_pages) {
+            ::operator delete(static_cast<void*>(old.rows));
+            old = {nullptr, kNowhere};
+        }
+        gone_first = kNowhere;
+        gone_last = 0;
         cache_allocated_slots = 0;
         if (published) published->decoded.resize(detail::Store::ledger, cache_table_size() * sizeof(CachePage));
 #ifdef PINEFORGE_READ_COUNTERS
@@ -930,6 +1058,9 @@ struct TradeLedger::State : Front {
         if (published) published->decoded.reset();
         cache = nullptr;
         cache_count = at_hand = 0;
+        kept_pages = kFewPages;
+        crossings = crossed_at = lost = 0;
+        visited = kNowhere;
     }
     static Texts texts_of(const Trade& row) noexcept {
         return {row.entry_id, row.entry_comment, row.exit_comment, row.exit_id};
@@ -1009,6 +1140,7 @@ struct TradeLedger::State : Front {
     }
     [[gnu::noinline]] CacheEntry& find_entry(size_type global) const {
         check(global);
+        visit(global);
         auto* entry = cached(global);
         if (entry) add_counter(cache_stats.hot_hit_count);
         else entry = &load_miss(global);
@@ -1086,6 +1218,7 @@ struct TradeLedger::State : Front {
     [[gnu::always_inline]]
     bool string_equals(size_type global, std::string_view rhs) const {
         check(global);
+        visit(global);
 #if defined(__GNUC__) || defined(__clang__)
         if (const auto* ahead = cache_entry(global + kSendAhead)) {
             __builtin_prefetch(&ahead->generation, 0, 3);
@@ -1798,6 +1931,7 @@ TradeLedger::TradeLedger(const TradeLedger& other)
     state_->cache_rows = other.state_->cache_rows;
     state_->cache_max_bytes = other.state_->cache_max_bytes;
     state_->cache_auto = other.state_->cache_auto;
+    state_->cache_grows = other.state_->cache_grows;
     state_->materialized.limit = other.state_->materialized.limit;
     state_->project_text = other.state_->project_text;
     set_scratch_directory(other.state_->directory);
@@ -1850,6 +1984,7 @@ TradeLedger& TradeLedger::operator=(const TradeLedger& other) {
 TradeLedger::TradeLedger(TradeLedger&& other) : TradeLedger() {
     // Leave an empty, usable owner with the same declared physical policy.
     state_->cache_auto = other.state_->cache_auto;
+    state_->cache_grows = other.state_->cache_grows;
     state_->cache_rows = other.state_->cache_rows;
     state_->cache_max_bytes = other.state_->cache_max_bytes;
     state_->materialized.limit = other.state_->materialized.limit;
@@ -1870,6 +2005,7 @@ TradeLedger& TradeLedger::operator=(TradeLedger&& other) {
 void TradeLedger::clear() {
     Hidden next(std::make_unique<State>());
     next->cache_auto = state_->cache_auto;
+    next->cache_grows = state_->cache_grows;
     next->cache_rows = state_->cache_rows;
     next->cache_max_bytes = state_->cache_max_bytes;
     next->materialized.limit = state_->materialized.limit;
@@ -1968,7 +2104,7 @@ void TradeLedger::set_cache_capacity(CacheCapacity capacity) {
     state_->reset_cache();
     state_->cache_max_bytes = capacity.capacity_bytes;
     state_->cache_rows = cache_rows_for_capacity(capacity);
-    state_->cache_auto = false;
+    state_->cache_auto = state_->cache_grows = false;
 }
 
 TradeLedger::size_type TradeLedger::cache_rows_for_capacity(CacheCapacity capacity) noexcept {
@@ -1985,6 +2121,7 @@ TradeLedger::size_type TradeLedger::cache_rows_for_capacity(CacheCapacity capaci
 
 void TradeLedger::set_cache_auto() {
     set_ledger_cache_max_bytes(kDefaultLedgerCacheMaxBytes);
+    state_->cache_grows = true;
 }
 
 void TradeLedger::set_ledger_cache_max_bytes(size_type bytes) {
@@ -1996,6 +2133,7 @@ void TradeLedger::set_ledger_cache_max_bytes(size_type bytes) {
     state_->cache_max_bytes = bytes;
     state_->cache_rows = cache_rows_for_capacity(CacheCapacity{bytes});
     state_->cache_auto = true;
+    state_->cache_grows = false;
 }
 
 TradeLedger::size_type TradeLedger::ledger_cache_max_bytes() const {
@@ -2019,7 +2157,7 @@ void TradeLedger::set_cache_rows(size_type rows) {
     state_->reset_cache();
     state_->cache_max_bytes = cache_capacity_bytes(rows);
     state_->cache_rows = rows;
-    state_->cache_auto = false;
+    state_->cache_auto = state_->cache_grows = false;
 }
 TradeLedger::size_type TradeLedger::cache_rows() const { return state_->cache_rows; }
 TradeLedger::size_type TradeLedger::resident_cache_bytes(size_type rows) {
@@ -2085,9 +2223,11 @@ std::int64_t TradeLedger::seal_time(size_type global) const {
 }
 
 Trade TradeLedger::report_row(size_type global) const {
-    if (!state_->retiring) return at(global);
+    if (!state_->retiring && !state_->grows()) return at(global);
     state_->check(global);
-    return state_->decode(state_->descriptor(global)).row;
+    const auto* entry = state_->cached(global);
+    if (entry && entry->strings_valid()) return State::decode_cached(*entry).row;
+    return state_->decode(entry ? entry->record : state_->uncached_descriptor(global)).row;
 }
 
 std::string TradeLedger::entry_id_at(size_type global) const {
@@ -2226,7 +2366,9 @@ void TradeLedger::replace_deferred(size_type global, const Trade& row) {
                 state_->erase_payload(old_texts[i]);
     }
     if (global >= state_->resident_first) state_->window[0].rows[state_->slot(global)] = record;
-    if (state_->cache) state_->remember(global, record, &texts);
+    // A row that nobody reads needs no page for that.
+    if (state_->cache && (!state_->grows() || state_->page_here(global / kCachePageSlots)))
+        state_->remember(global, record, &texts);
     // Where the cache has no room for the new row, only the ones behind it are still at hand.
     if (!state_->in_place(global)) state_->at_hand = std::min(state_->at_hand, state_->end - 1 - global);
     state_->materialized.replace(global, row, state_->borrowed_charge());
@@ -2306,6 +2448,7 @@ void TradeLedger::append(const Numbers& numbers, const Texts& texts) {
     // The window holds the new row. Where rows are given up, the next of them would take
     // a second copy along, with its whole page.
     if (state.cache && !state.retiring) {
+        if (state.cache_grows && (state.end - 1) % kCachePageSlots == 0) state.begin_page();
         state.remember(state.end - 1, record, &texts);
         state.at_hand = state.in_place(state.end - 1) ? state.at_hand + 1 : 0;
     }
@@ -2324,7 +2467,10 @@ void TradeLedger::resize(size_type global_end) {
     if (global_end < size()) {
         state_->flush();
         const auto percent = state_->percent_through(global_end);
-        if (state_->retiring)
+        // Which pages are kept goes by the last one. No row in them is good any more.
+        const bool other_last_page = global_end == 0
+            || (global_end - 1) / kCachePageSlots != state_->last_page();
+        if (state_->retiring || (state_->cache_grows && other_last_page))
             state_->release_cache_pages(global_end, size(), state_->first, global_end);
         // Re-cuts may rewind far below the descriptor window. All row bytes
         // are already external; discard the bounded descriptor cache.
@@ -2422,6 +2568,8 @@ const char* TradeLedger::report_text(const BacktestEngine& engine, int index, Re
     }
     Trade row;
     if (i < ledger.size()) {
+        // Who asks for one text of a row asks for its others next. The row alone keeps no page.
+        if (state.grows()) (void)state.load(i);
         row = (engine.*Access::present())(i);
     } else {
         row = engine.get_report_trade(index);

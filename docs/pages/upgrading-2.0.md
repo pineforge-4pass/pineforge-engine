@@ -203,15 +203,30 @@ The following settings stop a run before its first bar.
   Compare sizes with a small tolerance, not with `==`.
 - In `strategy.exit` and `strategy.close`, a `qty` below one quantity step counts as not given, so the call can close all that it covers.
   1.16.0's exit closed the fraction. Leave the call out when the size is that small.
+- `strategy.close("", qty = 1)` closes one unit, and a `qty_percent` there its share; 1.16.0 closed the whole position.
+- `strategy.exit` without `from_entry` closes its `qty` once for each open entry: with two entries open, `qty = 2` closes 4 units, where 1.16.0 closed 2.
+  To close them for one entry alone, name it in `from_entry`.
+- Such an exit also trades when it is sent together with two or more new entries; 1.16.0 lost the call.
+- With `close_entries_rule = "ANY"`, `strategy.close_all()` also closes what a `strategy.entry` of the same calculation opens at the same price.
+- What a `strategy.order` opens just before a close of the same calculation stays open; 1.16.0 closed it as well.
+- The same close called twice in one calculation, behind an entry on the held side, closes only as many units as that entry adds.
+  Call it once to close what is held.
+- With `close_entries_rule = "ANY"`, closing a part of one entry by name and then reducing the position with `strategy.order` in the same calculation can leave another entry's exit at rest, as a chart platform does.
+  Call the exits on every bar; it then works again one bar later.
 - A `qty_percent` is cut down to whole steps as well, so exits of 33.3, 33.3 and 33.4 percent can leave a few steps open.
   Leave the percentage out of the last one; it then takes all that is left.
 - Pine checks direction and `pyramiding` at the call, counting earlier market orders.
 - An oversized close opens the excess under its own ID.
   An opposite `strategy.entry` followed by `strategy.close_all()` in one calculation reverses the position.
+- A script that calls more than one close in one calculation can keep a position, as on TradingView.
+  Behind `strategy.close("A")` a `strategy.close_all()` closes nothing more; with `close_entries_rule = "ANY"` a second close for the same lots takes back the first instead.
+  1.16.0 closed all. Use one of them.
 - Market orders belong to no group in a script.
 - Cancelling a resting order ends its cancel group.
   Changing the order kind, trigger or group does the same, but a new price or size under the same ID does not, as long as the kind of price and the group stay the same.
 - In a reduce group a fill lowers the orders on its side and cancels those on the other side.
+- When one opening reaches an entry and a plain order of one cancel group, only the first one trades; 1.16.0 let both trade.
+  In a reduce group, stops of one side that one opening reaches together each trade their whole size.
 - Exits sharing `oca_name` reduce one another by the fill size, except for inactive trails and exits still waiting for an entry.
 - A `strategy.exit` whose prices are all `na` never trades but holds its units against later exits. In 1.16.0 such an exit also closed the trade that it was sent with, at the same opening and the same price.
   If an exit should hold nothing before it has a price, call it only then.
@@ -241,7 +256,8 @@ The following settings stop a run before its first bar.
 
 ### Hours and the calendar
 
-- `1800-1700` starts at 18:00, so four-hour bars start at 18:00 and 22:00, and on a chart of daily bars stamped 17:00 each bar belongs to the day that ends there: a requested month can end a bar later. Give `1700-1700` where the days begin at 17:00; a run with such bars warns (`days_stamped_at_a_close`).
+- `1800-1700` starts at 18:00, so four-hour bars start at 18:00 and 22:00. Give `1700-1700` where the days begin at 17:00.
+- A run whose daily bars are stamped at the session's close, such as a share's at 16:00, warns (`days_stamped_at_a_close`). Stamp them at its opening; else a requested week or month can begin with its last day, come a bar late, or in a live run end without its last day.
 - A comma starts a new session, grid and risk day; `U` joins windows and `A` sets the start.
   Empty windows no longer shift the first and last flags.
 - On an extended chart the day of a daily limit starts with the first early bar. In 1.16.0 it started at the regular opening, so a strategy with such a limit can trade differently on this chart.
@@ -396,6 +412,7 @@ Behind a limit for the risk, a close that names several lots gets its units back
   A market order sent in a notice waits for the next open, as in 1.16.0, unless the run sets `order_rules.market_trades_on_the_way`.
   `execute_current` trades at once.
 - A stop or a limit that a C++ program sends when it hears of a fill at an opening, or in the calculation behind that fill, trades there at that price if the price has already reached its level; 1.16.0 kept it until the price came to its level or to the bar's next turn.
+  Don't put a protecting stop into a cancel group with an order that can trade before it, such as a stop for a part, a second entry or a reversing stop: that order can now trade first, and its fill ends the protecting stop.
 - By default, nothing trades after the closing calculation.
   With `close_execution = NativeCloseExecution::AfterCalculation`, a run on bars lets only market orders trade there.
   Priced orders wait for the next open unless you set `order_rules.priced_orders_on_close`.

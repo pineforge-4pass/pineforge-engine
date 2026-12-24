@@ -412,6 +412,7 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> PineScheduler::count_chart_da
     feeds.chart = retained_.bars.data();
     feeds.n_chart = static_cast<int>(retained_.bars.size());
     feeds.daily_chart = internal::native_feed_period(state.spec->input_tf) == internal::daily_feed_period;
+    feeds.from_own_day = true;
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (host.aux_security_feed_enabled()) {
         feeds.aux = host.aux_security_bars_;
@@ -473,10 +474,14 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
     auto first_ms = chart_begin(chart_tf, retained_.bars);
     if (!own_chart.empty()) first_ms = std::min(first_ms, own_chart.timestamp(0));
     // As the requests do: a list of all trading days names the day of each night, else the rows show it.
-    if (needs_aggregation && host.symbol_calendar().empty())
-        detail::run_consumer(host).join_nights(retained_.bars.data(), retained_.bars.size());
-    const auto chart_periods = count_chart_dates(host, first_ms);
     // Trades can also go on with a history of the chart's own bars.
+    if ((needs_aggregation || retained_.is_stream) && host.symbol_calendar().empty()) {
+        const auto& rows = retained_.bars;
+        internal::EarlyOpenings shown;
+        internal::TradingCalendarScope::name_shown_dates(host.syminfo_, rows.data(), rows.size(), shown);
+        detail::run_consumer(host).join_nights(shown.dated ? *shown.dated : host.syminfo_, rows.data(), rows.size());
+    }
+    const auto chart_periods = count_chart_dates(host, first_ms);
     if (!chart_periods && (needs_aggregation || retained_.is_stream) && !host.symbol_calendar().empty()) {
         auto& consumer = detail::run_consumer(host);
         consumer.set_trading_days(host, host.symbol_calendar(), retained_.bars.data(), retained_.bars.size());
@@ -755,12 +760,15 @@ void PineScheduler::input(
     // The retained chart can close at session end before the nominal grid
     // end. A cursor boundary completes the predecessor, not this input's bar.
     // The bar that reaches the close goes on with the rows behind it, such as
-    // a print at the close, and is complete with the last one of them.
+    // a print at the close, and is complete with the last one of them. Where a
+    // date trades in the evening alone, its first row lies there already.
     const auto& own = context.script_interval;
-    const auto behind_close = [&](std::int64_t at) {
-        if (at < own.last_traded_close_ms || own.last_traded_close_ms <= own.open_ms) return false;
+    const auto in_bar = [&](std::int64_t at) {
         const auto holder = detail::run_consumer(host).script_calendar_interval(at);
         return holder && holder->open_ms == own.open_ms;
+    };
+    const auto behind_close = [&](std::int64_t at) {
+        return at >= own.last_traded_close_ms && own.last_traded_close_ms > own.open_ms && in_bar(at);
     };
     // A date that the usual hours leave out ends its bar with its own close. The cursor doesn't know it.
     const auto left_out = detail::run_consumer(host).left_out_close(own);
@@ -768,7 +776,7 @@ void PineScheduler::input(
         : flags.complete != 0U ? flags.boundary == 0U : behind_close(bar.timestamp);
     const bool calling_bar_complete = context.completes_script_interval
         || (retained_input && input_script_cursor && ends && !beside
-            && !(next_input_ms && behind_close(*next_input_ms)));
+            && !(next_input_ms && in_bar(*next_input_ms)));
     host.scheduler_feed_security_input(
         bar, context.script_interval.open_ms,
         prior_input_script_open_ms_ != context.script_interval.open_ms,
@@ -798,8 +806,34 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
         ~FormingRow() { held = nullptr; }
     } forming{row_so_far};
     row_so_far = &so_far;
+    const auto& script = context.decision.script_interval;
+    // When the row behind this one opens, and whether the chart's bar ends with this one.
+    const auto row_end = [&] {
+        bool beside = false;
+        const auto next = host.due_after(interval.open_ms, script.open_ms, &beside,
+                                         detail::run_consumer(host).partial_bar().has_value());
+        return std::pair<std::int64_t, bool>(next.value_or(interval.next_input_open_ms),
+            !beside && interval.next_period_open_ms >= script.next_period_open_ms);
+    };
+    // Trades can make the chart's days themselves. One that began on a day off goes on up to the next date that
+    // trades, and the first trade on a Saturday shows that this date is that one. Both count in its week and
+    // month then, and for a request of such a length that trade begins a row of its own, as behind whole rows.
+    const auto shows_date = [&] {
+        auto* const openings = host.script_tf_seconds_ == 86'400 ? host.early_openings() : nullptr;
+        return openings && openings->hours && native_calendar::within_one_date(*openings->hours)
+            && internal::TradingCalendarScope::name_shown_date(bar.timestamp, host.dated_symbol(openings),
+                                                               *openings, false);
+    };
     if (last_stream_input_open_ms_ == interval.open_ms) {
+        const bool begins_row = shows_date();
+        if (begins_row) (void)host.note_live_date(bar.timestamp);
         for (auto& state : host.security_eval_states_) {
+            if (begins_row && state.aggregator.is_active() && !host.request_inputs(state).by_chart_bars) {
+                const auto [next, complete] = row_end();
+                host.release_held_request_rows(state, false);
+                host.feed_request_row(state, bar, complete, next);
+                continue;
+            }
             auto& pine = host.pine_security_state(state.sec_id);
             if (!pine.deferred_aux.empty()) {
                 // This slot's row waits, and its later prints with it.
@@ -820,11 +854,7 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
     }
     host.scheduler_release_held_requests(false);  // the slot before is over
     last_stream_input_open_ms_ = interval.open_ms;
-    const auto& script = context.decision.script_interval;
-    bool beside = false;
-    const auto next = host.due_after(interval.open_ms, script.open_ms, &beside,
-                                     detail::run_consumer(host).partial_bar().has_value());
-    const bool complete = !beside && interval.next_period_open_ms >= script.next_period_open_ms;
+    const auto [next, complete] = row_end();
     // The row has the time of its input, as over history, however late its first trade comes. One of a day or
     // longer has the time of that trade, which tells the date that trades. But what trades behind a close
     // for which the hours go on belongs to the input before it, with its time.
@@ -832,8 +862,7 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
     if (internal::tf_is_shorter_than_day(host.input_tf_) || detail::run_consumer(host).extends_input(bar.timestamp))
         first.timestamp = interval.open_ms;
     host.scheduler_feed_security_input(
-        first, script.open_ms, prior_input_script_open_ms_ != script.open_ms,
-        next.value_or(interval.next_input_open_ms), complete);
+        first, script.open_ms, prior_input_script_open_ms_ != script.open_ms, next, complete);
     prior_input_script_open_ms_ = script.open_ms;
 }
 
@@ -935,7 +964,7 @@ void PineScheduler::publish_calculation(const Bar& bar, PineStrategyHost& host) 
     // The link has already settled every fill up to this calculation.
     // Keep the engine's lot count and average when publishing the script.
     ++host.source_callback_count_;
-    if (retained_.is_stream) {
+    if (host.stream_is_realtime()) {  // the run began with all openings of its warmup
         if (auto* openings = host.early_openings())
             internal::TradingCalendarScope::note_early_opening(bar.timestamp, host.dated_symbol(openings), *openings);
     }

@@ -203,6 +203,43 @@ void plan_and_run_share_start(NativeStrategyHost& host, const std::vector<std::s
         CHECK(result.data.equity_curve[i].time_ms == points[i]);
 }
 
+// The data begin with a Monday whose night has no row, and the range begins on the Sunday before it. A bar of
+// that day "goes by the other weekends of the run, if the hours name no days"
+// (docs/pages/native-engine.md). The next Monday's night lies on Sunday's evening. So the first bar opens on
+// Sunday's evening, too, and belongs to the range, for the plan as for the run.
+void plan_and_run_share_a_monday() {
+    constexpr std::int64_t minute = 60'000, start = sep7 - day, end = sep7 + 9 * day;
+    const char* const hours = "1900-0745,0830-1320";
+    std::vector<Bar> rows;
+    const auto trade = [&](std::int64_t from, std::int64_t until) {
+        for (auto at = from; at < until; at += 30 * minute) rows.push_back({100, 100, 100, 100, 1, at});
+    };
+    for (const int date : {0, 1, 2, 3, 4, 7, 8}) {
+        const auto midnight = sep7 + date * day;
+        if (date) trade(midnight - 300 * minute, midnight + 465 * minute);
+        trade(midnight + 510 * minute, midnight + 800 * minute);
+    }
+    const auto plan = plan_selected_primary(rows.data(), rows.size(),
+                                            {start, end, start, 5, "30", "1D", "UTC", "UTC", hours});
+    CHECK(plan.status == SelectedPlanStatus::Ok);
+    CHECK(plan.available_script_bars == 0);
+    CHECK(plan.window_script_bars == 7);
+
+    Pine pine("UTC", hours);
+    const pf_selected_window_config_v1 window{sizeof(pf_selected_window_config_v1), 1, start, end};
+    CHECK(strategy_set_selected_window_v1(&pine, &window) == 0);
+    pine.run(rows.data(), static_cast<int>(rows.size()), "30", "1D", false);
+    CHECK(pine.last_run_status() == 0);
+    CHECK(pine.orders.size() == 7);
+    CHECK(!pine.orders.empty() && pine.orders.front() == comment(0, sep7 - 300 * minute));
+    pf_selected_window_counts_v1 counts{};
+    counts.struct_size = sizeof counts;
+    counts.version = 1;
+    CHECK(strategy_selected_window_counts_v1(&pine, &counts) == 0);
+    CHECK(counts.preroll_script_bars == 0);
+    CHECK(counts.window_script_bars == 7);
+}
+
 }  // namespace
 
 int main() {
@@ -229,6 +266,7 @@ int main() {
             Pine pine(cut.zone, cut.session);
             plan_and_run_share_start(pine, pine.orders, cut, warmup);
         }
+    plan_and_run_share_a_monday();
     aligned_both("7", sep7 - 12 * minute, sep7 - 5 * minute, sep7, sep7 + 7 * minute);
     aligned_both("2", sep7, sep7 + 2 * minute, sep7 + 4 * minute, sep7 + 6 * minute);
     aligned_both("45", sep7, sep7 + 45 * minute, sep7 + 90 * minute, sep7 + 135 * minute);

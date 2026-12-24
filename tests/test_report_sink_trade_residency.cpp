@@ -6,9 +6,9 @@
 // declared read-cache cap (the provisional byte default's geometry, rows of
 // kLedgerEntryBytes each plus the page pointers, derived independently of the
 // product in ledger_default_cache_rows.hpp) above its zero-trade control, plus
-// the fixed slack below. Within the cap's rows the cache holds exactly the pages
-// the trades reach; past them that excess must not move with the trade count:
-// the populations below that pass the cap have an excess over the control that
+// the fixed slack below. The cache takes nothing for trades that nobody reads.
+// Past the cap's rows the excess must not move with the trade count: the
+// populations below that pass the cap have an excess over the control that
 // agrees within the slack. A retiring run sizes it by retained rows.
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
@@ -597,20 +597,13 @@ Excess run_population(const Directory& directory, int population) {
     require(fd_trades.live <= fd_control.live + bound,
             "fd sink retained heap exceeded the control plus the declared cache cap");
 
-    // The cache pages a run holds are exactly the pages its trades reach. Within
-    // the default cache's rows each trade owns the slot of its ordinal (391
-    // pages at 100,000 trades); past them every four-way set, hence every page,
-    // is touched and the declared cap is reached (ledger_default_cache_rows.hpp).
-    const auto rows = ledger_oracle::default_cache_rows();
-    const std::size_t page_table =
-        ((rows + TradeLedger::kCachePageSlots - 1) / TradeLedger::kCachePageSlots) * sizeof(void*);
-    const std::size_t pages_reached = TradeLedger::kLedgerEntryBytes
-        * ledger_oracle::touched_slots(rows, static_cast<std::size_t>(population), 0,
-                                       static_cast<std::size_t>(population));
-    require(path_trades.cache_bytes == path_control.cache_bytes + page_table + pages_reached,
-            "path sink cache pages differ from the pages its trades reach");
-    require(fd_trades.cache_bytes == fd_control.cache_bytes + page_table + pages_reached,
-            "fd sink cache pages differ from the pages its trades reach");
+    // The program reads none of its trades, and the report reads each of them
+    // where it lies. So no cache page is made for them ("The rows that go into a
+    // report need no page", docs/pages/memory-management.md).
+    require(path_trades.cache_bytes == path_control.cache_bytes,
+            "path sink made cache pages for trades that nobody comes back to");
+    require(fd_trades.cache_bytes == fd_control.cache_bytes,
+            "fd sink made cache pages for trades that nobody comes back to");
 
     const auto path_wire = check_wire_shape(path_trades.output_path, population, tape.bars.size());
     const auto fd_wire = check_wire_shape(fd_trades.output_path, population, tape.bars.size());
@@ -640,13 +633,11 @@ Excess run_population(const Directory& directory, int population) {
 int main() {
     try {
         Directory directory;
-        // 100,000 trades are fewer than the default cache's 215,070 rows: each
-        // owns the slot of its ordinal, so the run holds exactly the 391 pages
-        // those ordinals reach (run_population checks it for every population).
-        // 250,000 and 1,000,000 trades go 1.2x and 4.7x past the rows; they touch
-        // every one of the 53,768 four-way sets, hence every page. Zero growth
-        // past the cap means the excess over each population's own control
-        // agrees across the two.
+        // No run makes a cache page for its trades, however many close
+        // (run_population checks it for every population). 250,000 and 1,000,000
+        // trades are more than the cache could ever hold. Zero growth past the
+        // cap means the excess over each population's own control agrees across
+        // the two.
         std::vector<Excess> excess;
         bool failed = !check_order_storage();
         if (failed)

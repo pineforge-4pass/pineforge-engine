@@ -262,7 +262,9 @@ follows the same rule as every other chart: bars of the closed market are refuse
   the day before where the hours last that long, as `0400-2000` in New York does in
   winter. The run then misses a bar of Friday's evening and refuses Monday's: stamp
   the bars with the opening of their day, or say with #strategy_stream_advance_time
-  that nothing traded.
+  that nothing traded. A Pine strategy fed with the chart's own bars of a day or a week
+  doesn't notice a missing one if they are stamped at midnight, ahead of their hours.
+  With the stamp of their opening it stops there and names the bar.
 - A Pine strategy's chart of days, weeks or months that the run joins from shorter
   bars holds the trading in the hours alone (@ref mtf). A trade outside them only
   tells the time. One stamped at the close itself still counts, and so does one in the
