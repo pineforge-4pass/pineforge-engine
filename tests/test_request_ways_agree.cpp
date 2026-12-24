@@ -881,6 +881,24 @@ bool periods_inside_a_chart_bar() {
             host.run(days.data(), count(days), "1D", row.chart);
             return true;
         });
+        // The chart's own bars, with the days in a second feed beside them.
+        std::vector<Bar> bars;
+        for (int day = row.begins, last = 0; day < row.days; day = last + 1) {
+            last = days_with(row.chart, day).last;
+            bars.push_back(days[static_cast<std::size_t>(day - row.begins)]);
+            for (int at = day; at <= last; ++at) {
+                const Bar& one = days[static_cast<std::size_t>(at - row.begins)];
+                bars.back().high = std::max(bars.back().high, one.high);
+                bars.back().low = std::min(bars.back().low, one.low);
+                bars.back().close = one.close;
+            }
+        }
+        ok &= compare("a feed beside the chart's bars", row.days, [&](Host& host) {
+            host.input = &bars;
+            if (!host.set_aux_security_feed(days.data(), count(days), "1D")) return false;
+            host.run(bars.data(), count(bars), row.chart, row.chart);
+            return true;
+        });
         // The live run begins in the third week, behind January, on 3 February and on 6 April.
         for (const int known : {14, 31, 33, 95}) {
             const auto name = ", live from day " + std::to_string(known);

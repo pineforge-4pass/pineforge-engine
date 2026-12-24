@@ -193,25 +193,30 @@ void script(bool any, bool buy, Way way) {
            host.seen + host.last_error());
 }
 
-// The size of an open trade comes from the list of lots. There it is a double, and beyond 2^53 steps a double
-// can stand for another count than the lot's. Below zero a script reads such a lot from its own count, like the
-// position (made up after TradingView's readings). Above zero no recording has one: there it reads the size in
-// the list, as in version 1.16.0. Each lot is alone.
+// A script reads the size of an open trade from the lot's own count, like the position. The list of lots has a double,
+// and beyond 2^50 steps a division doesn't always give the count back. A closed trade has nothing but such a double.
+// Where a close takes a whole lot, its decimal is that of the order and gives the count again. Each lot is alone.
 struct Size {
     double limit;           // on the position
     double units;           // of the entry
-    double position, trade; // as the script reads them
+    double position, trade; // as the script reads them, open and closed
 };
 
 const Size sizes[] = {
-    // The limit is 2^63 + 1192 steps, which come back as -(2^63 - 1192). The entry opens that many.
+    // The limit is 2^63 + 1192 steps, which come back as -(2^63 - 1192). The entry opens that many (made up after
+    // TradingView's readings).
     {9'223'372'036'854.777, 5, -9'223'372'036'854.7734375, -9'223'372'036'854.7734375},
-    {1'000'000'000'000.0, 432'109'876'543.21, 432'109'876'543.20996, 432'109'876'543.21},
+    // Two lots that TradingView has shown (recorded), below 2^53 steps and beyond. The list has 38196812772.283714.
+    {1'000'000'000'000.0, 7'319'839'352.564811, 7'319'839'352.5648108, 7'319'839'352.5648108},
+    {1'000'000'000'000.0, 38'196'812'772.283712, 38'196'812'772.283707, 38'196'812'772.283707},
+    // expectation corrected: trade 432'109'876'543.21 -> 432'109'876'543.20996, because TradingView works out the size
+    // of a trade above zero from its count, too (recorded).
+    {1'000'000'000'000.0, 432'109'876'543.21, 432'109'876'543.20996, 432'109'876'543.20996},
 };
 
-std::string both(double position, double size) {
+std::string size_text(const char* name, double units) {
     std::ostringstream all;
-    all << std::setprecision(17) << "position " << position << ", open trade " << size;
+    all << std::setprecision(17) << name << ' ' << units;
     return all.str();
 }
 
@@ -229,20 +234,26 @@ struct Reader final : source::PineStrategyHost {
     void on_source_bar(const Bar&) override {
         set_pine_risk_max_position_size(row.limit);
         if (pine_bar_index() == 0) strategy_entry("A", buy, none, none, row.units);
-        if (pine_bar_index() == 1) seen = both(signed_position_size(), open_trade_size(0));
+        if (pine_bar_index() == 1) {
+            seen = size_text("position", signed_position_size()) + size_text(", open", open_trade_size(0));
+            if (row.trade > 0) strategy_close_all();
+        }
+        if (pine_bar_index() == 2 && row.trade > 0) seen += size_text(", closed", closed_trade_size(0));
     }
 };
 
 void reads(const Size& row, bool buy) {
-    const Bar bars[] = {{100, 100, 100, 100, 1, 60'000}, {100, 100, 100, 100, 1, 120'000}};
+    std::vector<Bar> bars;
+    for (int i = 1; i <= 3; ++i) bars.push_back({100, 100, 100, 100, 1, i * 60'000LL});
     SymInfo symbol;
     symbol.qty_step = 0.000001;
     Reader host(row, buy);
-    host.run(bars, 2, "1", "1", InputsMap{}, symbol);
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", InputsMap{}, symbol);
     const double sign = buy ? 1 : -1;
-    expect(std::string("the size of an open trade, ") + (buy ? "long, " : "short, ")
-               + (row.trade < 0 ? "below zero" : "above zero"),
-           both(sign * row.position, sign * row.trade), host.seen + host.last_error());
+    auto expected = size_text("position", sign * row.position) + size_text(", open", sign * row.trade);
+    if (row.trade > 0) expected += size_text(", closed", sign * row.trade);
+    expect(size_text("the size of a trade for", row.units) + (buy ? ", long" : ", short"), expected,
+           host.seen + host.last_error());
 }
 } // namespace
 

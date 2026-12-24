@@ -1,8 +1,9 @@
 // On a chart of a day or longer, a bar lies in the N-day period that holds its
 // opening. A period takes N trading dates, counted from the first one of the year,
 // as timeframe.change counts them: time() reads the opening of its first date,
-// time_close() the end of the session of its last one, and an offset in timeframe
-// bars that many periods on. All prices are made up.
+// time_close() the end of the session of its last one. An offset in timeframe bars
+// goes N trading dates on for each of them, to the period that holds the date it
+// comes to. All prices are made up.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -214,6 +215,7 @@ bool check(const Market& market) {
         std::cerr << market.name << ": the rule misses the period from day " << start << '\n';
         ok = false;
     }
+    const auto dates = count_periods(market, 1);
     for (std::size_t q = 0; q < reader.questions.size(); ++q) {
         const auto& asked = reader.questions[q];
         const auto periods = count_periods(market, asked.days);
@@ -224,7 +226,12 @@ bool check(const Market& market) {
             // No bar lies before the chart's first one.
             Stamp open = na<Stamp>(), close = na<Stamp>();
             if (i >= bars_back) {
-                const auto& period = *(holding(market, periods, bars[i - bars_back].timestamp) - asked.periods_back);
+                // expectation corrected: so many periods from the bar's own -> the period N times so many trading dates
+                // from the bar's own date, because TradingView counts dates (recorded on a share's days and weeks).
+                // The two part where a year's last period is shorter.
+                const auto date = holding(market, dates, bars[i - bars_back].timestamp)
+                    - asked.days * asked.periods_back;
+                const auto& period = *holding(market, periods, beginning(market, date->first));
                 open = beginning(market, period.first) - (extended ? before_open : 0);
                 close = ending(market, period.last) + (extended ? after_close : 0);
             }

@@ -320,6 +320,8 @@ BAR_VIEW_READS = {
         # Without a list of all trading days the times of the rows show which nights open a joined bar early, and
         # which Saturday trades behind a day off. None is kept behind the calls.
         'const auto& rows = retained_.bars;',
+        # On hours that name no days the exchange's daily bars show such a Saturday, too. Only their times are read.
+        'const auto dates = host.left_out_dates({feed.bars.data(), feed.bars.size()}, &rows);',
         # The list of all trading days says which rows open a joined bar. None is kept behind the call.
         'consumer.set_trading_days(host, host.symbol_calendar(), retained_.bars.data(), retained_.bars.size());',
         # A run with an end leaves out the rows behind its last chart bar.

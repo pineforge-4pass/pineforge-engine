@@ -1119,6 +1119,15 @@ void NativeOrderLink::Desk::batch_ended(std::uint64_t batch) {
     receiver->tell();
 }
 
+// The journal has them all, also a child that stands in no queue yet.
+std::uint64_t NativeOrderLink::Desk::newest_alone(std::uint64_t trades) const {
+    std::uint64_t newest = 0;
+    for (const auto& live : link->journal_.live())
+        if (!live.request().batch && live.handle().incarnation != trades)
+            newest = std::max(newest, live.birth().acceptance_ordinal);
+    return newest;
+}
+
 // An entry trades at its level. On the trigger grid the path can stop ahead of that, at a raw
 // price that still counts as the next tick for an order of the other direction. Has it reached
 // this level there, and not where the entry trades?

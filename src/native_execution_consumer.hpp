@@ -294,6 +294,9 @@ public:
         if (dated_unit_ != CalendarPeriod::NONE) return internal::RowStamps::plain;
         return row_stamps_;
     }
+    // Whether a run that joins such bars has moved some to their openings, as from midnight. The hours or the lists
+    // tell these openings then, and not the file.
+    bool rows_moved_to_openings() const noexcept { return !dated_rows_.empty(); }
     // The rows that the begin has so far, or the whole history of a run that is loaded.
     std::pair<const Bar*, std::size_t> rows_so_far() const noexcept;
     // How many rows of its history the run has left out there, because they lie outside the hours.
@@ -759,6 +762,8 @@ public:
     // The program hears of what was settled in the middle of a call, and that call goes on behind
     // it. A notice that is just being told goes on to it by itself.
     void tell_settled(NativeStrategyHost&, int interval_index);
+    // Does an order wait that has this number or a later one?
+    bool was_sent(std::uint64_t since) const;
     // Retirement can still refer to the last opened cycle after its final
     // lot closes. The allocator already carries that history across flat.
     static std::int64_t last_opened_cycle(const NativeStrategyHost& engine) noexcept {
@@ -863,7 +868,7 @@ public:
         }
         // The opening on the calendar of the chart bar that shows `stamp`. Nearly always it is the stamp.
         std::int64_t calendar_open_for(std::int64_t stamp) const { return run_.calendar_open_for(stamp); }
-        // The rows have shown it when the run began.
+        // Where the run's days are stamped. The rows have shown it when the run began.
         std::optional<internal::RowStamps> read_row_stamps() const noexcept { return run_.read_row_stamps(); }
         // The chart bars that end with a date which the hours leave out are listed ahead of the quiet bars.
         std::optional<std::int64_t> left_out_close(std::int64_t stamp) const { return run_.left_out_close(stamp); }
@@ -1277,6 +1282,9 @@ public:
     uint64_t held_digest_requests() const noexcept;
     // The most that a run keeps for the digest of its last report point.
     static std::uint64_t report_digest_bytes() noexcept;
+    // One list of marks for the lots that are open where the input ends (engine_report.cpp). Its rows
+    // lie in a file, and one window of them in memory.
+    static std::uint64_t lot_marks_bytes() noexcept;
     // Mix a digest now, keep it for a later reader, or mix the one that was kept.
     enum class Fold { Now, Later, Kept };
     struct ReportDriver; // the driver's own values as they were at a report point
@@ -2063,8 +2071,9 @@ private:
     // for an input or a print at `at`, opens on the evening that trades before a
     // Monday (native_calendar::open_with_input). True until that input is in.
     bool open_input_slot(std::int64_t at, native_calendar::NativeInterval& slot) const;
-    // The bar of a chart of days or longer that holds an input within the day at `at`, where the trading
-    // dates or the lists tell when it opens. Nothing on other charts and for the bars of the usual hours.
+    // The bar of a chart of days or longer that holds an input within the day at `at`, or the bar of weeks or
+    // months that holds a row of a day, where the trading dates or the lists tell when it opens. Nothing on
+    // other charts and for the bars of the usual hours.
     std::optional<native_calendar::PeriodBounds> counted_chart_bar(std::int64_t at) const;
     // Such a bar can open inside `cell`, the one that the usual hours give an input or a print at `at`: the
     // input opens with it then (native_calendar::opened_with_bar). True where that moves the opening.
@@ -2656,8 +2665,6 @@ private:
     void begin_turns(Turns&); // ahead of the first of them
     // What the orders know of a way counts up to the last look at its end.
     void end_way();
-    // Does an order wait that has this number or a later one?
-    bool was_sent(std::uint64_t since) const;
     // One order's turn, with what starts in front of it.
     inline void receive_turn(Turns&, NativeOrderLink::Activations&, NativeOrderLink::Delivery&,
                              const NativeOrderLink::Take&);

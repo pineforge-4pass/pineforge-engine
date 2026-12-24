@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -21,9 +22,12 @@ using namespace pineforge;
 constexpr std::int64_t minute = 60'000;
 constexpr std::int64_t midnight = 1'704'067'200'000;  // in UTC, of the first day of a year
 
+const std::string chart_symbol = "TEST:CHART", other_symbol = "TEST:OTHER";
+
 struct Request {
     std::string timeframe;  // empty: the timeframe of the bar that asks
     bool ahead = false, gaps = false, array = false;
+    std::string symbol = chart_symbol;
 };
 
 // Without a timeframe the outer request is the chart itself. Each outer bar reads the
@@ -34,6 +38,17 @@ struct Case {
     std::vector<std::string> reads;  // the last one of each outer bar
     std::size_t depth = 2;           // how many closes, the newest first
     bool every = false;              // each change of a read instead
+    std::vector<Request> between{};  // from the outer request to the inner one
+
+    const Request& request(std::size_t level) const {
+        return !level ? outer : level <= between.size() ? between[level - 1] : inner;
+    }
+};
+
+// Bars of the other symbol. The k-th one closes at `before` + k.
+struct Others {
+    int minutes, count, before;
+    int late = 0;  // so many minutes after midnight the first one opens
 };
 
 struct Feed {
@@ -46,6 +61,7 @@ struct Feed {
     const char* beside = "5";    // the timeframe of `fives`, where it is another one
     const char* chart = nullptr;  // the chart's timeframe, where its bars are joined from the rows
     std::vector<Bar> own{};       // the chart's bars, where they are handed in beside such rows
+    std::vector<Others> others{};
 };
 
 // A live run begins inside the first outer bar. Then each row comes as a finished bar, as
@@ -83,15 +99,19 @@ Feed without(Feed feed, int k, int count = 1) {
 }
 
 // What generated code builds for a request that is known only during the run.
-struct Inner final : RuntimeContextEvaluator {
+struct Made final : RuntimeContextEvaluator {
+    using Asks = std::function<bool(Made&, const Bar&)>;
     source::PineRuntimeSecurityCursor cursor;
     std::size_t depth;
+    Asks asks;  // true: the expression is another request, else it reads the closes
     std::vector<std::string> closes;  // the newest first
     std::string shown;
 
-    Inner(source::PineRuntimeSecurityCursor made, std::size_t shows) : cursor(std::move(made)), depth(shows) {}
+    Made(source::PineRuntimeSecurityCursor its, std::size_t shows, Asks expression)
+        : cursor(std::move(its)), depth(shows), asks(std::move(expression)) {}
     void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent& event) override {
         const auto deliver = [&](const Bar& bar, bool) {
+            if (asks(*this, bar)) return;
             const auto close = std::to_string(static_cast<int>(bar.close));
             if (cursor.lower_array) {
                 shown += (shown.empty() ? "" : " ") + close;
@@ -114,71 +134,77 @@ struct Host final : source::PineStrategyHost {
     const bool during;  // whether the outer requests are made during the run as well
     // By case: the opening of each outer bar, and what it read.
     std::vector<std::vector<std::pair<std::int64_t, std::string>>> reads;
+    bool two_symbols = false;
+    std::string strayed;  // with two symbols: a bar that saw another symbol or end than its own
 
     Host(const std::vector<Case>& asked, const char* hours, bool made_during_run)
         : cases(asked), during(made_during_run), reads(asked.size()) {
         set_syminfo_timezone("UTC");
         set_syminfo_session(hours);
+        set_syminfo_string("tickerid", chart_symbol);
         runtime_contexts().enable_history();
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         for (std::size_t i = 0; !during && i < cases.size(); ++i) {
             const Request& outer = cases[i].outer;
-            if (!outer.timeframe.empty())
-                register_security_eval(static_cast<int>(i), outer.timeframe, input_tf_, outer.ahead, outer.gaps);
+            const int id = static_cast<int>(i);
+            if (outer.timeframe.empty()) continue;
+            if (outer.symbol == chart_symbol)
+                register_security_eval(id, outer.timeframe, input_tf_, outer.ahead, outer.gaps);
+            else
+                register_security_eval(id, outer.symbol, outer.timeframe, input_tf_, outer.ahead, outer.gaps);
         }
     }
-    void evaluate_security(int id, const Bar& bar, bool) override { ask(static_cast<std::size_t>(id), bar); }
+    void evaluate_security(int id, const Bar& bar, bool) override {
+        const auto i = static_cast<std::size_t>(id);
+        look(i, 0, bar);
+        ask(i, bar);
+    }
     void on_source_bar(const Bar& bar) override {
         for (std::size_t i = 0; i < cases.size(); ++i) {
             if (cases[i].outer.timeframe.empty()) ask(i, bar);
-            else if (during) make(i);
+            else if (during) read(i, 0);
         }
     }
-    void make(std::size_t i);  // the outer request
-    void ask(std::size_t i, const Bar& bar) {
-        const Request& inner = cases[i].inner;
+    void look(std::size_t i, std::size_t level, const Bar& bar) {
+        if (!two_symbols) return;
+        const auto& symbol = cases[i].request(level).symbol;
+        while (level && cases[i].request(level).timeframe.empty()) --level;
+        const auto& timeframe = cases[i].request(level).timeframe;
+        if (syminfo_.tickerid != symbol || time_close() != bar.timestamp + std::stoi(timeframe) * minute)
+            strayed = symbol + ' ' + timeframe + " saw " + syminfo_.tickerid + " until " + std::to_string(time_close());
+    }
+    // What the bar that asks reads of the request at this level. The outer one has level 0.
+    const std::string& read(std::size_t i, std::size_t level) {
+        const Request& asked = cases[i].request(level);
         auto& service = runtime_contexts();
-        // Every case has the same request here, so only the bar that asks tells two apart.
-        const auto handle = service.get_or_create({100, inner.timeframe, service.active_context()}, [&] {
-            return std::make_unique<Inner>(make_runtime_security_cursor(
-                inner.timeframe, inner.ahead, inner.gaps, inner.array), cases[i].depth);
-        });
+        // The cases can have the same request inside, so there only the bar that asks tells two apart.
+        const auto handle = service.get_or_create(
+            {level ? 1000 + level : i + 1, asked.symbol + ' ' + asked.timeframe, service.active_context()}, [&] {
+                return std::make_unique<Made>(
+                    make_runtime_security_cursor(asked.symbol, asked.timeframe, asked.ahead, asked.gaps, asked.array),
+                    cases[i].depth, [this, i, level](Made& of, const Bar& bar) { return asks(i, level, of, bar); });
+            });
         service.advance(handle, runtime_security_frontier());
-        const auto& shown = dynamic_cast<Inner&>(service.published(handle)).shown;
+        return dynamic_cast<Made&>(service.published(handle)).shown;
+    }
+    bool asks(std::size_t i, std::size_t level, Made& of, const Bar& bar) {
+        const source::PineRuntimeSecurityScope body(*this, of.cursor);
+        look(i, level, bar);
+        if (level > cases[i].between.size()) return false;
+        if (level) of.shown = read(i, level + 1);
+        else ask(i, bar);
+        return true;
+    }
+    void ask(std::size_t i, const Bar& bar) {
+        const auto& shown = read(i, 1);
         auto& own = reads[i];
         if (own.empty() || own.back().first != bar.timestamp || (cases[i].every && own.back().second != shown))
             own.emplace_back(bar.timestamp, shown);
         else own.back().second = shown;
     }
 };
-
-struct Outer final : RuntimeContextEvaluator {
-    Host& host;
-    const std::size_t place;  // of its case
-    source::PineRuntimeSecurityCursor cursor;
-
-    Outer(Host& script, std::size_t of_case, source::PineRuntimeSecurityCursor made)
-        : host(script), place(of_case), cursor(std::move(made)) {}
-    void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent& event) override {
-        cursor.feed(event, [&](const Bar& bar, bool) {
-            const source::PineRuntimeSecurityScope body(host, cursor);
-            host.ask(place, bar);
-        }, [] {});
-    }
-    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
-};
-
-void Host::make(std::size_t i) {
-    const Request& outer = cases[i].outer;
-    auto& service = runtime_contexts();
-    const auto handle = service.get_or_create({i + 1, outer.timeframe, service.active_context()}, [&] {
-        return std::make_unique<Outer>(*this, i, make_runtime_security_cursor(
-            outer.timeframe, outer.ahead, outer.gaps, false));
-    });
-    service.advance(handle, runtime_security_frontier());
-}
 
 bool play(Host& host, const Feed& feed, Way way) {
     const auto& rows = feed.rows;
@@ -189,6 +215,18 @@ bool play(Host& host, const Feed& feed, Way way) {
     if (!feed.minutes.empty() && !host.set_aux_security_finer_feed(
             feed.minutes.data(), static_cast<int>(feed.minutes.size()), "1")) return false;
     if (!feed.own.empty() && !host.set_chart_bars(feed.own.data(), static_cast<int>(feed.own.size()))) return false;
+    for (const auto& bars : feed.others) {
+        host.two_symbols = true;
+        auto handed = bars_of(bars.count, bars.minutes);
+        std::vector<std::int64_t> closes;
+        for (auto& bar : handed) {
+            bar.open = bar.high = bar.low = bar.close += bars.before;
+            bar.timestamp += bars.late * minute;
+            closes.push_back(bar.timestamp + bars.minutes * minute);
+        }
+        if (!host.set_symbol_feed(other_symbol, std::to_string(bars.minutes), handed.data(), closes.data(),
+                                  static_cast<int>(handed.size()))) return false;
+    }
     if (way == Way::Batch || way == Way::FormingEnd) {
         if (way == Way::FormingEnd) host.set_realtime_tail(true, count);
         const int magnifier = feed.own.empty() ? -1 : 1;  // -1: nobody says
@@ -224,14 +262,14 @@ bool check_run(const std::vector<Case>& cases, const Feed& feed, Way way, bool d
     for (std::size_t i = 0; i < cases.size(); ++i) {
         std::vector<std::string> got;
         for (const auto& read : host.reads[i]) got.push_back(read.second);
-        if (played && host.last_error().empty() && got == cases[i].reads) continue;
+        if (played && host.last_error().empty() && host.strayed.empty() && got == cases[i].reads) continue;
         ok = false;
         std::cerr << "FAIL " << cases[i].name << (during ? ", both made during the run" : "") << ", way "
                   << static_cast<int>(way) << ": expected";
         for (const auto& value : cases[i].reads) std::cerr << " [" << value << ']';
         std::cerr << ", got";
         for (const auto& value : got) std::cerr << " [" << value << ']';
-        std::cerr << ", error '" << host.last_error() << "'\n";
+        std::cerr << ", error '" << host.last_error() << "' " << host.strayed << '\n';
     }
     return ok;
 }
@@ -552,12 +590,97 @@ int main() {
     each_way({"a week in two weeks without the second, with gaps", {"2W"}, {"1W", false, true}, pairs_end, 1},
              week_missing);
 
+    // The outer request, the inner one or both can be of another symbol. Here the other
+    // symbol's quarters close at 101 to 116, its half hours at 401 to 408, its hours at 201 to
+    // 204, its two hours at 301 and 302.
+    const auto of_other = [](std::string timeframe, bool ahead = false, bool array = false) {
+        return Request{std::move(timeframe), ahead, false, array, other_symbol};
+    };
+    const auto batch = [&](const Case& one, const Feed& feed) { run(one, feed, Way::Batch); };
+    Feed four_hours{bars_of(16, 15)};
+    four_hours.others = {{15, 16, 100}, {30, 8, 400}, {60, 4, 200}, {120, 2, 300}};
+    const std::vector<std::string> elements{"101 102 103 104", "105 106 107 108", "109 110 111 112", "113 114 115 116"};
+    for (const auto& symbol : {chart_symbol, other_symbol}) {
+        const Request asks{"60", false, false, false, symbol}, ahead{"60", true, false, false, symbol};
+        batch({"another symbol", asks, of_other("15"), {"104 103", "108 107", "112 111", "116 115"}}, four_hours);
+        batch({"another symbol, both with lookahead", ahead, of_other("15", true),
+               {"101 na", "105 104", "109 108", "113 112"}}, four_hours);
+        batch({"another symbol in the outer timeframe", asks, of_other(""),
+               {"201 na", "202 201", "203 202", "204 203"}}, four_hours);
+        batch({"an array of another symbol", asks, of_other("15", false, true), elements}, four_hours);
+        batch({"an array of another symbol in an hour with lookahead", ahead, of_other("15", false, true), elements},
+              four_hours);
+        // These are longer than the chart's bars, not than the outer ones.
+        batch({"an array of another symbol's half hours", asks, of_other("30", false, true),
+               {"401 402", "403 404", "405 406", "407 408"}}, four_hours);
+        batch({"another symbol's two hours", asks, of_other("120"), {"", "301 na", "301 na", "302 301"}}, four_hours);
+        batch({"another symbol's two hours with gaps", asks, {"120", false, true, false, other_symbol},
+               {"", "301 na", "", "302 301"}}, four_hours);
+        batch({"another symbol's two hours, both with lookahead", ahead, of_other("120", true),
+               {"301 na", "301 na", "302 301", "302 301"}}, four_hours);
+    }
+    batch({"the chart in another symbol", of_other("60"), {"15"}, {"4 3", "8 7", "12 11", "16 15"}}, four_hours);
+    batch({"the chart in another symbol, both with lookahead", of_other("60", true), {"15", true},
+           {"1 na", "5 4", "9 8", "13 12"}}, four_hours);
+    batch({"the chart in another symbol's timeframe", of_other("60"), {""}, {"4 na", "8 4", "12 8", "16 12"}},
+          four_hours);
+    batch({"an array of the chart in another symbol", of_other("60"), quarters_of,
+           {"1 2 3 4", "5 6 7 8", "9 10 11 12", "13 14 15 16"}}, four_hours);
+    batch({"the chart's two hours in another symbol", of_other("60"), {"120"}, {"", "8 na", "8 na", "16 8"}},
+          four_hours);
+    batch({"the chart's two hours in another symbol, both with lookahead", of_other("60", true), {"120", true},
+           {"8 na", "8 na", "16 8", "16 8"}}, four_hours);
+
+    // Quarters that open five minutes late: three close in the first hour, four in the second.
+    auto late_quarters = two_hours;
+    late_quarters.others = {{15, 8, 100, 5}};
+    batch({"another symbol's late quarters", hour, of_other("15"), {"103 102", "107 106"}}, late_quarters);
+    batch({"an array of another symbol's late quarters", hour, of_other("15", false, true),
+           {"101 102 103", "104 105 106 107"}}, late_quarters);
+    // Hours that open at half past: the chart's bars count that are over when such an hour is.
+    auto half_past = quarters;
+    half_past.others = {{60, 2, 200, 30}};
+    batch({"quarters in an hour from half past", of_other("60"), {"15"}, {"6 5", "10 9"}}, half_past);
+    batch({"quarters in an hour from half past, both with lookahead", of_other("60", true), {"15", true},
+           {"3 2", "7 6"}}, half_past);
+    batch({"an array in an hour from half past", of_other("60"), quarters_of, {"3 4 5 6", "7 8 9 10"}}, half_past);
+    batch({"hours in an hour from half past", of_other("60"), {"60"}, {"4 na", "8 4"}}, half_past);
+    Feed chart_of_hours{bars_of(3, 60), "60"};
+    chart_of_hours.others = half_past.others;
+    batch({"a chart of hours in an hour from half past", of_other("60"), {"60"}, {"1 na", "2 1"}}, chart_of_hours);
+
+    // Each row of this chart of hours brings four quarters that ask, one after the other.
+    Feed four_a_row{bars_of(2, 60), "60", "24x7", bars_of(24, 5)};
+    four_a_row.others = {{15, 8, 100}};
+    const std::vector<std::string> each_quarter{"101 na", "102 101", "103 102", "104 103",
+                                                "105 104", "106 105", "107 106", "108 107"};
+    for (const auto& outer : {quarter, of_other("15")})
+        batch({"another symbol's quarters, four a row", outer, of_other(""), each_quarter}, four_a_row);
+    batch({"the chart's hours in quarters, four a row", of_other("15"), {"60"},
+           {"", "", "", "1 na", "1 na", "1 na", "1 na", "2 1"}}, four_a_row);
+    batch({"an array of finer rows in quarters, four a row", of_other("15"), fives,
+           {"1 2 3", "4 5 6", "7 8 9", "10 11 12", "13 14 15", "16 17 18", "19 20 21", "22 23 24"}}, four_a_row);
+
+    // Three requests, one inside the other. Two hours read the last hour in them.
+    const std::vector<std::string> last_hours{"5 6 7 8", "13 14 15 16"};
+    batch({"another symbol between two of the chart", {"120"}, quarters_of, last_hours, 2, false, {of_other("60")}},
+          four_hours);
+    batch({"the chart between two of another symbol", of_other("120"), of_other("15", false, true),
+           {"105 106 107 108", "113 114 115 116"}, 2, false, {hour}}, four_hours);
+    batch({"the chart in two of another symbol", of_other("120"), quarters_of, last_hours, 2, false, {of_other("60")}},
+          four_hours);
+    batch({"two of the chart in another symbol", of_other("120"), quarters_of, last_hours, 2, false, {hour}},
+          four_hours);
+    // With lookahead they read the first quarter, and the third hour's in the second two hours.
+    batch({"three requests with lookahead", of_other("120", true), of_other("15", true), {"101 na", "109 108"},
+           2, false, {hour_ahead}}, four_hours);
+
     // The outer bar decides which timeframes are finer, and the unit before the count.
     // expectation corrected: "requested timeframe must be finer than the chart timeframe" -> the
     // sentence below, because the outer request is the bound here, whatever the chart is
     // (docs/pages/mtf.md, "Validation rules").
-    const auto refuses = [&](const std::vector<Case>& wrong, const Feed& feed) {
-        const std::string said = "request.security_lower_tf: requested timeframe '"
+    const auto refuses = [&](const std::vector<Case>& wrong, const Feed& feed, std::string said = {}) {
+        if (said.empty()) said = "request.security_lower_tf: requested timeframe '"
             + wrong.front().inner.timeframe + "' must not be larger than '" + wrong.front().outer.timeframe
             + "', the timeframe of the request around it. The unit decides before the number.";
         for (const bool during : {false, true}) {
@@ -571,5 +694,8 @@ int main() {
     refuses({{"an hour inside half an hour", {"30"}, hours, {}}}, quarters);
     refuses({{"a week inside ten days", {"10D"}, {"1W", false, false, true}, {}}}, {bars_of(35, 1440), "D"});
     refuses({{"a day inside 1440 minutes", {"1440"}, {"D", false, false, true}, {}}}, four_days);
+    refuses({{"another symbol's hour inside half an hour", {"30"}, of_other("60", false, true), {}}}, four_hours);
+    refuses({{"another symbol without bars of the outer timeframe", {"240"}, of_other(""), {}}}, four_hours,
+            "no feed is installed for symbol '" + other_symbol + "' at timeframe '240'");
     return ok ? 0 : 1;
 }

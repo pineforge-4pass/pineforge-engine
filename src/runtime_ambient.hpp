@@ -183,6 +183,8 @@ struct RequestedBar {
     const TimeframeAggregator& aggregator;  // cuts the request's bars from its rows
     std::int64_t index;                     // in the request's own series, from 0
     std::int64_t open_ms;
+    // Its end, where the hours in force are not those of its symbol, else na.
+    std::int64_t end_ms = na<std::int64_t>();
 };
 
 // The calling thread's requested bar, null outside every request; defined in

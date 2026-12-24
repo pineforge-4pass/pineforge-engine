@@ -43,9 +43,9 @@ public:
     TradeStatsAccumulator(const TradeStatsAccumulator&);
     TradeStatsAccumulator& operator=(const TradeStatsAccumulator&);
 
-    /// Whether the row of a position still held (open_at_end) counts like a
-    /// close. It does without a call. With false it brings only its paid entry
-    /// fee. Call it before the first such row.
+    /// Whether the row of a position still held (open_at_end) counts like a close. It does without a
+    /// call. With false it brings only its paid entry fee, and only to the block of all trades: the
+    /// side is that of the whole position, which a row doesn't show. Call it before the first such row.
     void count_open_rows(bool value) noexcept;
     void fold(const TradeC& trade);
     pf_trade_stats_t finish() const;

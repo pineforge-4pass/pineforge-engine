@@ -211,6 +211,8 @@ void trade_arithmetic() {
         {"net_sum", "net_profit", {trade(1e308), trade(1e308)}},
         {"commission_sum", "commission_paid", {trade(1, 1, 1e308), trade(1, 1, 1e308)}},
         {"pct_sum", "avg_trade_pct", {trade(1, 1e308), trade(1, 1e308)}},
+        // A program's average has no value with such a trade; only a script's leaves it out.
+        {"loss_beyond_a_double", "avg_trade_pct", {trade(-kInf, -kInf), trade(-1, -1)}},
         {"gross_profit_sum", "gross_profit", {trade(1e308), trade(-1e308), trade(1e308)}},
         {"gross_loss_sum", "gross_loss", {trade(-1e308), trade(1e308), trade(-1e308)}},
         {"win_pct_sum", "avg_win_pct",

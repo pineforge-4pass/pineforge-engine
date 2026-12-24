@@ -260,12 +260,14 @@ struct EquityExtremes {
     double runup_percent() const { return runup_pct; }
     double drawdown_percent() const { return drawdown_pct; }
 
-    // After each lot, use its booked price and include its own charge.
-    void settle(double closed, double open, double& low, double& peak) {
+    // After each lot, use its booked price and include its own charge. `unmoved`: it has opened
+    // without one, so the closed money is where it was. That is no new low, only an open gain
+    // can bring one (recorded).
+    void settle(double closed, double open, double& low, double& peak, bool unmoved = false) {
         const double high = closed + std::max(open, 0.0);
         const double deep = closed + std::min(open, 0.0);
         const double left = low;
-        low = std::min(low, high);
+        if (!unmoved || open > 0.0) low = std::min(low, high);
         peak = std::max(peak, deep);
         score(high, deep, low, peak);
         // Below zero a lot's step to a new low counts as well, as a part of

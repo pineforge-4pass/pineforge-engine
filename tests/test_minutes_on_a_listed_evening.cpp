@@ -14,8 +14,13 @@
 // two hours in the evening. "Such an evening is that date's own trading" (docs/pages/mtf.md). The list opens the
 // date with it, so the bars of a request in minutes count from there, and every row of the evening is in one of
 // them. A request ended its bar with the first row of the evening, and the others were in no finished bar. On a
-// chart of days, asked here without lookahead, it was so, too, where nobody tells the run of the evening. Its bars
-// count from the usual opening then.
+// chart of days it was so, too, where nobody tells the run of the evening. Its bars count from the usual opening
+// then.
+//
+// With lookahead a request shorter than the chart's shows the bar "at the chart bar's opening" (docs/pages/mtf.md).
+// TradingView's daily chart has a bar of its own for such a date, and that opens with the evening
+// (test_request_over_an_evening_alone.cpp). So a chart of days shows the evening's first requested bar on it. It
+// kept the last one of the day before where nobody told the run. What it shows on other dates isn't asked here.
 //
 // The k-th row trades at k. So a bar opens with the number of its first row and closes with that of its last one.
 // The dates and the hours are made up.
@@ -166,7 +171,7 @@ bool check(const Market& market, int evening, int length, int width, bool listed
     for (const bool made : {false, true})
         for (const bool ahead : {false, true})
             for (const int asked : {30, 60, 90, 120, 240, 480, 1440})
-                if (asked > length && asked % length == 0 && !(ahead && of_days)) asks.push_back({asked, ahead, made});
+                if (asked > length && asked % length == 0) asks.push_back({asked, ahead, made});
     Script script(asks);
     script.set_syminfo_type("stock");
     script.set_syminfo_timezone("UTC");
@@ -206,7 +211,8 @@ bool check(const Market& market, int evening, int length, int width, bool listed
         std::vector<Bar> finished;
         for (const Bar& bar : script.seen[i].finished)
             if (bar.open <= static_cast<double>(decided)) finished.push_back(bar);
-        for (std::size_t at = 0; at < std::max(cells.size(), finished.size()); ++at) {
+        const bool first_alone = ask.ahead && of_days;
+        for (std::size_t at = 0; !first_alone && at < std::max(cells.size(), finished.size()); ++at) {
             const auto want = told(at < cells.size() ? &cells[at] : nullptr);
             const auto got = at < finished.size() ? told(finished[at]) : "none";
             if (want == got) continue;
@@ -216,6 +222,10 @@ bool check(const Market& market, int evening, int length, int width, bool listed
         std::size_t begins = 1;  // the chart bar's first row
         for (const auto& [ends, shown] : script.reads) {
             if (ends > decided) break;
+            if (first_alone) {
+                if (rows[ends - 1].date != saturday) continue;
+                while (rows[begins - 1].date != saturday) ++begins;
+            }
             // With lookahead the first row tells the bar. Without it each one that is over does.
             const Cell* cell = nullptr;
             for (const Cell& one : cells)
@@ -223,7 +233,7 @@ bool check(const Market& market, int evening, int length, int width, bool listed
             begins = ends + 1;
             const auto want = told(cell), got = told(shown[i]);
             // A shorter request that doesn't divide the chart's bars can begin and end inside them.
-            if (want == got || (ask.ahead && ask.width % width && width % ask.width)) continue;
+            if (want == got || (ask.ahead && !of_days && ask.width % width && width % ask.width)) continue;
             fail("on the chart bar up to row " + std::to_string(ends), want, got);
             break;
         }

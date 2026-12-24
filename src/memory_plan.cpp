@@ -6,6 +6,7 @@
 #include "native_execution_consumer.hpp"
 #include "native_feed_period.hpp"
 #include "native_journal_codec.hpp"
+#include "report_replay.hpp"
 #include "report_scratch.hpp"
 #include "report_sink_writer.hpp"
 
@@ -256,6 +257,8 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
         const auto point = plus(report_digest_bytes(), times(times(lots, 3), sizeof(std::uint64_t)));
         parts.order = plus(parts.order, point);
         parts.living = plus(parts.living, point);
+        // Behind the last point it can mark the lots that are still open.
+        if (spec->report_open_position_at_end) parts.fixed = plus(parts.fixed, lot_marks_bytes());
     }
     parts.script = plus(parts.script, script_call_bytes(
         link_config_->plan ? link_config_->plan->script : script_cache_slot()->policy,
@@ -324,6 +327,10 @@ detail::MemoryParts NativeExecutionConsumer::memory_parts(
     if (sink.enabled)
         fixed = plus(fixed, 2 * report_sink::kWriterBytes, Text::sink_path_bytes,
                      heap_bytes(sink.path), heap_bytes(sink.run_id), heap_bytes(sink.scratch_dir));
+    // A replay file has a writer too, the second one beside a sink's. The points that it has still to get
+    // lie in a file, and one window of them in memory.
+    if (engine.report_replay_state())
+        fixed = plus(fixed, sizeof(report::ReportReplay), sink.enabled ? 0 : report_sink::kWriterBytes);
     std::uint64_t names = 0;
     for (const auto* text : {&info.ticker, &info.tickerid, &info.currency, &info.basecurrency,
              &info.type, &info.timezone, &info.session, &info.regular_hours, &info.extended_hours,

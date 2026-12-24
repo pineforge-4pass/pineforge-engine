@@ -20,9 +20,15 @@
 // their own, and the evening behind them is Tuesday's" (docs/pages/mtf.md). So Friday's evening, which these hours
 // have for Monday, has a day part behind it. The Saturday counts as a date, and the 19th and the 22nd are a pair.
 //
+// In the third scene the data begin with Friday's evening in front of three days off, the 7th, the 8th and the 9th.
+// This night counts for Thursday the 10th, and none of the three is a date. So the 10th and the 11th are the pair
+// behind the 3rd and the 4th. With the three days off counted by the hours the 10th ended a pair that opened behind
+// the first rows of its own night, and a chart of these pairs stopped there: "chart period partition does not cover
+// its input".
+//
 // It is so over history, also beside the exchange's own daily bars, and in a live run behind the first row by day
 // that follows the day off. A chart within the day names the opening of the next pair as time_close("2D"), a chart of
-// days the close of the pair's last date. The dates and the prices are made up.
+// days or of these pairs the close of the pair's last date. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -45,7 +51,8 @@ struct Scene {
 };
 const std::vector<Scene> scenes{
     {"a Friday off with its night", {7, 8, 9, 10, 14, 15, 16, 17, 18, 21, 22}, 14},
-    {"a Saturday in front of a Monday off", {7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19, 22, 23, 24, 25, 28, 29}, 22}};
+    {"a Saturday in front of a Monday off", {7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19, 22, 23, 24, 25, 28, 29}, 22},
+    {"data that begin with the night in front of days off", {10, 11, 14, 15, 16, 17, 18, 21, 22}, 10}};
 
 struct Read {
     Stamp time, close;    // time("2D") and time_close("2D")
@@ -58,7 +65,8 @@ struct Tape {
     std::size_t known = 0;       // up to the first row by day behind the day off
 };
 
-Tape tape_of(const Scene& scene, bool days) {
+Tape tape_of(const Scene& scene, const std::string& chart) {
+    const bool days = chart != "60", pairs = chart == "2D";
     const auto& dates = scene.dates;
     Tape tape;
     Stamp over = na<Stamp>();  // the opening of the last pair that is over
@@ -72,7 +80,7 @@ Tape tape_of(const Scene& scene, bool days) {
             whole.volume += 1;
             tape.rows.push_back({price, price, price, price, 1, time});
             if (last && day % 2) over = scene.opens(pair);
-            if (days && !last) return;
+            if (days && (!last || (pairs && day == pair))) return;
             tape.expected.push_back({scene.opens(pair),
                                      days ? at(dates[pair + 1], day_closes) : scene.opens(pair + 2), over,
                                      scene.opens(pair)});
@@ -121,13 +129,20 @@ std::string text(const Read& read) {
         + when(read.ahead);
 }
 
-bool check(const Scene& scene, const std::string& hours, const std::string& chart, bool official, bool live) {
-    const auto tape = tape_of(scene, chart == "1D");
+// With `finer` the run's rows are the exchange's daily bars, and the hourly ones lie beside them as a finer file. The
+// daily bar of the 14th opens with the night of the day off then. By its stamp it was the 11th, and by the hourly rows
+// the 14th: two dates with one opening. So time_close("2D") was the close of each bar itself.
+bool check(const Scene& scene, const std::string& hours, const std::string& chart, bool official, bool live,
+           bool finer = false) {
+    const auto tape = tape_of(scene, chart);
     const auto& rows = tape.rows;
     Script script(hours);
     bool taken = !official || script.set_native_security_feed("D", tape.official.data(),
                                                               static_cast<int>(tape.official.size()));
-    if (live) {
+    if (finer) taken = script.set_aux_security_feed(rows.data(), static_cast<int>(rows.size()), "60");
+    if (taken && finer) {
+        script.run(tape.official.data(), static_cast<int>(tape.official.size()), "1D", chart);
+    } else if (live) {
         taken = taken && script.stream_begin(rows.data(), static_cast<int>(tape.known), "60", chart);
         for (auto i = tape.known; taken && i < rows.size(); ++i) taken = script.stream_push_bar(rows[i]);
         taken = taken && script.stream_end(false);
@@ -135,7 +150,8 @@ bool check(const Scene& scene, const std::string& hours, const std::string& char
         script.run(rows.data(), static_cast<int>(rows.size()), "60", chart);
     }
     const auto name = std::string(scene.name) + ", " + hours + ", chart " + chart
-        + (official ? ", the exchange's daily bars" : "") + (live ? ", live" : "");
+        + (official ? ", the exchange's daily bars" : "") + (live ? ", live" : "")
+        + (finer ? ", hourly rows beside daily ones" : "");
     if (!taken || script.last_run_status() != 0 || !script.last_error().empty()
         || script.reads.size() != tape.expected.size()) {
         std::cerr << "NOT COMPARED [" << name << "]: expected " << tape.expected.size() << " bars and no error, got "
@@ -157,11 +173,13 @@ int main() {
     bool ok = true;
     for (const Scene& scene : scenes)
         for (const std::string hours : {"1500-0500,0845-1345:23456", "1500-0500,0845-1345"})
-            for (const std::string chart : {"60", "1D"}) {
+            for (const std::string chart : {"60", "1D", "2D"}) {
                 ok &= check(scene, hours, chart, false, false);
                 ok &= check(scene, hours, chart, false, true);
                 // A live run takes no bars of the exchange.
                 ok &= check(scene, hours, chart, true, false);
             }
+    for (const std::string hours : {"1500-0500,0845-1345:23456", "1500-0500,0845-1345"})
+        ok &= check(scenes.front(), hours, "1D", false, false, true);
     return ok ? 0 : 1;
 }

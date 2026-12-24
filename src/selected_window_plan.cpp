@@ -247,7 +247,7 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
             input = nc::opened_with_bar(input, bar.open_ms);
         held = counted_bar(clock, memo, input.open_ms);
     } else {
-        const auto bar = clock.input_tf.is_fixed() ? nc::early_day(
+        const auto bar = nc::opens_inside_inputs(clock.input_tf, clock.script_tf) ? nc::early_day(
             clock.calendar, clock.script_tf, clock.input_tf, clock.early, timestamp, memo) : std::nullopt;
         if (bar && bar->open_ms <= timestamp) input = nc::opened_with_bar(input, bar->open_ms);
         held = nc::early_day(clock.calendar, clock.script_tf, clock.input_tf, clock.early, input.open_ms, memo);

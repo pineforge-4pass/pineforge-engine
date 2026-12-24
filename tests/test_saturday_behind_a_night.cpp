@@ -13,28 +13,31 @@
 #include <vector>
 
 // Where the hours put a night in front of the day, as in 1500-0500,0845-1345, Friday's evening opens
-// Monday's day. A market can trade on a Saturday all the same, to make up for a day off. The rows show
-// it: Friday's evening and the Saturday's day part are one trading day then, and its week and its month
-// are those of the Saturday. A requested day, week or month holds all of its rows, like those of every
-// other date (docs/pages/mtf.md), and so do several weeks. It does so on hours that name their days and
-// on others, whether the run hears of the date from the list of all trading days, from hours of its own
-// or from the rows alone, whether a request is known before the run or made during it, and with
-// lookahead. Only the day differs where the hours name their days and nothing else tells of the date:
-// then the Saturday goes on into Monday's day, as in 1.16.0. "If the rows show that Monday is off, they are a
-// `D` of their own" (the same page), with lookahead and without it, also where the run lists Monday as a day
-// off: the night in front of a day off counts for the next date that trades, as recorded on TradingView. With
-// Friday off that is the Saturday, and it goes on into Monday's day with Thursday's evening. "The Saturday's
-// week and its month stay its own" (the same page) beside these days off, too, on a chart of the rows
-// themselves and on one that is joined from them. A live run hears of it from the list or from hours of its
-// own, since nobody else knows on Friday that this week goes on, and then says the same as one over all rows.
-// So does one whose history holds the Saturday and the dates around it. Where the hours have no night such a
-// Saturday "is a day like the others" (docs/pages/mtf.md), beside these days off, too.
+// Monday's day. A market can trade on a Saturday all the same, to make up for a day off. Recorded on
+// TradingView around eight of them: one daily bar runs from Friday's evening over the Saturday to Monday's
+// close, with Monday's date, and the new week and the new month open with it. So where nobody tells the run of
+// the date, its rows count for Monday's day, week and month, whether or not the hours name their days. Where the
+// list of all trading days has the date, or the run lists hours for it, Friday's evening and the Saturday's
+// day part are one trading day of its own, and its week and its month are those of the Saturday. A requested
+// day, week or month holds all of its rows, like those of every other date (docs/pages/mtf.md), and so do several
+// weeks, whether a request is known before the run or made during it, and with lookahead. "If Monday is off, by
+// the rows or by the run's days off", its bars "are a `D` of their own" (the same page), in its own week and
+// month: the night in front of a day off counts for the next date that trades, as recorded on TradingView. With
+// Friday off that is the Saturday, and it goes on into Monday's day with Thursday's evening, on a chart of the
+// rows themselves and on one that is joined from them. A live run hears of a day of its own from the list or
+// from hours of its own, and then says the same as one over all rows. So does one whose history holds the
+// Saturday and the dates around it. Where the hours have no night such a Saturday "is a day like the others"
+// (docs/pages/mtf.md), beside these days off, too.
+// Friday's evening is Monday's in every week, and a few rows between them change nothing: neither on the morning of a
+// Saturday nor on that of a Sunday, within the day and on a chart of days. Around whole Saturdays that is recorded, as
+// above.
 // A run can be told both, the list and the days off by their dates. With
 // Thursday and Friday off Wednesday's evening is the Saturday's, as the list says, and not Monday's. Another
 // market trades on Sunday's evening for Monday. That one counts, too, where the named days leave it shut.
-// Data can begin with the evening in front of the Saturday. Its week and its month, "that began before your
-// data", read `na` then (docs/pages/upgrading-2.0.md), as on every other date, and only its day is whole. The
-// dates and the prices are made up.
+// Data can begin with the evening in front of the Saturday. A week or a month "that began before your data"
+// reads `na` then (docs/pages/upgrading-2.0.md), as on every other date, and what opens with it is whole. The
+// dates and the prices are made up. So are the Saturday's rows by day: within the day TradingView has no bar
+// there, and Monday's date is the only one that fits those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -56,9 +59,12 @@ struct Weekend {
     std::int32_t name;  // the date as 20301130
     bool evening;
     int off;            // the day off that the run lists, counted from the Saturday, or 0
+    bool one_row = false;  // it trades for an hour in the morning alone
 };
 constexpr Weekend weekends[]{{first + 29, 20301130, false, 0}, {first + 36, 20301207, true, 0},
                              {first + 22, 20301123, true, 2}, {first + 15, 20301116, true, -1}};
+// The last one is a Sunday.
+constexpr Weekend mornings[]{{first + 29, 20301130, false, 0, true}, {first + 30, 20301201, false, 0, true}};
 
 struct Market {
     const char* hours;
@@ -102,7 +108,8 @@ Tape tape_of(const Market& market, const Weekend& weekend, bool two_off) {
         // The night comes on the evening of the date before.
         if (before != weekend.saturday || weekend.evening)
             add(market.sunday ? date - 1 : before, market.evening, market.night_end);
-        add(date, market.opens, market.closes);
+        if (weekend.one_row && date == weekend.saturday) add(date, market.opens + 60, market.opens + 120);
+        else add(date, market.opens, market.closes);
         tape.listed.emplace_back(tape.rows[begins].timestamp, (date * 1440 + market.closes) * minute);
         before = date;
     }
@@ -146,12 +153,14 @@ std::string words_of(double number) {
 
 // What each row reads: with lookahead the period that holds it, to its end or as far as its rows have
 // come, else the last one that is over. `known` rows come at once. One that began before the rows reads
-// nothing. A date that `goes_on` counts for Monday's day.
+// nothing. A date that `goes_on` counts for Monday.
+// expectation corrected: a week and a month of its own, on hours that name no days a day of its own, too ->
+// Monday's, because one daily bar over both dates that opens the new week and the new month is recorded.
 std::vector<double> expected(const Tape& tape, const Request& request, std::size_t known, bool goes_on) {
     const auto count = tape.rows.size();
     const std::string timeframe = request.timeframe;
     const auto period = [&](Stamp date) {
-        return period_of(timeframe, goes_on && timeframe == "D" && weekday(date) == 6 ? date + 2 : date);
+        return period_of(timeframe, goes_on && weekday(date) > 5 ? date + 8 - weekday(date) : date);
     };
     std::vector<std::size_t> ends(count);  // the last row of the period of each row
     for (std::size_t i = count; i-- > 0;)
@@ -243,13 +252,13 @@ std::string text(Stamp at) {
         + std::to_string(of_day % 60);
 }
 
-enum Play { AllRowsAtOnce, ChartOfFourHours, LiveRun, LiveBehindIt, RowsFromTheSaturday };
+enum Play { AllRowsAtOnce, ChartOfFourHours, ChartOfDays, LiveRun, LiveBehindIt, RowsFromTheSaturday };
 
 bool check(const Market& market, const Weekend& weekend, bool named, Told told, Play play,
            const Request* alone = nullptr) {
     const bool two_off = told == AllDaysAndDaysOff, behind_it = play == LiveBehindIt;
     const bool live = play == LiveRun || behind_it, from_there = play == RowsFromTheSaturday;
-    const bool joined = play == ChartOfFourHours;
+    const bool of_days = play == ChartOfDays, joined = of_days || play == ChartOfFourHours;
     const auto all = tape_of(market, weekend, two_off);
     const auto tape = from_there ? from_date(all, weekend.saturday) : all;
     const std::string hours = market.hours, session = hours + (named ? ":23456" : "");
@@ -282,11 +291,12 @@ bool check(const Market& market, const Weekend& weekend, bool named, Told told, 
         for (auto i = known; taken && i < tape.rows.size(); ++i)
             taken = run.stream_advance_time(tape.rows[i].timestamp) && run.stream_push_bar(tape.rows[i]);
     } else if (taken) {
-        run.run(tape.rows.data(), count, "60", joined ? "240" : "60");
+        run.run(tape.rows.data(), count, "60", of_days ? "1D" : joined ? "240" : "60");
     }
-    const auto name = session + ", Saturday " + std::to_string(weekend.name) + ", " + words[told]
+    const auto name = session + (weekday(weekend.saturday) == 7 ? ", Sunday " : ", Saturday ")
+        + std::to_string(weekend.name) + (weekend.one_row ? ", one row, " : ", ") + words[told]
         + (behind_it ? ", live behind it" : live ? ", live" : from_there ? ", data from its evening on"
-               : joined ? ", a chart of four hours" : "")
+               : of_days ? ", a chart of days" : joined ? ", a chart of four hours" : "")
         + (alone ? ", alone" : "");
     // The places of the first and the last row of each chart bar. It holds as many as its volume says.
     std::vector<std::pair<std::size_t, std::size_t>> held;
@@ -302,7 +312,8 @@ bool check(const Market& market, const Weekend& weekend, bool named, Told told, 
     }
     bool ok = true;
     const auto kinds = run.asks.size();
-    const bool goes_on = named && market.evening && (told <= DayOff || told == NothingAtAll);
+    // With Monday off there is no day for it to go on into.
+    const bool goes_on = market.evening && weekend.off != 2 && (told <= DayOff || told == NothingAtAll);
     for (std::size_t i = 0; i < run.reads.front().size(); ++i) {
         const Request& request = run.asks[i % kinds];
         const auto want = expected(tape, request, known, goes_on);
@@ -325,8 +336,9 @@ bool check(const Market& market, const Weekend& weekend, bool named, Told told, 
 }
 
 // On a chart of weeks the data begin where the first chart bar's week does. So a request of a week shows
-// that bar at once, as the chart does, also when its rows begin with the Saturday. Beside named days it
-// does so with lookahead. Without it the Saturday stays out of Monday's week, which is the chart's first.
+// that bar at once, as the chart does, also when its rows begin with the Saturday.
+// expectation corrected: not without lookahead beside named days -> there, too, because the Saturday counts for
+// Monday's week, which is the chart's first (recorded, as above).
 bool shows_the_first_week(const Market& market, const Weekend& weekend, bool named) {
     const auto tape = from_date(tape_of(market, weekend, false), weekend.saturday);
     const auto session = std::string(market.hours) + (named ? ":23456" : "");
@@ -344,7 +356,7 @@ bool shows_the_first_week(const Market& market, const Weekend& weekend, bool nam
     for (std::size_t i = 0; i < run.asks.size(); ++i) {
         const Request& request = run.asks[i];
         const double got = run.reads.front()[i], want = run.chart.front();
-        if (std::string(request.timeframe) != "W" || (named && !request.ahead) || got == want) continue;
+        if (std::string(request.timeframe) != "W" || got == want) continue;
         ok = false;
         std::cerr << "FAIL " << name << ", W" << (request.ahead ? ", lookahead" : "") << ": expected the first"
                   << " chart bar, " << words_of(want) << ", got " << words_of(got) << '\n';
@@ -384,6 +396,11 @@ int main() {
             for (const bool named : {false, true})
                 for (const Play play : {AllRowsAtOnce, ChartOfFourHours})
                     if (!market.sunday && weekend.off) ok = check(market, weekend, named, NothingAtAll, play) && ok;
+    for (const Market& market : markets)
+        for (const Weekend& weekend : mornings)
+            for (const bool named : {false, true})
+                for (const Play play : {AllRowsAtOnce, ChartOfFourHours, ChartOfDays})
+                    if (!market.sunday) ok = check(market, weekend, named, Nothing, play) && ok;
     // A live run behind them. And the same Saturdays in a market without a night, where Friday's evening and
     // Monday have nothing of them.
     for (const Weekend& weekend : weekends)

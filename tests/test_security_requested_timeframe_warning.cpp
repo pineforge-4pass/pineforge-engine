@@ -265,6 +265,66 @@ void compatible_calendar() {
     expect_count(warnings(daily), 0);
 }
 
+// A month doesn't end with a week, and a request for several days counts trading days, of which a week with a day off
+// holds fewer. So a chart's own weekly bars can't give either, and the run says so. With daily bars beside them it
+// can. The exchange's own days on file give a month its prices, but several days are still counted from the weeks.
+void days_over_weeks() {
+    const auto weeks = tape(12, 7 * 24 * hour_ms), days = tape(12 * 7, 24 * hour_ms);
+    const auto missed = [](SecurityHost& host) {
+        auto observed = warnings(host);
+        auto& rows = observed.elements;
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const Json& row) {
+            return row.at("code").text() != "request_timeframe_not_multiple";
+        }), rows.end());
+        return observed;
+    };
+    for (const std::string requested : {"7D", "14D", "M", "3M"}) {
+        SecurityHost host({{0, requested}});
+        run_success(host, weeks, "1W", "1W");
+        const auto observed = missed(host);
+        expect_count(observed, 1);
+        expect_site(observed.elements[0], 0, requested, "1W");
+
+        SecurityHost chooser;
+        chooser.requests.clear();
+        chooser.chosen = requested;
+        run_success(chooser, weeks, "1W", "1W");
+        const auto chosen = missed(chooser);
+        expect_count(chosen, 1);
+        expect_site(chosen.elements[0], 5, requested, "1W");
+
+        SecurityHost with_days({{0, requested}});
+        require(with_days.set_aux_security_feed(days.data(), static_cast<int>(days.size()), "1D"),
+                "auxiliary feed was refused");
+        run_success(with_days, weeks, "1W", "1W");
+        expect_count(missed(with_days), 0);
+
+        SecurityHost with_file({{0, requested}});
+        require(with_file.set_native_security_feed("D", days.data(), static_cast<int>(days.size())),
+                "the exchange's days were refused");
+        run_success(with_file, weeks, "1W", "1W");
+        expect_count(missed(with_file), requested.back() == 'M' ? 0 : 1);
+
+        SecurityHost chooser_with_file;
+        chooser_with_file.requests.clear();
+        chooser_with_file.chosen = requested;
+        require(chooser_with_file.set_native_security_feed("D", days.data(), static_cast<int>(days.size())),
+                "the exchange's days were refused");
+        run_success(chooser_with_file, weeks, "1W", "1W");
+        expect_count(missed(chooser_with_file), requested.back() == 'M' ? 0 : 1);
+    }
+    for (const std::string requested : {"W", "2W"}) {
+        SecurityHost host({{0, requested}});
+        run_success(host, weeks, "1W", "1W");
+        expect_count(missed(host), 0);
+    }
+    for (const std::string requested : {"W", "M", "3M"}) {
+        SecurityHost host({{0, requested}});
+        run_success(host, days, "1D", "1W");
+        expect_count(missed(host), 0);
+    }
+}
+
 void two_sites() {
     // Register in reverse identity order to exercise canonical element ordering.
     SecurityHost host({{1, "90"}, {0, "75"}});
@@ -549,8 +609,15 @@ void session_days_live() {
     require(host.stream_end(), "stream did not end");
 }
 
-constexpr const char* outside_warning =
-    R"([{"args":{"session":"0930-1600"},"code":"bars_outside_named_hours"}])";
+// expectation corrected: args had only the session; now the run also says what to do, in `hint`
+// (docs/pages/report-schema.md).
+std::string outside_hours_warning(const std::string& hours) {
+    return R"([{"args":{"hint":"some of the chart's bars open outside these hours. If every day has a bar at the )"
+           R"(close and none at the opening, the file stamps each bar at its end: stamp it at its opening. For )"
+           R"(early and late bars give session the hours that they cover and set session_kind to extended",)"
+           R"("session":")" + hours + R"("},"code":"bars_outside_named_hours"}])";
+}
+const std::string outside_warning = outside_hours_warning("0930-1600");
 
 // What a run says of the first date with bars that its hours don't name.
 std::string unnamed_day_warning(const std::string& first_day, const std::string& hours, const std::string& hint) {
@@ -565,7 +632,7 @@ std::vector<Bar> five_minute_bars(int first, int last) {
     return bars;
 }
 
-void chart_hours(const char* session, const std::vector<Bar>& bars, const char* expected,
+void chart_hours(const char* session, const std::vector<Bar>& bars, const std::string& expected,
                  const char* timeframe = "5") {
     SecurityHost host;
     host.requests.clear();
@@ -876,14 +943,17 @@ void late_ends() {
 void late_ends_of_another_symbol() {
     std::vector<Bar> days;
     std::vector<std::int64_t> closes;
+    std::vector<std::pair<std::int64_t, std::int64_t>> all;  // the trading days of the chart's symbol
     for (std::size_t day = 0; day < two_short_days.size(); ++day) {
         if (!two_short_days[day]) continue;
         const auto midnight = start_ms + static_cast<std::int64_t>(day) * 24 * hour_ms;
         days.push_back({1, 1, 1, 1, 1, midnight + 9 * hour_ms});
         closes.push_back(midnight + 15 * hour_ms);
+        all.emplace_back(midnight + 9 * hour_ms, midnight + (9 + two_short_days[day]) * hour_ms);
     }
+    // The short days can be listed by their dates or in the list of all trading days.
     for (const char* type : {"cfd", "stock"})
-        for (const bool listed : {false, true}) {
+        for (const char* listed : {"no list", "listed", "listed with all trading days"}) {
             SecurityHost host({{0, "1D"}});
             host.symbol = "TEST:B";
             set_hours(host, type, six_hours);
@@ -893,14 +963,17 @@ void late_ends_of_another_symbol() {
                         && host.set_symbol_feed(host.symbol, "1D", days.data(), closes.data(),
                                                 static_cast<int>(days.size())),
                     "the other symbol was refused: " + host.last_error());
-            if (listed)
+            const std::string how = listed;
+            if (how == "listed")
                 for (const auto& day : both_days)
                     require(host.add_session_correction(day.first, day.second), "a short day was refused");
+            else if (how != "no list")
+                require(host.set_symbol_calendar(all), "the list was refused");
             run_success(host, hours_of(two_short_days, 9));
             const auto observed = warnings(host).text;
-            const auto expected = listed ? std::string("[]") : text_of({{2, "2024-01-03", "1D", 0}});
-            require(observed == expected, std::string(type) + (listed ? ", listed" : ", no list")
-                        + ": expected " + expected + ", got " + observed);
+            const auto expected = how != "no list" ? std::string("[]") : text_of({{2, "2024-01-03", "1D", 0}});
+            require(observed == expected, std::string(type) + ", " + how + ": expected " + expected + ", got "
+                        + observed);
         }
 }
 
@@ -1238,7 +1311,7 @@ int main(int argc, char** argv) {
     const std::pair<const char*, void (*)()> cases[] = {
         {"single_site", single_site}, {"multiple", multiple},
         {"same_timeframe", same_timeframe}, {"compatible_calendar", compatible_calendar},
-        {"two_sites", two_sites},
+        {"days_over_weeks", days_over_weeks}, {"two_sites", two_sites},
         {"many_bars", many_bars}, {"unchanged_values", unchanged_values},
         {"auxiliary_feed", auxiliary_feed}, {"silent_kinds", silent_kinds},
         {"bars_not_loaded", bars_not_loaded}, {"chosen_bars_not_loaded", chosen_bars_not_loaded},
@@ -1268,7 +1341,7 @@ int main(int argc, char** argv) {
         {"break_between_windows", [] {
             // Both windows trade on Monday, but neither includes the noon break.
             chart_hours("0930-1200,1300-1600:23456", five_minute_bars(11 * 60 + 55, 13 * 60),
-                        R"([{"args":{"session":"0930-1200,1300-1600:23456"},"code":"bars_outside_named_hours"}])");
+                        outside_hours_warning("0930-1200,1300-1600:23456"));
         }},
         {"day_not_named", [] {
             // The hours name Tuesday through Friday. These Monday bars are on a day off.

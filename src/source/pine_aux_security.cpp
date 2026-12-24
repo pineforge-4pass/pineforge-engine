@@ -182,22 +182,42 @@ void source::PineStrategyHost::prepare_aux_security_chart_ranges(
     std::size_t chart_index = 0;
     if (calendar_chart) {
         const int64_t first_chart_timestamp = chart_bars[0].timestamp;
+        const CalendarPeriod aux_period = calendar_period_for(aux_security_input_tf_);
+        // The stamp of a day, a week or a month can lie ahead of the session that it stands for, as midnight does on
+        // a share. The row counts from that session, else a week would have the Monday behind it and lack its own.
+        // A day of its own that the hours leave out, such as a Saturday, counts from its stamp.
+        const auto counts_from = [&](int64_t stamp) {
+            if (aux_period == CalendarPeriod::NONE) return stamp;
+            const auto session = internal::TradingPeriod::row_instant(
+                stamp, aux_period, syminfo_.timezone, syminfo_.session);
+            const bool same_date = session - stamp < kSecPerDay * int64_t{1000};
+            return same_date || aux_period != CalendarPeriod::DAY ? session : stamp;
+        };
+        // From when on such a row is of the chart bar behind this one. A date for its stamp can lie behind the opening,
+        // too, where the day begins on the evening before.
+        const auto next_from = [&](std::size_t bar) {
+            if (bar + 1 >= chart_count) return std::numeric_limits<int64_t>::max();
+            const int64_t stamp = chart_bars[bar + 1].timestamp;
+            const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+            if (aux_period == CalendarPeriod::NONE || !internal::TradingPeriod::only_a_date(stamp, tz)) return stamp;
+            return session_period_open_ms(internal::TradingPeriod::row_instant(stamp, CalendarPeriod::DAY, tz, session),
+                                          tz, session, CalendarPeriod::DAY);
+        };
+        int64_t chart_until = next_from(0);
         internal::FeedCalendar clock;
         int64_t period_key = 0, until = std::numeric_limits<int64_t>::min();
         for (std::size_t aux_index = 0; aux_index < aux_security_bars_.size(); ++aux_index) {
             const int64_t aux_timestamp = aux_security_bars_[aux_index].timestamp;
+            const int64_t counted_from = counts_from(aux_timestamp);
             // The bars go forward in time: ask again only where the answer can change.
-            if (aux_timestamp >= until) period_key = internal::period_open_until(
-                aux_timestamp, syminfo_.timezone, syminfo_.session, chart_period, clock, until);
+            if (counted_from >= until) period_key = internal::period_open_until(
+                counted_from, syminfo_.timezone, syminfo_.session, chart_period, clock, until);
             // History before the first chart open is fed independently.
             if (aux_timestamp < first_chart_timestamp || period_key < first_chart_key
                 || period_key > last_chart_key) {
                 continue;
             }
-            while (chart_index + 1 < static_cast<std::size_t>(n_chart)
-                   && chart_bars[chart_index + 1].timestamp <= aux_timestamp) {
-                ++chart_index;
-            }
+            while (chart_until <= counted_from) chart_until = next_from(++chart_index);
             ranges.record(chart_index, aux_index);
         }
     } else {

@@ -19,6 +19,10 @@
 // before the run or made by the script while it runs, and in an array. With lookahead a request shows the bar that
 // opens with the chart bar.
 //
+// A chart bar within the day ends in front of a break of the hours, and time_close shows that, too. So it is on a
+// Saturday that the hours leave out and the list has. There the last bar of the morning was taken with its whole hour,
+// and showed the other symbol's bar that ends in the break.
+//
 // In the first scenes the list joins days 2 and 3 to one, as where the 2nd is off and trades for the 3rd. The hours,
 // the dates and the prices are made up.
 
@@ -37,11 +41,13 @@ struct ChartBar {
 struct Scene {
     std::string name;
     const char *type, *hours, *chart;
-    std::vector<Stamp> rows;  // of an hour
+    std::vector<Stamp> rows;  // of an hour, or the chart's own bars
     std::vector<ChartBar> bars;
     SessionDates days{};  // the list of all trading days
     std::vector<std::int32_t> off{};  // without it: days off, and the hours of single dates
     std::vector<std::pair<std::int32_t, const char*>> own_hours{};
+    const char* input = "60";  // the timeframe of the rows
+    bool only_the_other = false;  // where time_close goes by a count that has a day off, only the other symbol is asked
 };
 
 struct Made final : RuntimeContextEvaluator {
@@ -96,7 +102,7 @@ bool check(const Scene& scene) {
     std::vector<Bar> rows, others;
     std::vector<Stamp> closes;
     for (const Stamp row : scene.rows) rows.push_back({1, 1, 1, 1, 1, row});
-    for (Stamp time = at(-7, 0); time < scene.rows.back() + 48 * hour; time += hour) {
+    for (Stamp time = at(-7, 0); time < scene.bars.back().closes + 48 * hour; time += hour) {
         others.push_back({1, 1, 1, 1, 1, time});
         closes.push_back(time + hour);
     }
@@ -106,7 +112,7 @@ bool check(const Scene& scene) {
     for (const auto& [date, hours] : scene.own_hours) taken = taken && host.add_session_correction(date, hours);
     taken = taken
         && host.set_symbol_feed("TEST:B", "60", others.data(), closes.data(), static_cast<int>(others.size()));
-    if (taken) host.run(rows.data(), static_cast<int>(rows.size()), "60", scene.chart);
+    if (taken) host.run(rows.data(), static_cast<int>(rows.size()), scene.input, scene.chart);
     if (!taken || !host.last_error().empty() || host.reads.size() != scene.bars.size()) {
         std::cerr << "NOT COMPARED [" << scene.name << "]: expected " << scene.bars.size() << " chart bars, got "
                   << host.reads.size() << " and '" << host.last_error() << "'\n";
@@ -126,20 +132,25 @@ bool check(const Scene& scene) {
             std::cerr << "FAIL [" << scene.name << "] chart bar of " << told(bar.opens) << ", " << what
                       << ": expected " << told(expected) << ", got " << told(got) << '\n';
         };
+        // The other symbol's bars begin on whole hours.
+        const auto last = bar.closes / hour * hour - hour;
+        compare("the last hour", read.known, last);
+        compare("the last hour, requested during the run", read.made, last);
+        compare("the last element", read.element, last);
+        if (scene.only_the_other) continue;
         compare("its opening", read.opens, bar.opens);
         compare("time_close", read.closes, bar.closes);
-        compare("the last hour", read.known, bar.closes - hour);
-        compare("the last hour, requested during the run", read.made, bar.closes - hour);
-        compare("the last element", read.element, bar.closes - hour);
-        compare("the hour with lookahead", read.ahead, bar.opens);
+        compare("the hour with lookahead", read.ahead, bar.opens / hour * hour);
     }
     return ok;
 }
 
 // Trades from Monday to Friday, in hours of the date. Where a day begins in the evening before, Monday does on Sunday.
+// A night apart from the day lasts from 15:00 to 05:00, behind the last date that traded.
 struct Market {
     const char *type, *hours, *short_hours;
     int opens, closes, closes_early;
+    bool night;
 };
 }  // namespace
 
@@ -171,48 +182,155 @@ int main() {
         if (date % 2) pairs.bars.push_back({at(date, opens), at(date + 2, 0)});
     }
 
+    // Day 5 is a Saturday. The bars of 11:00 and 14:30 last half an hour.
+    Scene breaks{"a chart of an hour with a break", "futures", "0900-1130,1230-1500:23456", "60", {}, {}};
+    for (const int date : {3, 4, 5, 7, 8, 9}) {
+        breaks.days.emplace_back(at(date, 9), at(date, 15));
+        if (date > 7) continue;
+        for (const int time : {9, 10, 11, 12, 13, 14}) {
+            const auto opens = at(date, time) + (time < 12 ? 0 : hour / 2);
+            const bool half = time == 11 || time == 14;
+            breaks.rows.push_back(opens);
+            breaks.bars.push_back({opens, opens + (half ? hour / 2 : hour)});
+        }
+    }
+
     bool ok = check(days);
     ok &= check(weeks);
     ok &= check(pairs);
+    ok &= check(breaks);
 
     // Several days count from 1 January, and a day off isn't counted. So it can lie inside a chart bar, as day 14 does
     // in the pair of 11 and 15, or behind its last date, as day 8 behind 4 and 7. Day 2 closes early in front of one,
-    // and day 10 closes early at the end of a pair.
-    constexpr int off[]{3, 8, 14, 18, 25}, early[]{2, 9, 10, 11};
+    // and day 10 closes early at the end of a pair. Where a night stands apart, that of the day behind a day off opens
+    // in front of it, and with day 18 or 25 off so does the next week or month.
+    constexpr int off[]{3, 8, 14, 18, 22, 25}, early[]{2, 9, 10, 11};
     const struct {
         const char* chart;
         std::vector<std::pair<int, int>> bars;  // the first and the last date that trades in each
     } charts[]{
-        {"2D", {{1, 2}, {4, 7}, {9, 10}, {11, 15}, {16, 17}, {21, 22}}},
-        {"3D", {{0, 2}, {4, 9}, {10, 15}, {16, 21}, {22, 24}, {28, 30}}},
-        {"5D", {{2, 10}, {11, 21}, {22, 29}}},
+        {"2D", {{1, 2}, {4, 7}, {9, 10}, {11, 15}, {16, 17}, {21, 23}}},
+        {"3D", {{0, 2}, {4, 9}, {10, 15}, {16, 21}, {23, 28}, {29, 31}}},
+        {"5D", {{2, 10}, {11, 21}, {23, 30}}},
         {"1W", {{0, 4}, {7, 11}, {15, 17}, {21, 24}, {28, 32}}},
         {"1M", {{-5, 24}, {28, 53}}},
     };
     const auto among = [](const auto& dates, int date) {
         return std::find(std::begin(dates), std::end(dates), date) != std::end(dates);
     };
-    for (const Market& market : {Market{"stock", "0900-1600", "0900-1200", 9, 16, 12},
-                                 Market{"futures", "1700-1600", "1700-1200", -7, 16, 12}})
+    const auto trades = [&](int date) { return (date + 7) % 7 < 5 && !among(off, date); };
+    constexpr Market markets[]{{"stock", "0900-1600", "0900-1200", 9, 16, 12, false},
+                               {"futures", "1700-1600", "1700-1200", -7, 16, 12, false},
+                               {"futures", "1500-0500,0900-1400", "1500-0500,0900-1200", 9, 14, 12, true}};
+    for (const Market& market : markets) {
+        const auto opening = [&](int date) {
+            if (!market.night) return at(date, market.opens);
+            do --date; while (!trades(date));
+            return at(date, 15);
+        };
+        const auto closes = [&](int date) {
+            return at(date, among(early, date) ? market.closes_early : market.closes);
+        };
         for (const auto& [chart, bars] : charts)
-            for (const bool listed : {false, true}) {
-                Scene scene{std::string(market.hours) + ", a chart of " + chart
-                                + (listed ? ", by the list" : ", by single dates"),
+            for (const bool listed : {false, true})
+                for (const bool own : {false, true}) {
+                    Scene scene{std::string(market.hours) + ", a chart of " + chart + (own ? " from its own bars" : "")
+                                    + (listed ? ", by the list" : ", by single dates"),
+                                market.type, market.hours, chart, {}, {}};
+                    for (const auto& [from, to] : bars) scene.bars.push_back({opening(from), closes(to)});
+                    const auto hours_from = [&](Stamp from, Stamp to) {
+                        for (Stamp time = from; time < to; time += hour) scene.rows.push_back(time);
+                    };
+                    const int last = bars.back().second;
+                    for (int date = bars.front().first; date <= last + 14; ++date) {
+                        if (!trades(date)) continue;
+                        if (listed) scene.days.emplace_back(opening(date), closes(date));
+                        if (own || date > last) continue;
+                        if (market.night) hours_from(opening(date), opening(date) + 14 * hour);
+                        hours_from(at(date, market.opens), closes(date));
+                    }
+                    if (own) {
+                        scene.input = chart;
+                        for (const auto& bar : scene.bars) scene.rows.push_back(bar.opens);
+                    }
+                    if (!listed) {
+                        for (const int date : off) scene.off.push_back(20250106 + date);
+                        for (const int date : early) scene.own_hours.emplace_back(20250106 + date, market.short_hours);
+                    }
+                    ok &= check(scene);
+                }
+    }
+
+    // Days off that nobody told: the rows show where such a bar ends. A run that hears of one date, here of the early
+    // close of day 2, counts every weekday. So the pair of 7 and 8 has a day off at its end, and is over with day 7. A
+    // run that hears of none counts the dates with rows, but the hours take the night that opens day 11 for the day
+    // off in front of it. The three days of 8, 9 and 11 are over with day 11.
+    const struct {
+        const char* chart;
+        bool told;
+        int before;  // the date that traded ahead of the first one
+        std::vector<int> dates;
+        std::vector<std::pair<int, int>> bars;
+    } untold[]{
+        {"2D", true, 0, {1, 2, 3, 4, 7, 9, 10, 11, 14}, {{1, 2}, {3, 4}, {7, 7}, {9, 10}, {11, 14}}},
+        {"3D", false, -3, {0, 1, 2, 3, 4, 7, 8, 9, 11, 14, 15, 16}, {{0, 2}, {3, 7}, {8, 11}, {14, 16}}},
+    };
+    for (const Market& market : markets)
+        for (const auto& [chart, told, first_before, dates, bars] : untold)
+            for (const bool by_days : {false, true}) {
+                // In the hours of that night day 8 has rows, and counts with them.
+                if (market.night && told && !by_days) continue;
+                Scene scene{std::string(market.hours) + ", a chart of " + chart + " joined from "
+                                + (by_days ? "days" : "hours") + " beside a day off that nobody told",
                             market.type, market.hours, chart, {}, {}};
-                const auto closes = [&](int date) { return among(early, date) ? market.closes_early : market.closes; };
-                for (const auto& [from, to] : bars)
-                    scene.bars.push_back({at(from, market.opens), at(to, closes(to))});
+                const auto closes = [&, told = told](int date) {
+                    return at(date, told && date == 2 ? market.closes_early : market.closes);
+                };
+                const auto hours_from = [&](Stamp from, Stamp to) {
+                    for (Stamp time = from; time < to; time += hour) scene.rows.push_back(time);
+                };
+                int before = first_before;
+                for (const int date : dates) {
+                    const auto night = at(before, 15), opens = market.night ? night : at(date, market.opens);
+                    if (by_days) scene.rows.push_back(told ? at(date, 0) : opens);
+                    if (!by_days && market.night) hours_from(night, night + 14 * hour);
+                    if (!by_days) hours_from(at(date, market.opens), closes(date));
+                    before = date;
+                }
+                for (const auto& [from, to] : bars) scene.bars.push_back({at(from, 0), closes(to)});
+                if (told) scene.own_hours.emplace_back(20250108, market.short_hours);
+                if (by_days) scene.input = "1D";
+                scene.only_the_other = true;
+                ok &= check(scene);
+            }
+
+    // A night can also open on the evening before its own date, as that of corn does, and not behind the last date
+    // that traded. Behind day 3, which is off in the first row, that is the evening of day 3 itself, and behind Friday,
+    // day 11, the Sunday's. The bar in front of it is over with its own last date all the same, whether the day off is
+    // told or only the rows show it. Before this it went on to the usual close of the day off.
+    enum class Told { by_date, by_list, not_told };
+    const struct {
+        const char* chart;
+        int off;
+        std::vector<std::pair<int, int>> bars;
+    } evenings[]{{"2D", 3, {{1, 2}, {4, 7}, {8, 9}}}, {"3D", 11, {{3, 7}, {8, 10}, {14, 16}}}};
+    for (const char* hours : {"1900-0700,0900-1300", "1900-0700,0900-1300:23456"})
+        for (const auto told : {Told::by_date, Told::by_list, Told::not_told})
+            for (const auto& [chart, off_date, bars] : evenings) {
+                const char* const how = told == Told::by_date ? ", a day off told by its date"
+                    : told == Told::by_list ? ", a day off told by the list" : ", a day off that nobody told";
+                Scene scene{std::string(hours) + ", a chart of " + chart + how, "futures", hours, chart, {}, {}};
                 const int last = bars.back().second;
                 for (int date = bars.front().first; date <= last + 14; ++date) {
-                    if ((date + 7) % 7 > 4 || among(off, date)) continue;
-                    if (listed) scene.days.emplace_back(at(date, market.opens), at(date, closes(date)));
+                    if (date % 7 > 4 || date == off_date) continue;
+                    if (told == Told::by_list) scene.days.emplace_back(at(date - 1, 19), at(date, 13));
                     if (date > last) continue;
-                    for (int time = market.opens; time < closes(date); ++time) scene.rows.push_back(at(date, time));
+                    for (int time = -5; time < 13; ++time)
+                        if (time < 7 || time > 8) scene.rows.push_back(at(date, time));
                 }
-                if (!listed) {
-                    for (const int date : off) scene.off.push_back(20250106 + date);
-                    for (const int date : early) scene.own_hours.emplace_back(20250106 + date, market.short_hours);
-                }
+                for (const auto& [from, to] : bars) scene.bars.push_back({at(from - 1, 19), at(to, 13)});
+                if (told == Told::by_date) scene.off.push_back(20250106 + off_date);
+                scene.only_the_other = true;
                 ok &= check(scene);
             }
     return ok ? 0 : 1;

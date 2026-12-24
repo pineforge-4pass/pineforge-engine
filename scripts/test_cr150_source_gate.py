@@ -2258,7 +2258,9 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1910 -> 1901, because of the texts of numbers and times, the
         # calendar, the days of a stream, the linefills and ta.correlation: U3007 to U3013 come,
         # and sixteen entries go.
-        expected_open = 1901
+        # expectation corrected: 1901 -> 2022, because 501 groups have no place left in the
+        # sources and 622 come, U3014 to U3635.
+        expected_open = 2022
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
@@ -2370,9 +2372,9 @@ class RealTree(unittest.TestCase):
             # A sentence of prose citing line 1 of that header, which holds no
             # site of the entry: one more UNCHECKED citation for each copy.
             # One more than the ceiling leaves room for is refused.
-            old = 'one-object optional bound. OPEN.'
-            self.assertEqual(lines[index].count(old), 1)
-            lines[index] = lines[index].replace(old, old + ' See :1.' * (room + 1))
+            end = ' OPEN.", line: '
+            self.assertEqual(lines[index].count(end), 1)
+            lines[index] = lines[index].replace(end, ' OPEN.' + ' See :1.' * (room + 1) + '", line: ')
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -2395,10 +2397,11 @@ class RealTree(unittest.TestCase):
             lines = manifest_path.read_text().splitlines()
             index = next(i for i, l in enumerate(lines) if l.startswith('  - {id: "U0439",'))
             # The note names FirstCallBound and cites the line of its one
-            # emplace. Line 1 of that header holds neither.
-            self.assertEqual(lines[index].count('directly at :119 '), 1)
-            lines[index] = lines[index].replace('directly at :119 ',
-                                                'directly at :1 ')
+            # emplace, wherever that stands now. Line 1 of that header holds neither.
+            cited = re.search(r' at (:\d+)\b', lines[index])
+            self.assertIsNotNone(cited, lines[index])
+            self.assertIn('FirstCallBound', lines[index][:cited.start()])
+            lines[index] = lines[index][:cited.start(1)] + ':1' + lines[index][cited.end(1):]
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -2408,7 +2411,7 @@ class RealTree(unittest.TestCase):
                              r'include/pineforge/source/pine_ta_length\.hpp:1 holds ".*": '
                              r"not a site of the entry \('object_'\) and none of the constructs "
                              r'the note names in that sentence '
-                             r'\(FirstCallBound, emplace_fixed_ta\)')
+                             r'\([^)]*\bFirstCallBound\b[^)]*\)')
             self.assertEqual(counts(proc).get('cited_fails'), 1, proc.stdout)
             self.assertEqual(counts(proc)['cited_holds'], counts(control)['cited_holds'] - 1)
 

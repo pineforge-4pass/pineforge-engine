@@ -230,7 +230,7 @@ EXPECTED_NATIVE_MODULE_IMPLEMENTATIONS = 9
 EXPECTED_OPTIONAL_MODULE_DECLARATIONS = 1
 
 # Runtime setters whose data a stream cannot take: the source host refuses
-# stream_begin() while any of them holds data (the native daily feed, the five
+# stream_begin() while any of them holds data (the exchange's own bars, the five
 # symbol-data setters, the chart's own bars and the feed beside them). Each declaration's own doc comment in pineforge.h must say so, so
 # the contract cannot drop out of the header while the refusal stays in the host
 # (or the other way round unnoticed): the phrase is pinned below.

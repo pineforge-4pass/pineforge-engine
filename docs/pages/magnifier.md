@@ -45,9 +45,9 @@ either.
 
 When the input feed is finer than the script timeframe, the Pine host
 uses the supplied intrabars directly or builds them from finer bars
-(`tradingview_magnifier_bars` magnifier_intrabars.hpp:69). Both the chart
+(`tradingview_magnifier_bars` magnifier_intrabars.hpp:71). Both the chart
 unit and the interval length determine the intrabar timeframe
-(`tradingview_intrabar_timeframe` magnifier_intrabars.hpp:24). A `7D` chart
+(`tradingview_intrabar_timeframe` magnifier_intrabars.hpp:26). A `7D` chart
 walks four-hour bars, while a `1W` chart walks daily bars.
 
 | Chart | Intrabar | Buildable from 1-minute bars |
@@ -148,6 +148,42 @@ in C `intrabar_samples` and `intrabar_distribution`).
 | `PF_MAGNIFIER_ENDPOINTS` *(default)* | Exact O,H,L,C points + uniform fill between. | TV-parity default. Best for stop/limit fill realism. |
 | `PF_MAGNIFIER_FRONT_LOADED` | Density biased toward bar open. | Open-driven assets (futures session opens). |
 | `PF_MAGNIFIER_BACK_LOADED` | Density biased toward bar close. | Close-driven assets (equities rebalance). |
+
+### Where the samples lie {#magnifier_samples}
+
+A bar's way goes from its open to the nearer of high and low, on to the other one and to the
+close. Where both are equally far, the low comes first. A run that sets `path_order` goes the way
+that it names. A place on the way is told by its part *t* of the whole length, measured in price:
+0 is the open, 1 the close. Of *N* samples the one with the number *i*, from 0 to *N* - 1, has
+*u* = *i* / (*N* - 1) and lies at this *t*:
+
+| Mode | *t* |
+| --- | --- |
+| `PF_MAGNIFIER_UNIFORM` | `u` |
+| `PF_MAGNIFIER_COSINE` | `(1 - cos(pi * u)) / 2` |
+| `PF_MAGNIFIER_TRIANGLE` | `sqrt(u / 2)` up to `u = 1/2`, and `1 - sqrt((1 - u) / 2)` behind it |
+| `PF_MAGNIFIER_FRONT_LOADED` | `u * u` |
+| `PF_MAGNIFIER_BACK_LOADED` | `1 - (1 - u) * (1 - u)` |
+| `PF_MAGNIFIER_ENDPOINTS` | the corners of the way and even places between them, as below |
+
+The first sample is the open itself and the last one the close. Fewer than two samples count as
+two. On a bar that never moves every sample has its one price.
+
+The corners are the open, the two turning points and the close. Of two at the same place, as
+where a bar opens at its low, one counts. With as many samples as corners these are the samples,
+and with fewer the samples lie as in `PF_MAGNIFIER_UNIFORM`. With *r* samples more than corners
+they lie at the corners and at the places 1 / (*r* + 1) to *r* / (*r* + 1). Such a place that is a
+corner as well (they differ by less than 1e-12) counts once. If *m* samples are left over then, they
+lie at the places *k* / (*N* + 1) with *k* from *N* - *m* to *N* - 1. All of them are taken in their
+order on the way.
+
+With `volume_weighted` a bar has `samples` times its volume over the mean volume, but at least a
+quarter and at most four times `samples`, rounded to a whole number, a half away from zero. Without
+a volume or a mean volume it has `samples`. That number is then held between
+`volume_weighted_min_samples` and `volume_weighted_max_samples`. In a run the bar's own volume
+stands for the mean volume as well, so every bar has `samples`, and only these two limits can change
+the number. A program that calls `sample_price_path_volume_weighted` hands in the mean volume. With
+limits below two or out of order it gets two samples.
 
 ## Diagnostics
 

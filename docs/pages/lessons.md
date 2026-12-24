@@ -25,6 +25,8 @@ Put your own bars beside it, under the name `ohlcv.csv`. The file can have one o
 
 - A header row `timestamp,open,high,low,close,volume`, then one row for each bar, the oldest
   first. `timestamp` is the time at which the bar opens, in milliseconds since 1970 (UTC).
+  A file of minutes or hours that stamps its bars at their end shows another symbol's prices
+  one bar early.
 - The file that TradingView writes with "Download chart data", as it is. Show the volume on
   the chart before you export it.
 

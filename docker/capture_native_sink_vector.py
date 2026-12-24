@@ -39,9 +39,9 @@ def sha256_file(path):
 
 
 def run_json_command(library, bars, sink):
-    # Direct subprocess: tests/test_run_json_sink_fd.py:904.
-    # Named path, timeframes and run id: tests/test_run_json_sink_fd.py:881.
-    # Explicit path-compatible profile: tests/test_run_json_sink_fd.py:1144.
+    # As tests/test_run_json_sink_fd.py does it: test_native_fd_records_leave_only_small_stdout (direct
+    # subprocess), test_native_fd_matches_file_document_and_wire (timeframes, named path and run id),
+    # test_native_selected_jailed_fd_preserves_window_and_wire (the profile written out).
     return [
         sys.executable, "-B", str(DOCKER / "run_json.py"),
         "--so", str(library), "--ohlcv", str(bars),
@@ -58,7 +58,7 @@ def capture(directory, library, bars):
         sink = scratch / "writer.pfsink"
         command = run_json_command(library, bars, sink)
         # Match the direct native subprocess test's environment isolation
-        # (tests/test_run_json_sink_fd.py:898); no inherited scratch arena.
+        # (test_native_fd_records_leave_only_small_stdout); no inherited scratch arena.
         environment = {key: value for key, value in os.environ.items()
                        if not key.startswith(("PINEFORGE_", "PF_SCRATCH_"))}
         environment.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(scratch))
@@ -93,13 +93,13 @@ def capture(directory, library, bars):
             "bars_sha256": bars_sha256,
             "run_json_command": command,
             # The writer puts PINEFORGE_VERSION_STRING in header.engine
-            # (src/report_sink_writer.cpp:230).
+            # (header() in src/report_sink_writer.cpp).
             "engine_version_string": header["engine"],
             "header": {"run_id": header["run_id"], "engine": header["engine"]},
             "run_id_deterministic": True,
             "run_id_note": "Fixed by --run-id; readers must treat run_id as opaque.",
             # Tests freeze time.time in their in-process harness
-            # (tests/test_run_json_sink_fd.py:1267). run_json.py has no clock
+            # (tests/test_run_json_sink_fd.py, invoke). run_json.py has no clock
             # option; its elapsed_seconds is stdout metadata, not sink bytes.
             "clock": "Not overridden; run_json.py has no fixed-clock CLI option.",
             "record_kinds": [tag for tag in RECORD_KINDS

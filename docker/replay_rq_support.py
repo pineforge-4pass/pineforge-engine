@@ -271,7 +271,7 @@ def source(qty, entry=128, exit_price=136, fee=1):
     entry_fee = float(fee * qty)
     commission = float((fee * qty) + (fee * qty))
     gross = float((exit_price - entry) * qty)
-    # engine_orders.cpp:206-213 reports excursions net of the ENTRY fee:
+    # build_close_numbers (src/engine_orders.cpp) reports excursions net of the ENTRY fee:
     # subtract it from favorable profit and add it to the adverse magnitude.
     # Physical pnl still subtracts BOTH entry and exit fees.
     return {"qty": float(qty), "entry_price": float(entry), "exit_price": float(exit_price),

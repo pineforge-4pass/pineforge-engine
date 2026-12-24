@@ -69,6 +69,13 @@ of the figures above, but `pf_report_t::net_profit`, the equity and all that the
 script reads keep it. With `--report-replay` the trades and the figures show it too,
 because whoever reads that file adds the trades up to the money of the account.
 
+A trade can lose more than a double holds, for example with a fee of 1e308 at the entry
+and at the exit. It has no value for its profit and its return, and no sum of money with
+it has one. With `NativeRunSpec::ten_digit_money`, and in every Pine strategy, the
+average returns have one all the same, in `all`, `longs` and `shorts` alike: the trade
+counts and adds nothing, and the largest returns pass it over (recorded). Four trades,
+three of them at -200 % and one without a return, have an average of -150 %.
+
 Native settlement converts each percentage fee at the account rate of the
 fill that pays it. Each lot closed or opened takes its own
 share of the execution fee by units. The opening lot keeps that share even when FX
@@ -132,7 +139,8 @@ paid so far. Open profit is gross. Both bounds start at initial capital.
 - **After each lot opens, closes or is cut**, use its booked price.
   `high = closed + max(open, 0)` can lower the low and
   `deep = closed + min(open, 0)` can raise the peak. Compare `high - low`
-  and `peak - deep` using the updated bounds.
+  and `peak - deep` using the updated bounds. A lot that opens without a fee
+  can lower the low only with open profit.
 - **At every account look**, mark any remaining position at the path price
   without slippage. Equity can lower the low only with open profit and
   raise the peak only without one. Compare `equity - low` and `peak - equity`.
@@ -167,7 +175,7 @@ earns nothing. Without a fill it follows the first open, as in the table.
 Starting capital divided by a price below zero is a size below zero. With
 100,000 and a point worth 100, an entry at -8 comes to -125 units. Up to a last
 close of 4 they lose 125 · 12 · 100 = 150,000. An entry at exactly zero has no
-such size, so the value is `NaN`. The count of steps has 64 bits, as for an
+such size and buys one step (recorded). The count of steps has 64 bits, as for an
 order's size, and a greater one comes back at the other end.
 
 ## Validation status
@@ -200,8 +208,14 @@ empty there (recorded); the engine writes it in full. TradingView also works out
 the short trades as those of all trades less those of the long ones. Without any short trade
 they can show a rest of up to a few millionths (recorded); the engine's are 0.
 
-TV-only fields not computed by the engine: outliers, run-up/drawdown
-durations, intrabar excursion variants, account-size/margin rows. The retired research scripts and overrides are preserved in
+TradingView's report has lines that this one leaves out: the margin used (largest,
+average and at the end) and what is worked out from it, the number of margin calls,
+the most contracts held, the open profit in percent, the price change behind buying
+and holding, outliers, how long run-ups and drawdowns last, their variants inside a
+bar, and the account size required. A script reads two of them itself, as
+`strategy.max_contracts_held_all` and `strategy.openprofit_percent`, and
+`strategy_closed_trade_exit_comment` gives `Margin call` for each trade that a
+margin call closed. The retired research scripts and overrides are preserved in
 [Git history](https://github.com/pineforge-4pass/pineforge-engine/tree/a03ac6d3fb42df5af1db9e39727daf450b2fb71f/validation-adhoc/4emarsi-commission-slippage-ethusdt).
 
 ## Consuming from Python

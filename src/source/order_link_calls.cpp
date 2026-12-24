@@ -144,16 +144,8 @@ void OrderLink::Run::take_away(const ::pineforge::detail::Borrowed<void()>& ends
 }
 
 order_machine::Steps OrderLink::Run::own_units(const order_machine::Order& entry) const {
-    // Its call has named them. The money can have left none of them, and the limit on the position no more than the
-    // room beside what was held on that side.
-    const auto call = machine.placement(entry).origin;
-    if (call.close_only) return 0;
-    const auto count = [&](double units) { return order_machine::whole_step_size(units, market.step).steps; };
-    const auto own = count(call.requested_units).value_or(0);
-    const auto limit = count(pine::orders::position_limit(settings).units);
-    const auto side = entry.side == order_machine::Side::Buy ? PositionSide::LONG : PositionSide::SHORT;
-    const auto held = call.position_side == static_cast<std::int32_t>(side) ? count(call.carry).value_or(0) : 0;
-    return limit ? std::min(own, order_machine::difference(*limit, held)) : own;
+    // Its call has written them down. By now the script can have set another limit, and what was held can be gone.
+    return order_machine::whole_step_size(machine.placement(entry).origin.granted_units, market.step).steps.value_or(0);
 }
 
 void OrderLink::Run::end_older(const std::string& id) {

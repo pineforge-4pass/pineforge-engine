@@ -309,17 +309,20 @@ static std::optional<int64_t> last_file_stamp(const std::vector<Bar>& file, cons
 
 void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on) {
     const auto row_unit = calendar_period_for(input_tf_);
-    for (auto& feed : native_security_feeds_) {
+    const std::vector<Bar>* daily = nullptr;  // the exchange's daily bars, where they open
+    const auto lay = [&](NativeSecurityFeed& feed) {
         feed.opened.clear();
         feed.behind.clear();
         feed.beside.reset();
         feed.times.reset();
         const auto unit = calendar_period_for(feed.tf);
-        if (unit == CalendarPeriod::NONE) continue;
-        if (row_unit == CalendarPeriod::NONE || row_unit == CalendarPeriod::DAY) {
-            const auto lay = row_unit == CalendarPeriod::DAY ? internal::stamped_as_rows : internal::opened_rows;
-            feed.opened = lay(feed.bars, unit, syminfo_.timezone, syminfo_.session, daily_stamp_calendar_, rows, n,
-                              report_scratch_directory());
+        if (unit == CalendarPeriod::NONE) return;
+        if (row_unit == CalendarPeriod::NONE) {
+            feed.opened = internal::opened_rows(feed.bars, unit, syminfo_.timezone, syminfo_.session,
+                                                daily_stamp_calendar_, rows, n, report_scratch_directory(), daily);
+        } else if (row_unit == CalendarPeriod::DAY) {
+            feed.opened = internal::stamped_as_rows(feed.bars, unit, syminfo_.timezone, syminfo_.session,
+                                                    daily_stamp_calendar_, rows, n, report_scratch_directory());
         }
         // The rows don't show how many days, weeks or months a bar of several of them has.
         const auto frame = native_calendar::parse_timeframe(feed.tf);
@@ -328,8 +331,20 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on) {
         if (carry_on && !feed.bars.empty() && frame && frame->count() == 1)
             feed.behind = internal::openings_behind(
                 last.back().timestamp, unit, syminfo_.timezone, syminfo_.session, daily_stamp_calendar_,
-                rows, n, row_unit, report_scratch_directory(), last_file_stamp(feed.bars, feed.rows()));
+                rows, n, row_unit, report_scratch_directory(), last_file_stamp(feed.bars, feed.rows()), daily);
+    };
+    // The daily bars come first. They say whether a date that the hours leave out, such as a Saturday, has a bar of
+    // its own, and with one it doesn't begin the next week or month.
+    const auto of_days = [](const NativeSecurityFeed& feed) {
+        return internal::native_feed_period(feed.tf) == internal::daily_feed_period;
+    };
+    for (auto& feed : native_security_feeds_) {
+        if (!of_days(feed)) continue;
+        lay(feed);
+        daily = &feed.rows();
     }
+    for (auto& feed : native_security_feeds_)
+        if (!of_days(feed)) lay(feed);
 }
 
 // The openings behind a feed's last bar that are periods of the feed as well. A list of all trading
@@ -395,7 +410,7 @@ BacktestEngine::NativePeriods BacktestEngine::native_feed_periods(
         const int64_t next = !last ? opening(k + 1) : session_period_close_ms(
             session_covered_instant_ms(stamp, tz, session), tz, session, unit);
         const auto goes_on = [&](int64_t time) {
-            return last && unit >= CalendarPeriod::WEEK
+            return unit >= CalendarPeriod::WEEK
                 && internal::session_period_key(time, tz, session, unit)
                     == internal::session_period_key(stamp, tz, session, unit);
         };
@@ -403,10 +418,23 @@ BacktestEngine::NativePeriods BacktestEngine::native_feed_periods(
         // than a day ahead of the session for which it counts, and so ahead of that opening.
         const auto lies_within = [&](int64_t time) {
             if (time >= next) return goes_on(time);
-            return !last || !of_days || next - time > kMsPerDay
+            return !of_days || next - time > kMsPerDay
                 || internal::TradingPeriod::row_instant(time, CalendarPeriod::DAY, tz, session, stamps) < next;
         };
-        while (j < n_input && lies_within(input[j])) ++j;
+        if (last) {
+            while (j < n_input && lies_within(input[j])) ++j;
+        } else {
+            // Every other bar has the rows ahead of the next opening, one or very many. Look ahead in doubled steps,
+            // and search inside the last one.
+            const auto given = static_cast<std::size_t>(n_input);
+            std::size_t from = static_cast<std::size_t>(j), to = from;
+            for (std::size_t step = 1; to < given && input[to] < next; step *= 2) {
+                from = to + 1;
+                to += step;
+            }
+            j = static_cast<int>(std::lower_bound(input_bars + from, input_bars + std::min(to, given), next,
+                [](const Bar& row, int64_t at) { return row.timestamp < at; }) - input_bars);
+        }
         const auto rows = static_cast<std::size_t>(j);
         int64_t last_in_period = internal::TradingCalendarScope::dating_instant(
             stamp, next, input_bars, daily ? internal::TradingCalendarScope::rows_up_to_listed_close(

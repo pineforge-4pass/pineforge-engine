@@ -108,6 +108,12 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                             ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_process_memory_strategy>
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endforeach()
+                # The same strategy, because it can stop itself.
+                foreach(case close hours counted failed lists)
+                    add_test(NAME test_batch_day_warnings_${case}
+                        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_day_warnings.py
+                            ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>)
+                endforeach()
                 set_tests_properties(test_batch_process_memory_orders_1000 test_batch_process_memory_uncounted_orders
                     test_batch_process_memory_names_10000_1000_500 PROPERTIES LABELS "slow;mem")
                 if(TARGET outputs_series_fixture_strategy)
@@ -522,7 +528,7 @@ if(PINEFORGE_BUILD_TESTS)
         ${PROJECT_SOURCE_DIR}/tests/native_live_ledger_fixture_writer.cpp)
     target_link_libraries(native_live_ledger_fixture_writer PRIVATE pineforge_live_legacy_test_support)
     foreach(native_test test_native_live_store test_native_live_websocket test_native_live_routing test_native_live_service
-            test_native_live_thread_memory)
+            test_native_live_thread_memory test_native_live_ledger_memory)
         add_executable(${native_test} ${PROJECT_SOURCE_DIR}/tests/${native_test}.cpp)
         if(native_test STREQUAL "test_native_live_store")
             target_link_libraries(${native_test} PRIVATE pineforge_live_legacy_test_support)

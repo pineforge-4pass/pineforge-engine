@@ -447,19 +447,20 @@ bool behind_days_off(const std::string& chart, const std::string& tf, bool frida
 
 // The same clock and daily bars that are stamped with their dates alone, at midnight of the exchange or of
 // UTC. Monday 1 July opens a week and a month, and nobody tells that it was off. The stamp of Tuesday's bar
-// doesn't show on which evening that one opened. By our page the night "opens on the trading date before its
-// own, so behind a day off on the last one that traded, and a bar stamped at midnight begins with it, too"
-// (docs/pages/timeframes.md). So without lookahead the week and the month open on the Friday before.
+// doesn't show on which evening that one opened. By the hours it is the one right before its date, though
+// nobody trades then, and so the week and the month open on Monday at 15:00, without lookahead, too. Recorded
+// on TradingView for a requested week and month behind days off, on charts of days and of weeks.
+// expectation corrected: 15:00 on Friday -> 15:00 on Monday, because of that recording.
 bool stamped_with_dates(const std::string& session, const std::string& tf, bool utc) {
     constexpr Time july = native_calendar::native_civil_days(2024, 7, 1);
     const auto weekend = [](Time date) { return (date + 3) % 7 >= 5; };
     const auto period = [&](Time date) -> Time {
         return tf == "W" ? (date + 3) / 7 : native_calendar::native_civil_date(date).month;
     };
-    // 15:00 on the weekday before the first one of the period.
+    // 15:00 on the weekday before the first date of the period that has a bar.
     const auto opening = [&](Time date) {
         while (period(date - 1) == period(date)) --date;
-        while (weekend(date)) ++date;
+        while (weekend(date) || date == july) ++date;
         do --date;
         while (weekend(date));
         return date * day + 7 * hour;

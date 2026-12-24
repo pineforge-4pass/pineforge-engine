@@ -53,6 +53,7 @@ public:
     //
     // Where a way begins, and at a halt on it, what the host has sent there has a look. This is the
     // price of the next one, and it is asked again behind each. Without a price the way goes on.
+    // A move in a run with `decides` asks it, too, where a trail has traded as the way left its price.
     virtual std::optional<double> looks_again() { return {}; }
     // A way, or the rest of it. What the last look has made the host send is asked on it. False if
     // the run doesn't go on.
@@ -79,8 +80,10 @@ public:
     // Has the host booked a fill itself since the run asked last? filled() never hears of
     // such a one. Asked behind passed(), which can trade too.
     virtual bool has_booked() { return false; }
-    // A modeled move begins here, ahead of the round for what was sent at this price.
-    virtual void begins() {}
+    // A modeled move begins here, ahead of the round for what was sent at this price. False if nothing has come since the
+    // last one began. Then every order has had its turn here but the stop of a trail that lies at its best price, and
+    // that one leaves with the way.
+    virtual bool begins() { return true; }
 
     // A stretch of the way to this price begins. The next price on it at which the host wants
     // a halt. Those at the levels of the orders come without it. Run::way() asks it always, a

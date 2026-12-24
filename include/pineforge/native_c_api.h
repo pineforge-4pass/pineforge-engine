@@ -740,9 +740,10 @@ typedef enum pf_native_order_rule_e {
      *  one from a print to the next, first comes to the start of a trail. */
     PF_NATIVE_ORDER_RULE_LOOKS_AFTER_EACH_LOT = 1u << 11,
     /** What the account sends of its own, a margin call or the close of a risk limit,
-     *  waits for its turn, beside the newest order that waits when it is sent. It
-     *  keeps its units, and what isn't held any more at its turn opens the other
-     *  side. A margin call has a highest price then. */
+     *  waits for its turn, behind the orders that wait when it is sent, or among
+     *  those of the newest one's batch if that order names one. It keeps its units,
+     *  and what isn't held any more at its turn opens the other side. A margin call
+     *  has a highest price then. */
     PF_NATIVE_ORDER_RULE_ACCOUNT_CLOSES_WAIT = 1u << 12,
     /** A margin call comes also where no price ends the money. */
     PF_NATIVE_ORDER_RULE_MARGIN_CALL_WITHOUT_LEVEL = 1u << 13,

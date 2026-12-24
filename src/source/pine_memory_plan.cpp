@@ -10,6 +10,7 @@
 #include "../engine_settlement_stage.hpp"
 #include "../native_execution_consumer.hpp"
 #include "../native_feed_period.hpp"
+#include "../setting_edits.hpp"
 #include "../strategy_history_policy.hpp"
 #include "../strategy_module_symbol.hpp"
 #include "../../runner/json.hpp"
@@ -260,6 +261,12 @@ void PineMemoryPlan::count(const void* owner, const MemoryRun& run, MemoryParts&
     parts.fixed = plus(parts.fixed, sizeof(PineStrategyHost), sizeof(OrderLink::Run),
                        native_calendar::kept_calendar_bytes(kSessionChars, sites.session_texts_made));
     if (sites.session_texts_made) parts.open |= OpenPlace::session_texts;
+    // The lots that are open where the input ends are marked there. In a live run that is at each bar, and
+    // a fill behind it copies the marks of the lots that it leaves.
+    parts.fixed = plus(parts.fixed, 2 * NativeExecutionConsumer::lot_marks_bytes());
+    // A setting that comes while the run works waits for its end. The kernel counts those that wait in
+    // memory, and this is for the others, which go to a file.
+    parts.fixed = plus(parts.fixed, SettingEdits::stream_bytes());
     parts.pattern_bytes = sites.longest_pattern;
     parts.list = sites.list_bytes;
     if (sites.lists_left_out) parts.open |= OpenPlace::lists;
@@ -389,13 +396,17 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
     // name. One price can reach the stops of all that have a limit too, and lists them. A fill
     // that ends a lot lists the closes that it has to ask. An order and an exit can each be the
     // member of a group. Until the calculation that placed the order is over, its request
-    // stands beside it, with a row in a list.
+    // stands beside it, with a row in a list. So does an order at market whose place a later call
+    // of its id has taken: one for each site, or two for a site in a loop.
+    const auto earlier = times(2, plus(sites.entries, sites.orders, sites.closes));
     const auto orders = plus(
         times(growing_slots(waiting), order_machine::OrderQueue::row_bytes + sizeof(order_machine::Band)
                                           + 4 * sizeof(std::size_t) + sizeof(void*)),
         times(waiting, plus(order_machine::Machine::member_bytes(),
-                            sizeof(native_order::RequestDefinition) + 20 * sizeof(void*))));
-    const auto order_names = plus(times(times(waiting, 4), name), times(times(closing, 2), close_name));
+                            sizeof(native_order::RequestDefinition) + 20 * sizeof(void*))),
+        times(growing_slots(earlier), order_machine::Machine::earlier_bytes()));
+    const auto order_names = plus(times(times(waiting, 4), name), times(times(closing, 2), close_name),
+                                  times(times(earlier, 3), std::max(name, close_name)));
 
     // Pyramiding is checked when an entry is placed, so a full position can
     // still take every entry that waits. strategy.order ignores pyramiding: a
@@ -524,6 +535,8 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
     }
     for (const auto& one : host.symbol_feeds_) // named once more while a run starts
         parts.fixed = plus(parts.fixed, sizeof(one), heap_bytes(one.instrument), heap_bytes(one.tf));
+    // As long as the run has these feeds the host has a list of their names, one window of it in memory.
+    if (!host.symbol_feeds_.empty()) parts.fixed = plus(parts.fixed, sizeof(PineStrategyHost::FeedNames));
     // The curve that the last run went without. The next one can take it, with as many
     // copies as the kernel counts of its own.
     if (host.unused_rates_) {

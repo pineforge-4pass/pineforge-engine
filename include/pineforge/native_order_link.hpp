@@ -745,6 +745,7 @@ private:
         // order that trades at once has a receiver of its own.
         Receiver* receiver = nullptr;
         void batch_ended(std::uint64_t batch) override;
+        std::uint64_t newest_alone(std::uint64_t trades) const override;
         void move_rows(const order_machine::storage::Shared& pool) override {
             Machine::move_rows(pool);
             order_machine::storage::move_to(link->rosters_of_, pool);

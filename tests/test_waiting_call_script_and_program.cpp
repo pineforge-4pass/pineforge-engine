@@ -57,6 +57,7 @@ struct Row {
 struct Order {
     const char* id;
     double units, stop;
+    std::uint64_t batch = 0; // that it names
 };
 
 // What both send at the end of a bar.
@@ -174,6 +175,7 @@ void expect(const std::vector<Call>& made, const std::vector<Call>& expected) {
 native_order::Request request(const Order& order) {
     auto out = r4_test::tx(order.units, order.id);
     if (!std::isnan(order.stop)) out.trigger = native_order::Stop{order.stop};
+    out.batch = order.batch;
     return out;
 }
 
@@ -271,7 +273,7 @@ Names last_bar(Host& program, const std::vector<Bar>& bars) {
 }
 
 // What trades where the third bar opens, in its turn. `sent` goes out at the close before it, behind
-// a cancel that takes the first call along. The second call then waits beside the newest of them.
+// a cancel that takes the first call along. The second call is made behind them.
 // `act` is what the program does in its hook at that opening, ahead of the round.
 Names turns(double open, const std::vector<Order>& sent, const AtOpening& act) {
     struct Program final : Host {
@@ -297,13 +299,20 @@ Names turns(double open, const std::vector<Order>& sent, const AtOpening& act) {
     return last_bar(program, first);
 }
 
-// "The call has its turn beside the newest order that waits when the money runs short: what was sent
-// before that order goes first, what is sent later goes behind. Between the two it goes as between
-// two orders of one calculation, a buy before a sell." (docs/pages/native-engine.md, "A margin call
-// that waits"). Red before the change: the call went ahead of them all.
-void beside_the_newest_order() {
+// "The call has its turn behind all orders that wait when the money runs short, and ahead of those
+// that are sent later. So an order far from the price changes nothing for it. If the newest of them
+// names its batch (`Request::batch`), the call is one of that batch and goes among its orders as one
+// more of them, a buy before a sell." (docs/pages/native-engine.md, "A margin call that waits").
+void behind_the_orders_that_wait() {
     const auto later = [](Host& host, const auto&) { r4_test::put(host, r4_test::tx(-12, "later")); };
     CHECK((turns(95, {}, later) == Names{"Margin call 1", "later"}));
+
+    // The stop is met at 95, too. Red before the change: the call went ahead of the newest order, so
+    // the far one, which nobody meets, said who is first.
+    CHECK((turns(95, {{"stop", -12, 96}}, {}) == Names{"stop", "Margin call 1"}));
+    CHECK((turns(95, {{"stop", -12, 96}, {"far", -12, 50}}, {}) == Names{"stop", "Margin call 1"}));
+    // In one batch an order at market goes before a stop.
+    CHECK((turns(95, {{"stop", -12, 96, 1}}, {}) == Names{"Margin call 1", "stop"}));
 
     // Without the newest order the call keeps its place. With a new price that order was sent later.
     const std::vector<Order> two{{"older", -12, none}, {"newest", -12, 90}};
@@ -334,6 +343,79 @@ void among_the_orders_on_the_close() {
     CHECK((last_bar(program, first) == Names{"second", "older", "Margin call 0", "later"}));
 }
 
+// Two still bars at 100, and one that opens at this price. 240 units that trade on the second close need
+// 12,000 and have 10,000. The 2,000 are worth 40 units, and the call takes four times as many.
+std::vector<Bar> then_opens(double price) {
+    std::vector<Bar> out;
+    for (const double at : {100., 100., price})
+        out.push_back({at, at, at, at, 1, r4_test::T + 60000 * static_cast<std::int64_t>(out.size())});
+    return out;
+}
+
+// The program hears of a fill before the account looks behind it, and has one more hook at that price
+// behind the look. The next opening trades what the two have sent by the time at which it was sent, and
+// the call between them. Red before the change: the order of the last hook got the number of the call. So
+// the two were one batch, and there a buy goes before a sell, also before the account's.
+void between_two_orders_at_one_price() {
+    struct Program final : Host {
+        double units = 0; // of the order that comes last
+        void on_native_print_end(const NativeDecisionContext&) override {
+            if (units != 0) r4_test::put(*this, r4_test::tx(std::exchange(units, 0), "later"));
+        }
+    };
+    for (const double side : {1., -1.})
+        for (const double units : {1., -1.}) {
+            Program program;
+            program.units = units;
+            program.calculation = [side](Host& host) {
+                if (host.calculations == 2) r4_test::put(host, r4_test::tx(240 * side, "first"));
+            };
+            program.notification = [side](Host& host, const auto& fill) {
+                if (fill.request().label == "first") r4_test::put(host, request({"older", side, 100 + side}));
+            };
+            REQUIRE(program.configure_native(waits("waiting-call-between")).status == NativeSetupStatus::Applied);
+            CHECK((last_bar(program, then_opens(100 + side)) == Names{"older", "Margin call 0", "later"}));
+        }
+}
+
+// A child has been sent before such a call, too, while its entry still waits. Red before the change: it was
+// sent right behind that entry, and the call got the very number that it has.
+void behind_a_child_whose_entry_waits() {
+    Host program;
+    program.calculation = [](Host& host) {
+        if (host.calculations != 2) return;
+        r4_test::put(host, r4_test::tx(240, "first"));
+        const auto entry = r4_test::put(host, request({"entry", 1, 101}));
+        auto child = r4_test::reduce(1, "child");
+        child.owner = native_order::WaitForApplied{entry};
+        r4_test::put(host, child);
+    };
+    REQUIRE(program.configure_native(waits("waiting-call-child")).status == NativeSetupStatus::Applied);
+    CHECK((last_bar(program, then_opens(101)) == Names{"entry", "child", "Margin call 0"}));
+}
+
+// So does a child of the very order within whose fill the money runs short. 204 units at 100 need 10,200 and
+// have 10,000. The 200 are worth four units, and the call takes four times as many. Before the next look "cut"
+// brings the money back, but "recovery alone leaves a waiting call intact" (docs/order-machine.md, rule 21).
+// The bar behind it opens at the child's stop. Red before the change: the call went first there, because its
+// entry had left the queue already, and the child hadn't come there yet.
+void behind_a_child_of_the_order_that_trades() {
+    Host program;
+    program.calculation = [](Host& host) {
+        if (host.calculations != 2) return;
+        const auto entry = r4_test::put(host, r4_test::tx(204, "first"));
+        r4_test::put(host, r4_test::tx(-100, "cut"));
+        auto child = r4_test::reduce(40, "child");
+        child.owner = native_order::WaitForApplied{entry};
+        child.trigger = native_order::Stop{99};
+        r4_test::put(host, child);
+    };
+    auto spec = waits("waiting-call-own-child");
+    spec.order_rules.looks_after_each_lot = true;
+    REQUIRE(program.configure_native(spec).status == NativeSetupStatus::Applied);
+    CHECK((last_bar(program, then_opens(99)) == Names{"child", "Margin call 0"}));
+}
+
 // With `priced_orders_on_close` an order at a price trades behind the closing calculation, too. Of
 // the two that this calculation sends the limit is met there. The call of the look behind them
 // stands beside the second one, a stop far away, so the limit goes first.
@@ -360,9 +442,9 @@ void behind_a_limit_on_the_close() {
 }
 
 // Both of these programs end their second bar with the same orders. Each has cancelled its newest
-// one there, but only one of them ahead of the look that makes the call. So the call has its turn
-// beside another order, and the next opening shows it: a sale that was sent before that order goes
-// ahead of the call, and one that stands beside it goes behind, because a buy goes before a sell.
+// one there, but only one of them ahead of the look that makes the call. Then the newest one that
+// waits names its batch, so the call is one of that batch, and a buy goes before a sell. Behind the
+// other one, which names none, the call is a batch of its own. The next opening shows it.
 // What makes two runs go on differently is in the digest of their last point. Red before the
 // change: both had one digest.
 void its_turn_is_in_the_digest() {
@@ -383,7 +465,7 @@ void its_turn_is_in_the_digest() {
         program.calculation = [&](Host& host) {
             send(host, row);
             if (host.calculations != 2) return;
-            r4_test::put(host, request({"older", -12, 98}));
+            r4_test::put(host, request({"older", -12, 98, 1}));
             program.newest = r4_test::put(host, request({"newest", -12, 50}));
             r4_test::put(host, request({"more", -11, none}));
         };
@@ -514,8 +596,11 @@ int main() {
     };
     for (const auto& row : rows) r4_test::test(row.name, [&row] { compare(row); });
     r4_test::test("the host's answers", the_hosts_answers);
-    r4_test::test("beside the newest order", beside_the_newest_order);
+    r4_test::test("behind the orders that wait", behind_the_orders_that_wait);
     r4_test::test("among the orders on the close", among_the_orders_on_the_close);
+    r4_test::test("between two orders at one price", between_two_orders_at_one_price);
+    r4_test::test("behind a child whose entry waits", behind_a_child_whose_entry_waits);
+    r4_test::test("behind a child of the order that trades", behind_a_child_of_the_order_that_trades);
     r4_test::test("behind a limit on the close", behind_a_limit_on_the_close);
     r4_test::test("its turn is in the digest", its_turn_is_in_the_digest);
     r4_test::test("numbers beside a limit", numbers_beside_a_limit);

@@ -166,23 +166,22 @@ int main() {
                          "0900-1130U1230-1500", "60", ahead, week, joined, {}, opens, joined_days, joined_pairs,
                          joined_weeks});
     }
-    // Rows from 7:00 to 18:00. On an hourly chart a day takes the chart bars that open inside the
-    // hours, here up to 16:30, and the week holds the same ones. A daily chart that the run joins from
-    // the rows leaves out those outside the hours, so it has the bars of a date without them.
+    // Rows from 7:00 to 18:00, and nobody tells of them. On an hourly chart the bar of 15:30 goes on behind the
+    // close: "It keeps all of its bars, and the requested day ends with the last one of them before the close."
+    // A daily chart that the run joins from the rows "leaves such bars out, too, so it has the bars that a
+    // request shows" (docs/pages/mtf.md). So both have the bars of a date without these rows.
+    // expectation corrected: on the hourly chart 2520 on the Saturday and 840 on the Tuesday, 2910 and 2010 for
+    // their pairs, 8370 and 8250 for the week -> 2340 and 780, 2730 and 1950, 8190, because a requested day
+    // no longer takes the row of 16:00 with the chart bar that reaches the close.
     // expectation corrected: a daily chart bar took the rows up to the next day's opening, those from
     // 7:00 to 9:30 belonged to the day before, and the week had every row -> none of them counts,
-    // because such a chart "leaves such bars out, too, so it has the bars that a request shows"
-    // (docs/pages/mtf.md).
-    cases.push_back({"a long Saturday", named, "60", false, week, whole, {{11, late_and_early}}, opens,
-                     {{6, 390}, {7, 780}, {8, 1170}, {9, 1560}, {10, 1950}, {11, 2520}, {13, 390}},
-                     {{7, 1950}, {9, 3510}, {11, 2910}}, {{6, 8370}}});
-    cases.push_back({"a long Tuesday", named, "60", false, week, whole, {{7, late_and_early}}, opens,
-                     {{6, 390}, {7, 840}, {8, 1170}, {9, 1560}, {10, 1950}, {11, 2340}, {13, 390}},
-                     {{7, 2010}, {9, 3510}, {11, 2730}}, {{6, 8250}}});
-    cases.push_back({"a long Saturday", named, "D", false, week, whole, {{11, late_and_early}}, opens,
-                     days, pairs, weeks});
-    cases.push_back({"a long Tuesday", named, "D", false, week, whole, {{7, late_and_early}}, opens,
-                     days, pairs, weeks});
+    // because the page says so.
+    for (const char* chart : {"60", "D"}) {
+        cases.push_back({"a long Saturday", named, chart, false, week, whole, {{11, late_and_early}}, opens,
+                         days, pairs, weeks});
+        cases.push_back({"a long Tuesday", named, chart, false, week, whole, {{7, late_and_early}}, opens,
+                         days, pairs, weeks});
+    }
     // If the run is told these hours for the date, its day has all of the rows on either chart.
     for (const char* chart : {"60", "D"}) {
         cases.push_back({"a long Saturday with hours of its own", named, chart, false, week, whole,

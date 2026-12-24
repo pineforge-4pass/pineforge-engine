@@ -15,14 +15,18 @@
 // has the same bars then as a requested day, week or month (docs/pages/mtf.md): Friday's evening and
 // the Saturday's day part are one day, its week and its month hold it, and the next bar opens behind
 // it, with the evening that trades for the next day or, where none does, as the hours have it. So it is
-// for hours that name no days, from the rows alone, and for all such hours where the run is told: by
-// the list of all trading days or by hours of its own for the date. These are the usual text, with or
-// without days. Where hours that name their days leave the Saturday out and nobody tells of it, it goes
-// on into Monday's bar. It is the same over history, at every tick of it, and live. Only a live week or
-// month is over on Friday, unless the run was told that it goes on. The bars of another symbol keep to
-// the same chart bars. A week and a month joined from the market's daily bars hold the same dates,
-// stamped at the opening of each day or at midnight, over history and in a live run that was told. The
-// dates and the prices are made up: a row trades at its number, and its volume is 1.
+// where the run is told: by the list of all trading days or by hours of its own for the date. These are
+// the usual text, with or without days. Where nobody tells of the Saturday, it goes on into Monday's bar.
+// Recorded on TradingView, one daily bar runs from Friday's evening over the Saturday to Monday's close,
+// and the new week and the new month open with it. With Monday off it is a day of its own again, and with
+// Friday off that bar opens on Thursday's evening, both also where only the rows show the day off. It is the
+// same over history, at every tick of it, and live. Only a live week or month is over on Friday, unless
+// the run was told that it goes on. The bars of another symbol keep to the same chart bars. A week and a
+// month joined from the market's daily bars hold the dates of these bars, stamped at the opening of each
+// day or at midnight, over history and in a live run that was told. There hours that name no days leave
+// the Saturday its own bar, and with it its own week and month. The dates and the prices are made up: a row
+// trades at its number, and its volume is 1. So are the Saturday's rows by day: within the day TradingView has
+// no bar there, and Monday's date is the only one that fits those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -43,6 +47,7 @@ struct Case {
     Stamp last;                    // the last date of the file
     bool evening = false;          // the market trades on their evening, too, for the next date
     std::vector<Stamp> off{};      // days off
+    bool listed = true;            // the run lists them
 };
 
 struct Hours {
@@ -75,7 +80,14 @@ struct Setup {
             + ways[way] + (later ? ", begun " + std::to_string(later) + " rows later" : "");
     }
     // Then the Saturday's rows count for the Monday behind it.
-    bool goes_on() const { return told == Nothing && (named || (way == Live && chart != "1D")); }
+    // expectation corrected: on hours that name no days a bar of its own -> Monday's bar, from shorter rows with a
+    // Monday that trades, because one daily bar over both dates is recorded.
+    bool goes_on() const {
+        if (told != Nothing) return false;
+        if (!weekend.listed)
+            return std::count(weekend.off.begin(), weekend.off.end(), weekend.saturdays.front() + 2) == 0;
+        return named || (way == Live && chart != "1D") || (input == Hourly && weekend.off.empty());
+    }
 };
 
 struct Tape {
@@ -118,12 +130,15 @@ Tape tape_of(const Setup& setup) {
             const auto counts = setup.goes_on() && trades(date) ? date + 2 : date;
             // A day without a night begins with its day part. The list says so to a chart of shorter rows, the
             // hours have an evening before it. Midnight doesn't show an evening beside a Saturday either. If this
-            // one has hours of its own, the next day opens on its evening (docs/pages/timeframes.md).
+            // one has hours of its own, the next day opens on its evening, but with a day off in between on that one's
+            // (docs/pages/timeframes.md).
             // expectation corrected: the evening of the day before -> the Saturday's, because the page says so now.
+            // expectation corrected: with the Monday off the Saturday's evening -> the Monday's, because no bar shows
+            // the night in front of the day off, as recorded on TradingView.
             const bool at_midnight = setup.input == DaysAtMidnight, behind = trades(before);
             const bool shown = night ? !at_midnight || setup.told == AllDays || !behind
                                      : setup.input == Hourly && setup.told == AllDays;
-            const bool own = setup.told == OwnHours || setup.told == OwnHoursAndDays;
+            const bool own = (setup.told == OwnHours || setup.told == OwnHoursAndDays) && !is_off(date - 1);
             const auto label = shown ? opens : local(at_midnight && behind && own ? before : date - 1, hours.evening);
             const auto part = [&](Stamp from, int minutes) {
                 for (int at = 0; at < minutes; at += 60) {
@@ -178,7 +193,8 @@ bool tell(source::PineStrategyHost& host, const Setup& setup, const Tape& tape) 
     host.set_syminfo_type("futures");
     if (setup.told == AllDays) return host.set_symbol_calendar(tape.days);
     bool taken = true;
-    for (const auto date : setup.weekend.off) taken = host.add_session_holiday(number(date)) && taken;
+    if (setup.weekend.listed)
+        for (const auto date : setup.weekend.off) taken = host.add_session_holiday(number(date)) && taken;
     const auto own = std::string(setup.hours.text) + (setup.told == OwnHoursAndDays ? ":1234567" : "");
     if (setup.told != Nothing)
         for (const auto date : setup.weekend.saturdays)
@@ -425,5 +441,20 @@ int main() {
                                     ok &= check({weekend, hours, named, told, chart, Live, input, later});
                         }
                     }
+    // The rows show these days off, once all of them are there.
+    const std::vector<Case> unlisted{
+        {"a Saturday, Monday being off and nobody saying so", {on(7, 13)}, on(8, 30), false, {on(7, 15)}, false},
+        {"a Saturday whose evening counts for Tuesday, Monday being off and nobody saying so", {on(7, 13)}, on(8, 30),
+         true, {on(7, 15)}, false},
+        {"a Saturday, Friday being off and nobody saying so", {on(7, 13)}, on(8, 30), true, {on(7, 12)}, false},
+    };
+    for (const auto& weekend : unlisted)
+        for (const auto& hours : markets)
+            for (const bool named : {false, true})
+                for (const std::string chart : {"1D", "1W", "1M"}) {
+                    ok &= check({weekend, hours, named, Nothing, chart, AllRows});
+                    ok &= check({weekend, hours, named, Nothing, chart, EveryTick});
+                    if (chart != "1M") ok &= check_beside({weekend, hours, named, Nothing, chart, AllRows});
+                }
     return ok ? 0 : 1;
 }

@@ -616,6 +616,38 @@ void a_trail_goes_on() {
     CHECK(seen[0].size() == bars - 2 && seen[0] == seen[1]);
 }
 
+// On a grid of tenths the tick 891 has two numbers. The program buys at an opening of 89.1 and sends a trail as it hears
+// of that. The trail starts where the way of this bar begins, at 89.1 as it was sent. The next price is the same, and a
+// look counts it as 891 times a tenth, which is larger in the last bit, so that is its best price from then on. Red before
+// with the short ways: they passed over that look, and at the end of the bar the run had another digest than one whose
+// prices are all walked.
+void a_start_with_two_numbers() {
+    std::array<std::vector<std::uint64_t>, 2> digests;
+    for (const bool quick : {true, false}) {
+        auto s = settings();
+        s.price_tick = .1;
+        s.price_grid = NativePriceGrid::QuantizeFillsAndTriggers;
+        s.order_rules.fills_told_at_next_price = true;
+        Listener host;
+        NativeExecutionConsumer::bound(host).set_quiet_point_match(quick);
+        host.notification = [](Host& h, const no::ExecutionAppliedEvent&) {
+            auto exit = flat("trail");
+            exit.trigger = no::Trail{5, 89.1};
+            put(h, exit);
+        };
+        host.calculation = [&](Host& h) {
+            if (h.calculations == 1) put(h, tx(1));
+            digests[quick].push_back(h.broker_state_hash());
+            digests[quick].push_back(h.native_continuation_hash());
+        };
+        std::vector<Bar> bars;
+        for (int i = 0; i < 6; ++i) bars.push_back({89.1, 89.1, 89.1, 89.1, 1, T + int64_t(i) * 60000});
+        start(host, s, bars);
+        CHECK(host.trade_count() == 0);
+    }
+    CHECK(digests[0].size() == 12 && digests[0] == digests[1]);
+}
+
 // The same numbers on every machine.
 struct Dice {
     std::uint64_t state;
@@ -1045,6 +1077,7 @@ int main() {
                             sent_past_the_price(buy, held, back, smaller, log);
                         });
     test("a trail goes on behind the opening", a_trail_goes_on);
+    test("a start with two numbers", a_start_with_two_numbers);
     test("closes of two batches", two_batches_three_ways);
     test("the trail that began first", first_trail_three_ways);
     test("a lot that goes at an opening, every price walked",

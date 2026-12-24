@@ -10,13 +10,15 @@
 // a day like the others" (docs/pages/mtf.md). So one bar ahead of its last one is Monday's first bar, and a step
 // back from there is the Saturday's last period and not one of Friday.
 //
-// With a night apart from the day "that Saturday begins on Friday's evening, and its `D`, its week and its month
-// hold both parts" (the same page). In any other week that evening is Monday's. So this Monday's day opens on the
-// evening right before it, and its week, too: a step ahead from the Saturday leads there, and two of them to
-// Tuesday's day.
+// With a night apart from the day the Saturday goes on into Monday's day, week and month (the same page). That is
+// recorded on TradingView: one daily bar runs from Friday's evening over the Saturday to Monday's close, and the new
+// week opens with it. So Monday's day and its week open on Friday's evening, as in any other week. A step back from
+// Monday's first bar is Friday's day, and a step ahead from the Saturday leads to Tuesday's day and to the next week.
 //
 // It is the same whether the data end with the Saturday or go on, and Monday's own bar says so in a live run that
-// begins behind the Saturday. The hours, the date and the prices are made up.
+// begins behind the Saturday. The hours, the date and the prices are made up. So are the rows by day of a Saturday
+// behind such a night: within the day TradingView has no bar there, and Monday's date is the only one that fits
+// those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -47,10 +49,12 @@ const std::vector<Market> markets{
     {"0600-1800:23456", "0900-1500:23456", "30", hour / 2, 0, 6, 18,
      {{"60", -1, 1, false, at(5, 17)}, {"60", -1, 1, true, at(5, 18)}, {"30", -1, 2, false, at(5, 17)}}},
     // Two hours are counted from 17:00 on, so the last ones by day begin at 13:00.
+    // expectation corrected: the days of day 6, 4, 6 and 7 and the week of day 6 -> those of day 4, 3, 7 and 8 and
+    // of day 11, because the Saturday and Monday are one recorded day, with which Monday's week opens.
     {"1700-0100,0900-1500", "", "60", hour, 17, 9, 15,
      {{"120", -1, 1, false, at(5, 13)}, {"120", -1, 1, true, at(5, 15)},
-      {"D", -1, 0, false, at(6, 17)}, {"D", -1, 1, false, at(4, 17)},
-      {"D", 0, -1, false, at(6, 17)}, {"D", 0, -2, false, at(7, 17)}, {"W", 0, -1, false, at(6, 17)}}}};
+      {"D", -1, 0, false, at(4, 17)}, {"D", -1, 1, false, at(3, 17)},
+      {"D", 0, -1, false, at(7, 17)}, {"D", 0, -2, false, at(8, 17)}, {"W", 0, -1, false, at(11, 17)}}}};
 
 struct Host final : source::PineStrategyHost {
     const Market& market;
@@ -132,9 +136,10 @@ bool check(const Market& market, Way way) {
                     + std::to_string(word.bars_back) + ", " + std::to_string(word.steps) + ") on the Saturday",
                 host.shown[i], word.expected);
     }
+    // expectation corrected: the evening of day 6 -> that of day 4, a Friday, because of the same recorded day.
     if (way != Way::ends && market.night) {
-        compare("time(\"D\") on Monday", host.day, at(6, market.night));
-        compare("time(\"W\") on Monday", host.week, at(6, market.night));
+        compare("time(\"D\") on Monday", host.day, at(4, market.night));
+        compare("time(\"W\") on Monday", host.week, at(4, market.night));
     }
     return ok;
 }

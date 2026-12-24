@@ -56,17 +56,19 @@ public:
             if (!block.num_wins) block.avg_bars_in_wins = 0.0;
             if (!block.num_losses) block.avg_bars_in_losses = 0.0;
             if (!block.num_wins && block.num_losses) block.ratio_avg_win_avg_loss = 0.0;
-            if (filter != TradeFilter::ALL) return block;
-            const double paid = open_entry_fees_paid();
+            const bool all = filter == TradeFilter::ALL;
+            if (!all && (filter == TradeFilter::LONG) != long_side_) return block;
             double lost = 0.0, held = 0.0;
             for (int index = 0; index < report.trades_len; ++index) {
                 const auto& row = report.trades[index];
                 if (row.open_at_end) held += row.entry_commission;
                 else if (!(row.pnl > 0.0)) lost -= row.pnl;
             }
+            // The position's side has the sum of the rows. The rows bring it to all trades alone.
+            const double paid = all ? open_entry_fees_paid() : held;
             block.gross_loss = paid + lost;
             block.net_profit = block.gross_profit - block.gross_loss;
-            block.commission_paid += paid - held;
+            block.commission_paid += all ? paid - held : held;
             block.gross_loss_pct = block.gross_loss / initial_capital_ * 100.0;
             block.net_profit_pct = block.net_profit / initial_capital_ * 100.0;
             block.profit_factor = block.gross_loss > 0.0 ? block.gross_profit / block.gross_loss

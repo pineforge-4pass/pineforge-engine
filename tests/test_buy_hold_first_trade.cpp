@@ -26,6 +26,8 @@ constexpr Run runs[] = {
     {"last close as ticks", 1, .1, 1, 1, 0, .1, .3, 2.0000000000000004},
     // 1000 / (-8 * 10) is -12 whole units, and -12 * (4 + 8) * 10 = -1440.
     {"price below zero", 1000, 1, 10, 1, 0, -8, 4, -1440},
+    // At a price of zero an order has no units, so it is one step: 1 * 4 * 10.
+    {"price of zero", 1000, 1, 10, 1, 0, 0, 4, 40},
     // One unit costs a last digit more than 3, so 6 buys one whole unit and not two: -1 * (0.5 + 0.3) * 10.
     {"a last digit less than two units", 6, .1, 10, 1, 0, -.3, .5, -8},
     // 6e19 steps of 0.5 are 3 * 2^64 + 4659767778871345152. That many are left, and each earns 0.5 * 2.

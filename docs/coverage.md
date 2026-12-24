@@ -784,8 +784,8 @@ chart's own bars only, it samples each bar's OHLC path.
 | Mode                  | Sample placement                                              |
 | --------------------- | ------------------------------------------------------------- |
 | `UNIFORM`             | Equal arc-length spacing along the OHLC path.                 |
-| `COSINE`              | Chebyshev-like density at segment endpoints.                  |
-| `TRIANGLE`            | Density at midpoints of each segment.                         |
+| `COSINE`              | Dense at both ends of the whole path.                         |
+| `TRIANGLE`            | Dense in the middle of the whole path.                        |
 | `ENDPOINTS` (default) | Always include exact O, H, L, C with uniform fill in between. |
 | `FRONT_LOADED`        | Density near `O`.                                             |
 | `BACK_LOADED`         | Density near `C`.                                             |

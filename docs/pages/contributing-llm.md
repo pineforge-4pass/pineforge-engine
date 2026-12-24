@@ -262,7 +262,7 @@ decision, and removing one is a regression:
 | `NativeRunSpec::report_open_position_at_end` and the adapter's range-end rows | A range-end report can re-mark the last curve point. Both account extremes come from execution. | ADR 0001 ruling table, row `report_open_position_at_end`; design `native-feature-parity.md` §3.7 |
 | `subscriptions` in the spec and the adapter's begin-time declaration | the adapter declares the same kernel subscriptions through a hook instead of the field, so a plain `request.security` site really is a kernel subscription. | ADR 0001 ruling table, row `subscriptions` |
 | the kernel's auxiliary feed and the adapter's auxiliary drive | the adapter's chart slice leaves pre-range coverage inert where the kernel folds by time, and evaluates after the bar's matching pass where the kernel delivers before it. | ADR 0001 ruling table, row `auxiliary_feed` |
-| `FeedTolerant` / `LegacyTolerant`, `NativeFeedTolerance` / `NativeLegacyTolerance` | deprecated spellings kept as exact aliases so existing hosts and the adapter compile unchanged; same value, same hash. | `LegacyTolerant` native_run_spec.hpp:448 and `NativeLegacyTolerance` native_run_spec.hpp:477 |
+| `FeedTolerant` / `LegacyTolerant`, `NativeFeedTolerance` / `NativeLegacyTolerance` | deprecated spellings kept as exact aliases so existing hosts and the adapter compile unchanged; same value, same hash. | `LegacyTolerant` native_run_spec.hpp:461 and `NativeLegacyTolerance` native_run_spec.hpp:490 |
 
 ## Glossary
 
@@ -276,7 +276,7 @@ policy layer that *uses* kernel features. Where every TradingView rule lives.
 
 **front door** — one of the three ways in: PineScript through codegen, C++
 through `NativeStrategyHost` native_host.hpp:776, or C through the
-`strategy_native_*` surface (`strategy_native_host_create_v1` native_c_api.h:2849).
+`strategy_native_*` surface (`strategy_native_host_create_v1` native_c_api.h:2858).
 
 **twin** — a test unit compiled twice, once against a frozen historical header
 closure and once against the current one, so a behaviour change has to be

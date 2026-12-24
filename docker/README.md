@@ -74,10 +74,11 @@ default: no separate limit in the new runtime, 4,096 in the previous one.
 `diagnostics.warnings` is present only when the library's optional
 `strategy_get_run_warnings` getter returns a nonempty list of objects with
 `code` (string) and `args` (object). It includes
-`request_timeframe_not_multiple` with `input_tf`, `requested_tf` and `sec_id`,
+`request_timeframe_not_multiple` with `input_tf`, `requested_tf` and `sec_id`: a request
+whose periods can end inside one of the run's bars, as a month does inside a week,
 and `request_bars_not_loaded` with `symbol`, `requested_tf`, `input_tf`, `sec_id` and
 `hint`: a request finer than every bar the run was given, whose value is `na` and whose
-array is empty. To give such a request its bars, pass a CSV of finer bars with
+array is empty. To give either request its bars, pass a CSV of finer bars with
 `--aux-security-feed` and its timeframe with `--aux-security-input-tf`; the
 container looks for none by itself. The harness
 preserves unknown warning codes and their arguments. Older libraries and
@@ -102,7 +103,8 @@ a `variable_tick_size` table.
 
 `bars_outside_named_hours` appears once if an intraday chart bar opens
 outside the session on a trading day. `args.session` gives the hours the
-run used. A chart with bars before the open or after the close gives
+run used and `args.hint` says what to do. A chart with bars before the open
+or after the close gives
 `session` in the `--syminfo` JSON file the hours the chart covers and sets
 `session_kind` to `extended`, for example
 `{"session":"0400-2000","session_kind":"extended","regular_hours":"0930-1600"}`:
@@ -110,6 +112,12 @@ a day then begins with the first early bar. A requested day, week or month and
 `session.ismarket` go by the `regular_hours`, as do `session.ispremarket`,
 `session.ispostmarket`, `session.isfirstbar_regular` and
 `session.islastbar_regular`. Without them every bar counts as a regular one.
+
+When a run has ended well, its warnings of a wrong or untold day
+(`bars_outside_named_hours`, `bars_on_unnamed_day`, `days_stamped_at_a_close`
+and `weekday_without_bars_counted`) also stand on the screen (stderr), one line
+each with the words of `args.hint`; `--diagnostic-max-bytes` counts them like
+every other message.
 Setting `extended_hours` alone does not do this.
 A chart of days, weeks or months that is joined from shorter bars leaves out the bars
 outside the session. The warning then also has `args.bars`, how many of them there were,
@@ -156,7 +164,7 @@ Mount points (provide exactly one of `strategy.pine` / `strategy.cpp`):
 | ---------------- | --------------------- | :------: | --------------------------------- |
 | `strategy.pine`  | `/in/strategy.pine`   | preferred | PineScript v6 source; transpiled in-container |
 | `strategy.cpp`   | `/in/strategy.cpp`    | back-compat | Pre-transpiled PineForge translation unit (used only if no `.pine`). Must pass the bundled codegen allowlist. The host must set `PINEFORGE_STRATEGY_CPP_SHA256` to the SHA-256 of those exact bytes unless `PINEFORGE_ALLOW_UNATTESTED_CPP=1` (local trust only; a hosted caller must never set it). |
-| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume`, or TradingView's "Download chart data" file as it is: `time` (UNIX seconds, or dates with a time and an offset) in place of `timestamp`. Without a volume (an empty cell, or no such column) a bar's `volume` is na; TradingView writes the column only when the volume is shown on the chart |
+| `ohlcv.csv`      | `/in/ohlcv.csv`       | yes      | `timestamp,open,high,low,close,volume`, or TradingView's "Download chart data" file as it is: `time` (UNIX seconds, or dates with a time and an offset) in place of `timestamp`. `timestamp` is the time at which the bar opens. A file of minutes or hours that stamps its bars at their end shows another symbol's prices one bar early. Without a volume (an empty cell, or no such column) a bar's `volume` is na; TradingView writes the column only when the volume is shown on the chart |
 
 The entrypoint copies mounted C++ into its work directory. It verifies that
 copy against the host's digest, checks it with the same allowlist used for

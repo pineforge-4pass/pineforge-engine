@@ -374,7 +374,7 @@ enum class NativeSetupStatus : std::uint8_t { Applied = 0, Failed = 1 };
 
 /// What configure_native answers: the status and, on refusal, the first error
 /// field validate_native_run_spec found. A refusal applies nothing of the spec, and
-/// the host is Failed behind it, as native_state() says.
+/// the host is Failed behind it, as native_state() says. A refused declare call lets the run go on.
 struct NativeSetupResult {
     NativeSetupStatus status = NativeSetupStatus::Failed;
     NativeRunSpecValidation validation{};

@@ -121,6 +121,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         using Desk::release_lot;
         using Desk::retire;
         using Desk::sees_opening;
+        using Desk::sends_in;
         using Desk::show_new;
         using Desk::slot_of;
         using Desk::start_of;
@@ -198,6 +199,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void traded(const order_machine::Fill& fill);
     void activated(const order_machine::Instruction&, order_machine::Ticket, order_machine::Trigger,
                    double, order_machine::Side, order_machine::Steps, order_machine::Ticket) override;
+    void sees_zero(order_machine::Ticket lot) override { account.observe_lot(lot, 0); }
     memlink_a::Activations opening_starts{order_pool};
 
     // The native orders that the host sends beside its script. They stand in the machine under
@@ -266,6 +268,16 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         void bind_trails();
         // A stretch begins: those that have met their lots since the last price was shown see the one it leaves.
         void show_trails();
+        // And has anything been sent or traded since the last one began, or since the present opening?
+        bool begins();
+        void opens(); // the round of an opening is next
+        std::pair<std::uint64_t, order_machine::Ticket> counted; // the last numbers of the journal and of the queue then
+        // Has the host sent an order since this was asked last that still waits?
+        bool sent();
+        std::uint64_t unsent = 0; // the number of its next order then
+        // The last ticket given before the way came to where it stands, 0 once the round there is over. One at a price
+        // that is sent on the way trades where the way comes to that price, and not where it is sent.
+        order_machine::Ticket before_halt = 0;
         // The same at the first turn of a halt, ahead of what the turn does.
         void shows(double price);
         bool first_turn = false; // the way has halted, and nobody has had a turn there yet
@@ -312,6 +324,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     private:
         void catch_up();
         bool stands_at(double level) const;
+        // Was it called since the walk came to this opening, print or close of the chart's own?
+        bool sent_here(const order_machine::Order&) const;
         bool sent_on_way(const order_machine::Order&) const;
         std::optional<double> met_at(const order_machine::Order&) const;
         order_machine::Steps held(const order_machine::Scope&) const; // in the list of the trades
@@ -333,9 +347,13 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         return requests.halts_at(to);
     }
     bool halted(double) override; // has the way come to the start of a trail of the host for the first time?
-    void begins() override { requests.show_trails(); }
+    bool begins() override { return requests.begins(); }
+    std::optional<double> looks_again() override {
+        return requests.sent() ? std::optional(machine.state().here) : std::nullopt;
+    }
     bool arrives(double, bool walks, bool ends) override {
         requests.first_turn = requests.in_turn && walks && !ends;
+        if (walks) requests.before_halt = machine.state().tail;
         return true;
     }
     void closed_nothing(const order_machine::Instruction&, order_machine::Ticket, double at, bool turn) override;
@@ -523,7 +541,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void calls_come();
     // Is this close for all that it finds, without units or a share of its own?
     bool for_all(const order_machine::Order& close) const;
-    // The units that this entry opens for itself, whatever stood against it at its call.
+    // The units that this entry asks to open for itself, whatever stood against it at its call and whatever the limit
+    // on the position has left of them.
     order_machine::Steps own_units(const order_machine::Order& entry) const;
     // The book can't count this order, so it is gone. The run names the first one.
     void warn_uncounted(const char* function, const std::string& id) const noexcept;
@@ -695,16 +714,11 @@ inline std::int64_t OrderLink::fill_bar_open(const int& index, std::int64_t fill
     return filled;
 }
 
-// Beyond 2^53 steps not every count is a double. The size in the list is the double next to the lot's units,
-// and the steps in it can be others than the lot's. So the units are worked out from the count itself, as
-// those of the position are. That is recorded for lots below zero.
-inline std::optional<double> OrderLink::large_size_at(std::size_t index, double units) const {
+// From the lot's own count, as the units of the position are (recorded, up to 10^18 steps).
+inline std::optional<double> OrderLink::size_at(std::size_t index) const {
     const auto& run = *run_;
-    // Mostly the size alone says that it is no such lot. Half the bound leaves room for its last digits.
-    if (!(units < -0x1p52 * run.market.step) || index >= run.entry_lots.size()) return std::nullopt;
-    const auto steps = run.entry_lots[index].steps;
-    if (steps >= -order_action::max_exact_steps) return std::nullopt;
-    return run.terms.units(steps, run.market.step);
+    if (index >= run.entry_lots.size()) return std::nullopt;
+    return run.terms.units(run.entry_lots[index].steps, run.market.step);
 }
 
 } // namespace pineforge::source

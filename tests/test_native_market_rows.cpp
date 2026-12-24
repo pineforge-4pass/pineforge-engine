@@ -59,10 +59,10 @@ auto every_field(const order_machine::Order::Target& close) {
 }
 auto every_field(const order_machine::Order& order) {
     const auto& [terms, side, steps, price, close, place, armed, margin, start_ahead, team, first_leg, no_side,
-                 lowered, sent, seed, joined, looked, began] = order;
+                 lowered, sent, seed, joined, looked, began, spare] = order;
     return std::tuple(every_field(terms), side, steps, every_field(price), every_field(close), place, armed,
                       margin, start_ahead, team, first_leg, no_side, lowered, every_field(sent), seed, joined, looked,
-                      began);
+                      began, spare);
 }
 
 // A short row that is written out is the whole row that its call would have made, field by

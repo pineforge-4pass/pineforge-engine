@@ -65,7 +65,7 @@
 #include <pineforge/version.h>
 
 /* pf_pending_order_v1_t / pf_field_desc_t -- the generated, C-compatible POD
- * mirror of the engine's resting-order record (ABI v4, task 7). Regenerate
+ * mirror of the engine's resting-order record (ABI v4). Regenerate
  * with scripts/gen_pending_order_mirror.py; never edit by hand. */
 #include <pineforge/pending_order_mirror.hpp>
 
@@ -153,7 +153,7 @@ typedef struct pf_bar_s {
     double  low;        /**< Low price.    */
     double  close;      /**< Close price.  */
     double  volume;     /**< Bar volume.   */
-    int64_t timestamp;  /**< Bar open time, Unix milliseconds. */
+    int64_t timestamp;  /**< Bar open time, Unix ms. Minutes stamped at their end show another symbol a bar early. */
 } pf_bar_t;
 
 /** One provider-neutral realtime executed-trade update.
@@ -218,12 +218,12 @@ typedef struct pf_trade_stats_s {
     double  gross_profit;              /**< Sum of winning pnl. */
     double  gross_profit_pct;          /**< gross_profit as a percent of initial capital (0-100 scale).
                                         *   NaN when initial capital <= 0. */
-    double  gross_loss;                /**< Sum of |losing pnl| — POSITIVE magnitude. Pine: for the account gross profit minus net profit; each side sums loss magnitudes and open entry fees. */
+    double  gross_loss;                /**< Sum of |losing pnl| — POSITIVE magnitude. Pine: for the account gross profit minus net profit; each side sums loss magnitudes, that of the position also the open entry fees. */
     double  gross_loss_pct;            /**< gross_loss as a percent of initial capital (0-100 scale).
                                         *   NaN when initial capital <= 0. */
     double  profit_factor;             /**< gross_profit / gross_loss. NaN when gross_loss is not positive. */
     double  avg_trade;                 /**< net_profit / num_trades. NaN when num_trades == 0. */
-    double  avg_trade_pct;             /**< Mean of per-trade pnl_pct over all trades.
+    double  avg_trade_pct;             /**< Mean of per-trade pnl_pct over all trades. Pine: a trade whose pnl is no number adds 0, here and in the two means below.
                                         *   NaN when num_trades == 0. */
     double  avg_win;                   /**< gross_profit / num_wins. NaN when num_wins == 0. */
     double  avg_win_pct;               /**< Mean of per-trade pnl_pct over winning trades.
@@ -1122,7 +1122,7 @@ typedef enum pf_scratch_table_backend_e {
  *  the manifest fails the run with scratch_capacity_exceeded. The layout
  *  and every offset must fit uint64_t, size_t and off_t. Allocation failure
  *  remains out_of_memory. This policy is independent of the report sink.
- *  In bounded mode, all eleven maxima zero select the P0 policy at each
+ *  In bounded mode, all eleven maxima zero select the default policy at each
  *  begin: finite batches use that run's input-bar count, and streams without
  *  a declared lifetime use the fixed stream tier (warmup is not lifetime).
  *  Any nonzero maximum makes the entire manifest explicit, zeros included.
@@ -1162,7 +1162,7 @@ PF_API void strategy_request_abort(pf_strategy_t s);
  *  outside a run or stream); -1 = NULL handle. A zero status alone does not establish success:
  *  read #strategy_get_last_error and #strategy_get_last_error_code after every setter and start. */
 PF_API int  strategy_last_run_status(pf_strategy_t s);
-/** Live-runtime tail semantics (spec §3.1): the LAST bar of the array fed to
+/** Live-runtime tail semantics: the LAST bar of the array fed to
  *  every subsequent run() is a still-forming bar, not the chart's rightmost
  *  historical bar. This is persistent configuration, not a one-shot flag --
  *  it stays in effect until a caller passes @p on == 0, so a handle reused
@@ -1219,7 +1219,7 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *  models no still-forming tail bar, accepts the call and leaves its run
  *  unchanged. */
 PF_API void strategy_set_realtime_tail(pf_strategy_t s, int on, int horizon_bars);
-/** Live probe tail suppression (spec §3.2): skip the ordinary script
+/** Live probe tail suppression: skip the ordinary script
  *  calculation on the last script bar of every subsequent run(). The kernel
  *  still matches resting stop/limit orders. The scheduler advances source
  *  history and `bar_index`, settles matched fills and marks the report point.
@@ -1322,7 +1322,7 @@ PF_API void strategy_set_path_order(pf_strategy_t s, int mode);
  *  value; it is a silent no-op under the COOF scheduler, mirroring
  *  #strategy_set_probe_suppress_tail_logic's dispatch-path-scope caveat. */
 PF_API int strategy_last_bar_dual_entry_path(pf_strategy_t s);
-/** Toggle per-report-point broker-state hash recording (spec §3.4, ABI v4).
+/** Toggle per-report-point broker-state hash recording (ABI v4).
  *
  *  When @p on is non-zero, every subsequent run() appends
  *  #strategy_broker_state_hash's value to pf_report_t::broker_state_hash
@@ -1420,7 +1420,7 @@ typedef int32_t pf_state_query_status_v1_t;
 PF_API pf_state_query_status_v1_t strategy_state_query_status_v1(pf_strategy_t s);
 
 /** Number of orders resting in the engine's pending-order book after the
- *  most recent run() (ABI v4 live-runtime surface, task 7, spec 3.6): the
+ *  most recent run() (ABI v4 live-runtime surface): the
  *  book in force for the NEXT bar. 0 when @p s is NULL. Read-only; a
  *  historical run is byte-identical whether or not a caller reads it. */
 PF_API int strategy_pending_orders_len(pf_strategy_t s);
@@ -1477,7 +1477,7 @@ typedef enum pf_fill_qty_partition_e {
 } pf_fill_qty_partition_t;
 
 /** What the @p index-th resting order opens when it fills (ABI v4
- *  live-runtime surface, task 8, spec 3.6): the standing order's units left
+ *  live-runtime surface): the standing order's units left
  *  to open after covering the opposite balance. The order was sized at its
  *  call. The query ignores @p fill_price; a quote cannot resize the order.
  *  An entry and a plain order, alone or in an OCA group, are reported alike.
@@ -1557,27 +1557,28 @@ typedef enum pf_fill_qty_partition_e {
 PF_API int strategy_pending_order_fill_qty(pf_strategy_t s, int index, double fill_price,
                                            double* qty, int* close_only, int* partition);
 /** 1 when the @p index-th resting order's entry-relative offsets
- *  (`profit_ticks` / `loss_ticks` / `trail_points`) resolve now (ABI v4,
- *  task 8): entries, plain orders and exits with an empty `from_entry`
- *  always; an exit bound to a `from_entry` only once that id has filled in
- *  the CURRENT position cycle -- the same condition the level-resolution
- *  and eligibility passes use.
+ *  (`profit_ticks` / `loss_ticks` / `trail_points`) resolve now (ABI v4):
+ *  entries, plain orders, a script's closes and exits with an empty
+ *  `from_entry` always; an exit bound to a `from_entry` only once that entry
+ *  has opened a lot and the exit stands on it.
  *  0 otherwise; -1 when @p s is NULL or
  *  @p index is out of range. */
 PF_API int strategy_pending_order_level_resolved(pf_strategy_t s, int index);
-/** The price levels the @p index-th resting order would fire at, as the
- *  engine's fill path resolves them (ABI v4, task 8). A leg the order
- *  carries as a price (`stop_price`, `limit_price`, `trail_price`) is
- *  reported verbatim -- it is already on the price grid. A leg carried as
- *  a tick offset is resolved against the live position's average entry
- *  price only when #strategy_pending_order_level_resolved is 1 AND a
- *  position is live, with the POSITION side's sign exactly as the fill
- *  path: `limit = entry + dir * profit_ticks * mintick`, `stop = entry -
- *  dir * loss_ticks * mintick` (dir = +1 long, -1 short; both
- *  `level_on_price_grid`), and `trail_activation = entry +/- ceil(
- *  trail_points - 8e-3 * mintick) * mintick` snapped to the tick grid
- *  (`trail_points` wins over `trail_price` when both are set, as in
- *  the trail activation rule). NaN for a leg that is unset or not yet
+/** The price levels the @p index-th resting order would fire at (ABI v4).
+ *  An entry, a plain order and an exit that waits for its entry show the
+ *  prices of their call, also between two ticks; a stop-limit whose stop has
+ *  been reached shows its limit alone. A distance has no level before its lot
+ *  opens, also where #strategy_pending_order_level_resolved is 1, and neither
+ *  has a trail whose start is given both as a price and as a distance.
+ *  An exit on an open lot shows the ticks at which it works. Its distances
+ *  count from the opening price of that lot: `limit = entry + dir *
+ *  profit_ticks * mintick`, `stop = entry - dir * loss_ticks * mintick`,
+ *  `trail_activation = entry + dir * trail_points * mintick` (dir = +1 long,
+ *  -1 short). A level between two ticks goes up to the next one where the
+ *  price has to rise to it, down where it has to fall, and the other way
+ *  round below zero. Where the call gives a price and a distance, the one
+ *  reached first counts. Once the trail has started, `stop` is the nearer of
+ *  its stop and the fixed one. NaN for a leg that is unset or not yet
  *  resolvable. Returns 0; -1 with nothing written when @p s is NULL,
  *  @p index is out of range, or any out-pointer is NULL. */
 PF_API int strategy_pending_order_effective_levels(pf_strategy_t s, int index, double* stop,
@@ -1596,7 +1597,7 @@ PF_API double strategy_position_avg_price(pf_strategy_t s);
  *  adds -- the id `created_position_cycle_seq` on a mirrored order refers
  *  to. -1 when @p s is NULL. */
 PF_API int64_t strategy_position_cycle_seq(pf_strategy_t s);
-/** Task 9: closed-trade id / comment string accessors, indexing the
+/** Closed-trade id / comment string accessors, indexing the
  *  same REPORT row space as #strategy_closed_trade_entry_incarnation
  *  (`trades_` then the range-end rows, `open_at_end`). The returned pointer
  *  remains valid across reads of the same or another field until the next
@@ -1634,14 +1635,14 @@ typedef enum pf_close_cause_e {
     PF_CLOSE_CAUSE_RANGE_END   = 6  /**< The range-end close of a position still open. */
 } pf_close_cause_t;
 
-/** Task 9: why the @p trade_index-th REPORT-row closed trade exited, a
+/** Why the @p trade_index-th REPORT-row closed trade exited, a
  *  #pf_close_cause_t.
  *  Values:
  *    - `0` UNKNOWN -- reserved for the documented "no cause" value on a
  *      VALID trade. Every in-range row currently falls through the
  *      derivation below to at worst `1` SCRIPT, so no live derivation
  *      today actually returns `0`; it is not used for a bad index (see
- *      `-1` below, final review F7).
+ *      `-1` below).
  *    - `1` SCRIPT -- a `strategy.close` / `strategy.close_all` market close,
  *      or a reversal-driven close.
  *    - `2` BRACKET -- a `strategy.exit` stop/limit/trail/profit/loss leg,
@@ -1677,8 +1678,8 @@ typedef enum pf_close_cause_e {
  *  for a kernel risk flatten) where the retired string derivation, which only
  *  recognised the adapter's sentinels, answered `1`, and it reads `2` for a
  *  bracket leg its parent request armed, where it read `1` before the host excursion and bracket-cause integration.
- *  `-1` when @p s is NULL, or when @p trade_index is out of range (final
- *  review F7: matches every sibling indexed live accessor's -1-on-bad-index
+ *  `-1` when @p s is NULL, or when @p trade_index is out of range (this
+ *  matches every sibling indexed live accessor's -1-on-bad-index
  *  convention -- #strategy_pending_order_fill_qty,
  *  #strategy_pending_order_level_resolved,
  *  #strategy_pending_order_effective_levels). `0` therefore never
@@ -1687,12 +1688,12 @@ typedef enum pf_close_cause_e {
  *  #strategy_closed_trade_entry_incarnation `report_trade_count` bounds
  *  check first, though doing that check is still good practice. */
 PF_API int strategy_closed_trade_close_cause(pf_strategy_t s, int trade_index);
-/** Task 9: the script-facing signed position size (`strategy.position_size`;
+/** The script-facing signed position size (`strategy.position_size`;
  *  Freeze-aware -- while a same-bar `process_orders_on_close` close is
  *  frozen for the current bar, this reads the PRE-close position, matching
  *  what the script itself observes). NaN when @p s is NULL. */
 PF_API double strategy_position_size(pf_strategy_t s);
-/** Task 9: initial capital plus realized net profit
+/** Initial capital plus realized net profit
  *  (`strategy.initial_capital + strategy.netprofit`). NOT Pine's
  *  `strategy.equity`, which adds open profit at the script's mark.
  *  A report point uses the price described in #pf_equity_point_t. NaN when @p s is
@@ -1731,7 +1732,7 @@ PF_API int strategy_set_report_replay_v1(pf_strategy_t s, const char* path, cons
  *  Returns 0 on success, -1 for an invalid handle or file, -2 while
  *  streaming or -3 during a run. Probe this symbol before use. */
 PF_API int strategy_set_trade_totals_fd_v1(pf_strategy_t s, int fd);
-/** Task 9: total SCRIPT bars dispatched by the most recent run() (mirrors
+/** Total SCRIPT bars dispatched by the most recent run() (mirrors
  *  `pf_report_t::script_bars_processed`, engine_report.cpp) -- includes a
  *  stream's warmup leg and every realtime tick-driven bar dispatched
  *  afterward by #strategy_stream_push_tick / #strategy_stream_push_ticks.

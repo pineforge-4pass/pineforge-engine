@@ -18,14 +18,19 @@
 // that the chart bar really has: "no script sees a price before its chart has it" (docs/pages/mtf.md). So
 // the Saturday's chart bar shows the exchange's own bar of that Saturday and not Monday's, whatever stamp
 // these bars have, and a chart's week or month that ends with it does, too. A requested week ends there.
+// So it does behind the end of a file of weeks or months, where the rows make them: the exchange's daily
+// bars go on and have the Saturday.
 // Two days count the Saturday with Monday. They end with Monday's last row, where they end with lookahead,
 // and not on the Saturday's chart bar. It is the same where the Saturday's last row is missing, with gaps,
 // for a request that the script makes while it runs, where the run is told of the Saturday, for the days
-// of another symbol, and in a live run, which has the rows alone. Where hours name their days and nobody
-// tells of the Saturday, a chart's week or month still shows the exchange's own week or month, although
-// that one ends with the Saturday. If Monday is off there, the Saturday's evening opens Tuesday's bar, and
-// the Saturday's chart bar shows the Saturday's own bar. The dates and the prices are made up: a row trades
-// at its number, and a longer bar closes with its last row.
+// of another symbol, and in a live run. Where only the rows show the Saturday, it goes on into Monday's bar:
+// recorded on TradingView, one daily bar runs from Friday's evening over the Saturday to Monday's close, and
+// the new week and the new month open with it. The requests end with that bar. Where hours name their days
+// and nobody tells of the Saturday, a chart's week or month still shows the exchange's own week or month,
+// although that one ends with the Saturday. If Monday is off there, the Saturday's evening opens Tuesday's
+// bar, and the Saturday's chart bar shows the Saturday's own bar. The dates and the prices are made up: a
+// row trades at its number, and a longer bar closes with its last row. So are the Saturday's rows by day:
+// within the day TradingView has no bar there, and Monday's date is the only one that fits those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -74,11 +79,16 @@ struct Setup {
     Stamped stamped = at_the_opening;  // the exchange's own bars, over history
     bool named = false;                // the hours name their days, and the exchange has bars of the chart alone
     bool rows_alone = false;           // or none
+    bool short_file = false;           // its weeks or months end with the first one
 
+    // Whether only the rows show the Saturday. It is one day with Monday then, if that one trades.
+    // expectation corrected: a bar of its own -> Monday's bar, because one daily bar over both dates is recorded.
+    bool goes_on() const { return told == Nothing && (live || rows_alone) && weekend.monday; }
     std::string session() const { return std::string(hours.text) + (named ? ":23456" : ""); }
     std::string name() const {
         return std::string(weekend.name) + ", chart " + chart + ", " + session() + ", " + told_names[told]
-            + (live ? ", live" : rows_alone ? ", rows alone" : std::string(", stamped ") + stamp_names[stamped]);
+            + (live ? ", live" : rows_alone ? ", rows alone" : std::string(", stamped ") + stamp_names[stamped])
+            + (short_file ? ", in a file that ends early" : "");
     }
 };
 
@@ -107,15 +117,18 @@ Tape tape_of(const Setup& setup) {
                 tape.rows.push_back({price, price, price, price, 1, from + at * minute});
             }
         };
+        const bool joined = date == saturday + 2 && setup.goes_on();
         if (date == saturday - 1) tape.live = tape.rows.size();
         if (date <= last) {
             const int missing = date == saturday && !setup.weekend.whole ? 60 : 0;
             if (night) part(local(before, hours.evening), hours.night_end - hours.evening);
             part(local(date, hours.opens), hours.closes - hours.opens - missing);
-            ++tape.traded;
+            if (!joined) ++tape.traded;
         }
-        tape.days.push_back({date, night ? local(before, hours.evening) : local(date, hours.opens),
-                             local(date, hours.closes), static_cast<double>(tape.rows.size())});
+        const Stamp opens = joined ? tape.days.back().opens
+            : night ? local(before, hours.evening) : local(date, hours.opens);
+        if (joined) tape.days.pop_back();
+        tape.days.push_back({date, opens, local(date, hours.closes), static_cast<double>(tape.rows.size())});
         before = date;
     }
     return tape;
@@ -273,7 +286,8 @@ bool check(const Setup& setup) {
     for (const auto& own : {std::string("D"), setup.chart.substr(1)}) {
         if (setup.live || setup.rows_alone) break;
         if (setup.named && setup.chart != "1D" && own == "D") continue;
-        const auto feed = own_bars(tape, own, setup.stamped);
+        auto feed = own_bars(tape, own, setup.stamped);
+        if (setup.short_file && own != "D") feed.resize(1);
         taken = taken && chart.set_native_security_feed(own, feed.data(), static_cast<int>(feed.size()));
     }
     taken = taken && play(chart, setup, tape);
@@ -375,8 +389,11 @@ int main() {
                 const auto said = static_cast<Told>(told);
                 for (const std::string chart : {"1D", "1W", "1M"}) {
                     for (int stamped = at_the_opening; stamped < stamps; ++stamped)
-                        ok &= check({weekend, hours, said, chart, false, static_cast<Stamped>(stamped)});
-                    ok &= check_beside({weekend, hours, said, chart});
+                        for (const bool short_file : {false, true})
+                            if (!short_file || (said == Nothing && chart != "1D"))
+                                ok &= check({weekend, hours, said, chart, false, static_cast<Stamped>(stamped), false,
+                                             false, short_file});
+                    ok &= check_beside({weekend, hours, said, chart, false, at_the_opening, false, true});
                 }
                 ok &= check({weekend, hours, said, "1D", true});
             }

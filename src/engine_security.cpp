@@ -98,7 +98,7 @@ static int64_t counted_bar_seconds(const TimeframeAggregator& aggregator, int ch
 
 bool BacktestEngine::counts_for_request(const TimeframeAggregator& aggregator, int64_t at) const {
     using Hours = TradingCalendarScope;
-    if (aggregator.input_seconds() >= kSecPerDay || Hours::every_bar_counts()) return true;
+    if (aggregator.takes_whole_days() || Hours::every_bar_counts()) return true;
     const auto &timezone = syminfo_.timezone, &session = syminfo_.session;
     // A chart with early and late bars holds them all, also those outside its hours.
     if (const auto seconds = counted_bar_seconds(aggregator, script_tf_seconds_)) {
@@ -141,16 +141,20 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         bool confirmed, const SessionDates& dates,
         const std::string& timezone, const std::string& session, bool open_is_held,
         internal::KeptPeriods* kept, const CallingBar* calling) {
-    // Several days, a week or a month read a bar of a day or longer in the session that its stamp stands for.
+    // Several days, a week or a month read a bar of a day or longer in the session that its stamp stands for. A
+    // request within the day reads each input where it is stamped.
+    const bool within_day = aggregator.calendar_period() == CalendarPeriod::NONE;
     std::optional<Bar> dated;
-    if (const auto at = aggregator.input_instant_ms(fed_bar.timestamp, input); at != fed_bar.timestamp) {
-        dated = fed_bar;
-        dated->timestamp = at;
+    if (!within_day) {
+        if (const auto at = aggregator.input_instant_ms(fed_bar.timestamp, input); at != fed_bar.timestamp) {
+            dated = fed_bar;
+            dated->timestamp = at;
+        }
+        // Behind a day that is stamped at its close the bar of the next one is due, also where none is known.
+        next = next ? std::optional<int64_t>(aggregator.input_instant_ms(*next, input))
+                    : aggregator.next_due(dated ? dated->timestamp : fed_bar.timestamp, input);
     }
     const Bar& bar = dated ? *dated : fed_bar;
-    if (next) next = aggregator.input_instant_ms(*next, input);
-    // Behind a day that is stamped at its close the bar of the next one is due, also where none is known.
-    else next = aggregator.next_due(bar.timestamp, input);
     const auto& consumer = NativeExecutionConsumer::bound(*this);
     // The listed day of the input is looked up once for all the questions below.
     const bool listed = !dates.empty() && aggregator.is_active();
@@ -159,9 +163,10 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
     // A requested bar takes whole chart bars, up to the one that reaches its end. On a date that
     // ends early a chart bar can open behind that end. It comes too late: it only shows that the
     // requested bar is over.
+    const bool no_early_end = !TradingCalendarScope::lists_days(timezone, session);
     const auto counts = [&](int64_t ms) {
-        return consumer.chart_bar_counts(aggregator, ms, timezone, session,
-                                         day && day->first <= ms && ms < day->second);
+        return no_early_end || consumer.chart_bar_counts(aggregator, ms, timezone, session,
+                                                         day && day->first <= ms && ms < day->second);
     };
     if (!counts(bar.timestamp))
         return aggregator.has_pending_bucket() ? aggregator.complete_pending_bucket()
@@ -322,7 +327,11 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
     // that of the days it names, the usual hours those of the others. On the grid of a
     // chart the chart's bar has to reach it. Where the chart's bars stop before that,
     // the bar stays open until the first one of the next day.
-    const bool waits = next && requests_wait_for_close();
+    // Mostly the next input follows at once and none is missing in between. A bar that can end with its last input
+    // then stays so, and nothing is asked.
+    const bool follows = next && aggregator.early_close_completes() && consumer.series_on_chart_grid()
+        && aggregator.reaches(bar.timestamp, *next, input);
+    const bool waits = next && !follows && requests_wait_for_close();
     if (waits && !consumer.series_on_chart_grid()) {
         // Off that grid the input has to reach it. On hours that begin at night the last whole
         // slot does, once the next input lies behind the day.
@@ -345,7 +354,6 @@ AggregatedBar BacktestEngine::aggregate_request_input(TimeframeAggregator& aggre
         // Several days end at their own close, not where the next bar leaves them.
         if (ahead && aggregator.counts_days()) next.reset();
     }
-    const bool within_day = aggregator.calendar_period() == CalendarPeriod::NONE;
     auto confirmation = within_day ? NativeCloseConfirmation{confirmed}
         : aggregator.native_period_confirmation(target, input, confirmed);
     confirmation.waits_round_the_clock = consumer.series_on_chart_grid();

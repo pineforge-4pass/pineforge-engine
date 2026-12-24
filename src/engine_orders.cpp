@@ -133,7 +133,7 @@ TradeLedger::Numbers BacktestEngine::build_close_numbers(const PyramidEntry& pe,
     trade.commission = entry_commission + exit_commission;
     trade.entry_commission = entry_commission;
     trade.exit_commission = exit_commission;
-    // In ten digits the return starts from the two values, no longer from the profit.
+    // In ten digits the return starts from the two values, not from the profit.
     trade.pnl_pct = how == order_action::Arithmetic::TenDigits
         ? order_action::trade_return_percent(accounting_price(entry_price), accounting_price(fill_price), close_qty,
                                              was_long, entry_commission, exit_commission, pv, fx, 0.0)
@@ -864,7 +864,7 @@ struct TradeLedger::State : Front {
         }
     }
     // A reader comes to a row. What is kept is too little for it
-    // - when it goes from door to door where the pages had to go: it walks there once more, and all
+    // - when it goes from page to page where these had to go: it walks there once more, and all
     //   pages from the first of them on are kept;
     // - when readers cross the border of what stays again and again, or ask for pages that had to go
     //   again and again: then twice as many are kept.

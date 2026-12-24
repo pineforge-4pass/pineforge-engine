@@ -53,6 +53,9 @@ the end, 2 the same of the fed start. `value_ms`, `previous_boundary_ms` and
 `next_boundary_ms` then hold that time and the openings before and behind it.
 With both at openings `bound` is -1. The start is not named.
 
+Which parts of a run its two state numbers cover stands in the [native engine](native-engine.md),
+section *What the continuation and the broker-state hash fold*.
+
 ## What this means in practice
 
 A strategy `.so` contains its own statically linked runtime (`libpineforge.a`).
@@ -213,7 +216,7 @@ name.
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
 `request_currency_rate` and `request_bar_in_currency` share the
-`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:4990`). For two
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:6132`). For two
 different currencies it reads the pair as the call names it, else the pair
 turned round, whose rate it divides by, at the chart bar's open; a request with
 `currency =` reads at the open of the requested bar. The lookup never makes a
@@ -710,7 +713,7 @@ differ from those for 17 only in their stamp row.
 Stream layout 25 also stores `session_kind` in `SymInfo` and `NativeRunSpec`.
 No release has this layout; 1.16.0 has 20. The C structures
 and setter signatures are unchanged.
-2.0.0 uses ABI 10 and stream layout 36, in which `NativeStrategyHost` is made of a `StrategyHandle` and nine parts with fields of their own and has no class below it. Layout 35 takes unused members out of `BacktestEngine` and `NativeExecutionConsumer` and adds `margin_call_covers_cost` to `NativeMarginModel`. Layout 34 keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar. Layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
+2.0.0 uses ABI 10 and stream layout 37, which keeps in `NativeExecutionConsumer` the rows that a joined chart reads where other rows lie outside the hours. In layout 36 `NativeStrategyHost` is made of a `StrategyHandle` and nine parts with fields of their own and has no class below it. Layout 35 takes unused members out of `BacktestEngine` and `NativeExecutionConsumer` and adds `margin_call_covers_cost` to `NativeMarginModel`. Layout 34 keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar. Layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
 
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after

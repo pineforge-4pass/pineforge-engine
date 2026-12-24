@@ -9,9 +9,11 @@
 // Behind the last row of a chart within the day each step ahead of time() is the next bar of the market's
 // hours. A night apart from its day "opens on the trading date before its own [...] A Saturday with hours of
 // its own is one of these dates: Monday opens on its evening" (docs/pages/timeframes.md). So behind the
-// Saturday's day part comes a night, and behind that one Monday's day part, or Tuesday's where the run lists
-// the Monday as off. A live run takes the bars of that night, too. The dates, hours and prices are made up.
-// Commit 75761b9a went from the Saturday's last bar to the next day part and left the night out.
+// Saturday's day part comes a night, and behind that one Monday's day part. Where the run lists the Monday as
+// off, only a bar can show that this night trades. Without one Tuesday opens "on the evening right before its
+// own date" (the same page), and that is the one night between the Saturday and Tuesday. A live run takes the
+// bars of the Saturday's evening all the same. The dates, hours and prices are made up. Commit 75761b9a went
+// from the Saturday's last bar to the next day part and left the night out.
 
 namespace {
 using namespace pineforge;
@@ -32,15 +34,16 @@ constexpr Market markets[]{
     {"1700-0100,0900-1500:23456", "1700-0100,0900-1500", 1020, 1500, 540, 900},
 };
 
-// The bars of an hour from Tuesday, the 15th, up to the first date behind the weekend.
-std::vector<Stamp> bars_of(const Market& market, bool monday_off) {
+// The bars of an hour from Tuesday, the 15th, up to the first date behind the weekend. A Monday off trades nothing:
+// the night behind it lies on its own evening, or on the Saturday's where the market trades that one (`shown`).
+std::vector<Stamp> bars_of(const Market& market, bool monday_off, bool shown) {
     std::vector<Stamp> bars;
     const auto trade = [&](int day, int opens, int closes) {
         for (int at = opens; at < closes; at += hour) bars.push_back((on(day) * 1440 + at) * minute);
     };
     int before = 14;
     for (const int day : {15, 16, 17, 18, 19, monday_off ? 22 : 21}) {
-        trade(before, market.night_opens, market.night_closes);
+        trade(day == 22 && !shown ? 21 : before, market.night_opens, market.night_closes);
         trade(day, market.opens, market.closes);
         before = day;
     }
@@ -70,7 +73,9 @@ private:
 };
 
 bool check(const Market& market, int last_day, bool monday_off) {
-    const auto bars = bars_of(market, monday_off);
+    // expectation corrected: the Saturday's evening -> the Monday's, because no row shows the night in front of the
+    // day off, as recorded on TradingView.
+    const auto bars = bars_of(market, monday_off, false);
     std::vector<Bar> rows;
     for (const auto at : bars)
         if (at < (on(last_day) * 1440 + market.closes) * minute) rows.push_back({100, 100, 100, 100, 1, at});
@@ -98,10 +103,11 @@ bool check(const Market& market, int last_day, bool monday_off) {
     return true;
 }
 
-// The same bars in a live run on a chart of two hours, one by one from Friday's close on. The feed tells the
-// time where no bar has come. Each part of a date begins with a chart bar of its own.
+// A live run on a chart of two hours takes the bars one by one from Friday's close on, with those of the
+// Saturday's evening. The feed tells the time where no bar has come. Each part of a date begins with a chart bar
+// of its own.
 bool check_live(const Market& market, bool monday_off) {
-    const auto bars = bars_of(market, monday_off);
+    const auto bars = bars_of(market, monday_off, true);
     std::vector<Bar> rows;
     std::size_t history = 0, due = 0, in_part = 0;
     for (std::size_t i = 0; i < bars.size(); ++i) {

@@ -13,8 +13,8 @@
 #include <vector>
 
 // With a night apart from the day, as in 1700-0100,0900-1500:23456, the night in front of a Friday off counts for the
-// Monday behind it: "it opens on the trading date before its own, so behind a day off on the last one that traded"
-// (docs/pages/timeframes.md). The run's lists say so, by the date of the day off or by all trading days.
+// Monday behind it if anybody trades in it (docs/pages/timeframes.md). The run's lists name the day off, by its date
+// or by all trading days.
 //
 // The chart can end in that night, or right before it, while the exchange's own bars of days "go on behind the chart's
 // end. With lookahead on, the week and the month in which the chart ends then hold those later days, too, as recorded

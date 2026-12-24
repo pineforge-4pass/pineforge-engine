@@ -44,6 +44,7 @@ struct Looks final : om::Money {
                    double at, om::Side side, om::Steps units, om::Ticket lot) override {
         account->activated(terms, place, trigger, at, side, units, lot);
     }
+    void sees_zero(om::Ticket lot) override { account->sees_zero(lot); }
     void call_issued(om::Ticket number) override { account->call_issued(number); }
     om::Due look(double price, om::Steps waiting) override {
         ++count;

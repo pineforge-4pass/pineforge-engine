@@ -223,6 +223,7 @@ pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanReque
     pineforge::SymInfo symbol = symbol_of(request, listed);
     const pineforge::SessionDates trading_days = trading_days_of(listed);
     const auto input = nc::parse_timeframe(request.input_tf);
+    const auto told = symbol.session_holidays;
     // As the run counts its dates (PineStrategyHost::prepare_native_begin).
     if (input && input->is_fixed() && trading_days.empty())
         pineforge::internal::TradingCalendarScope::drop_traded_evenings(symbol, rows, count);
@@ -250,6 +251,7 @@ pineforge::SelectedPrimaryPlan plan_with_days(const pineforge::SelectedPlanReque
                 && pineforge::internal::trades_in_listed_sessions(symbol.type)
                 && !(hours && nc::fills_the_day(*hours))
                 && source::held_dates_count(feeds, symbol, request.input_tf);
+            feeds.begins_on_day_off = source::begin_on_one_of(told, feeds);
             Bars ordinary = source::make_multi_day_period_source(feeds);
             if (!ordinary) return nullptr;
             const PlannedMarket market{symbol, trading_days, hours ? &*hours : nullptr,

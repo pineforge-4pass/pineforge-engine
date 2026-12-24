@@ -19,10 +19,10 @@ trail's stop. When one order fills, the other goes. The rules are those of
 
 An exit whose prices are all missing keeps its claim and never trades (rule 9).
 
-`OrderLink::exit` (`src/source/order_link_calls.cpp:375`) takes the call. The
-machine puts an exit on a lot in `attach` (`src/order_machine.cpp:4581`), shares
-out the units in `review` (`src/order_machine.cpp:4534`) and makes the orders in
-`make` (`src/order_machine.cpp:4404`).
+`OrderLink::exit` (`src/source/order_link_calls.cpp:437`) takes the call. The
+machine puts an exit on a lot in `attach` (`src/order_machine.cpp:5345`), shares
+out the units in `review` (`src/order_machine.cpp:5285`) and makes the orders in
+`make` (`src/order_machine.cpp:5137`).
 
 The engine once kept a second record of every leg, with its own generations,
 suspensions and obligations. That class has been removed. The

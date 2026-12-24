@@ -81,8 +81,8 @@ name the day. If it is given the long bars themselves, the hours do, since such 
 doesn't show that a day inside it was off. So list the days off (`session_holidays`).
 Without the list, on a chart made of `2D` bars, a week behind a Monday off opens on that
 Monday, four or five times a year for a US stock. The prices of such a week or month are
-those of whole chart bars, unless you hand in the exchange's own bars of that timeframe or
-of a day (`strategy_set_native_security_feed`).
+those of whole chart bars, unless you hand in finer bars as an auxiliary feed or the
+exchange's own bars of that timeframe or of a day (`strategy_set_native_security_feed`).
 
 A `request.security` of the chart's own symbol and timeframe, also with an empty text
 for the timeframe, gives the chart's own bars: over history each chart bar reads
@@ -175,9 +175,21 @@ period's end completes it. The request, fixed or chosen during the run, then add
 warning `request_timeframe_not_multiple`. Where an auxiliary feed covers only part of
 the chart, a chart bar outside it counts whole.
 
-On a chart fed with its own weekly bars a `"7D"` request reads each week's bar, from the
-second one on. On weeks that the run joins from daily or shorter bars it counts seven
-trading dates, as on every other chart.
+A month ends inside a week in the same way, and so does `"14D"`. On a chart of several days,
+weeks or months such a request ends with its own last day too, where the run has bars finer
+than the chart's. On the chart's own bars alone it can't: there a month takes each week that
+opens in it, up to that week's close, and the run adds the same warning. For the usual
+`request.security(syminfo.tickerid, "1M", close[1], lookahead = barmerge.lookahead_on)` on a
+chart of weeks, hand in daily bars as an auxiliary feed, or let the run join the weeks from
+daily or shorter bars. The exchange's own daily bars on file
+(`strategy_set_native_security_feed`) give a month its prices as well, but not several days:
+these are still counted from whole weeks, with the warning.
+
+As recorded on TradingView, a `"7D"` request on a chart of weeks is read as a longer
+timeframe: with lookahead on, a week sees the seven trading dates that hold its start. It sees
+them to their end, and so it does `"5D"` in a week with a day off, where these go on behind the
+week. The run needs the days for that. On weekly bars alone `"7D"` reads each week's bar, from
+the second one on, with the warning.
 
 A daily row stamped at 00:00 UTC carries only a date. A requested week or month goes by
 that date. A request for several days counts the row for the day that trades at that
@@ -189,7 +201,8 @@ A daily, weekly or monthly bar stamped at a close of hours in one stretch that o
 the same date counts for the session that opens next. With the hours `1800-1700` one stamped
 at 17:00 is that of the day which opens at 18:00: for its `time_close`, in every request, and
 on a chart of several days, weeks or months that the run joins from such days. A share's bar
-stamped at 16:00 is that of the day which ends there. So Friday's doesn't make the Saturday
+stamped at 16:00 is that of the day which ends there. (One of the exchange beside a chart of shorter
+bars is that of the next day, as said above: stamp such bars at their opening.) So Friday's doesn't make the Saturday
 behind it count in several days, and a Saturday that trades counts by its own bar, in its own
 month. The bar of such a day ends at its stamp: where the data stop on a Thursday, a requested
 week isn't over, as with the same days stamped at 09:30. A request for several days on a chart
@@ -283,6 +296,16 @@ on, a bar that is not over yet shows the rows so far. On single trades an inner 
 with lookahead counts every trade. One without it, and an array, takes a row when it is
 over; an outer bar that still runs shows that row from the next trade on.
 
+The outer request, the inner one or both can be of another symbol. The outer bar
+decides then too: without lookahead the inner request shows the last of its bars that
+closed by the outer bar's close, with lookahead the last one that opened by its
+opening. A feed is looked up by the symbol and the timeframe of the inner request, so
+the host installs that one as well. A request of the chart's symbol inside one of
+another symbol reads the chart's own rows by the chart's hours. All of this holds for an
+outer request that is known only during the run as well, and for more than two requests
+one inside the other. A bar of another symbol is calculated as the chart bar opens, so it
+needs a run over history.
+
 ## Another symbol's bars
 
 A `request.security` of **another** symbol reads that symbol's own bars; no
@@ -311,7 +334,7 @@ With `0930-1600` an hourly bar of 10:00 reads what has closed by 10:30 or, with
 lookahead on, the bar that opened at 09:30, and an array misses the bars between 10:30
 and 11:00. Give such a chart hours that begin where its bars do, such as `1000-1600`.
 
-A day that closes early ends its last chart bar at the close, whether the date has hours
+For such a request a day that closes early ends its last chart bar at the close, whether the date has hours
 of its own or the list of all trading days names that close. The bar shows what has closed
 by then, a value and an array alike, and what the other symbol trades behind the close
 comes in no array. So it is recorded on TradingView: on a day until 13:00 the hourly bar
@@ -319,7 +342,9 @@ of 12:30 shows the `"15"` bar that closes at 13:00, and an array of `"5"` has si
 A chart bar of days, weeks or months ends with its last day in the same way, where the list,
 `session_holidays` or `session_corrections` tells which day that is and when it closes. Told
 by none of them, the bar lasts to its usual end: beside a Friday off that nobody told, a chart
-bar of a week shows what the other symbol closed on that Friday.
+bar of a week shows what the other symbol closed on that Friday. Only a chart bar of several
+days that the run joins from shorter ones ends by its bars, with the last date that has one,
+once a later bar shows that the days behind it had none.
 
 Pass the requested symbol's local hours as its `session` and their kind beside them:
 
@@ -346,9 +371,13 @@ hours only if you give them, as below; without them `"regular"` given to
 `time()` or `time_close()` lets every bar through, and every bar counts in a
 requested day, week or month. The default is `regular`.
 Set `extended` whenever the chart includes bars before the open or after the
-close. On a `regular` chart within the day such a chart bar is in no requested
-day, week or month: each of these ends with the last chart bar that opens inside
-the hours. A chart of days, weeks or months that the run joins from shorter bars
+close. On a `regular` chart within the day such a bar is in no requested day, week
+or month: each of these ends with the last bar that opens inside the hours. A chart
+bar that the run joins can go on behind the close, as one of four hours from 13:30 on
+does with `0930-1600`. It keeps all of its bars, and the requested day ends with the
+last one of them before the close. At the usual close a chart bar that you hand in counts
+whole, and so does one without finer bars.
+A chart of days, weeks or months that the run joins from shorter bars
 leaves such bars out, too, so it has the bars that a request shows. It goes by the clock
 on every date: one that closes early, has other hours of its own or isn't named by the
 hours keeps its bars inside the usual ones. The run says how many bars it left out
@@ -357,11 +386,17 @@ with a night apart from the day, such as `1500-0500,0845-1345`.
 
 A date that trades behind its hours alone, such as the evening of a holiday, keeps these
 bars, also if the run lists it as a day off. Such an evening is that date's own trading: a
-requested day, week or month takes it, and is over with the last of its bars. On a chart
-within the day a request for several days, such as `2D`, leaves it out. One thing is
-different in a live run on a chart within the day that lists the date as a day off: there
-the requests count a new evening for the next trading date. List such a date with its hours
-in `session_corrections`, and they count it for the date itself.
+requested day, week or month takes it, and is over with the last of its bars. For several
+days, such as `2D`, it is no date, whether the run lists it as a day off or not: they count
+the dates around it, and on a chart within the day they leave the evening out. A chart of
+days or longer has a bar for it, and an `extended` one without `regular_hours` counts every
+bar: there several days have the evening with the next trading date. If the data begin with
+such an evening, its date counts unless the run lists it as a day off, since nothing else
+tells what traded before it. One thing is different in a live run on a chart within the day
+that lists the date as a day off: there the requests count a new evening for the next
+trading date. With hours of its own in
+`session_corrections` such a date is a trading day like any other, also if it is listed as a
+day off: the requests count the evening for the date itself, and several days count the date.
 
 A bar that opens exactly at the close of a day is the print there if no other bar
 follows it before the next session. It belongs to the day that ends. If one follows,
@@ -437,25 +472,25 @@ TradingView. A live run that isn't told of the date names Friday's until its own
 The same goes for hours that name no days. A list of all
 trading days (`symbol_calendar_days`) that leaves the date out between two of its days says
 that it isn't one. Beside hours that name their days a chart within the day has no day for
-its bars then: `time("D")` is na on them, and no requested day holds them. With a night
-apart from the day, as in `1500-0500,0845-1345`, that Saturday begins on Friday's evening,
-and its `D`, its week and its month hold both parts. Where such hours name their days, as in
-`1500-0500,0845-1345:23456`, its bars go on into Monday's `D`. If Monday is off, by the rows
-or by the run's days off, they are a `D` of their own, and the evening behind them is
-Tuesday's. The Saturday's week and its month stay its own, unless the exchange's own daily bars
-(`strategy_set_native_security_feed`) stand beside the chart and have no bar for that date:
-Monday's bar holds it then, and the file says to which day, week and month it belongs.
-Without such a file they are Monday's only with lookahead on a chart of days, weeks or
-months: there the chart's own bar goes on into Monday's, too, and `time("W")`,
-`time_close("W")` and `timeframe.change("W")` count that bar for Monday's week. Where the data
-end with the Saturday and the file's last bar is stamped on Friday's evening, nothing says yet
-whose bar it is: it is Monday's on such a chart, and the Saturday's own on a shorter one, also inside
-another request. If the file goes on behind the data, its next bar tells it. To give the Saturday
-a day of its own, put it on the list of all trading days
-(`symbol_calendar_days`), or list its hours as below. A chart of
-days, weeks or months that the run joins from shorter bars ends with such a Saturday
-wherever this has a day of its own, so it has the bars of a request. Only a live run that
-nobody has told of the Saturday gives the week and the month out on Friday. A chart of the
+its bars then: `time("D")` is na on them, and no requested day holds them.
+
+With a night apart from the day, as in `1500-0500,0845-1345`, such a Saturday goes on into
+Monday's `D`, as recorded on TradingView: one bar runs from Friday's evening to Monday's
+close, it has Monday's date, and the new week and the new month open with it. So it is on
+every chart, over history and live, whether or not the hours name their days. If Monday is
+off, by the rows or by the run's days off, the Saturday's bars are a `D` of their own, and the
+evening behind them is Tuesday's. The Saturday's week and its month stay its own then. To give
+it such a day beside a Monday that trades, put it on the list of all trading days
+(`symbol_calendar_days`), or list its hours as below. If you say nothing, it is Monday's. The
+exchange's own daily bars (`strategy_set_native_security_feed`) say it for the requests beside
+them: without a bar for that date Monday's bar holds it, and with one the date is a day of its
+own. On hours that name no days a chart that the run joins follows such a bar, too. Where the
+data end with the Saturday and the file's last bar is stamped on Friday's evening, nothing
+says yet whose bar it is: it is Monday's on a chart of days, weeks or months, and the
+Saturday's own on a shorter one, also inside another request. If the file goes on behind the
+data, its next bar tells it. A chart of days, weeks or months that the run joins from shorter
+bars ends with such a Saturday wherever this has a day of its own, so it has the bars of a
+request. A chart of the
 exchange's own daily bars can hold one for such a Saturday, stamped on Friday's evening as
 Monday's usually is. There the time of the next bar tells: it opens before Monday's close.
 If Monday is off, a stamp at midnight tells it by its date. Then the Saturday counts as if
@@ -470,10 +505,9 @@ over midnight follow the same rule: with `1700-1600:23456` the bars from Friday 
 Saturday 16:00 are Saturday's day, and those between Friday's close at 16:00 and 17:00 are in
 none. A week or a month that shows the exchange's own bars
 (`strategy_set_native_security_feed`) ends with the last chart bar that these cover, so no
-script sees a price before its chart has it. With a night apart from the day, the file can
-count such a Saturday for the next week. Its stamp, Friday's evening as in any other week,
-doesn't tell that the week before ended on Friday, so without `lookahead` a request shows
-that week with the Saturday's last bar. The run says once which date it met
+script sees a price before its chart has it. With a night apart from the day, the exchange
+counts such a Saturday for the next week, and the week before is over on Friday.
+The run says once which date it met
 (`bars_on_unnamed_day`). List the date
 with its hours in `session_corrections`, and it is a trading day for good, also for
 `time_tradingday`, which goes by the named days until then. `session.ismarket` always goes

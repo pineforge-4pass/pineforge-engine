@@ -59,8 +59,9 @@ struct Market {
 constexpr Market markets[]{
     {"0930-1600", 570, 960}, {"0900-1130,1230-1500", 540, 900, 690, 750}, {"1700-1600", -420, 960}};
 
-enum Way { joined, own, live };
-constexpr const char* ways[]{"days made of shorter rows", "daily bars", "live, days made of shorter rows"};
+enum Way { joined, own, live, dated };
+constexpr const char* ways[]{"days made of shorter rows", "daily bars", "live, days made of shorter rows",
+                             "daily bars stamped at midnight"};
 
 struct Look {
     Time week, weeks, month, next_week, next_week_from_before, bar;
@@ -100,8 +101,8 @@ bool check(const Market& market, bool named, Way way) {
         if (date == august(15)) known = rows.size();
         const double price = 100 + static_cast<double>(dates.size());
         dates.push_back(date);
-        if (way == own) {
-            rows.push_back({price, price, price, price, 1, market.opening(date)});
+        if (way == own || way == dated) {
+            rows.push_back({price, price, price, price, 1, way == own ? market.opening(date) : date * 1440 * minute});
             continue;
         }
         for (int at = market.opens; at < market.closes; at += 30)
@@ -114,7 +115,7 @@ bool check(const Market& market, bool named, Way way) {
     reader.set_syminfo_timezone("UTC");
     reader.set_syminfo_session(hours);
     reader.set_syminfo_type("futures");
-    const bool taken = play(reader, rows, way == own ? "1D" : "30", way, known);
+    const bool taken = play(reader, rows, way == own || way == dated ? "1D" : "30", way, known);
     const auto& looks = reader.looks;
     const std::string name = hours + ", " + ways[way];
     // Live no row follows the last bar yet.
@@ -160,6 +161,45 @@ bool check(const Market& market, bool named, Way way) {
             [&](Index i) { return market.opening(monday(dates[i]) + 7); });
     compare("time(\"W\") one bar back and one week ahead", &Look::next_week_from_before,
             [&](Index i) { return i ? market.opening(monday(dates[i - 1]) + 7) : na<Time>(); });
+    return ok;
+}
+
+// On a chart of two days a bar can open with such a Saturday. It ends its own week there, too, two weeks where it lies
+// in the second one, and August with the 31st. The year has 154 weekdays up to the 4th of August, so the 5th begins a
+// pair of dates, and so does each of the three Saturdays.
+bool two_days_from_a_saturday(const Market& market, bool named) {
+    std::vector<Bar> rows;
+    for (Time date = first; date <= last; ++date)
+        for (int at = market.opens; trades(date) && at < market.closes; at += 30)
+            if (at < market.stops || at >= market.on)
+                rows.push_back({100, 100, 100, 100, 1, (date * 1440 + at) * minute});
+    Reader reader;
+    reader.set_syminfo_timezone("UTC");
+    reader.set_syminfo_session(std::string(market.hours) + (named ? ":23456" : ""));
+    reader.set_syminfo_type("futures");
+    reader.run(rows.data(), static_cast<int>(rows.size()), "30", "2D");
+    const std::string name = std::string(market.hours) + (named ? ":23456" : "") + ", a chart of two days";
+    bool ok = reader.last_error().empty();
+    if (!ok) std::cerr << "NOT COMPARED " << name << ": expected no error, got '" << reader.last_error() << "'\n";
+    for (const int saturday : {17, 24, 31}) {
+        const auto date = august(saturday);
+        const auto look = std::find_if(reader.looks.begin(), reader.looks.end(),
+            [&](const Look& one) { return one.bar == market.opening(date); });
+        if (look == reader.looks.end()) {
+            std::cerr << "NOT COMPARED " << name << ": expected a chart bar at " << market.opening(date) << '\n';
+            ok = false;
+            continue;
+        }
+        const auto ends = [&](const char* timeframe, Time got) {
+            if (got == market.closing(date)) return;
+            std::cerr << "FAIL " << name << ", time_close(\"" << timeframe << "\") on the bar that opens with August "
+                      << saturday << ": expected " << market.closing(date) << ", got " << got << '\n';
+            ok = false;
+        };
+        ends("W", look->week);
+        if (saturday != 24) ends("2W", look->weeks);
+        if (saturday == 31) ends("M", look->month);
+    }
     return ok;
 }
 
@@ -528,6 +568,11 @@ int main() {
     for (const Market& market : markets) {
         for (const bool named : {false, true})
             for (const Way way : {joined, own}) ok = check(market, named, way) && ok;
+        for (const bool named : {false, true}) {
+            // Midnight lies in front of hours within one date. In 1700-1600 it lies inside the day.
+            if (market.opens > 0) ok = check(market, named, dated) && ok;
+            ok = two_days_from_a_saturday(market, named) && ok;
+        }
         // A stream takes a weekend's bars where the hours name no days (docs/pages/native-engine.md).
         ok = check(market, false, live) && ok;
     }

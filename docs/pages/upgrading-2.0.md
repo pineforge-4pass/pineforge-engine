@@ -31,6 +31,10 @@ See the [full changelog](../../CHANGELOG.md).
    that names none, as in 1.16.0. For the type `futures`, or with the minute as extended hours, it comes with the day's last bar.
 9. **Live ledgers:** No ledger of 1.16.0 goes on in 2.0.0; the start ends with `native ledger deployment identity or schema mismatch`.
    Let 1.16.0 deliver what its ledger has not sent, compare the strategy's open position with your broker's, then begin a new ledger.
+10. **Leaving in parts:** With `close_entries_rule = "ANY"`, a `strategy.close` for a part trades once on each trade, as an exit does.
+    A script that calls it for a half on every bar closes the first half only, where 1.16.0 went on with a half of the rest.
+    An exit without `from_entry` no longer closes the rest of a trade where that is no larger than its own part.
+    Give each part an ID, or a close call, of its own.
 
 ## For scripts
 
@@ -206,10 +210,12 @@ The following settings stop a run before its first bar.
 - In `strategy.exit` and `strategy.close`, a `qty` below one quantity step counts as not given, so the call can close all that it covers.
   1.16.0's exit closed the fraction. Leave the call out when the size is that small.
 - `strategy.close("", qty = 1)` closes one unit, and a `qty_percent` there its share; 1.16.0 closed the whole position.
-- `strategy.exit` without `from_entry` closes its `qty` once for each open entry: with two entries open, `qty = 2` closes 4 units, where 1.16.0 closed 2.
-  To close them for one entry alone, name it in `from_entry`.
-- Such an exit also trades when it is sent together with two or more new entries; 1.16.0 lost the call.
-- With `close_entries_rule = "ANY"`, `strategy.close_all()` also closes what a `strategy.entry` of the same calculation opens at the same price.
+- An exit's `qty` and `qty_percent` count for every trade that it covers, with `from_entry` and without: with three trades open, `qty = 1` closes 3 units, where 1.16.0 closed 1.
+  To close a part of one trade alone, give each entry an ID of its own and name it in `from_entry`.
+- An exit without `from_entry` also trades when it is sent together with two or more new entries; 1.16.0 lost the call.
+- With `close_entries_rule = "ANY"`, `strategy.close` and `strategy.close_all()` also close the trade that an entry opens at the same price; 1.16.0 left it open.
+- When an exit closes the whole position and an entry opens a new trade at the same price, that trade has no exit until the script calls it again; 1.16.0 closed it with the old call.
+  Call the exit on every bar.
 - What a `strategy.order` opens just before a close of the same calculation stays open; 1.16.0 closed it as well.
 - The same close called twice in one calculation, behind an entry on the held side, closes only as many units as that entry adds.
   Call it once to close what is held.
@@ -245,7 +251,7 @@ The following settings stop a run before its first bar.
   An empty comment falls back to the exit comment, then its ID.
 - A zero or negative `profit` or `loss` now sets a level, and a stop crossed at zero fills at the next waiting price or the end of the move.
 - Pine keeps prices between ticks but tests and fills orders on ticks; below zero a rising price uses the lower tick and a falling price the upper.
-- With price bands, Pine still uses the declared tick for orders, `syminfo.mintick` and `math.round_to_mintick()`.
+- With price bands, Pine now uses the declared tick for orders, `syminfo.mintick` and `math.round_to_mintick()`.
 - `backtest_fill_limits_assumption` applies to every Pine limit, filling at the limit for an exact touch of the required distance and possibly better beyond it.
 - Huge finite entry levels stop at the last tick; exits beyond it never fill.
   Entries omit infinite levels, while exits treat positive infinity as reached and negative infinity as absent. Where the symbol's minimum move is several price steps, it can be the other way round, as with 0.25 and prices to 0.01.
@@ -305,7 +311,7 @@ The following settings stop a run before its first bar.
 - `session_holidays` and `session_corrections` set each day's end, so list early closes too or a value may wait until the next trading day.
 - Weeks and months start at their first scheduled session even without a chart bar there, and holidays before that session no longer make a period incomplete.
 - A requested week, month or run of several days, such as `"2D"`, that began on a date before your data reads `na` until the first whole one has closed; 1.16.0 often gave the part it had.
-  So does TradingView where its own data begin inside such a bar. Where they reach back to its opening and only the first trade comes later, TradingView shows the bar; a run can't tell the two apart and gives `na` in both.
+  So does TradingView over a chosen date range where its own data begin inside such a bar; without a range it also shows the part of the first week or month. Where the data reach back to its opening and only the first trade comes later, TradingView shows the bar; a run can't tell the two apart and gives `na` in both.
   Start the data earlier. A day or 240 minutes in which your data begin give the part they have, as in 1.16.0.
 - A multi-day request counts scheduled days without bars when holidays are supplied and ends at the last trading close, including live and evening sessions.
   Without `lookahead`, the last bar of your data no longer shows a bar that still has a day to come.
@@ -423,7 +429,6 @@ Behind a limit for the risk, a close that names several lots gets its units back
   A priced close takes all covered units at its turn, even a tiny first lot.
 - A trailing stop on an opening with plain units compiles and the engine accepts it, but it never opens a position.
   The engine refuses a trailing opening at the call for a reversal, a sized order or an order the host names.
-- With a table of price bands, native orders use the bands.
 - In a run fed with single trades, a limit that an earlier trade has fallen short of pays its own price when a later one jumps over it; 1.16.0 gave it the later price.
 - The order words are on [the order machine](../order-machine.md).
 - Live orders normally trade on the next update, or at the next open after the bar's last calculation.

@@ -559,7 +559,11 @@ public:
     // Observe each lot before its result and commission post.
     using ObserveEquity = std::function<void(double)>;
     Due booked(const Booked& lot, Steps waiting, const ObserveEquity& observe);
-    using ObserveLot = std::function<void(Balance)>;
+    // The balance behind a lot, and whether that lot has opened without a fee.
+    struct AfterLot : Balance {
+        bool no_fee;
+    };
+    using ObserveLot = std::function<void(const AfterLot&)>;
     Due booked(const Booked& lot, Steps waiting, const ObserveEquity& observe,
                const ObserveLot& after_lot);
     Due look(double price, Steps waiting) override;
@@ -621,8 +625,10 @@ public:
         double price = 0;
         order_action::CommissionBasis fee; // opening charge and original lot count
         // Its best and worst result per unit at a price seen since then,
-        // before any fee. Without such a price there is no worst one.
-        double best = 0, worst = std::numeric_limits<double>::infinity();
+        // before any fee. Without such a price there is neither. A best one of
+        // zero is a run-up, too, where units below zero turn the fee of an order.
+        double best = -std::numeric_limits<double>::infinity();
+        double worst = std::numeric_limits<double>::infinity();
         // The largest return and loss need not occur at the cash extremes.
         double run_up_percent = 0, drawdown_percent = 0;
         bool below = false; // as on the machine's lot

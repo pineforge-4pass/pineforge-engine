@@ -11,8 +11,8 @@
 #include <utility>
 #include <vector>
 
-// Where the hours put a night in front of the day and name their days, as 1700-0100,0900-1500:23456 does,
-// a Saturday that trades goes on into Monday's day, and its week and its month stay its own
+// Where the hours put a night in front of the day, as 1700-0100,0900-1500:23456 does, a Saturday that
+// trades goes on into Monday's day, week and month where nobody says anything else
 // (docs/pages/mtf.md). The exchange's own daily bars can say more. Where they have no bar for that date,
 // the next one holds its rows, and that bar tells their day, their week and their month (the same page).
 // It opens with Friday's evening, whatever its stamp is: that evening, or midnight, which "carries only a

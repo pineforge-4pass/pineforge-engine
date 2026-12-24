@@ -746,27 +746,27 @@ struct TradeStatsAccumulator::State {
         if (!match(t, filter)) return;
         pf_trade_stats_t& s = stats;
         if (t.open_at_end && !count_open_rows) {
-            // Count the paid entry once. The mark's profit includes an estimated exit.
-            open_fees += t.entry_commission;
+            // Count the paid entry once, among all trades. The mark's profit includes an estimated exit.
+            if (filter == TradeFilter::ALL) open_fees += t.entry_commission;
             return;
         }
         ++s.num_trades;
         s.net_profit += t.pnl;
         s.commission_paid += t.commission;
-        pct_sum += t.pnl_pct;
-        // A negative cost reverses the sign of the return relative to P&L.
-        // Zero marks a missing sign; only counted rows reach this point.
-        best_return = std::max(best_return, t.pnl_pct);
-        worst_return = std::min(worst_return, t.pnl_pct);
-        // TV counts bars-in-trade inclusively of the entry bar (TV=9 vs the
-        // exclusive diff 8, all blocks; validated 2026-06-12 vs TV export).
+        // In ten digits a trade without a number for its profit and its return counts and adds no return (recorded).
+        const bool known = how == order_action::Arithmetic::Plain || std::isfinite(t.pnl) || std::isfinite(t.pnl_pct);
+        const double percent = known ? t.pnl_pct : 0.0;
+        pct_sum += percent;
+        // A negative cost turns the sign of the return against that of the profit. Zero marks a missing sign.
+        best_return = std::max(best_return, percent);
+        worst_return = std::min(worst_return, percent);
         const double bars = (double)(static_cast<int64_t>(t.exit_bar_index)
                                      - static_cast<int64_t>(t.entry_bar_index)) + 1.0;
-        bars_sum += bars;
+        bars_sum += bars; // With the entry bar, as TV counts: 9 for a difference of 8 (its export of 2026-06-12).
         if (t.pnl > 0.0) {
             ++s.num_wins;
             s.gross_profit += t.pnl;
-            win_pct_sum += t.pnl_pct;
+            win_pct_sum += percent;
             win_bars_sum += bars;
             streak_l = 0;
             if (++streak_w > s.max_consecutive_wins) s.max_consecutive_wins = streak_w;
@@ -774,7 +774,7 @@ struct TradeStatsAccumulator::State {
         } else if (t.pnl < 0.0) {
             ++s.num_losses;
             s.gross_loss += -t.pnl;
-            loss_pct_sum += -t.pnl_pct;
+            loss_pct_sum += -percent;
             loss_bars_sum += bars;
             streak_w = 0;
             if (++streak_l > s.max_consecutive_losses) s.max_consecutive_losses = streak_l;
@@ -840,7 +840,7 @@ static void buy_and_hold(pf_equity_stats_t& equity, double capital, double first
                          double last_close, const FirstFill* fill) {
     equity.buy_hold_return = equity.buy_hold_return_pct = kNaN;
     const double start = fill ? fill->price : first_open;
-    if (!(start > 0.0 || (fill && start < 0.0)) || std::isnan(last_close)) return;
+    if (!(fill || start > 0.0) || std::isnan(last_close)) return;
     if (!fill) {
         // Without a fill the benchmark still follows the full opening-price move.
         const double move = last_close / start - 1.0;
@@ -848,8 +848,8 @@ static void buy_and_hold(pf_equity_stats_t& equity, double capital, double first
         equity.buy_hold_return = capital * move;
         return;
     }
-    // Buy whole size steps there, at least one, and leave the unspent cash idle. The size has the price's
-    // sign. As for an order, more steps than 64 bits count come back at the other end.
+    // Buy whole size steps there, at least one, which is all at a price of zero (recorded). Unspent cash stays idle.
+    // The size has the price's sign. As for an order, more steps than 64 bits count come back at the other end.
     const double cost = order_action::sizing_unit_value(start, fill->point_value, fill->fx);
     const double step = fill->step > 0.0 ? fill->step : order_action::quantity_unit;
     const double quantity = order_action::UnitCost{cost, cost}.units(order_action::budget_after_fee(capital, 0));
@@ -1155,16 +1155,17 @@ void BacktestEngine::account_unmarked_entries(ReportC& report) const {
     // Measured at the closes only, the open profit is the last point's.
     if (report_every_look()) blocks.equity.open_pl = terminal_open_profit();
     // Terminal rows are optional. If none were generated, the folds saw
-    // only closes. Charge the held side without manufacturing a trade.
+    // only closes. Charge the fees without manufacturing a trade.
     const double paid = report_paid_entry_fees();
-    if (range_end_trades_.empty() && paid != 0.0) {
-        const auto how = arithmetic();
-        metrics::finish_trade_totals(blocks.all, paid, initial_capital_, how);
-        if (position_side_ == PositionSide::LONG)
-            metrics::finish_trade_totals(blocks.longs, paid, initial_capital_, how);
-        else if (position_side_ == PositionSide::SHORT)
-            metrics::finish_trade_totals(blocks.shorts, paid, initial_capital_, how);
-    }
+    const bool listed = !range_end_trades_.empty();
+    const auto how = arithmetic();
+    if (!listed && paid != 0.0) metrics::finish_trade_totals(blocks.all, paid, initial_capital_, how);
+    // Rows beside the totals left it to this place on which side their fees count. It is the
+    // position's for all open lots, whichever way each was opened, and short at a size of zero.
+    const double held = !listed ? paid : uncounted_open_rows() ? open_entry_fees(pyramid_entries_) : 0.0;
+    if (held != 0.0 && !pyramid_entries_.empty())
+        metrics::finish_trade_totals(live_position_size() > 0.0 ? blocks.longs : blocks.shorts,
+                                     held, initial_capital_, how);
     // Settlement releases each fee share once. A difference between the row
     // and account nets reconciles commission only, even when every cut won.
     // Where the losses hold the open fees, each trade books the profit it shows. Only the

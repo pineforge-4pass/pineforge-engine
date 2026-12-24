@@ -44,6 +44,9 @@ struct CallOrigin {
     std::int64_t position_cycle_seq = 0;
     double equity = none, mark = none;
     double requested_units = none, frozen_units = none;
+    // What an entry asks to open for itself, as the funds have left it at the call. What the limit on the position has
+    // taken from it stands in its order (om::Order::spare).
+    double granted_units = none;
     double carry = 0;
     bool close_only = false;
     double sizing_price = none; // Last accepted call's sizing price, for observation only.
@@ -359,7 +362,7 @@ private:
     Ticket cover_ticket(const std::string& key, const om::Scope&) const;
     om::Cover bracket(const Call&, om::Scope, Wish, om::storage::Held<Leg>);
     Results issue(Sender, Address, Quote&&, double own = none, bool close_only = false,
-                  double sizing_price = none, const Wish* close_wish = nullptr);
+                  double sizing_price = none, const Wish* close_wish = nullptr, double granted = none);
     void reserved(Ticket old, Ticket number) override {
         if (old != number) records_.covers.erase(old);
         records_.covers.set(number, pending_);
@@ -457,13 +460,17 @@ inline Desk::Results Desk::send(const Call& call, om::Side side, SizedOrder size
     const auto opposite = cap ? (side == om::Side::Buy ? -projected() : projected()) : 0;
     const bool close_only = opposite > 0 && size.clipped(limit ? limit->steps : std::nullopt) > 0
         && quoted.order.steps == opposite;
-    return issue(sender, target, std::move(quoted), size.units, close_only, size.price);
+    const auto lost = std::min<om::Steps>(0, quoted.order.spare); // to the limit on the position
+    const double granted = cap
+        ? om::book_units(quoted.order.steps - std::max<om::Steps>(0, opposite) - lost, quantity_step()) : none;
+    return issue(sender, target, std::move(quoted), size.units, close_only, size.price, nullptr, granted);
 }
 
-inline Desk::Results Desk::issue(Sender sender, Address target, Quote&& quoted,
-                                double own, bool close_only, double sizing_price, const Wish* close_wish) {
+inline Desk::Results Desk::issue(Sender sender, Address target, Quote&& quoted, double own, bool close_only,
+                                double sizing_price, const Wish* close_wish, double granted) {
     PlacedCall placed{sender, call_origin(sender, own, sizing_price)};
     placed.origin.close_only = close_only;
+    placed.origin.granted_units = granted;
     // A FIFO close keeps only its working steps in the queue.
     if (close_wish && close_wish->kind() == Wish::Kind::Units)
         placed.origin.requested_units = close_wish->units();

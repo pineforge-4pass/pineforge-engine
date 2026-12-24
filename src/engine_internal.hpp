@@ -409,12 +409,17 @@ HeldHours regular_hours_at(int64_t ms, const std::string& tz, const std::string&
 // The native instrument vocabulary distinguishes continuous quotes from
 // listed sessions. Compare it as ASCII without copying the run's string.
 inline bool trades_in_listed_sessions(std::string_view kind) noexcept {
+    // Every row of a request asks. A letter and its capital differ in one bit.
     const auto matches = [kind](std::string_view name) {
-        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
-            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
-        });
+        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(),
+                          [](char c, char lower) { return (c | 0x20) == lower; });
     };
-    return !matches("forex") && !matches("cfd") && !matches("crypto");
+    switch (kind.size()) {
+    case 3: return !matches("cfd");
+    case 5: return !matches("forex");
+    case 6: return !matches("crypto");
+    default: return true;
+    }
 }
 
 }  // namespace internal

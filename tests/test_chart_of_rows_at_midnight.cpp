@@ -18,7 +18,11 @@
 // bars, the requests of its script and its trades are the same as on daily bars stamped at the
 // opening of their day: over history, live and over a chosen range. The plan of that range counts
 // the bars as the run over it does. A stamp a while behind the opening of its day opens the same
-// weeks and months, also on a listed day off that trades. The dates and the prices are made up.
+// weeks and months, also on a listed day off that trades. Hours with a night in front of the day "put
+// the night of a Monday on Friday's evening. If the market trades it on Sunday's evening instead", the
+// list of all trading days says so, and Monday's bar opens there (docs/pages/timeframes.md): it is in
+// Monday's week and month, whatever its stamp. A C host names the days of this list one by one
+// (docs/pages/live-surface.md), and the run is the same. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -27,9 +31,9 @@ using Stamp = std::int64_t;
 constexpr Stamp minute = 60'000;
 constexpr Stamp on(int month, int day) { return native_calendar::native_civil_days(2028, month, day); }
 
-// The 3rd of July is a Monday. Two weeks count from the year's first Monday, the 3rd of
-// January, so one such period begins on the 19th of June and one on that 3rd of July.
-constexpr Stamp june19 = on(6, 19), last_date = on(9, 30), middle = on(8, 9);
+// The 3rd of January and the 3rd of July are Mondays. Two weeks count from the year's first Monday, so
+// one such period begins on each of them. This Monday lies two weeks ahead of the first of the two.
+constexpr Stamp monday = on(1, 3) - 14;
 // The first four are periods of the calendar. The other two count the days that trade.
 constexpr const char* charts[]{"1W", "2W", "1M", "3M", "2D", "3D"};
 constexpr std::size_t calendar_charts = 4;
@@ -37,15 +41,16 @@ constexpr std::size_t calendar_charts = 4;
 // The first date of the period that holds `date`, and that of the next one.
 std::array<Stamp, 2> period(std::size_t chart, Stamp date) {
     if (chart < 2) {
-        const Stamp length = chart == 0 ? 7 : 14, first = date - (date - june19) % length;
+        const Stamp length = chart == 0 ? 7 : 14, first = date - (date - monday) % length;
         return {first, first + length};
     }
     const int month = static_cast<int>(native_calendar::native_civil_date(date).month);
     if (chart == 2) return {on(month, 1), on(month + 1, 1)};
-    return {on(7, 1), on(10, 1)};
+    const int first = month - (month - 1) % 3;
+    return {on(first, 1), on(first + 3, 1)};
 }
 
-// The daily bars of a market in New York, from a date to the 30th of September.
+// The daily bars of a market in New York, from a date to the end of its quarter.
 struct Market {
     const char* name;
     const char* hours;         // none where nobody has told them: such a market never closes
@@ -54,6 +59,8 @@ struct Market {
     Stamp from;
     std::array<Stamp, 2> off;  // the days off that the run lists
     bool off_trades = false;   // whether these have bars all the same
+    int closes = 0;            // of a market whose trading days are all listed for the run, else none
+    Stamp last = on(9, 30), middle = on(8, 9);  // the last date, and the one with which a live run and a range begin
 };
 constexpr Market markets[]{
     {"a day market", "0930-1600", 570, false, on(7, 3), {}},
@@ -63,9 +70,15 @@ constexpr Market markets[]{
     {"a market that opens on the evening before", "1800-1700:23456", -360, false, on(7, 3), {}},
     {"hours not told, no bars on weekends", nullptr, 0, false, on(7, 3), {}},
     {"hours not told, bars on every day", nullptr, 0, true, on(7, 1), {}},
+    // Midnight UTC is 19:00 in New York in winter and 20:00 from the 12th of March on. So in one part of
+    // this quarter the first of the two opens then, and in the other part the second one does.
+    {"a market whose Monday opens on Sunday at 19:00", "1900-0745,0830-1320:23456", -300, false, on(1, 3), {},
+     false, 800, on(3, 31), on(2, 9)},
+    {"a market whose Monday opens on Sunday at 20:00", "2000-0745,0830-1320:23456", -240, false, on(1, 3), {},
+     false, 800, on(3, 31), on(2, 9)},
 };
 
-constexpr bool weekday(Stamp date) { return (date - june19) % 7 < 5; }
+constexpr bool weekday(Stamp date) { return (date - monday) % 7 < 5; }
 
 // Whether the market can trade on that date, as far as the run knows.
 bool trades(const Market& market, Stamp date) {
@@ -83,8 +96,11 @@ constexpr const char* stamp_names[]{"stamped at the opening", "stamped at midnig
 enum Way { History, Live, Range };
 constexpr const char* way_names[]{"over history", "live", "over a range"};
 
-// New York is four hours behind UTC in these months.
-constexpr Stamp local(Stamp date, int minutes) { return (date * 1440 + 240 + minutes) * minute; }
+// New York is five hours behind UTC, and four hours from the 12th of March to the 4th of November.
+constexpr Stamp local(Stamp date, int minutes) {
+    const bool summer = on(3, 12) <= date && date < on(11, 5);
+    return (date * 1440 + (summer ? 240 : 300) + minutes) * minute;
+}
 
 Stamp stamp(const Market& market, Stamped stamped, Stamp date) {
     if (stamped == AtMidnightUtc) return date * 1440 * minute;
@@ -94,9 +110,17 @@ Stamp stamp(const Market& market, Stamped stamped, Stamp date) {
 
 std::vector<Stamp> dates_of(const Market& market) {
     std::vector<Stamp> dates;
-    for (auto date = market.from; date <= last_date; ++date)
+    for (auto date = market.from; date <= market.last; ++date)
         if ((market.weekends || weekday(date)) && trades(market, date)) dates.push_back(date);
     return dates;
+}
+
+// The list of all trading days, from the week before the first bar to two weeks behind the last one.
+std::vector<SessionDates::value_type> list_of(const Market& market) {
+    std::vector<SessionDates::value_type> days;
+    for (auto date = market.from - 7; market.closes && date <= market.last + 14; ++date)
+        if (weekday(date)) days.emplace_back(local(date, market.opens), local(date, market.closes));
+    return days;
 }
 
 // Row n from 1 on opens and closes at n, so a chart bar tells which rows it holds.
@@ -128,12 +152,24 @@ std::string value_name(std::size_t at) {
 class Script final : public source::PineStrategyHost {
 public:
     std::vector<Reads> reads;
+    bool told = true;  // whether the run has taken the list
 
-    explicit Script(const Market& market) {
+    Script(const Market& market, bool one_by_one) {
         set_syminfo_timezone("America/New_York");
         if (market.hours) set_syminfo_session(market.hours);
         for (const Stamp off : market.off)
             if (off) add_session_holiday(number(off));
+        const auto days = list_of(market);
+        if (one_by_one && !days.empty()) {
+            set_syminfo_metadata("symbol_calendar_days", static_cast<double>(days.size()));
+            for (std::size_t i = 0; i < days.size(); ++i) {
+                const auto day = std::to_string(i);
+                set_syminfo_metadata("symbol_calendar_open:" + day, static_cast<double>(days[i].first));
+                set_syminfo_metadata("symbol_calendar_close:" + day, static_cast<double>(days[i].second));
+            }
+        } else if (!days.empty()) {
+            told = set_symbol_calendar(days);
+        }
         runtime_contexts().enable_history();  // for the requests made during the run
     }
 
@@ -197,14 +233,16 @@ struct Played {
     std::string error;  // why the run can't be compared
 };
 
-// The range goes from midnight of the 9th of August to the end of the file, with up to two chart
+// The range goes from midnight of the middle date to the end of the file, with up to two chart
 // bars before it. Its caller hands the rows over that the plan keeps, and the run has to count
-// what the plan says. Bars that count the days that trade are played without a plan.
-Played play(const Market& market, Stamped stamped, std::size_t chart, Way way) {
+// what the plan says. Bars that count the days that trade are played without a plan. The run is told the
+// list of all trading days whole, as by a C++ host, or its days `one_by_one`, as by a C host.
+Played play(const Market& market, Stamped stamped, std::size_t chart, Way way, bool one_by_one = false) {
     auto rows = rows_of(market, stamped);
     Played played{std::string(market.name) + ", daily bars " + stamp_names[stamped] + ", a chart of "
-                  + charts[chart] + ", " + way_names[way], {}, {}, {}};
-    const pf_selected_window_config_v1 range{sizeof range, 1, local(middle, 0), local(last_date + 1, 0)};
+                  + charts[chart] + ", " + way_names[way] + (one_by_one ? ", its days told one by one" : ""),
+                  {}, {}, {}};
+    const pf_selected_window_config_v1 range{sizeof range, 1, local(market.middle, 0), local(market.last + 1, 0)};
     SelectedPrimaryPlan plan;
     const bool planned = way == Range && chart < calendar_charts;
     if (planned) {
@@ -213,10 +251,10 @@ Played play(const Market& market, Stamped stamped, std::size_t chart, Way way) {
         symbol.session = market.hours ? market.hours : "24x7";
         for (const Stamp off : market.off)
             if (off) symbol.session_holidays.push_back(number(off));
-        const SessionDates none{};
+        const SessionDates listed = list_of(market);
         const SelectedPlanRequest request{range.start_ms, range.end_ms, rows.front().timestamp, 2, "1D",
                                           charts[chart], "", symbol.timezone, symbol.session, true, true};
-        plan = plan_selected_primary_with_days(rows.data(), rows.size(), request, {symbol, none, {}});
+        plan = plan_selected_primary_with_days(rows.data(), rows.size(), request, {symbol, listed, {}});
         if (plan.status != SelectedPlanStatus::Ok) {
             played.error = "the plan refuses the rows, option '" + plan.option + "'";
             return played;
@@ -225,19 +263,19 @@ Played play(const Market& market, Stamped stamped, std::size_t chart, Way way) {
         if (plan.fed_first_data_ms != rows.front().timestamp) played.error = "the plan names another first row";
     }
 
-    Script script(market);
+    Script script(market, one_by_one);
     const auto handle = static_cast<pf_strategy_t>(&script);
-    bool ok = true;
+    bool ok = script.told;
     if (way == Live) {
         // It begins inside a week, two weeks, a month and a quarter.
         const auto dates = dates_of(market);
-        const auto known = static_cast<std::size_t>(std::lower_bound(dates.begin(), dates.end(), middle)
+        const auto known = static_cast<std::size_t>(std::lower_bound(dates.begin(), dates.end(), market.middle)
                                                     - dates.begin());
-        ok = script.stream_begin(rows.data(), static_cast<int>(known), "1D", charts[chart]);
+        ok = ok && script.stream_begin(rows.data(), static_cast<int>(known), "1D", charts[chart]);
         for (auto row = known; ok && row < rows.size(); ++row) ok = script.stream_push_bar(rows[row]);
         ok = ok && script.stream_end(false);
     } else {
-        if (way == Range) ok = strategy_set_selected_window_v1(handle, &range) == 0;
+        if (way == Range) ok = strategy_set_selected_window_v1(handle, &range) == 0 && ok;
         if (ok) script.run(rows.data(), static_cast<int>(rows.size()), "1D", charts[chart]);
     }
     if (!ok || script.last_run_status() != 0 || !script.last_error().empty())
@@ -272,20 +310,27 @@ bool compared(const Played& played) {
 }
 
 // A chart bar shows the opening of the first date in it that can trade. The last one is calculated
-// only when it is over: no later date in it can trade.
+// only when it is over: no later date in it can trade. A request without lookahead shows the newest of
+// its weeks, months or quarters that is over with the chart bar, and none "that began before your data"
+// (docs/pages/upgrading-2.0.md). The data begin where the first chart bar opens.
 bool holds_its_dates(const Market& market, std::size_t chart, const Played& played) {
     const auto dates = dates_of(market);
+    const auto over = [&](std::size_t unit, std::size_t row) {
+        auto later = row + 1 < dates.size() ? dates[row + 1] : dates[row] + 1;
+        while (!trades(market, later)) ++later;
+        return later >= period(unit, dates[row])[1];
+    };
+    // The first date that can trade in the period of a row.
+    const auto begins = [&](std::size_t unit, std::size_t row) {
+        auto date = period(unit, dates[row])[0];
+        while (!trades(market, date)) ++date;
+        return date;
+    };
     std::vector<std::array<double, 3>> want;  // the time and the numbers of the first and the last row
     std::size_t first = 0;
     for (std::size_t row = 0; row < dates.size(); ++row) {
-        const auto bounds = period(chart, dates[row]);
-        if (row + 1 < dates.size() && dates[row + 1] < bounds[1]) continue;
-        auto later = dates[row] + 1;
-        while (!trades(market, later)) ++later;
-        if (row + 1 == dates.size() && later < bounds[1]) break;
-        auto opens = bounds[0];
-        while (!trades(market, opens)) ++opens;
-        want.push_back({static_cast<double>(local(opens, market.opens)), static_cast<double>(first + 1),
+        if (!over(chart, row)) continue;
+        want.push_back({static_cast<double>(local(begins(chart, row), market.opens)), static_cast<double>(first + 1),
                         static_cast<double>(row + 1)});
         first = row + 1;
     }
@@ -298,7 +343,24 @@ bool holds_its_dates(const Market& market, std::size_t chart, const Played& play
         std::cerr << "FAIL " << played.name << ", chart bar " << bar + 1 << ": expected the rows " << want[bar][1]
                   << " to " << want[bar][2] << " and the time " << static_cast<Stamp>(want[bar][0]) << ", got "
                   << got[2] << " to " << got[5] << " and " << static_cast<Stamp>(got[0]) << '\n';
-        return false;
+        ok = false;
+        break;
+    }
+    constexpr std::size_t units[]{0, 2, 3};  // of the requested timeframes, among the charts
+    const auto data_from = period(chart, dates.front())[0];
+    for (std::size_t request = 0; request < 2 * requests; ++request) {
+        if (ahead(request)) continue;
+        const auto unit = units[request % requests / 2];
+        for (std::size_t bar = 0; bar < std::min(want.size(), played.reads.size()); ++bar) {
+            auto last = static_cast<std::size_t>(want[bar][2]);  // the number of the last row in the period, or 0
+            while (last && !(over(unit, last - 1) && begins(unit, last - 1) >= data_from)) --last;
+            const auto at = own_values + 2 * request + 1;
+            if (played.reads[bar][at] == static_cast<double>(last)) continue;
+            std::cerr << "FAIL " << played.name << ", chart bar " << bar + 1 << ": " << value_name(at)
+                      << ", expected the row " << last << ", got " << played.reads[bar][at] << '\n';
+            ok = false;
+            break;
+        }
     }
     return ok;
 }
@@ -345,8 +407,11 @@ int main() {
                 }
                 for (const Stamped stamped : {AtMidnight, AtMidnightUtc}) {
                     if (stamped == AtMidnight && market.opens == 0) continue;  // it is the opening
-                    const auto played = play(market, stamped, chart, way);
-                    ok &= compared(played) && same(played, opening);
+                    for (const bool one_by_one : {false, true}) {
+                        if (one_by_one && !market.closes) continue;  // it has no list
+                        const auto played = play(market, stamped, chart, way, one_by_one);
+                        ok &= compared(played) && same(played, opening);
+                    }
                 }
             }
     return ok ? 0 : 1;

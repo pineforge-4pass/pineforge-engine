@@ -4598,12 +4598,24 @@ std::vector<LeftOutDay> left_out_days(const SessionCalendar& calendar, const Sym
     std::vector<int64_t> named;
     for (const auto& [key, text] : symbol.session_corrections)
         named.push_back(native_civil_days(key / 10000, key / 100 % 100, key % 100));
+    // Hours that name no days leave it to a row of a whole day to show one of its own. Shorter rows that go on
+    // behind the next date without one by day on it show a day off, and there is no day to go on into.
+    const auto apart = [&](int64_t date) {
+        const auto kind = Period::extra_day(date, tz, session);
+        if (kind != Period::ExtraDay::goes_on) return kind == Period::ExtraDay::apart;
+        if (of_days) return !calendar.declared_days();
+        const auto next = Period::goes_into(date, tz, session);
+        const auto opens = next ? day_part_opens(calendar, *next) : std::nullopt;
+        const auto* const usual = opens ? day_on_any_date(calendar, *next, memo) : nullptr;
+        const auto* const row = usual ? row_from(*opens) : end;
+        return row != end && row->timestamp >= usual->spans.back().end_ms;
+    };
     if (count && bars) {
         // Few dates are left out, and each of them is one question.
         const auto last = date_closed_at(calendar, end[-1].timestamp + 1);
         for (auto date = date_closed_at(calendar, bars->timestamp + 1); date <= last; ++date)
             if (left_out(calendar, date) && std::find(named.begin(), named.end(), date) == named.end()
-                && Period::extra_day(date, tz, session) == Period::ExtraDay::apart) add(date, std::nullopt);
+                && apart(date)) add(date, std::nullopt);
     }
     for (const auto date : named) {
         if (!left_out(calendar, date)) continue;
@@ -4810,7 +4822,8 @@ EarlyDays held_nights(const SessionCalendar& calendar, const SymInfo& symbol, co
     for (std::size_t i = 1; i < count; ++i) {
         const auto before = bars[i - 1].timestamp, now = bars[i].timestamp;
         if (now - before < apart) continue;
-        const auto shown = internal::two_leg_trading_day_stamps(tz, session, bars + i - 1, 2);
+        // Two rows say that both are of one date, and the hours say for which one that counts.
+        const auto shown = internal::two_leg_trading_day_stamps(tz, session, bars + i - 1, 2, {}, true);
         if (shown.size() < 2 || shown.front() > before || now >= shown[1]) continue;
         const auto date = session_day_ordinal(calendar, now, memo);
         // The lists can say it, too.

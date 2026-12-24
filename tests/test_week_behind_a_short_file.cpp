@@ -19,9 +19,9 @@
 // that of the earlier bar's week.
 // "Trading on a day that is off counts for the next trading day" (docs/pages/timeframes.md). So a Friday
 // that the run lists as off, and that trades all the same, opens the next week.
-// The night in front of such a Friday does so, too, also where the data end ahead of it and no row shows it:
-// "it opens on the trading date before its own, so behind a day off on the last one that traded" (the same
-// page). The file can go on behind that night then, with stamps that carry only the date.
+// The night in front of such a Friday does so, too, if the data hold it. Where they end ahead of it no row shows
+// that it trades, and the next week opens on Friday's evening, as recorded on TradingView for a week behind days
+// off without such a night. The file can go on behind the Friday then, with stamps that carry only the date.
 // On a chart of days a week and a month end with their last trading day. The file shows which one that
 // is. Behind the file only later rows could, and they come after the bar that asks. There the usual
 // hours say it.
@@ -78,12 +78,13 @@ struct Day {
     Time closes() const { return trades.back().second; }
 };
 
-// From Monday, 8 February, on, and more of them than the chart has: up to the first of the next month.
+// From Monday, 8 February, on, and more of them than the chart has: up to the first of the next month. What trades
+// on the day off behind the chart's last bar counts for nothing yet.
 std::vector<Day> days_of(const Row& row) {
     std::vector<Day> days;
     std::vector<std::pair<Time, Time>> trades;
     for (Time date = on(2, 8); date <= row.chart + 40; ++date) {
-        if (weekday(date) > 4 || (date == row.off && !row.told)) continue;
+        if (weekday(date) > 4 || (date == row.off && (!row.told || date > row.chart))) continue;
         if (row.night) {
             const Time evening = (date - (weekday(date) ? 1 : 3)) * day + 17 * hour;  // Monday's is Friday's
             trades.emplace_back(evening, evening + 8 * hour);

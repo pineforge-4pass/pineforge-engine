@@ -11,12 +11,11 @@
 #include <vector>
 
 // Behind the last bar the hours and the run's list of days off name the chart's next bars. With a night ahead of the
-// day, the night in front of a day off opens the day behind it: "it opens on the trading date before its own, so
-// behind a day off on the last one that traded" (docs/pages/timeframes.md). A market whose rows show the nights of
-// its Mondays on Sunday's evening has each night right in front of its date
+// day, the one behind a day off opens on the evening right before its own date, though nobody trades then. So it is
+// recorded on TradingView where the night in front of the day off has no trades, and behind the data nothing shows
+// any. A Monday's evening is Friday's, or Sunday's on a market whose rows show it there
 // (test_periods_open_on_the_mondays_evening.cpp). The way there makes no difference: two bars ahead and one back is
-// the next bar, as one ahead is. On a daily chart a step back named the evening right in front of the date, in which
-// nobody trades behind a day off. The dates and the prices are made up.
+// the next bar, as one ahead is. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -64,9 +63,8 @@ bool check(const Market& market, const std::vector<Stamp>& off, Stamp last, cons
         return weekday(date) < 5 && std::find(off.begin(), off.end(), date) == off.end();
     };
     const auto night = [&](Stamp date) {
-        do --date;
-        while (!market.sunday && !trades(date));
-        return (date * 1440 + market.evening) * minute;
+        const bool friday = weekday(date) == 0 && !market.sunday;
+        return ((date - (friday ? 3 : 1)) * 1440 + market.evening) * minute;
     };
     std::vector<Bar> rows;
     const auto add = [&](Stamp at) { rows.push_back({1, 1, 1, 1, 1, at}); };

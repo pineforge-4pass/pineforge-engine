@@ -572,6 +572,51 @@ bool rows_on_the_half_hour(Told told, bool alone) {
                     + name_of(told),
                 script, played, alone ? one_half_hour : half_hours);
 }
+
+// Each run goes by its own list. The same host has played another one before, with a short Wednesday and a whole
+// Friday. The file of the second run begins with the short Friday.
+bool the_next_run() {
+    const std::vector<Ask> asks{{"60", false, false, true}};
+    const auto file = rows_of(15, opens, late_quarters);
+    std::vector<Bar> input;
+    const auto add = [&](int of, int date) {
+        for (Bar row : file) {
+            if (row.timestamp < at(of, 0) || row.timestamp >= at(of + 1, 0)) continue;
+            row.timestamp += at(date, 0) - at(of, 0);
+            input.push_back(row);
+        }
+    };
+    Script script(asks, input);
+    const auto play = [&](int short_date) {
+        SessionDates days;
+        for (const int date : {13, 14, friday, monday, 19})
+            days.emplace_back(at(date, opens), at(date, date == short_date ? early : closes));
+        if (!script.set_symbol_calendar(days)) return false;
+        script.run(input.data(), static_cast<int>(input.size()), "15", "15");
+        return !script.last_run_status() && script.last_error().empty();
+    };
+    add(friday, 13);
+    add(14, 14);
+    add(14, friday);
+    bool played = play(13);
+    input.clear();
+    add(friday, friday);
+    add(monday, monday);
+    script.shown.assign(2, {});
+    script.made.clear();
+    script.made.resize(1);
+    script.fed = 0;
+    script.reads.clear();
+    played = played && play(friday);
+    return same("the next run of a host", script, played,
+                {{friday, 720, 15, {"-60/0/151145"}},
+                 {friday, 735, 15, {"-15/15/151245"}},
+                 {friday, 750, 15, {"-30/0/151245"}},
+                 {friday, 765, 15, {"-45/-15/151245"}},
+                 {friday, 885, 15, {"-45/15/151445"}},
+                 {friday, 900, 15, {"-60/0/151445"}},
+                 {monday, 540, 15, {"-3960/-3900/151500"}}});
+}
 }  // namespace
 
 int main() {
@@ -596,5 +641,6 @@ int main() {
         }
         if (told != Told::hours) ok &= listed_usual_close(told);
     }
+    ok &= the_next_run();
     return ok ? 0 : 1;
 }

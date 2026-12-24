@@ -235,6 +235,32 @@ struct Script final : source::PineStrategyHost {
         free_report(&report);
         return text;
     }
+
+    // What the report has paid in fees and lost, on the side of the lots and on the other one.
+    std::string paid_and_lost() const {
+        ReportC report{};
+        fill_report(&report);
+        const auto& longs = report.metrics.longs;
+        const auto& shorts = report.metrics.shorts;
+        std::string text;
+        for (const pf_trade_stats_t* side : {buy ? &longs : &shorts, buy ? &shorts : &longs})
+            text += number_text(side->commission_paid) + " and " + number_text(side->gross_loss) + "; ";
+        free_report(&report);
+        return text;
+    }
+
+    // The size and the run-up of the trades of one entry there.
+    std::string listed_run_ups(const std::string& entry) const {
+        ReportC report{};
+        fill_report(&report);
+        std::string text;
+        for (int i = 0; i < report.trades_len; ++i)
+            if (get_report_trade(i).entry_id == entry)
+                text += number_text(report.trades[i].qty) + " units, run-up "
+                    + number_text(report.trades[i].max_runup) + "; ";
+        free_report(&report);
+        return text;
+    }
 };
 
 struct Move {
@@ -351,6 +377,36 @@ void measures(bool buy, bool closed) {
     const std::string of_b = b + "8.91089 %, 5.94059 %; ", of_a = a + "-8.91089 %, -5.94059 %; ";
     expect(where + ", listed", closed ? "A " + a + "B " + b : "B " + b + "A " + a, script.listed());
     expect(where + ", as the script reads them", closed ? of_a + of_b : of_b + of_a, at_bar(script.measured, 4));
+}
+
+// The report books the entry fees of all open lots on one side, the position's: with the longs above
+// zero, else with the shorts, whichever way each lot was opened (recorded below zero and at zero).
+// The fee is 1 percent. First 12 of B and -2 of A stand at 100 and nothing has closed. Then B closes
+// where it opened and has paid 12 twice. A alone has -2 units at 95. A close that buys 2 at 96 leaves
+// both lots open, at a size of zero.
+// Red before: each fee stood on the side on which its lot was opened, 22.1 and 24.02 for the longs.
+void open_fees(bool buy) {
+    const std::string where = std::string("fees of open lots") + side_text(buy);
+    Script above(false, buy, [](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
+    }, CommissionType::PERCENT, 1);
+    play(above, std::vector<Move>(3, {100, 100, 100}), {}, where + ", 12 and -2");
+    expect(where + ", 12 and -2", "10 and 10; 0 and 0; ", above.paid_and_lost());
+    for (const bool closes : {false, true}) {
+        Script script(false, buy, [=](Script& s, int bar) {
+            if (bar == 0) s.strategy_order("B", buy, 12);
+            if (bar == 1) s.strategy_entry("A", buy, s.mirrored(95), none, 5);
+            if (bar == 1) s.strategy_order("OUT", !buy, 12);
+            if (bar == 3 && closes) s.strategy_close("A");
+        }, CommissionType::PERCENT, 1);
+        const std::string name = where + (closes ? ", -2 and 2" : ", -2 alone");
+        play(script, {{100, 100, 100}, {100, 100, 100}, {100, 100, 100}, {100, 100, 95}, {96, 96, 96}}, {}, name);
+        // On the short side the prices are 105 and 104.
+        const char* const expected[2][2] = {{"24 and 24; -2.1 and -2.1; ", "23.98 and 23.98; 0 and 0; "},
+                                            {"24 and 24; -1.9 and -1.9; ", "24 and 24; 0.02 and 0.02; "}};
+        expect(name, expected[buy][closes], script.paid_and_lost());
+    }
 }
 
 // A fill lowers the others of its reduce group by its units, with their sign. 12 of B are held.
@@ -513,6 +569,27 @@ source::PineStrategyConfig settings(bool by_id, bool on_close, bool after_fills,
     config.margin_long = margin_long;
     config.margin_short = margin_short;
     return config;
+}
+
+// -2 of A with a slippage of one tick, at a price that stays at 100. Units below zero turn the fee of an order, so with
+// it even a price of no gain is a run-up. That takes a price which the lot has seen, and this one never sees one as
+// good as its own: the nearest is a tick worse. A run-up of 0 is recorded for longs and shorts, the other for a long.
+void unseen_opening(bool buy, double fee, double run_up) {
+    Script script(settings(true, false, false, 5, QtyType::FIXED, 1, CommissionType::CASH_PER_ORDER, fee, 1, 0, 0, 0),
+                  10, [buy](Script& s, int bar) {
+                      if (bar == 0) s.strategy_order("B", buy, 12);
+                      if (bar == 1) s.strategy_entry("A", buy, none, none, 5);
+                      if (bar == 2) s.strategy_close_all();
+                  });
+    std::vector<Bar> bars;
+    for (int bar = 0; bar < 4; ++bar) bars.push_back({100, 100, 100, 100, 1, 1'704'067'200'000LL + bar * 60'000LL});
+    SymInfo symbol;
+    symbol.qty_step = 1;
+    script.run(bars.data(), static_cast<int>(bars.size()), "1", "1", InputsMap{}, symbol);
+    const std::string where = std::string("an opening price not seen") + side_text(buy) + ", a fee of "
+        + number_text(fee);
+    expect(where + ": error", "", script.last_error());
+    expect(where, "-2 units, run-up " + number_text(run_up) + "; ", script.listed_run_ups("A"));
 }
 
 // Made up after runs recorded on TradingView from the first trade to the last, and cut down to the
@@ -805,6 +882,7 @@ int main() {
         for (const Fee& row : fee_rows) fees(row, buy);
         open_result(buy);
         for (const bool closed : {true, false}) measures(buy, closed);
+        open_fees(buy);
         reduce_group(buy);
         for (const bool by_id : {false, true}) {
             for (const Kind kind : {Kind::market, Kind::limit, Kind::stop})
@@ -813,6 +891,11 @@ int main() {
             for (const Also also : {Also::exit, Also::close, Also::close_all})
                 alone(by_id, buy, also);
         }
+    }
+    // Half a tick of fee a unit is less than the tick lost, three ticks are more.
+    for (const bool buy : {true, false}) {
+        unseen_opening(buy, 0.01, 0);
+        unseen_opening(buy, 0.06, -0.04);
     }
     if (!failures) std::puts("PASS");
     return failures ? 1 : 0;

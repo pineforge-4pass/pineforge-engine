@@ -51,6 +51,7 @@ struct Scene {
     int day_rows = 0;    // the rows of an outer day that is seen to its end, or 0
     const char* own = "D";     // the timeframe of the exchange's bars
     std::int32_t day_off = 0;  // a date that the run is told to be off, or 0
+    int goes_on = 0;           // the last row of a date that is one day with the next one, or 0
 };
 
 constexpr double kOwnVolume = 1000;  // that of the exchange's bars, where a test tells them apart
@@ -192,8 +193,9 @@ bool check(const Scene& scene) {
                 const bool begun = scene.from && read.chart.timestamp >= scene.from;
                 const std::string expected = begun ? scene.shown[i] : "";
                 const int before = static_cast<int>(read.chart.open) - 1;
-                const double newest = scene.day_rows ? (before / scene.day_rows + 1) * scene.day_rows
-                                                     : read.chart.close;
+                int day = scene.day_rows ? (before / scene.day_rows + 1) * scene.day_rows : 0;
+                if (day && day == scene.goes_on) day += scene.day_rows;
+                const double newest = day ? day : read.chart.close;
                 if (read.shown[i].newest > newest) fail(*host, read, "no later row");
                 else if (scene.from && read.shown[i].text != expected) fail(*host, read, '\'' + expected + '\'');
                 else continue;
@@ -741,9 +743,13 @@ int main() {
         }
 
     // A night and a day that name their days. The bars of Friday's evening and of the Saturday, rows 71 to 84, go
-    // on into Monday's day, 71 to 90. Their week stays the first one. Only with lookahead on a chart of days, and
-    // on a chart of weeks, it is Monday's (docs/pages/mtf.md). A request in a week reads the rows of that week:
-    // the last day, the last hour and the week itself show whether it ends too early or too late.
+    // on into Monday's day, 71 to 90, and Monday's week begins with them (docs/pages/mtf.md). A request in a week
+    // reads the rows of that week: the last day, the last hour and the week itself show whether it ends too early or
+    // too late.
+    // expectation corrected: on a chart of an hour, and without lookahead on one of days, the Saturday in the week
+    // before -> in Monday's week, because so it is recorded on TradingView: one daily bar runs from Friday's evening
+    // over such a Saturday to Monday's close, and the new week opens with it. The Saturday's rows by day are made up:
+    // within the day TradingView has none there.
     auto saturday = with_nights({0, 1, 2, 3, 4, 5});
     trade(saturday, 7, 9, 15);  // Monday has no night
     int evening = 7;
@@ -754,26 +760,22 @@ int main() {
     }
     struct Chart {
         const char *name, *timeframe;
-        bool ahead, with_monday;
+        bool ahead;
     };
     for (const Chart& chart : {
-             Chart{"a Saturday behind a night, chart of an hour", "60", false, false},
-             Chart{"a Saturday behind a night, chart of an hour, lookahead", "60", true, false},
-             Chart{"a Saturday behind a night, chart of days", "1D", false, false},
-             Chart{"a Saturday behind a night, chart of days, lookahead", "1D", true, true},
-             Chart{"a Saturday behind a night, chart of weeks", "1W", false, true},
-             Chart{"a Saturday behind a night, chart of weeks, lookahead", "1W", true, true}}) {
+             Chart{"a Saturday behind a night, chart of an hour", "60", false},
+             Chart{"a Saturday behind a night, chart of an hour, lookahead", "60", true},
+             Chart{"a Saturday behind a night, chart of days", "1D", false},
+             Chart{"a Saturday behind a night, chart of days, lookahead", "1D", true},
+             Chart{"a Saturday behind a night, chart of weeks", "1W", false},
+             Chart{"a Saturday behind a night, chart of weeks, lookahead", "1W", true}}) {
         Scene apart{chart.name, "futures", "UTC", "1700-0100,0900-1500:23456", "", "60", chart.timeframe,
                     saturday, "W", {{"D", true}, {"D"}, {"60"}, {"W", true}}};
         apart.ahead = chart.ahead;
         std::vector<std::vector<std::string>> expected{
-            {"1-84: 1-14 15-28 29-42 43-56 57-70", "85-146: 71-90 91-104 105-118 119-132 133-146"},
-            {"1-84: 57-70", "85-146: 133-146"}, {"1-84: 84-84", "85-146: 146-146"},
-            {"1-84: 1-84", "85-146: 85-146"}};
-        if (chart.with_monday)
-            expected = {{"1-70: 1-14 15-28 29-42 43-56 57-70", "71-146: 71-90 91-104 105-118 119-132 133-146"},
-                        {"1-70: 57-70", "71-146: 133-146"}, {"1-70: 70-70", "71-146: 146-146"},
-                        {"1-70: 1-70", "71-146: 71-146"}};
+            {"1-70: 1-14 15-28 29-42 43-56 57-70", "71-146: 71-90 91-104 105-118 119-132 133-146"},
+            {"1-70: 57-70", "71-146: 133-146"}, {"1-70: 70-70", "71-146: 146-146"},
+            {"1-70: 1-70", "71-146: 71-146"}};
         // With lookahead a chart shorter than a week shows the last week as well, which isn't over.
         if (chart.ahead && std::string(chart.timeframe) != "1W") {
             expected[0].push_back("147-160: 147-160");
@@ -787,7 +789,7 @@ int main() {
     // "A request inside the expression of another one runs as on a chart of the outer timeframe"
     // (docs/pages/mtf.md). In a day the week with lookahead is the one of a chart of days, on every chart.
     // The last week isn't over, so the one before it stays. Two hours are within the day, also on a chart
-    // of days, and the Saturday keeps its own week.
+    // of days, and the Saturday is in Monday's week there, too.
     Scene in_a_day{"the week of such a Saturday inside a day", "futures", "UTC", "1700-0100,0900-1500:23456", "",
                    "60", "60", saturday, "D", {{"W", false, true}}};
     in_a_day.ahead = true;
@@ -797,9 +799,10 @@ int main() {
     in_a_day.name = "the week of such a Saturday inside two hours";
     in_a_day.chart = "1D";
     in_a_day.outer = "120";
-    ok &= shows(in_a_day, {{"1-2: 1-84", "15-16: 1-84", "29-30: 1-84", "43-44: 1-84", "57-58: 1-84", "71-72: 1-84",
-                            "91-92: 85-146", "105-106: 85-146", "119-120: 85-146", "133-134: 85-146",
-                            "147-148: 85-146"}});
+    // expectation corrected: the weeks 1-84 and 85-146 -> 1-70 and 71-146, as above.
+    ok &= shows(in_a_day, {{"1-2: 1-70", "15-16: 1-70", "29-30: 1-70", "43-44: 1-70", "57-58: 1-70", "71-72: 71-146",
+                            "91-92: 71-146", "105-106: 71-146", "119-120: 71-146", "133-134: 71-146",
+                            "147-148: 71-146"}});
 
     // The exchange's own weeks, stamped at midnight. They hold the Saturday together with Monday, and a week
     // that shows such a bar "ends with the last chart bar that these cover" (docs/pages/mtf.md).
@@ -846,19 +849,24 @@ int main() {
                         {"1-8: 1-4 5-8", "9-14: 9-12 13-14", "15-22: 15-18 19-22", "23-28: 23-26 27-28",
                          "29-36: 29-32 33-36", "37-42: 37-40 41-42", "43-50: 43-46 47-50", "51-56: 51-54 55-56"}});
 
-    // Nobody tells the run that Saturday, day 5, trades. The bars show it: Friday's evening and the
-    // Saturday's day part are one day then, rows 71 to 84, and Monday's is another one. With lookahead a
-    // chart bar sees the period that holds its opening (docs/pages/mtf.md), so a request in that day reads
-    // none of Monday's rows, 85 and later.
+    // Nobody tells the run that Saturday, day 5, trades, and the hours name no days. Friday's evening, the
+    // Saturday's day part, rows 71 to 84, and Monday's rows up to 98 are one day. With lookahead a chart bar
+    // sees the period that holds its opening (docs/pages/mtf.md), so a request in that day reads none of
+    // Tuesday's rows, 99 and later.
+    // expectation corrected: the Saturday's day up to row 84 -> up to 98, because one daily bar over both dates is
+    // recorded on TradingView.
     Scene extra{"a Saturday that trades", "futures", "UTC", night, "", "60", "60",
                 with_nights({0, 1, 2, 3, 4, 5, 7, 8, 9}), "D", {{"3D"}, {"240", true}, {"60"}}};
     extra.ahead = true;
     extra.day_rows = 14;
+    extra.goes_on = 84;
     ok &= check(extra);
     extra.name = "a Saturday that trades, on a chart of four hours";
     extra.chart = "240";
     ok &= check(extra);
+    // Of 1440 minutes the first part of that day ends with the Saturday, before its evening.
     extra.name = "a Saturday that trades, in bars of 1440 minutes";
+    extra.goes_on = 0;
     extra.chart = "60";
     extra.outer = "1440";
     extra.inner = {{"240", true}};
@@ -909,8 +917,12 @@ int main() {
         trade(monday.rows, date, date == 7 ? 17 : 6, 18);
         if (date != 7) monday.official.push_back(own_bar(monday.rows, first + 3, first + 9));
     }
-    monday.ahead = true;
-    ok &= shows(monday, {{"4-57: 60-60", "65-106: 109-109"}, {"4-57: 57-60", "65-106: 106-109"}});
+    // Without lookahead "a day, week or month ahead of it is over only with that date's last bar" (the same page), and
+    // what is asked in the week ends with row 60 all the same.
+    for (const bool ahead : {false, true}) {
+        monday.ahead = ahead;
+        ok &= shows(monday, {{"4-57: 60-60", "65-106: 109-109"}, {"4-57: 57-60", "65-106: 106-109"}});
+    }
     monday.name = "a Monday with a late row alone, beside the exchange's days, on a chart of weeks";
     monday.chart = "1W";
     ok &= shows(monday, {{"1-60: 60-60", "61-109: 109-109"}, {"1-60: 57-60", "61-109: 106-109"}});
@@ -918,7 +930,28 @@ int main() {
     monday.chart = "1D";
     monday.own = "W";
     monday.official = {own_bar(monday.rows, 3, 57), own_bar(monday.rows, 64, 106)};
-    ok &= shows(monday, {{"4-57*: 60-60", "65-106*: 109-109"}, {"4-57*: 57-60", "65-106*: 106-109"}});
+    for (const bool ahead : {false, true}) {
+        monday.ahead = ahead;
+        ok &= shows(monday, {{"4-57*: 60-60", "65-106*: 109-109"}, {"4-57*: 57-60", "65-106*: 106-109"}});
+    }
+    // The Monday can have early rows alone, the 61st and the 62nd.
+    monday.name = "a Monday with early rows alone, beside the exchange's weeks";
+    monday.rows.clear();
+    for (const int date : {0, 1, 2, 3, 4, 7, 8, 9, 10, 11}) trade(monday.rows, date, 6, date == 7 ? 8 : 18);
+    monday.official = {own_bar(monday.rows, 3, 57), own_bar(monday.rows, 65, 107)};
+    for (const bool ahead : {false, true}) {
+        monday.ahead = ahead;
+        ok &= shows(monday, {{"4-57*: 60-60", "66-107*: 110-110"}, {"4-57*: 57-60", "66-107*: 107-110"}});
+    }
+    // And the first date of a month can be such a one: Monday, the 3rd of February, day 28, with row 241.
+    monday.name = "a month in front of a Monday with a late row alone, beside the exchange's months";
+    monday.ahead = false;
+    monday.outer = monday.own = "M";
+    monday.rows.clear();
+    for (int date = 0; date < 32; ++date)
+        if (date % 7 < 5) trade(monday.rows, date, date == 28 ? 17 : 6, 18);
+    monday.official = {own_bar(monday.rows, 3, 237), own_bar(monday.rows, 244, monday.rows.size())};
+    ok &= shows(monday, {{"4-237*: 240-240"}, {"4-237*: 237-240"}});
 
     // Such a Monday can be a day off that trades, the rows 61 to 72. "What trades in them on a listed day off
     // belongs to the next trading day" (the same page), and that is Tuesday, with the late row 73 alone. So the

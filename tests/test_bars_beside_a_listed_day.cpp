@@ -9,10 +9,11 @@
 // time with a bar offset reads the symbol's hours where the run holds no bar: ahead of
 // its last one, and in a live run for each bar after those it began with but the two last.
 // A day that the run lists as off has no bar there, and a short day only those of its own
-// hours. A night apart from its day "opens on the trading date before its own, so behind a day
-// off on the last one that traded" (docs/pages/timeframes.md): the night before a day off has
-// its bars, and the evening of the day off has none. The run is told of the day by its date or
-// by the list of all trading days. The dates, hours and prices are made up.
+// hours. With a night apart from its day the market of these rows trades the night in front of
+// the day off, and none on the evening of the day off. The run's bars show that, and so does the
+// list of all trading days. A run that is told of the day by its date alone goes by the usual
+// hours until such a bar comes: the next date opens on the evening right before it, as recorded on
+// TradingView for a market without that night. The dates, hours and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -34,6 +35,7 @@ struct Row {
     Stamp last, next;   // the bars beside the hours that do not trade
     int night_opens = 0, night_closes = 0;  // from midnight of the trading date before
     Stamp week = 0;                         // where the week of `next` opens, for the rows that ask
+    Stamp unseen = 0;  // the bar behind `last`, and its week, as long as no bar shows that this night trades
 };
 
 const std::vector<Row> rows{
@@ -42,9 +44,10 @@ const std::vector<Row> rows{
     {"a short day", "0930-1600", 570, 960, 780, "0930-1300", at(18, 1230), at(21, 930)},
     // With a night apart. Commit 75761b9a had the first and the last of these as they are here. In the second it
     // named the day off itself, at 08:45 on the 18th, and back in a live run its evening, at 04:30 on the 19th.
-    // The week opens with that night as well. The commit had it so, too.
+    // The week opens with that night as well. Where no bar shows the night, the first one's expectation is
+    // corrected: 15:00 on the 17th -> 15:00 on the 18th, because the recording has the evening of the day off.
     {"a day off behind its night", "1500-0500,0845-1345", 525, 825, 0, "", at(17, 1315), at(17, 1500), 900, 1740,
-     at(17, 1500)},
+     at(17, 1500), at(18, 1500)},
     {"the evening of a day off", "1500-0500,0845-1345", 525, 825, 0, "", at(18, 430), at(21, 845), 900, 1740},
     {"a day off that trades", "1500-0500,0845-1345", 525, 825, 825, "", at(18, 1315), at(18, 1500), 900, 1740},
 };
@@ -143,13 +146,15 @@ bool check(const Row& row, Way way, bool one_by_one) {
                             << host.last_error() << "'\n";
         return false;
     }
-    if (host.ahead != row.next) {
-        say("FAIL") << "the bar behind expected " << row.next << ", got " << host.ahead << '\n';
+    const bool unseen = row.unseen && way != AllBars && !one_by_one;
+    const Stamp next = unseen ? row.unseen : row.next, week = unseen ? row.unseen : row.week;
+    if (host.ahead != next) {
+        say("FAIL") << "the bar behind expected " << next << ", got " << host.ahead << '\n';
         ok = false;
     }
     // The exchange's daily bars say by their own stamps where their weeks open.
-    if (row.week && way != DailyBarsGoOn && host.week != row.week) {
-        say("FAIL") << "the week of the bar behind expected to open at " << row.week << ", got " << host.week << '\n';
+    if (week && way != DailyBarsGoOn && host.week != week) {
+        say("FAIL") << "the week of the bar behind expected to open at " << week << ", got " << host.week << '\n';
         ok = false;
     }
     if (!ends_there && host.back != row.last) {

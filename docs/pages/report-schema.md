@@ -523,10 +523,15 @@ If the market was closed, name the day in `session_holidays`. `args` holds `days
 (integer), how many days that were; `first_day` (string, `yyyy-mm-dd`), the first of
 them; `requested_tf` (string), the timeframe that met it first; and `hint` (string).
 
+When a run has ended well, `pineforge-run` and `docker/run_json.py` also write those warnings to
+the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
+`bars_outside_named_hours`, `days_stamped_at_a_close` and `bars_on_unnamed_day`. Each is one line
+with the code, the `hint` and the other `args`, such as `(session: 0930-1600)`.
+
 `bars_outside_named_hours` appears once when an intraday chart, or a chart of days,
 weeks or months joined from shorter bars, has bars that open outside every window
-of the run's `session` on a trading day.
-`args.session` is the session string the run used. With `0930-1600`,
+of the run's `session` on a trading day. `args` holds `hint` (string), what to do, and
+`session` (string), the hours that the run used. With `0930-1600`,
 `time("D")` and `timeframe.change("D")` begin the day at the first bar
 inside those hours. A chart with bars from 04:00 to 20:00 sets the run's
 `session` to `0400-2000` and `session_kind` to `extended`: the day then
@@ -537,7 +542,7 @@ A chart of days, weeks or months that the run joins from shorter bars leaves the
 bars out. It goes by the clock on every date, so a Saturday beside `1700-1630:23456`
 keeps its bars inside the hours, and a date that trades behind them alone keeps those.
 With such a chart `args` also holds `bars` (integer), how many bars of the history it left
-out, and `hint` (string), how to count them. On hours with a night apart from the day, such
+out, and `hint` says how to count them. On hours with a night apart from the day, such
 as `1500-0500,0845-1345`, such a chart keeps every bar and does not warn.
 
 `days_stamped_at_a_close` appears once when the run's own daily, weekly or monthly bars are
@@ -623,8 +628,8 @@ Every member of `summary` is present:
 | `wins` | integer | Closed trades with positive PnL. |
 | `losses` | integer | Closed trades with negative PnL. |
 | `win_rate_pct` | number | Wins divided by trade count times 100, rounded to four decimal places; zero for no trades. |
-| `net_pnl` | number | The report's net profit. A converted script's is closed PnL less the entry fees paid on open lots. |
-| `avg_trade` | number | Net profit divided by closed count; zero for no closes. |
+| `net_pnl` | number | The report's net profit. A converted script's is closed PnL less the entry fees paid on open lots, with what a trade made that closed at a price of exactly 0. `metrics.all.net_profit` leaves that out. |
+| `avg_trade` | number | `net_pnl` divided by closed count, so it counts such a trade in full; zero for no closes. |
 | `best_trade` | number or null | Maximum PnL of a closed trade; null when no trade has closed. |
 | `worst_trade` | number or null | Minimum PnL of a closed trade; null when no trade has closed. |
 | `max_drawdown` | number | Nonpositive ordered trade-PnL-prefix drawdown, not equity drawdown. |
@@ -717,9 +722,12 @@ typedef struct pf_trade_s {
 } pf_trade_t;
 ```
 
+Each row of the trade list has one number more than in 1.16.0, the fee paid at the entry
+(`entry_commission`), so a report of a million trades takes 8 MB more memory.
+
 `max_runup` and `max_drawdown` are the trade's whole-position Maximum
 Favorable Excursion (MFE) and Maximum Adverse Excursion (MAE) in account
-currency, net of entry fees — already scaled by `qty` and the point value. Beside a bar's high and low they count its open, the price of every fill and the price at which the trade itself opened. By TradingView's list of trades both have the sign of `qty`, so for a quantity below zero they are zero or below, and `pnl_pct` keeps the sign of the profit. A script reads the same numbers. In a Pine run a trade counts what is seen after its own fill: one that opens and ends at the same price before the account has looked again has neither a run-up nor a drawdown, and the fee doesn't count as one (recorded).
+currency, net of entry fees — already scaled by `qty` and the point value. Beside a bar's high and low they count its open, the price of every fill and the price at which the trade itself opened. By TradingView's list of trades both have the sign of `qty`, so for a quantity below zero they are zero or below, and `pnl_pct` keeps the sign of the profit. A script reads the same numbers. In a Pine run a trade counts what is seen after its own fill: one that opens and ends at the same price before the account has looked again has neither a run-up nor a drawdown, and the fee doesn't count as one (recorded). A trail whose start is 0 or whose `trail_points` are infinite lets its own trade see a price of 0 (recorded).
 
 In JSON reports, each trade's `entry_price`, `exit_price`, `pnl`,
 `pnl_pct`, `max_runup`, `max_drawdown` and `commission`, and the summary's
@@ -904,7 +912,7 @@ A range-end row counts like a closed one, and an entry's fee counts with its row
 In a converted script only closed rows contribute outcomes, durations and the `avg_trade` denominator,
 and `metrics.all` counts each lot's entry fee once, even while the lot is open, plus the fees paid on exits.
 Its gross profit sums winning rows and its gross loss is gross profit minus net profit.
-The long and short blocks use rounded row shares, so their totals can differ from `metrics.all` after partial exits.
+The long and short blocks use rounded row shares, so their totals can differ from `metrics.all` after partial exits. The entry fees of all open lots count in the long block while the position is above zero, else in the short block, whichever way a lot was opened (recorded).
 Open P&L carries no fee.
 `avg_loss` and `largest_loss` are **positive magnitudes**; `avg_loss` is `gross_loss / num_losses`. `_pct`
 fields use the same percent scale as the trade rows. Among all closed trades

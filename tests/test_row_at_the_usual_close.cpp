@@ -233,8 +233,10 @@ std::vector<ChartBar> chart_of(const Dates& dates, const std::vector<Row>& rows,
         const bool belongs = lone && (dates.announced || (!traded_outside(dates, row.date)
             && (!early || (row.date > 0 && dates.kinds[row.date - 1] == 'p'))));
         bar.counts = opened < closes || (opened == closes && kind != 'e' && belongs);
-        // Behind the usual close the day takes the rest of the chart bar that reaches it, too.
-        if (early && row.at >= closes && !(row.at == closes && belongs)) continue;
+        // expectation corrected: behind the usual close the day took the rest of the chart bar that reaches
+        // it, too -> the print alone, because a requested day ends with the last bar before the close
+        // wherever the run has such bars, as in 1.16.0 (docs/pages/mtf.md).
+        if (row.at >= closes && !(row.at == closes && belongs)) continue;
         bar.close = row.bar.close;
         bar.rows += row.bar.volume;
     }
@@ -416,23 +418,13 @@ int main() {
             behind.push_back({timeframe, made});
         }
     }
-    // The hour from 15:30 on also holds late trading from 16:00 on. Which quarter takes that on a
-    // quarter's last day is no question of the print.
-    const auto asked = [&](const Case* c, const Hours* hours, int length) {
-        auto list = asks;
-        if (length == 60 && hours == &by_day && (c == &mixed || c == &other))
-            list.erase(std::remove_if(list.begin(), list.end(),
-                                      [](const Ask& ask) { return ask.timeframe == "3M"; }), list.end());
-        return list;
-    };
     bool ok = true;
     for (const auto* hours : {&by_day, &by_night}) {
         for (const auto* c : {&every, &mixed, &other, &every_early, &mixed_early, &other_early, &alone_early}) {
             for (const int length : {hours->step, 60}) {
-                const auto list = asked(c, hours, length);
-                ok &= check(*c, *hours, length, Run::history, list);
+                ok &= check(*c, *hours, length, Run::history, asks);
                 // Alone it can be a series of the engine itself, which knows nothing of the script.
-                for (const auto& ask : list)
+                for (const auto& ask : asks)
                     if (!ask.made && !ask.ahead) ok &= check(*c, *hours, length, Run::history, {ask});
             }
         }

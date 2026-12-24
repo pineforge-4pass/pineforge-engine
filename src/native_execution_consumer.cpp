@@ -5003,18 +5003,19 @@ bool NativeExecutionConsumer::open_input_slot(
 
 std::optional<native_calendar::PeriodBounds>
 NativeExecutionConsumer::counted_chart_bar(std::int64_t at) const {
-    if (!input_tf_.is_fixed()) return std::nullopt;
+    // On a chart that counts its days each row of a day lies where date_rows has put it.
     if (native_calendar::PeriodBounds bar; script_period_.source)
-        return script_period_.source->period_bounds(at, bar.open_ms, bar.next_open_ms) ? std::optional(bar)
-                                                                                      : std::nullopt;
-    const auto early = early_day_at(at);
+        return input_tf_.is_fixed() && script_period_.source->period_bounds(at, bar.open_ms, bar.next_open_ms)
+            ? std::optional(bar) : std::nullopt;
+    const auto early = native_calendar::opens_inside_inputs(input_tf_, script_tf_) ? early_day_at(at) : std::nullopt;
     return early ? std::optional(native_calendar::PeriodBounds{early->open_ms, early->next_period_open_ms})
                  : std::nullopt;
 }
 
 bool NativeExecutionConsumer::open_with_chart_bar(
         std::int64_t at, native_calendar::NativeInterval& cell) const {
-    if (!input_tf_.is_fixed() || (!script_period_.source && early_days_.empty())) return false;
+    if (script_period_.source ? !input_tf_.is_fixed()
+        : early_days_.empty() || !native_calendar::opens_inside_inputs(input_tf_, script_tf_)) return false;
     // The first print of the forming input says it for all of them.
     const bool formed = has_forming_ && cell.open_ms <= forming_.timestamp
         && forming_.timestamp < cell.next_period_open_ms;
@@ -9873,8 +9874,9 @@ struct NativeExecutionConsumer::BarPath final : PriceHost {
 
     // What was sent where the way stands has one look there, and so has what the hooks of that
     // look send. A market order waits for the next opening, but for the account's own, unless the
-    // run trades it where the way stands.
+    // run trades it where the way stands. In a step nobody has heard of a halt.
     std::optional<double> looks_again() override {
+        if (one_step()) return {};
         if (halt) {
             end_look();
             tell_halt();
@@ -16835,10 +16837,10 @@ bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const 
             const auto& symbol = engine.syminfo_;
             const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
             dated = bar;
-            dated->timestamp = internal::dated_opening(bar.timestamp, dated_unit_, symbol.timezone, symbol.session,
-                                                       active_bar_views_.trading_days,
-                                                       row_stamps_.value_or(internal::RowStamps::plain),
-                                                       native_calendar::counts_days(script_tf_));
+            dated->timestamp = internal::joined_opening(bar.timestamp, dated_unit_, symbol.timezone, symbol.session,
+                                                        active_bar_views_.trading_days,
+                                                        row_stamps_.value_or(internal::RowStamps::plain),
+                                                        native_calendar::counts_days(script_tf_));
             // The rows keep their order, as over history: no day opens before the one ahead of it is over.
             if (last_accepted_input_ && dated->timestamp < last_accepted_input_->last_traded_close_ms)
                 dated->timestamp = bar.timestamp;
@@ -17835,6 +17837,8 @@ template<class Change>
 
 [[gnu::always_inline]] inline void NativeExecutionConsumer::number_next(NativeStrategyHost& engine) {
     engine.next_order_incarnation_ = orders_->queue().called(engine.next_order_incarnation_);
+    // An order of the account that waits can have this number (Machine::newest_batch), and the one sent now is later.
+    if (orders_->machine_.has_waiting_call(next_timeline_ordinal_)) take_ordinal(engine);
 }
 
 [[gnu::always_inline]] inline std::uint64_t NativeExecutionConsumer::submit_alone(

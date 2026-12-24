@@ -10,6 +10,7 @@ namespace {
 using namespace pineforge;
 using source::OrderLink;
 constexpr double none = std::numeric_limits<double>::quiet_NaN();
+constexpr double endless = std::numeric_limits<double>::infinity();
 int failures = 0;
 bool expect(const char* label, double want, double got) {
     if (want == got) return true;
@@ -20,8 +21,10 @@ bool expect(const char* label, double want, double got) {
 
 struct Script final : source::PineStrategyHost {
     OrderLink link{*this};
-    Script() {
-        syminfo_.mintick = syminfo_mintick_ = 1;
+    explicit Script(double tick) {
+        syminfo_.mintick = syminfo_mintick_ = tick;
+        set_syminfo_metadata("pricescale", 1); // so a tick of 10 is ten price steps
+        set_syminfo_metadata("minmove", tick);
         syminfo_.qty_step = qty_step_ = 1;
         config_.initial_capital = initial_capital_ = 10000;
         reset_run_state();
@@ -32,10 +35,10 @@ struct Script final : source::PineStrategyHost {
 };
 
 void trade(bool buy, double price, double points, bool attached, double high,
-           double runup, double drawdown) {
-    Script s;
+           double runup, double drawdown, double stop = none, double tick = 1) {
+    Script s(tick);
     const auto trail = [&] {
-        s.link.exit({"trail", "owner", none, 100, none, none, price, none, none,
+        s.link.exit({"trail", "owner", none, 100, none, stop, price, none, none,
                      points, 200, {}, {}, {}, {}, {}});
     };
     s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](const auto&, bool) {
@@ -131,5 +134,44 @@ int main() {
     }
     trade(true, 105, none, false, 108, 8, 0);
     trade(true, none, 5, true, 108, 8, 0);
+    // A distance without an end counts to zero as well. It gives no start, but beside a stop far away the lot sees
+    // the zero, long or short (recorded).
+    for (double points : {endless, -endless}) {
+        for (bool attached : {false, true}) {
+            trade(true, none, points, attached, 100, 0, 100, /*stop=*/50);
+            trade(false, none, points, attached, 100, 100, 0, /*stop=*/150);
+        }
+        // This stop is met at the call already, so the lot leaves at the next opening and sees none (recorded).
+        trade(true, none, points, false, 100, 0, 0, /*stop=*/100);
+        trade(false, none, points, false, 100, 0, 0, /*stop=*/100);
+    }
+    // `na` is no distance without an end: neither price nor distance makes a leg of its own (exit_legs()), and what
+    // stands beside it counts alone.
+    for (bool attached : {false, true}) {
+        for (int side : {1, -1}) {
+            const bool buy = side > 0;
+            const double stop = 100 - side * 50, start = 100 + side * 5;
+            trade(buy, none, none, attached, 100, 0, 0, stop);
+            trade(buy, none, 5, attached, 100, 0, 0, stop);
+            trade(buy, start, none, attached, 100, 0, 0, stop);
+        }
+    }
+    // An infinite price counts to an end of the range, and that is no zero (recorded).
+    for (double price : {endless, -endless}) {
+        trade(true, price, none, false, 100, 0, 0, /*stop=*/50);
+        trade(false, price, none, false, 100, 0, 0, /*stop=*/150);
+    }
+    // With ten price steps in a tick a huge start wraps to zero, one below zero to the tick below for a long lot. Its
+    // trail starts there at once, but the lot sees the zero only behind the orders of the next price: one that leaves
+    // there has not seen it. The trail of a short lot waits for ever and shows nothing (recorded).
+    for (double huge : {7e300, -7e300}) {
+        trade(true, huge, none, false, 100, 0, 100, none, /*tick=*/10);
+        trade(true, none, huge, true, 100, 0, 100, none, /*tick=*/10);
+        trade(true, huge, none, false, 100, 0, 0, /*stop=*/100, /*tick=*/10);
+        trade(false, huge, none, false, 100, 0, 0, none, /*tick=*/10);
+    }
+    // A start of zero runs from the call and shows its zero there, so a lot that leaves at the next opening has seen it
+    // (recorded, on shorts).
+    trade(false, 0, none, false, 100, 100, 0, /*stop=*/100);
     return failures ? 1 : 0;
 }

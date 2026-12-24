@@ -19,6 +19,10 @@
 // into Monday. What the run says itself comes first: where its list of all trading days has one day from
 // that Friday to Monday, it is one day, and the week and the month behind begin with it.
 //
+// Where a night stands in front of the day, a Saturday that nobody has told of goes on into Monday: recorded on
+// TradingView, one daily bar runs from Friday's evening over the Saturday to Monday's close, and the new week and
+// the new month open with it. So the Friday and the Saturday are one day with Monday there.
+//
 // Three things are asked: whether a run over all rows says so, whether a live run does, which hears of the
 // Saturday with its first row, and whether the evening in front of a Monday stays Monday's where a night
 // stands in front of the day. In a live run the week and the month before the Friday are out by then. They
@@ -27,7 +31,8 @@
 // themselves, behind a history of daily bars. Then the Saturday's first trade tells.
 //
 // The dates and the hours are made up, and each row trades at its number, so "150-163" is a bar of the
-// rows 150 to 163.
+// rows 150 to 163. So are the rows by day of a Saturday behind a night: within the day TradingView has no
+// bar there, and Monday's date is the only one that fits those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -69,8 +74,12 @@ struct Scene {
     bool by_trades = false;
 
     bool weeks() const { return std::string(chart) == "W" || std::string(chart) == "M"; }
+    // Whether the Saturday goes on into Monday behind a night, and the Friday with it.
+    // expectation corrected: one day of both dates -> one day with Monday, because the Saturday is recorded so
+    // (above), and trading on a day off counts for the next date that trades.
+    bool goes_on() const { return market.night && told == ByDate; }
     // Whether only the rows of a live run tell of the Saturday.
-    bool hears_late() const { return live && trades_on_saturday && told == ByDate; }
+    bool hears_late() const { return live && trades_on_saturday && told == ByDate && !goes_on(); }
     std::string name() const {
         return std::string(live ? "live" : "all rows at once") + ", " + market.hours + ", chart " + chart
             + (by_trades ? " made of trades" : std::string(" of rows of ") + rows) + ", a Friday off, " + words[told]
@@ -89,7 +98,8 @@ struct Tape {
 
 Tape tape_of(const Scene& scene) {
     const Market& market = scene.market;
-    const bool with_monday = !scene.trades_on_saturday || scene.told == ByLongDay || (scene.weeks() && scene.hears_late());
+    const bool with_monday = !scene.trades_on_saturday || scene.told == ByLongDay || scene.goes_on()
+        || (scene.weeks() && scene.hears_late());
     const bool of_days = std::string(scene.rows) == "1D";
     Tape tape;
     Stamp before = first - 1;

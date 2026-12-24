@@ -99,6 +99,8 @@ public:
         return edits_.size() + (stream_ ? stream_->active : 0);
     }
     bool empty() const noexcept { return !size(); }
+    // What the ordered stream holds in memory: a window of its rows and one of their values.
+    static constexpr std::size_t stream_bytes() noexcept { return sizeof(Stream); }
 
     // The digest and the installer must see exactly the same surviving writes.
     class Cursor {

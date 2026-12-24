@@ -45,11 +45,12 @@
 // that trades for a short time and is joined with Monday, as TradingView stamps it, stays one bar, in
 // Monday's week, whether the run knows the day off or not. A night counts for the next date that
 // trades. Behind the last official bar only the rows tell which one that is, where a Monday was off
-// or a Saturday traded. Such a Saturday and the night before it are one day, which is over with its
-// last row (docs/pages/mtf.md). So they are beside a day off that the run is told: behind a Friday
-// off that night is Thursday's evening, and in front of a Monday off the next night is Tuesday's
-// (test_saturday_behind_a_night.cpp). Its week isn't over before it, as TradingView does it
-// (docs/pages/native-engine.md, test_calendar_bucket_closes_once.cpp). A Saturday can trade beside
+// or a Saturday traded. Where the exchange has a bar for such a Saturday, it is one day with the night
+// before it, which is over with its last row (docs/pages/mtf.md). So they are beside a day off that the
+// run is told: behind a Friday off that night is Thursday's evening, and in front of a Monday off the
+// next night is Tuesday's (test_saturday_behind_a_night.cpp). Weeks of the exchange have no bar for a day,
+// and there the Saturday goes on into Monday's day. Recorded on TradingView, one daily bar runs from
+// Friday's evening to Monday's close, and the new week opens with it. A Saturday can trade beside
 // hours that name Monday to Friday, too. A stamp at midnight carries that date, and not Monday's,
 // also as the last one of the file. Its official bar says that it traded in the regular hours, so it is
 // a day like the others where the run is told them (docs/pages/mtf.md). A date that trades late alone
@@ -57,7 +58,9 @@
 // date that one, which has the regular hours alone. A chart of days has the official stamps itself, and
 // a request for its days shows the same time. Such a chart bar ends with its own rows, also where it
 // shows the close of the day before. An extended chart that isn't told its regular hours reads a Friday
-// that is joined with Monday like any other chart. The dates and the prices are made up.
+// that is joined with Monday like any other chart. The dates and the prices are made up. So are the rows by
+// day of a Saturday behind a night: within the day TradingView has no bar there, and Monday's date is the
+// only one that fits those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -324,6 +327,13 @@ struct Data {
 // The official close of a date, and of a week or a month that ends with it. No row has such a price.
 constexpr double official_close(int date) { return 500.25 + date; }
 
+// The date for which a trading date counts beside weeks of the exchange: behind a night a Saturday that nobody
+// has told of counts for Monday.
+int counts_for(const Market& market, const Form& form, int date) {
+    const bool goes_on = market.day.front().evening_before && *form.feed == 'W' && !form.listed && date % 7 == 5;
+    return goes_on ? date + 2 : date;
+}
+
 Data data(const Market& market, const Form& form, Stamped stamped) {
     Data all;
     const auto on = [&](int date, int minutes) { return utc(date) + (market.behind_utc + minutes) * minute; };
@@ -353,23 +363,25 @@ Data data(const Market& market, const Form& form, Stamped stamped) {
         if (late) continue;
         const Stamp opens = opening(date, before);
         before = date;
-        // expectation corrected: 10 chart bars up to a Saturday behind a night -> 11, because a chart of days
-        // that the run joins "ends with such a Saturday wherever this has a day of its own" (docs/pages/mtf.md).
-        all.traded.push_back(date);
+        // expectation corrected: 11 chart bars up to a Saturday behind a night -> 10, and the exchange's week over
+        // with the Saturday -> over with Friday, because one daily bar that goes on to Monday's close and opens the
+        // new week is recorded (above).
+        const int counts = counts_for(market, form, date);
+        if (counts == date) all.traded.push_back(date);
         all.list.emplace_back(opens, on(date, close));
         if (short_day) {
             joined = opens;
             continue;
         }
-        const int first = *form.feed == 'D' ? date : *form.feed == 'W' ? date - date % 7 : date < 32 ? 1 : 32;
+        const int first = *form.feed == 'D' ? date : *form.feed == 'W' ? counts - counts % 7 : date < 32 ? 1 : 32;
         if (first != period) {
             // January began before the chart did.
             const bool began = first < first_date;
             const Stamp start = began ? opening(first, first - 1) : opens;
             const Stamp stamp = joined ? joined : stamped == at_midnight ? on(first, 0)
-                : stamped == at_midnight_utc ? utc(first) : stamped == inside_the_day ? on(date, market.inside)
+                : stamped == at_midnight_utc ? utc(first) : stamped == inside_the_day ? on(counts, market.inside)
                 : stamped == at_the_close ? on(began ? first - 1 : closed, close)
-                : stamped == on_the_evening ? on((began ? first : date) - 1, close + 30)
+                : stamped == on_the_evening ? on((began ? first : counts) - 1, close + 30)
                 : stamped == inside_the_day_before ? on(date - 1, close - 120) : start;
             all.official.push_back({500, 600, 400, 0, 0, stamp});
         }
@@ -509,10 +521,11 @@ std::vector<std::vector<Shown>> by_stamps(const Form& form, const Data& usual, c
 // Whose official close the known requests of a day and of a week have on each chart bar: without
 // lookahead of the last one that is over with the bar, with it of the one that holds the bar.
 bool official(const Market& market, const Form& form, Stamped stamped, const Data& all, const Chart& chart) {
+    const auto week_of = [&](int date) { return week(counts_for(market, form, date)); };
     const auto last_of = [&](int number) {  // the last official date of a week, or 0
         int last = 0;
         for (const auto& bar : all.official)
-            if (const int date = static_cast<int>(bar.close - 500); week(date) == number) last = date;
+            if (const int date = static_cast<int>(bar.close - 500); week_of(date) == number) last = date;
         return last;
     };
     const auto& dates = form.chart ? all.traded : all.dates;
@@ -521,13 +534,13 @@ bool official(const Market& market, const Form& form, Stamped stamped, const Dat
     for (std::size_t i = 0; i < dates.size(); ++i) {
         const int date = dates[i], next = i + 1 < dates.size() ? dates[i + 1] : behind;
         if (i && dates[i - 1] != date) before = dates[i - 1];
-        const bool new_week = !before || week(before) != week(date);
+        const int own = week_of(date);
+        const bool new_week = !before || week_of(before) != own;
         const auto time = (chart.times[i] - utc(date)) / minute - market.behind_utc;
         const bool early = ((market.regular && !form.chart) || shows_by_stamp(market, form, stamped))
             && time < market.inside;
         const int want[]{next != date ? date : before, early ? before : date,
-                         last_of(week(next) != week(date) ? week(date) : week(date) - 1),
-                         last_of(early && new_week ? week(date) - 1 : week(date))};
+                         last_of(week_of(next) != own ? own : own - 1), last_of(early && new_week ? own - 1 : own)};
         for (std::size_t request = 0; request < std::size(want); ++request) {
             const bool in_days = request < 2;
             // The first date and the first week can have begun before such a chart.

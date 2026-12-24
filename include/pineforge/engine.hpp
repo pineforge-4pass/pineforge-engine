@@ -2184,8 +2184,10 @@ protected:
             || (std::isfinite(window_low_)
                 && !report_sink_state_.equity_prefix.covers(closed, least, most, window_low_, window_peak_));
     }
-    // Booked at a price of exactly zero, a lot shows the extremes the closed money alone.
-    void observe_lot(double settled_balance, double outstanding, double open, bool at_zero = false) {
+    // Booked at a price of exactly zero, a lot shows the extremes the closed money alone. `no_fee`: it has
+    // opened without one.
+    void observe_lot(double settled_balance, double outstanding, double open, bool at_zero = false,
+                     bool no_fee = false) {
         // The source account can be a whole round ahead of the host ledger.
         // Keep its own operands, including the charge on the surviving units.
         auto marks = curve_marks();
@@ -2195,10 +2197,11 @@ protected:
         set_curve_marks(marks);
         const double closed = closed_money(settled_balance, outstanding);
         const double counted = at_zero ? 0.0 : open;
+        const bool unmoved = no_fee && !at_zero;
         take_points();
-        taken_.best.settle(closed, counted, taken_.low, taken_.peak);
+        taken_.best.settle(closed, counted, taken_.low, taken_.peak, unmoved);
         if (std::isfinite(window_low_))
-            report_sink_state_.equity_prefix.settle(closed, counted, window_low_, window_peak_);
+            report_sink_state_.equity_prefix.settle(closed, counted, window_low_, window_peak_, unmoved);
     }
     // Once per closing calculation, with the equity at the bar's close. The
     // curve's point of that calculation takes the same value.

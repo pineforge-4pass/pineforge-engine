@@ -18,8 +18,9 @@
 // inside the requested pair time_close and time_tradingday are those of the second one, too. A requested
 // week that ends with the Saturday comes with the Saturday's bar and holds it. So do two weeks, and with
 // lookahead the next ones begin on the bar behind it, with that one's opening and price. With the Monday off
-// the Saturday's evening is Tuesday's. Hours of its own for a date that trades anyway move no opening. The
-// prices are made up: a bar trades at its number.
+// the Saturday's evening is Tuesday's, if Tuesday's bar shows it. One stamped at midnight doesn't, and Tuesday
+// opens on Monday's evening then. Hours of its own for a date that trades anyway move no opening. The prices are
+// made up: a bar trades at its number.
 //
 // The rows of the Saturday's evening can be missing. A chart that joins its days from shorter bars has Monday
 // with its day part alone then, and dates it by its rows. The pair of the Saturday and that Monday still ends
@@ -184,6 +185,11 @@ bool check(const Market& market, const Case& dates, bool any_day, bool at_midnig
     const auto price = [&](Stamp date) {
         return static_cast<Stamp>(std::lower_bound(trading.begin(), trading.end(), date) - trading.begin());
     };
+    // expectation corrected: the Saturday's evening -> the Monday's, because midnight doesn't show the night in front
+    // of a day off (docs/pages/timeframes.md), as recorded on TradingView.
+    const auto opening = [&](Stamp date) {
+        return at_midnight && date - 1 == dates.off ? local(date - 1, market.evening) : calendar.opening(date);
+    };
     bool ok = true;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const Stamp date = trading[i];
@@ -195,10 +201,10 @@ bool check(const Market& market, const Case& dates, bool any_day, bool at_midnig
         while (!calendar.ends_week(week)) week = calendar.before(week);
         // The two weeks that hold the date. The last ones go on behind the file.
         const Stamp behind = date - (date - first_read) % 14 + 14, begun = calendar.next(behind - 15);
-        const Stamp wanted[]{calendar.opening(date),   calendar.closing(date), 1,
-                             calendar.opening(first),  calendar.closing(second), price(pair),
+        const Stamp wanted[]{opening(date),            calendar.closing(date), 1,
+                             opening(first),           calendar.closing(second), price(pair),
                              calendar.closing(pair),   pair * 1440 * minute,     price(week),
-                             calendar.closing(week),   calendar.opening(begun),  price(begun),
+                             calendar.closing(week),   opening(begun),           price(begun),
                              price(std::min(calendar.before(behind), last_date))};
         static_assert(std::size(wanted) == std::size(names));
         for (std::size_t n = 0; n < std::size(names); ++n) {

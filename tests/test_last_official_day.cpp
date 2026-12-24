@@ -7,7 +7,7 @@
 // opening, on the evening before, at midnight of its date at the exchange or in UTC. So a week
 // before it ends on its own last chart bar, with the close of its own last day.
 // Where the chart goes on behind the file, its own bars tell the days: also for which date a night
-// counts that stands apart from its day, and where a week ends that has a Saturday. In the week or
+// counts that stands apart from its day, and in which week a Saturday lies. In the week or
 // month of the file's last day the days on file don't make that one whole, and the chart's bars do.
 // Where the file's last day is its last trading day, it stays the exchange's.
 //
@@ -15,7 +15,9 @@
 // running one as far as the chart goes. With gaps only one chart bar has the value: with lookahead
 // the first one, else the one that ends the week or month.
 // A C++ program's own series keeps the days on file as its last week, also where the chart goes on.
-// The market is invented: every bar of an hour closes one higher than the bar before.
+// The market is invented: every bar of an hour closes one higher than the bar before. So are the rows by
+// day of a Saturday behind a night: within the day TradingView has no bar there, and Monday's date is the
+// only one that fits those on both sides.
 #include "native_htf_subscriptions_fixture.hpp"
 
 #include <pineforge/native_calendar.hpp>
@@ -160,10 +162,14 @@ std::vector<Row> rows() {
         add(*hours, "the file ends on Tuesday, stamped at midnight UTC", tuesday, two_weeks).stamp = Stamp::Utc;
         add(*hours, "the file ends on Tuesday, all trading days listed", tuesday, two_weeks).told = Told::List;
         add(*hours, "weeks up to Friday", date(2027, 3, 5), two_weeks).weeks = true;
-        // The Saturday belongs to the week before it, and nothing told of it but its bars.
+        // The Saturday belongs to the week before it, and nothing told of it but its bars. With a night apart from
+        // the day it is one day with Monday, in Monday's week.
+        // expectation corrected: files whose last day and last week end with that Saturday -> a last day that ends
+        // with Monday, and a last week that ends with Friday, because it is recorded on TradingView that one daily
+        // bar runs from Friday's evening over the Saturday to Monday's close and opens the new week.
         for (const bool weeks : {false, true}) {
-            Row& row = add(*hours, std::string(weeks ? "weeks" : "days") + " up to a Saturday",
-                           date(2027, 3, 6), two_weeks);
+            const Time file = !hours->apart ? date(2027, 3, 6) : weeks ? date(2027, 3, 5) : week_later;
+            Row& row = add(*hours, std::string(weeks ? "weeks" : "days") + " up to a Saturday", file, two_weeks);
             row.saturday = date(2027, 3, 6);
             row.weeks = weeks;
         }
@@ -226,7 +232,15 @@ Market invent(const Row& row) {
         const Time stamp = row.stamp == Stamp::Opening ? opens.front()
             : row.stamp == Stamp::HourBefore ? opens.front() - hour
             : row.stamp == Stamp::Utc ? on * 24 * hour : at(on, 0);
-        market.days.push_back({on, stamp, opens.front(), at(on, hours.to), price});
+        // Behind a night apart a Saturday that nobody told of and the Monday behind it are one day.
+        if (hours.apart && row.saturday && on == row.saturday + 2) {
+            Day& joined = market.days.back();
+            joined.date = on;
+            joined.close = at(on, hours.to);
+            joined.price = price;
+        } else {
+            market.days.push_back({on, stamp, opens.front(), at(on, hours.to), price});
+        }
         before = on;
     }
     return market;

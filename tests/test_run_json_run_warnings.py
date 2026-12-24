@@ -480,9 +480,13 @@ def test_native_engine_reports_bars_outside_named_hours(tmp_path):
             "--input-tf", "60", "--script-tf", "60", "--syminfo", str(syminfo),
         ])
     assert status == 0, stdout.getvalue()
-    # expectation corrected: 1 -> 2, because the run names the facts that it takes by default
+    # expectation corrected: 1 -> 2, because the run names the facts that it takes by default, and
+    # `hint` beside the session: what to do (docs/pages/report-schema.md)
     assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
-        {"args": {"session": hours}, "code": "bars_outside_named_hours"},
+        {"args": {"hint": "some of the chart's bars open outside these hours. If every day has a bar at the close and "
+                          "none at the opening, the file stamps each bar at its end: stamp it at its opening. For "
+                          "early and late bars give session the hours that they cover and set session_kind to extended",
+                  "session": hours}, "code": "bars_outside_named_hours"},
         DEFAULT_PRICES_AND_CURRENCY]
 
 

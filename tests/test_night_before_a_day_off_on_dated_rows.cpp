@@ -10,13 +10,14 @@
 #include <utility>
 #include <vector>
 
-// "The night of hours such as 1500-0500,0845-1345 [...] opens on the trading date before its own, so
-// behind a day off on the last one that traded, and a bar stamped at midnight begins with it, too"
-// (docs/pages/timeframes.md). So time("D") shows that night, and time() of a week, a month or
-// several days, weeks or months does so where that day is their first one. A chart of weeks that the
-// run joins from such rows begins there as well, and one of weekly rows shows the same, although a day
-// off inside such a row leaves no stamp. The run lists its days off by their dates.
-// The days off and the prices are made up.
+// On hours such as 1500-0500,0845-1345 a night opens on the evening before its date, and so a run asks which
+// evening opens the day behind a day off. A row that is stamped on the evening in front of the day off shows that
+// this night trades, and then it opens there. A row that is stamped at midnight carries only its date and can't
+// show the night, and one of a week can't show a night inside it. There the day opens on the evening right before
+// its own date, though nobody trades on the day off, as recorded on TradingView on charts of days and of weeks.
+// So time("D") shows it, and time() of a week, a month or several days, weeks or months does so where that day
+// is their first one. A chart of weeks that the run joins from such rows begins there as well. The run lists its
+// days off by their dates. The days off and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -38,12 +39,14 @@ constexpr Stamp weekday(Stamp date) { return (date + 3) % 7; }  // 0 is a Monday
 bool trades(Stamp date) {
     return weekday(date) < 5 && std::find(std::begin(days_off), std::end(days_off), date) == std::end(days_off);
 }
-// 15:00 on the trading date before.
-Stamp opening(Stamp date) {
+// 15:00 on the trading date before, in front of the days off that lie between.
+Stamp night_ahead(Stamp date) {
     do --date;
     while (!trades(date));
     return local(date, 15, 0);
 }
+// 15:00 right before the date, for a Monday on Friday.
+Stamp usual_opening(Stamp date) { return local(date - (weekday(date) ? 1 : 3), 15, 0); }
 
 constexpr const char* timeframes[]{"D", "2D", "W", "2W", "M", "3M"};
 
@@ -110,6 +113,11 @@ bool check(const char* hours, Stamped stamped, const char* input, const char* ch
     const bool weeks = std::string(chart) == "1W", weekly_rows = std::string(input) == "1W";
     std::vector<Bar> rows;
     std::vector<Expected> wanted;
+    // Only a row's own stamp shows a night ahead of days off.
+    const auto opening = [&](Stamp date) {
+        const bool shown = stamped == Stamped::at_the_opening && (!weekly_rows || first_of("W", date) == date);
+        return shown ? night_ahead(date) : usual_opening(date);
+    };
     for (Stamp date = first_date; date <= last_date; ++date) {
         if (!trades(date) || (weekly_rows && first_of("W", date) != date)) continue;
         const Stamp stamp = stamped == Stamped::at_the_opening ? opening(date)

@@ -66,7 +66,7 @@ const char* limit_comment(pine::orders::Risk::Reason reason) {
 // starts each calculation at the held lots, and every market call plays into
 // it in call order. A position is numbered as the engine
 // numbers it, a new one at every open from flat and at every turn
-// (src/engine_orders.cpp:304). While a held lot is still in the book, no play
+// (open_quoted_position). While a held lot is still in the book, no play
 // has left the held position. Otherwise the book has opened at least one
 // position, counted along the calculation's market orders from the held lots.
 std::pair<std::int32_t, std::int64_t> book_position(const order_machine::Machine& machine,
@@ -279,7 +279,7 @@ void OrderLink::open(double price, const Calculate& calculate) {
     Run::ScriptScope script(run, calculate);
     run.source_time_ms = run.bar.time_ms;
     run.at_point = true;
-    run.requests.before_round = run.machine.state().tail;
+    run.requests.opens();
     run.phase = NativePathPhase::Open;
     run.walk.open(price);
 }
@@ -346,7 +346,7 @@ void OrderLink::walk_piece(const Bar& piece, std::size_t index, const Calculate&
         Run::ScriptScope script(run, calculate);
         run.quarter = piece.volume / 4;
         run.at_point = true;
-        run.requests.before_round = run.machine.state().tail;
+        run.requests.opens();
         run.phase = NativePathPhase::Open;
         run.walk.jump(piece.open, high_first ? NativePathPhase::High : NativePathPhase::Low,
                       high_first ? piece.high : piece.low);
@@ -531,7 +531,7 @@ void OrderLink::Run::update_open_excursions() {
         // The host stores points times units, without any fee.
         // Units below zero gain where a unit loses. The percentages take their sign, as a script reads them.
         const double units = entry.qty / (settings.point_value * rate);
-        entry.max_runup = units < 0 ? std::max(0.0, lot.worst * units) : lot.best * units;
+        entry.max_runup = std::max(0.0, (units < 0 ? lot.worst : lot.best) * units);
         entry.max_drawdown = std::max(0.0, -(units < 0 ? lot.best : lot.worst) * units);
         entry.sampled_max_runup_pct = units < 0 ? 0.0 - lot.run_up_percent : lot.run_up_percent;
         entry.sampled_max_drawdown_pct = units < 0 ? 0.0 - lot.drawdown_percent : lot.drawdown_percent;
@@ -568,8 +568,8 @@ void OrderLink::Run::calculate(double price, bool at_close) {
     const auto previous = machine.state().tail;
     if (requests.in_turn) requests.calculation_begins();
     (*script)(so_far, closing);
-    // What the host sends when it hears of its trades has the rest of the way, too.
-    if (requests.in_turn && !at_close) requests.tell_trades();
+    // What the host sends when it hears of its trades has the rest of the way, too, or the round on the close.
+    if (requests.in_turn) requests.tell_trades();
     // Cancellation can remove a waiting pair without issuing a ticket.
     if (machine.state().tail != previous || !pending_children.empty()) publish_orders(previous);
     if (requests.in_turn) requests.let_go(); // no row says that a call has ended an exit
@@ -606,8 +606,8 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
     checked_position = pine::orders::none;
     const auto before_lot = [this](double equity) { risk.between_lots(equity); };
-    const auto after_lot = [this, at_zero = lot.price == 0](order_machine::Account::Balance balance) {
-        host.observe_lot(balance.settled, balance.outstanding, balance.open, at_zero);
+    const auto after_lot = [this, at_zero = lot.price == 0](const order_machine::Account::AfterLot& balance) {
+        host.observe_lot(balance.settled, balance.outstanding, balance.open, at_zero, balance.no_fee);
     };
     // The host receives the whole round later, in settlement order.
     const auto settle = [this](const order_machine::Account::Closed& cut) { rows.push_back(cut); };
@@ -921,6 +921,11 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
             f.u(terms.batch);
         }
         if (terms.as_sent) f.s("as-sent/v1");
+        // Nobody asks for them before a host has sent an order.
+        if (run.machine.sends_in() && !std::isnan(call.origin.granted_units)) {
+            f.s("granted/v1");
+            f.d(call.origin.granted_units);
+        }
     };
     const auto hash_legs = [&](const auto& item) {
         f.u(item.legs.size());
@@ -946,6 +951,11 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
         if (order.lowered) {
             f.s("order-called/v1");
             f.i(order.called());
+        }
+        // Nobody asks for it before a host has sent an order.
+        if (run.machine.sends_in() && order.spare != order_machine::all_there_is) {
+            f.s("order-spare/v1");
+            f.i(order.spare);
         }
     }
 
@@ -990,6 +1000,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
             f.d(trail.start); f.d(trail.offset); optional_price(trail.best); f.u(trail.place);
             // At the next pass the way makes no pause at this start any more.
             if (trail.place && !trail.pending()) f.s("start-visited/v1");
+            if (trail.zero) f.s("zero-to-show/v1"); // its lot has yet to see a price of zero
             f.b(exit.asleep);
         }
     }
@@ -1011,6 +1022,12 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
         f.u(run.machine.batch);
         f.u(run.requests.before_round);
     }
+    if (run.machine.sends_in())
+        run.machine.each_earlier([&](const order_machine::Order& order, order_machine::Ticket until, bool corrected) {
+            f.s("earlier-order/v1");
+            name(order.terms.key); f.u(order.place); f.i(static_cast<int>(order.side)); f.i(order.steps);
+            f.i(order.spare); f.u(until); f.b(corrected);
+        });
     run.name_hash.apply(f, state.seen,
         [](BrokerStateHashSink& hash, const std::string& id) { hash.s(id); });
     f.u(state.name_places);

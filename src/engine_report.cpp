@@ -2731,6 +2731,9 @@ struct OpenReportRowSource::OwnedExcursions {
     };
     detail::ScratchSequence<Mark> values;
 };
+std::uint64_t NativeExecutionConsumer::lot_marks_bytes() noexcept {
+    return sizeof(OpenReportRowSource::OwnedExcursions);
+}
 
 struct OpenReportRowSource::Synthetic {
     TradeLedger ledger;

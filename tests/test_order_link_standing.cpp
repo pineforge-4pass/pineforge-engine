@@ -136,6 +136,32 @@ void waiting_exit() {
     s.finish();
 }
 
+// An exit that names an entry has no price to count its distances from before that entry has
+// opened a lot, whatever units the call asks for. The answers are those of the C header and of
+// docs/pages/live-surface.md, and version 1.16.0 gave the same.
+void resolved_exits() {
+    struct Case { const char* what; const char* entry; double percent, units; int waiting; };
+    for (const Case& c : {Case{"exit with units of its own", "later", none, 2, 0},
+                          Case{"exit with a share", "later", 50, none, 0},
+                          Case{"exit of the whole lot", "later", none, none, 0},
+                          Case{"exit that names no entry", "", none, none, 1},
+                          Case{"exit with units of its own that names no entry", "", none, 2, 1}}) {
+        Strategy s;
+        s.play(0, 50, [&](bool) {
+            s.strategy_entry("later", true, 48, none, 3);
+            s.strategy_exit("guard", c.entry, none, none, none, none, none, c.percent, {}, c.units,
+                            {}, 16, 20);
+            s.count(2, c.what);
+            check(strategy_pending_order_level_resolved(&s, 0) == 1, "waiting entry");
+            check(strategy_pending_order_level_resolved(&s, 1) == c.waiting, c.what);
+        });
+        s.play(1, 48);
+        s.count(1, c.what);
+        check(strategy_pending_order_level_resolved(&s, 0) == 1, "exit on its lot");
+        s.finish();
+    }
+}
+
 void one_bracket_per_lot() {
     Strategy s;
     s.play(0, 50, [&](bool) { s.strategy_order("lot", true, 2); });
@@ -432,6 +458,7 @@ int main() {
     queue_order();
     lot_exit();
     waiting_exit();
+    resolved_exits();
     one_bracket_per_lot();
     shared_note_on_two_covers();
     close_sites();

@@ -2070,7 +2070,7 @@ void an_exit_behind_a_limit_for_good() {
 
 // One fill is allowed on a day, and it comes in the round behind the closing calculation. So the limit's close waits
 // for the next opening, at 87, with all ten units. The stop at 88 for four of them is due there, too, but it has slept
-// since that close was made. The orders of this program are a batch each, and the close stands beside the newest one.
+// since that close was made. The orders of this program are a batch each, and the close stands behind the newest one.
 //
 // Red before: the stop sold its four ahead of the close, and that opened four on the other side with the rest.
 void an_exit_beside_the_close_of_a_limit() {

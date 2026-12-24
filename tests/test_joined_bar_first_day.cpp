@@ -38,6 +38,10 @@ struct Hours {
 };
 constexpr Hours by_day{"0930-1600", 570, 960};
 constexpr Hours from_evening{"1800-1700", -360, 1020};  // Tuesday opens on Monday evening
+// A night apart from the day. This market trades the one of a Monday on Sunday evening. The usual hours open
+// Monday on Friday evening all the same, with days named or without.
+constexpr Hours night_apart{"1900-0745,0830-1320", -300, 800};
+constexpr Hours night_apart_by_day{"1900-0745,0830-1320:23456", -300, 800};
 
 struct Row {
     const char* name;
@@ -49,6 +53,7 @@ struct Row {
     enum Kind {
         Plain,
         Traded,   // the days off have rows all the same
+        Held,     // the first row of the next date holds what trades on the days off
         Own,      // the chart's own bars are handed in with these opens
         Counted,  // several days. A script counts the dates that trade, live too
         Program,  // several days. A C++ strategy counts all dates
@@ -57,6 +62,10 @@ struct Row {
     int extra = 0;              // a Saturday that trades
     bool traded = kind == Traded;
     bool all_days = false;      // the run gets all of its trading days instead of these lists
+    int off_opens = 0;          // when a day off begins to trade, if not with the hours
+    // A C++ strategy takes a row of a day where the hours open that day. On hours that name their days Monday has no
+    // evening on a Sunday, and there a live run takes none either.
+    enum Takers { Everyone, Scripts, History } takers = Everyone;
 };
 
 struct Shown {
@@ -68,13 +77,16 @@ bool operator==(const Shown& a, const Shown& b) { return a.open == b.open && a.c
 // Every date with rows: when its session opens and when it closes.
 std::vector<std::pair<Stamp, Stamp>> sessions_of(const Row& row) {
     std::vector<std::pair<Stamp, Stamp>> sessions;
+    Stamp held = 0;  // when a day off has begun to trade that counts for the next date
     for (auto day = row.from; day <= row.until; ++day) {
         const auto civil = native_calendar::native_civil_date(day);
         const auto date = static_cast<int>(civil.year * 10000 + civil.month * 100 + civil.day);
         const bool off = std::find(row.off.begin(), row.off.end(), date) != row.off.end();
-        if (((day + 3) % 7 >= 5 && date != row.extra) || (off && !row.traded)) continue;
-        sessions.emplace_back((day * 1440 + (date == row.late ? 630 : row.hours.opens)) * minute,
-                              (day * 1440 + row.hours.closes) * minute);
+        if (((day + 3) % 7 >= 5 && date != row.extra) || (off && !row.traded && row.kind != Row::Held)) continue;
+        const int from = date == row.late ? 630 : off && row.off_opens ? row.off_opens : row.hours.opens;
+        const auto opens = held ? held : (day * 1440 + from) * minute;
+        held = off && row.kind == Row::Held ? opens : 0;
+        if (!held) sessions.emplace_back(opens, (day * 1440 + row.hours.closes) * minute);
     }
     return sessions;
 }
@@ -82,9 +94,10 @@ std::vector<std::pair<Stamp, Stamp>> sessions_of(const Row& row) {
 std::vector<Bar> rows_of(const Row& row) {
     std::vector<Bar> rows;
     const std::string input = row.input;
-    const int step = input == "1D" ? 1440 : std::stoi(input);
+    const bool days = input == "1D";  // one row each
+    const int step = days ? 1440 : std::stoi(input);
     for (const auto& [opens, closes] : sessions_of(row))
-        for (auto time = opens; time < closes; time += step * minute) {
+        for (auto time = opens; time < (days ? opens + 1 : closes); time += step * minute) {
             const double price = 100 + static_cast<double>(rows.size());
             rows.push_back({price, price, price, price, 1, time});
         }
@@ -353,6 +366,20 @@ const std::vector<Row> rows{
      {20010112, 20010119}, {at(2001, 1, 8), at(2001, 1, 12), at(2001, 1, 19)}, Row::Traded},
     {"a month after trading on a last day off", "1D", "1M", by_day, on(2001, 1, 1), on(2001, 3, 30), {20010131},
      {at(2001, 1, 1), at(2001, 1, 31), at(2001, 3, 1)}, Row::Traded},
+    // The 28th of February 2005 is a Monday. By the usual hours it opens on Friday evening. Its trading begins on
+    // Sunday evening or on Monday morning, and the row of Tuesday holds it. So does the month that begins with it.
+    {"a month behind a Monday off, whose night trades on Sunday", "1D", "1M", night_apart, on(2005, 2, 1),
+     on(2005, 4, 29), {20050228}, {at(2005, 1, 31, 1900), at(2005, 2, 27, 1900), at(2005, 3, 31, 1900)}, Row::Held},
+    {"a month behind a Monday off that trades by day alone", "1D", "1M", night_apart, on(2005, 2, 1), on(2005, 4, 29),
+     {20050228}, {at(2005, 1, 31, 1900), at(2005, 2, 28, 830), at(2005, 3, 31, 1900)}, Row::Held, 0, 0, false, false,
+     510, Row::Scripts},
+    {"a month behind a Monday that is no trading day, whose night trades on Sunday", "1D", "1M", night_apart,
+     on(2005, 2, 1), on(2005, 4, 29), {20050228},
+     {at(2005, 1, 31, 1900), at(2005, 2, 27, 1900), at(2005, 3, 31, 1900)}, Row::Held, 0, 0, false, true},
+    {"a month behind a Monday off, whose night trades on Sunday, on hours with their days", "1D", "1M",
+     night_apart_by_day, on(2005, 2, 1), on(2005, 4, 29), {20050228},
+     {at(2005, 1, 31, 1900), at(2005, 2, 27, 1900), at(2005, 3, 31, 1900)}, Row::Held, 0, 0, false, false, 0,
+     Row::History},
     {"three days after trading on a day off behind them", "30", "3D", by_day, on(2001, 1, 8), on(2001, 1, 18),
      {20010112}, {at(2001, 1, 8), at(2001, 1, 10), at(2001, 1, 12), at(2001, 1, 16)}, Row::Program, 0, 0, true},
     {"three dates after trading on a day off behind them", "30", "3D", by_day, on(2001, 1, 8), on(2001, 1, 22),
@@ -379,10 +406,11 @@ const std::vector<Row> rows{
 int main() {
     bool ok = true;
     for (const auto& row : rows) {
-        if (row.kind != Row::Own && row.kind != Row::Counted && !row.all_days) ok &= check_program(row);
+        if (row.kind != Row::Own && row.kind != Row::Counted && !row.all_days && row.takers == Row::Everyone)
+            ok &= check_program(row);
         if (row.kind == Row::Program) continue;
         ok &= check(row, AllBars);
-        if (row.kind == Row::Own) continue;
+        if (row.kind == Row::Own || row.takers == Row::History) continue;
         // A calculation at every tick takes no days as input.
         if (row.kind == Row::Counted) {
             for (const bool live : {false, true}) ok &= check_refused(row, live);

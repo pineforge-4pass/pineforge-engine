@@ -987,6 +987,9 @@ int PendingIntentView::probe_fill_qty(int index, double, double* qty,
 int PendingIntentView::level_resolved(int index) const noexcept {
     OrderLink::StandingOrder row;
     if (!at(index, row)) return -1;
+    // Until the entry that an exit names has opened a lot, its distances have no price to count
+    // from, also where the call names units. An exit that names no entry is always resolved.
+    if (row.cover_number && !row.exit_number) return row.from_entry.empty();
     return std::isfinite(row.units);
 }
 

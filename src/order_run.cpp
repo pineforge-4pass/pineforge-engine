@@ -1,5 +1,6 @@
 #include <pineforge/order_run.hpp>
 #include <pineforge/order_action.hpp>
+#include <algorithm>
 #include <cassert>
 #include <utility>
 
@@ -82,8 +83,7 @@ void Run::reply(NativePathPhase next) { reply(next, {}); }
 
 // The round where a way begins. What trades as the way leaves this price has its turn in it.
 void Run::reply(NativePathPhase next, std::optional<double> onward) {
-    if (!trades_here_) onward.reset(); // only a host with a say sends such an order
-    if (trades_here_) host_.begins();
+    if (!trades_here_ || !host_.begins()) onward.reset(); // only a host with a say sends such an order
     if (!asks_ || !quiet(machine_.state().here)) {
         deliver(machine_.reply(at_turn_, trades_here_, onward));
         if (onward) rounds_behind(*onward);
@@ -137,7 +137,17 @@ void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
     // A way that a fill has sent back goes on from halt to halt.
     if (asks_ && !machine_.way.halted && machine_.pass(price, visit, leg)) return;
     double first = end;
-    if (leg.from != price && machine_.mark(leg.from) != end) {
+    // Inside one tick nothing is new for the orders that count in ticks. On a whole leg that begins or ends between
+    // two ticks an order whose price stays what it is can lie there all the same.
+    const auto& orders = machine_.orders();
+    const bool farther = machine_.mark(leg.from) != end;
+    const bool whole = trades_here_ && leg_at(leg.from).to == leg.from && leg_at(price).to == price;
+    const bool past_tick = whole && !machine_.on_a_tick(price);
+    const auto inside = [&] {
+        return (past_tick || (whole && !machine_.on_a_tick(leg.from)))
+            && std::any_of(orders.begin(), orders.end(), [](const Order& order) { return order.terms.as_sent; });
+    };
+    if (leg.from != price && (farther || inside())) {
         const bool up = price > leg.from;
         // Between two ticks only an order has a turn whose prices stay what they are. The others
         // have been asked up to the tick before. What its fill brings them has its turn at the next.
@@ -147,27 +157,44 @@ void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
         const auto nearer = [&](const std::optional<double>& a, const std::optional<double>& b) {
             return !a || (b && (up ? *b < *a : *b > *a)) ? b : a;
         };
+        std::optional<double> own; // the next price of what the host has sent on this way
         const auto next = [&] {
             if (!trades_here_) return machine_.next_to_tick(here, price, end);
             // The host first: a close that it has sent on the way can get its side here. On a leg
             // that is no whole one the orders only trade at the end.
-            const auto own = host_.halts_at(end);
+            own = host_.halts_at(price);
             auto level = nearer(machine_.next_to_tick(asked, price, end), owed);
             if (own && leg_at(*own).to == *own) level = nearer(level, own);
             return level;
         };
-        // The stop of a trail that lies at its best price is met where the way leaves that price.
+        // The tick of the end can lie ahead of the end itself. An order whose price stays what it is trades where the
+        // way comes to that tick, the others at the end.
+        const auto waits_ahead = [&] {
+            return past_tick && (up ? here < end && end < price : price < end && end < here)
+                && (own == end || std::any_of(orders.begin(), orders.end(), [&](const Order& order) {
+                       return order.has_side() && machine_.due_at(order).level == end && keeps(order);
+                   }));
+        };
+        // The stop of a trail that lies at its best price is met where the way leaves that price. What the host sends as
+        // it hears of that has a look there, as on a way that halts for it (travel()). Then the way leaves anew.
         const auto trails = [&](const Order& order) { return order.trailing() && trades_here_(order); };
         const auto leave_price = [&] {
-            host_.halts_at(end); // a trail that has just met its lots has its side now
-            const auto level = machine_.next(here, price, true);
-            if ((level != here && level != machine_.mark(here)) || leg_at(*level).to != *level) return;
-            deliver(machine_.depart(price, at_turn_, trails));
-            if (rounds_behind(price)) asked = here;
+            for (bool sent = true; sent;) {
+                host_.halts_at(price); // a trail that has just met its lots has its side now
+                const auto level = machine_.next(here, price, true);
+                if ((level != here && level != machine_.mark(here)) || leg_at(*level).to != *level) return;
+                host_.looks_again(); // only what comes from here on has yet to look
+                deliver(machine_.depart(price, at_turn_, trails));
+                if (rounds_behind(price)) asked = here;
+                for (sent = false; host_.looks_again(); sent = true) {
+                    once_more(price);
+                    if (rounds_behind(price)) asked = here;
+                }
+            }
         };
         if (trades_here_) leave_price();
         while (const auto level = next()) {
-            if (*level == end) break;
+            if (*level == end && !waits_ahead()) break;
             auto crossing = leg_at(*level);
             // Only complete legs trade here. Leave the first interior
             // crossing to the round that owns the rest of its leg.
@@ -175,14 +202,17 @@ void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
                 first = *level;
                 break;
             }
-            const bool between = trades_here_ && !machine_.on_a_tick(*level);
+            const bool between = trades_here_ && (*level == end || !machine_.on_a_tick(*level));
+            // Where the way itself ends between two ticks there is one round for all, behind these.
+            if (between && *level == price) break;
             if (trades_here_) arrive(*level, /*walks=*/true, /*ends=*/false);
             // The way goes on from here, so the stop of a trail that lies at its best price has its turn in
             // this round, too, among the others that are due.
             const auto fills = machine_.between(*level, &crossing, at_turn_,
                                                 between ? Machine::Eligible(keeps) : trades_here_,
                                                 trades_here_ ? std::optional<double>(price) : std::nullopt);
-            asked = between ? machine_.tick_beside(*level, !up) : *level;
+            const double passed = between ? machine_.tick_beside(*level, !up) : *level;
+            asked = up ? std::max(asked, passed) : std::min(asked, passed);
             const double tick = between ? machine_.tick_beside(*level, up) : end;
             if (!between) owed.reset();
             else if (!fills.empty() && (up ? tick < end : tick > end)) owed = tick;
@@ -191,7 +221,7 @@ void Run::prices(double price, Machine::Visit visit, double end, LegAt leg_at) {
             if (trades_here_) leave_price();
         }
         // A start at the destination gets its halt before the chart print.
-        if (first == end && machine_.start_at(end))
+        if (farther && first == end && machine_.start_at(end))
             deliver(machine_.between(end, &leg, at_turn_, trades_here_));
     }
     // The last stretch of such a host begins at the last halt.
@@ -464,12 +494,23 @@ void Run::closing_print(double price, std::optional<double> mark) {
         // Where a call doesn't count its price, only a trail that ran before has come to its start.
         if (!machine_.lots().empty())
             machine_.stands(machine_.mark(price), 0, !machine_.market_.trail_counts_call);
-        deliver(machine_.immediate(at_turn_, trades_here_));
+        // If a host has sent an order at market before the account's own, and that one trades on this close, both have
+        // their turns in that round.
+        const bool follows = trades_here_ && when_.on_close && machine_.call_follows(/*only_markets=*/true);
+        const auto others = [this](const Order& order) { return !order.margin && trades_here_(order); };
+        deliver(machine_.immediate(at_turn_, follows ? Machine::Eligible(others) : trades_here_));
         machine_.closing_look();
     }
     if (when_.on_close) {
-        if (asks_ && quiet(price)) machine_.look(price);
-        else deliver(machine_.on_close(at_turn_, trades_here_, !when_.priced_on_close));
+        if (asks_ && quiet(price)) {
+            machine_.look(price);
+        } else {
+            // An order that trades here can have put a trail of the host to its start. The account has looked there
+            // then, and what it sends has its turn at once.
+            do {
+                deliver(machine_.on_close(at_turn_, trades_here_, !when_.priced_on_close));
+            } while (trades_here_ && host_.halted(price));
+        }
     }
     // The last orders wait for the next opening. Only trades at that
     // opening can earn a calculation there.

@@ -64,7 +64,7 @@ PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
 PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, picked_days, unnamed_day);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, flags,
-              flag_day, none_first, late_rows);
+              flag_day, none_first, late_rows, no_openings, no_early_close);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the chart's timeframe", frame, period);
 
 PF_SAVED_BY_HAND(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, rows_);
@@ -165,6 +165,7 @@ PF_SAVED_NOT(TimeframeChangeState, next_window_time, "a live run keeps none");
 PF_SAVED_NOT(TimeframeChangeState, in_window_time, "only while a script asks for a time");
 PF_SAVED_NOT(TimeframeChangeState, dated_bar, "a live run keeps none");
 PF_SAVED_NOT(TimeframeChangeState, chart_rows, "a live run has no chart bars that were handed in");
+PF_SAVED_NOT(TimeframeChangeState, rows_ahead, "a live run has no second feed");
 PF_SAVED_NOT(TimeframeChangeState, every_tick, "from the script");
 PF_SAVED_NOT(TimeframeChangeState, next, "settings of the next run");
 

@@ -596,6 +596,11 @@ inline bool weeks_or_months(const Timeframe& chart) {
 inline bool counts_days(const Timeframe& chart) {
     return chart.is_calendar() && chart.unit() == TimeframeUnit::Day && chart.count() > 1;
 }
+// Whether a bar of such a chart can open inside one of these inputs. In front of a day off that trades, a week or a
+// month can open on another evening than the usual hours open the day of its first row.
+inline bool opens_inside_inputs(const Timeframe& input, const Timeframe& chart) {
+    return input.is_fixed() || (single_days(input) && weeks_or_months(chart));
+}
 // Whether smaller bars make chart bars of single days.
 inline bool joins_one_day(const Timeframe& input, const Timeframe& chart) {
     return input.valid() && input.is_fixed() && single_days(chart);

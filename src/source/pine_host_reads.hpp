@@ -198,20 +198,25 @@ struct TimeframeChangeState : NativeHostState {
     struct CountedAnswer {
         std::size_t series = 0;
         int days = 0;  // 0: not used yet
+        bool by_days = false;  // whether the steps go by trading days (SteppedDays)
         std::int64_t steps = 0;
-        SessionPeriod asked{};
-        std::optional<SessionPeriod> reached;  // `steps` periods on from `asked`
+        SessionPeriod asked{};  // of the bars with this answer: a period, or one of its days (SteppedDays)
+        std::optional<SessionPeriod> reached;  // where the steps end
         std::optional<std::int64_t> last;
+        SessionPeriod period{};              // the one of these bars
+        std::optional<SessionPeriod> along;  // `steps` periods on from it
+        int missing = 0;                     // the days that a year's end takes from the periods on that way
     };
     std::array<CountedAnswer, 8> answers;
     std::size_t next_answer = 0;
-    // The same for openings that the rows of the history move (PineStrategyHost::opening_by_mondays), for those
-    // of the chart's bars (opening_behind_stamp) and for the night in front of days off (night_ahead_of_days_off).
-    enum class OpeningOf : std::uint8_t { period, chart_bar, days_off };
+    // The same for openings that the rows of the history move (PineStrategyHost::read_opening), and for those
+    // of the chart's bars (opening_behind_stamp).
+    enum class OpeningOf : std::uint8_t { period, chart_bar };
     struct ReadOpening {
         std::int64_t open = 0, shown = 0;  // by the hours, and by these rows
         std::size_t rows = 0;
         OpeningOf of = OpeningOf::period;
+        std::size_t series = 0;
     };
     std::array<ReadOpening, 32> read_openings;
     std::size_t next_read_opening = 0;
@@ -293,6 +298,9 @@ struct TimeframeChangeState : NativeHostState {
     // The bars of a chart that was handed in beside a finer input, once a request takes them
     // (PineStrategyHost::chart_bar_rows).
     std::vector<Bar> chart_rows;
+    // The rows of a second feed together with the chart bars for which it has none, once a request reads
+    // them ahead (PineStrategyHost::rows_ahead). It is empty where each chart bar has rows.
+    std::optional<std::vector<Bar>> rows_ahead;
     // Reapplying a clamped order term on a declaration emits a warning.
     bool pending_clamp = false;
     // What the script declares as calc_on_every_tick, once a calculation of a live run has asked.
@@ -504,4 +512,51 @@ private:
 };
 
 }  // namespace detail
+
+// A request of the chart's own bars inside one of another symbol. It has the chart's symbol, hours
+// and days, as around the script's own calculation (PineScheduler::publish_calculation). The bar of
+// the other symbol still asks, and brings its own end.
+struct PineStrategyHost::ChartContext {
+    explicit ChartContext(PineStrategyHost& host)
+        : facts_(host),
+          days_(detail::quiet_reads(host).pump_ambient(),
+                host.chart_day_partition_.empty() ? nullptr : &host.chart_day_partition_),
+          trading_days_(host.scoped_trading_days()), asks_(facts_.bar_that_asks()) {}
+    ChartContext(const ChartContext&) = delete;
+    ChartContext& operator=(const ChartContext&) = delete;
+
+private:
+    // Requests of other symbols can lie one inside the other. The facts go back from the innermost
+    // one on, and return in the opposite order.
+    struct Facts {
+        PineStrategyHost& host;
+        ForeignSecuritySite& site;
+
+        explicit Facts(PineStrategyHost& of) noexcept : host(of), site(*of.foreign_context_) {
+            for (auto* from = &site; from; from = from->around) host.exchange_facts(*from);
+            host.foreign_context_ = nullptr;
+        }
+        ~Facts() {
+            take_again(&site);
+            host.foreign_context_ = &site;
+        }
+        Facts(const Facts&) = delete;
+        Facts& operator=(const Facts&) = delete;
+
+        void take_again(ForeignSecuritySite* from) noexcept {
+            if (!from) return;
+            take_again(from->around);
+            host.exchange_facts(*from);
+        }
+        internal::RequestedBar bar_that_asks() const {
+            auto bar = *host.running_request();
+            bar.end_ms = site.close_ms;
+            return bar;
+        }
+    } facts_;
+    const internal::AmbientDayPartitionScope days_;
+    const internal::TradingCalendarScope trading_days_;
+    const internal::RequestedBarScope asks_;
+};
+
 }  // namespace pineforge::source

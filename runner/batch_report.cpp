@@ -240,6 +240,31 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     }
     return result;
 }
+// The warnings that a day or its hours are wrong or were not told. The screen has them, too, in the
+// engine's own words (docs/pages/report-schema.md). docker/run_json.py has the same list.
+void say_day_warnings(const Value& warnings) {
+    for (const auto& warning : warnings.items) {
+        const auto& code = warning.at("code").value;
+        const auto& args = warning.at("args");
+        if ((code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
+             && code != "days_stamped_at_a_close" && code != "other_symbol_beside_unlisted_day"
+             && code != "weekday_without_bars_counted")
+            || args.get("hint").kind != Value::Kind::String) continue;
+        string facts;
+        for (std::size_t i = 0; i < args.items.size(); ++i) {
+            const auto& fact = args.items[i];
+            const bool words = fact.kind == Value::Kind::String;
+            if (args.keys[i] == "hint" || (!words && !fact.integral())) continue;
+            const auto shown = fact.dump();
+            facts += (facts.empty() ? " (" : ", ") + args.keys[i] + ": "
+                + (words ? shown.substr(1, shown.size() - 2) : shown);
+        }
+        if (!facts.empty()) facts += ')';
+        try {
+            write_all(2, "warning: " + code + ": " + args.at("hint").value + facts + "\n");
+        } catch (const std::runtime_error&) {} // a closed screen does not end the run
+    }
+}
 Value diagnostics(const Options& o, const Bars& chart, const Run& run, const Rows& rows, const Value& samples,
                   const string& directory, const Value& price_step) {
     const auto& r = run.report;
@@ -267,8 +292,10 @@ Value diagnostics(const Options& o, const Bars& chart, const Run& run, const Row
             d["allocation_bypass_count"] = bypasses;
         }
     }
-    if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty())
+    if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty()) {
+        say_day_warnings(warnings);
         d["warnings"] = std::move(warnings);
+    }
     // What the reader has to know about the chart, in plain words.
     if (chart.count && std::all_of(chart.data(), chart.data() + chart.count,
                                    [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))

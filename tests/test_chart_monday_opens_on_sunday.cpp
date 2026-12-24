@@ -16,7 +16,8 @@
 // goes on to Tuesday's close. If the evening is closed, too, Tuesday and its week open with Monday's
 // evening. Both are recorded as well.
 // On a chart within the day time("D") is that evening on every bar of the Monday. Recorded on TradingView, too.
-// Its week opens there as well, and time("D", 0, 1), asked on Tuesday's bars, names the same opening.
+// Its week opens there as well, and time("D", 0, 1), asked on Tuesday's bars, names the same opening. A chart of
+// another market that asks for the bars of this one reads the same openings inside of that request.
 // Another symbol goes by the times of the chart bar (docs/pages/mtf.md): with lookahead it shows the last bar
 // that has opened as the chart bar opens, and without it the last one that is over by the chart bar's close.
 // Three things stay as they are. A market that trades that night on Friday's evening opens its Monday there.
@@ -236,29 +237,61 @@ std::string text(const Openings& bar) {
     return "the day " + when(bar.day) + ", the one before " + when(bar.day_before) + ", the week " + when(bar.week);
 }
 
+const std::string asked_for = "TEST:NIGHT";
+
+// Reads the chart's own bars, or those of a market that the chart asks for.
 class Within final : public source::PineStrategyHost {
 public:
     std::vector<Openings> seen;
 
+    explicit Within(bool asks) : asks_(asks) {}
+
 private:
-    void configure_security_evaluators() override { security_eval_states_.clear(); }
-    void evaluate_security(int, const Bar&, bool) override {}
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        if (asks_) register_security_eval(0, asked_for, "30", input_tf_, false, false, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool) override { read(bar.timestamp); }
     void on_source_bar(const Bar&) override {
-        const auto now = current_bar_.timestamp;
+        if (!asks_) read(current_bar_.timestamp);
+    }
+    void read(Stamp now) {
         const auto opening = [&](const char* timeframe) {
-            return pine_time(now, timeframe, "", "", script_tf_, syminfo_.timezone, syminfo_.session);
+            return pine_time(now, timeframe, "", "", session_timeframe(), syminfo_.timezone, syminfo_.session);
         };
         seen.push_back({opening("D"), pine_time_offset(now, 0, "D", "", "", 1, false), opening("W")});
     }
+
+    const bool asks_;
 };
 
-bool check_within(const Market& market) {
+// The rows of `market` as those of another symbol, beside a chart round the clock. Gives the bars of that chart.
+std::vector<Bar> hand_over(Within& script, const Market& market, const std::vector<Bar>& rows) {
+    std::vector<Stamp> ends;
+    for (const auto& row : rows) ends.push_back(row.timestamp + 30 * minute);
+    const auto fact = [&](const char* field, const char* value) {
+        return script.set_symbol_facts(asked_for, field, value);
+    };
+    script.set_syminfo_type("crypto");
+    script.set_syminfo_timezone("UTC");
+    script.set_syminfo_session("24x7");
+    std::vector<Bar> chart;
+    if (!fact("type", "futures") || !fact("timezone", "UTC") || !fact("session", market.hours)
+        || !fact("session_holidays", "20300318") || !fact("session_holidays", "20300325")
+        || !script.set_symbol_feed(asked_for, "30", rows.data(), ends.data(), static_cast<int>(rows.size())))
+        return chart;
+    for (auto opens = at(1, 0); opens < at(31, 0); opens += 30 * minute) chart.push_back({1, 1, 1, 1, 1, opens});
+    return chart;
+}
+
+bool check_within(const Market& market, bool asks) {
     const auto days = tape_of(market, false, History), weeks = tape_of(market, true, History);
     const auto& rows = days.rows;
-    Within script;
-    const bool taken = tell(script, market);
-    if (taken) script.run(rows.data(), static_cast<int>(rows.size()), "30", "30");
-    const auto name = std::string("chart 30, ") + market.hours;
+    Within script(asks);
+    const auto chart = asks ? hand_over(script, market, rows) : rows;
+    const bool taken = asks ? !chart.empty() : tell(script, market);
+    if (taken) script.run(chart.data(), static_cast<int>(chart.size()), "30", "30");
+    const auto name = std::string(asks ? "asked for on another chart, " : "chart 30, ") + market.hours;
     if (!taken || script.last_run_status() != 0 || !script.last_error().empty() || script.seen.size() != rows.size()) {
         std::cerr << "NOT COMPARED " << name << ": expected " << rows.size() << " bars and no error, got "
                   << script.seen.size() << " and '" << script.last_error() << "'\n";
@@ -285,7 +318,8 @@ bool check_within(const Market& market) {
 
 int main() {
     bool ok = true;
-    for (const auto& market : markets) ok &= check_within(market);
+    for (const auto& market : markets)
+        for (const bool asks : {false, true}) ok &= check_within(market, asks);
     for (const auto& market : markets)
         for (const std::string chart : {"1D", "1W"})
             for (const Way way : {History, EveryTick, Live, NoNight, EarlyNight, EmptySaturday})

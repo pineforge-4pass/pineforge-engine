@@ -13,6 +13,8 @@
 // (docs/pages/mtf.md). It is the same bar whether the request stands in the script's text or is made while the script
 // runs. Here one Friday trades late alone, and the exchange has no bar for it. So the week is over with Thursday's bar
 // and has its final prices. The late row of the Friday lies in the same week, but it changes none of them.
+// Such a date can also be the Monday that opens the chart bar. Its week is stamped with the Tuesday, behind that
+// opening. So the week before is shown, and the late row changes nothing of that one, either.
 //
 // The rows are of an hour, from 6 to 18 o'clock, and the exchange's bars hold those from 9 to 15. The k-th row trades
 // at k. The dates, the hours and the prices are made up.
@@ -147,6 +149,6 @@ int main() {
     for (const char* const chart : {"2W", "1M"})
         for (const int stamp : {6, 9})
             for (const bool listed : {false, true})
-                for (const int late : {-1, 25, 32}) ok &= check(chart, stamp, listed, late);
+                for (const int late : {-1, 25, 28, 32}) ok &= check(chart, stamp, listed, late);
     return ok ? 0 : 1;
 }

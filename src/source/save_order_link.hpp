@@ -23,7 +23,7 @@ namespace pineforge::save {
 
 PF_SAVED(::pine::orders::Sender, function, ref, text);
 PF_SAVED(::pine::orders::CallOrigin, bar, position_side, position_cycle_seq, equity, mark, requested_units,
-         frozen_units, carry, close_only, sizing_price, rate, requested_percent);
+         frozen_units, granted_units, carry, close_only, sizing_price, rate, requested_percent);
 PF_SAVED(::pine::orders::Desk::PlacedCall, sender, origin);
 PF_SAVED(::pine::orders::Desk::Bracket, sender, origin, work);
 PF_SAVED(::pine::orders::Desk::Departure, number, owner);
@@ -103,7 +103,7 @@ PF_SAVED(source::OrderLink::Run::Requests, before_round, before_way);
 PF_SAVED_NOT(source::OrderLink::Run::Requests, in_turn, "no: a run whose host has sent such an order is refused");
 PF_SAVED_NONE(source::OrderLink::Run::Requests, "from the start: the driver's link", link, hears);
 PF_SAVED_NONE(source::OrderLink::Run::Requests, "nothing between two inputs", told, naming_, traded_,
-              before_calculation, first_turn);
+              before_calculation, first_turn, counted, unsent, before_halt);
 
 PF_SAVED_BY_HAND(source::OrderLink::Run::Notes::Record, kind, id, comment, wish, partition, reason, requested,
                  previous);

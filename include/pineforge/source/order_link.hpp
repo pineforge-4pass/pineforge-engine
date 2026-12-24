@@ -207,9 +207,9 @@ private:
     bool pending_order(int index, StandingOrder& row) const;
     PineExitLevels definition_prices(const StandingOrder& row) const;
     void label_opening(std::size_t index, std::string& entry_id) const;
-    // What a script reads as the size of the lot at this place of the host's list, on the lot's own side, if it
-    // has more than 2^53 steps below zero. Any other lot is read from the size in the list, `units`.
-    std::optional<double> large_size_at(std::size_t index, double units) const;
+    // What a script reads as the size of the lot at this place of the host's list, on the lot's own side. None for
+    // a lot that no order of the run has opened.
+    std::optional<double> size_at(std::size_t index) const;
     // The short Pine call has no written site token.
     void close(const std::string& entry_id, const std::string& comment, double qty,
                double percent, bool immediately);

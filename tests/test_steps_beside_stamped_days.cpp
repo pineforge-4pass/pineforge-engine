@@ -249,8 +249,9 @@ bool check_all_steps(const Hours& hours, int stamp, int file_ends, Told told) {
     return ok;
 }
 
-// Where a Friday is off, the week behind it opens with Thursday's night, and a step ahead of the data says so.
-// A shorter timeframe, which goes on from there by its own length, stays in that week.
+// Where a Friday is off, the week behind it opens on that Friday's evening as long as no bar shows Thursday's night,
+// and a step ahead of the data says so. A shorter timeframe, which goes on from there by its own length, stays in
+// that week.
 struct WeekStepper final : source::PineStrategyHost {
     std::vector<Stamp> last;
 
@@ -284,7 +285,9 @@ bool check_week_behind_a_friday_off() {
         std::cerr << "NOT COMPARED [the week behind a Friday off]: '" << reader.last_error() << "'\n";
         return false;
     }
-    const Stamp opened = at(10, 17 * 60), closed = at(18, 15 * 60);
+    // expectation corrected: Thursday's evening -> Friday's, because no bar shows the night in front of the day off
+    // (docs/pages/timeframes.md, "on the evening right before its own date"), as recorded on TradingView.
+    const Stamp opened = at(11, 17 * 60), closed = at(18, 15 * 60);
     const std::vector<Stamp> want{opened, closed, opened, opened, closed};
     constexpr const char* names[]{"time(\"\", -1)", "time_close(\"\", -1)", "time(\"60\", -1, -2)",
                                   "time(\"D\", -1, -2)", "time_close(\"D\", -1, -2)"};
@@ -293,6 +296,77 @@ bool check_week_behind_a_friday_off() {
         ok = false;
         std::cerr << "FAIL [the week behind a Friday off] " << names[i] << ": expected " << text(want[i]) << ", got "
                   << text(reader.last[i]) << '\n';
+    }
+    return ok;
+}
+
+// A list of all trading days can open a day later than the hours do. The bar that the run joins for it counts from
+// the hours all the same, and the run says so. A step to that day names the opening that the list has, also a step
+// by a shorter timeframe.
+struct DayStep {
+    int bars_back;
+    const char* timeframe;
+    int longer;
+    int days;  // so many days on from the bar's own one
+};
+constexpr DayStep day_steps[]{{-1, "", 0, 1}, {-2, "", 0, 2}, {0, "D", -1, 1}, {0, "D", -2, 2},
+                              {0, "D", 1, -1}, {0, "D", 2, -2}, {0, "60", 1, -1}};
+
+struct DayStepper final : source::PineStrategyHost {
+    std::vector<std::vector<Stamp>> reads;
+
+    explicit DayStepper(const Hours& hours) {
+        set_syminfo_type("stock");
+        set_syminfo_timezone("UTC");
+        set_syminfo_session(hours.text);
+    }
+    void on_source_bar(const Bar& bar) override {
+        std::vector<Stamp> row;
+        for (const auto& step : day_steps)
+            for (const bool close : {false, true})
+                row.push_back(pine_time_offset(bar.timestamp, step.bars_back, step.timeframe, "", "",
+                                               step.longer, close));
+        reads.push_back(std::move(row));
+    }
+};
+
+bool check_day_that_a_list_opens_late(const Hours& hours) {
+    constexpr int late_day = 9;  // a Wednesday, an hour and a half later than the hours
+    std::vector<Bar> rows;
+    std::vector<int> dates;
+    std::vector<std::pair<Stamp, Stamp>> days;
+    for (int day = 0; day < 19; ++day) {
+        if (day % 7 > 4) continue;
+        const int begins = hours.opens + (day == late_day ? 90 : 0);
+        dates.push_back(day);
+        days.emplace_back(at(day, begins), at(day, hours.closes));
+        for (int time = begins; time < hours.closes; time += 30) rows.push_back({100, 100, 100, 100, 1, at(day, time)});
+    }
+    const std::string name = std::string("[") + hours.text + ", a day that the list opens late]";
+    DayStepper reader(hours);
+    const bool taken = reader.set_symbol_calendar(days);
+    if (taken) reader.run(rows.data(), count(rows), "30", "1D");
+    if (!taken || !reader.last_error().empty() || reader.reads.size() != days.size()) {
+        std::cerr << "NOT COMPARED " << name << ": expected " << days.size() << " bars without an error, got "
+                  << reader.reads.size() << ", '" << reader.last_error() << "'\n";
+        return false;
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < days.size(); ++i) {
+        auto value = reader.reads[i].begin();
+        for (const auto& step : day_steps)
+            for (const bool close : {false, true}) {
+                const Stamp got = *value++;
+                const auto to = static_cast<std::ptrdiff_t>(i) + step.days;
+                if (to < 0 || to >= static_cast<std::ptrdiff_t>(days.size())) continue;
+                const auto& day = days[static_cast<std::size_t>(to)];
+                const Stamp want = close ? day.second : day.first;
+                if (got == want) continue;
+                ok = false;
+                std::cerr << "FAIL " << name << " bar of day " << dates[i] << ", " << (close ? "time_close" : "time")
+                          << "(\"" << step.timeframe << "\", " << step.bars_back << ", " << step.longer
+                          << "): expected " << text(want) << ", got " << text(got) << '\n';
+            }
     }
     return ok;
 }
@@ -390,6 +464,7 @@ int main() {
     for (const char* chart : {"1D", "1W"})
         for (const int stamp : {opens, 0})
             for (const Way way : {joined, own, handed_in, live}) ok &= check(chart, stamp, way);
+    for (const auto* hours : {&by_day, &by_night}) ok &= check_day_that_a_list_opens_late(*hours);
     for (const auto* hours : {&by_day, &by_night})
         for (const int stamp : {0, -60})
             for (const int file_ends : {11, 23})

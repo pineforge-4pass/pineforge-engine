@@ -32,6 +32,27 @@ const Prices up_to_111{{100, 100, 100, 100}, {110, 112, 104, 111}, {120, 121, 10
 void sells_at_107(Host& h, int bar) {
     if (bar == 0) h.enter("a", -3, 107, 105);
 }
+// The tick is 1. So each price of these two bars is 110 for a script's order.
+const Prices one_tick{{100, 100, 100, 100}, {110.1, 110.4, 109.7, 110.2}, {110.3, 110.4, 109.6, 110}};
+// The highest price of bar 1 is 111 for it, and that of bar 2 is 112.
+const Prices between_ticks{{100, 100, 100, 100}, {110, 111.4, 110, 110}, {110, 111.7, 110, 110}, {112, 112, 112, 112}};
+// The lowest price of bar 2 is 109 for it.
+const Prices down_to_109_4{{100, 100, 100, 100}, {110, 112, 104, 108}, {120, 121, 109.4, 118}};
+// Bar 1 ends at its low.
+const Prices down_to_104{{100, 100, 100, 100}, {110, 112, 104, 104}, {120, 121, 109, 118}};
+// The host closes one at this limit when it hears of `a`, and one more there when it hears of that.
+void one_behind_the_other(Host& h, const std::string& filled, double limit) {
+    if (filled == "a") h.send("one", Host::reduce(1, Limit{limit}));
+    if (filled == "one") h.send("two", Host::reduce(1, Limit{limit}));
+}
+// The host closes one at each of these when it hears of `a`.
+std::function<void(Host&, const std::string&)> closes_at(no::Trigger one, std::optional<no::Trigger> two = {}) {
+    return [one, two](Host& h, const std::string& filled) {
+        if (filled != "a") return;
+        h.send("one", Host::reduce(1, one));
+        if (two) h.send("two", Host::reduce(1, *two));
+    };
+}
 // The host closes all with a trail without a distance when it hears of `a`, and sells or buys one at a stop.
 std::function<void(Host&, const std::string&)> trail_and_stop(double level) {
     return [level](Host& h, const std::string& filled) {
@@ -146,6 +167,12 @@ const std::vector<Scene> scenes{
         if (bar == 0) h.enter("a", 3);
     }, "1 a 0/3@110, 1 own 1/0@110, holds 2, 1 a 110>110 own 1=0",
      [](Host& h, const std::string& filled) { if (filled == "a") h.send("own", Host::reduce(1, Stop{111})); }},
+    // With orders on the close it hears of a trade at once ahead of the round there.
+    {"at market when it hears of a trade at once in the closing calculation", on_close, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.send("one", Host::reduce(1)); h.at_once("one"); }
+    }, "0 a 0/3@100, 1 one 1/0@110, 1 own 1/0@110, holds 1, 1 a 100>110 one 1=10, 1 a 100>110 own 1=10",
+     [](Host& h, const std::string& filled) { if (filled == "one") h.send("own", Host::reduce(1)); }},
     // This one is met where the way comes to 105, and it pays its own price.
     {"a limit farther on that needs a tick more, when it hears of it", a_tick_more, paths, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", -3, none, 107);
@@ -167,6 +194,49 @@ const std::vector<Scene> scenes{
     {"the same at the high", fifo, paths, [](Host& h, int bar) {
         if (bar == 0) h.enter("a", 3, none, 112);
     }, "1 a 0/3@112, 1 one 3/0@112, two gone, holds 0, 3 a 112>112 one 1=0", trail_and_stop(115)},
+    // The host's order counts in no ticks. It trades at its own price, also where all of the way is one tick for the
+    // script's orders, and the nearer one comes first.
+    {"two limits on a way inside one tick", fifo, one_tick, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+    }, "1 a 0/3@110, 1 two 1/0@110.2, 1 one 1/0@110.3, holds 1, 1 a 110>110.2 two 1=0.2, 1 a 110>110.3 one 1=0.3",
+     closes_at(Limit{110.3}, Limit{110.2})},
+    {"two stops there, the nearer one at the tick", fifo, one_tick, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+    }, "1 a 0/3@110, 1 two 1/0@110, 1 one 1/0@109.8, holds 1, 1 a 110>110 two 1=0, 1 a 110>109.8 one 1=-0.2",
+     closes_at(Stop{109.8}, Stop{110})},
+    {"a trail there", fifo, one_tick, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+    }, "1 a 0/3@110, 1 one 1/0@110.2, holds 2, 1 a 110>110.2 one 1=0.2", closes_at(Trail{0.2, std::nullopt})},
+    {"a stop at the tick in which the way ends", fifo, between_ticks, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+    }, "1 a 0/-3@110, 1 one 1/0@111, holds -2, -1 a 110>111 one 1=-1", closes_at(Stop{111})},
+    // The way goes up to 111.7. That is the tick of 112, but this price it doesn't reach.
+    {"a limit in that tick behind the end of the way", fifo, between_ticks, [](Host& h, int bar) {
+        if (bar == 1) h.enter("a", 3, none, 111);
+    }, "2 a 0/3@111, 3 one 1/0@112, holds 2, 1 a 111>112 one 3=1", closes_at(Limit{111.8})},
+    // Where the way ends in a tick, both have their turns in one round, the script's first here.
+    {"a stop where the way ends, behind one of the script at that tick", fifo, down_to_109_4, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar != 1) return;
+        h.names.insert("s");
+        h.strategy_order("s", false, 1, none, 109);
+        h.send("one", Host::reduce(1, Stop{109.4}));
+    }, "1 a 0/3@110, 2 s 1/0@109, 2 one 1/0@109.4, holds 1, 1 a 110>109 s 2=-1, 1 a 110>109.4 one 2=-0.6"},
+    // An order that is sent on the way trades where the way comes to its price behind that. From the low to the close
+    // there is no way here, so `two` waits for the next open.
+    {"a limit sent at its own price where a way without a length begins", fifo, down_to_104, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, 104);
+    }, "1 a 0/3@104, 1 one 1/0@104, 2 two 1/0@120, holds 1, 1 a 104>104 one 1=0, 1 a 104>120 two 2=16",
+     [](Host& h, const std::string& filled) { one_behind_the_other(h, filled, 104); }},
+    // The account looks at the open, where the trail starts. That is no turn for `two`. The next way begins at 112.
+    {"a limit sent at its own price at an open where a trail starts", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+    }, "1 a 0/3@110, 1 one 1/0@110, 1 two 1/0@112, 1 trail 1/0@107, holds 0, 1 a 110>110 one 1=0, "
+       "1 a 110>112 two 1=2, 1 a 110>107 trail 1=-3",
+     [](Host& h, const std::string& filled) {
+        if (filled == "a") h.send("trail", Host::reduce(1, Trail{5, 110.0}));
+        one_behind_the_other(h, filled, 110);
+    }},
 
     // The host sends it where the script calculates, behind the fill or at each price of a bar. It
     // has the rest of that bar.

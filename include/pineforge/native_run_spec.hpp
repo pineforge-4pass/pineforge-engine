@@ -295,14 +295,17 @@ struct NativeOrderRules {
     /// (NativeRiskAction::FlattenAndBlock). On: it waits for its turn, at the first of these places: where
     /// the way goes on from the price of the look; the next opening or print; behind a calculation at a
     /// print; the end of a bar fed by trades, ahead of its closing calculation; behind a closing calculation.
-    /// It has its turn beside the newest order that waits when the account sends it: what was sent before
-    /// that order goes first, what is sent later goes behind. Between the two it goes as between two orders
-    /// of one calculation, a buy before a sell. A margin call has a highest price then, and the close of a
-    /// limit the units that are held when it is sent. Both keep their units: what isn't held any more at the
-    /// turn opens the other side. A program that wants its account's closes never to open leaves the word off.
+    /// It has its turn behind all orders that wait when the account sends it, and ahead of those that are sent
+    /// later. If the newest of them names its batch (Request::batch), it is one of that batch, and goes among
+    /// its orders as one more of them, a buy before a sell. A margin call has a highest price then: above it
+    /// the call is refused (MatchRejectReason::InitialMargin), and the next look counts anew. The close of a
+    /// limit has the units that are held when it is sent. Both keep their units: what isn't held any
+    /// more at the turn, because an order ahead of it has closed it, opens the other side. A program that
+    /// wants its account's closes never to open leaves the word off.
     /// The close of a limit takes the place of a margin call that waits, and while it waits itself the account
-    /// sends nothing else. That of the lost days stands beside either of them. Off: each trades at the price
-    /// of the look that finds it.
+    /// sends nothing else. In a run fed by single trades a call from the start of a trail that the trade comes
+    /// past goes first all the same, if the limit is only reached at a later start. The close of the lost days
+    /// stands beside either of them. Off: each trades at the price of the look that finds it.
     bool account_closes_wait = false;
     /// On: a margin call comes also where no price ends the money, as for a long that covers its
     /// whole worth and owes a fee. Off: there is none in such a position.
@@ -522,8 +525,8 @@ struct IntrabarPath {
     };
     /// A RETAINED finer feed: the host's own lower-timeframe bars, the literal they
     /// are at, and the sampling policy over them. It is the only alternative that has
-    /// sub-bars of its own, so it is what makes on_native_sub_bar reachable, and,
-    /// matched as ContinuousSegments, it is what gives the margin model a delivered
+    /// sub-bars of its own, so it is what makes on_native_sub_bar reachable, and
+    /// it is what gives the margin model a delivered
     /// sample to re-evaluate at instead of a whole-bar waypoint.
     /// Each bar is walked by its own four turning points. One that traded nothing
     /// at one price (volume 0) is one point, walked once, unless the run sets
@@ -958,7 +961,7 @@ struct NativeRunSpec {
     /// earlier: it then comes with the first input of the next session. False: the
     /// instrument's type decides. The bar waits for forex, cfd and crypto, and comes
     /// with the day's last input for every other type and for none, unless
-    /// series_on_chart_grid lets it wait. A day listed with an earlier close ends the
+    /// series_on_chart_grid or the hours let it wait. A day listed with an earlier close ends the
     /// bar there either way, and where the close of a bar lies is for
     /// series_on_chart_grid alone to say. On that grid a run over history ends a bar
     /// that waits with the chart's bar that reaches the close, also when the last

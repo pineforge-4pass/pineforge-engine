@@ -479,6 +479,14 @@ void PineScheduler::run_begin(PineStrategyHost& host) {
         const auto& rows = retained_.bars;
         internal::EarlyOpenings shown;
         internal::TradingCalendarScope::name_shown_dates(host.syminfo_, rows.data(), rows.size(), shown);
+        // Hours that name no days leave it to the exchange's daily bars to show a date that they leave out.
+        const auto& hours = host.calendar_hours();
+        for (const auto& feed : host.native_security_feeds_) {
+            if (!hours || hours->declared_days()
+                || internal::native_feed_period(feed.tf) != internal::daily_feed_period) continue;
+            const auto dates = host.left_out_dates({feed.bars.data(), feed.bars.size()}, &rows);
+            if (!dates.empty()) shown.dated = detail::with_dates(shown.dated ? *shown.dated : host.syminfo_, dates);
+        }
         detail::run_consumer(host).join_nights(shown.dated ? *shown.dated : host.syminfo_, rows.data(), rows.size());
     }
     const auto chart_periods = count_chart_dates(host, first_ms);

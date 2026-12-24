@@ -805,7 +805,7 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid,
             basis_.fees += added.charge;
             basis_.charged += std::abs(added.charge);
         }
-        if (looks && after_lot) after_lot({closed_equity(), book.fees + added.charge, book.open});
+        if (looks && after_lot) after_lot({{closed_equity(), book.fees + added.charge, book.open}, fee == 0});
     };
     // The first empty lot that still stands, and the place behind the last one.
     std::size_t spent = lots.size(), behind = 0;
@@ -867,7 +867,7 @@ Due Account::book_lots(const Booked& lot, Steps waiting, const SizeStep& grid,
         if (by_lot) state_.fees.reset();
         else state_.fees = left;
         // Posting the slice changes settled equity, not the surviving lots.
-        if (looks && after_lot) after_lot({closed_equity(), book.fees, book.open});
+        if (looks && after_lot) after_lot({{closed_equity(), book.fees, book.open}, false});
     };
     spend(close, open);
     if constexpr (posted) settle.add_up();

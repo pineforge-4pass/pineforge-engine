@@ -5571,6 +5571,26 @@ def _add_cache_diagnostics(lib, state, diagnostics):
         diagnostics["allocation_bypass_count"] = bypasses.value
 
 
+# The warnings that a day or its hours are wrong or were not told. The screen has them, too, in the
+# engine's own words (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
+_DAY_WARNINGS = frozenset((
+    "bars_on_unnamed_day", "bars_outside_named_hours", "days_stamped_at_a_close",
+    "other_symbol_beside_unlisted_day", "weekday_without_bars_counted"))
+
+
+def _say_day_warnings(warnings):
+    for warning in warnings:
+        code, args = warning["code"], warning["args"]
+        if code not in _DAY_WARNINGS or not isinstance(args.get("hint"), str):
+            continue
+        facts = ", ".join(
+            f"{name}: {json.dumps(value)[1:-1] if isinstance(value, str) else value}"
+            for name, value in args.items() if name != "hint" and type(value) in (str, int))
+        with suppress(OSError, ValueError):  # a closed screen does not end the run
+            sys.stderr.write(f"warning: {code}: {args['hint']}" + (f" ({facts})" if facts else "") + "\n")
+            sys.stderr.flush()
+
+
 def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     # Read after report assembly, while the strategy still owns the text.
     # Warnings belong only to diagnostics, outside sink records and fingerprints.
@@ -5588,6 +5608,7 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     warnings = _engine_warnings(lib, state, new_column)
     if warnings:
         diagnostics["warnings"] = warnings
+        _say_day_warnings(warnings)
 
 
 def _add_notes(diagnostics, bars, count):

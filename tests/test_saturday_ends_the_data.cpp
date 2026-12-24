@@ -15,8 +15,11 @@
 // where a run's rows end with that close, its last chart bar is calculated as on a Friday, and a requested day
 // shows the Saturday on it: over history, and in a live run, whose bar comes once, at that close. "If its rows
 // end earlier, the bar of that day waits for a row of a later date." A live row behind the close is refused, as
-// on any other day, and a trade there only tells the time. The dates, the hours and the prices are made up: a
-// row trades at its number.
+// on any other day, and a trade there only tells the time. With a night apart from the day the Saturday goes on
+// into Monday's day (docs/pages/mtf.md): recorded on TradingView, one daily bar runs from Friday's evening to
+// Monday's close. So no day is over with its rows there. The dates, the hours and the prices are made up: a
+// row trades at its number. So are the rows by day of a Saturday behind such a night: within the day
+// TradingView has no bar there, and Monday's date is the only one that fits those on both sides.
 
 namespace {
 using namespace pineforge;
@@ -37,6 +40,7 @@ struct Market {
     std::string chart;
     int width;                               // minutes of a chart bar, or 0 for a day
     bool live;                               // hours that name their days take no live row on the Saturday
+    bool goes_on = false;                    // the Saturday goes on into Monday's day
 };
 
 // A chart bar: when it opens, its last row, and what the requested days show on it.
@@ -55,7 +59,7 @@ Tape tape_of(const Market& market, bool whole) {
     Tape tape;
     double day = none;  // the last row of the newest day that is over
     for (int date = thursday; date <= saturday; ++date) {
-        const bool cut = date == saturday && !whole;
+        const bool cut = date == saturday && !whole, over = !cut && !(date == saturday && market.goes_on);
         if (date == saturday) tape.before = tape.rows.size();
         const int last = market.parts.back().second - market.step;
         std::vector<Line> lines;
@@ -70,7 +74,7 @@ Tape tape_of(const Market& market, bool whole) {
                 if (lines.empty() || lines.back().opens != opens) lines.push_back({opens, none, day, day});
                 lines.back().close = price;
             }
-        if (!cut) lines.back().written = lines.back().made = day = price;
+        if (over) lines.back().written = lines.back().made = day = price;
         else if (!market.width) lines.pop_back();
         tape.lines.insert(tape.lines.end(), lines.begin(), lines.end());
     }
@@ -198,8 +202,9 @@ int main() {
         {"0900-1130,1230-1500", {{540, 690}, {750, 900}}, 30, "1D", 0, true},
         {"1700-1600", {{-420, 960}}, 60, "1D", 0, true},
         {"1700-1600:23456", {{-420, 960}}, 60, "1D", 0, false},
-        // Friday's evening is the Saturday's here, and its day part ends it.
-        {"1500-0500,0845-1345", {{-540, 300}, {525, 825}}, 15, "1D", 0, false},
+        // expectation corrected: a bar that ends with the Saturday's day part -> no bar yet, because one bar from
+        // Friday's evening to Monday's close is recorded.
+        {"1500-0500,0845-1345", {{-540, 300}, {525, 825}}, 15, "1D", 0, false, true},
     };
     bool ok = true;
     for (const auto& market : markets)

@@ -58,7 +58,7 @@ PF_SAVED_NOT(order_machine::Openings, since, "only the link of a program writes 
 PF_SAVED(order_machine::Scope, id, set, closed_by, complete, bound);
 PF_SAVED(order_machine::Leg, kind, level, from_opening, offset, client_terms);
 PF_SAVED(order_machine::Cover, terms, scope, wish, legs, waiting, number);
-PF_SAVED(order_machine::TrailState, price, distance, start, offset, best, place, halt);
+PF_SAVED(order_machine::TrailState, price, distance, start, offset, best, place, halt, zero);
 PF_SAVED(order_machine::Grant, level, units, client_terms, limit);
 PF_SAVED(order_machine::Working, kind, level, leg, place, steps, reservation, last_call, client_terms,
          first_leg, entry);
@@ -69,7 +69,7 @@ PF_SAVED_NOT(order_machine::Lot, due, "the first look behind a load asks every l
 PF_SAVED(order_machine::BookLot, id, steps, lot, below);
 PF_SAVED(order_machine::Order::Target, kind_, scope_);
 PF_SAVED(order_machine::Order, terms, side, steps, price, close, place, armed, margin, team, first_leg, no_side,
-         lowered, sent, seed, joined);
+         lowered, sent, seed, joined, spare);
 PF_SAVED_NOT(order_machine::Order, start_ahead, "only the trail of a program has it, and no run with one is saved");
 PF_SAVED_NOT(order_machine::Order, looked, "only spares a look for its group");
 PF_SAVED_NOT(order_machine::Order, began, "the run of a script never reads it, and none of a program is saved");
@@ -114,7 +114,8 @@ PF_SAVED(order_machine::Machine::Way, to, falls, halted, crossed, level);
 PF_SAVED_NONE(order_machine::Machine::Way, "only the run of a program has them, and none of these is saved", start,
               woken);
 PF_SAVED(order_machine::Machine::Common, row, lot, count);
-PF_SAVED(order_machine::Machine, before_calculation_, newest_call, way, common_, names_, members_);
+PF_SAVED(order_machine::Machine::Earlier, order, until, corrected);
+PF_SAVED(order_machine::Machine, before_calculation_, newest_call, way, common_, names_, members_, earlier_);
 PF_SAVED_BY_HAND(order_machine::Machine, match_, output_, book_revision_, pushes_, state_);
 PF_SAVED_NOT(order_machine::Machine, market_, "a rule of the run; the unit of its sizes is saved ahead of the book");
 PF_SAVED_NOT(order_machine::Machine, marked_, "the last answers, kept to spare a question");
@@ -432,12 +433,13 @@ template<>
 struct Kind<order_machine::Machine> {
     using Machine = order_machine::Machine;
     static void write(Writer& out, const Machine& machine) {
-        const auto [before, newest, way, common, names, members] = tie_members(machine);
+        const auto [before, newest, way, common, names, members, earlier] = tie_members(machine);
         save::write(out, machine.state());
         save::write(out, before);
         save::write(out, newest);
         save::write(out, way);
         save::write(out, common);
+        save::write(out, earlier);
         // The members of a group follow from the orders and the exits. Beside them
         // stands whether the group of an order has the name of its call for sure: as
         // long as it does, a new price leaves the order's place in the group.
@@ -451,11 +453,12 @@ struct Kind<order_machine::Machine> {
         auto state = machine.state(); // its tables lie in the pools of this run
         save::read(in, state);
         machine.restore(std::move(state));
-        const auto [before, newest, way, common, names, members] = tie_members(machine);
+        const auto [before, newest, way, common, names, members, earlier] = tie_members(machine);
         save::read(in, before);
         save::read(in, newest);
         save::read(in, way);
         save::read(in, common);
+        save::read(in, earlier);
         for (const auto& order : machine.orders())
             if (order.team && in.number<bool>()) {
                 const auto member = members.find({order.team, order.joined});

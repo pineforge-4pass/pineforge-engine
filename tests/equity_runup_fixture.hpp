@@ -14,7 +14,8 @@ using namespace pineforge;
 enum class Example {
     Recovery, High, StopFirst, HighFirst, Together, Limit,
     OpenGain, IntrabarDip, LowGuard, PeakGuard, ChargedHalt, ChargedCrossing, ClosedLoss,
-    WaitingSale, LowerLow, HigherPeak, SellWinner, SellLoser, Slipped, SharedFee
+    WaitingSale, LowerLow, HigherPeak, SellWinner, SellLoser, Slipped, SharedFee,
+    AddedToLoss, ChargedAddedToLoss
 };
 constexpr std::int64_t start = 1704067200000LL;
 constexpr std::int64_t minute = 60000;
@@ -50,7 +51,8 @@ struct Strategy final : source::PineStrategyHost {
         config.initial_capital = 1000;
         config.pyramiding = 2;
         if (which == Example::ChargedHalt || which == Example::ChargedCrossing
-            || which == Example::WaitingSale || which == Example::SharedFee) {
+            || which == Example::WaitingSale || which == Example::SharedFee
+            || which == Example::ChargedAddedToLoss) {
             config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
             config.commission_value = which == Example::SharedFee ? 2 : 1;
         }
@@ -113,6 +115,13 @@ struct Strategy final : source::PineStrategyHost {
         case Example::SharedFee:
             if (i == 1) strategy_entry("b", tape.buy, missing, missing, 3);
             if (i == 2) strategy_close_all();
+            break;
+        case Example::AddedToLoss:
+        case Example::ChargedAddedToLoss:
+            if (i == 1) strategy_entry("b", tape.buy);
+            if (i == 2) strategy_close("a");
+            if (i == 3) strategy_entry("c", tape.buy);
+            if (i == 4) strategy_close_all();
             break;
         case Example::Limit:
         case Example::ChargedCrossing:
@@ -194,6 +203,13 @@ struct Strategy final : source::PineStrategyHost {
             tape.flat(93);
             tape.flat(93);
             break;
+        case Example::AddedToLoss:
+        case Example::ChargedAddedToLoss:
+            tape.flat(90);
+            tape.flat(95);
+            tape.flat(85);
+            tape.flat(97);
+            break;
         }
         run(tape.rows.data(), static_cast<int>(tape.rows.size()));
         require(last_error().empty());
@@ -201,7 +217,8 @@ struct Strategy final : source::PineStrategyHost {
         const bool two = second_first || example == Example::Together || example == Example::LowGuard
             || example == Example::PeakGuard || example == Example::LowerLow || example == Example::HigherPeak
             || example == Example::SharedFee;
-        require(closed_trade_count() == (two ? 2u : 1u));
+        const bool three = example == Example::AddedToLoss || example == Example::ChargedAddedToLoss;
+        require(closed_trade_count() == (three ? 3u : two ? 2u : 1u));
         if (second_first) require(get_trade(0).entry_id == "b" && get_trade(1).entry_id == "a");
         if (example == Example::Slipped)
             require(get_trade(0).entry_price == tape.price(101) && get_trade(0).exit_price == tape.price(102));

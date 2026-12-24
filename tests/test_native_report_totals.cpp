@@ -14,6 +14,7 @@ using namespace r4_test;
 struct Totals {
     int rows, counted;
     double net, all_net, commission, open_profit, all_loss;
+    double side, other; // the fees with the longs and with the shorts, the side held first
 };
 
 // One price a bar, as points in the position's favour, counted from 100.
@@ -45,7 +46,9 @@ Totals totals(int way, const std::vector<double>& points, double fee, bool with_
     host.fill_report(&report);
     const Totals out{report.total_trades, report.metrics.all.num_trades, report.net_profit,
                      report.metrics.all.net_profit, report.metrics.all.commission_paid,
-                     report.metrics.equity.open_pl, report.metrics.all.gross_loss};
+                     report.metrics.equity.open_pl, report.metrics.all.gross_loss,
+                     (way > 0 ? report.metrics.longs : report.metrics.shorts).commission_paid,
+                     (way > 0 ? report.metrics.shorts : report.metrics.longs).commission_paid};
     BacktestEngine::free_report(&report);
     return out;
 }
@@ -55,6 +58,9 @@ void expect(const Totals& got, int count, double net, double commission, double 
     near(got.net, net);
     near(got.all_net, net);
     near(got.commission, commission);
+    // A program holds units of one side, so every fee is on that side, paid or still open.
+    near(got.side, commission);
+    near(got.other, 0);
     near(got.open_profit, open_profit);
 }
 

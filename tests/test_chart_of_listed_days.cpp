@@ -236,8 +236,6 @@ int main() {
         for (const Stamped stamped : {Stamped::opening, Stamped::midnight, Stamped::utc_midnight, Stamped::close,
                                       Stamped::close_before}) {
             if (stamped == Stamped::utc_midnight && !hours.behind) continue;
-            // With a night apart from the day such a stamp of a Monday, on the Sunday, lies inside its own day.
-            if (stamped == Stamped::close_before && std::string(hours.session).find(',') != std::string::npos) continue;
             ok &= check(hours, stamped, Told::nothing, false, false);
             ok &= check(hours, stamped, Told::by_entry, false, false);
             for (const Told told : {Told::nothing, Told::by_list, Told::by_both})

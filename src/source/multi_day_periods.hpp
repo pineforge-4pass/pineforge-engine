@@ -13,12 +13,18 @@
 // every day. A break within the day does not change a declared day mask.
 // A daily bar that is stamped when its day has ended counts for the next date.
 // It shows trading on its own one alone: Friday's makes no Saturday count.
+// A date that trades behind its hours alone, such as the evening of a holiday,
+// is none of several days, listed as off or not. Where its bars count, they are
+// of the next one that trades. A list of all trading days can name it as a date.
+// The date with which the bars begin counts all the same, unless the run was told
+// that it is off: the bars don't tell what traded before its evening.
 //
 // Where the bars end the days, count the feeds' dates in their range, but none
 // that has only a night apart from its day: that one opens the next date with
-// bars by day. Where a list or the hours do, a scheduled date needs no bar. A
-// list of all trading days counts from its first day to its last one, in one
-// count with the hours before it and behind it.
+// bars by day. If the feeds begin with such a night, their range begins with the
+// date that the hours have for it. Where a list or the hours do, a scheduled date
+// needs no bar. A list of all trading days counts from its first day to its last
+// one, in one count with the hours before it and behind it.
 // The first period is the one of the first held date. Bars outside the hours
 // hold no date. Where the feeds begin with one, the periods begin with the last
 // one of the year before.
@@ -116,6 +122,9 @@ struct MultiDayFeeds {
     /// the next date, so the periods begin with the one that holds the first bar's own day. On the list of all
     /// trading days that can be one which the hours file under the next date, such as a Saturday.
     bool from_own_day = false;
+    /// The run was told that the date with which the bars begin is off (begin_on_one_of). If it trades in its evening
+    /// alone, the list has lost it by now (TradingCalendarScope::drop_traded_evenings).
+    bool begins_on_day_off = false;
     /// Without bars: the scheduled periods, beginning with the last one of the
     /// year before this instant's.
     std::optional<std::int64_t> scheduled_from;
@@ -123,6 +132,16 @@ struct MultiDayFeeds {
     /// The days of a chart of single days. Nothing is counted then.
     std::shared_ptr<TimeframeAggregator::PeriodSource> by_hours;
 };
+
+/// Whether the bars begin on one of the days off, which are written as yyyymmdd.
+template<class Dates>
+bool begin_on_one_of(const Dates& off, const MultiDayFeeds& feeds) {
+    if (feeds.n_chart <= 0 && !feeds.n_aux) return false;
+    auto first = feeds.n_chart > 0 ? feeds.chart[0].timestamp : feeds.aux[0];
+    if (feeds.n_aux) first = std::min(first, feeds.aux[0]);
+    const auto date = native_calendar::native_civil_date(session_close_date(first + 1, feeds.tz));
+    return std::find(off.begin(), off.end(), date.year * 10000 + date.month * 100 + date.day) != off.end();
+}
 
 /// The weekdays between the first and the last day with bars that a plan counts by the hours,
 /// although no bar came on them.
@@ -223,6 +242,7 @@ struct Params {
     bool every_day = false;
     bool daily_chart = false;
     bool session_opens = false;
+    bool begins_on_day_off = false;
     const LiveDays* live = nullptr;
     const Bar* chart = nullptr;
     std::size_t n_chart = 0;
@@ -254,10 +274,22 @@ struct Params {
     const std::string& hours() const {
         return use_session ? schedule().literal() : session;
     }
+    // Where the bars of either feed begin, if several days are counted. Only a date that opens behind that can have
+    // an evening alone: nothing tells what traded before the first bar. But a day off that the run was told is off.
+    std::optional<std::int64_t> several_from() const {
+        if (days < 2 || !(n_chart || n_aux)) return std::nullopt;
+        if (begins_on_day_off) return std::numeric_limits<std::int64_t>::min();
+        if (!n_chart || !n_aux) return n_chart ? chart[0].timestamp : aux[0];
+        return std::min(chart[0].timestamp, aux[0]);
+    }
     std::int64_t first = 0;       // the first and last session day any feed holds
     std::int64_t last = 0;
     std::optional<std::int64_t> own_day;  // the day of the first bar's stamp, where a chart begins with it
     std::int64_t begins() const { return own_day ? std::min(first, *own_day) : first; }
+    // The date that the hours have for the night with which the bars begin. It can open the first day behind days off
+    // that nobody lists (FeedWalk::join_night). The bars tell of these days, too.
+    std::optional<std::int64_t> night_of;
+    std::int64_t told_from() const { return night_of ? std::min(first, *night_of) : first; }
     std::int64_t begin = 0;       // the first period is the last one that opens by this day
     std::int64_t first_year = 0;  // the year of that day
     std::int64_t last_year = 0;   // the year after the last held day's, the last one planned
@@ -294,28 +326,40 @@ inline HeldDay shown_day(const HeldDay& day, const std::string& zone, const std:
 // Read the first bar of each session, whether it came with the feed or
 // arrived later. A daily chart supplies its own stamp on every bar. With
 // `session_opens` its date is the one of the session that the stamp stands for.
+// An evening that trades alone is a date by itself, but none of several days:
+// a chart with a bar for it has it with the next date that trades. For these
+// it takes where the bars begin (Params::several_from).
 class SessionReader {
 public:
     bool read(std::int64_t stamp, bool own_open, const native_calendar::SessionCalendar& calendar,
-              const std::string& zone, const std::string& hours, HeldDay& out, bool session_opens = false) {
+              const std::string& zone, const std::string& hours, HeldDay& out, bool session_opens = false,
+              std::optional<std::int64_t> several_from = std::nullopt) {
+        using Scope = internal::TradingCalendarScope;
         const auto ts = own_open && session_opens ? daily_instant(stamp, zone, calendar) : stamp;
         if (!own_open && origin_ <= ts && ts < next_origin_) return false;
-        if (!own_open && !internal::TradingCalendarScope::holds_chart_open(
-                ts, zone, calendar.literal())) return false;
+        const auto filed = Scope::corrected_day(ts, zone, calendar.literal());
+        bool evening = several_from && !own_open && Scope::evening_until(ts, zone, calendar.literal(), true);
+        if (evening) {
+            // A date that the hours leave out doesn't trade by day, wherever the bars begin.
+            const auto date = session_close_date(ts + 1, zone);
+            evening = *several_from < wall_minute_ms(date * 1440 + calendar.origin_minutes(), zone)
+                || !includes_date(calendar.on_day(date).trading_days(), date);
+        }
+        if (!own_open && !(evening && Scope::on_chart_of_days())
+            && !Scope::holds_chart_open(ts, zone, calendar.literal())) return false;
         if (calendar.dated()) {
             // The scheduled cycle can span the whole weekend. A bar in
             // unlisted hours has its own date and opening inside that gap.
-            if (const auto own = native_calendar::day_at_hand(calendar, ts);
-                own && !internal::TradingCalendarScope::corrected_day(ts, zone, calendar.literal())) {
+            if (const auto own = native_calendar::day_at_hand(calendar, ts); own && !filed) {
                 origin_ = wall_minute_ms(own->opens, calendar.timezone());
                 next_origin_ = wall_minute_ms(own->closes, calendar.timezone());
                 out = {own->date, own_open ? stamp : origin_};
                 return true;
             }
         }
-        const auto day = native_calendar::session_day_at(
-            calendar, own_open ? session_covered_instant_ms(ts, zone, hours)
-                               : internal::TradingCalendarScope::counted_at(ts, zone, hours));
+        const auto counts = own_open || evening ? session_covered_instant_ms(ts, zone, hours)
+                                                : Scope::counted_at(ts, zone, hours);
+        const auto day = native_calendar::session_day_at(calendar, counts);
         if (!day) return false;
         origin_ = day->origin_ms;
         next_origin_ = calendar.dated() && !day->spans.empty()
@@ -324,11 +368,14 @@ public:
         out.value = own_open ? stamp : session_period_open_ms(ts, zone, calendar.literal(), CalendarPeriod::DAY);
         // Behind a night the usual hours file a date that they leave out, such as a Saturday, under the
         // next one. With hours of its own it is a date by itself, and the next one begins behind it.
-        if (const auto own = internal::TradingCalendarScope::corrected_day(ts, zone, calendar.literal());
-            own && !own->carried && own->date < out.ordinal) {
-            out.ordinal = own->date;
-            next_origin_ = own->bounds.close;
+        if (filed && !filed->carried && filed->date < out.ordinal) {
+            out.ordinal = filed->date;
+            next_origin_ = filed->bounds.close;
         }
+        // The date behind such an evening can be off, too.
+        if (evening)
+            if (const auto later = Scope::corrected_day(counts, zone, calendar.literal()); later && later->carried)
+                out.ordinal = later->date;
         return true;
     }
 
@@ -355,7 +402,7 @@ public:
 private:
     bool read(SessionReader& reader, std::size_t at, HeldDay& out) const {
         return reader.read(bars_[at], own_open_, params_->schedule(), params_->zone(), params_->hours(), out,
-                           params_->session_opens);
+                           params_->session_opens, params_->several_from());
     }
 
     // When the day part of a date opens behind its night. None on hours without a night apart from the day.
@@ -450,6 +497,10 @@ public:
 
     bool next(HeldDay& out) {
         if (!chart_.live && !aux_.live) return false;
+        // Where both feeds open a day at the same time it is one. A daily bar is dated by its stamp alone, and the
+        // finer rows can show that a night which opens there counts for a later date (join_night).
+        if (chart_.live && aux_.live && chart_.head.value == aux_.head.value)
+            chart_.head.ordinal = aux_.head.ordinal = std::max(chart_.head.ordinal, aux_.head.ordinal);
         auto& first = !chart_.live || (aux_.live && aux_.head.ordinal < chart_.head.ordinal)
             ? aux_ : chart_;
         out = first.head;
@@ -736,7 +787,31 @@ private:
             active_ = &part;
             mask_ = part.trading_days();
         }
-        return includes_date(mask_, date) || (allows_extra_date(part, mask_) && traded(date, held, stamp));
+        if (includes_date(mask_, date)) return held || !evening_alone(date);
+        return allows_extra_date(part, mask_) && traded(date, held, stamp);
+    }
+
+    // Whether a date without a bar in its hours has some behind them, such as the evening of a holiday. The run can
+    // have been told that it is off: "D" has a bar for that evening all the same.
+    bool evening_alone(std::int64_t date) const {
+        const Params& p = *params_;
+        const auto& calendar = p.schedule();
+        const auto from = p.several_from();
+        if (!from || calendar.all_day() || !native_calendar::within_one_date(calendar)) return false;
+        const auto midnight = wall_minute_ms((date + 1) * 1440, p.zone());
+        const auto day = native_calendar::session_day_at(calendar, midnight - 1);
+        if (!day || day->spans.empty() || day->origin_ms <= *from) return false;
+        const auto shows = [&](const FeedTimes& bars, std::size_t count) {
+            // The first bar from the opening of the date on.
+            std::size_t at = 0;
+            for (auto end = count; at < end;) {
+                const auto middle = at + (end - at) / 2;
+                if (bars[middle] < day->origin_ms) at = middle + 1;
+                else end = middle;
+            }
+            return at < count && day->spans.back().second <= bars[at] && bars[at] < midnight;
+        };
+        return (!p.daily_chart && shows(p.chart, p.n_chart)) || shows(p.aux, p.n_aux);
     }
 
     // The opens of every year from the first held day's on: the year's trading
@@ -763,7 +838,7 @@ private:
             std::optional<std::int64_t> listed;
             if (on_list(d, listed)) {
                 trading = listed.has_value();
-            } else if (p.exchange_calendar && d >= p.first && d <= p.last) {
+            } else if (p.exchange_calendar && d >= p.told_from() && d <= p.last) {
                 trading = is_held;
             } else {
                 trading = scheduled(d, is_held, value);
@@ -1179,6 +1254,7 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     params->every_day = detail::covers_every_day(calendar);
     params->daily_chart = feeds.daily_chart;
     params->session_opens = feeds.daily_chart && feeds.session_opens;
+    params->begins_on_day_off = feeds.begins_on_day_off;
     params->live = feeds.live;
     params->chart = feeds.chart;
     params->n_chart = feeds.n_chart > 0 ? static_cast<std::size_t>(feeds.n_chart) : 0;
@@ -1204,7 +1280,13 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
         detail::HeldDays held(*params);
         detail::HeldDay day;
         while (held.next(day)) {
-            if (!holds) params->first = day.ordinal;
+            if (!holds) {
+                params->first = day.ordinal;
+                const bool night = !params->daily_chart && !calendar.dated()
+                    && native_calendar::splits_overnight(calendar);
+                const auto by_hours = night ? native_calendar::session_day_at(calendar, day.value) : std::nullopt;
+                if (by_hours) params->night_of = by_hours->ordinal;
+            }
             params->last = day.ordinal;
             holds = true;
         }

@@ -152,9 +152,15 @@ private:
 
 class Transaction {
 public:
+    // The way back is compiled before the way in. Once memory has run out it could not be any more:
+    // the transaction would stay open, and the connection's next writer would fail at BEGIN.
     explicit Transaction(Queries db, std::function<void()> admission = {})
-        : db_(db), admission_(std::move(admission)) { Statement(db_, "BEGIN IMMEDIATE").done(); }
-    ~Transaction() { if (!committed_) sqlite3_exec(db_.db, "ROLLBACK", nullptr, nullptr, nullptr); }
+        : db_(db), admission_(std::move(admission)), back_(db, "ROLLBACK") {
+        Statement(db_, "BEGIN IMMEDIATE").done();
+    }
+    ~Transaction() {
+        if (!committed_) try { back_.done(); } catch (...) {} // SQLite can have gone back by itself.
+    }
     void commit() {
         if (admission_) admission_();
         Statement(db_, "COMMIT").done();
@@ -163,6 +169,7 @@ public:
 private:
     Queries db_;
     std::function<void()> admission_;
+    Statement back_;
     bool committed_ = false;
 };
 
