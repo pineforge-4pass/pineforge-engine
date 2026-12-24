@@ -44,7 +44,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: pineforge-4pass/pineforge-codegen-oss
-          ref: 2384dcb6e12e711aea377df94a55523973c17648
+          ref: 5eaf3f385517b3dfcd582b7cd7973e428e5ab8af
           path: codegen
           persist-credentials: false
 
@@ -133,7 +133,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: pineforge-4pass/pineforge-codegen-oss
-          ref: 2384dcb6e12e711aea377df94a55523973c17648
+          ref: 5eaf3f385517b3dfcd582b7cd7973e428e5ab8af
           path: codegen
           persist-credentials: false
 
