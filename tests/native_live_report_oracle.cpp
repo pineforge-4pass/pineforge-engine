@@ -6,6 +6,7 @@
 #include <iostream>
 #include <iomanip>
 #include <iterator>
+#include <optional>
 #include <sstream>
 
 using namespace pineforge::live;
@@ -93,11 +94,14 @@ int main(int argc, char** argv) {
             for (const auto& setting : config.at("syminfo").items) {
                 const auto key = setting.items.at(0).text();
                 const auto value = setting.items.at(1).text();
-                if (key == "type" || key == "currency" || key == "basecurrency" ||
-                    key == "description" || key == "volumetype") set_string(state, key.c_str(), value.c_str());
-                else if (key == "mintick") set_tick(state, parse_json(value).real());
-                else if (key == "pointvalue") set_point(state, parse_json(value).real());
-                else set_metadata(state, key.c_str(), parse_json(value).real());
+                std::optional<double> number;
+                try {
+                    if (!pineforge::detail::symbol_text(key).first) number = parse_json(value).real();
+                } catch (const std::exception&) {}
+                if (!number) set_string(state, key.c_str(), value.c_str());
+                else if (key == "mintick") set_tick(state, *number);
+                else if (key == "pointvalue") set_point(state, *number);
+                else set_metadata(state, key.c_str(), *number);
             }
         }
         if (retain(state)) throw std::runtime_error("oracle event retention failed");

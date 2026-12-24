@@ -1186,8 +1186,8 @@ void compare_pine_selected(Directory& directory, const char* name, bool open,
     for (int i = 0; i < extra_bars; ++i)
         bars.push_back({104.5, 104.5, 104.5, 104.5, 1.0, kT + (5LL + i) * kMinute});
     if (quote) {
-        // Match the real terminal-quote eligibility: a magnified 15-minute
-        // script over 61 one-minute inputs, as test_report_terminal_quote.
+        // The run of test_report_terminal_quote: a magnified 15-minute script
+        // over 61 one-minute inputs.
         bars.clear();
         for (int i = 0; i <= 60; ++i) {
             const double price = 100.0 + i * 0.125;

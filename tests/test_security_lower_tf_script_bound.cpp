@@ -71,6 +71,41 @@ void test_req_above_script_rejected() {
     std::cout << "test_req_above_script_rejected passed.\n";
 }
 
+// Recorded on TradingView, where a request can ask for na instead of an error: the unit
+// decides before the count, however long the two last. The chart's own timeframe fits.
+void test_unit_decides_before_count() {
+    struct Chart : LtfBoundHarness {
+        Chart() : LtfBoundHarness("1") {}
+        bool takes(const char* chart, const char* requested) {
+            script_tf_ = chart;
+            return lower_timeframe_fits(requested);
+        }
+    } host;
+    const struct { const char* chart; const char* requested; bool fits; } rows[] = {
+        {"60", "240", false}, {"60", "1D", false}, {"60", "60", true},
+        {"1440", "1D", false}, {"1440", "1440", true},
+        {"1D", "2D", false}, {"1D", "1440", true}, {"1D", "720", true},
+        {"10D", "1W", false}, {"10D", "1M", false}, {"10D", "10D", true},
+        {"40D", "1W", false}, {"40D", "1M", false},
+        {"1W", "2W", false}, {"1W", "14D", true}, {"1W", "1D", true},
+        {"6W", "1M", false}, {"6W", "40D", true},
+        {"1M", "40D", true}, {"1M", "1M", true},
+    };
+    for (const auto& row : rows) {
+        if (host.takes(row.chart, row.requested) == row.fits) continue;
+        std::cerr << row.requested << " on a chart of " << row.chart << " must be "
+                  << (row.fits ? "an array\n" : "na\n");
+        assert(false);
+    }
+    // A run stops for a larger unit. It also stops for a smaller one that lasts longer than
+    // the chart bar, because the rows of that bar don't give it.
+    LtfBoundHarness week("1W"), fortnight("14D");
+    expect_contains(run_with(week, "15", "10D"), "must be finer than script timeframe '10D'",
+                    "test_unit_decides_before_count");
+    expect_contains(run_with(fortnight, "15", "1W"), "must be finer than script timeframe '1W'",
+                    "test_unit_decides_before_count");
+}
+
 // Recorded on TradingView: a five-minute chart gives one five-minute
 // child and refuses a ten-minute request.
 // The chart timeframe is an inclusive limit, so a matching request yields one child per bar.
@@ -123,6 +158,7 @@ void test_req_equals_input_passthrough_accept() {
 
 int main() {
     test_req_above_script_rejected();
+    test_unit_decides_before_count();
     test_chart_duration_is_inclusive();
     test_req_non_divisor_with_missing_input();
     test_req_divisor_of_script_accept();

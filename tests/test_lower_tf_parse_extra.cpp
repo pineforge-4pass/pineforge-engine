@@ -8,7 +8,6 @@
 //
 //   is_fixed_intraday_minute_tf():
 //     - empty string                       -> false   (src lines 18-20)
-//     - bare "S" / "s" (suffix, no digits) -> false   (src lines 29-31)
 //     - non-digit chars before the suffix  -> false   (src loop, 33-37)
 //   supports_lower_tf_emulation():
 //     - either operand not a fixed TF      -> false   (src 46-48)
@@ -57,10 +56,6 @@ int main() {
     // Empty string is not a fixed intraday TF.
     CHECK(!is_fixed_intraday_minute_tf(""));
 
-    // Bare "S"/"s": a seconds suffix with no leading digits is rejected.
-    CHECK(!is_fixed_intraday_minute_tf("S"));
-    CHECK(!is_fixed_intraday_minute_tf("s"));
-
     // Non-digit characters before a (possible) suffix are rejected.
     CHECK(!is_fixed_intraday_minute_tf("S5"));   // suffix-looking char up front
     CHECK(!is_fixed_intraday_minute_tf("5X"));   // unknown trailing letter
@@ -75,6 +70,10 @@ int main() {
     CHECK(is_fixed_intraday_minute_tf("15"));
     CHECK(is_fixed_intraday_minute_tf("30S"));
     CHECK(is_fixed_intraday_minute_tf("45s"));
+    // expectation corrected: false -> true, because a letter without a number means one of
+    // its unit (Pine's manual, "Timeframe string specifications": "S" is "1S").
+    CHECK(is_fixed_intraday_minute_tf("S"));
+    CHECK(is_fixed_intraday_minute_tf("s"));
 
     // ── supports_lower_tf_emulation early-return paths ───────────────────────
 
@@ -82,7 +81,7 @@ int main() {
     int secs  = 7;
 
     // Malformed input TF -> false, out-params untouched.
-    CHECK(!supports_lower_tf_emulation("S", "1", &ratio, &secs));
+    CHECK(!supports_lower_tf_emulation("S5", "1", &ratio, &secs));
     CHECK(ratio == 7 && secs == 7);
 
     // Malformed requested TF -> false.

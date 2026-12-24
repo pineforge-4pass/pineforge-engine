@@ -16,7 +16,8 @@ if sys.argv[1:] == ["stdlib"]:
     sys.modules["numpy"] = None
 import run_strategy as runner
 import test_run_strategy_requests as requests
-from test_batch_csv_read import FIRST, GOOD, HEADER, MINUTE, NEXT, SECOND, START, packed
+from test_batch_csv_read import (
+    FIRST, GOOD, HEADER, MINUTE, NEXT, NO_VOLUME, SECOND, START, UNKNOWN, packed)
 
 BOTH = HEADER + GOOD + NEXT
 PIECE_ROWS = 2048  # the rows NumPy converts at once
@@ -68,6 +69,10 @@ def odd_files(work):
         path.write_bytes(content.encode())
         assert chart(path) == expected([FIRST, SECOND]), name
         assert request_bars(path) == expected([FIRST, SECOND]), name
+        assert runner._feed_timestamps(path) == [1000, 61000], name
+    for name, content in NO_VOLUME.items():
+        path.write_bytes(content.encode())
+        assert chart(path) == request_bars(path) == expected(UNKNOWN), name
         assert runner._feed_timestamps(path) == [1000, 61000], name
     path.write_bytes(("\ufeff" + BOTH).encode())
     assert request_bars(path) == expected([FIRST, SECOND]), "a mark at the start"

@@ -184,6 +184,16 @@ int main() {
         CHECK(monthly.last_error().empty());
         // 24x7 UTC: Feb 1 (31 days after Jan 1) -> Mar 1 (+28) -> Apr 1 (+31).
         CHECK(monthly.last_time == (31 + 28 + 31) * day);
+
+        // 24x7 UTC with Friday listed as a day off. Thursday 23:00 is the first
+        // of the four. Next: Saturday 00:00, 01:00, 02:00.
+        const auto thursday_last = flat_bar(100, 23 * hour);
+        HoldStrategy day_off;
+        CHECK(day_off.add_session_holiday(19700102));
+        day_off.set_realtime_tail(true, 4);
+        day_off.run(&thursday_last, 1, "60", "60");
+        CHECK(day_off.last_error().empty());
+        CHECK(day_off.last_time == 2 * day + 2 * hour);
     }
 
     // --- final-rereview.md N1/N2: aggregated (1m -> 5m) tail ---------------

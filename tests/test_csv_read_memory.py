@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The most memory a reader of a CSV of bars holds, in bytes a row.
 
-usage: test_csv_read_memory.py ROAD [pineforge-run] [strategy library]
+usage: test_csv_read_memory.py ROAD [pineforge-run-test] [strategy library]
 """
 import contextlib
 import ctypes

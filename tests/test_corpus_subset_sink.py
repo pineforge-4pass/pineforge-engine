@@ -137,7 +137,7 @@ def test_subset_defaults_to_two_passes_and_reports_exact_artifacts(
     for row in runs:
         assert row["args"] == [
             "scripts/run_strategy.py", f"corpus/validation/{row['probe']}",
-            "--so-name", "strategy.so",
+            "--so-name", "strategy.so", "--disable-trading-before-window",
         ]
         if row["phase"] == "0":
             assert row["log_before"] == STALE_LOG
@@ -227,6 +227,19 @@ def test_explicit_opt_out_keeps_the_first_pass_sink_off(tmp_path):
     assert log.read_text(encoding="utf-8") == STALE_LOG
     assert "skipped (PINEFORGE_SUBSET_SINK=0)" in result.stdout
     assert "sink-on kept sinks:" not in result.stdout
+
+
+def test_subset_names_the_finer_bars_of_each_case(tmp_path):
+    root, env, probes, _log = subset_fixture(tmp_path, count=2)
+    # The first case sets the magnifier's samples: it gets no finer bars.
+    (root / "corpus" / "validation" / probes[0] / "inputs.json").write_text(
+        '{"runtime_overrides": {"magnifier_samples": 8}}', encoding="utf-8")
+    result = run_subset(root, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    minutes = str(root / "corpus" / "data" / "ohlcv_ETH-USDT-USDT_1m.csv")
+    assert {(row["probe"], row["finer_bars"]) for row in events(root)} == {
+        (probes[0], ""), (probes[1], minutes),
+    }
 
 
 def test_skip_run_judges_existing_csvs_and_explains_the_skipped_pass(tmp_path):
@@ -379,6 +392,7 @@ def fixture_command(argv):
         "keep": os.environ.get("PINEFORGE_KEEP_REPORT_SINK", ""),
         "tmpdir": os.environ.get("TMPDIR", ""),
         "canary_log": os.environ.get("PINEFORGE_CANARY_LOG", ""),
+        "finer_bars": os.environ.get("PINEFORGE_RUN_MAGNIFIER_FEED"),
         "log_before": log.read_text(encoding="utf-8"),
     }
     (root / "events" / f"{phase}-{probe}.json").write_text(json.dumps(event), encoding="utf-8")

@@ -48,7 +48,7 @@ struct Levels {
     void give(PineExitLevels& prices) const { give_prices(prices); }
 
     template<class Output>
-    void read_definition(const order_machine::storage::Slice<Leg>& legs, double tick, Output& row) {
+    void read_definition(const order_machine::storage::Held<Leg>& legs, double tick, Output& row) {
         for (const auto& leg : legs) {
             if (read(leg, tick) && leg.kind == Price::Trail)
                 row.trail_offset = leg.offset / tick;

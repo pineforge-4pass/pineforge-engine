@@ -137,6 +137,7 @@ struct StrategyOverrides {
     int close_entries_rule = -1;
     // Negative leaves the run's cap on unfilled orders at its default.
     std::int64_t max_unfilled_orders = -1;
+    int backtest_fill_limits_assumption = -1;
 };
 
 // One installed feed of another symbol as the adapter folds it (hash_state):
@@ -1407,9 +1408,7 @@ struct PineReplayRiskConfig {
     double max_intraday_loss = 0.0;
     double max_intraday_loss_percent = 0.0;
     double max_position_size = 0.0;
-    compat::pine::CapAttachment cap_attachment = compat::pine::CapAttachment::None;
     compat::pine::CapConfiguration cap_configuration{};
-    std::uint8_t cap_declared = 0;
 };
 
 class PineExecutionAdapter;
@@ -1445,10 +1444,8 @@ public:
     };
     // Keep the legacy host's construction surface valid. A null
     // host means this compatibility carrier has no lowering authority.
-    explicit PineExecutionAdapter(
-            compat::pine::CapAttachment attachment = compat::pine::CapAttachment::None);
-    PineExecutionAdapter(NativeStrategyHost& host,
-                         compat::pine::CapAttachment attachment = compat::pine::CapAttachment::None);
+    PineExecutionAdapter();
+    PineExecutionAdapter(NativeStrategyHost& host);
 
     void bind(NativeStrategyHost& host) noexcept;
     // Override the run-owned store after bind/reset_for_run for an explicit
@@ -1552,7 +1549,6 @@ public:
     bool max_intraday_loss_is_percent() const noexcept {
         return capture_replay_risk_config().intraday_loss.amounts[1].has_value();
     }
-    void enable_intraday_cap() noexcept;
     void attach_execution_adapter() noexcept;
     // Read-only fixture observations. They expose callback coordinates
     // already owned by the adapter; no test path can mutate the native book.
@@ -2190,7 +2186,6 @@ private:
     // in flight, each with its own trailing distance; empty between bars.
     std::vector<std::pair<native_order::RequestHandle, double>> carried_trail_retunes_;
     bool stream_mode_ = false;
-    bool session_flags_per_leg_ = false;
     SourceDayLedger day_ledger_{};
     PineRiskState risk_{};
     ShortSeedPlan short_seed_{};

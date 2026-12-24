@@ -171,7 +171,8 @@ def main():
         old[old.index("--strategy") + 1] = str(old_module)
         return old
 
-    checked(old_command("old-plain.sqlite3"))
+    # A module without the export can't report its distance for limit orders: the number is given.
+    checked(old_command("old-plain.sqlite3", "--override", "backtest_fill_limits_assumption=0"))
     rejected(old_command("old-text.sqlite3", "--trade-text", str(root / "old-texts.jsonl")),
              b"trade-text requires the current engine layout; rebuild strategy")
     assert not (root / "old-texts.jsonl").exists()

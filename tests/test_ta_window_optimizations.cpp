@@ -138,11 +138,12 @@ bool ref_band_lt(double a, double b) {
 // --------------------------------------------------------------------------
 
 struct RefRCI {
-    explicit RefRCI(int length) : length_(length) {}
+    explicit RefRCI(int length)
+        : length_(length), places_(static_cast<std::size_t>(length) + 1, 0.0) {}
 
     double calculate() {
-        const int n = static_cast<int>(buffer_.size());
-        std::vector<double> prices(buffer_.begin(), buffer_.end());
+        const int n = length_;
+        std::vector<double> prices(buffer_.end() - n, buffer_.end());
         std::vector<int> order(n);
         for (int i = 0; i < n; ++i) order[i] = i;
         std::sort(order.begin(), order.end(), [&](int a, int b) {
@@ -174,7 +175,6 @@ struct RefRCI {
         const double time_ss = rank_denominator / 12.0;
         const double price_ss = time_ss - tie_loss;
         // expectation corrected: 50 -> na, because a flat window has zero price-rank variance.
-        // Agreement with TradingView's RCI values is unverified.
         if (price_ss == 0.0) return na<double>();
         if (tie_loss > 0.0 && price_ss > 0.0) {
             const double cross = (time_ss + price_ss - sum_d2) / 2.0;
@@ -184,25 +184,39 @@ struct RefRCI {
         return rho * 100.0;
     }
 
+    // expectation corrected: skip missing inputs -> keep the previous lap's
+    // value and the last answer (recorded on TradingView).
     double compute(double src) {
-        if (is_na(src)) return na<double>();
-        buffer_.push_back(src);
-        while (static_cast<int>(buffer_.size()) > length_) buffer_.pop_front();
-        const int n = static_cast<int>(buffer_.size());
-        if (n < length_ || n < 2) return na<double>();
-        return calculate();
+        stood_ = places_[bars_++ % places_.size()];
+        return answer(src);
     }
 
     double recompute(double src) {
-        if (buffer_.empty()) return compute(src);
-        buffer_.back() = src;
+        if (!bars_) return compute(src);
+        places_[(bars_ - 1) % places_.size()] = stood_;
+        return answer(src);
+    }
+
+    // expectation corrected: the last `length` numbers -> the places of the last
+    // `length` bars. The source has length + 1 places, one for each bar in turn. A
+    // bar without a number leaves in its place what an older round left there, and 0
+    // before the first (docs/pages/pine-to-native.md, measured with owned scripts,
+    // 2026-12-22).
+    double answer(double src) {
         if (is_na(src)) return na<double>();
-        const int n = static_cast<int>(buffer_.size());
-        if (n < length_ || n < 2) return na<double>();
+        places_[(bars_ - 1) % places_.size()] = src;
+        const auto n = static_cast<std::size_t>(length_);
+        if (bars_ < n || n < 2) return na<double>();
+        buffer_.clear();
+        for (std::size_t bar = bars_ - n; bar < bars_; ++bar)
+            buffer_.push_back(places_[bar % places_.size()]);
         return calculate();
     }
 
     int length_;
+    std::vector<double> places_;
+    std::size_t bars_ = 0;
+    double stood_ = 0.0;
     std::deque<double> buffer_;
 };
 
@@ -350,7 +364,8 @@ struct RefPercentRank {
                 ++count;
             }
         }
-        return (static_cast<double>(count) / static_cast<double>(length_)) * 100.0;
+        // expectation corrected: count / length * 100 -> 100 * count / length (recorded on TradingView).
+        return 100.0 * count / length_;
     }
 
     int length_;
@@ -536,7 +551,35 @@ RefWalk<Body> ref_walk(int length, bool keeps_missing, Body body) {
     return {static_cast<std::size_t>(length), keeps_missing, body, {}, {}};
 }
 
-double ref_wma(const std::deque<double>& values, double) {
+// expectation corrected: present inputs -> last present value on each bar,
+// after enough present inputs for warmup (recorded on TradingView).
+struct RefWma {
+    explicit RefWma(int n) : length(n) {}
+    int length;
+    std::vector<double> history;
+
+    double compute(double src) {
+        history.push_back(src);
+        if (is_na(src)) return na<double>();
+        std::deque<double> values;
+        int present = 0;
+        for (double x : history) {
+            if (!is_na(x)) ++present;
+            if (is_na(x) && values.empty()) continue;
+            values.push_back(is_na(x) ? values.back() : x);
+            if (static_cast<int>(values.size()) > length) values.pop_front();
+        }
+        return present < length ? na<double>() : weighted(values);
+    }
+
+    double recompute(double src) {
+        history.pop_back();
+        return compute(src);
+    }
+    static double weighted(const std::deque<double>& values);
+};
+
+double RefWma::weighted(const std::deque<double>& values) {
     double weighted_sum = 0.0;
     double weight_total = 0.0;
     for (std::size_t i = 0; i < values.size(); ++i) {
@@ -571,7 +614,9 @@ double ref_linreg(const std::deque<double>& values, double) {
         sum_x2 += x * x;
     }
     const double denom = n * sum_x2 - sum_x * sum_x;
-    if (denom == 0.0) return sum_y / n;
+    // expectation corrected: source -> na, because one point does not
+    // determine a slope (recorded on TradingView).
+    if (denom == 0.0) return na<double>();
     const double slope = (n * sum_xy - sum_x * sum_y) / denom;
     const double intercept = (sum_y - slope * sum_x) / n;
     return intercept + slope * (n - 1 - kLinregOffset);
@@ -670,7 +715,8 @@ std::vector<double> rounding_series(int count) {
 // Both take the same bars. Most bars are played again, up to three times and
 // each time with another value; a missing one may stand first, last or between.
 template <class Actual, class Reference>
-void check_played_again(const char* name, int length, Actual actual, Reference reference) {
+void check_played_again(const char* name, int length, Actual actual, Reference reference,
+                        bool expect_numbers = true) {
     const int bars = 3 * length + 60;
     const auto series = rounding_series(4 * bars);
     int numbers = 0;
@@ -683,7 +729,7 @@ void check_played_again(const char* name, int length, Actual actual, Reference r
             if (!is_na(expected)) ++numbers;
         }
     }
-    check_true(numbers > 0, name);
+    check_true(expect_numbers ? numbers > 0 : numbers == 0, name);
 }
 
 // An indicator with one source, whatever its own arguments and result are.
@@ -699,23 +745,24 @@ OneSource<Object, Call> one_source(Object object, Call call) { return {object, c
 
 void test_walks() {
     for (int length : {1, 2, 5, 21, 50, 333}) {
-        check_played_again("WMA replayed", length, ta::WMA(length),
-                           ref_walk(length, false, ref_wma));
+        check_played_again("WMA replayed", length, ta::WMA(length), RefWma(length));
         check_played_again("COG replayed", length, ta::COG(length),
                            ref_walk(length, true, ref_cog));
         check_played_again("Linreg replayed", length,
             one_source(ta::Linreg(length), [](ta::Linreg& f, double src, bool again) {
                 return again ? f.recompute(src, kLinregOffset) : f.compute(src, kLinregOffset);
-            }), ref_walk(length, true, ref_linreg));
+            }), ref_walk(length, true, ref_linreg), length != 1);
         check_played_again("Correlation replayed", length,
             one_source(ta::Correlation(length), [](ta::Correlation& f, double src, bool again) {
                 return again ? f.recompute(src, partner(src)) : f.compute(src, partner(src));
             }), RefHistory{length, ref_correlation});
+        // expectation corrected: skip missing bars -> missing deviation
+        // until they leave the window (recorded on TradingView).
         check_played_again("CCI deviation replayed", length,
             one_source(ta::CCI(length), [](ta::CCI& f, double src, bool again) {
                 again ? f.recompute(src) : f.compute(src);
                 return f.mean_deviation();
-            }), ref_walk(length, false, ref_mean_deviation));
+            }), ref_walk(length, true, ref_mean_deviation));
         check_played_again("Median replayed", length, ta::Median(length), RefMedian(length));
         check_played_again("ALMA replayed", length, ta::ALMA(length, 0.73, 5.0, false),
                            RefALMA(length, 0.73, 5.0, false));
@@ -724,7 +771,8 @@ void test_walks() {
                 int count = 0;
                 for (std::size_t i = 0; i + 1 < values.size(); ++i)
                     count += values[i] <= src || ref_band_eq(values[i], src);
-                return static_cast<double>(count) / static_cast<double>(values.size() - 1) * 100.0;
+                // expectation corrected: count / length * 100 -> 100 * count / length (recorded on TradingView).
+                return 100.0 * count / static_cast<double>(values.size() - 1);
             }));
         check_played_again("CMO replayed", length, ta::CMO(length), RefCMO(length));
         check_played_again("MFI replayed", length,
@@ -1254,6 +1302,12 @@ void test_recompute_paths() {
     }
     check_value(rci.recompute(9.25), rci_reference.recompute(9.25),
                 "RCI recompute", 5, 8);
+    // A missing replacement restores the previous lap's slot. The next
+    // number ranks against it (recorded on TradingView).
+    check_value(rci.recompute(na<double>()), rci_reference.recompute(na<double>()),
+                "RCI missing replacement", 5, 7);
+    check_value(rci.compute(3.5), rci_reference.compute(3.5),
+                "RCI after missing replacement", 5, 8);
     check_value(median.recompute(9.25), median_reference.recompute(9.25),
                 "Median recompute", 5, 8);
     check_value(alma.recompute(9.25), alma_reference.recompute(9.25),

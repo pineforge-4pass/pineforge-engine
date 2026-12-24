@@ -23,6 +23,7 @@ void write_all(int fd, string_view bytes) {
         bytes.remove_prefix(static_cast<std::size_t>(written));
     }
 }
+#ifdef PINEFORGE_TEST_PROGRAM
 void diagnostic(const string& message) {
     if (const auto fd = std::getenv("PF_BATCH_DIAGNOSTIC_FD"))
         write_all(std::stoi(fd), message + "\n");
@@ -46,16 +47,23 @@ string Clock::next(const char* tag) {
     return reading.second;
 }
 void Clock::finish() const { check(cursor_ == readings_.size(), "unused clock readings"); }
+#endif
 double Clock::wall() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stod(next("wall"));
+#endif
     return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 double Clock::monotonic() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stod(next("phase"));
+#endif
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 int64_t Clock::counter() {
+#ifdef PINEFORGE_TEST_PROGRAM
     if (!readings_.empty()) return std::stoll(next("counter"));
+#endif
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -101,6 +109,11 @@ string scratch() {
 
 [[noreturn]] void invalid_request(const string& message, int status = 1) {
     throw Failure(message,"run_request_invalid",object({{"option","arguments"}}),status);
+}
+// It stood for three limits at once, which have options of their own.
+[[noreturn]] void tv_compat_gone(const string& name) {
+    invalid_request("error: " + name + " is gone; give --max-symbol-feeds 256, --max-inventory-bytes 8388608 "
+                    "and --limit-ta-lookback 15000 in its place", 2);
 }
 int64_t integer(const string& option, string_view s, bool nonnegative = true) {
     // from_chars accepts a minus sign but needs us to handle a single leading plus.
@@ -182,7 +195,7 @@ int private_fd(const char* name) {
 const std::set<string_view> controls = {
     "--report-channel","--terminal-status-fd","--report-max-bytes","--diagnostic-max-bytes",
     "--channel-wall-ms","--channel-stall-ms","--post-exit-drain-ms","--stop-grace-ms",
-    "--planned-sink-bytes","--attempt-id","--host-attestation-fd","--test-only-host-attestation-fd"};
+    "--planned-sink-bytes","--attempt-id","--host-attestation-fd"};
 // Whether one of these options is on the command line.
 bool has_option(int argc, char** argv, const std::set<string_view>& options) {
     for (int i = 1; i < argc; ++i) {
@@ -210,6 +223,10 @@ int dispatch_channel(int argc, char** argv) {
     auto self = fs::read_symlink("/proc/self/exe",ec);
     if (ec) self = fs::absolute(argv[0]);
     vector<string> command{"python3","-B",(self.parent_path()/"pineforge_report_supervise.py").string()};
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A test starts the supervisor through a script of its own.
+    if (const auto start = std::getenv("PF_BATCH_TEST_SUPERVISOR")) command.insert(command.begin()+2,start);
+#endif
     vector<string> producer{"--",self.string()};
     for (int i = 1; i < argc; ++i) {
         const string_view arg(argv[i]);
@@ -232,18 +249,22 @@ int dispatch_channel(int argc, char** argv) {
     std::perror("pineforge-run: cannot start report supervisor");
     return 1;
 }
-// The memory that the system gives this container. A test brings a file of its own.
+// The memory that the system gives this container.
 std::optional<std::uint64_t> system_limit() {
-    const bool test = std::getenv("PF_BATCH_DIAGNOSTIC_FD");
-    return container_limit(test ? env("PF_BATCH_TEST_GROUP", "/sys/fs/cgroup") : "/sys/fs/cgroup");
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A test brings a file of its own.
+    return container_limit(env("PF_BATCH_TEST_GROUP", "/sys/fs/cgroup"));
+#else
+    return container_limit("/sys/fs/cgroup");
+#endif
 }
 // Where the files of a run are memory, a limit for the program alone can't keep the whole inside,
 // so it is refused. A run without a limit gets one line there when the system has set one for its
 // container. Only a run that could take the limit of a container is looked at.
 void look_at_files(const Options& o) {
     if (o.contained() || o.work_limited() || o.memory_plan || o.jailed || o.capabilities || o.validate_only ||
-        o.bench || o.replay || !o.metrics.empty() || o.supervised || std::getenv("PF_SCRATCH_ARENA_FD") ||
-        env("PF_RUN_QUOTA_MODE") == "managed") return;
+        o.bench || o.replay || !o.metrics.empty() || !o.trade_text.empty() || o.supervised ||
+        std::getenv("PF_SCRATCH_ARENA_FD") || env("PF_RUN_QUOTA_MODE") == "managed") return;
     const auto size = o.process_limited() ? std::nullopt : system_limit();
     if (!o.process_limited() && !size) return;
     string folder = o.directory;
@@ -259,6 +280,22 @@ void look_at_files(const Options& o) {
                  "they are memory too; %s auto, or %s=auto, keeps the run and its files inside\n",
                  in_mib(*size).c_str(), container_option, container_name);
 }
+// The file is written when the run is over, so all that can stand in its way is looked at first.
+void check_trade_text(const Options& o) {
+    if (o.jailed) invalid_request("error: --profile jailed refuses --trade-text: a jailed run writes no file");
+    if (!o.sink.empty() || o.sink_fd >= 0 || o.supervised)
+        invalid_request("error: --trade-text cannot be combined with --report-sink, --report-sink-fd or a report "
+                        "channel: the engine can drop the trades that it has sent there; write the texts in a run "
+                        "of its own, without them", 2);
+    namespace fs = std::filesystem;
+    std::error_code error;
+    const auto file = fs::absolute(o.trade_text), folder = file.parent_path();
+    if (fs::exists(fs::symlink_status(file, error)) || (!o.replay_path.empty() &&
+        fs::weakly_canonical(file) == fs::weakly_canonical(fs::absolute(o.replay_path))))
+        invalid_request("error: --trade-text requires a new output path", 2);
+    if (!fs::is_directory(folder, error) || ::access(folder.c_str(), W_OK | X_OK))
+        invalid_request("error: --trade-text parent directory must exist and be writable", 2);
+}
 Options options(int argc, char** argv, int output, bool supervised,
                 const std::shared_ptr<SinkWriter>& sink) {
     Options o;
@@ -269,12 +306,10 @@ Options options(int argc, char** argv, int output, bool supervised,
         o.private_writer = sink;
         o.sink_fd = sink->fd;
     }
-    bool format_two = false;
     string chart, binary, inputs, overrides;
-    std::optional<int64_t> feed_limit;
     constexpr auto aux_pair = "error: --aux-security-feed and --aux-security-input-tf must be set together";
-    const string compat = env("PINEFORGE_TV_COMPAT");
-    o.compat = compat == "1" || compat == "true" || compat == "yes" || compat == "on";
+    constexpr auto finer_pair =
+        "error: --aux-security-finer-feed and --aux-security-finer-input-tf must be set together";
     for (int i = 1; i < argc; ++i) {
         string token = argv[i];
         const auto equals = token.find('=');
@@ -287,6 +322,11 @@ Options options(int argc, char** argv, int output, bool supervised,
         // A missing count is refused like an empty one.
         auto count = [&](int smallest) {
             return run_count(key, equals == token.npos && i+1 == argc ? string() : arg(), smallest);
+        };
+        auto filled = [&](const string& refusal) {
+            const auto value = equals == token.npos && i+1 == argc ? string() : arg();
+            if (value.empty()) invalid_request(refusal, 2);
+            return value;
         };
         if (key == "--so") o.so = arg();
         else if (key == "--ohlcv") chart = arg();
@@ -327,8 +367,8 @@ Options options(int argc, char** argv, int output, bool supervised,
             o.dist = static_cast<int>(dist);
         }
         else if (key == "--magnifier-volume-weighted") o.weighted = true;
-        else if (key == "--tv-compat") o.compat = true;
-        else if (key == "--max-symbol-feeds") feed_limit = integer(key, arg());
+        else if (key == "--tv-compat") tv_compat_gone(key);
+        else if (key == "--max-symbol-feeds") o.feed_limit = integer(key, arg());
         else if (key == "--max-inventory-bytes") o.inventory_limit = integer(key, arg());
         else if (key == "--request-feed-inventory") o.inventory = arg();
         else if (key == "--run-phase-fd") {
@@ -387,25 +427,30 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--capabilities-json") o.capabilities = true;
         else if (key == "--metrics-only") {
             o.metrics = equals != token.npos || (i+1 < argc && argv[i+1][0] != '-') ? arg() : "auto";
-            if (o.metrics != "auto" && o.metrics != "legacy") throw Unsupported(key);
+            if (o.metrics != "auto") throw Unsupported(key + " " + o.metrics);
         }
         else if (key == "--warmup") o.warmup = count(0);
         else if (key == "--repeats") o.repeats = count(1);
         else if (key == "--report-sink") o.sink = arg();
         else if (key == "--report-replay") o.replay = true;
         else if (key == "--report-replay-sink") { o.replay = true; o.replay_path = arg(); }
+        else if (key == "--trade-text") {
+            o.trade_text = equals == token.npos && i+1 == argc ? string() : arg();
+            if (o.trade_text.empty()) invalid_request("error: --trade-text path must not be empty", 2);
+        }
         else if (key == "--spill-dir") o.directory = std::filesystem::absolute(arg()).string();
         else if (key == "--run-id") o.identity = arg();
-        else if (key == "--report-mode") {
-            auto mode = arg();
-            if (mode != "FULL") throw Unsupported(mode);
-        }
         else if (key == "--report-sink-format") {
             auto format = arg();
             if (format != "1" && format != "2") throw Unsupported(key);
-            format_two = format == "2";
+            o.blocks = format == "2";
         }
         else if (!supervised && controls.count(key)) arg();
+        else if (key == "--trade-totals") o.totals = filled("error: --trade-totals requires a value");
+        else if (key == "--aux-security-finer-feed") o.finer_feed = filled(finer_pair);
+        else if (key == "--aux-security-finer-input-tf") o.finer_input_tf = filled(finer_pair);
+        else if (key == "--magnifier-chart")
+            o.magnifier_chart = filled("error: --magnifier-chart requires a value");
         else throw Unsupported(key);
     }
     o.rows_out = o.sink_fd >= 0;
@@ -432,9 +477,19 @@ Options options(int argc, char** argv, int output, bool supervised,
             invalid_request("error: --aux-security-input-tf " + o.aux_input_tf +
                             " is not a fixed positive timeframe", 2);
     }
+    if (o.finer_feed.empty() != o.finer_input_tf.empty()) invalid_request(finer_pair, 2);
+    if (!o.finer_feed.empty() && o.aux_feed.empty())
+        invalid_request("error: --aux-security-finer-feed needs --aux-security-feed: "
+                        "the second auxiliary feed is read only beside the first", 2);
+    if (!o.magnifier_chart.empty() && !o.magnify.value_or(false))
+        invalid_request("error: --magnifier-chart needs --bar-magnifier true", 2);
+    if (!o.magnifier_chart.empty() && o.selected)
+        invalid_request("error: selected-window mode does not take --magnifier-chart", 2);
     if (profile != "unjailed" && profile != "jailed")
         invalid_request("PINEFORGE_RUN_JSON_PROFILE must be unjailed or jailed");
     o.jailed = profile == "jailed";
+    if (o.jailed && !o.totals.empty())
+        invalid_request("error: --profile jailed refuses --trade-totals paths");
     if (!o.jailed && o.live_limit) invalid_request("--limit-live-order-ids requires the jailed profile");
     auto separate = [&](int fd, const string& option) {
         if (fd >= 3 && aliases(output,fd))
@@ -458,11 +513,11 @@ Options options(int argc, char** argv, int output, bool supervised,
         if (o.phase_fd == o.sink_fd)
             invalid_request("error: --report-sink-fd and --run-phase-fd require different descriptors",2);
     }
-    if (format_two)
-        invalid_request("error: --report-sink-format 2 uses the external transcoder; "
-                        "the jailed --report-sink-fd route writes format 1",2);
+    if (o.blocks && o.sink.empty() && !o.rows_out && !o.capabilities)
+        invalid_request("error: --report-sink-format 2 requires --report-sink PATH or --report-sink-fd N",2);
+    if (!o.trade_text.empty()) check_trade_text(o);
     if (!o.metrics.empty() && (o.selected || o.bench || o.outputs || o.capabilities || o.sink_fd >= 0 ||
-        !o.index.empty() || !o.sink.empty() ||
+        !o.index.empty() || !o.sink.empty() || !o.trade_text.empty() ||
         !o.inventory.empty() || o.phase_fd >= 0 || !o.window.keys.empty()))
         throw Unsupported("--metrics-only combination");
     constexpr auto process_name = "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES";
@@ -496,6 +551,7 @@ Options options(int argc, char** argv, int output, bool supervised,
             {o.bench, "--bench: it repeats the run"},
             {o.replay, "--report-replay: the engine keeps rows for it that have no number"},
             {!o.metrics.empty(), "--metrics-only: the engine keeps the report rows, which have no number"},
+            {!o.trade_text.empty(), "--trade-text: the engine keeps the report rows, which have no number"},
             {o.capabilities, "--capabilities-json"}, {o.validate_only, "--validate-window-only"},
             {o.memory_plan && o.sink_fd >= 0, "--report-sink-fd: a plan writes no rows"},
             {shared && supervised, "a report channel: it keeps files of its own"},
@@ -508,7 +564,9 @@ Options options(int argc, char** argv, int output, bool supervised,
                                      o.contained() ? container_option :
                                      o.limited() ? "the process memory limit" :
                                      o.memory_record ? "the memory record" : "--work-file-limit auto")
-                                     + " cannot be combined with " + reason, 2);
+                                     + " cannot be combined with " + reason
+                                     + (string(reason).rfind("--trade-text", 0) == 0
+                                            ? "; run without the limit when you need the texts" : ""), 2);
     }
     if (o.container_auto) {
         o.container_limit = system_limit();
@@ -516,13 +574,12 @@ Options options(int argc, char** argv, int output, bool supervised,
             invalid_request(string("error: ") + container_option + " auto: the system has set no memory limit "
                             "for this container; write its memory in bytes in place of auto", 2);
     }
-    o.feed_limit = feed_limit.value_or(o.compat ? 256 : 0);
+    if (!env("PINEFORGE_TV_COMPAT").empty()) tv_compat_gone("PINEFORGE_TV_COMPAT");
     if (!o.lookback) o.lookback = env_limit("PINEFORGE_LIMIT_TA_LOOKBACK");
     if (!o.array_limit) o.array_limit = env_limit("PINEFORGE_LIMIT_ARRAY_ELEMENTS");
     if (!o.matrix_limit) o.matrix_limit = env_limit("PINEFORGE_LIMIT_MATRIX_ELEMENTS");
     if (!o.map_limit) o.map_limit = env_limit("PINEFORGE_LIMIT_MAP_PAIRS");
     if (!o.inventory_limit) o.inventory_limit = env_limit("PINEFORGE_MAX_INVENTORY_BYTES");
-    if (!o.inventory_limit && o.compat) o.inventory_limit = 8 * 1024 * 1024;
     constexpr auto memory_name = "PINEFORGE_MEMORY_LIMIT_BYTES";
     // The flag wins: beside it the variable is not even checked.
     if (const auto value = std::getenv(memory_name); value && !o.memory_limit)
@@ -614,7 +671,7 @@ int main(int argc, char** argv) {
         if (private_writer) private_writer->finish();
         if (!phases.enabled) clock.finish();
         publishing = true;
-        result.publish(output);
+        result.publish([&](string_view bytes) { write_all(output,bytes); });
         phases.advance(4);
         if (phases.enabled) clock.finish();
         closed = result.closed;

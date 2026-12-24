@@ -123,10 +123,12 @@ extern "C" ssize_t pread(int fd, void* data, std::size_t bytes, off_t offset) {
 #define PINEFORGE_TEST_DORMANT_BOOK_PATCHED 1
 #endif
 
-// Enable this only when dormant matching recovers after an eager point.
-// Otherwise the checks require the default persistent eager fallback.
+// Dormant matching recovers after an eager point: the plain orders it leaves
+// awake in the file go to sleep at the next price (match_dormant_was_fast_,
+// native_execution_consumer.hpp). With 0 the checks require an eager fallback
+// that lasts.
 #ifndef PINEFORGE_TEST_DORMANT_RECOVERS
-#define PINEFORGE_TEST_DORMANT_RECOVERS 0
+#define PINEFORGE_TEST_DORMANT_RECOVERS 1
 #endif
 
 namespace {
@@ -211,7 +213,7 @@ public:
         ++bar_;
         // Let resident rows join before the next batch can spill them.
         // Submitting the entire spilled book before its first matching point
-        // would intentionally exercise active_spilled's eager fallback.
+        // would spill rows that are awake, and that point would read them back.
         const auto end = std::min(rows_, next_ + 512);
         for (std::size_t i = next_; i < end; ++i) {
             const bool buy = (i & 1) == 0;

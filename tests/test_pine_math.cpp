@@ -24,6 +24,7 @@ using pineforge::source::pine_acos;
 using pineforge::source::pine_asin;
 using pineforge::source::pine_atan;
 using pineforge::source::pine_log10;
+using pineforge::source::pine_math_detail::careful_log10;
 }  // namespace bound
 #else
 namespace bound {
@@ -31,6 +32,7 @@ double pine_acos(double x) { return std::acos(x); }
 double pine_asin(double x) { return std::asin(x); }
 double pine_atan(double x) { return std::atan(x); }
 double pine_log10(double x) { return std::log10(x); }
+double careful_log10(double part, double twos) { return std::log10(part * std::exp2(twos)); }
 }  // namespace bound
 #endif
 
@@ -96,6 +98,14 @@ const Row kLog10Edges[] = {
     {-kEndless, kMissing},
     {kMissing, kMissing},
     {std::numeric_limits<double>::denorm_min(), -323.3062153431158},
+    // The largest number with fewer than 53 digits of its own.
+    {2.225073858507201e-308, -307.6526555685888},
+    // The number is taken apart at 0.70703125: the last one before it, and the first.
+    {0.7070312499999999, -0.15056139044266512},
+    {0.70703125, -0.15056139044266506},
+    // So close to the middle between two numbers that the first steps can't decide.
+    {45.46, 1.6576294313889521},
+    {70.83, 1.8502172417983895},
 };
 
 void expect(const char* table, double argument, double actual, double expected) {
@@ -123,6 +133,19 @@ void powers_of_ten() {
     }
 }
 
+// The table and the careful steps end in the same digit: four thousand numbers
+// over all rows of the table, each at three sizes.
+void every_row() {
+    std::printf("log10_every_row\n");
+    for (double part = 0.7070312499; part < 1.4140625; part += 0.000171) {
+        for (const double twos : {-3.0, 0.0, 7.0}) {
+            const double number = part * std::exp2(twos);
+            expect("log10_every_row", number, bound::pine_log10(number),
+                   bound::careful_log10(part, twos));
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -135,6 +158,7 @@ int main() {
     check("atan_edges", bound::pine_atan, kAtanEdges);
     check("log10_edges", bound::pine_log10, kLog10Edges);
     powers_of_ten();
+    every_row();
     if (failures != 0) {
         std::printf("FAILED: %d\n", failures);
         return 1;

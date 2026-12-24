@@ -258,29 +258,38 @@ void native_price_admission() {
             CHECK(!host.stream_push_tick({bar.timestamp, 1, bar.close, 1}));
             CHECK(host.last_error() == "native tick price must be finite and positive");
         }
+        CHECK(!host.stream_push_tick({60000, 1, 1, std::numeric_limits<double>::quiet_NaN()}));
+        CHECK(host.last_error() == "native tick quantity must be finite and non-negative");
         CHECK(host.stream_end(false));
     }
 
-    Host bars, ticks;
+    Host bars, ticks, unmeasured;
     spec.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
     CHECK(bars.configure_native(spec).status == NativeSetupStatus::Applied);
     CHECK(ticks.configure_native(spec).status == NativeSetupStatus::Applied);
+    CHECK(unmeasured.configure_native(spec).status == NativeSetupStatus::Applied);
     const double nan = std::numeric_limits<double>::quiet_NaN();
+    // "So is NaN as the volume of a bar or tick" (native_run_spec.hpp, BatchStructuralBars).
     const Bar no_volume{-1, -1, -1, -1, nan, 60000};
-    CHECK(!bars.stream_begin(&no_volume, 1, "1", "1"));
-    CHECK(bars.last_error() == "bar[0].volume must be non-negative finite");
+    const Bar below_zero{-1, -1, -1, -1, -1, 60000};
+    CHECK(!bars.stream_begin(&below_zero, 1, "1", "1"));
+    CHECK(bars.last_error() == "bar[0].volume must be non-negative finite or NaN (unavailable)");
     CHECK(bars.stream_begin(&positive, 1, "1", "1"));
-    CHECK(!bars.stream_push_bar(no_volume));
+    CHECK(!bars.stream_push_bar(below_zero));
     CHECK(!bars.stream_push_bar({-1, -2, -1, -1, 1, 60000}));
     CHECK(!bars.stream_push_bar({-1, 0, -1, nan, 1, 60000}));
     CHECK(bars.stream_push_bar(negative));
+    CHECK(bars.stream_push_bar({-1, -1, -1, -1, nan, 120000}));
     CHECK(bars.stream_end(false));
+    CHECK(unmeasured.stream_begin(&no_volume, 1, "1", "1"));
+    CHECK(unmeasured.stream_end(false));
     CHECK(ticks.stream_begin(&negative, 1, "1", "1"));
     CHECK(!ticks.stream_push_tick({120000, 1, nan, 1}));
     CHECK(ticks.last_error() == "native tick price must be finite");
     CHECK(!ticks.stream_push_tick({120000, 1, -1, -1}));
     CHECK(ticks.stream_push_tick({120000, 1, 0, 1}));
     CHECK(ticks.stream_push_tick({120001, 2, -1, 1}));
+    CHECK(ticks.stream_push_tick({120002, 3, -1, nan}));
     CHECK(ticks.stream_end(false));
 }
 

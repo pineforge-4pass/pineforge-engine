@@ -3,6 +3,7 @@
 #include <pineforge/order_action.hpp>
 #include <pineforge/execution.hpp>
 #include <pineforge/execution_reverse_to.hpp>
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/price_grid.hpp>
 #include <pineforge/quantity_intent.hpp>
@@ -809,6 +810,70 @@ public:
     const_iterator end() const { return {this, size()}; }
 };
 
+// A few rows in memory that go with the last order holding them. One or two
+// stand in the order itself, more in a list that copies share. What a copy
+// shows stays when another is written over.
+template<class T>
+class Held {
+    std::array<T, 2> near_{};
+    std::size_t count_ = 0; // of near_, while there is no list
+    std::shared_ptr<std::vector<T>> list_;
+
+    std::vector<T>& own_list() {
+        if (list_.use_count() != 1) list_ = std::make_shared<std::vector<T>>(*list_);
+        return *list_;
+    }
+public:
+    // The rows of one order alone, to write over.
+    struct Own {
+        T* first;
+        T* last;
+        T* begin() const { return first; }
+        T* end() const { return last; }
+        T& operator[](std::size_t i) const { return first[i]; }
+    };
+    Held() = default;
+    Held(std::initializer_list<T> values) { assign(values.begin(), values.end()); }
+    Held(std::vector<T> values) {
+        if (values.size() > near_.size()) list_ = std::make_shared<std::vector<T>>(std::move(values));
+        else assign(values.data(), values.data() + values.size());
+    }
+    std::size_t size() const { return list_ ? list_->size() : count_; }
+    bool empty() const { return !size(); }
+    std::size_t listed() const { return list_ ? list_->size() : 0; } // rows outside the order
+    const T& at(std::size_t i) const {
+        if (i >= size()) throw std::out_of_range("order rows");
+        return begin()[i];
+    }
+    const T& operator[](std::size_t i) const { return at(i); }
+    const T& front() const { return at(0); }
+    const T& back() const { return at(size() - 1); }
+    const T* begin() const { return list_ ? list_->data() : near_.data(); }
+    const T* end() const { return begin() + size(); }
+    void push_back(const T& value) {
+        if (!list_ && count_ < near_.size()) {
+            near_[count_++] = value;
+            return;
+        }
+        if (!list_) list_ = std::make_shared<std::vector<T>>(begin(), end());
+        own_list().push_back(value);
+    }
+    void assign(const T* first, const T* last) {
+        const auto count = static_cast<std::size_t>(last - first);
+        if (count > near_.size()) {
+            list_ = std::make_shared<std::vector<T>>(first, last);
+            return;
+        }
+        std::copy(first, last, near_.begin());
+        count_ = count;
+        list_.reset();
+    }
+    Own edit() {
+        T* const first = list_ ? own_list().data() : near_.data();
+        return {first, first + size()};
+    }
+};
+
 } // namespace storage
 enum class Side { Buy, Sell };
 enum class Passage : std::uint8_t { Jump, Continuous };
@@ -1010,7 +1075,7 @@ struct Cover {
     Instruction terms;
     Scope scope;
     QuantityIntent wish;
-    storage::Slice<Leg> legs; // keep distances for lots that have yet to open
+    storage::Held<Leg> legs; // keep distances for lots that have yet to open
     // Waiting survives a flat position so a pending opening gets its exit.
     // Covering ends there or the next holding would inherit an old exit.
     bool waiting = false;
@@ -1071,8 +1136,8 @@ struct Exit {
     Instruction terms;
     Steps plan = 0; // before the sender's earlier claims
     Steps made = 0; // before the group acted
-    storage::Slice<Leg> legs; // absolute prices and distances from the opening
-    storage::Slice<Working> work; // limit then stop, or just a market order
+    storage::Held<Leg> legs; // absolute prices and distances from the opening
+    storage::Held<Working> work; // limit then stop, or just a market order
     TrailState trail;
     // Asleep preserves the plan without spending a projected close twice.
     // Working keeps its claim even when the book later shows fewer units.
@@ -1113,6 +1178,49 @@ struct Lot {
 
     bool spent_exit(Ticket exit) const {
         return std::find(spent.begin(), spent.end(), exit) != spent.end();
+    }
+};
+
+// The name by which a call finds a lot, and a lot the calls that are meant for it.
+inline const std::string& name_of(const Lot& lot) { return lot.id; }
+inline const std::string& name_of(const Cover& call) { return call.scope.id; }
+
+// The rows of a list that carry one name, in the order of the list. The table comes
+// from the list alone and is never saved. It takes up new rows at the next question,
+// and whoever takes a row out of the list clears it.
+template<class Row>
+class RowsByName {
+    static constexpr std::size_t none = std::string::npos;
+    std::vector<std::size_t, detail::Live<std::size_t>> last_; // by the hash of a name, its last row
+    std::vector<std::size_t, detail::Live<std::size_t>> next_; // of the same name; behind the last row comes the first
+    std::size_t in_vain_ = 0; // rows of other names gone over since the table was cleared
+
+    std::size_t last_row(const std::vector<Row>& rows, const std::string& name);
+public:
+    void clear() noexcept {
+        last_.clear();
+        next_.clear();
+        in_vain_ = 0;
+    }
+    // An answer of false ends the walk.
+    template<class Use>
+    void each(const std::vector<Row>& rows, const std::string& name, Use use) {
+        // A table costs as much as a few walks over the list. It is made once that
+        // many have gone over other names in vain, and never for a short list.
+        if (last_.empty() && (rows.size() <= 8 || in_vain_ <= 8 * rows.size())) {
+            for (std::size_t row = 0; row < rows.size(); ++row) {
+                order_action::count_work(&order_action::TradeWork::asked);
+                if (name_of(rows[row]) != name) ++in_vain_;
+                else if (!use(row)) return;
+            }
+            return;
+        }
+        const auto last = last_row(rows, name);
+        if (last == none) return;
+        for (auto row = next_[last];; row = next_[row]) {
+            order_action::count_work(&order_action::TradeWork::asked);
+            if (!use(row) || row == last) return;
+        }
     }
 };
 
@@ -1320,6 +1428,9 @@ struct Order {
     // What the whole order does to the position.
     Steps change() const { return along(side, steps); }
 };
+
+// The name that the lot of an opening will carry.
+inline const std::string& name_of(const Order& order) { return order.terms.lot_id; }
 
 // Restore with the same market and rank. A waiting margin call belongs
 // to orders; the caller saves and restores the money side separately.
@@ -1918,8 +2029,28 @@ public:
     const order_action::SizeStep& quantity_step() const noexcept { return market_.step; }
     void restore(State state);
     const std::vector<Lot>& lots() const { return state_.lots; }
+    // The lots that a call with this scope means, in the order of the book, each with
+    // its place there. A use can answer, and false ends the walk.
+    template<class Use>
+    void each_lot(const Scope& scope, Use use) const { each_in(scope, lots(), lots_by_name_, use); }
+    // The same for the waiting orders that carry the name of such a lot.
+    template<class Use>
+    void each_order(const Scope& scope, Use use) const { each_in(scope, orders(), orders_by_name_, use); }
+    bool has_lot(const Scope& scope) const {
+        bool found = false;
+        each_lot(scope, [&](std::size_t, const Lot&) {
+            found = true;
+            return false;
+        });
+        return found;
+    }
     std::size_t exit_count() const { return exits_; }
     const std::vector<Order>& orders() const { return state_.orders; }
+    // The waiting order with this ticket, null without one.
+    const Order* order_at(Ticket ticket) const {
+        const auto row = row_of(ticket);
+        return row < orders().size() ? &orders()[row] : nullptr;
+    }
     bool has_waiting_call() const {
         return std::any_of(first_possible_call(), orders().end(),
             [](const Order& order) { return order.margin; });
@@ -1957,6 +2088,9 @@ protected:
         state_.groups = storage::Index<Ticket>(nullptr);
         state_.seen = storage::Strings(nullptr);
         state_.seen_at = State::Names(nullptr);
+        lots_by_name_ = {};
+        calls_by_name_ = {};
+        orders_by_name_ = {};
         match_.reset();
         output_.reset();
     }
@@ -1965,6 +2099,18 @@ protected:
     // A reader indexing the whole book also depends on appends, balances
     // and live reservations. Do not force the name index to rebuild for those.
     std::uint64_t book_revision() const noexcept { return book_revision_; }
+    // The place of the first standing call for this scope that is the wanted one, or
+    // the number of calls.
+    template<class Wanted>
+    std::size_t find_call(const Scope& scope, Wanted wanted) const {
+        auto found = cover().size();
+        calls_by_name_.each(cover(), scope.id, [&](std::size_t place) {
+            if (!wanted(cover()[place])) return true;
+            found = place;
+            return false;
+        });
+        return found;
+    }
     // A call can say again what its cover says while every exit in its scope
     // stands as that call made it. Then only the numbers of the call move on:
     // no exit is made and the book's revision stays. Any other call gets no
@@ -2063,6 +2209,9 @@ private:
     struct Withdrawals;
 
     Market market_;
+    // The last two prices that mark() has put on their tick.
+    struct Marked { double price = std::numeric_limits<double>::quiet_NaN(), tick = 0; };
+    mutable Marked marked_[2];
     PriceSteps grid_;
     Rank rank_;
     Money* money_;
@@ -2074,6 +2223,29 @@ private:
     std::size_t exits_ = 0;
     // Empty workspace only. Exit values never outlive their lot.
     std::vector<Exit> exit_storage_;
+    // Whoever takes a row out of its list, or gives it another name, clears the table
+    // of that list.
+    mutable RowsByName<Lot> lots_by_name_;
+    mutable RowsByName<Cover> calls_by_name_;
+    mutable RowsByName<Order> orders_by_name_;
+    // Where the last search for a ticket ended: a first guess for the next one, no more.
+    mutable std::size_t found_ = 0;
+    template<class Row, class Use>
+    static void each_in(const Scope& scope, const std::vector<Row>& rows, RowsByName<Row>& table, Use& use) {
+        const auto goes_on = [&](std::size_t place) -> bool {
+            if constexpr (std::is_void_v<decltype(use(place, rows[place]))>) {
+                use(place, rows[place]);
+                return true;
+            } else {
+                return use(place, rows[place]);
+            }
+        };
+        if (!scope.id.empty()) return table.each(rows, scope.id, goes_on);
+        for (std::size_t place = 0; place < rows.size(); ++place) {
+            order_action::count_work(&order_action::TradeWork::asked);
+            if (!goes_on(place)) return;
+        }
+    }
     template<class Predicate>
     bool erase_exits(Lot& lot, Predicate drop);
     template<class Predicate>
@@ -2117,6 +2289,13 @@ private:
     } standing_;
     std::uint64_t order_revision_ = 0;
     std::uint64_t book_revision_ = 0;
+    // Repeated calls change only numbers. So a call with a number above `last` has
+    // found its exits standing on this very book, with this room for a reduction.
+    struct Known {
+        std::uint64_t revision = 0;
+        Steps room = 0;
+        Ticket last = 0;
+    } known_;
     void changed_prices() noexcept {
         standing_ = {};
         ++book_revision_;
@@ -2124,6 +2303,7 @@ private:
     void changed_orders() noexcept {
         changed_prices();
         ++order_revision_;
+        orders_by_name_.clear();
     }
     void removing(const Order& order);
     void index_orders();
@@ -2174,17 +2354,21 @@ private:
     Ticket join(const Group& group, Ticket place);
     void leave(const Group& group, Ticket team, const Round* round = nullptr);
     std::vector<Order>::iterator previous(Ticket ticket);
+    std::size_t row_of(Ticket ticket) const; // the number of orders without one
     void displace(std::vector<Order>::iterator old, Ticket continuing,
                   Outcomes& result);
     static bool member(Address target, const Order& old, const Order& next);
     Outcome reserve_cover(Cover next, Ticket ticket, const Targets& targets);
     bool as_called(const Lot& lot, const Exit& called, const Cover& cover, Steps room) const;
+    bool as_called(const Cover& cover, Steps room, const std::function<bool(const Lot&)>& used_up) const;
     bool act(const Group& group, const Turn* filled, Round* round,
              Withdrawals* withdrawals = nullptr, const Affected& affected = {});
     struct RankedLot { std::size_t index, split = 0, base = 0; };
     // The lots in the order of the table of names. A look at the exits needs
     // no place for a lot without any: the others keep their order.
     storage::Rows<RankedLot> ranked(const Scope& scope, bool with_exits = false);
+    // The look that a cancel brings to every lot.
+    void look_at_lots();
     Outcome::What attach(Lot& lot, const Cover& cover, Round& round, bool birth, Ticket replace = 0,
                          std::optional<Steps> plan = {});
     Outcome::What review(Lot& lot, Round& round, double at, Ticket target = 0,
@@ -2196,7 +2380,7 @@ private:
     // at the exit's own call or birth, whose price comes along, while the halt at the start is ahead.
     std::optional<double> next_best(const Lot& lot, const TrailState& trail, double print,
                                     std::optional<double> call = std::nullopt) const;
-    std::size_t resolve(const Lot& lot, const storage::Slice<Leg>& legs, const Market& market,
+    std::size_t resolve(const Lot& lot, const storage::Held<Leg>& legs, const Market& market,
                         double chart, PriceSteps grid, const Instruction& terms,
                         const Money* money, TrailState& trail, double& reached,
                         Steps wanted, Ticket& tail, std::optional<double> now,

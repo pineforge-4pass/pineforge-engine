@@ -35,7 +35,6 @@ public:
         set_syminfo_timezone("America/New_York");
         set_syminfo_session("1700-1700");
         set_chart_timezone(display_zone);
-        set_syminfo_metadata("intraday_cap_count_pooc_full_close_fills", 1.0);
     }
     void on_source_bar(const Bar&) override {
         if (market_close && signed_position_size() > 0) strategy_close("L");
@@ -183,9 +182,7 @@ void test_other_timed_sessions_resume_on_the_next_open() {
             // ahead of the opening counts for its own date, as recorded on TradingView.
             Market{"America/New_York", "0930-1600", day+13*hour+30*minute, 9*hour+31*minute},
             Market{"America/Chicago", "1700-1600", day+22*hour, minute},
-            // The daily stamp falls in the closed hour. Check the last
-            // trading hour and the actual reopen.
-            Market{"America/New_York", "1800-1700", day+22*hour, 2*hour}}) {
+            Market{"America/New_York", "1800-1700", day+22*hour, minute}}) {
         LegacyClock engine;
         engine.set_syminfo_timezone(market.timezone);
         engine.set_syminfo_session(market.session);

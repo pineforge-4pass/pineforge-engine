@@ -17,9 +17,8 @@
 // bar's end, with lookahead the period that holds the bar's start. A timeframe
 // registered before the run and one known only during the run read the same
 // values there. Recorded on TradingView 2026-12-22, 465 requested values.
-// Without finer rows a chart bar counts whole. With none at all, and a timeframe
-// shorter than two chart bars, both read each chart bar as it is, and the run
-// warns for each of them: what this engine does, not recorded.
+// Without finer rows a chart bar counts whole, in the period in which it opens.
+// With none at all the run warns for each of the two.
 
 namespace {
 using namespace pineforge;
@@ -28,10 +27,9 @@ constexpr Time minute = 60'000;
 constexpr int next_day = 1440;
 constexpr Time start = 4 * next_day * minute;  // Monday, 00:00 UTC
 
-// Minutes from the start day's midnight. An empty period stands for na. A
-// period that still grows holds only the rows before `until`.
+// Minutes from the start day's midnight. An empty period stands for na.
 struct Period {
-    int open = 0, close = 0, until = close;
+    int open = 0, close = 0;
 };
 constexpr Period none{};
 
@@ -49,7 +47,7 @@ Bar merged(const std::vector<Bar>& tape, Period period) {
     Bar out{};
     for (const Bar& row : tape) {
         if (row.timestamp < start + period.open * minute
-            || row.timestamp >= start + period.until * minute) continue;
+            || row.timestamp >= start + period.close * minute) continue;
         if (out.volume == 0) {
             out = row;
             continue;
@@ -186,28 +184,6 @@ bool compare(const std::string& label, const Host& host, const std::vector<Bar>&
     return ok;
 }
 
-// The request chosen during the run reads on each chart bar what the registered
-// one reads.
-bool agree(const std::string& label, const Host& host) {
-    bool ok = true;
-    for (const auto& read : host.reads) {
-        const auto &one = read.registered, &other = read.runtime;
-        if (one.has_value() == other.has_value() && (!one
-                || (one->close == other->close && one->bar.timestamp == other->bar.timestamp
-                    && one->bar.open == other->bar.open && one->bar.high == other->bar.high
-                    && one->bar.low == other->bar.low && one->bar.close == other->bar.close
-                    && one->bar.volume == other->bar.volume))) continue;
-        std::cerr << "FAIL " << label << ", chart bar " << (read.chart - start) / minute
-                  << ": registered ";
-        print(one);
-        std::cerr << ", known during the run ";
-        print(other);
-        std::cerr << '\n';
-        ok = false;
-    }
-    return ok;
-}
-
 // The run's warnings are exactly `expected`.
 bool warns(const std::string& label, Host& host, const std::string& expected) {
     const std::string got = strategy_get_run_warnings(static_cast<BacktestEngine*>(&host));
@@ -266,7 +242,7 @@ bool check(const Row& row, const std::vector<Bar>& tape) {
 }
 
 // Nine hourly chart bars from 0:00, and what each of them reads of "90" without
-// lookahead. Chart bars and finer rows give the same periods here.
+// lookahead and with it. Chart bars and finer rows give the same periods here.
 std::vector<Bar> nine_hours(const std::vector<Bar>& rows) {
     std::vector<Bar> hours;
     for (int open = 0; open < 540; open += 60) hours.push_back(merged(rows, {open, open + 60}));
@@ -274,13 +250,15 @@ std::vector<Bar> nine_hours(const std::vector<Bar>& rows) {
 }
 const std::vector<Period> ended{none, {0, 90}, {90, 180}, {90, 180}, {180, 270},
                                 {270, 360}, {270, 360}, {360, 450}, {450, 540}};
+const std::vector<Period> held{{0, 90}, {0, 90}, {90, 180}, {180, 270}, {180, 270},
+                               {270, 360}, {360, 450}, {360, 450}, {450, 540}};
 
-// Without finer rows the run goes on. Other tests hold the values of a
-// registered timeframe, which are the chart's own bars; a timeframe known only
-// during the run reads the same ones, and the run warns for each request.
-// expectation corrected: the chosen request read 90-minute periods made of whole
-// chart bars -> it reads each chart bar, as the registered one does, because it
-// no longer groups them.
+// Without finer rows the run goes on, and warns for each request. The periods are
+// made of whole chart bars.
+// expectation corrected: each chart bar as it is -> 90-minute periods, because a
+// request is put together from the rows that the run has, whichever way they came in.
+// With lookahead each is read to its end, as docs/order-machine.md says: "Lookahead on
+// gives its final value throughout."
 bool chart_bars_only(const std::vector<Bar>& rows) {
     const auto hours = nine_hours(rows);
     const std::string from = "{\"args\":{\"input_tf\":\"60\",\"requested_tf\":\"90\",\"sec_id\":";
@@ -292,33 +270,31 @@ bool chart_bars_only(const std::vector<Bar>& rows) {
         host.run(hours.data(), static_cast<int>(hours.size()), "60", "60");
         const std::string label = std::string("90 on hourly bars only")
             + (ahead ? ", lookahead on" : ", lookahead off");
-        ok &= compare(label, host, hours, hours, {}, {}) && agree(label, host)
-            && warns(label, host, both);
+        const auto& expected = ahead ? held : ended;
+        ok &= compare(label, host, hours, hours, expected, expected) && warns(label, host, both);
     }
     return ok;
 }
 
-// The feed has rows from 3:00 to 6:00 only. On the other chart bars a period
-// counts whole chart bars and still grows with lookahead on, where a
-// registered timeframe reads nothing new.
+// The feed has rows from 3:00 to 6:00 only. Each other chart bar counts as one row.
+// expectation corrected: with lookahead a registered timeframe read nothing new on
+// those chart bars and one known during the run a period that still grew -> the whole
+// period for both, by the same sentence of docs/order-machine.md.
 bool partly_covered(const std::vector<Bar>& rows) {
     const auto hours = nine_hours(rows);
     const std::vector<Bar> feed(rows.begin() + 6, rows.begin() + 12);
     std::vector<Bar> known(hours.begin(), hours.begin() + 3);
     known.insert(known.end(), feed.begin(), feed.end());
     known.insert(known.end(), hours.begin() + 6, hours.end());
-    const std::vector<Period> registered{none, none, none, {180, 270}, {180, 270},
-                                         {270, 360}, {270, 360}, {270, 360}, {270, 360}};
-    const std::vector<Period> runtime{{0, 90, 60}, {0, 90}, {90, 180}, {180, 270}, {180, 270},
-                                      {270, 360}, {360, 450, 420}, {360, 450}, {450, 540}};
     bool ok = true;
     for (const bool ahead : {false, true}) {
+        const auto& expected = ahead ? held : ended;
         Host host("90", ahead, hours, "24x7");
         if (host.set_aux_security_feed(feed.data(), static_cast<int>(feed.size()), "30"))
             host.run(hours.data(), static_cast<int>(hours.size()), "60", "60");
         ok &= compare(std::string("90 on 60, a feed for part of the chart")
                           + (ahead ? ", lookahead on" : ", lookahead off"),
-                      host, hours, known, ahead ? registered : ended, ahead ? runtime : ended);
+                      host, hours, known, expected, expected);
     }
     return ok;
 }

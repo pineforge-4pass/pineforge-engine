@@ -6,7 +6,8 @@
 meaning and units, and defines the opt-in `pineforge-report/v1` envelope for
 FULL, SUMMARY_ONLY and STREAMED reports. Native C++ mode selection and
 envelope reads are implemented, subject to the eligibility and completion
-limitations below.
+limitations below. A run can also leave the printed report and all of its rows in
+one small binary file: see [The result file](@ref result_file).
 
 @see #pf_report_t for the verbatim struct declaration.
 
@@ -296,8 +297,8 @@ SUMMARY_ONLY's resident-curve fold skips `present_report`; FULL presents, while 
 An eligible Pine terminal quote can date the last equity point without replacing its price. Report net already deducts paid entry fees before presentation.
 This is the gap behind the `PineStrategyHost` refusals above; capture refusals are described in the admission, legacy-control and begin paragraphs.
 
-Transport selection is `--report-mode FULL|SUMMARY_ONLY|STREAMED`. A missing
-provider must refuse before execution with `report_mode_unsupported`, args
+A host that takes a report mode from its caller must refuse it before execution
+when no provider can return it: `report_mode_unsupported`, args
 `{"mode":"SUMMARY_ONLY","contract":"pineforge-report/v1"}` for that request,
 and diagnostic `unsupported report mode: SUMMARY_ONLY`. It must never return
 FULL, accept an empty legacy array as evidence, or ignore the requested mode.
@@ -308,7 +309,7 @@ configured, and no report sink is enabled. The refusal precedes callbacks and
 bars. Drop the window or the observer, or select `FULL`; bounded capture uses
 `STREAMED` with a sink.
 
-On the `run_json.py` transport an explicit `--report-mode FULL` is the legacy route and adds none of
+`run_json.py` has no option for a report mode: its report is the full one and has none of
 these keys; they appear only on a host that fills the v1 envelope (C++ `fill_report_envelope_v1`).
 On such a host the JSON includes `report_contract: "pineforge-report/v1"` and `report_capture`,
 containing `version`, the mode name, `complete`, and all seven sequence objects above. Flags become
@@ -339,23 +340,23 @@ failures fail explicitly.
 
 The planned native engine accessors return caller-owned reader adapters by
 value; these entry points are not declared on `BacktestEngine`:
-`completed_trade_source_v1()` (**planned: provider owed by the ledger lane**)
+`completed_trade_source_v1()` (**planned, not in this version**)
 covers semantic completed history in every mode, excluding the range-end
-suffix; `report_trade_source_v1()` (**planned: provider owed by the ledger lane**)
+suffix; `report_trade_source_v1()` (**planned, not in this version**)
 covers the whole captured final report;
-`report_equity_source_v1()` (**planned: provider owed by the metrics lane**)
+`report_equity_source_v1()` (**planned, not in this version**)
 covers captured final presented points, including a selected anchor. Report
 readers require validated completion. SUMMARY_ONLY rejects the two omitted
 report sources explicitly rather than returning fictitious empty readers.
 
-`held_report_equity_point_v1()` (**planned: provider owed by the metrics lane**)
+`held_report_equity_point_v1()` (**planned, not in this version**)
 returns one final `HeldEquityPointV1` by value in every mode. `present=false`
 means zero logical points; otherwise `index` is the last logical index and
 `value` is the exact final presented point.
 This held value does not change SUMMARY_ONLY's `captured=0` or NULL/0 curve.
 During execution the metrics owner holds the editable tail and pre-tail
 fold snapshot until presentation finalizes it; summary/replay passes use
-the same point visitor without creating a private curve tape.
+the same point visitor without keeping a curve of their own.
 
 The [reader contract and old-draft name mapping](../design/o1-report-contract.md)
 define lifetimes, half-open ranges, backward traversal, cancellation and
@@ -431,8 +432,8 @@ It has an integer for each such end, with 0 for no end: `array_elements`,
 also in `fingerprint.provenance.runtime`.
 
 `/diagnostics/price_step_not_given` is an object. It is present only when the
-file for the symbol names no price step (neither `mintick` nor
-`variable_tick_size`) and one of the first 1,000 chart bars has a price that lies
+file for the symbol names no price step (no `mintick`, no `variable_tick_size` and
+no `pricescale` with `minmove`) and one of the first 1,000 chart bars has a price that lies
 between two steps of 0.01, so that fills are rounded. `price_step` is that 0.01,
 a number; `price` is the first such price, a number, and `time_ms` the open time
 of its bar, an integer. The screen (stderr) says the same once. The object is not
@@ -448,37 +449,81 @@ strategy release for ordinary and selected runs. Cache counters require
 | `/diagnostics/cache_resident_bytes` | integer | Present only with the getter and a positive allocation bypass count, together with the bypass fields: current live command-cache control/slabs plus the ledger's fixed workspace, allocated private directory and entry pages, each counted once. Separate from arena claims and backing-file bytes. |
 | `/diagnostics/cache_bypass_reason` | string | Present only with a positive bypass count; exactly `"alloc_failed"`. |
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
-| `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. The first code is `request_timeframe_not_multiple`, with `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity) in `args`. |
-| `/diagnostics/dropped_input_rows` | integer | Present only when greater than zero: the rows of a price file that `pineforge-run` left out of the run. Chart rows cut before a selected window are counted in `report_window.preroll.trimmed_input_bars` instead. |
-| `/diagnostics/dropped_input_rows_reason` | string | Present only with `dropped_input_rows`; exactly `"after_window_end"`: auxiliary rows at or after the end of a selected window. |
+| `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. For `request_timeframe_not_multiple`, `args` holds `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity). |
+| `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
 other-symbol sites have their own exact-timeframe rules. A site whose requested
 timeframe is empty at setup is not warned. The bare `run(bars, n)` overload
-configures no security surface, so there is nothing to warn about. Since 1.14.0,
+registers no requests, so it gives no timeframe warning. Since 1.14.0,
 the engine can use host-supplied bars for a higher fixed timeframe that is not
 a multiple of the chart timeframe. The warning still describes the requested
 timeframe's relationship to the evaluator's feed timeframe; providing native
 bars does not suppress it.
 
+`request_bars_not_loaded` warns once for each `request.security` or
+`request.security_lower_tf` of the chart's symbol that is finer than every bar the
+run was given. The value is `na`, the array is empty, and the run goes on. `args` has
+`symbol`, `requested_tf`, `input_tf` (the finest bars given) and `hint` (a sentence on
+how to hand finer bars in), all strings, and `sec_id` (integer).
+
 `currency_conversion_rate_unavailable` also warns when a `request.currency_rate`
 call using `ignore_invalid_currency` returns `na` because it could not read a
-rate. A run reports this once, for the first such request. The 1.14.0
+rate, and when a request with `currency =` gives `na` for a bar that opened
+before the first rate of its pair. A run reports this once, for the first such request. The 1.14.0
 `strategy_convert_identity_or_warn` helper uses the same
 code once per generated `strategy.convert_to_account` or
 `strategy.convert_to_symbol` call site when no rate is available: it returns
-`na` on a bar before the first point of a supplied rate curve, and the input
+`na` on a bar before the first rate of a supplied pair, and the input
 value otherwise. In both cases `args` are those of the run failure of the
 same name: `function`, `reason`, `from`, `to`, `account_currency`,
 `symbol_currency` (strings) and `time_ms` (integer, in Unix milliseconds).
 
-`session_days_not_named` is about the hours of the chart's symbol, for example
-`1900-0745,0830-1320`. The hours have a window over midnight and a comma, and
-name no days. If the market trades on Sunday evening, write U in place of the
-comma: `1900-0745U0830-1320`. If the night before Monday trades on Friday
-evening, keep the comma and name the days: `1500-0500,0845-1346:23456`. A run
-reports this once, at its start; `args` holds `session` (string), the hours as
-the caller wrote them.
+`session_days_not_named` is about the hours of the chart's symbol, or of another symbol
+that the script requests, for example
+`1900-0745,0830-1320`: the night before the day comes first, a comma splits the
+two, and no days are named. Friday's evening and Sunday's are then both open. If
+the market trades on Sunday evening, write U in place of the comma:
+`1900-0745U0830-1320`. If the night before Monday trades on Friday evening, keep
+the comma and name the days: `1500-0500,0845-1345:23456`. A run reports this
+once: for the chart's hours at its start, else for the first such requested symbol.
+`args` holds `session` (string), the hours as written.
+
+`quantity_step_missing` appears once when a Pine strategy's default size after
+overrides is a percent of equity or a cash amount and the run has no quantity
+step. `args.default_qty_type` is `"percent_of_equity"` or `"cash"`. Without a
+step the engine cuts sizes down to six significant digits, so trade quantities
+can differ from a chart. Set `mincontract` in the container's `--syminfo` JSON
+file or set `qty_step` in C++ or C. Use `1` for whole units.
+
+`request_ended_next_day` says that on some days the chart's bars stopped before the
+end of a requested bar, so that its value came with the first bar of the next day. A
+run reports it once for each request. `args` holds `days` (integer), how many days
+that were; `first_day` (string, `yyyy-mm-dd`), the first of them; `requested_tf`
+(string) and `sec_id` (integer). If these are short trading days, list them in
+`session_corrections`, and the value comes on the day itself. A week or a month can
+also wait because its last days have no bars: list days off in `session_holidays`.
+A bar of another symbol ends at the close that was given with it, so a short day
+needs its real close there. A live run goes on counting. Hours round the clock never
+give this warning, nor does a request with lookahead on.
+
+`weekday_without_bars_counted` appears once when a run over history counts several days,
+for a request, a chart or a call with a timeframe such as `8D`, and no bar came on a
+weekday that the hours name. That day counts all the same where the hours end the days:
+with a list of days off or of short days, and on the types `forex`, `cfd` and `crypto`.
+If the market was closed, name the day in `session_holidays`. `args` holds `days`
+(integer), how many days that were; `first_day` (string, `yyyy-mm-dd`), the first of
+them; `requested_tf` (string), the timeframe that met it first; and `hint` (string).
+
+`bars_outside_named_hours` appears once when an intraday chart bar opens
+outside every window of the run's `session` on a trading day.
+`args.session` is the session string the run used. With `0930-1600`,
+`time("D")` and `timeframe.change("D")` begin the day at the first bar
+inside those hours. A chart with bars from 04:00 to 20:00 sets the run's
+`session` to `0400-2000` and `session_kind` to `extended`: the day then
+begins with the first early bar, and early and late bars count in a
+requested daily value. Setting `extended_hours` alone does not move the
+start of the day.
 
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are
@@ -511,6 +556,15 @@ present in exactly this order, matching `REFERENCE_KEYS` in
 `E` and `T` are always enabled. `O`, `V`, `K` carry requested outputs;
 `X` and `H` carry enabled trace/hash recording. The reference counts and digest
 match the complete trailer and engine receipt.
+
+With `--report-sink-format 2` the sink is a [result file](@ref result_file), and
+the same members describe that file. `schema` is `"pineforge-result"` and `version`
+is `1`. `counts` has the names of the tables in the place of the tags: `equity`,
+`trades`, `series`, `events`, `constant`, `trace` and `hashes`. `sha256` is the
+check sum of the file's first `end`. It covers all that the engine wrote, but not
+the printed report, which stands behind it. Such a report has `report_sink` with
+`--report-sink-fd N` too, without `path`; the text form in a descriptor is not named
+in the report.
 
 Every member of `summary` is present:
 
@@ -622,6 +676,12 @@ and a sum that meets such a value is `null` as well.
 A trade's `qty` is not a calculated value: `pineforge-run` and `run_json.py`
 print no trade without it and fail with `report_result_invalid`.
 
+The names and comments of a trade are not in this struct and not in the JSON
+report. A C host reads them with `strategy_closed_trade_entry_id`,
+`strategy_closed_trade_exit_id`, `strategy_closed_trade_entry_comment` and
+`strategy_closed_trade_exit_comment`. `pineforge-run --trade-text PATH` writes
+them to a file of their own.
+
 For path and fd report sinks, an `E` record with nonfinite `equity` or
 `open_profit` is written with `null` in that column.
 The v1 E descriptor keeps the nullable `f64?` for byte
@@ -667,9 +727,10 @@ cells are empty. Cumulative profit uses the initial capital and is rounded
 only after adding the profits and taking the percentage. Without the capital
 that cell is empty.
 
-In some TradingView reports the largest losing percentage matches no trade
-in the list. The reason is unknown. The figures file gives the engine's
-result for the run, even when only part of its list is shown.
+The largest losing trade in percent is the most negative return among the
+closed trades, also where that trade earned money because its entry price was
+below zero. The figures file gives the engine's result for the run, even when
+only part of its list is shown.
 
 ## Bar processing
 
@@ -687,6 +748,9 @@ result for the run, even when only part of its list is shown.
 | `script_tf_ratio` | `script_tf_seconds / input_tf_seconds`. |
 | `needs_aggregation` | `1` if input was aggregated up to script TF; `0` if pass-through. |
 | `bar_magnifier_enabled` | `1` if the magnifier ran on this backtest. |
+
+A month has no fixed number of seconds, so its seconds read `-1`. The ratio of
+a monthly chart is `1` on its own bars and `-1` if they were aggregated.
 
 See [Timeframes](@ref timeframes) for how the runtime resolves these
 values from the inputs to #run_backtest_full.

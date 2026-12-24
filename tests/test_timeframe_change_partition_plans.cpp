@@ -214,7 +214,7 @@ void observe_run(PlanProbe& probe, const Feed& feed, bool host_cache, bool selec
     strategy_set_syminfo_session(handle, "24x7");
     if (selected) {
         // The window is the feed's day, so no bar comes before it. Both
-        // bounds open a chart bar, as a selected window's must.
+        // bounds open a chart bar.
         pf_selected_window_config_v1 window{};
         window.struct_size = sizeof window;
         window.version = 1;

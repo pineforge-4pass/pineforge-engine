@@ -43,6 +43,12 @@ inline bool same_quote(double a, double b) noexcept {
 PeriodStamps late_day_opens(const std::string&, const std::string&,
                             const PeriodStamps&, detail::FeedTimes, int, const std::string&);
 
+// An instant in the trading day with which an official bar of a day, a week or a month begins. Its
+// stamp is that day's opening, an evening that counts for it, or midnight of its date, at the
+// exchange or in UTC. `bars` are the run's own from the stamp on.
+int64_t official_bar_day_ms(int64_t stamp, const std::string& tz, const std::string& session,
+                            const Bar* bars, int n, const std::string& directory);
+
 // Trading date of the period boundary used by crosses_boundary (Monday for weeks).
 int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
                            CalendarPeriod period);
@@ -128,10 +134,10 @@ bool first_touch_position(const Bar& bar, bool high_first, double level,
 // long stops only fire on up-segments (price rising through the stop), short
 // stops only fire on down-segments. The gap-fill shortcut uses non-strict
 // comparisons: when bar.open already sits at or beyond the stop level in the
-// firing direction the order fills at open (path position 0). For the
-// open-equals-stop case both legs return 0 simultaneously and the dual-stop
-// arbitration breaks the tie in favour of the long leg — this matches TV's
-// broker emulator on probe 83.
+// firing direction the order fills at open (path position 0). When the
+// open equals both stop levels, both legs return 0.
+// As recorded on TradingView, the broker emulator breaks this tie
+// in favour of the long leg.
 bool entry_stop_first_touch(const Bar& bar, bool high_first, double stop_level,
                             bool is_long, double* out_pos);
 // Same 4-waypoint path, but with the leg order chosen by the caller (so a
@@ -379,6 +385,17 @@ inline bool counts_agree(const std::string& timeframe) {
 // wrote itself. Such a text counts its own days: neither the symbol's hours nor its
 // holidays touch them (session_time.cpp).
 bool writes_own_hours(const std::string& session, const std::string& tz);
+
+// The native instrument vocabulary distinguishes continuous quotes from
+// listed sessions. Compare it as ASCII without copying the run's string.
+inline bool trades_in_listed_sessions(std::string_view kind) noexcept {
+    const auto matches = [kind](std::string_view name) {
+        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
+            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
+        });
+    };
+    return !matches("forex") && !matches("cfd") && !matches("crypto");
+}
 
 }  // namespace internal
 }  // namespace pineforge

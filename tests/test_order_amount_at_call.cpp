@@ -86,9 +86,10 @@ bool whole_close(bool all) {
     // The 100% sell stop at 80 (125 own units) stays out of reach at 102.
     WholeClose h(all);
     const bool done = h.completed({flat(0, 100), flat(1, 100), flat(2, 102)});
-    // rules :87. expectation corrected: __pine_close_all -> Close position order,
-    // because the generator's untargeted close sends the same close-all event.
-    const auto* close = h.only_fill("Close position order");
+    // docs/order-machine.md, "The Pine mapping". expectation corrected for the empty
+    // id: Close position order -> strategy.close_0, because only close_all has the first.
+    const auto* close = h.only_fill(all ? "Close position order"
+                                        : "Close entry(s) order strategy.close_0");
     const bool ok = done && h.fills.size() == 2 && close && close->bar == 2
         && close->price == 102 && close->closed == 3 && !close->opened
         && h.live_position_size() == 0 && h.pending_order_count() == 1;

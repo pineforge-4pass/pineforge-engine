@@ -28,7 +28,9 @@ struct Daily final : source::PineStrategyHost {
     std::size_t listed_days() const { return symbol_calendar().size(); }
 };
 
-enum class Schedule { absent, early, regular };
+// another_date: a holiday after the feed, so the list says nothing about the short day.
+enum class Schedule { absent, another_date, early, regular };
+constexpr std::int32_t later_holiday = 20310901;
 
 bool run(const char* name, const char* type, Schedule schedule, double on_last) {
     Daily host;
@@ -42,7 +44,7 @@ bool run(const char* name, const char* type, Schedule schedule, double on_last) 
     for (int d = 0; d < 4; ++d) {
         const auto open = first_open + d * day;
         const auto end = open + (d == 2 ? 60 : 120) * minute;
-        if (schedule != Schedule::absent)
+        if (schedule == Schedule::early || schedule == Schedule::regular)
             dates.emplace_back(open, schedule == Schedule::early ? end : open + 120 * minute);
         for (auto t = open; t < end; t += 20 * minute) {
             const double price = 401 + chart.size();
@@ -50,8 +52,9 @@ bool run(const char* name, const char* type, Schedule schedule, double on_last) 
         }
         if (d == 2) last = chart.size() - 1;
     }
-    if (!dates.empty() && !host.set_symbol_calendar(dates)) {
-        std::fprintf(stderr, "NOT COMPARED %s: expected %zu days, calendar rejected\n",
+    if ((!dates.empty() && !host.set_symbol_calendar(dates))
+        || (schedule == Schedule::another_date && !host.add_session_holiday(later_holiday))) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected %zu days or the holiday, list rejected\n",
                      name, dates.size());
         return false;
     }
@@ -122,14 +125,16 @@ bool short_week(const char* tf, std::int64_t step) {
     const auto last = chart.size() - 1;
     session(14);
 
-    const auto check = [&](const char* type, std::size_t confirmed_on) {
+    // holiday: the only date in the run's list. 0: no list.
+    const auto check = [&](const char* type, std::int32_t holiday, std::size_t confirmed_on) {
         Weekly host;
         host.set_syminfo_string("tickerid", "paper:shuttle");
         host.set_syminfo_timezone("UTC");
         host.set_syminfo_session("0800-1000:23456");
         host.set_syminfo_type(type);
-        host.run(chart.data(), static_cast<int>(chart.size()), tf, tf);
-        if (!host.last_error().empty() || host.reads.size() != chart.size()
+        const bool listed = holiday == 0 || host.add_session_holiday(holiday);
+        if (listed) host.run(chart.data(), static_cast<int>(chart.size()), tf, tf);
+        if (!listed || !host.last_error().empty() || host.reads.size() != chart.size()
             || !host.symbol_calendar().empty()) {
             std::fprintf(stderr, "NOT COMPARED %s %s: expected %zu bars/0 dates and no error,"
                          " got %zu/%zu '%s'\n", tf, type, chart.size(), host.reads.size(),
@@ -143,11 +148,11 @@ bool short_week(const char* tf, std::int64_t step) {
                 return false;
             }
         }
-        // The listed feed confirms on Thursday and holds that close on Monday.
-        // The stream waits until Monday. Neither may count the same week twice.
+        // Where a list names the Friday, or a listed feed has no list, the week confirms on
+        // Thursday and holds that close on Monday. Otherwise it waits until Monday. Neither
+        // may count the same week twice.
         for (std::size_t i = last - 1; i <= last + 1; ++i) {
             const auto& got = host.reads[i];
-            // On the stream, the recorded weekly request after a week whose last weekday was closed completes at the next week's first bar.
             const auto want = i < confirmed_on ? Weekly::Read{chart[i].timestamp, 1, full_week}
                                                : Weekly::Read{chart[i].timestamp, 2, chart[last].close};
             if (got.weeks == want.weeks && got.close == want.close) continue;
@@ -158,9 +163,13 @@ bool short_week(const char* tf, std::int64_t step) {
         return true;
     };
     // The listed feed establishes Thursday as the last session before the next week.
-    bool ok = check("stock", last);
+    bool ok = check("stock", 0, last);
     // The recorded weekly request after a week whose last weekday was closed completes at the next week's first bar.
-    ok &= check("cfd", last + 1);
+    ok &= check("cfd", 0, last + 1);
+    // docs/pages/timeframes.md: a list that doesn't name the Friday leaves the week its usual end, for every type.
+    ok &= check("stock", later_holiday, last + 1);
+    // timeframe.hpp: "when the calendar closes Friday, Thursday completes the week".
+    ok &= check("stock", 20310516, last);
     return ok;
 }
 }  // namespace
@@ -170,6 +179,8 @@ int main() {
     bool ok = run("listed without dates", "stock", Schedule::absent, 412);
     // Recorded in c2032d12: an over-the-counter stream completes a short day's period with the next session's first bar.
     ok &= run("stream without dates", "cfd", Schedule::absent, 406);
+    // docs/pages/timeframes.md: a list that doesn't name the day leaves it its usual close, for every type.
+    ok &= run("another date listed", "stock", Schedule::another_date, 406);
     // The recorded daily request on a short day (2025-12-24) completes on the last bar.
     ok &= run("early close listed", "stock", Schedule::early, 412);
     // The recorded intraday stream waits when the calendar still lists the regular close.

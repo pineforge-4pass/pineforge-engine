@@ -79,18 +79,23 @@ int main() {
                              "fill_orders_on_standard_ohlc"}) {
         auto changed = document;
         changed.members.at("declarations").members.at(name) = pineforge::live::Json::boolean(true);
-        refused(changed, name);
+        // Two switches work on history only and one on a chart of made bars: a live run takes them.
+        const std::string word = name;
+        if (word == "calc_on_every_history_tick" || word == "use_bar_magnifier" || word == "fill_orders_on_standard_ohlc")
+            pineforge::live::require_close_only_capabilities(changed.dump());
+        else refused(changed, name);
     }
     for (const auto& entry : document.at("requirements").members) {
         auto changed = document;
         changed.members.at("requirements").members.at(entry.first) = pineforge::live::Json::boolean(true);
-        refused(changed, entry.first);
+        // A script that names the symbol's own currency has fx_curve true as well, and it needs no rate.
+        if (entry.first == "fx_curve") pineforge::live::require_close_only_capabilities(changed.dump());
+        else refused(changed, entry.first);
     }
     // expectation corrected (#1161: the runner now applies a declared backtest_fill_limits_assumption)
     auto changed = document;
     changed.members.at("declarations").members.at("backtest_fill_limits_assumption") = pineforge::live::Json::number("1");
     pineforge::live::require_close_only_capabilities(changed.dump());
-    assert(pineforge::live::capabilities_limit_fill_penetration(changed.dump()) == 1u);
     for (const char* value : {"1.5", "-1"}) {
         changed.members.at("declarations").members.at("backtest_fill_limits_assumption") = pineforge::live::Json::number(value);
         refused(changed, "backtest_fill_limits_assumption (must be a non-negative integer)");

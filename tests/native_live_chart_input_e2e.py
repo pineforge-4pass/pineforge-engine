@@ -20,10 +20,6 @@ def checked(command):
     return json.loads(result.stdout)
 
 
-# Expectation corrected (#1161): run() in runner/main.cpp names the N = 0 default on stderr for a library that
-# cannot report backtest_fill_limits_assumption. It is a notice, not a refusal.
-FILL_LIMITS_NOTICE = ("pineforge-live: notice: compiled strategy cannot report backtest_fill_limits_assumption; "
-                      "taking backtest_fill_limits_assumption as 0")
 # Expectation corrected: before its first new input a run names the open lots (runner/README.md, "Warmup and
 # feeds"). That line is a notice, not a refusal.
 HELD_NOTICE = "pineforge-live: notice: before the first new input the strategy holds "
@@ -32,7 +28,7 @@ HELD_NOTICE = "pineforge-live: notice: before the first new input the strategy h
 def require_refusal(result, prefix):
     errors = [line for line in result.stderr.splitlines()
               if line.startswith("pineforge-live: ") and not line.startswith("pineforge-live: warning: ")
-              and line != FILL_LIMITS_NOTICE and not line.startswith(HELD_NOTICE)]
+              and not line.startswith(HELD_NOTICE)]
     assert result.returncode == 1 and len(errors) == 1 and errors[0].startswith(prefix), result.stderr
 
 
@@ -80,6 +76,25 @@ def config_args(config):
         flag = {"inputs": "--input", "overrides": "--override", "syminfo": "--syminfo"}[key]
         for name, value in config[key]:
             result += [flag, f"{name}={value}"]
+    return result
+
+
+# The finer bars that chart bars are cut out of: their timeframe, and how many make one chart bar.
+FINER = {"15": ("5", 3), "D": ("480", 3), "W": ("D", 7)}
+
+
+def finer_rows(rows, timeframe):
+    """Of each chart bar's parts the first has the open and the high, the second the low, the last the close."""
+    count = FINER[timeframe][1]
+    duration = {"D": 86400000, "W": 604800000}.get(timeframe) or int(timeframe) * 60000
+    result = []
+    for bar in rows:
+        opening, high, low, close = (bar[name] for name in ("o", "h", "l", "c"))
+        parts = [(opening, high, opening, high, 1), (high, high, low, low, 1),
+                 *[(low, low, low, low, 0)] * (count - 3), (low, close, low, close, 2)]
+        result += [dict(ts_open=bar["ts_open"] + index * duration // count, o=o, h=h, l=l, c=c,
+                        v=None if bar["v"] is None else v)
+                   for index, (o, h, l, c, v) in enumerate(parts)]
     return result
 
 
@@ -157,13 +172,23 @@ def prove(root, runner, oracle, library, timeframe, session, engine_only, split=
               f"minute_boundaries={minute_boundaries}: accepted; chart drift={drift}", flush=True)
         if engine_only:
             continue
-        for explicit in (False, True):
-            ledger = root / f"{timeframe}-{session}-{mode}-{minute_boundaries}-{explicit}.sqlite"
-            command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
+        input_tfs = [None, timeframe]
+        if mode == "bars" and timeframe in FINER:
+            input_tfs.append(FINER[timeframe][0])
+        for input_tf in input_tfs:
+            ledger = root / f"{timeframe}-{session}-{mode}-{minute_boundaries}-{input_tf}.sqlite"
+            history, live = warmup, feed
+            if input_tf not in (None, timeframe):
+                # The same chart bars in parts. The warmup ends inside one, and so do the first 7 events.
+                parts, cut = finer_rows(rows, timeframe), split * FINER[timeframe][1] + 1
+                history, live = root / "finer.csv", root / "finer.jsonl"
+                write_csv(history, parts[:cut])
+                write_events(live, [dict(type="bar", bar=bar) for bar in parts[cut:]])
+            command = [runner, "run", "--strategy", library, "--warmup", history, "--feed", live,
                        "--ledger", ledger, "--mode", mode] + config_args(config)
-            if explicit:
-                command += ["--input-tf", timeframe]
-            if mode == "bars" and timeframe == "15" and not session and not explicit:
+            if input_tf:
+                command += ["--input-tf", input_tf]
+            if mode == "bars" and timeframe == "15" and not session and input_tf != timeframe:
                 checked(command + ["--max-events", "7"])
                 with sqlite3.connect(ledger) as database:
                     assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 7
@@ -180,37 +205,38 @@ def prove(root, runner, oracle, library, timeframe, session, engine_only, split=
         print(f"CHART runner script={timeframe} mode={mode}: report/actions BITWISE IDENTICAL; replay IDENTICAL", flush=True)
 
 
-def refusals(root, runner, library):
+def refusals(root, runner, oracle, library):
     warmup, feed = root / "refusal.csv", root / "empty.jsonl"
     write_csv(warmup, chart_rows("15")[:24])
     feed.write_text("")
     base = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
             "--script-tf", "15", "--symbol", "TEST:EXAMPLE", "--mode", "bars"]
-    for mode in ("bars", "ticks"):
-        ledger = root / f"refused-{mode}.sqlite"
-        command = base[:-1] + [mode, "--input-tf", "1", "--ledger", ledger]
+    # Expectation corrected: "chart delivery refuses --input-tf 1" -> an in-session gap for bars, because closed
+    # bars may be finer than the chart (include/pineforge/pineforge.h, strategy_stream_push_bar: an input bar has
+    # a script-timeframe aggregate), and this warmup has one row in 15 minutes.
+    for mode, input_tf, script_tf, refusal in (
+            ("bars", "1", "15", "native warmup has an in-session gap"), ("bars", "7", "15", None),
+            ("bars", "60", "15", None), ("bars", "2D", "W", None), ("bars", "W", "1M", None),
+            ("ticks", "1", "15", None)):
+        ledger = root / f"refused-{mode}-{input_tf}.sqlite"
+        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--script-tf", script_tf,
+                   "--symbol", "TEST:EXAMPLE", "--mode", mode, "--input-tf", input_tf, "--ledger", ledger]
         result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
-        require_refusal(result, "pineforge-live: chart delivery refuses --input-tf 1 with --script-tf 15;")
+        require_refusal(result, "pineforge-live: " + (
+            refusal or f"chart delivery refuses --input-tf {input_tf} with --script-tf {script_tf};"))
         assert not ledger.exists() and not Path(str(ledger) + ".lock").exists()
+    # A zone whose clock changes, by each of its names. expectation corrected: ticks refused -> started,
+    # because "The market's calendar says where each bar of the chart begins and ends" in both modes
+    # (runner/README.md, "Warmup and feeds").
     for timeframe in ("D", "W"):
         write_csv(warmup, chart_rows(timeframe, timezone="America/New_York")[:24])
         for timezone in ("America/New_York", "US/Eastern", "EST5EDT", "EST5EDT,M3.2.0,M11.1.0"):
             for mode in ("bars", "ticks"):
                 ledger = root / f"dst-{timeframe}-{timezone.replace('/', '-')}-{mode}.sqlite"
-                command = [runner, "run", "--strategy", library, "--warmup", warmup,
-                           "--feed", feed, "--ledger", ledger, "--mode", mode,
-                           "--script-tf", timeframe, "--symbol", "TEST:EXAMPLE", "--timezone", timezone]
-                result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
-                if mode == "bars":
-                    # expectation corrected: refusal -> admission, because New York calendar
-                    # successors allow 71/73 h weekday weekends and 167/169 h weeks.
-                    assert result.returncode == 0, (command, result.stdout, result.stderr)
-                    assert "daily/weekly chart delivery on a daylight-saving calendar is not supported yet" not in result.stderr
-                    assert ledger.exists()
-                else:
-                    assert result.returncode == 1, (command, result.stdout, result.stderr)
-                    require_refusal(result, "pineforge-live: daily/weekly chart delivery on a daylight-saving calendar is not supported yet;")
-                    assert not ledger.exists() and not Path(str(ledger) + ".lock").exists()
+                checked([runner, "run", "--strategy", library, "--warmup", warmup,
+                         "--feed", feed, "--ledger", ledger, "--mode", mode,
+                         "--script-tf", timeframe, "--symbol", "TEST:EXAMPLE", "--timezone", timezone])
+                assert ledger.exists()
     for name, rows in (("1m", chart_rows("1")[:24]), ("gap", chart_rows("15")[:24:2]),
                        ("unaligned", [{**bar, "ts_open": bar["ts_open"] + 60000} for bar in chart_rows("15")[:24]])):
         write_csv(warmup, rows)
@@ -229,12 +255,23 @@ def refusals(root, runner, library):
         require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session calendar")
         with sqlite3.connect(ledger) as database:
             assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 0
-    # A ledger of one-minute input under this chart belongs to another deployment (runner/README.md,
-    # "Upgrading from 1-minute input"): it is refused and keeps its identity.
+    # A finer bar whose high lies below its other prices is refused. Its chart bar would hide the fault.
+    minutes = chart_rows("1")[:25]
+    write_csv(warmup, minutes[:24])
+    write_events(feed, [dict(type="bar", bar={**minutes[24], "h": minutes[24]["l"]})])
+    ledger = root / "bad-shape.sqlite"
+    result = subprocess.run(list(map(str, base + ["--input-tf", "1", "--ledger", ledger])),
+                            text=True, capture_output=True)
+    require_refusal(result, "pineforge-live: native confirmed bar has invalid OHLCV")
+    with sqlite3.connect(ledger) as database:
+        assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 0
+    # A ledger that an old runner made of one-minute input under this chart belongs to another deployment
+    # (runner/README.md, "Upgrading from 1-minute input"): it is refused and keeps its identity.
     feed.write_text("")
-    for mode in ("bars", "ticks"):
-        ledger = root / f"legacy-{mode}.sqlite"
-        command = base[:-1] + [mode, "--ledger", ledger]
+    for mode, input_tf in (("bars", "15"), ("ticks", "15"), ("bars", "1")):
+        write_csv(warmup, chart_rows(input_tf)[:24])
+        ledger = root / f"legacy-{mode}-{input_tf}.sqlite"
+        command = base[:-1] + [mode, "--input-tf", input_tf, "--ledger", ledger]
         checked(command)
         document = dict(schema="pineforge-native-ledger/v1",
                         library=hashlib.sha256(Path(library).read_bytes()).hexdigest(),
@@ -257,13 +294,20 @@ def refusals(root, runner, library):
         (tzdir / "Bad" / "Zone").write_bytes(b"TZif2" + bytes(39))
         ledger = root / "malformed-tzdata.sqlite"
         write_csv(warmup, chart_rows("D")[:24])
-        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
-                   "--script-tf", "D", "--symbol", "TEST:EXAMPLE", "--mode", "bars",
-                   "--timezone", "Bad/Zone", "--ledger", ledger]
-        result = subprocess.run(list(map(str, command)), text=True, capture_output=True,
-                                env={**os.environ, "TZDIR": str(tzdir)})
-        require_refusal(result, "pineforge-live: chart timezone rules cannot be inspected")
-        assert not ledger.exists() and not Path(str(ledger) + ".lock").exists()
+        config = config_for("D", timezone="Bad/Zone")
+        config_path = root / "malformed-tzdata.json"
+        config_path.write_text(json.dumps(config))
+        # The run over history and the live run stop with one sentence: libc would read the name as UTC.
+        # Without --calendar-check the oracle leaves the zone to the run.
+        history, live = (subprocess.run(list(map(str, command)), text=True, capture_output=True,
+                                        env={**os.environ, "TZDIR": str(tzdir)}) for command in (
+            oracle_command(oracle, library, warmup, config_path, root / "malformed-tzdata.jsonl", "D")[:-1],
+            [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--mode", "bars",
+             "--ledger", ledger] + config_args(config)))
+        for stopped in (history, live):
+            assert stopped.returncode == 1, stopped.stderr
+            assert f'the file of time zone "Bad/Zone" is cut short: {tzdir.resolve()}/Bad/Zone' in stopped.stderr
+        assert not ledger.exists()
 
 
 def minute_refusals(root, runner, library):
@@ -325,6 +369,55 @@ def minute_refusals(root, runner, library):
     print("one-minute chart: closed minutes and gaps refused in warmup, feed and ledger PASS", flush=True)
 
 
+def prove_prices_and_volumes(root, runner, oracle, library):
+    """The warmup and the feed take what the run over all bars takes: prices at zero and below, and
+    bars and trades without volume (an empty cell; null, or no field at all)."""
+    rows = chart_rows("15")
+    for bar in rows:
+        for name in ("o", "h", "l", "c"):
+            bar[name] = round(bar[name] - 100, 2)  # the wave swings around 100
+    for index in (3, 81):
+        rows[index].update(o=0, h=0, l=0, c=0)
+    for index in (5, 70, 71):
+        rows[index]["v"] = None
+    split = 64  # two thirds
+    config = config_for("15")
+    config_path, full, warmup, feed = (root / name for name in (
+        "any-price.json", "any-price-full.csv", "any-price-warmup.csv", "any-price-feed.jsonl"))
+    config_path.write_text(json.dumps(config))
+    write_csv(full, rows)
+    write_csv(warmup, rows[:split])
+    batch = checked(oracle_command(oracle, library, full, config_path, root / "any-price-actions.jsonl", "15"))
+    assert batch["input_bars_processed"] == len(rows), batch["input_bars_processed"]
+    assert min(trade["entry_price"] for trade in batch["trades"]) < 0, "no trade below zero to compare"
+    bars = [dict(bar) for bar in rows[split:]]
+    del bars[71 - split]["v"]
+    trades = tick_events(rows[split:], "15", False)
+    for event in trades:
+        index = split + (event["seq"] - 1) // 4 if event["type"] == "tick" else None  # four trades a bar
+        if index == 70:
+            event["qty"] = None
+        elif index == 71:
+            del event["qty"]
+        elif index == 72:
+            event["qty"] = 0
+    parts, (finer, count) = finer_rows(rows, "15"), FINER["15"]
+    for mode, input_tf, history, events in (
+            ("bars", "15", rows[:split], [dict(type="bar", bar=bar) for bar in bars]),
+            ("bars", finer, parts[:split * count], [dict(type="bar", bar=bar) for bar in parts[split * count:]]),
+            ("ticks", "15", rows[:split], trades)):
+        write_csv(warmup, history)
+        write_events(feed, events)
+        ledger = root / f"any-price-{mode}-{input_tf}.sqlite"
+        checked([runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
+                 "--ledger", ledger, "--mode", mode, "--input-tf", input_tf] + config_args(config))
+        report = checked([runner, "report", "--ledger", ledger])["report"]
+        assert report["input_bars_processed"] == len(rows), (mode, report["input_bars_processed"])
+        if mode == "bars":
+            equal(batch, report, "any price batch/live")
+    print("prices at zero and below and bars without volume: live as over history PASS", flush=True)
+
+
 def quiet_time(root, runner, library):
     """A time event says that nothing traded up to it (runner/README.md, "Confirmed OHLCV mode"): the next bar has
     no gap before it, also when the run starts again on its ledger. A bar before that time is refused."""
@@ -344,6 +437,40 @@ def quiet_time(root, runner, library):
     result = subprocess.run(list(map(str, base + [root / "before-the-time.sqlite"])), text=True, capture_output=True)
     require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and session "
                             f"calendar: timestamp {rows[23]['ts_open']} does not follow {rows[21]['ts_open']}")
+    # On finer bars the time can be said inside a chart bar. The strategy then gets the same chart bars as from a
+    # feed of them: the one before that time without its last part, the one behind it without its first. The one
+    # before it comes with the time event itself: the reports are the same there, too.
+    rows, split, (finer, count) = chart_rows("15")[:32], 24, FINER["15"]
+    parts = finer_rows(rows, "15")
+    before, behind = parts[25 * count:26 * count - 1], parts[28 * count + 1:29 * count]
+
+    def joined(index, some):
+        return dict(ts_open=rows[index]["ts_open"], o=some[0]["o"], h=max(bar["h"] for bar in some),
+                    l=min(bar["l"] for bar in some), c=some[-1]["c"], v=sum(bar["v"] for bar in some))
+
+    reports = []
+    for input_tf, history, first, until, last in (
+            ("15", rows[:split], [rows[24], joined(25, before)], rows[28]["ts_open"],
+             [joined(28, behind), *rows[29:]]),
+            (finer, parts[:split * count], [*parts[24 * count:25 * count], *before], behind[0]["ts_open"],
+             [*behind, *parts[29 * count:]])):
+        write_csv(warmup, history)
+        write_events(feed, [*(dict(type="bar", bar=bar) for bar in first), dict(type="time", ts=until),
+                            *(dict(type="bar", bar=bar) for bar in last)])
+        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--mode", "bars",
+                   *config_args(config_for("15")), "--input-tf", input_tf, "--ledger", root / f"quiet-{input_tf}.sqlite"]
+        for stop in (["--max-events", len(first) + 1], []):  # up to the time event, then to the end
+            checked(command + stop)
+            reports.append(checked([runner, "report", "--ledger", root / f"quiet-{input_tf}.sqlite"])["report"])
+    assert reports[1]["input_bars_processed"] == len(rows) - 2, reports[1]["input_bars_processed"]
+    equal(reports[:2], reports[2:], "quiet time inside a chart bar")
+    # The end of a finer bar is known: a time before it is refused.
+    write_csv(warmup, parts[:split * count])
+    write_events(feed, [dict(type="bar", bar=parts[split * count]),
+                        dict(type="time", ts=parts[split * count]["ts_open"] + 60000)])
+    result = subprocess.run(list(map(str, command[:-1] + [root / "time-goes-back.sqlite"])),
+                            text=True, capture_output=True)
+    require_refusal(result, "pineforge-live: native stream refused: native time advance regresses the decision floor")
     print("quiet time in bars mode: taken, replayed after a restart, an earlier bar refused PASS", flush=True)
 
 
@@ -368,8 +495,9 @@ def main():
             target.mkdir(exist_ok=True)
             prove(target, args.runner, args.oracle, args.library, timeframe, session, args.engine_only, args.split)
         if not args.engine_only:
-            refusals(root, args.runner, args.library)
+            refusals(root, args.runner, args.oracle, args.library)
             minute_refusals(root, args.runner, args.library)
+            prove_prices_and_volumes(root, args.runner, args.oracle, args.library)
             quiet_time(root, args.runner, args.library)
     print("chart-input contract PASS", flush=True)
 

@@ -240,6 +240,43 @@ constexpr struct {
      {"2001-W05-6", "2025-W01-1", "2023-W26-6", "2021-W28-7", "1970-W01-3", "2010-W01-5"}},
 };
 
+// TradingView's str.format_time() with "z|zzzz" in January and July 2024.
+constexpr struct {
+    const char* zone;
+    const char* january;
+    const char* july;
+} zone_names[] = {
+    {"America/Chicago", "CST|Central Standard Time", "CDT|Central Daylight Time"},
+    {"America/Santiago", "GMT-03:00|Chile Summer Time", "GMT-04:00|Chile Standard Time"},
+    {"Eire", "GMT|Greenwich Mean Time", "IST|Irish Standard Time"},
+    {"Africa/Cairo", "EET|Eastern European Standard Time", "EEST|Eastern European Summer Time"},
+    {"America/Nuuk", "GMT-02:00|Greenland Standard Time", "GMT-01:00|Greenland Summer Time"},
+    {"Africa/Casablanca", "GMT+01:00|Casablanca Daylight Time", "GMT+01:00|Casablanca Daylight Time"},
+    {"Antarctica/Troll", "GMT|Greenwich Mean Time", "GMT|Troll Daylight Time"},
+    {"Antarctica/DumontDUrville", "GMT+10:00|Dumont d’Urville Time", "GMT+10:00|Dumont d’Urville Time"},
+    {"America/Adak", "HAST|Hawaii-Aleutian Standard Time", "HADT|Hawaii-Aleutian Daylight Time"},
+    {"Canada/Yukon", "MST|Yukon Time", "MST|Yukon Time"},
+    {"Mexico/BajaSur", "MST|Mexican Pacific Standard Time", "MST|Mexican Pacific Standard Time"},
+    {"Turkey", "GMT+03:00|Istanbul Standard Time", "GMT+03:00|Istanbul Standard Time"},
+    {"US/Eastern", "EST|Eastern Standard Time", "EDT|Eastern Daylight Time"},
+    {"Etc/Zulu", "UTC|Coordinated Universal Time", "UTC|Coordinated Universal Time"},
+    {"UTC", "GMT|Greenwich Mean Time", "GMT|Greenwich Mean Time"},
+    {"GMT+0", "GMT|Greenwich Mean Time", "GMT|Greenwich Mean Time"},
+    {"GMT-0", "GMT|Greenwich Mean Time", "GMT|Greenwich Mean Time"},
+    {"UTC+0", "GMT|Greenwich Mean Time", "GMT|Greenwich Mean Time"},
+    {"UTC-5", "GMT-05:00|GMT-05:00", "GMT-05:00|GMT-05:00"},
+    {"UTC+10", "GMT+10:00|GMT+10:00", "GMT+10:00|GMT+10:00"},
+    {"GMT-3", "GMT-03:00|GMT-03:00", "GMT-03:00|GMT-03:00"},
+    {"GMT+0530", "GMT+05:30|GMT+05:30", "GMT+05:30|GMT+05:30"},
+    // An Etc name counts its sign the other way: Etc/GMT-4 is four hours east of Greenwich.
+    {"Etc/GMT-4", "GMT+04:00|GMT+04:00", "GMT+04:00|GMT+04:00"},
+    {"Etc/GMT+5", "GMT-05:00|GMT-05:00", "GMT-05:00|GMT-05:00"},
+    {"CET", "CET|Central European Standard Time", "CEST|Central European Summer Time"},
+    {"EET", "EET|Eastern European Standard Time", "EEST|Eastern European Summer Time"},
+    {"EST5EDT", "EST|Eastern Standard Time", "EDT|Eastern Daylight Time"},
+    {"Zulu", "UTC|Coordinated Universal Time", "UTC|Coordinated Universal Time"},
+};
+
 bool same(const std::string& actual, const std::string& expected, const std::string& what) {
     if (actual == expected) return true;
     std::fprintf(stderr, "FAIL: %s got \"%s\", expected \"%s\"\n",
@@ -262,6 +299,14 @@ int check_recorded() {
         for (std::size_t i = 0; i < std::size(moments); ++i)
             failed += !same(pineforge::str_format_time(moments[i].ms, row.pattern, moments[i].zone),
                             row.texts[i], row.pattern);
+    constexpr auto january = 1705320000000LL; // 2024-01-15 12:00 UTC
+    constexpr auto july = 1721044800000LL;    // 2024-07-15 12:00 UTC
+    for (const auto& row : zone_names) {
+        failed += !same(pineforge::str_format_time(january, "z|zzzz", row.zone),
+                        row.january, std::string(row.zone) + " January");
+        failed += !same(pineforge::str_format_time(july, "z|zzzz", row.zone),
+                        row.july, std::string(row.zone) + " July");
+    }
     return failed;
 }
 

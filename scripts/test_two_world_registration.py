@@ -47,6 +47,9 @@ Controls:
  24. a pinned private lane row registered in only one world is drift
  25. a glob-fed file(STRINGS) reads relative paths against the tree root
  26. the lane include fixture excludes a fenced block after the include loop
+ 27. a block for the machine and the options of the full runs -> its row is read
+ 28. the two layout tests -> registered on the machine whose numbers they hold,
+     and on no other
 """
 from __future__ import annotations
 
@@ -698,6 +701,42 @@ if("yes" STREQUAL "yes")
 endif()
 ''')
         self.assertEqual(baseline + 1, self.row_count(RUNNER))
+
+    # control 27: many rows are registered for one machine or behind an option
+    # that is on by default there. The full runs have them, so the comparison
+    # reads them too.
+    def test_a_block_of_the_full_runs_is_read(self):
+        baseline = self.row_count(RUNNER)
+        for number, condition in enumerate((
+                'CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8',
+                'CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64"',
+                'PINEFORGE_BUILD_BATCH_RUNNER'), 1):
+            with self.subTest(condition=condition):
+                self.tree.append(RUNNER, f'''
+if({condition})
+    add_test(NAME e2e_two_world_full_run_{number} COMMAND ${{CMAKE_COMMAND}} -E echo ok)
+else()
+    message(FATAL_ERROR "a full run takes this block")
+endif()
+''')
+                self.assertEqual(baseline + number, self.row_count(RUNNER))
+
+    # control 28: each of the two compares a layout with numbers measured on
+    # Linux x86_64. Elsewhere there is nothing to compare, so no row says that
+    # it passed, and the smoke of a pull request asks for none.
+    def test_the_layout_tests_are_registered_where_their_numbers_were_measured(self):
+        for processor, measured in (('x86_64', True), ('aarch64', False)):
+            with mock.patch.dict(CHECK_MODULE.CONSTANTS, CMAKE_SYSTEM_PROCESSOR=processor):
+                lists = CHECK_MODULE.registered(
+                    self.root / TREES_DIR,
+                    CHECK_MODULE.World(self.root, set(), set(), virtual=False),
+                    CHECK_MODULE.PROFILES['release'], self.root)
+            for row in ('test_abi_layout_probe', 'test_stream_engine_layout'):
+                with self.subTest(processor=processor, row=row):
+                    self.assertEqual(row in lists.rows, measured)
+            with self.subTest(processor=processor, smoke=True):
+                self.assertEqual('test_abi_layout_probe' in lists.vars['PINEFORGE_PR_FAST_TESTS'],
+                                 measured)
 
     # control 22: a property read overwrites its output, rather than ignoring
     # the command or binding the test/property argument. Like other property

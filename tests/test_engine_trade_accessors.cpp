@@ -56,6 +56,8 @@ struct TradeIndices final : source::PineStrategyHost {
 
     void check_open(int i, bool first) const {
         // TradingView reads an na index as zero, even when the list is empty.
+        CHECK(open_trade_size(i) == (first ? 2.0 : 0.0));
+        CHECK(open_trade_commission(i) == (first ? open_trade_commission(0) : 0.0));
         CHECK(open_trade_profit_percent(i) == (first ? open_trade_profit_percent(0) : 0.0));
         CHECK(open_trade_max_runup(i) == (first ? open_trade_max_runup(0) : 0.0));
         CHECK(open_trade_max_runup_percent(i) == (first ? open_trade_max_runup_percent(0) : 0.0));
@@ -238,7 +240,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_0));
         // expectation corrected: na -> 0, because TradingView gives zero before the first fill.
         CHECK(s.profit_pct_0 == 0.0);
-        CHECK(is_na(s.commission_0));
+        // expectation corrected: na -> 0, because TradingView gives zero while no trade is open.
+        CHECK(s.commission_0 == 0.0);
         CHECK(is_na(s.entry_bar_idx_0));
         // With no open trades, the entry id and comment are empty.
         CHECK(s.entry_comment_0.empty());
@@ -246,7 +249,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.entry_price_0));
         // The entry time at index zero with no open trades is na.
         CHECK(is_na(s.entry_time_0));
-        CHECK(is_na(s.size_0));
+        // expectation corrected: na -> 0, because TradingView gives zero while no trade is open.
+        CHECK(s.size_0 == 0.0);
         // Cumulative metrics return 0.0 (not na) when FLAT — the documented
         // semantics; verifies the early-out branches in
         // open_trade_max_drawdown / _runup / their _percent siblings.
@@ -287,7 +291,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.profit_99));
         // expectation corrected: na -> 0, because TradingView gives zero past the last lot.
         CHECK(s.profit_pct_99 == 0.0);
-        CHECK(is_na(s.commission_99));
+        // expectation corrected: na -> 0, derived from the reading without an open trade.
+        CHECK(s.commission_99 == 0.0);
         CHECK(is_na(s.entry_bar_idx_99));
         // The entry id and comment are empty past the last open trade.
         CHECK(s.entry_comment_99.empty());
@@ -295,7 +300,8 @@ static void test_open_trade_accessors_flat_then_pyramid() {
         CHECK(is_na(s.entry_price_99));
         // The entry time one past the last open trade is na.
         CHECK(is_na(s.entry_time_99));
-        CHECK(is_na(s.size_99));
+        // expectation corrected: na -> 0, derived from the reading without an open trade.
+        CHECK(s.size_99 == 0.0);
         CHECK(near(s.max_dd_99, 0.0));   // cumulative metric → 0, not na
     }
 
@@ -615,7 +621,7 @@ static void test_chart_time_close_intraday_session_grid() {
 // (lane W12-ENG-TIME; W11-ENG-TIME-COLOR's reviewer): its time_close is its
 // own stamp, as the kernel reads a raw label (the calendar interval that
 // holds it), not the next session's close. A stamp that is also where a
-// session day opens (17:00 ET for a full day starting then, or
+// session day opens (17:00 ET on 1700-1700, or
 // 17:00 CT) opens that session, and one past the close, in the break, is the
 // next session's (test_chart_time_close_gap_stamps). TradingView stamps its
 // own bars at the open, so no tape reaches this.
@@ -637,15 +643,22 @@ static void test_chart_time_close_close_stamps() {
         {"1D", "1700-1600", "America/Chicago", 1741039200000LL, 1741039200000LL},
         // Controls: Mon 17:00 CT opens Tuesday's CME session.
         {"1D", "1700-1600", "America/Chicago", 1741042800000LL, 1741125600000LL},
-        // The day starts at 17:00 ET, under 1800-1700 an hour before the
-        // session opens: a 17:00 stamp opens the next session.
-        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
+        // expectation corrected: Tue 17:00 ET -> the stamp itself, because the
+        // day of 1800-1700 begins at 18:00, so the session that ends at 17:00
+        // holds the stamp.
+        {"1D", "1800-1700", "America/New_York", 1741039200000LL, 1741039200000LL},
+        // The day of 1700-1700 starts at 17:00 ET: the stamp opens it.
         {"1D", "1700-1700", "America/New_York", 1741039200000LL, 1741125600000LL},
         // 17:00 ET on an equity, past the close: the next session's.
         {"1D", "0930-1600", "America/New_York", 1741039200000LL, 1741122000000LL},
-        // The same for a week: a Friday 17:00 ET stamp opens the next week.
-        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        // The same for a week, stamped Friday 17:00 ET. expectation corrected
+        // for 1800-1700: the next Friday 17:00 -> the stamp itself.
+        {"1W", "1800-1700", "America/New_York", 1741384800000LL, 1741384800000LL},
         {"1W", "1700-1700", "America/New_York", 1741384800000LL, 1741986000000LL},
+        // Stamped at 18:00, where the hours 1800-1700 begin, a day and a week
+        // end as they always did: Tue 17:00 ET and Fri 17:00 ET.
+        {"1D", "1800-1700", "America/New_York", 1741042800000LL, 1741125600000LL},
+        {"1W", "1800-1700", "America/New_York", 1740956400000LL, 1741384800000LL},
     };
     ZeroPriceProbe p;
     int wrong = 0;

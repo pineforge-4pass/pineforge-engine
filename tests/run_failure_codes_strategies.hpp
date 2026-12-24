@@ -2,139 +2,29 @@
 
 // The generated strategies of tests/fixtures/run_failure_codes, compiled into
 // ONE translation unit the way tests/callback_lifecycle_tapes.cpp holds its
-// tapes: each generated.cpp sits in a namespace of its own, and its C entry
-// points are renamed <namespace>_<entry point> (strategy_create becomes
+// tapes: tests/CMakeLists.txt writes run_failure_codes_programs.inc, which
+// places each generated.cpp in a namespace of its own and renames its C entry
+// points <namespace>_<entry point> (strategy_create becomes
 // rfc_forged_strategy_create, and so on), so the strategies link side by side.
-// The headers the generated files include are included here first; their
-// #pragma once makes the includes inside the namespaces no-ops.
+// converted_programs.hpp has what the generated files need outside of their
+// namespaces.
 //
-// Shared by tests/test_run_failure_codes.cpp and the probe that recorded the
-// English each case printed on the base engine, before run-failure codes
-// existed: it compiles against those older headers too, so nothing here names
+// The probe that recorded the English each case printed on the base engine,
+// before run-failure codes existed, used this header, too: nothing below names
 // the run-failure API. The native hosts at the end drive the kernel's own
 // refusals and callback catch sites without a Pine source layer.
 
-#include <pineforge/source/pine_strategy_host.hpp>
-#include <pineforge/ta.hpp>
-#if __has_include(<pineforge/checked_settings.hpp>)
-#include <pineforge/checked_settings.hpp>
-#endif
-#include <pineforge/color.hpp>
-#include <pineforge/generic_matrix.hpp>
-#include <pineforge/log.hpp>
-#include <pineforge/math.hpp>
-#include <pineforge/matrix.hpp>
-#include <pineforge/na.hpp>
+#include "converted_programs.hpp"
+
+#include "run_failure_codes_programs.inc"
+
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/pineforge.h>
-#include <pineforge/series.hpp>
-#include <pineforge/session_time.hpp>
-#include <pineforge/str_utils.hpp>
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
-#include <cstdlib>
-#include <memory>
-#include <mutex>
-#include <numeric>
-#include <optional>
-#include <string>
-#include <tuple>
-#include <type_traits>
-#include <unordered_map>
 #include <vector>
-
-// Every C entry point a generated strategy defines, renamed after the
-// namespace it is included in (RFC_PREFIX, redefined per strategy).
-#define RFC_CAT2(a, b) a##b
-#define RFC_CAT(a, b) RFC_CAT2(a, b)
-#define strategy_create RFC_CAT(RFC_PREFIX, _strategy_create)
-#define run_backtest RFC_CAT(RFC_PREFIX, _run_backtest)
-#define run_backtest_full RFC_CAT(RFC_PREFIX, _run_backtest_full)
-#define _pf_run_backtest_full_impl RFC_CAT(RFC_PREFIX, _pf_run_backtest_full_impl)
-#define strategy_free RFC_CAT(RFC_PREFIX, _strategy_free)
-#define report_free RFC_CAT(RFC_PREFIX, _report_free)
-#define strategy_set_input RFC_CAT(RFC_PREFIX, _strategy_set_input)
-#define strategy_set_override RFC_CAT(RFC_PREFIX, _strategy_set_override)
-#define strategy_set_magnifier_volume_weighted \
-    RFC_CAT(RFC_PREFIX, _strategy_set_magnifier_volume_weighted)
-#define strategy_declares_bar_magnifier RFC_CAT(RFC_PREFIX, _strategy_declares_bar_magnifier)
-#define strategy_settings_api_version RFC_CAT(RFC_PREFIX, _strategy_settings_api_version)
-#define strategy_create_checked RFC_CAT(RFC_PREFIX, _strategy_create_checked)
-#define strategy_set_input_checked RFC_CAT(RFC_PREFIX, _strategy_set_input_checked)
-#define strategy_set_override_checked RFC_CAT(RFC_PREFIX, _strategy_set_override_checked)
-#define strategy_get_effective_settings RFC_CAT(RFC_PREFIX, _strategy_get_effective_settings)
-#define run_backtest_full_checked RFC_CAT(RFC_PREFIX, _run_backtest_full_checked)
-#define strategy_capabilities_api_version RFC_CAT(RFC_PREFIX, _strategy_capabilities_api_version)
-#define strategy_capabilities_receipt RFC_CAT(RFC_PREFIX, _strategy_capabilities_receipt)
-#define strategy_confirmed_bar_api_version RFC_CAT(RFC_PREFIX, _strategy_confirmed_bar_api_version)
-#define strategy_confirmed_bar_receipt RFC_CAT(RFC_PREFIX, _strategy_confirmed_bar_receipt)
-#define strategy_order_shapes_api_version RFC_CAT(RFC_PREFIX, _strategy_order_shapes_api_version)
-#define strategy_order_shapes_receipt RFC_CAT(RFC_PREFIX, _strategy_order_shapes_receipt)
-
-#define RFC_PREFIX rfc_forged
-namespace rfc_forged {
-#include "fixtures/run_failure_codes/forged_runtime_error/generated.cpp"
-}  // namespace rfc_forged
-#undef RFC_PREFIX
-
-#define RFC_PREFIX rfc_coof
-namespace rfc_coof {
-#include "fixtures/run_failure_codes/coof_runaway/generated.cpp"
-}  // namespace rfc_coof
-#undef RFC_PREFIX
-
-#define RFC_PREFIX rfc_matrix
-namespace rfc_matrix {
-#include "fixtures/run_failure_codes/matrix_add_col/generated.cpp"
-}  // namespace rfc_matrix
-#undef RFC_PREFIX
-
-#define RFC_PREFIX rfc_foreign
-namespace rfc_foreign {
-#include "fixtures/run_failure_codes/foreign_chart_input/generated.cpp"
-}  // namespace rfc_foreign
-#undef RFC_PREFIX
-
-#define RFC_PREFIX rfc_finer
-namespace rfc_finer {
-#include "fixtures/run_failure_codes/finer_security/generated.cpp"
-}  // namespace rfc_finer
-#undef RFC_PREFIX
-
-#define RFC_PREFIX rfc_helpers
-namespace rfc_helpers {
-#include "fixtures/run_failure_codes/helper_stops/generated.cpp"
-}  // namespace rfc_helpers
-#undef RFC_PREFIX
-
-#undef strategy_create
-#undef run_backtest
-#undef run_backtest_full
-#undef _pf_run_backtest_full_impl
-#undef strategy_free
-#undef report_free
-#undef strategy_set_input
-#undef strategy_set_override
-#undef strategy_set_magnifier_volume_weighted
-#undef strategy_declares_bar_magnifier
-#undef strategy_settings_api_version
-#undef strategy_create_checked
-#undef strategy_set_input_checked
-#undef strategy_set_override_checked
-#undef strategy_get_effective_settings
-#undef run_backtest_full_checked
-#undef strategy_capabilities_api_version
-#undef strategy_capabilities_receipt
-#undef strategy_confirmed_bar_api_version
-#undef strategy_confirmed_bar_receipt
-#undef strategy_order_shapes_api_version
-#undef strategy_order_shapes_receipt
-#undef RFC_CAT
-#undef RFC_CAT2
 
 namespace rfc {
 

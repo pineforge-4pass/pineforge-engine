@@ -256,20 +256,44 @@ def _text(value, name, limit):
     return value
 
 
-def _detected_timeframe(stamps):
-    # src/timeframe.cpp:20-70, as reached by absent Strategy.run timeframes.
-    # Fewer than two bars preserve an undetected batch state, not a default.
-    if len(stamps) < 2:
-        _unsupported("input_tf")
-    deltas = sorted(b - a for a, b in zip(stamps[:100], stamps[1:101])
-                    if b > a)
+def _detected_timeframe(stamps, chart_tf=""):
+    # timeframe_of_rows of src/source/pine_host_reads.hpp, as reached by an absent
+    # Strategy.run input_tf. Where the bars tell none, that run asks for it, too.
+    deltas = [b - a for a, b in zip(stamps[:100], stamps[1:101]) if b > a]
     if not deltas:
-        return "1"  # detect_timeframe's explicit empty-positive-gap outcome.
-    seconds = deltas[len(deltas) // 2] // 1000
-    standards = ((60, "1"), (180, "3"), (300, "5"), (900, "15"),
-                 (1800, "30"), (3600, "60"), (7200, "120"),
-                 (14400, "240"), (86400, "D"), (604800, "W"))
-    return min(standards, key=lambda item: abs(seconds - item[0]))[1]
+        _unsupported("input_tf")
+    minute, day = 60_000, 86_400_000
+    # The chart's own bars: more distances are as long as its bars than shorter.
+    length = _strategy._tf_seconds(chart_tf) * 1000
+    if length < 0:  # months
+        length = int(chart_tf[:-1] or 1) * 28 * day
+    calendar = chart_tf[-1:] in ("D", "W", "M")
+    shortest, longest = (length - 60 * minute, 2 * length - 1) if calendar else (length, length)
+    if sum(1 if delta >= shortest else -1 for delta in deltas if delta <= longest) > 0:
+        return chart_tf
+    # Else detect_timeframe of src/timeframe.cpp.
+    most = max(map(deltas.count, deltas))
+    usual = min(delta for delta in deltas if deltas.count(delta) == most)
+    days, rest = usual // day, deltas.count(day - usual)
+    steady = most >= 6 and most * 10 >= 9 * len(deltas)
+    name = None
+    if usual < minute:
+        if usual % 1000 == 0:
+            name = f"{usual // 1000}S"
+    elif usual <= day // 2:
+        turns = usual < day // 2 and rest > 0 and rest + 1 >= most
+        if usual % minute == 0 and not turns:
+            name = str(usual // minute)
+    elif usual % day == 0:
+        if days == 1:
+            name = "D"
+        elif days % 7 == 0 and (days < 28 or steady):
+            name = "W" if days == 7 else f"{days // 7}W"
+        elif steady:
+            name = f"{days}D"
+        elif 28 < days <= 31:
+            name = "M"
+    return name or _unsupported("input_tf")
 
 
 def _case_metadata(directory):
@@ -333,7 +357,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     selected = params.get("selected_window")
     if selected is not None and not isinstance(selected, dict):
         _unsupported("selected_window")
-    report_window, trade_start, signal_start = None, None, None
+    report_window, trade_start, tv_first_entry = None, None, None
     if selected is None:
         tape = _path(case.directory, params.get("tv_trades_csv", "tv_trades.csv"), "tv_trades_csv")
         _remember(hashes, tape, optional="tv_trades_csv" not in params)
@@ -348,35 +372,23 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
                 chart, ohlcv_start_ms=kwargs.get("ohlcv_start_ms"),
                 ohlcv_end_ms=kwargs.get("ohlcv_end_ms"))
             first = _strategy._tv_first_bar(case.directory, params)
-            interval = _strategy._infer_bar_interval_ms(chart)
-            window = _strategy._tv_entry_emit_window(
-                stamps, span[0], span[1], interval,
-                None if first is None else first[0],
-                tv_served_range_ms=served_range)
-            report_window = (window.report_start_ms, window.end_ms)
-            trade_start = window.start_ms
             display = _strategy._tv_display_start(case.directory, params, served_range)
+            trade_start = _strategy._tv_run_start(stamps, first, display)
+            report_window = _strategy._tv_compared_window(
+                span, _strategy._infer_bar_interval_ms(chart))
             if display is not None and served_range is None:
                 # As run_strategy.main(): the list starts with the recorded range.
-                report_window = (display, window.end_ms)
-            if first is not None or display is not None:
-                # As run_strategy.main(): earlier entries affect later trades,
-                # so a recorded boundary starts the run and nothing replays.
-                origin = first[0] if first is not None else display
-                trade_start = next((ts for ts in stamps if ts >= origin), origin)
-            else:
-                # As run_strategy.main(): a limit or stop entry can rest many bars
-                # before TV's first fill, so the first run trades from the first
-                # loaded bar TradingView is known to have computed and keeps the
-                # signal-bar start as its fallback (_tv_open_start).
-                opened = _strategy._tv_open_start(stamps, window, None, interval)
-                if opened is not None:
-                    trade_start, signal_start = opened.start_ms, window.start_ms
+                report_window = (display, span[1])
+            if _strategy._tv_start_unknown(chart, trade_start, first, display):
+                tv_first_entry = span[0]
 
+    # As run_strategy.main(): the last chart bar is whole. A range has its own end.
+    whole = (kwargs if selected is not None
+             else _strategy._with_whole_last_bar(kwargs, chart))
     # This helper is the same pre-trimmer used by the release runner. It
     # operates in trusted preparation, before the child has RLIMIT_FSIZE=0.
     trimmed = _strategy._trim_ohlcv_csv(
-        chart, kwargs.get("ohlcv_start_ms"), kwargs.get("ohlcv_end_ms"))
+        chart, whole.get("ohlcv_start_ms"), whole.get("ohlcv_end_ms"))
     if trimmed is not None:
         staged_chart = directory / "ohlcv.csv"
         try:
@@ -394,7 +406,8 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     timezone = _text(kwargs["chart_timezone"] or "UTC", "chart_timezone", 128)
     # Resolve the values the engine would otherwise infer from this feed.
     if selected is None:
-        input_tf = kwargs.get("input_tf") or _detected_timeframe(stamps)
+        input_tf = kwargs.get("input_tf") or _detected_timeframe(
+            stamps, kwargs.get("script_tf") or "")
         script_tf = kwargs.get("script_tf") or input_tf
         # The source adapter retains an explicit equal-duration script
         # spelling when input_tf was detected (D versus 1D, for example).
@@ -423,7 +436,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
     argv = [
         sys.executable, str(harness_paths.run_json), "--so", str(library),
         "--ohlcv", str(chart_for_run), "--generated-cpp", str(source),
-        "--profile", "jailed", "--report-sink-format", "1",
+        "--profile", "jailed",
         "--run-id", case.case_id, "--chart-tz", timezone,
         "--input-tf", input_tf, "--script-tf", script_tf,
         "--inputs", _json_bytes(inputs).decode("ascii"),
@@ -462,6 +475,9 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         if key != "mincontract":
             _unsupported("runtime_overrides.syminfo_metadata." + key)
         syminfo[key] = value
+    if whole is not kwargs:
+        end = _strategy.SERIES_END_KEY
+        syminfo["syminfo_metadata"] = {end: whole["syminfo_metadata"][end]}
     if syminfo:
         syminfo_path = directory / "syminfo.json"
         syminfo_path.write_bytes(_json_bytes(syminfo))
@@ -484,7 +500,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         "case_id": case.case_id, "case_dir": str(case.directory),
         "hashes": {str(p): digest for p, digest in hashes.items()},
         "argv": argv, "report_window": report_window,
-        "trade_start_ms": trade_start, "signal_start_ms": signal_start,
+        "trade_start_ms": trade_start,
     }
     if corpus_commit is not None:
         manifest["corpus_commit"] = corpus_commit
@@ -499,7 +515,7 @@ def _prepare(case, directory, harness_paths, corpus_commit=None):
         temporary=temporary, argv=argv, hashes=hashes, manifest=manifest,
         manifest_sha256=hashes[manifest_path], stamps=stamps,
         chart=chart_for_run, selected=selected, report_window=report_window,
-        signal_start=signal_start, inputs=inputs, overrides=overrides)
+        tv_first_entry=tv_first_entry, inputs=inputs, overrides=overrides)
 
 
 def _memfd_create(name, flags):
@@ -877,22 +893,10 @@ def run_cases(cases, output_dir, *, launcher, arena_bytes, report_mode="fd",
                     launched, prepared, launcher, result, harness_paths,
                     report_cap)
                 _check_report(report, raw_trades, prepared)
-                # Match the existing driver's retry when its earlier gate (TV's
-                # first computed bar or _tv_open_start) admitted a fill
-                # TradingView never had.
-                if (prepared.signal_start is not None
-                        and _strategy._entered_before_tv(
-                            _convert(raw_trades, None), prepared.report_window[0]) is not None):
-                    argv = list(prepared.argv)
-                    argv[argv.index("--trade-start-ms") + 1] = str(prepared.signal_start)
-                    retry = _Namespace(**{**vars(prepared), "argv": argv})
-                    launched, report = _launch(
-                        retry, launcher, arena_bytes, result, harness_paths,
-                        report_cap)
-                    raw_trades = _finalize(
-                        launched, retry, launcher, result, harness_paths,
-                        report_cap)
-                    _check_report(report, raw_trades, retry)
+                if prepared.tv_first_entry is not None:
+                    early = _strategy._tv_early_entry(raw_trades, prepared.tv_first_entry)
+                    if early is not None:
+                        print(f"{current_id}: {early}", file=sys.stderr)
                 trades = _convert(raw_trades, prepared.report_window)
                 if not trades:
                     raise _Refusal(f"refusing to grade case with zero trades: {current_id}")

@@ -36,7 +36,8 @@
 //      batch runs, and confirmed-bar and printed streams -- and on the other
 //      delivery paths: the magnifier's synthesized path, a bucket that does
 //      not divide the session day, a seconds timeframe and an undetected one.
-//      Both runs must also end with the same error text (usually none).
+//      Both runs must also end with the same error text (usually none), apart
+//      from the name of the time zone, which a refusal takes from its own run.
 //   3. Cost: a UTC FeedTolerant batch -- the Pine adapter's shape -- resolves
 //      at most one interval for its facts (its final bar's scheduled close),
 //      where the UTC0 run of the same bars resolves at least one a bar, which
@@ -367,6 +368,7 @@ Outcome drive(const NativeRunSpec& spec, const std::vector<Bar>& bars, Mode mode
     out.applied = host.applied;
     out.ticks = host.ticks;
     out.error = host.last_error();
+    if (const auto at = out.error.find("(UTC0)"); at != std::string::npos) out.error.replace(at, 6, "(UTC)");
     out.resolutions = Probe::interval_resolutions(host);
     out.utc = Probe::calendar_is_utc(host);
     return out;

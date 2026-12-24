@@ -76,10 +76,7 @@ and 1 and 2 with it, including when read through the trade accessors.
 */
 void check_chart_origin(bool declare) {
     ChartEntry host;
-    if (declare) {
-        host.set_syminfo_metadata("series_origin_ms", static_cast<double>(kOrigin));
-        host.set_syminfo_metadata("security_range_start_na_warmup", 0.0);
-    }
+    if (declare) host.set_syminfo_metadata("series_origin_ms", static_cast<double>(kOrigin));
     host.run(kBars, 7, "1", "1");
     const char* row = declare ? "declared" : "undeclared";
     const auto& error = host.last_error();

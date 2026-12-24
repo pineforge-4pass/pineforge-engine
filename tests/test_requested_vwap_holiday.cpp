@@ -62,7 +62,7 @@ bool check(const char* name, bool short_wednesday, bool holiday, bool corrected 
     // Derived, not measured: matching hours do not transfer the chart's Tuesday holiday to the request.
     if ((corrected && !host.add_session_holiday(20240109))
         || !host.set_symbol_facts(key, "timezone", "UTC")
-        || !host.set_symbol_facts(key, "trading_hours", "0900-1000:23456")
+        || !host.set_symbol_facts(key, "session", "0900-1000:23456")
         || (holiday && !host.set_symbol_facts(key, "session_holidays", "20240110"))
         || (corrected && !host.set_symbol_facts(key, "session_corrections", "20240110=0845-0930"))
         || !host.set_symbol_feed(key, "15", bars.data(), ends.data(), n)) {

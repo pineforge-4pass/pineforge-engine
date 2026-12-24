@@ -867,7 +867,8 @@ typedef enum pf_native_slot_label_e {
 typedef enum pf_native_feed_tolerance_e {
     PF_NATIVE_FEED_TOLERANCE_NONE               = 0,
     /** Any finite price in batch, warmup and live bars, in the smaller bars, the
-     *  finer feed and ticks. Only batch bars may use NaN volume. */
+     *  finer feed and ticks, and NaN as the volume of a bar or tick: the feed has
+     *  none for it. */
     PF_NATIVE_FEED_TOLERANCE_BATCH_STRUCTURAL   = 1u << 0,
     /** On its own, permits zero during warmup except at the final close. */
     PF_NATIVE_FEED_TOLERANCE_WARMUP_NONNEGATIVE = 1u << 1

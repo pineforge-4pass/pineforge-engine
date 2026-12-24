@@ -88,7 +88,7 @@ class ProcessMemory : BarFiles {
     string exhausted() const;
 public:
     // Make it with the library loaded and before the first bar is read.
-    ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files, bool checked);
+    ProcessMemory(const Options& o, const Inputs& in, const BarFiles& bar_files);
     std::int64_t chart_rows() const { return static_cast<std::int64_t>(counts[chart_bars]); }
     void add(const EngineMemory& asked);
     // The one number for this run: the same for the same files, settings and script.

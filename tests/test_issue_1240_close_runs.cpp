@@ -121,7 +121,7 @@ public:
             } else if (sequence_ == FillSequence::ExitOnReturn && runs == 1) {
                 strategy_exit("Return", "At extreme", kNaN, price(106));
             } else if (sequence_ == FillSequence::ImmediateExitAtClose && seen_size_ == (buy_ ? 2 : -2)) {
-                strategy_close("", "Immediate exit", kNaN, kNaN, /*immediately=*/true);
+                strategy_close_all("Immediate exit", /*immediately=*/true);
             }
         }
     }

@@ -5,12 +5,15 @@
 // The bar that forms on the last chart bar counts. The first bar the request reads is bar 0
 // of its expression; before it a value is na and an array is empty. Requests of one symbol
 // and timeframe read the same bars: as many as the largest count asks for, and all of them
-// where one request gives no count.
+// where one request gives no count. The last bar of a range can open where the range ends.
+// These requests have no bar from there on.
 //
 // The openings and numbers in `alone` and `shared` were recorded on TradingView, on a chart
-// of 15 minutes whose last bar opens on a Tuesday at 23:45, `shared` from 22:45 on. The
-// prices are made up, and so are the numbers of a request that reads all bars: they depend
-// on the chart's first bar. What follows behind `shared` has the same rule and no recording.
+// of 15 minutes over a range that ends with a Tuesday. In `alone` the chart's last bar opens
+// at that midnight. In `shared` the script also asks for the chart's own last five bars, and
+// it runs on 22:45 to 23:45. The prices are made up, and so are the numbers of a request
+// that reads all bars: they depend on the chart's first bar. The other rows have the same
+// rule and no recording.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -28,13 +31,15 @@ constexpr std::int64_t minute = 60'000;
 constexpr std::int64_t day = 1440 * minute;
 constexpr std::int64_t monday = 20'367 * day;  // 6 October 2025, the chart's first day
 constexpr int days = 16;
+constexpr std::int64_t midnight = monday + days * day;  // behind the last day
 constexpr char other[] = "TEST:OTHER";
 
-enum class Kind { Off, On, Gaps, Array, Chosen };  // Chosen: the timeframe may change per bar
+enum class Kind { Off, On, Gaps, Array, Chosen };  // Chosen: the script names it only during the run
 
-// What the script reads from the chart bar of this time on (1845 is 18:45) on the last day.
-// "2300/5" is the requested bar of 23:00, number 5; days and weeks go by their date. An
-// array gives its first and its last element. Nothing stands for na and for an empty array.
+// What the script reads from the chart bar of this time on (1845 is 18:45) on the last day;
+// 2400 is the bar that opens at its midnight. "2300/5" is the requested bar of 23:00, number
+// 5; days and weeks go by their date. An array gives its first and its last element. Nothing
+// stands for na and for an empty array.
 struct Read {
     int at;
     const char* text;
@@ -57,16 +62,19 @@ std::string named(const Bar& bar, const std::string& timeframe, std::int64_t num
 }
 
 struct Host final : source::PineStrategyHost {
-    explicit Host(const std::vector<Request>& wanted)
-        : requests(wanted), numbers(wanted.size(), -1), first(wanted.size()), now(wanted.size()),
-          cursors(wanted.size()) {}
+    Host(const std::vector<Request>& wanted, int own_bars)
+        : requests(wanted), own(own_bars), numbers(wanted.size(), -1), first(wanted.size()),
+          now(wanted.size()), cursors(wanted.size()) {}
 
     const std::vector<Request>& requests;
+    const int own;
     std::vector<std::int64_t> numbers;
     std::vector<std::string> first, now;
     std::vector<std::optional<source::PineRuntimeSecurityCursor>> cursors;
+    std::vector<std::int64_t> opens;             // of the chart bars that the script runs on
     std::vector<std::vector<std::string>> seen;  // by chart bar, then by request
 
+    int last_chart_bars() const override { return own; }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
         for (std::size_t i = 0; i < requests.size(); ++i) {
@@ -105,7 +113,10 @@ struct Host final : source::PineStrategyHost {
             const auto& request = requests[i];
             auto& cursor = cursors[i];
             if (request.kind != Kind::Chosen) continue;
-            if (!cursor) {
+            if (!cursor && request.foreign) {
+                cursor.emplace(make_runtime_security_cursor(std::string(other), std::string(request.timeframe),
+                                                            false, false, false, false, false, request.count));
+            } else if (!cursor) {
                 cursor.emplace(make_runtime_security_cursor(request.timeframe, false, false, false,
                                                             false, request.count));
             }
@@ -113,6 +124,7 @@ struct Host final : source::PineStrategyHost {
                 now[i] = named(requested, request.timeframe, cursor->requested_index);
             }, [] {});
         }
+        opens.push_back(bar.timestamp);
         seen.push_back(now);
     }
 };
@@ -134,11 +146,16 @@ bool give_other_symbol(Host& host, const char* timeframe, int step) {
     return host.set_symbol_feed(other, timeframe, bars.data(), closes.data(), static_cast<int>(bars.size()));
 }
 
-// With `finer`, the run has bars of a minute and the exchange's daily bars, too.
-bool matches(const char* name, const std::vector<Request>& requests, bool finer) {
-    Host host(requests);
+// With `finer`, the run has bars of a minute and the exchange's daily bars, too. Without
+// them an array of the chart's symbol has nothing to read and stays empty. A `range` ends at
+// midnight: the run says so, and it has the chart bar that opens there. `own` is how many of
+// the chart's own last bars the script asks for, 0 if it doesn't.
+bool matches(const char* name, const std::vector<Request>& requests, bool finer, bool range = false,
+             int own = 0) {
+    Host host(requests, own);
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("24x7");
+    if (range) host.set_syminfo_metadata("series_end_ms", static_cast<double>(midnight));
     bool ready = true;
     if (std::any_of(requests.begin(), requests.end(), [](const Request& request) { return request.foreign; })) {
         ready = host.set_symbol_facts(other, "timezone", "UTC")
@@ -146,30 +163,40 @@ bool matches(const char* name, const std::vector<Request>& requests, bool finer)
             && give_other_symbol(host, "60", 60) && give_other_symbol(host, "5", 5);
     }
     if (finer) {
-        const auto minutes = rows(1, 2);
+        const auto minutes = rows(1, range ? 17 : 2);
         const auto daily = rows(1440, 2);
         ready = ready && host.set_aux_security_feed(minutes.data(), static_cast<int>(minutes.size()), "1")
             && host.set_native_security_feed("1D", daily.data(), static_cast<int>(daily.size()));
     }
-    const auto chart = rows(15, 0);
+    const auto chart = rows(15, range ? 1 : 0);
     if (ready) host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
-    if (host.seen.size() != chart.size() || !host.last_error().empty()) {
-        std::fprintf(stderr, "NOT COMPARED %s: expected %zu chart bars and no error, got %zu and '%s'\n",
-                     name, chart.size(), host.seen.size(), host.last_error().c_str());
+    // The chart's own last bars, too, are the last ones before the end of the range.
+    std::vector<std::int64_t> opens;
+    for (const auto& bar : chart)
+        if (!own || (bar.timestamp < midnight && bar.timestamp >= midnight - own * 15 * minute))
+            opens.push_back(bar.timestamp);
+    if (host.opens != opens || !host.last_error().empty()) {
+        std::fprintf(stderr, "NOT COMPARED %s: expected %zu chart bars up to %lld and no error, got %zu up to "
+                             "%lld and '%s'\n", name, opens.size(), static_cast<long long>(opens.back()),
+                     host.opens.size(), static_cast<long long>(host.opens.empty() ? 0 : host.opens.back()),
+                     host.last_error().c_str());
         return false;
     }
     bool ok = true;
     for (std::size_t i = 0; i < requests.size(); ++i) {
         const auto& request = requests[i];
-        auto next = request.reads.begin();
-        const char* want = nullptr;
-        for (std::size_t bar = chart.size() - 96; bar < chart.size(); ++bar) {
-            const int at = static_cast<int>(bar % 96 / 4 * 100 + bar % 4 * 15);
-            if (next != request.reads.end() && next->at == at) want = (next++)->text;
+        const bool loaded = finer || request.foreign || request.kind != Kind::Array;
+        auto next = loaded ? request.reads.begin() : request.reads.end();
+        const char* want = loaded ? nullptr : "";
+        for (std::size_t bar = 0; bar < opens.size(); ++bar) {
+            const auto since = (opens[bar] - (midnight - day)) / minute;
+            if (since < 0) continue;
+            const int at = static_cast<int>(since / 60 * 100 + since % 60);
+            while (next != request.reads.end() && next->at <= at) want = (next++)->text;
             if (!want || host.seen[bar][i] == want) continue;
-            std::fprintf(stderr, "FAIL %s%s, request %zu, %s with %g bars, at %d: expected '%s', got '%s'\n",
-                         name, finer ? " with finer bars" : "", i, request.timeframe, request.count,
-                         at, want, host.seen[bar][i].c_str());
+            std::fprintf(stderr, "FAIL %s%s%s, request %zu, %s with %g bars, at %d: expected '%s', got '%s'\n",
+                         name, range ? " over a range" : "", finer ? " with finer bars" : "", i,
+                         request.timeframe, request.count, at, want, host.seen[bar][i].c_str());
             ok = false;
         }
     }
@@ -183,9 +210,9 @@ int main() {
                                       {2145, "2100/3"}, {2245, "2200/4"}, {2345, "2300/5"}};
     const std::vector<Read> all_halves{{2315, "2300/766"}, {2345, "2330/767"}};
     const std::vector<Read> seven{{0, ""}, {2315, "2325/0 to 2325/0"}, {2330, "2330/1 to 2340/3"},
-                                  {2345, "2345/4 to 2355/6"}};
+                                  {2345, "2345/4 to 2355/6"}, {2400, ""}};
     const std::vector<Read> thirty_five{{0, ""}, {2315, "2325/0 to 2329/4"}, {2330, "2330/5 to 2344/19"},
-                                        {2345, "2345/20 to 2359/34"}};
+                                        {2345, "2345/20 to 2359/34"}, {2400, ""}};
     const std::vector<Request> alone{
         {"60", 4, Kind::Off, six_hours},
         {"60", 6, Kind::Off, six_hours},
@@ -194,7 +221,7 @@ int main() {
         {"1W", 2, Kind::Off, {{0, "1013/0"}}},
         {"1W", 2, Kind::On, {{0, "1020/1"}}},
         {"5", 7, Kind::Array, seven},
-        {"3", 8, Kind::Array, {{0, ""}, {2330, "2336/0 to 2342/2"}, {2345, "2345/3 to 2357/7"}}},
+        {"3", 8, Kind::Array, {{0, ""}, {2330, "2336/0 to 2342/2"}, {2345, "2345/3 to 2357/7"}, {2400, ""}}},
         {"1", 20, Kind::Array, thirty_five},
         {"1", 35, Kind::Array, thirty_five}};
 
@@ -210,12 +237,36 @@ int main() {
         {"60", 4, Kind::Gaps, {{0, ""}, {2045, "2000/0"}, {2100, ""}, {2145, "2100/1"}, {2200, ""},
                                {2245, "2200/2"}, {2300, ""}, {2345, "2300/3"}}}};
 
+    // A chart without a stated end that ends with 23:45 gives the same.
     bool ok = matches("alone", alone, false);
     ok &= matches("alone", alone, true);
+    ok &= matches("alone", alone, false, true);
+    ok &= matches("alone", alone, true, true);
     ok &= matches("shared", shared, false);
     // A value of a request shorter than the chart's bars needs finer bars.
     shared.push_back({"5", 8, Kind::Off, {{0, ""}, {2315, "2325/2"}, {2330, "2340/5"}, {2345, "2355/8"}}});
     ok &= matches("shared", shared, true);
+    // Only the chart starts with its own last bars. The longer request keeps the bars before.
+    shared.push_back({"15", 5, Kind::Off, {{2245, "2245/0"}, {2300, "2300/1"}, {2315, "2315/2"},
+                                           {2330, "2330/3"}, {2345, "2345/4"}}});
+    ok &= matches("shared", shared, true, true, 5);
+
+    // The rest of what a request can be, up to the end of a range. A number that takes in all
+    // bars leaves out those from there on as well.
+    ok &= matches("other requests", {
+        {"60", 4, Kind::Chosen, four_hours},
+        {"5", 8, Kind::Chosen, {{0, ""}, {2315, "2325/1"}, {2330, "2340/4"}, {2345, "2355/7"}}},
+        {"60", 4, Kind::On, {{0, ""}, {2000, "2000/0"}, {2100, "2100/1"}, {2200, "2200/2"}, {2300, "2300/3"}}},
+        {"30", 1000, Kind::On, {{2300, "2300/766"}, {2330, "2330/767"}}}}, true, true);
+    ok &= matches("another symbol", {
+        {"60", 4, Kind::Chosen, four_hours, true},
+        {"60", 6, Kind::Off, six_hours, true},
+        {"5", 7, Kind::Array, seven, true}}, false, true);
+
+    // The chart's own bars are those that the script runs on, whatever such a request asks for.
+    ok &= matches("the chart's own bars", {
+        {"15", 5, Kind::Off, {{2345, "2345/1535"}}},
+        {"15", 5, Kind::Chosen, {{2345, "2345/1535"}}}}, false);
 
     const std::vector<Request> longer{
         {"60", 4, Kind::Chosen, four_hours},
@@ -233,5 +284,9 @@ int main() {
         {"60", 4, Kind::Off, six_hours, true},
         {"60", 6, Kind::Off, six_hours, true},
         {"5", 7, Kind::Array, seven, true}}, false);
+    ok &= matches("another symbol, chosen during the run", {
+        {"60", 4, Kind::Chosen, four_hours, true}}, false);
+    ok &= matches("all bars of a symbol chosen during the run", {
+        {"60", 0, Kind::Chosen, {{2245, "2200/382"}, {2345, "2300/383"}}, true}}, false);
     return ok ? 0 : 1;
 }

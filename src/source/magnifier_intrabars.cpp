@@ -7,12 +7,12 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
 
-#include "../engine_internal.hpp"
 #include "../native_calendar_memo.hpp"
 #include "../canonical_json.hpp"
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <iterator>
 #include <limits>
 #include <numeric>
@@ -49,32 +49,58 @@ const cal::Timeframe& path_clock(const cal::Timeframe& input, const cal::Timefra
 }
 
 // An input that trades across a slot boundary belongs to the slot on its right.
-std::int64_t input_cut(const cal::SessionCalendar& calendar, const cal::Timeframe& input,
-                       std::int64_t boundary, cal::SessionDayMemo& memo) {
-    const auto cell = cal::interval_containing(calendar, input, boundary, memo);
+// `cell` is the input at the boundary.
+std::int64_t input_cut(const std::optional<cal::NativeInterval>& cell, std::int64_t boundary) {
     return cell && cell->last_traded_close_ms > boundary ? cell->eligible_open_ms : boundary;
 }
+std::int64_t input_cut(const cal::SessionCalendar& calendar, const cal::Timeframe& input,
+                       std::int64_t boundary, cal::SessionDayMemo& memo) {
+    return input_cut(cal::interval_containing(calendar, input, boundary, memo), boundary);
+}
 
-// Consecutive input opens up to the next cut belong to the same lower slot.
+// The intervals of one timeframe, asked in order. The calendar's answer holds
+// for the ones that follow without a break too, so most take an addition.
+struct Intervals {
+    cal::IntervalStretch held;
+
+    std::optional<cal::NativeInterval> containing(const cal::SessionCalendar& calendar,
+                                                  const cal::Timeframe& tf, std::int64_t t,
+                                                  cal::SessionDayMemo& memo) {
+        if (!held.holds(t)) {
+            const auto found = cal::interval_stretch(calendar, tf, tf, t, memo);
+            if (!found) return std::nullopt;
+            held = *found;
+        }
+        return held.at(t);
+    }
+};
+
+// Consecutive input opens up to the next cut belong to the same lower slot, and
+// those up to a cut of its own to the same chart bar.
 struct InputOwners {
+    Intervals inputs, slots, charts;
     std::optional<cal::NativeInterval> chart, slot, owner;
-    std::int64_t next_slot_input = 0;
+    std::int64_t next_slot_input = 0, next_chart_input = 0;
 
     bool locate(const cal::SessionCalendar& calendar, const cal::Timeframe& input_tf,
                 const cal::Timeframe& lower_tf, const cal::Timeframe& chart_tf,
                 std::int64_t t, cal::SessionDayMemo& memo) {
         if (!slot || t >= next_slot_input) {
-            const auto cell = cal::interval_containing(calendar, input_tf, t, memo);
+            const auto cell = inputs.containing(calendar, input_tf, t, memo);
             if (!cell || cell->last_traded_close_ms <= cell->eligible_open_ms) return false;
-            slot = cal::lower_owner(calendar, path_clock(input_tf, lower_tf), *cell, memo);
+            // A smaller bar belongs to the one that holds its last traded instant.
+            slot = slots.containing(calendar, path_clock(input_tf, lower_tf),
+                                    cell->last_traded_close_ms - 1, memo);
             if (!slot || slot->last_traded_close_ms <= slot->open_ms) return false;
-            owner = cal::lower_owner(calendar, chart_tf, *slot, memo);
+            const auto close = slot->last_traded_close_ms;
+            owner = charts.containing(calendar, chart_tf, close - 1, memo);
             if (!owner) return false;
-            next_slot_input = input_cut(calendar, input_tf, slot->last_traded_close_ms, memo);
+            next_slot_input = input_cut(inputs.containing(calendar, input_tf, close, memo), close);
         }
-        if (!chart || t >= cal::lower_cut(calendar, chart_tf, input_tf, chart->next_period_open_ms, memo)) {
+        if (!chart || t >= next_chart_input) {
             chart = cal::chart_for_input(calendar, chart_tf, input_tf, t, memo);
             if (!chart) return false;
+            next_chart_input = cal::lower_cut(calendar, chart_tf, input_tf, chart->next_period_open_ms, memo);
         }
         return true;
     }
@@ -97,6 +123,13 @@ std::string clock_name(const cal::Timeframe& tf) {
     const char unit = tf.unit() == cal::TimeframeUnit::Day ? 'D'
         : tf.unit() == cal::TimeframeUnit::Week ? 'W' : 'M';
     return std::to_string(tf.count()) + unit;
+}
+
+// A chart's hours. Its run counts several weeks or months anew in each year.
+std::optional<cal::SessionCalendar> chart_hours(const std::string& session, const std::string& timezone) {
+    auto hours = cal::parse_session(session, timezone);
+    if (hours) hours = hours->restarting_periods_each_year();
+    return hours;
 }
 
 // The default week dates periods without a bar. A bar at hand that it leaves
@@ -166,7 +199,7 @@ void visit_history_tick_window(
     HistoryTickCoverage prototype;
     prototype.session = session;
     prototype.timezone = timezone;
-    const auto usual = cal::parse_session(session, timezone);
+    const auto usual = chart_hours(session, timezone);
     const auto any_day = any_day_hours(usual);
     const auto chart = cal::parse_timeframe(script_tf), source = cal::parse_timeframe(input_tf);
     const auto lower = cal::parse_timeframe(tradingview_intrabar_timeframe(script_tf));
@@ -216,11 +249,6 @@ void visit_history_tick_window(
         return current.emplace(next);
     };
     cal::SessionDayMemo usual_memo, any_day_memo;
-    // Each year counts its weeks and months anew, as in the bars of the run.
-    if (!internal::counts_agree(script_tf) || !internal::counts_agree(input_tf)) {
-        usual_memo.count_weeks(*usual, internal::WeekCount::each_year);
-        if (any_day) any_day_memo.count_weeks(*any_day, internal::WeekCount::each_year);
-    }
     const auto outside = [&](const cal::SessionCalendar& hours, std::int64_t t, cal::SessionDayMemo& days) {
         const auto b = cal::chart_for_input(hours, *chart, *source, t, days);
         return !b || b->last_traded_close_ms <= t || b->next_period_open_ms <= t;
@@ -576,6 +604,42 @@ void HistoryTickRows::push_back(const HistoryTickCoverage& row) {
     ++count_;
 }
 
+void HistoryTickRows::pop_back() {
+    state_->rows.shrink(--count_);
+    if (state_->opened == count_) state_->opened.reset();
+}
+
+void HistoryTickRows::join(const std::function<std::int64_t(std::int64_t)>& opening) {
+    if (!count_) return;
+    const auto read = [&](std::size_t index) {
+        auto row = at(index);
+        row.chart_open_ms = opening(row.available_from_ms.value());
+        return row;
+    };
+    std::size_t kept = 0;
+    auto bar = read(0);
+    for (std::size_t i = 1; i < count_; ++i) {
+        auto row = read(i);
+        if (row.chart_open_ms != bar.chart_open_ms) {
+            state_->rows.set(kept++, state_->pack(bar));
+            bar = std::move(row);
+            continue;
+        }
+        bar.chart_end_ms = row.chart_end_ms;
+        bar.available_to_ms = row.available_to_ms;
+        // Without smaller bars the chart bar is walked on its own four prices.
+        if (!row.required_slots) continue;
+        bar.required_slots += row.required_slots;
+        bar.actual_slots += row.actual_slots;
+        bar.required_points += row.required_points;
+        bar.actual_points += row.actual_points;
+    }
+    state_->rows.set(kept++, state_->pack(bar));
+    state_->rows.shrink(kept);
+    state_->opened.reset();
+    count_ = kept;
+}
+
 HistoryTickCoverage& HistoryTickRows::open(std::size_t index) {
     if (!state_ || state_->opened != index) {
         auto next = at(index);
@@ -630,11 +694,6 @@ std::vector<Bar> tradingview_magnifier_bars(const Bar* bars, int n,
 
 namespace {
 
-[[noreturn]] void path_failure(const char* message) {
-    throw coded<std::runtime_error>(RunFailureCode::run_options_rejected,
-                                    {{"option", "intrabar_path"}}, message);
-}
-
 [[noreturn]] void path_invariant(const char* message) {
     throw coded<std::logic_error>(RunFailureCode::engine_invariant, {}, message);
 }
@@ -649,20 +708,58 @@ std::int64_t after_stamp(std::int64_t stamp) {
 
 // All durable fields below are derived cursor/storage state. Identity is the
 // count-first fold of the complete logical path, taken eagerly at configure;
-// caches, cursor positions and buffer addresses introduce no broker state.
+// notes, cursor positions and buffer addresses introduce no broker state.
 class MagnifierPathSource final : public NativeLowerPathSource {
     const Bar* input_;
     int n_;
     ChartLookup lookup_;
     std::optional<cal::Timeframe> input_tf_, chart_tf_, slot_tf_;
     std::optional<cal::SessionCalendar> calendar_, any_day_;
-    bool fallback_ = true;
     std::size_t count_ = 0;
+
+    // What an input bar is to the path.
+    enum class Part : unsigned {
+        joins,       // adds to the path bar of the one before
+        opens,       // begins a path bar at its own time
+        opens_late,  // begins one at the time of the next input bar
+        listed,      // begins one at another time, or is left out
+        none,        // there is no further input bar
+    };
+    // Input bars left out. Where there are none of them (`until` is `from`),
+    // one that begins a path bar at `stamp`.
+    struct Listed {
+        int from, until;
+        std::int64_t stamp;
+    };
+    // The calendar is asked once, at construction. Every walk reads here what it
+    // said: two bits an input bar, and a list for the few that need more.
+    struct Parts {
+        static constexpr std::size_t in_word = 32;
+        std::vector<std::uint64_t> words;
+        std::vector<Listed> listed;
+        std::size_t path_bars = 0;
+
+        explicit Parts(int n) : words(static_cast<std::size_t>(n) / in_word + 1) {}
+        Part at(int bar) const {
+            const auto i = static_cast<std::size_t>(bar);
+            return static_cast<Part>((words[i / in_word] >> (i % in_word * 2)) & 3);
+        }
+        void set(int bar, Part part) {
+            const auto i = static_cast<std::size_t>(bar);
+            words[i / in_word] |= static_cast<std::uint64_t>(part) << (i % in_word * 2);
+        }
+        void leave_out(int from, int until) {
+            set(from, Part::listed);
+            listed.push_back({from, until, 0});
+        }
+    };
+    std::optional<Parts> parts_;  // none: the whole input stands for itself
 
     struct Row {
         std::int64_t chart, slot, owner;
         int index;
     };
+    // The input bars that have a place in the calendar, in order.
     struct Rows {
         const MagnifierPathSource* source;
         int at = 0;
@@ -671,14 +768,6 @@ class MagnifierPathSource final : public NativeLowerPathSource {
         InputOwners owners, any_day_owners;
 
         explicit Rows(const MagnifierPathSource* value) : source(value) {}
-        // Calendar memos are disposable caches, not part of cursor position.
-        Rows(const Rows& other)
-            : source(other.source), at(other.at), failed(other.failed), owners(other.owners),
-              any_day_owners(other.any_day_owners) {}
-        void take_memos(Rows& other) {
-            memo = std::move(other.memo);
-            any_day_memo = std::move(other.any_day_memo);
-        }
         bool next(Row& row) {
             while (at < source->n_) {
                 const int index = at++;
@@ -702,76 +791,117 @@ class MagnifierPathSource final : public NativeLowerPathSource {
             return false;
         }
     };
-    struct Span {
-        std::int64_t key, owner;
-        int first, last;
-        Bar value;
-    };
-    struct Spans {
-        Rows rows;
-        bool slots;
-        std::optional<Row> pending;
-        Spans(const MagnifierPathSource* source, bool is_slot) : rows(source), slots(is_slot) {}
-        std::optional<Span> next() {
-            Row row{};
-            if (pending) { row = *pending; pending.reset(); }
-            else if (!rows.next(row)) {
-                if (rows.failed) path_failure("magnifier calendar lookup changed after pre-scan");
-                return std::nullopt;
-            }
-            Span out{slots ? row.slot : row.chart, slots ? row.owner : row.chart,
-                     row.index, row.index, rows.source->input_[row.index]};
-            while (rows.next(row)) {
-                if ((slots ? row.slot : row.chart) != out.key) {
-                    pending = row;
-                    break;
-                }
-                out.last = row.index;
-                if (slots) {
-                    const Bar& bar = rows.source->input_[row.index];
-                    out.value.high = std::max(out.value.high, bar.high);
-                    out.value.low = std::min(out.value.low, bar.low);
-                    out.value.close = bar.close;
-                    out.value.volume += bar.volume;
-                }
-            }
-            if (rows.failed) path_failure("magnifier calendar lookup changed after pre-scan");
-            return out;
-        }
-    };
-    struct Cursor {
-        const MagnifierPathSource* source;
-        Spans charts, slots;
-        std::optional<Span> chart, slot;
-        std::int64_t floor = 0;
-        bool active = false;
-        explicit Cursor(const MagnifierPathSource* value)
-            : source(value), charts(value, false), slots(value, true), slot(slots.next()) {}
 
-        bool next(Bar& out) {
-            while (!active) {
-                chart = charts.next();
-                if (!chart) return false;
-                while (slot && slot->owner < chart->key) slot = slots.next();
-                // No owned slot: the kernel walks this chart bar's own OHLC.
-                if (!slot || slot->owner != chart->key) continue;
-                floor = std::max(chart->key, source->input_[chart->first].timestamp);
-                active = true;
+    // Pair the slots with the chart bars that own them, in one walk. Nothing is
+    // paired where an input bar has no place in the calendar.
+    std::optional<Parts> pair() const {
+        struct ChartBar { std::int64_t key; int first; };
+        struct Slot { std::int64_t owner; int first, until; };
+        Parts parts(n_);
+        std::deque<ChartBar> charts;  // begun, and no later one has slots yet
+        std::deque<Slot> slots;       // begun, and their chart bar hasn't
+        std::optional<std::int64_t> chart, slot;  // of the input bar before
+        std::optional<std::size_t> dropped;  // the entry of its slot, when that is left out
+        std::int64_t floor = 0;
+        bool active = false;  // the first of `charts` has slots
+        int seen = 0;
+        Rows rows(this);
+        Row row{};
+        while (rows.next(row)) {
+            // The bars of a session break belong to nothing.
+            if (seen != row.index) parts.leave_out(seen, row.index);
+            seen = row.index + 1;
+            if (chart != row.chart) {
+                chart = row.chart;
+                charts.push_back({row.chart, row.index});
             }
-            out = slot->value;
-            out.timestamp = std::max(out.timestamp, floor);
-            floor = after_stamp(out.timestamp);
-            slot = slots.next();
-            active = slot && slot->owner == chart->key;
-            return true;
+            if (slot != row.slot) {
+                slot = row.slot;
+                slots.push_back({row.owner, row.index, seen});
+            } else if (!slots.empty()) {
+                slots.back().until = seen;
+            } else if (dropped) {
+                parts.listed[*dropped].until = seen;
+            }
+            while (!charts.empty() && !slots.empty()) {
+                const auto [key, chart_first] = charts.front();
+                const auto [owner, first, until] = slots.front();
+                if (owner == key) {
+                    const auto own = input_[first].timestamp;
+                    if (!active) floor = std::max(key, input_[chart_first].timestamp);
+                    active = true;
+                    const auto stamp = std::max(own, floor);
+                    floor = after_stamp(stamp);
+                    if (stamp == own) {
+                        parts.set(first, Part::opens);
+                    } else if (first + 1 < n_ && stamp == input_[first + 1].timestamp) {
+                        parts.set(first, Part::opens_late);
+                    } else {
+                        parts.set(first, Part::listed);
+                        parts.listed.push_back({first, first, stamp});
+                    }
+                    ++parts.path_bars;
+                    dropped.reset();
+                    slots.pop_front();
+                } else if (!active && owner < key) {
+                    // Its chart bar has no input bar.
+                    parts.leave_out(first, until);
+                    dropped = parts.listed.size() - 1;
+                    slots.pop_front();
+                } else {
+                    // The kernel walks the prices of a chart bar without slots.
+                    active = false;
+                    charts.pop_front();
+                }
+            }
         }
+        if (rows.failed) return std::nullopt;
+        for (const auto& left : slots) parts.leave_out(left.first, left.until);
+        if (seen != n_) parts.leave_out(seen, n_);
+        std::sort(parts.listed.begin(), parts.listed.end(),
+                  [](const Listed& a, const Listed& b) { return a.from < b.from; });
+        return parts;
+    }
+
+    // A position among the input bars, and in the list.
+    struct Cursor {
+        int at = 0;
+        std::size_t listed = 0;
     };
+    // What the next input bar is to the path, past those left out.
+    Part reach(Cursor& cursor) const {
+        while (cursor.at < n_) {
+            const auto part = parts_->at(cursor.at);
+            if (part != Part::listed) return part;
+            // A slot left out can hold a break with an entry of its own.
+            const auto& listed = parts_->listed;
+            while (listed[cursor.listed].from < cursor.at) ++cursor.listed;
+            if (listed[cursor.listed].until == cursor.at) return part;
+            cursor.at = listed[cursor.listed].until;
+        }
+        return Part::none;
+    }
+    bool read(Cursor& cursor, Bar& out) const {
+        const auto part = reach(cursor);
+        if (part == Part::none) return false;
+        out = input_[cursor.at++];
+        if (part == Part::opens_late) out.timestamp = input_[cursor.at].timestamp;
+        if (part == Part::listed) out.timestamp = parts_->listed[cursor.listed].stamp;
+        while (reach(cursor) == Part::joins) {
+            const Bar& bar = input_[cursor.at++];
+            out.high = std::max(out.high, bar.high);
+            out.low = std::min(out.low, bar.low);
+            out.close = bar.close;
+            out.volume += bar.volume;
+        }
+        return true;
+    }
 
     bool selected_ = false;
     std::int64_t begin_ = 0, end_ = 0;
     NativeBarView view_{nullptr, 0};
     std::vector<Bar> segment_, scratch_;
-    std::unique_ptr<Cursor> cursor_;
+    Cursor cursor_;
     std::optional<Bar> next_;
 
 public:
@@ -793,36 +923,22 @@ public:
             && (input_ms != slot_ms || !cal::can_straddle(*input_tf_, *chart_tf_))) return;
         for (int i = 1; i < n_; ++i)
             if (input_[i].timestamp <= input_[i - 1].timestamp) return;
-        calendar_ = cal::parse_session(session, timezone);
+        calendar_ = chart_hours(session, timezone);
         if (!calendar_) return;
         any_day_ = any_day_hours(calendar_);
-        // Decide whole-feed fallback before counting or publishing any groups.
-        Rows rows(this);
-        Row row{};
-        while (rows.next(row)) {}
-        if (rows.failed) return;
-        fallback_ = false;
-        count_ = 0;
-        Cursor cursor(this);
-        Bar bar{};
-        while (cursor.next(bar)) {
-            if (count_ == std::numeric_limits<std::size_t>::max())
-                throw coded<std::overflow_error>(RunFailureCode::run_options_rejected,
-                                                 {{"option", "intrabar_path"}},
-                                                 "magnifier path count exhausted");
-            ++count_;
-        }
+        parts_ = pair();
+        if (parts_) count_ = parts_->path_bars;
     }
 
     std::size_t count() const override { return count_; }
     bool for_each(Visitor visitor, void* context) const override {
         if (visitor == nullptr) path_invariant("null magnifier visitor");
-        if (fallback_) {
+        if (!parts_) {
             for (int i = 0; i < n_; ++i) if (!visitor(context, input_[i])) return false;
         } else {
-            Cursor cursor(this);
+            Cursor cursor;
             Bar bar{};
-            while (cursor.next(bar)) if (!visitor(context, bar)) return false;
+            while (read(cursor, bar)) if (!visitor(context, bar)) return false;
         }
         return true;
     }
@@ -831,7 +947,7 @@ public:
         if (end < begin || (selected_ && (begin < begin_ || end < end_)))
             path_invariant("magnifier window moved backwards");
         if (selected_ && begin == begin_ && end == end_) return view_;
-        if (fallback_) {
+        if (!parts_) {
             // Fallback is the input view itself: no path allocation or copy.
             const Bar* first = input_;
             const Bar* last = input_;
@@ -846,17 +962,7 @@ public:
             // A candidate cursor and second reusable buffer make publication
             // atomic. Keep overlap rows from the previous window, then append
             // only new rows; look-ahead is a distinct single-bar buffer.
-            auto candidate = cursor_ ? std::make_unique<Cursor>(*cursor_)
-                                     : std::make_unique<Cursor>(this);
-            // The copy carries position only. Hand the candidate what the
-            // published cursor's calendar memos have resolved, or every window
-            // binds two memos and resolves its session days again. A candidate
-            // that fails takes them with it: the published cursor keeps its
-            // position, and the next candidate starts from empty memos.
-            if (cursor_) {
-                candidate->charts.rows.take_memos(cursor_->charts.rows);
-                candidate->slots.rows.take_memos(cursor_->slots.rows);
-            }
+            auto candidate = cursor_;
             auto next = next_;
             scratch_.clear();
             for (const auto& bar : segment_)
@@ -864,12 +970,12 @@ public:
             Bar bar{};
             for (;;) {
                 if (next) { bar = *next; next.reset(); }
-                else if (!candidate->next(bar)) break;
+                else if (!read(candidate, bar)) break;
                 if (bar.timestamp >= end) { next = bar; break; }
                 if (bar.timestamp >= begin) scratch_.push_back(bar);
             }
             segment_.swap(scratch_);
-            cursor_.swap(candidate);
+            cursor_ = candidate;
             next_ = next;
             view_ = {segment_.data(), segment_.size()};
         }

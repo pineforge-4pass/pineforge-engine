@@ -281,7 +281,7 @@ int main() {
 
     // Recorded on TradingView. The day counts from 17:00 in New York and trades from 18:00,
     // which is 22:00 in UTC. The bar that opens at 21:00 or at 21:45 has no chart bar there.
-    constexpr char nightly[] = "1800-1700";
+    constexpr char nightly[] = "1700-1700";
     ok &= opens({"over the closed hour", "America/New_York", nightly, "240", date(2025, 6, 1),
                  {{1320, 1485, 1260}, {1500, 1725, 1500}, {1740, 1965, 1740}, {1980, 2205, 1980},
                   {2220, 2445, 2220}, {2460, 2685, 2460}, {2760, 2925, 2700}}});
@@ -300,10 +300,9 @@ int main() {
     ok &= behind_the_pause("240", {{300, 405, 90}});
     // The night after the clocks change. time("240") gives these openings on TradingView; the
     // request follows from the rows above. The chart begins an hour into the first of them.
-    constexpr char all_night[] = "1700-1700";
-    ok &= opens({"after the clocks go forward", "America/New_York", all_night, "240", date(2025, 3, 9),
+    ok &= opens({"after the clocks go forward", "America/New_York", nightly, "240", date(2025, 3, 9),
                  {{1320, 1485, 1260}, {1500, 1725, 1500}}});
-    ok &= opens({"after the clocks go back", "America/New_York", all_night, "240", date(2025, 11, 2),
+    ok &= opens({"after the clocks go back", "America/New_York", nightly, "240", date(2025, 11, 2),
                  {{1380, 1545, 1320}, {1560, 1785, 1560}}});
     return ok ? 0 : 1;
 }

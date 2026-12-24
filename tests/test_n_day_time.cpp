@@ -199,8 +199,8 @@ bool check(const Market& market, int days, bool listed, const Market* other = nu
     if (other) {
         reader.other = "TEST:B";
         ready = ready && reader.set_symbol_facts(reader.other, "timezone", other->zone)
-            && reader.set_symbol_facts(reader.other, "session", "regular")
-            && reader.set_symbol_facts(reader.other, "trading_hours", other->hours)
+            && reader.set_symbol_facts(reader.other, "session", other->hours)
+            && reader.set_symbol_facts(reader.other, "session_kind", "regular")
             && reader.set_symbol_feed(reader.other, "1D", daily.data(), ends.data(), static_cast<int>(daily.size()));
     }
     const auto length = std::to_string(market.minutes);

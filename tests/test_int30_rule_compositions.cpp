@@ -204,7 +204,7 @@ public:
             const double q = q_of(0.07 * equity_);
             for (int i = 1; i <= 3; ++i) entry("A" + std::to_string(i), q);
         }
-        if (bar_in == 22) strategy_close("", "cleanup", kNaN, kNaN, false);
+        if (bar_in == 22) strategy_close_all("cleanup");
     }
 
 private:

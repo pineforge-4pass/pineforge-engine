@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # From the engine root: bash scripts/compare_release_run.sh PREFIX BUILD OUTPUT
-# The comparison host supplies clocks and inherited descriptors.
+# The comparison host supplies clocks and inherited descriptors. Only the test program takes a clock:
+# copy BUILD/bin/pineforge-run-test to PREFIX/bin/pineforge-run first.
 set -euo pipefail
 exec python3 -B -u - "${1:?install prefix}" "${2:?build directory}" "${3:?new output directory}" <<'PY'
 import csv
@@ -40,15 +41,16 @@ entry = input_file(prefix / "bin/entrypoint.sh")
 baseline = input_file(prefix / "bin/entrypoint-base.sh")
 legacy = input_file(prefix / "bin/run_json.py")
 binary = input_file(prefix / "bin/pineforge-run")
+program = input_file(build / "bin/pineforge-run-test")
 planner = input_file(prefix / "lib/libpineforge_window_plan.so")
 modules = [input_file(build / "lib" / name) for name in ("replay_rq_strategy.so", "replay_strategy.so")]
 for path in ("run_json.py", "pf_sink.py", "run_phase_transport.py", "run_execution_observer.py",
              "selected_window_plan.py", "selected_window_report.py", "request_feed_inventory.py",
              "pineforge_report_supervise.py", "pineforge_report_deadlines.py",
-             "pineforge_sink_finalize.py", "run_failure_codes.json"):
+             "pineforge_sink_finalize.py", "pineforge_result_file.py", "run_failure_codes.json"):
     input_file(root / "docker" / path)
 for path in ("bind_compiled_inventory.py", "pf_bars.py", "pineforge_report_supervise.py", "pineforge_report_deadlines.py",
-             "pineforge_sink_finalize.py", "pf_sink.py", "run_failure_codes.json"):
+             "pineforge_sink_finalize.py", "pf_sink.py", "pineforge_result_file.py", "run_failure_codes.json"):
     input_file(prefix / "bin" / path)
 sys.path[:0] = [str(helper.parent), str(root / "docker")]
 import test_native_run_bytes as proof
@@ -56,6 +58,8 @@ import test_native_run_bytes as proof
 require = proof.require
 require(proof.signature(legacy) == proof.signature(proof.REFERENCE), "reference script",
         proof.signature(legacy), proof.signature(proof.REFERENCE))
+require(proof.signature(binary) == proof.signature(program), "test program",
+        proof.signature(binary), proof.signature(program))
 ids = proof.signed_ids(cases)
 golden = proof.source_module("scripts/check_replay_off_golden.py")
 rq = proof.source_module("docker/replay_rq_support.py")

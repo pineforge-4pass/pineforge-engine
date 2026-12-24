@@ -51,6 +51,7 @@ struct Row {
     int width;  // of an input, in minutes
     std::vector<Listed> dates = {};
     unsigned outside = 100;  // one print of so many out of hours is there
+    bool charted = false;    // the bars themselves date the days, as on a chart
 };
 
 const Row rows[] = {
@@ -79,6 +80,11 @@ const Row rows[] = {
      {{20300129, "1500-0500,0845-1200"}, {20300131, "0845-1200"}, {20300205, "1500-0230"}}},
     {"prints through a break and the night", "America/New_York", "0900-1130U1400-1600",
      midnight(2030, 1, 24), 14, 5, {}, 1},
+    {"an evening beside its day, dated by the bars", "Asia/Taipei", "1500-0500,0845-1345",
+     midnight(2030, 1, 24), 40, 15, {}, 100, true},
+    {"listed days beside their evenings, dated by the bars", "Asia/Taipei", "1500-0500,0845-1345",
+     midnight(2030, 1, 24), 14, 15,
+     {{20300129, "1500-0500,0845-1200"}, {20300131, "0845-1200"}, {20300205, "1500-0230"}}, 100, true},
 };
 
 const char* const targets[] = {"2", "3", "7", "45", "60", "240", "D", "3D", "W", "2W", "M"};
@@ -95,6 +101,7 @@ constexpr Way ways[] = {
     {"in a run that confirms its closes", true, true, true, 0},
     {"for quotes below an hourly chart", true, true, false, 60 * minute},
     {"without a next input", false, false, true, 0},
+    {"without a next input below an hourly chart", false, false, true, 60 * minute},
 };
 
 std::vector<Bar> inputs_of(const Row& row, const native_calendar::SessionCalendar& hours) {
@@ -163,6 +170,17 @@ bool same_bars(const Row& row, std::size_t number, bool own_series) {
     if (own_series) dates.count_every_bar();
 
     const auto inputs = inputs_of(row, *hours);
+    NativeDayPartition days;
+    if (row.charted) {
+        const auto count = static_cast<int>(inputs.size());
+        const auto stamps = internal::two_leg_trading_day_stamps(row.zone, row.hours, inputs.data(), count);
+        if (!build_native_day_partition(days, row.zone, row.hours, stamps, inputs.data(), count)) {
+            std::cerr << "NOT COMPARED " << row.name << ": expected bars that date their days, got none\n";
+            return false;
+        }
+        days.last_bound = stamps.back();
+    }
+    const NativeDayPartitionScope in_force(row.charted ? &days : nullptr);
     const auto width = std::to_string(row.width);
     std::size_t fed = 0, merged = 0;
     bool ok = true;

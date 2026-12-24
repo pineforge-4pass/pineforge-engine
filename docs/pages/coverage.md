@@ -12,7 +12,7 @@ It covers, for every category:
 - Inputs and `strategy(...)` declaration parameters
 - The 59 official Pine v6 `ta.*` functions + 8 `ta.*` series variables
 - `math.*`, `str.*` runtime backing
-- `request.security()` semantics and lower-TF emulation
+- `request.security()` semantics and lower-TF arrays
 - The bar magnifier
 - Time / session / timezone math, timeframe parsing
 - Numeric matrices, series history, color, `na` / `is_na`

@@ -24,15 +24,16 @@ The entrypoint advertises JSON on stdout and logs on stderr, but accepts caller 
 
 | Request | Harness fd 1 | Other report representation | Source |
 | --- | --- | --- | --- |
-| Unjailed, omitted mode or explicit FULL, current sink API, no explicit sink | Full JSON reconstructed from a temporary native sink | Temporary path containing sink-v1 NDJSON | `docker/run_json.py` |
+| Unjailed, current sink API, no explicit sink | Full JSON reconstructed from a temporary native sink | Temporary path containing sink-v1 NDJSON | `docker/run_json.py` |
 | Unjailed with an older module lacking the sink API | Legacy full JSON from native report arrays | No native sink | `docker/run_json.py` |
 | Unjailed, `--report-sink PATH` | Summary projection with a sink reference | Caller-named, persistent sink-v1 path | `docker/run_json.py` |
 | Either profile, `--report-sink-fd N` | Summary JSON without trades, equity array or child-local sink path | Sink-v1 on inherited N; the Python owner closes N after capture | `docker/run_json.py` |
 | Jailed, no explicit fd sink | Full array report; no automatic native path sink | Proven once without keeping the text, then written in pieces of at most 1 MiB | `docker/run_json.py` |
 | Jailed with a path sink or spill directory | Failure JSON | Request refused | `docker/run_json.py` |
-| Either profile, explicit SUMMARY_ONLY or STREAMED | `report_mode_unsupported` failure with mode and `pineforge-report/v1` args | Refused before library load/execution; this ctypes host has no provider bridge | `docker/run_json.py` |
 | Selected-window execution | The corresponding full/path-summary/fd-summary projection above | Same sink selection; separate observed-phase handling | `docker/run_json.py` |
 | Capabilities | One capabilities JSON; the library is loaded, no strategy constructed | No execution sink | `docker/run_json.py` |
+
+Since 2.0.0 two things are different. `--report-mode` is gone: a request that gives it, with any value, ends with `run_request_invalid`, `{"option":"arguments"}` and exit 2 before the library is loaded. With `--report-sink-format 2` the path or N gets a [result file](../pages/result-file.md), which has the JSON of fd 1 in it, and that JSON then has a sink reference for N too.
 
 Native FULL, SUMMARY_ONLY and STREAMED envelopes are distinct from those Python projections. The schema describes their retention and sink conditions, while the design explicitly warns that a C/ctypes host needs a negotiated provider; a header or sink API is insufficient. (`docs/pages/report-schema.md`, `docs/design/o1-report-contract.md`.)
 
@@ -74,7 +75,7 @@ The new direct-run flag is `--report-channel supervised/v1`; the entrypoint equi
 
 The hosted/billed 1.8.0 policy is ON and fail closed: the hosting layer supplies the contract and status endpoint for every covered run. An installation using the unchanged legacy route has not closed gap 5 in the resource-control audit of the engine at 95f4fd1f. Keeping the bare CLI default OFF avoids silently changing fd inheritance, platform support, limits and failure publication for existing callers. It is a migration compatibility choice, not an allowed hosted fallback.
 
-Successful JSON bytes, key order, projections, LF and existing failure-object shapes remain unchanged for the same logical request and fixed nondeterministic inputs. The report transport version is independent of `pineforge-report/v1`, selected-window versions and sink version 1. SUMMARY_ONLY/STREAMED requests retain the current typed refusal until their provider is implemented; supervision does not advertise that provider.
+Successful JSON bytes, key order, projections, LF and existing failure-object shapes remain unchanged for the same logical request and fixed nondeterministic inputs. The report transport version is independent of `pineforge-report/v1`, selected-window versions and sink version 1. The programs have no option for SUMMARY_ONLY or STREAMED, and supervision does not advertise a provider of them.
 
 ### R02 — Authority outside the strategy
 
@@ -124,6 +125,8 @@ U does not open caller-named sink targets. A named sink is published by S; an in
 U closes its last K writer after native capture/receipt checks, before waiting for a snapshot or emitting candidate JSON. This explicit close is earlier than final strategy cleanup and is needed for V to observe EOF; native ownership remains borrowed. S sends the snapshot proactively after verification: one H-bounded packet `{"record":"snapshot","version":1,"sink_bytes":B_actual,"remaining_report_bytes":R-B_actual,"sha256":WIRE_HASH}` and exactly one read-only fd. The control channel is used only in that direction; S never reads child requests or accepts child-supplied fds/pathnames. U validates the response before its ordinary assembly. Native cleanup cannot emit additional sink bytes after that close. V failure closes the handoff and S terminates U instead of leaving it waiting.
 
 Jailed execution without an explicit sink can keep its existing array route. A legacy module without any sink API can keep its array fallback. An explicit sink request always requires a verified sink; an automatic route with zero sink bytes may use the legacy array fallback. Once any K byte exists, a missing trailer is failure, never evidence that the sink was disabled.
+
+A [result file](../pages/result-file.md) (`--report-sink-format 2`) goes the same way. V checks its blocks, its counts and its check sums, and nothing of it reaches N unless all of it is right. The report of U stands in the file and comes as candidate JSON as well, so its bytes count in B, and twice in R.
 
 ### R06 — Exact bounded diagnostic policy
 
@@ -372,7 +375,7 @@ These are implementation acceptance specifications, not tests executed for this 
 
 Unless overridden, use valid small input and a zero-trade fixture, a fresh attempt identity, distinct endpoints, generous finite admitted limits, and concurrent host readers. Repeat ordinary execution cases in jailed/unjailed profiles where supported; jailed setup includes the existing admitted arena. Check M schema/types/catalog args, exact external byte counters, facade status, no accepted residue and the success predicate in every applicable test. Test-specific small sizes/timings below are proposed fixtures, not production defaults.
 
-**T1 — Compatible success matrix (R01, R05, R10, R13).** Setup: pin input, clock-dependent report values and binaries; retain unsupervised reference bytes. Action: run both profiles with omitted mode/FULL; exercise no sink, older sinkless module, unjailed named sink, inherited sink, selected-window and capabilities/validation-only requests. Expected: the same logical JSON projection and exact JSON/LF bytes as reference; exact exported sink bytes where requested; one valid success M and exit 0. The internal automatic sink still produces full JSON. No new envelope capability appears.
+**T1 — Compatible success matrix (R01, R05, R10, R13).** Setup: pin input, clock-dependent report values and binaries; retain unsupervised reference bytes. Action: run both profiles; exercise no sink, older sinkless module, unjailed named sink, inherited sink, selected-window and capabilities/validation-only requests. Expected: the same logical JSON projection and exact JSON/LF bytes as reference; exact exported sink bytes where requested; one valid success M and exit 0. The internal automatic sink still produces full JSON. No new envelope capability appears.
 
 **T2 — Negotiation, defaults and admission (R01, R02, R03, R07, R20).** Setup: a library initializer that would emit a diagnostic marker; a valid terminal pair for cases that permit it. Action: try an unknown version, absent status fd, pipe instead of status SOCK_SEQPACKET, fd 5, conflicting flags, new knobs without activation, missing isolation support, zero host grants, then a clean default request. Expected: refused cases never emit the initializer marker or start compile/native work; invalid configuration exits 2/direct or 4/entrypoint, unsupported isolation 1/4. The clean M records the exact R/D/H/W/P/G defaults. Invalid M produces no claimed packet on another channel.
 
@@ -442,7 +445,7 @@ Unless overridden, use valid small input and a zero-trade fixture, a fresh attem
 
 **T35 — Frozen bytes and independent completion (R04, R05, R08, R10, R13–R15).** Setup: fixtures cover all sink tags E/T/O/V/K/X/H, Unicode escaping and line-boundary sizes, with reference sink-v1 bytes. Action: run unchanged and with altered trailer digest/counts, extra trailing bytes, premature EOF, and canonical E-null refusal. Expected: valid sink bytes/digest framing identical; strict refusals retain finalizer component 3/4/6 or its existing typed `report_result_invalid`. Verify full-wire hashes separately from the pre-trailer sink hash. A complete sink followed by JSON/status failure is never accepted.
 
-**T36 — Unsupported modes and protocol exclusions (R01, R20).** Setup: real direct/shell invocations. Action: request SUMMARY_ONLY/STREAMED with supervision; request `--help`, `csv2bin`, transpile-only or an external phase fd under supervision; then run these protocols with negotiation absent. Expected: S's pre-load validation retains `report_mode_unsupported` with unchanged args/exit facade for modes; excluded protocols get pre-execution `run_request_invalid{option:arguments}` 2/4 instead of false backtest success. Internal selected-window phase tracking still works in T1. Unsupervised utilities/phase transport retain their existing protocol and successful old callers still work.
+**T36 — Protocol exclusions (R01, R20).** Setup: real direct/shell invocations. Action: request `--help`, `csv2bin`, transpile-only or an external phase fd under supervision; then run these protocols with negotiation absent. Expected: excluded protocols get pre-execution `run_request_invalid{option:arguments}` 2/4 instead of false backtest success. Internal selected-window phase tracking still works in T1. Unsupervised utilities/phase transport retain their existing protocol and successful old callers still work.
 
 ### R21 — Host conformance checklist
 
@@ -522,7 +525,8 @@ The engine implementers and the hosting layer **MUST** retain the following froz
 The finished-report text companion is an independent JSONL channel with
 schema `pf-trade-text`, version 1. It is off by default. The live runner
 enables it with `run --trade-text PATH`; PATH must be new and must not overlap
-an input or ledger artifact. The option does not change the primary report,
+an input or ledger artifact. The batch runner has the same option,
+`pineforge-run --trade-text PATH`. The option does not change the primary report,
 stdout, sink-v1, legacy structs or continuation state. A successful run with
 the option absent performs no companion reads or writes.
 
@@ -546,8 +550,9 @@ Both indices and incarnations are unsigned decimal integers. All four text
 fields are present, including empty strings. Numeric-looking text is always
 a string and is never parsed, rounded or reformatted.
 
-The caller supplies the run ID. The runner uses the report's deployment ID,
-a colon, and its final decimal `inputs_committed` cursor. Consumers join
+The caller supplies the run ID. The live runner uses the report's deployment ID,
+a colon, and its final decimal `inputs_committed` cursor. The batch runner uses the
+text of its `--run-id`, empty without it. Consumers join
 against that deployment/cursor's report and the row index, checking the
 incarnation and IDs as well. The channel describes that finished invocation's
 report generation; it does not combine generations or emit per-input deltas.
@@ -587,13 +592,15 @@ null buffer with positive capacity throws `std::invalid_argument`.
 `EngineReportTradeSourceV1` uses the existing public report row accessors to
 include the range-end suffix. Both adapters borrow a generation: their owners
 must remain alive and unmodified. Existing retired-history refusals propagate.
+The batch runner has no engine of its own. It reads the same rows through the
+`strategy_closed_trade_*` functions of the strategy library.
 The adapters reuse owning getters and may temporarily allocate a whole field
 or row; bounded caller transfers do not establish a bounded allocation claim.
 
 There is no field, record, line or aggregate size cap on this channel.
 The writer takes an explicit positive read capacity without a default; it is
-a transfer quantum, never an admission limit or truncation threshold. The
-runner passes 4096 bytes. Text can span arbitrarily many reads, and the
+a transfer quantum, never an admission limit or truncation threshold. Both
+runners pass 4096 bytes. Text can span arbitrarily many reads, and the
 writer carries incomplete UTF-8 sequences between them. The primary sink's
 existing limits and bytes remain frozen.
 

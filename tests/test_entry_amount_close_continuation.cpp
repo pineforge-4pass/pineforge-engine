@@ -19,7 +19,7 @@ public:
             original = row.pine_frozen_market_instruction_transaction_units;
             quantity = row.qty;
         }
-        strategy_close("");
+        strategy_close_all();
     }
     const int cap;
     double held = missing;

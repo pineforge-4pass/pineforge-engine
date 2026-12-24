@@ -153,7 +153,7 @@ void both_close_orders() {
                     cleanup();
                 }
             }
-            if (bar == 2) h.strategy_close("", "FLAT_RESET");
+            if (bar == 2) h.strategy_close_all("FLAT_RESET");
         });
         s.play({level, rise, pullback, {104, 105, 98, 99}});
         expect(cleanup_first ? "units with cleanup first" : "units with cleanup last",

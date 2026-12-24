@@ -30,8 +30,8 @@
 //    No TradingView side: daily request control for the weekly change.
 //
 // Rows 1 .. 5 keep the requests on the source host's own evaluator with the
-// range-start flag (security_range_start_na_warmup) at week A's Monday 00:00,
-// which cuts no bar here. Rows 6 and 7 set no flag: a two-leg session whose
+// requests' start (security_range_start_ms) at week A's Monday 00:00,
+// which cuts no bar here. Rows 6 and 7 state no start: a two-leg session whose
 // night leg opens the trading day, fifteen-minute bars, a "W" request only.
 // On that session the chart's own bars date the trading days, and the request
 // takes that default path.
@@ -199,7 +199,7 @@ std::map<std::int64_t, Seen> run_on(WeekHost& host, const std::vector<Bar>& bars
 
 std::map<std::int64_t, Seen> run(const std::vector<Bar>& bars, bool with_calendar) {
     WeekHost host(kSession, "5", /*daily=*/true);
-    host.set_syminfo_metadata("security_range_start_na_warmup",
+    host.set_syminfo_metadata("security_range_start_ms",
                               static_cast<double>(at(0, 0, 0)));
     const Sessions sessions = calendar();
     return run_on(host, bars, with_calendar ? &sessions : nullptr, "5");

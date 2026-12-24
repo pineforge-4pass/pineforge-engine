@@ -12,7 +12,7 @@
 # Mount points:
 #   /in/strategy.pine  user's PineScript v6 source   (preferred)
 #   /in/strategy.cpp   pre-transpiled TU             (back-compat; used if no .pine)
-#   /in/ohlcv.csv      required (unless transpile-only or memory plan): timestamp,open,high,low,close,volume, or TradingView's chart export (time, volume shown)
+#   /in/ohlcv.csv      required (unless transpile-only or memory plan): timestamp,open,high,low,close,volume, or TradingView's chart export (time); without volume, it is na
 #   (provide exactly one of strategy.pine / strategy.cpp)
 #
 # Transpile-only mode:
@@ -81,9 +81,9 @@
 #                        the run (exit 4, one {"engine":"pineforge","error":...} line).
 #   PINEFORGE_MAX_SYMBOL_FEEDS  Maximum symbols and total feeds (--max-symbol-feeds).
 #   PINEFORGE_MAX_INVENTORY_BYTES  Maximum inventory bytes (--max-inventory-bytes), forwarded to both the binder and runner.
-#                        For both limits: unset or 0 = unlimited; positive integer = limit; other text = usage error in the tool.
-#   PINEFORGE_TV_COMPAT  1/true/yes/on opts into --tv-compat: defaults of 256 symbols/feeds and 8 MiB inventory, from the
-#                        runner's compatibility set. Explicit limits, including 0, win.
+#   PINEFORGE_LIMIT_TA_LOOKBACK  Maximum bars back of a TA length that the script computes (--limit-ta-lookback); the runner
+#                        reads it from the environment.
+#                        For these three limits: unset or 0 = unlimited; positive integer = limit; other text = usage error in the tool.
 #   PINEFORGE_LIMIT_ARRAY_ELEMENTS / PINEFORGE_LIMIT_MATRIX_ELEMENTS / PINEFORGE_LIMIT_MAP_PAIRS
 #                        Where the script's own lists end. The runner reads them from the environment. Unset: 100000 / 100000 /
 #                        50000, as on TradingView; 0 = no end; positive integer = that number; other text = usage error.
@@ -106,8 +106,8 @@
 #   PINEFORGE_REQUEST_FEED_INVENTORY   Path to the source-bound inventory of a pre-transpiled
 #                        /in/strategy.cpp, from the trusted caller; read only on the selected
 #                        path, and not used with a .pine (that run makes its own). Unset: no
-#                        inventory is passed to the runner, never an empty one, and it
-#                        refuses the run. A supplied file that is unreadable, not strict JSON or
+#                        inventory is passed to the runner, never an empty one, and the run
+#                        needs none. A supplied file that is unreadable, not strict JSON or
 #                        not that of the C++ bytes compiled ends the run (exit 3).
 #                        A mounted /in/strategy.cpp is copied once into the per-run
 #                        work dir, and that private copy is what g++ compiles, the binder reads
@@ -118,7 +118,7 @@
 #
 # Exit codes:
 #   0  success (JSON report, C++ in transpile-only mode, or empty build-only stdout)
-#   2  missing input mount or mounted C++ attestation/allowlist refusal
+#   2  missing input mount, mounted C++ attestation/allowlist refusal, or a setting refused at the start
 #   3  compile failure (g++, copying a mounted strategy.cpp, or binding the request-feed inventory)
 #   4  backtest, compile-guard or build-only request/manifest failure
 #   5  transpile failure (unsupported Pine construct or syntax error)
@@ -141,6 +141,10 @@ OHLCV="${IN_DIR}/ohlcv.csv"
 if [[ -n "${PINEFORGE_AUX_SECURITY_FEED:-}" && -z "${PINEFORGE_AUX_SECURITY_INPUT_TF:-}" ]] ||
    [[ -n "${PINEFORGE_AUX_SECURITY_INPUT_TF:-}" && -z "${PINEFORGE_AUX_SECURITY_FEED:-}" ]]; then
     echo "[pineforge] error: PINEFORGE_AUX_SECURITY_FEED and PINEFORGE_AUX_SECURITY_INPUT_TF must be set together" >&2
+    exit 2
+fi
+if [[ -n "${PINEFORGE_TV_COMPAT:-}" ]]; then
+    echo "[pineforge] error: PINEFORGE_TV_COMPAT is gone; set PINEFORGE_MAX_SYMBOL_FEEDS=256, PINEFORGE_MAX_INVENTORY_BYTES=8388608 and PINEFORGE_LIMIT_TA_LOOKBACK=15000 in its place" >&2
     exit 2
 fi
 BUILD_ONLY=false
@@ -182,7 +186,7 @@ FORBIDDEN_FLAGS = (
     "--report-channel", "--terminal-status-fd", "--report-max-bytes",
     "--diagnostic-max-bytes", "--channel-wall-ms", "--channel-stall-ms",
     "--post-exit-drain-ms", "--stop-grace-ms", "--planned-sink-bytes",
-    "--attempt-id", "--host-attestation-fd", "--test-only-host-attestation-fd",
+    "--attempt-id", "--host-attestation-fd",
 )
 
 
@@ -637,9 +641,8 @@ fi
 # Reached only after g++ linked (a failed link exited 3 above). A refusal ends the
 # run: there is no fallback to the ordinary path and pineforge-run is not started.
 # Without an inventory (a .cpp the caller gave none for) nothing is bound and none is
-# invented; pineforge-run gets no --request-feed-inventory and refuses the run.
+# invented; pineforge-run gets no --request-feed-inventory and needs none.
 inventory_limits=()
-[[ "${PINEFORGE_TV_COMPAT:-}" =~ ^(1|true|yes|on)$ ]] && inventory_limits+=(--tv-compat)
 [[ -n "${PINEFORGE_MAX_INVENTORY_BYTES+x}" ]] && inventory_limits+=(--max-inventory-bytes "${PINEFORGE_MAX_INVENTORY_BYTES}")
 BOUND_INVENTORY=""
 if [[ "${SELECTED}" == "true" ]]; then

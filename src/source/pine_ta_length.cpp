@@ -96,20 +96,25 @@ bool length_value(double value, long long& out) {
     return true;
 }
 
-[[noreturn]] void factor_not_positive(double factor) {
+// Print whole numbers without a decimal point in argument errors.
+std::string shown_number(double value) {
     char text[64];
-    if (factor == std::trunc(factor) && std::fabs(factor) < 1e15) {
-        std::snprintf(text, sizeof text, "%lld", static_cast<long long>(factor));
+    if (value == std::trunc(value) && std::fabs(value) < 1e15) {
+        std::snprintf(text, sizeof text, "%lld", static_cast<long long>(value));
     } else {
-        std::snprintf(text, sizeof text, "%.15g", factor);
+        std::snprintf(text, sizeof text, "%.15g", value);
     }
+    return text;
+}
+
+[[noreturn]] void factor_not_positive(double factor) {
     throw coded<std::runtime_error>(
         RunFailureCode::pine_invalid_argument,
         {{"function", "supertrend"},
          {"argument", "factor"},
          {"rule", "must_be_positive"}},
-        run_error_bar_prefix() + "Invalid value of the 'factor' argument (" + text +
-            ") in the 'supertrend' function. It must be > 0.");
+        run_error_bar_prefix() + "Invalid value of the 'factor' argument (" +
+            shown_number(factor) + ") in the 'supertrend' function. It must be > 0.");
 }
 
 }  // namespace
@@ -259,6 +264,16 @@ SeriesWindowExtreme::Result SeriesWindowExtreme::update_series(
     return update(src, static_cast<long long>(window), advance, want_max, function);
 }
 
+double SeriesWindowExtreme::pivot(double src, double left, double right, bool advance,
+                                  bool want_max, const char* function) {
+    long long before = 0, after = 0;
+    const bool strengths = length_value(left, before) && length_value(right, after)
+        && before >= 0 && after >= 0;
+    // A call without them still gives its source.
+    const auto extreme = update(src, strengths ? before + after + 1 : 1, advance, want_max, function);
+    return strengths && extreme.offset == -static_cast<double>(after) ? extreme.value : na<double>();
+}
+
 double SeriesHighest::compute(double src, double length) {
     return core_.update_series(src, length, true, true, "highest").value;
 }
@@ -283,6 +298,18 @@ double SeriesLowestBars::compute(double src, double length) {
 double SeriesLowestBars::recompute(double src, double length) {
     return core_.update_series(src, length, false, false, "lowestbars").offset;
 }
+double SeriesPivotHigh::compute(double src, double left, double right) {
+    return core_.pivot(src, left, right, true, true, "pivothigh");
+}
+double SeriesPivotHigh::recompute(double src, double left, double right) {
+    return core_.pivot(src, left, right, false, true, "pivothigh");
+}
+double SeriesPivotLow::compute(double src, double left, double right) {
+    return core_.pivot(src, left, right, true, false, "pivotlow");
+}
+double SeriesPivotLow::recompute(double src, double left, double right) {
+    return core_.pivot(src, left, right, false, false, "pivotlow");
+}
 
 // --- SeriesPercentileNearestRank ---
 
@@ -302,8 +329,12 @@ double SeriesPercentileNearestRank::evaluate(double src, std::uint64_t length,
         return na<double>();
     }
     const auto size = static_cast<std::size_t>(length);
+    // The source still enters the window when there is no rank to select.
+    const auto select = [percentage](const ta::PercentileWindow::RankedView& ranked) {
+        return is_na(percentage) ? na<double>() : ranked.nearest_rank(percentage);
+    };
     if (window_ && window_length_ == size)
-        return (again ? window_->repush_paged(src) : window_->push_paged(src)).nearest_rank(percentage);
+        return select(again ? window_->repush_paged(src) : window_->push_paged(src));
 
     {
         const WindowCacheScope scope(cache_);
@@ -313,15 +344,17 @@ double SeriesPercentileNearestRank::evaluate(double src, std::uint64_t length,
     const std::size_t before = history_.size() - 1;
     for (std::size_t offset = history_.size() - size; offset != before; ++offset)
         window_->push_paged(history_[offset]);
-    return window_->push_paged(src).nearest_rank(percentage);
+    return select(window_->push_paged(src));
 }
 
 double SeriesPercentileNearestRank::compute(double src, double length, double percentage) {
+    percentile_percentage(percentage, "percentile_nearest_rank");
     const auto requested = series_length(length, "percentile_nearest_rank", max_lookback_);
     return evaluate(src, requested, percentage, false);
 }
 
 double SeriesPercentileNearestRank::recompute(double src, double length, double percentage) {
+    percentile_percentage(percentage, "percentile_nearest_rank");
     const auto requested = series_length(length, "percentile_nearest_rank", max_lookback_);
     return evaluate(src, requested, percentage, true);
 }
@@ -332,60 +365,24 @@ void SeriesPercentileNearestRank::observe_owned_storage(OwnedStorage& out) const
 
 // --- PineSupertrend ---
 
-ta::SupertrendResult PineSupertrend::step(double high, double low, double close, bool again) {
-    if (is_na(high) || is_na(low) || is_na(close)) {
-        if (again) atr_->recompute(high, low, close);
-        else atr_->compute(high, low, close);
-        return ta::SupertrendResult{na<double>(), na<double>()};
-    }
-    const double atr = again ? atr_->recompute(high, low, close) : atr_->compute(high, low, close);
-    const double src = (high + low) / 2.0;
-    double upper = src + factor_ * atr;
-    double lower = src - factor_ * atr;
-    const double prev_lower = is_na(state_.prev_lower) ? 0.0 : state_.prev_lower;
-    const double prev_upper = is_na(state_.prev_upper) ? 0.0 : state_.prev_upper;
-    const double close1 = state_.prev_close;
-    // Comparisons with na are false, as Pine's are.
-    lower = (lower > prev_lower || close1 < prev_lower) ? lower : prev_lower;
-    upper = (upper < prev_upper || close1 > prev_upper) ? upper : prev_upper;
-    double direction;
-    if (is_na(state_.prev_atr)) {
-        direction = 1.0;
-    } else if (state_.prev_st == prev_upper) {
-        direction = close > upper ? -1.0 : 1.0;
-    } else {
-        direction = close < lower ? 1.0 : -1.0;
-    }
-    const double line = direction == -1.0 ? lower : upper;
-    state_.prev_upper = upper;
-    state_.prev_lower = lower;
-    state_.prev_st = line;
-    state_.prev_atr = atr;
-    state_.prev_close = close;
-    return ta::SupertrendResult{line, direction};
+// Only the first factor is checked: an na one is accepted (and read as na),
+// zero or a negative one stops the run on the first execution (tv/edge
+// st-factor-zero / -neg: RE10001 on bar 0); a later 0 or -2 is never read
+// (st-factor-zero-later, 60/60 equal to factor 3). The check itself is
+// supertrend_first_execution_period, at the end.
+ta::Supertrend& PineSupertrend::bound(double factor, double atr_period) {
+    if (!object_) object_.emplace(factor, supertrend_first_execution_period(factor, atr_period));
+    return *object_;
 }
 
 ta::SupertrendResult PineSupertrend::compute(double factor, double atr_period, double high,
                                              double low, double close) {
-    if (!latched_) {
-        // Only the latched factor is checked: an na one is accepted (and read
-        // as na), zero or a negative one stops the run on the first execution
-        // (tv/edge st-factor-zero / -neg: RE10001 on bar 0); a later 0 or -2
-        // is never read (st-factor-zero-later, 60/60 equal to factor 3). The
-        // check itself is supertrend_first_execution_period, at the end.
-        atr_.emplace(supertrend_first_execution_period(factor, atr_period));
-        factor_ = factor;
-        latched_ = true;
-    }
-    saved_state_ = state_;
-    return step(high, low, close, false);
+    return bound(factor, atr_period).compute(high, low, close);
 }
 
 ta::SupertrendResult PineSupertrend::recompute(double factor, double atr_period, double high,
                                                double low, double close) {
-    if (!latched_) return compute(factor, atr_period, high, low, close);
-    state_ = saved_state_;
-    return step(high, low, close, true);
+    return bound(factor, atr_period).recompute(high, low, close);
 }
 
 // --- SeriesSma ---
@@ -492,39 +489,45 @@ PineDmiReference::PineDmiReference(int di_length, int adx_smoothing)
       rma_adx_(adx_smoothing) {}
 
 ta::DMIResult PineDmiReference::compute(double high, double low, double close) {
-    saved_state_ = state_;
-    rma_plus_.save();
-    rma_minus_.save();
-    rma_tr_.save();
-    rma_adx_.save();
+    return sample(high, low, close, true);
+}
+
+ta::DMIResult PineDmiReference::sample(double high, double low, double close, bool advance) {
+    if (close_.step(advance)) {
+        saved_state_ = state_;
+        rma_plus_.save();
+        rma_minus_.save();
+        rma_tr_.save();
+        rma_adx_.save();
+    } else {
+        state_ = saved_state_;
+        rma_plus_.restore();
+        rma_minus_.restore();
+        rma_tr_.restore();
+        rma_adx_.restore();
+    }
 
     ta::DMIResult result{na<double>(), na<double>(), na<double>()};
     if (is_na(high) || is_na(low) || is_na(close)) return result;
-    if (state_.first_bar) {
-        state_.prev_high = high;
-        state_.prev_low = low;
-        state_.prev_close = close;
-        state_.first_bar = false;
-        return result;
-    }
 
-    // The directional movements, the true range and their averages, written
-    // as ta::DMI::compute writes them so both give the same bits.
+    // The true range, the directional movements and their averages, written
+    // as ta::DMI::sample writes them so both give the same bits.
+    const double prev_close = close_.value();
+    const double tr = is_na(prev_close) ? prev_close
+        : std::max({high - low, std::abs(high - prev_close), std::abs(low - prev_close)});
+    const double smoothed_tr = rma_tr_.compute(tr);
+    close_.give(close);
     const double up_move = high - state_.prev_high;
     const double down_move = state_.prev_low - low;
+    state_.prev_high = high;
+    state_.prev_low = low;
+    if (is_na(up_move)) return result;
     const double plus_dm = (float_band_gt(up_move, down_move)
                             && float_band_gt(up_move, 0.0)) ? up_move : 0.0;
     const double minus_dm = (float_band_gt(down_move, up_move)
                              && float_band_gt(down_move, 0.0)) ? down_move : 0.0;
-    const double tr = std::max({high - low,
-                                std::abs(high - state_.prev_close),
-                                std::abs(low - state_.prev_close)});
     const double smoothed_plus = rma_plus_.compute(plus_dm);
     const double smoothed_minus = rma_minus_.compute(minus_dm);
-    const double smoothed_tr = rma_tr_.compute(tr);
-    state_.prev_high = high;
-    state_.prev_low = low;
-    state_.prev_close = close;
 
     // fixnan(100 * rma(DM) / rma(TR)): the quotient is na while an average
     // is na and on a zero averaged range, and an na quotient keeps the last
@@ -551,19 +554,16 @@ ta::DMIResult PineDmiReference::compute(double high, double low, double close) {
 }
 
 ta::DMIResult PineDmiReference::recompute(double high, double low, double close) {
-    state_ = saved_state_;
-    rma_plus_.restore();
-    rma_minus_.restore();
-    rma_tr_.restore();
-    rma_adx_.restore();
-    return compute(high, low, close);
+    return sample(high, low, close, false);
 }
 
 // --- PineSar ---
 
-// ta::SAR::compute statement for statement; the five relational comparisons
-// are Pine's (float_band_gt / float_band_lt), everything else is unchanged.
-double PineSar::step(double high, double low, double close) {
+// ta::SAR::compute statement for statement, but for the start and the five
+// relational comparisons, which are Pine's (float_band_gt / float_band_lt).
+double PineSar::sample(double high, double low, double close, bool advance) {
+    if (bar_.step(advance)) saved_state_ = state_;
+    else state_ = saved_state_;
     if (is_na(high) || is_na(low) || is_na(close)) return na<double>();
     State& s = state_;
     if (is_na(s.prev_close)) {
@@ -575,6 +575,8 @@ double PineSar::step(double high, double low, double close) {
 
     bool first_trend_bar = false;
     if (!s.initialized) {
+        // Only the second bar starts the line. A call that comes later has none.
+        if (ta::bar_context().installed && bar_.bars() != 2) return na<double>();
         s.initialized = true;
         s.is_long = float_band_gt(close, s.prev_close);
         s.ep = s.is_long ? high : low;
@@ -632,13 +634,11 @@ double PineSar::step(double high, double low, double close) {
 }
 
 double PineSar::compute(double high, double low, double close) {
-    saved_state_ = state_;
-    return step(high, low, close);
+    return sample(high, low, close, true);
 }
 
 double PineSar::recompute(double high, double low, double close) {
-    state_ = saved_state_;
-    return step(high, low, close);
+    return sample(high, low, close, false);
 }
 
 // --- TradingView's wording of a length error ---
@@ -666,6 +666,7 @@ constexpr LengthWordingRow kLengthWording[] = {
     {"rsi", "length", {"", "rsi", "y", ">"}},
     {"atr", "length", {"'atr'->", "rma", "length", ">"}},
     {"vwma", "length", {"'vwma'->", "sma", "length", ">"}},
+    {"stdev", "length", {"'stdev'->", "variance", "length", ">"}},
     {"dmi", "diLength", {"", "dmi", "DI Length", ">"}},
     {"dmi", "adxSmoothing", {"", "dmi", "ADX Smoothing", "greater than"}},
 };
@@ -712,6 +713,19 @@ int fixed_ta_length(double value, const char* function, const char* argument) {
         run_error_bar_prefix() + "Invalid value of the '" + tv.argument +
             "' argument (" + shown + ") in the " + tv.caller + "'" + tv.function +
             "' function. It must be " + tv.relation + " 0.");
+}
+
+double percentile_percentage(double percentage, const char* function) {
+    if (is_na(percentage)) return na<double>();
+    if (percentage >= 0.0 && percentage <= 100.0) return percentage;
+    throw coded<std::runtime_error>(
+        RunFailureCode::pine_invalid_argument,
+        {{"function", function},
+         {"argument", "percentage"},
+         {"rule", percentage > 100.0 ? "must_not_exceed_100" : "must_be_positive"}},
+        run_error_bar_prefix() + "Invalid value of the 'percentage' argument (" +
+            shown_number(percentage) + ") in the '" + function +
+            "' function. It must be in the range [0..100].");
 }
 
 SeriesRange::SeriesRange(WindowCacheCapacity cache)

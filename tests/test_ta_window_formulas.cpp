@@ -8,8 +8,10 @@ int main() {
         ta_na_cases::expect(name, "formula", "result", got, want);
     };
     ta::Linreg line(1);
-    check("one-point fit", line.compute(4, 2), 4);
-    check("one-point replacement", line.recompute(7, 2), 7);
+    // expectation corrected: 4 and 7 -> na, because a single point gives
+    // no slope (recorded on TradingView).
+    check("one-point fit", line.compute(4, 2), gap);
+    check("one-point replacement", line.recompute(7, 2), gap);
     ta::Correlation corr(2);
     corr.compute(2, 5);
     check("constant abscissa", corr.compute(2, 9), 0);
@@ -49,8 +51,11 @@ int main() {
     check("empty rising span", ta::Rising(-1).compute(2), 1);
     check("empty falling span", ta::Falling(-1).compute(2), 1);
 
-    // expectation corrected: na -> 3 and 1, because the latest extremes are
-    // one bar back, even if the current value is missing or withdrawn.
+    // A missing right neighbour takes no place, so it doesn't undo the turn. A
+    // provisional value withdrawn on this bar gives the same answer.
+    // expectation corrected: na -> 3 for the high and na -> 1 for the low, both
+    // times, because the window is the last three numbers given (measured on
+    // TradingView with owned scripts, 2026-12-22).
     ta::PivotHigh high(1, 1);
     ta::PivotLow low(1, 1);
     high.compute(1);

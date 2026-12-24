@@ -3,9 +3,7 @@
 Reuse the sink tests' native-call stand-in and real main/reader/writer helpers.
 These rows prove Python control flow, not native admission or RSS reduction.
 """
-import contextlib
 import ctypes
-import io
 import json
 import math
 from pathlib import Path
@@ -28,7 +26,10 @@ GETTER = "strategy_metrics_extent_receipt_v1"
 
 
 class MetricsLibrary(ordinary.SinkLibrary):
-    """Extend the existing fake library with independently controlled receipts."""
+    """Extend the existing fake library with independently controlled receipts.
+
+    It has no capability export, so --metrics-only runs it with the actual curve.
+    A test that wants the short way patches _metrics_only_supported first."""
     def __init__(self, *, routes=(2,), receipt_fault=None, receipt_edit=None,
                  failures=(), no_curve=False, cagr=0.25, after_run=None,
                  bad_report=None, arena_stats=None, initial_capital=None,
@@ -201,8 +202,6 @@ def document_bytes(document):
     (["--metrics-only"], (1, 0x37)),
     (["--metrics-only=auto"], (1, 0x37)),
     (["--metrics-only", "auto"], (1, 0x37)),
-    (["--metrics-only=legacy"], (0, 0x7f)),
-    (["--metrics-only", "legacy"], (0, 0x7f)),
 ])
 def test_option_parsing(tmp_path, monkeypatch, option, preference):
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
@@ -213,7 +212,7 @@ def test_option_parsing(tmp_path, monkeypatch, option, preference):
     assert library.installed == []
 
 
-@pytest.mark.parametrize("value", ["", "on", "AUTO", "false"])
+@pytest.mark.parametrize("value", ["", "on", "AUTO", "false", "legacy"])
 def test_invalid_option_value_is_typed(tmp_path, monkeypatch, value):
     library = MetricsLibrary()
     status, document, error, _ = ordinary.bars.invoke(
@@ -234,22 +233,20 @@ REFUSED = [
     ["--outputs"], ["--bench"], ["--symbol-feeds", "unread.json"],
     ["--report-sink", "unread.sink", "--report-sink-fd", "4"],
     ["--report-sink-fd", "4", "--run-phase-fd", "4"],
-    ["--report-sink", "unread.sink", "--report-mode", "SUMMARY_ONLY"],
     ["--report-policy", "selected-window/v1", "--window-start-ms", "0",
      "--window-end-ms", "60000", "--preroll-bars", "0", "--fed-start-ms", "0"],
 ]
 
 
-@pytest.mark.parametrize("mode", ["auto", "legacy"])
 @pytest.mark.parametrize("profile", ["unjailed", "jailed"])
 @pytest.mark.parametrize("incompatible", REFUSED)
-def test_incompatible_options_refused_before_loading(tmp_path, monkeypatch, mode, profile, incompatible):
+def test_incompatible_options_refused_before_loading(tmp_path, monkeypatch, profile, incompatible):
     def no_feed(*args, **kwargs):
         pytest.fail("an incompatible request read its feed")
     monkeypatch.setattr(run_json, "load_bars", no_feed)
     status, text, error, library = ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(),
-        extra=["--metrics-only=" + mode, "--profile", profile, *incompatible])
+        extra=["--metrics-only", "--profile", profile, *incompatible])
     refusal = json.loads(text)
     assert (status, error) == (2, ""), text
     assert refusal["code"] == "run_request_invalid"
@@ -258,11 +255,10 @@ def test_incompatible_options_refused_before_loading(tmp_path, monkeypatch, mode
     assert len(text.splitlines()) == 1 and library.calls == []
 
 
-@pytest.mark.parametrize("mode", ["auto", "legacy"])
 @pytest.mark.parametrize("sink_api", [False, True])
 @pytest.mark.parametrize("profile", ["unjailed", "jailed"])
 @pytest.mark.parametrize("stats", [None, (1 << 33, 1 << 35)])
-def test_document_shape_order_and_shared_bytes(tmp_path, monkeypatch, mode, sink_api, profile, stats):
+def test_document_shape_order_and_shared_bytes(tmp_path, monkeypatch, sink_api, profile, stats):
     def library():
         lib = MetricsLibrary(arena_stats=stats)
         return lib if sink_api else ordinary.without_report_sink(lib)
@@ -270,7 +266,7 @@ def test_document_shape_order_and_shared_bytes(tmp_path, monkeypatch, mode, sink
         tmp_path, monkeypatch, library=library(), extra=["--profile", profile]))
     text, document, scalar = success(ordinary.invoke(
         tmp_path, monkeypatch, library=library(),
-        extra=["--profile", profile, "--metrics-only=" + mode]))
+        extra=["--profile", profile, "--metrics-only"]))
     expected = metrics_shape(ordinary_document)
     assert list(document) == list(expected)
     assert list(document["diagnostics"]) == list(expected["diagnostics"])
@@ -295,7 +291,7 @@ def test_auto_requires_module_capability(tmp_path, monkeypatch):
 @pytest.mark.parametrize("status", [-1, -2, -3])
 def test_rejected_streaming_preference_reverts_to_actual_curve(tmp_path, monkeypatch, status):
     expected, _, _ = success(ordinary.invoke(
-        tmp_path, monkeypatch, library=MetricsLibrary(), extra=["--metrics-only=legacy"]))
+        tmp_path, monkeypatch, library=MetricsLibrary(), extra=["--metrics-only"]))
     library = MetricsLibrary()
     def prefer(state, mode, mask):
         library.preference(state, mode, mask)
@@ -371,7 +367,7 @@ def test_native_receipt_layout_and_fixed_width_words():
 
 def test_recovery_replays_whole_run_once_and_cleans_first(tmp_path, monkeypatch):
     control, _, _ = success(ordinary.invoke(
-        tmp_path, monkeypatch, library=MetricsLibrary(), extra=["--metrics-only=legacy"]))
+        tmp_path, monkeypatch, library=MetricsLibrary(), extra=["--metrics-only"]))
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
     actual, _, library = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(routes=(3, 2)), extra=["--metrics-only"]))
@@ -392,7 +388,7 @@ def test_recovery_replays_whole_run_once_and_cleans_first(tmp_path, monkeypatch)
 @pytest.mark.parametrize("fault", ["status", "exception", "version", "size"])
 def test_unavailable_receipt_recovers_instead_of_publishing_partial(tmp_path, monkeypatch, fault):
     expected, _, _ = success(ordinary.invoke(
-        tmp_path, monkeypatch, library=MetricsLibrary(), extra=["--metrics-only=legacy"]))
+        tmp_path, monkeypatch, library=MetricsLibrary(), extra=["--metrics-only"]))
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
     actual, _, library = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(routes=(3, 2), receipt_fault=fault),
@@ -404,7 +400,7 @@ def test_unavailable_receipt_recovers_instead_of_publishing_partial(tmp_path, mo
 def test_missing_or_invalid_annualization_capital_uses_actual_curve(tmp_path, monkeypatch, capital):
     expected, document, _ = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(initial_capital=capital),
-        extra=["--metrics-only=legacy"]))
+        extra=["--metrics-only"]))
     assert "annualization" in document["diagnostics"]
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
     actual, _, library = success(ordinary.invoke(
@@ -423,7 +419,7 @@ def test_invalid_final_mark_uses_actual_curve(tmp_path, monkeypatch, field, valu
     capital = 10000.
     expected, _, _ = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(initial_capital=capital),
-        extra=["--metrics-only=legacy"]))
+        extra=["--metrics-only"]))
     def corrupt(receipt, attempt):
         if attempt == 0:
             setattr(receipt, field, value)
@@ -459,7 +455,7 @@ def test_finite_annualization_uses_observed_endpoints_without_replay(
         return MetricsLibrary(initial_capital=capital, curve_from_feed=True,
                               calmar=float("nan") if calmar is None else calmar, **kwargs)
     legacy_text, legacy, _ = success(ordinary.invoke(
-        tmp_path, monkeypatch, library=library(), extra=["--metrics-only=legacy"]))
+        tmp_path, monkeypatch, library=library(), extra=["--metrics-only"]))
     # Also observe the actual curve in an ordinary independent execution.
     _, ordinary_document, control = success(ordinary.invoke(
         tmp_path, monkeypatch, library=ordinary.without_report_sink(library())))
@@ -492,7 +488,7 @@ def test_finite_annualization_uses_observed_endpoints_without_replay(
 def test_valid_streaming_receipt_without_endpoint_need_does_not_replay(tmp_path, monkeypatch):
     expected, _, _ = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(cagr=float("nan")),
-        extra=["--metrics-only=legacy"]))
+        extra=["--metrics-only"]))
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
     actual, _, library = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(routes=(1,), no_curve=True, cagr=float("nan")),
@@ -509,7 +505,7 @@ def test_unproven_streaming_receipt_is_not_published(tmp_path, monkeypatch, fiel
             setattr(receipt, field, getattr(receipt, field) ^ 1)
     expected, _, _ = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(cagr=float("nan")),
-        extra=["--metrics-only=legacy"]))
+        extra=["--metrics-only"]))
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
     actual, _, library = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(
@@ -529,7 +525,7 @@ def test_recovery_reuses_frozen_settings_syminfo_source_and_chart(tmp_path, monk
                "--bar-magnifier", "true", "--magnifier-volume-weighted"]
     expected, _, control = success(ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(),
-        extra=[*options, "--metrics-only=legacy"]))
+        extra=[*options, "--metrics-only"]))
     def mutate_paths(library, attempt):
         if attempt == 0:
             syminfo.write_text("not JSON anymore")
@@ -547,6 +543,20 @@ def test_recovery_reuses_frozen_settings_syminfo_source_and_chart(tmp_path, monk
     assert document["applied_runtime"]["syminfo"] == {"qty_step": 0.25, "mincontract": 0.25}
 
 
+def test_a_syminfo_value_that_the_engine_refuses_stops_this_run_too(tmp_path, monkeypatch):
+    syminfo, library = tmp_path / "syminfo.json", MetricsLibrary()
+    syminfo.write_text(json.dumps({"session_holidays": [20250101]}))
+    setter = "strategy_add_syminfo_session_holiday"
+    setattr(library, setter, library.export(setter, lambda *args: -1))
+    status, text, error, library = ordinary.invoke(
+        tmp_path, monkeypatch, library=library, extra=["--syminfo", str(syminfo), "--metrics-only"])
+    assert (status, error) == (1, "")
+    assert json.loads(text) == {
+        "engine": "pineforge", "error": "the engine refused syminfo.session_holidays date 20250101",
+        "code": "symbol_metadata_rejected", "args": {"field": "session_holidays"}}
+    assert library.executions == [] and library.live == set()
+
+
 def test_recovery_is_bounded_to_one_retry(tmp_path, monkeypatch):
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
     status, text, error, library = ordinary.invoke(
@@ -562,7 +572,7 @@ def test_failed_attempt_never_turns_into_success(tmp_path, monkeypatch, second):
     original = ("fixture deterministic stop", "strategy_runtime_error", {})
     expected_status, expected, _, _ = ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(failures=(original,)),
-        extra=["--metrics-only=legacy"])
+        extra=["--metrics-only"])
     replay = {"same": original, "success": None,
               "different": ("different stop", "strategy_runtime_error", {}),
               "unwitnessed": original}[second]
@@ -587,7 +597,7 @@ def test_failed_attempt_never_turns_into_success(tmp_path, monkeypatch, second):
 def test_resource_failure_and_cancellation_do_not_retry_or_finalize(tmp_path, monkeypatch, failure):
     expected_status, expected, _, _ = ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(failures=(failure,)),
-        extra=["--metrics-only=legacy"])
+        extra=["--metrics-only"])
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
     status, actual, error, library = ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(routes=(3, 2), failures=(failure,)),
@@ -601,7 +611,7 @@ def test_receipt_finalization_resource_failure_keeps_native_error(tmp_path, monk
     failure = ("scratch finalization failed", "report_sink_failed", {"reason": "scratch_io"})
     expected_status, expected, _, _ = ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(failures=(failure,)),
-        extra=["--metrics-only=legacy"])
+        extra=["--metrics-only"])
     library = MetricsLibrary(routes=(3, 2))
     def fail_receipt(receipt, attempt):
         library.errors[library.created[attempt]] = failure
@@ -618,7 +628,7 @@ def test_authoritative_legacy_failure_uses_ordinary_writer(tmp_path, monkeypatch
     failure = ("legacy execution failed", "strategy_runtime_error", {})
     expected_status, expected, _, _ = ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(failures=(failure,)),
-        extra=["--metrics-only=legacy"])
+        extra=["--metrics-only"])
     monkeypatch.setattr(run_json, "_metrics_only_supported", lambda lib: True)
     status, actual, error, library = ordinary.invoke(
         tmp_path, monkeypatch, library=MetricsLibrary(routes=(3, 2), failures=(None, failure)),
@@ -628,14 +638,13 @@ def test_authoritative_legacy_failure_uses_ordinary_writer(tmp_path, monkeypatch
     assert library.live == set()
 
 
-@pytest.mark.parametrize("mode", ["auto", "legacy"])
 @pytest.mark.parametrize("bad_report", ["trade", "equity"])
-def test_omitted_arrays_are_validated_before_projection(tmp_path, monkeypatch, mode, bad_report):
+def test_omitted_arrays_are_validated_before_projection(tmp_path, monkeypatch, bad_report):
     def library():
         return ordinary.without_report_sink(MetricsLibrary(bad_report=bad_report))
     baseline = ordinary.invoke(tmp_path, monkeypatch, library=library())
     actual = ordinary.invoke(
-        tmp_path, monkeypatch, library=library(), extra=["--metrics-only=" + mode])
+        tmp_path, monkeypatch, library=library(), extra=["--metrics-only"])
     _, full, _ = success(baseline)
     text, small, _ = success(actual)
     assert document_bytes(metrics_shape(full)) == text.encode()  # moved: an overflow carries on and prints absent
@@ -680,53 +689,9 @@ def test_without_option_matches_frozen_ordinary_bytes(tmp_path, monkeypatch, fro
     assert "trades" in document and "equity_curve" in document and "elapsed_seconds" in document
 
 
-def test_existing_report_mode_prefix_is_preserved(tmp_path, monkeypatch):
-    expected, _, _ = success(ordinary.invoke(tmp_path, monkeypatch, library=MetricsLibrary()))
-    actual, _, library = success(ordinary.invoke(
-        tmp_path, monkeypatch, library=MetricsLibrary(), extra=["--report-m", "FULL"]))
-    assert actual.encode() == expected.encode() and library.preferences == []
-
-
-def test_existing_ambiguous_prefix_keeps_its_error(tmp_path, monkeypatch, frozen):
-    results = []
-    for runner in (frozen, run_json):
-        with monkeypatch.context() as patch:
-            patch.setattr(ordinary.bars, "run_json", runner)
-            status, document, error, library = ordinary.bars.invoke(
-                patch, "--ohlcv", "unread.csv", "--m", "4", library=MetricsLibrary())
-        assert status == 2 and library.calls == []
-        results.append(document)
-    # The two limit options added after the frozen runner also begin with "--m",
-    # so they join the candidate list; everything else is unchanged.
-    expected = dict(results[0])
-    expected["error"] += ", --max-symbol-feeds, --max-inventory-bytes"
-    assert results[1] == expected
-
-
-@pytest.mark.parametrize("arguments", [["--m", "4"], ["--magnifier-samples", "invalid"]])
-def test_absent_option_preserves_parser_error_bytes(arguments):
-    observed = []
-    for parser_type in (run_json._ArgumentParser, run_json._MetricsArgumentParser):
-        parser = parser_type(prog="runner")
-        parser.add_argument("--magnifier-samples", type=int, default=4)
-        parser.add_argument("--magnifier-dist", default="endpoints")
-        parser.add_argument("--magnifier-volume-weighted", action="store_true")
-        if parser_type is run_json._MetricsArgumentParser:
-            parser._legacy_usage = parser.format_usage()
-            parser.add_argument("--metrics-only", nargs="?", const="auto", choices=("auto", "legacy"))
-        out, error = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(error):
-            with pytest.raises(SystemExit) as refused:
-                parser.parse_args(arguments)
-        assert refused.value.code == 2
-        observed.append((out.getvalue().encode(), error.getvalue().encode()))
-    assert observed[0] == observed[1]
-
-
-@pytest.mark.parametrize("mode", ["auto", "legacy"])
-def test_sink_factory_validates_explicit_requests_before_bypass(mode):
+def test_sink_factory_validates_explicit_requests_before_bypass():
     for sink in ({"report_sink": Path("caller.sink")}, {"report_sink_fd": 4}):
-        args = SimpleNamespace(metrics_only=mode, profile="unjailed", **sink)
+        args = SimpleNamespace(metrics_only="auto", profile="unjailed", **sink)
         with pytest.raises(run_json.RunFailure) as refused:
             run_json._new_report_sink(MetricsLibrary(), 7, args)
         assert refused.value.code == "run_request_invalid" and refused.value.exit_status == 2

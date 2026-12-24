@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "db92c16946434e47b7f0ce8a3dd7121341063aededecd6030996c8269acd7ff3"
+    "catalogSha256": "5c638ca026026b7c260da14e489be7e754ec983e8a79ab50ae2fa9cd96d838c2"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -39,6 +39,34 @@
     }
   ],
   "changed": [
+    {
+      "code": "currency_conversion_rate_unavailable",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "description",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": "A script's account-currency conversion had no rate to read. strategy.convert_to_account, strategy.convert_to_symbol and request.currency_rate (function convert_to_account, convert_to_symbol and currency_rate) answer only from the rate the embedding host supplied, in account-currency units per one unit of the symbol's currency: a scalar, or the curve point in effect at the evaluated time. reason is rate_unavailable when the host supplied no rate in effect at time_ms, unsupported_pair for a pair other than the symbol's currency and the account's, and invalid_currency for a missing or invalid currency code. The same currency on both sides needs no rate and never raises this code; no rate is guessed, derived from another pair or taken from a similar code. from and to are the currencies the call converts between, symbol_currency and account_currency the two the host's rate joins, and time_ms the evaluation's time in Unix milliseconds. The currencies of request.currency_rate may be text the script computed, and time_ms comes from the engine's evaluation. request.currency_rate with ignore_invalid_currency returns na instead of stopping and reports this code and these arguments as a run warning.",
+          "after": "A script's currency conversion had no rate to read. strategy.convert_to_account, strategy.convert_to_symbol and request.currency_rate (function convert_to_account, convert_to_symbol and currency_rate, the last one also for a request with currency =) answer only from the rates the embedding host supplied: the rates of a pair of currencies, divided by where only the other direction was supplied, or a scalar or a curve from the chart symbol's currency to the account's. reason is rate_unavailable when the pair's rates all begin after time_ms, or when the pair is the chart symbol's currency and the account's and no rate joins the two, unsupported_pair when the script asks for another pair and the host supplied no rates for that one, and invalid_currency for a missing or invalid currency code. The same currency on both sides needs no rate and never raises this code; no rate is guessed, worked out of two other pairs or taken from a similar code. from and to are the currencies the call converts between, symbol_currency is the currency of the symbol being evaluated, account_currency the account's, and time_ms the evaluation's time in Unix milliseconds. The currencies of request.currency_rate and of a request with currency = may be text the script computed, and time_ms comes from the engine's evaluation. request.currency_rate with ignore_invalid_currency returns na instead of stopping and reports this code and these arguments as a run warning."
+        },
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): a currency is missing or invalid",
+            "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): the host supplied no rate in effect at that time",
+            "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): the host-supplied rate converts only between the symbol currency and the account currency"
+          ],
+          "after": [
+            "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): a currency is missing or invalid",
+            "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): the host supplied no rate in effect at that time; strategy_set_currency_rate_series takes the rates of a pair, and the programs read them as currency_rates",
+            "{call}: no account-currency conversion rate for \"{from}\" to \"{to}\" at time {time_ms} (symbol currency \"{symbol_currency}\", account currency \"{account_currency}\"): the host supplied no rate for this pair; strategy_set_currency_rate_series takes the rates of a pair, and the programs read them as currency_rates"
+          ]
+        }
+      ]
+    },
     {
       "code": "pine_invalid_argument",
       "collection": "codes",
@@ -125,7 +153,10 @@
             "matrix.eigenvalues",
             "matrix.rank",
             "matrix.sort",
-            "matrix.eigenvectors"
+            "matrix.eigenvectors",
+            "matrix.mult",
+            "matrix.diff",
+            "matrix.sum"
           ]
         },
         {
@@ -156,7 +187,8 @@
             "column_count_mismatch",
             "element_count_mismatch",
             "singular_matrix",
-            "missing_element"
+            "missing_element",
+            "columns_rows_mismatch"
           ]
         },
         {
@@ -214,8 +246,10 @@
             "matrix.col: column index out of range",
             "matrix.concat: column count mismatch",
             "matrix.concat: row count mismatch",
+            "matrix.diff: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added.",
             "matrix.get: column index out of range",
             "matrix.get: row index out of range",
+            "matrix.mult: The number of columns in the matrix 'id1' must be equal to the number of rows in the matrix (or the number of elements in the array) 'id2'.",
             "matrix.new: negative dimensions",
             "matrix.rank: column index out of range",
             "matrix.remove_col: column index out of range",
@@ -229,6 +263,7 @@
             "matrix.submatrix: from_col must be <= to_col",
             "matrix.submatrix: from_row must be <= to_row",
             "matrix.submatrix: row index out of range",
+            "matrix.sum: Matrices 'id1' and 'id2' must have an equal number of rows and columns to be added.",
             "matrix.swap_columns: column index out of range",
             "matrix.swap_rows: row index out of range",
             "reshape: total element count must match"
@@ -326,6 +361,48 @@
       ]
     },
     {
+      "code": "report_mode_unsupported",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "description",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": "The requested report mode cannot be provided for this run. Two causes: the host has no provider bridge for the mode and contract (run_json), or the native kernel refuses a SUMMARY_ONLY run that configures a selected window or an execution observer without a report sink at begin, because that capture has no exact trade rows. Remedy for the second cause: drop the window or the observer, or select FULL; bounded capture uses STREAMED with a sink.",
+          "after": "The requested report mode cannot be provided for this run. Two causes: the host has no provider bridge for the mode and contract, or the native kernel refuses a SUMMARY_ONLY run that configures a selected window or an execution observer without a report sink at begin, because that capture has no exact trade rows. Remedy for the second cause: drop the window or the observer, or select FULL; bounded capture uses STREAMED with a sink."
+        }
+      ]
+    },
+    {
+      "code": "request_timeframe_unsupported",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "request.security lower TF emulation could not synthesize bars for requested {requested} from input timeframe {input}",
+            "request.security: requested timeframe '{requested}' is finer than input '{input}'. Use request.security_lower_tf for sub-input timeframes.",
+            "request.security_lower_tf: requested timeframe '{requested}' is not an integer divisor of input '{input}' (ratio {ratio} is non-integer; chart bars cannot be evenly subdivided)",
+            "request.security_lower_tf: requested timeframe '{requested}' is not an integer multiple of input '{input}' (cannot aggregate raw input bars to requested TF)",
+            "request.security_lower_tf: requested timeframe '{requested}' must be finer than script timeframe '{script}'. Lower-TF API requires a strictly finer timeframe.",
+            "request.security_lower_tf: requested timeframe '{requested}' must evenly divide script timeframe '{script}' (script_tf must be an integer multiple of requested TF)",
+            "request.security_lower_tf: script timeframe is unknown — cannot validate '{requested}' against script TF"
+          ],
+          "after": [
+            "request.security lower TF emulation could not synthesize bars for requested {requested} from input timeframe {input}",
+            "request.security: requested timeframe '{requested}' is finer than input '{input}'. Use request.security_lower_tf for sub-input timeframes.",
+            "request.security_lower_tf: requested timeframe '{requested}' is not an integer divisor of input '{input}' (ratio {ratio} is non-integer; chart bars cannot be evenly subdivided)",
+            "request.security_lower_tf: requested timeframe '{requested}' is not an integer multiple of input '{input}' (cannot aggregate raw input bars to requested TF)",
+            "request.security_lower_tf: requested timeframe '{requested}' must be finer than script timeframe '{script}'. The timeframe must not be longer than the chart's.",
+            "request.security_lower_tf: requested timeframe '{requested}' must evenly divide script timeframe '{script}' (script_tf must be an integer multiple of requested TF)",
+            "request.security_lower_tf: script timeframe is unknown — cannot validate '{requested}' against script TF"
+          ]
+        }
+      ]
+    },
+    {
       "code": "run_options_rejected",
       "collection": "codes",
       "fields": [
@@ -396,6 +473,112 @@
             "kind": "string",
             "optional": true
           }
+        },
+        {
+          "path": "args.reason.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "expected_integer",
+            "invalid_integer_exponent",
+            "invalid_integer_or_trailing_bytes",
+            "expected_integral_value",
+            "integer_out_of_range",
+            "invalid_integer_sign",
+            "expected_finite_decimal",
+            "invalid_numeric_exponent",
+            "invalid_number_or_trailing_bytes",
+            "number_out_of_finite_range",
+            "number_underflows_to_zero",
+            "number_not_consumable",
+            "invalid_boolean",
+            "invalid_enum_option",
+            "value_below_minimum",
+            "value_above_maximum",
+            "invalid_input_option",
+            "unknown_key",
+            "ambiguous_key",
+            "frozen",
+            "unparseable_value"
+          ],
+          "after": [
+            "expected_integer",
+            "invalid_integer_exponent",
+            "invalid_integer_or_trailing_bytes",
+            "expected_integral_value",
+            "integer_out_of_range",
+            "invalid_integer_sign",
+            "expected_finite_decimal",
+            "invalid_numeric_exponent",
+            "invalid_number_or_trailing_bytes",
+            "number_out_of_finite_range",
+            "number_underflows_to_zero",
+            "number_not_consumable",
+            "invalid_boolean",
+            "invalid_enum_option",
+            "value_below_minimum",
+            "value_above_maximum",
+            "invalid_input_option",
+            "unknown_key",
+            "ambiguous_key",
+            "frozen",
+            "unparseable_value",
+            "removed"
+          ]
+        },
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "ambiguous input key",
+            "expected a finite decimal number",
+            "expected an integer",
+            "expected an integral value",
+            "integer out of range",
+            "invalid boolean",
+            "invalid enum option",
+            "invalid input option",
+            "invalid integer exponent",
+            "invalid integer or trailing bytes",
+            "invalid integer sign",
+            "invalid number or trailing bytes",
+            "invalid numeric exponent",
+            "legacy strategy setter failed",
+            "number cannot be consumed by the strategy getter",
+            "number out of finite range",
+            "number underflows to zero",
+            "unknown input key",
+            "unknown override key",
+            "value above maximum",
+            "value below minimum",
+            "{entrypoint}: {message}"
+          ],
+          "after": [
+            "ambiguous input key",
+            "expected a finite decimal number",
+            "expected an integer",
+            "expected an integral value",
+            "integer out of range",
+            "invalid boolean",
+            "invalid enum option",
+            "invalid input option",
+            "invalid integer exponent",
+            "invalid integer or trailing bytes",
+            "invalid integer sign",
+            "invalid number or trailing bytes",
+            "invalid numeric exponent",
+            "legacy strategy setter failed",
+            "number cannot be consumed by the strategy getter",
+            "number out of finite range",
+            "number underflows to zero",
+            "unknown input key",
+            "unknown override key",
+            "value above maximum",
+            "value below minimum",
+            "{entrypoint}: {message}",
+            "{input} is no longer a setting. {message}"
+          ]
         }
       ]
     },
@@ -403,6 +586,61 @@
       "code": "strategy_library_incompatible",
       "collection": "codes",
       "fields": [
+        {
+          "path": "args.missing.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "strategy_set_syminfo_metadata",
+            "strategy_set_symbol_facts",
+            "strategy_set_symbol_feed",
+            "strategy_create",
+            "strategy_set_input",
+            "strategy_set_override",
+            "run_backtest_full",
+            "strategy_free",
+            "report_free",
+            "strategy_set_syminfo_mintick",
+            "strategy_set_syminfo_pointvalue",
+            "strategy_set_syminfo_timezone",
+            "strategy_set_syminfo_session",
+            "pf_output_series_limit_set_checked",
+            "pf_output_series_limit_failure",
+            "pf_map_pairs_limit_set_checked",
+            "strategy_net_profit_sum",
+            "strategy_report_pointvalue",
+            "strategy_initial_capital",
+            "strategy_set_report_replay_v1"
+          ],
+          "after": [
+            "strategy_set_syminfo_metadata",
+            "strategy_set_symbol_facts",
+            "strategy_set_symbol_feed",
+            "strategy_create",
+            "strategy_set_input",
+            "strategy_set_override",
+            "run_backtest_full",
+            "strategy_free",
+            "report_free",
+            "strategy_set_syminfo_mintick",
+            "strategy_set_syminfo_pointvalue",
+            "strategy_set_syminfo_timezone",
+            "strategy_set_syminfo_session",
+            "strategy_set_syminfo_string",
+            "strategy_set_syminfo_tick_table",
+            "strategy_add_syminfo_session_holiday",
+            "strategy_add_syminfo_session_correction",
+            "strategy_set_currency_rate_series",
+            "strategy_set_native_security_feed",
+            "pf_output_series_limit_set_checked",
+            "pf_output_series_limit_failure",
+            "pf_map_pairs_limit_set_checked",
+            "strategy_net_profit_sum",
+            "strategy_report_pointvalue",
+            "strategy_initial_capital",
+            "strategy_set_report_replay_v1"
+          ]
+        },
         {
           "path": "english",
           "beforePresent": true,
@@ -683,7 +921,32 @@
             "point_value",
             "account_fx",
             "price_tick",
+            "price_tick_table",
             "session_calendar"
+          ]
+        }
+      ]
+    },
+    {
+      "code": "window_preroll_out_of_range",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "description",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": "The requested pre-roll is outside the range of zero to 5000 script bars.",
+          "after": "The requested pre-roll is below zero."
+        },
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "Pre-roll must be between zero and 5000 script bars."
+          ],
+          "after": [
+            "Pre-roll must be zero or more script bars."
           ]
         }
       ]

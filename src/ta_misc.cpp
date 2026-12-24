@@ -66,13 +66,13 @@ namespace ta {
 
 namespace {
 
-double linreg_value(const detail::TaSamples&, int, double);
+double linreg_value(const detail::RingSamples&, int, double);
 
 // The share of the earlier values that are at most the newest one, by the
 // tolerant `<=` of ta_compare_band.hpp. Both halves of float_band_le are
 // always asked, so that no jump hangs on a price; a difference that is
 // infinite or missing lies outside the band by itself.
-double percent_rank(const detail::TaSamples& window, int length) {
+double percent_rank(const detail::HeldSamples& window, int length) {
     if (static_cast<long long>(window.size()) < static_cast<long long>(length) + 1) {
         return na<double>();
     }
@@ -83,7 +83,7 @@ double percent_rank(const detail::TaSamples& window, int length) {
         const double held = *value;
         count += (held <= current) | (std::fabs(held - current) <= kFloatCompareBand);
     }
-    return ((double)count / (double)length) * 100.0;
+    return 100.0 * count / length;
 }
 
 }  // namespace
@@ -91,29 +91,30 @@ double percent_rank(const detail::TaSamples& window, int length) {
 
 // --- Linreg (Linear Regression) ---
 
-Linreg::Linreg(int length) : length_(length) {}
+Linreg::Linreg(int length) : length_(length), buffer_(length) {}
 
 double Linreg::compute(double src, double offset) {
-    // A negative length has no window and the value is na on every bar.
-    if (length_ < 0) {
-        return na<double>();
-    }
-    detail::append_window_sample(buffer_, src, static_cast<std::size_t>(length_));
+    return sample(src, offset, true);
+}
 
+double Linreg::sample(double src, double offset, bool advance) {
+    // One bar gives no line, and a length below one has no window: the value
+    // is na on every bar.
+    if (length_ <= 1) return na<double>();
+    buffer_.give(src, advance);
     return linreg_value(buffer_, length_, offset);
 }
 
 namespace {
-double linreg_value(const detail::TaSamples& buffer_, int length_, double offset) {
+double linreg_value(const detail::RingSamples& buffer_, int length_, double offset) {
     int N = (int)buffer_.size();
     if (N < length_) {
         return na<double>();
     }
 
     double sum_x = 0.0, sum_y = 0.0, sum_xy = 0.0, sum_x2 = 0.0;
-    auto value = buffer_.begin();
-    for (int i = 0; i < N; ++i, ++value) {
-        double y = *value;
+    for (int i = 0; i < N; i++) {
+        double y = buffer_[i];
         if (is_na(y)) {
             return na<double>();
         }
@@ -155,7 +156,7 @@ double PercentRank::compute(double src) {
     if (length_ < 0) {
         return na<double>();
     }
-    detail::append_window_sample(buffer_, src, static_cast<std::size_t>(length_) + 1);
+    buffer_.give(src, static_cast<std::size_t>(length_) + 1, true);
     return percent_rank(buffer_, length_);
 }
 
@@ -406,15 +407,13 @@ double PercentileLinearInterpolation::compute(double src, double percentage) {
 
 // --- Linreg ---
 double Linreg::recompute(double src, double offset) {
-    if (buffer_.empty()) return compute(src, offset);
-    buffer_.replace_back(src);
-    return linreg_value(buffer_, length_, offset);
+    return sample(src, offset, false);
 }
 
 // --- PercentRank ---
 double PercentRank::recompute(double src) {
-    if (buffer_.empty()) return compute(src);
-    buffer_.replace_back(src);
+    if (length_ < 0) return na<double>();
+    buffer_.give(src, static_cast<std::size_t>(length_) + 1, false);
     return percent_rank(buffer_, length_);
 }
 

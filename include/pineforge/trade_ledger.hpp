@@ -164,7 +164,9 @@ public:
     // Placement follows the row count: up to cache_rows() rows, row n owns slot n (one way);
     // with more rows, four-way sets (a final partial set is permitted) use bounded rank
     // replacement. A crossing drops the cached rows, keeps the pages. Writes only fill an
-    // existing cache; no rebuild or coexisting allocation. Retirement may release every hot page.
+    // existing cache; no rebuild or coexisting allocation. Retirement may release every hot page,
+    // so a ledger that gives its rows up caches a new row only when it leaves the window of
+    // descriptors before anybody has read it.
     // The fixed base (with the zero-row read workspace), directory and entry pages count once.
     size_type cache_resident_bytes() const;
     enum class CacheBypassReason : std::uint32_t { none, allocation_failed };
@@ -213,6 +215,9 @@ public:
     Trade operator[](size_type global) const;
     Trade at(size_type global) const;
     Trade back() const;
+    // at() for a reader that asks once, such as the report. A ledger that gives its rows up
+    // reads the row where it lies and keeps no decoded copy; any other answers as at() does.
+    Trade read_once(size_type global) const;
     // Same retained-row read contract as at(). numeric_at() returns every
     // numeric field and flag with empty strings, reading only the descriptor.
     // entry_id_at() returns only that string and shares the field read cache.

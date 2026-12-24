@@ -107,6 +107,10 @@ void required_members() {
     stream.members.erase("forward_fd");
     assert(sa::decode_descriptor(pipe.dump(), sa::Stage::Source, kIdentity, out, why)
            == sa::DecodeStatus::Invalid);
+    // Bars of several weeks are counted as the admitted run counts them.
+    assert(sa::decode_descriptor(j.dump(), sa::Stage::Selected, kIdentity, out, why)
+           == sa::DecodeStatus::Ok);
+    assert(out.calendar.restart_periods_each_year);
 }
 
 void ambiguous_and_bounded_documents() {

@@ -1,5 +1,5 @@
 // The explicit source risk setter must retain IntradayCap's assignment
-// semantics: attach the Pine policy and update its limit.
+// semantics: update its limit.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstdio>
@@ -20,7 +20,6 @@ int failures = 0;
 } while (0)
 
 using Cap = compat::pine::IntradayCap;
-using CapAttachment = compat::pine::CapAttachment;
 
 class Fixture final : public source::PineStrategyHost {
 public:
@@ -35,7 +34,6 @@ public:
 };
 
 void check_cap_matches(const Cap& actual, const Cap& expected) {
-    CHECK(actual.attachment() == expected.attachment());
     CHECK(actual.configuration().limit == expected.configuration().limit);
     CHECK(actual.budget().day().has_value() == expected.budget().day().has_value());
     if (actual.budget().day() && expected.budget().day())
@@ -54,7 +52,6 @@ void test_setter_matches_integer_assignment() {
     host.set_pine_risk_max_intraday_filled_orders(4);
     direct = 4;
     check_cap_matches(host.cap(), direct);
-    CHECK(host.cap().attachment() == CapAttachment::LegacySource);
     CHECK(host.cap().configuration().limit == 4);
     CHECK(host.cap().budget().charged_slots() == 0);
 }

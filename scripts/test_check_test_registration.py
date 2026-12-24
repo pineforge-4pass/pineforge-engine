@@ -70,6 +70,7 @@ class TestRegistrationTests(unittest.TestCase):
     def test_a_loop_compiles_a_source_for_each_name(self) -> None:
         self.write('runner/CMakeLists.txt', 'foreach(name test_live_a test_live_b)\n'
                    '    add_executable(${name} ${PROJECT_SOURCE_DIR}/tests/${name}.cpp)\n'
+                   '    add_test(NAME ${name} COMMAND ${name})\n'
                    'endforeach()\n')
         for name in ('test_live_a', 'test_live_b', 'test_live_c'):
             self.write(f'tests/{name}.cpp', '')
@@ -77,6 +78,49 @@ class TestRegistrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('FAIL tests/test_live_c.cpp', result.stdout)
         self.assertIn('missing=1', result.stdout)
+
+    def test_a_program_without_a_row_is_named(self) -> None:
+        self.write('runner/CMakeLists.txt', """
+add_executable(test_lonely ${PROJECT_SOURCE_DIR}/tests/test_lonely.cpp)
+add_executable(test_frame frame.cpp)
+add_executable(test_corpus_tool tool.cpp)
+if(PINEFORGE_BUILD_CORPUS_STRATEGIES)
+    add_test(NAME test_corpus_tool COMMAND test_corpus_tool)
+endif()
+""")
+        self.write('tests/test_lonely.cpp', '')
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL tests/test_lonely.cpp: no test row starts test_lonely', result.stdout)
+        for name in ('test_corpus_tool', 'test_frame'):
+            self.assertIn(f'FAIL runner/CMakeLists.txt: no test row starts the program {name}\n',
+                          result.stdout)
+        self.assertIn('missing=3', result.stdout)
+
+    def test_every_way_to_start_a_program_counts(self) -> None:
+        self.write('runner/CMakeLists.txt', """
+add_executable(test_twin ${PROJECT_SOURCE_DIR}/tests/test_twin.cpp)
+target_sources(test_twin PRIVATE ${PROJECT_SOURCE_DIR}/tests/test_twin_c.c)
+pineforge_add_twin_test(test_twin test_twin)
+add_executable(probe ${PROJECT_SOURCE_DIR}/tests/test_probe.cpp)
+add_test(NAME handed COMMAND python3 handed.py --probe=$<TARGET_FILE:probe>)
+foreach(kind plain probed)
+    set(program test_quiet_${kind})
+    add_executable(${program} ${PROJECT_SOURCE_DIR}/tests/test_quiet.cpp)
+endforeach()
+add_test(NAME test_quiet_plain COMMAND test_quiet_plain)
+add_test(NAME test_quiet COMMAND test_quiet_probed)
+foreach(kind IN LISTS kinds_of_another_file)
+    add_executable(test_kind_${kind} ${PROJECT_SOURCE_DIR}/tests/test_kind.cpp)
+    add_test(NAME test_kind_${kind} COMMAND test_kind_${kind})
+endforeach()
+""")
+        for name in ('test_twin.cpp', 'test_twin_c.c', 'test_probe.cpp', 'test_quiet.cpp',
+                     'test_kind.cpp'):
+            self.write(f'tests/{name}', '')
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('missing=0', result.stdout)
 
     def test_refuses_an_entry_without_a_reason(self) -> None:
         self.write('scripts/unregistered_tests.txt', 'tests/test_old.cpp\n')

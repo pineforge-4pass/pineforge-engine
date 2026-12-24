@@ -1,4 +1,6 @@
+#include <pineforge/market_driver.hpp>
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/native_run_spec.hpp>
 
 #include <chrono>
 #include <cerrno>
@@ -183,6 +185,9 @@ static void test_timeframe_forms() {
         TimeframeUnit unit;
         int count;
     } ok[] = {
+        // expectation corrected: refused -> one second, because a suffix without a count means
+        // one of its unit (Pine's manual, "Timeframe string specifications": "S" is "1S").
+        {"S", TimeframeUnit::Second, 1},
         {"15S", TimeframeUnit::Second, 15},
         {"1", TimeframeUnit::Minute, 1},
         {"5", TimeframeUnit::Minute, 5},
@@ -212,7 +217,7 @@ static void test_timeframe_forms() {
     CHECK(must_tf("D").literal() == "D");
     CHECK(!(must_tf("1D") == must_tf("D")));
 
-    const char* bad[] = {"", " ", " 5", "5 ", "01", "01D", "0", "0D", "S", "1H",
+    const char* bad[] = {"", " ", " 5", "5 ", "01", "01D", "0", "0D", "1H",
                          "4H", "1d", "2X", "H", "7m", "99999999999999999999",
                          "9223372036854775807", "9223372036854775808",
                          "92233720368547758080", "2147483648"};
@@ -234,8 +239,13 @@ static void test_pairings() {
     CHECK(p("2W", "2W") == TimeframePairing::Passthrough);
     CHECK(p("M", "M") == TimeframePairing::Passthrough);
     CHECK(p("3M", "3M") == TimeframePairing::Passthrough);
-    CHECK(p("1D", "D") == TimeframePairing::SameUnitMultiple);
+    // expectation corrected: SameUnitMultiple -> Passthrough, because "1D" and "D"
+    // name one timeframe, and docs/pages/timeframes.md has equal timeframes pass through.
+    CHECK(p("1D", "D") == TimeframePairing::Passthrough);
     CHECK_EQ(f("1D", "D"), 1);
+    CHECK(p("W", "1W") == TimeframePairing::Passthrough);
+    CHECK(p("1M", "M") == TimeframePairing::Passthrough);
+    CHECK(p("60S", "1") == TimeframePairing::Passthrough);
     CHECK(p("1", "5") == TimeframePairing::SameUnitMultiple);
     CHECK_EQ(f("1", "5"), 5);
     CHECK(p("D", "2D") == TimeframePairing::SameUnitMultiple);
@@ -274,16 +284,18 @@ static void test_pairings() {
     CHECK_EQ(compatibility(must_tf("1S"), must_tf("2147483647")).group_factor,
              128849018820LL);
 
+    // expectation corrected: StreamMonthlyInputRefused -> Passthrough, because a
+    // stream takes every timeframe that a run over history takes.
     CHECK(stream_compatibility(must_tf("M"), must_tf("M")).pairing
-          == TimeframePairing::StreamMonthlyInputRefused);
+          == TimeframePairing::Passthrough);
     CHECK(stream_compatibility(must_tf("3M"), must_tf("3M")).pairing
-          == TimeframePairing::StreamMonthlyInputRefused);
+          == TimeframePairing::Passthrough);
     CHECK(stream_compatibility(must_tf("D"), must_tf("W")).pairing
           == TimeframePairing::CalendarToCalendar);
     CHECK(stream_compatibility(must_tf("2D"), must_tf("2D")).pairing
           == TimeframePairing::Passthrough);
-    // Legacy quirk (not native): tf_to_seconds("1H")==60; tf_ratio monthly -1
-    // collapsing equal M/3M batch. Native rejects "1H" and keeps M/M passthrough.
+    // Legacy quirk (not native): tf_ratio's monthly -1 collapses an equal M/3M
+    // batch. Native keeps M/M passthrough.
 }
 
 static void test_session_parse() {
@@ -700,6 +712,46 @@ static void test_stable_anchors() {
     auto day_ord = session_day_ordinal(cal, kNy1969Dec31);
     CHECK(week_ord.has_value() && *week_ord <= 0);
     CHECK(day_ord.has_value() && *day_ord < 0);
+}
+
+// "Periods of several weeks begin anew with each year's first Monday. The days
+// before it belong to the last period of the year before." Those Mondays are
+// 6 January 2025 and 5 January 2026.
+static void test_weeks_restart_each_year() {
+    std::printf("test_weeks_restart_each_year\n");
+    const auto once = must_cal("24x7", "UTC");
+    const auto yearly = once.restarting_periods_each_year();
+    const auto three = must_tf("3W");
+    const auto midnight = [](int year, int month, int day) {
+        return native_civil_days(year, month, day) * 86400000;
+    };
+    // 48 and 51 weeks after the first Monday. The second period holds one week.
+    const int64_t opens[] = {midnight(2025, 12, 8), midnight(2025, 12, 29), midnight(2026, 1, 5),
+                             midnight(2026, 1, 26)};
+    for (int i = 0; i < 3; ++i) {
+        for (const int64_t ms : {opens[i], opens[i + 1] - 1}) {
+            const auto period = must_iv(yearly, three, ms);
+            CHECK_EQ(period.open_ms, opens[i]);
+            CHECK_EQ(period.next_period_open_ms, opens[i + 1]);
+            // The key is the number of the first week. Week 0 begins on day -3.
+            const auto key = period_key(yearly, three, ms);
+            CHECK(key && *key == (opens[i] / 86400000 + 3) / 7);
+        }
+    }
+    // Counted once from week 0, a period begins with 29 December 2025: week 974 x 3.
+    CHECK_EQ(must_iv(once, three, opens[2]).open_ms, opens[1]);
+
+    // A run asks for it in its settings. Its identity changes with that.
+    pineforge::NativeRunSpec run;
+    run.session = "24x7";
+    run.timezone = "UTC";
+    const auto identity = pineforge::native_run_spec_digest(run);
+    const auto plain = pineforge::run_calendar(run);
+    CHECK(plain && !plain->restarts_periods_each_year());
+    run.restart_periods_each_year = true;
+    const auto asked = pineforge::run_calendar(run);
+    CHECK(asked && asked->restarts_periods_each_year());
+    CHECK(pineforge::native_run_spec_digest(run) != identity);
 }
 
 static void test_fixed_clip_and_lunch() {
@@ -1605,6 +1657,7 @@ int main() {
     test_fixed_1m_across_dst();
     test_short_last_bar();
     test_stable_anchors();
+    test_weeks_restart_each_year();
     test_fixed_clip_and_lunch();
     test_codex_audit_regressions();
     test_checked_public_values();

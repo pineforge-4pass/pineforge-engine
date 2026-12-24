@@ -354,7 +354,7 @@ void consistent_checkpoint_edit_requires_replay_equality() {
     }, "native replay report checkpoint mismatch");
 }
 
-void oversized_checkpoint_keeps_full_fallback() {
+void oversized_checkpoint_reads_its_witness() {
     TempDir temp;
     const auto path = temp.file("oversized.sqlite");
     constexpr std::uint64_t inputs = 32;
@@ -385,25 +385,20 @@ void oversized_checkpoint_keeps_full_fallback() {
     LedgerView view(path);
     ReportReadStats stats;
     CHECK_OP(view.report_json(inputs, &stats), ==, expected.dump());
-    const auto diagnostic = view.checkpoint_diagnostic();
-    CHECK_OP(diagnostic.has_value(), ==, true);
-    if (diagnostic) {
-        CHECK_OP(static_cast<int>(diagnostic->code), ==,
-                 static_cast<int>(CheckpointFailureCode::invalid_payload));
-        CHECK_OP(diagnostic->cursor, ==, inputs);
-    }
-    CHECK_OP(stats.checkpoint_rows, ==, 0u);
-    CHECK_OP(stats.delta_rows, ==, inputs + 1);
-    expect_checkpoint_failure([&] { ledger.verified_report_checkpoint(inputs); },
-                              CheckpointFailureCode::invalid_payload, inputs);
+    // expectation corrected: full fallback -> one checkpoint and its one
+    // witness, because a valid report can now span several input buffers.
+    CHECK_OP(view.checkpoint_diagnostic().has_value(), ==, false);
+    CHECK_OP(stats.checkpoint_rows, ==, 1u);
+    CHECK_OP(stats.delta_rows, ==, 1u);
+    CHECK_OP(ledger.verified_report_checkpoint(inputs).value_or(0), ==, inputs);
+    ledger.verify_report_checkpoint(inputs, expected.dump());
 }
 
 // Above the tree-fold cursor a checkpoint is folded through spooled arrays.
 // With stream_large_checkpoints a payload above the JSON frame is written
 // into the row in pieces and stored as a BLOB; without it (the default) it is
 // one string stored as TEXT, as in 1.13.0. Every case stores exactly the
-// bytes of the tree fold, under the same hash, and a payload above the frame
-// reaches the same parser refusal either way.
+// bytes of the tree fold, under the same hash.
 void spooled_checkpoints_store_the_tree_fold(bool stream) {
     TempDir temp;
     const auto path = temp.file(stream ? "spooled-stream.sqlite" : "spooled-text.sqlite");
@@ -439,16 +434,10 @@ void spooled_checkpoints_store_the_tree_fold(bool stream) {
         CHECK_OP(scalar(path, ("SELECT COUNT(*) " + row + " AND typeof(payload)='" +
                                (framed || !stream ? "text" : "blob") + "'").c_str()), ==, 1u);
         CHECK_OP(ledger.checkpoint_diagnostic().has_value(), ==, false);
-        if (framed) {
-            // A payload within the frame is verified and compared byte for byte.
-            CHECK_OP(ledger.verified_report_checkpoint(cursor).value_or(0), ==, cursor);
-            ledger.verify_report_checkpoint(cursor, payload);
-        } else {
-            // Above the frame the stored bytes are hashed in pieces: a match
-            // with the fold's hash reaches the parser refusal, as before.
-            expect_checkpoint_failure([&] { ledger.verified_report_checkpoint(cursor); },
-                                      CheckpointFailureCode::invalid_payload, cursor);
-        }
+        // expectation corrected: invalid_payload -> verified cursor above
+        // 1 MiB, because both TEXT and BLOB can be read in pieces.
+        CHECK_OP(ledger.verified_report_checkpoint(cursor).value_or(0), ==, cursor);
+        ledger.verify_report_checkpoint(cursor, payload);
     }
     CHECK_OP(LedgerView(path).report_json(inputs), ==, expected.dump());
     CHECK_OP(scalar(path, "SELECT COUNT(*) FROM report_checkpoints"), ==, 2u);
@@ -803,7 +792,7 @@ int main() {
         corrupt_checkpoint_payload_falls_back();
         corrupt_checkpoint_hash_falls_back();
         consistent_checkpoint_edit_requires_replay_equality();
-        oversized_checkpoint_keeps_full_fallback();
+        oversized_checkpoint_reads_its_witness();
         spooled_checkpoints_store_the_tree_fold(true);
         spooled_checkpoints_store_the_tree_fold(false);
         streamed_checkpoint_budget_boundary();

@@ -2258,7 +2258,14 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1910 -> 1901, because of the texts of numbers and times, the
         # calendar, the days of a stream, the linefills and ta.correlation: U3007 to U3013 come,
         # and sixteen entries go.
-        expected_open = 1901
+        # expectation corrected: 1901 -> 1999, because of the short lists of an order, the
+        # indicators with a length that can change, the texts of a ticker, the pairs of
+        # currencies and the rows and days that a run still needs: U3014 to U3135 come, and
+        # twenty-four entries go.
+        # expectation corrected: 1999 -> 2001, because of the openings of traded days off that a
+        # daily chart made from shorter rows keeps, and of its time zone and hours: U3136 to
+        # U3137 come.
+        expected_open = 2001
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
@@ -2396,8 +2403,8 @@ class RealTree(unittest.TestCase):
             index = next(i for i, l in enumerate(lines) if l.startswith('  - {id: "U0439",'))
             # The note names FirstCallBound and cites the line of its one
             # emplace. Line 1 of that header holds neither.
-            self.assertEqual(lines[index].count('directly at :119 '), 1)
-            lines[index] = lines[index].replace('directly at :119 ',
+            self.assertEqual(lines[index].count('directly at :105 '), 1)
+            lines[index] = lines[index].replace('directly at :105 ',
                                                 'directly at :1 ')
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)

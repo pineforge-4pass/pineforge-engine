@@ -226,7 +226,7 @@ public:
         }
         if (phase == 3 * kQuarter) {
             strategy_cancel_all();
-            strategy_close("", "cleanup", kNaN, kNaN, false);
+            strategy_close_all("cleanup");
         }
     }
 

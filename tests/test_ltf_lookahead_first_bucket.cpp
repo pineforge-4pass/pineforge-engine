@@ -17,14 +17,13 @@
 //     day's first bucket -- with the 15m series seeded at the range start.
 //
 // So a plain ``expr`` reads the calling bar's first bucket and ``expr[k]``
-// the k-th bucket before it, at the requested cadence. The engine's gated
-// publication (publish_gate_tf_seconds: one publication per calling bar, the
-// LAST completion) read right for ``expr[1]`` alone and one bucket late for
-// ``expr``. Rule as implemented (calling_open_latches_first): every completed
-// bucket is published, and the chart body runs right after the calling bar's
-// first bucket -- the slice's remaining auxiliary bars are held back and fed
-// after dispatch_bar (feed_deferred_aux_security_for_chart_bar), so the TA
-// state still sees every sub-bar in order before the next chart bar. The
+// the k-th bucket before it, at the requested cadence. One publication per
+// calling bar, the LAST completion, would read right for ``expr[1]`` alone and
+// one bucket late for ``expr``. Rule as implemented (calling_open_latches_first):
+// every completed bucket is published, and the chart body runs right after the
+// calling bar's first bucket -- the slice's remaining finer bars are held back
+// and fed after the chart body (release_held_request_rows), so the TA state
+// still sees every sub-bar in order before the next chart bar. The
 // lookahead_off twin keeps reading the calling bar's LAST bucket at its close.
 //
 // The same tape window pins ta.crossover / ta.crossunder on the first valid

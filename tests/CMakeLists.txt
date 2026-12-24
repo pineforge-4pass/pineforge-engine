@@ -1764,9 +1764,9 @@ list(APPEND TEST_SOURCES test_pooc_reversing_stop_tapes)
 # through the Pine adapter. Source-bound.
 list(APPEND TEST_SOURCES test_pooc_stop_reentry_bracket_tapes)
 # R5 K-RUNERR: a plain request.security finer than the finest feed the host
-# supplied ("5S" beside a 1m auxiliary slice) reads na on every chart bar
-# instead of stopping the run; a chart fed without intrabar bars still
-# refuses. Source-bound.
+# supplied ("5S" beside a 1m auxiliary slice, or on a chart fed alone) reads na
+# on every chart bar instead of stopping the run, and its array is empty.
+# Source-bound.
 list(APPEND TEST_SOURCES test_security_finer_than_feed)
 # The intrabars TradingView's bar magnifier walks --
 # its table's timeframe, the session's grid, each owned by the chart bar of
@@ -1841,6 +1841,7 @@ list(APPEND TEST_SOURCES
     test_selected_window_report_integration
     test_selected_window_routes
     test_selected_window_bar_opens
+    test_selected_window_days_off
     test_selected_production_routes
     test_value_admission_arith
     test_order_link_value_overflow
@@ -2690,9 +2691,8 @@ add_test(
 )
 set_tests_properties(test_run_strategy_emit_window PROPERTIES SKIP_REGULAR_EXPRESSION "^SKIP private fixtures not present: " LABELS private_fixtures)
 
-# The trading start run_strategy.py derives from TradingView's trade list must
-# keep an entry placed several bars before TradingView's first fill (a resting
-# limit or stop entry); public, no fixture.
+# A run of run_strategy.py keeps an entry placed several bars before
+# TradingView's first fill (a resting limit or stop entry); public, no fixture.
 add_test(
     NAME test_run_strategy_resting_order_gate
     COMMAND ${Python3_EXECUTABLE}
@@ -2927,6 +2927,99 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
     endif()
 endif()
 
+# Converted programs (a fixture's generated.cpp) that share one translation
+# unit: the tape modules below and test_run_failure_codes. Each program stands
+# in a namespace of its own and its C functions are renamed after it, so that
+# they link side by side. What such a frame has to know about converted
+# programs stands in two places only: the list here, and
+# converted_programs.hpp, which a frame includes before its first program.
+
+# Every C function that a converted program can define; none defines them all.
+set(_pf_program_functions
+    strategy_create strategy_create_checked strategy_free report_free
+    run_backtest run_backtest_full run_backtest_full_checked
+    _pf_run_backtest_full_impl
+    strategy_set_input strategy_set_input_checked
+    strategy_set_override strategy_set_override_checked
+    strategy_settings_api_version strategy_get_effective_settings
+    strategy_set_magnifier_volume_weighted strategy_declares_bar_magnifier
+    strategy_capabilities_api_version strategy_capabilities_receipt
+    strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
+    strategy_requested_periods_api_version strategy_requested_periods_receipt
+    strategy_order_shapes_api_version strategy_order_shapes_receipt
+    strategy_id_sites_api_version strategy_id_sites_receipt
+    strategy_memory_sites_api_version strategy_memory_sites_receipt
+    strategy_reads_trade_history)
+
+# Append to <out_var> the lines that take <program> into <namespace>, each of
+# its C functions renamed <namespace><joint><function>. A program that needs
+# something the frames don't have stops the configure step with a sentence: the
+# compiler would tell it in hundreds of lines, or not at all.
+function(pineforge_add_frame_program out_var namespace joint program)
+    set(_frame_file "${CMAKE_CURRENT_SOURCE_DIR}/converted_programs.hpp")
+    set(_rounding_file "${CMAKE_CURRENT_SOURCE_DIR}/converted_program_rounding.inc")
+    file(READ "${program}" _code)
+    file(READ "${_frame_file}" _frame)
+    # A build looks again when one of the compared texts has changed.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${program}" "${_frame_file}" "${_rounding_file}")
+
+    # The C functions stand in one block, the end of a program: their heads are
+    # its only lines with an indent of four, the bodies have eight.
+    string(FIND "${_code}" "extern \"C\" {" _at REVERSE)
+    string(SUBSTRING "${_code}" ${_at} -1 _block)
+    string(REGEX MATCHALL "\n    [A-Za-z_][^\n;()]*[(][^)]*" _heads "${_block}")
+    if(NOT _heads)
+        message(FATAL_ERROR "${program} has no C function where "
+            "pineforge_add_frame_program in tests/CMakeLists.txt reads them.")
+    endif()
+    foreach(_head IN LISTS _heads)
+        string(REGEX MATCH "([A-Za-z0-9_]+)[(][^)]*$" _match "${_head}")
+        set(_name "${CMAKE_MATCH_1}")
+        if(NOT _name IN_LIST _pf_program_functions)
+            message(FATAL_ERROR "${program} defines the C function ${_name}, "
+                "which the test frames don't rename. Add it to "
+                "_pf_program_functions in tests/CMakeLists.txt.")
+        endif()
+    endforeach()
+
+    # A header that the frame hasn't included would open inside the namespace.
+    string(REGEX MATCHALL "#include <[^>\n]*>" _includes "${_code}")
+    foreach(_include IN LISTS _includes)
+        string(FIND "${_frame}" "\n${_include}\n" _at)
+        if(_at EQUAL -1)
+            message(FATAL_ERROR "${program} has the line ${_include}. "
+                "Add it to tests/converted_programs.hpp.")
+        endif()
+    endforeach()
+
+    # A program that rounds by the global helpers takes the frame's text of
+    # them, so the frame must have the text that came with the program.
+    if(_code MATCHES "::_pf_(whole_steps|on_step|round_digits)[(][^)]")
+        file(READ "${_rounding_file}" _rounding)
+        string(FIND "${_code}" "${_rounding}" _at)
+        if(_at EQUAL -1)
+            message(FATAL_ERROR "${program} has another text of the rounding "
+                "helpers than tests/converted_program_rounding.inc. Write the "
+                "program and that file with the same converter.")
+        endif()
+    endif()
+
+    set(_lines "")
+    foreach(_name IN LISTS _pf_program_functions)
+        string(APPEND _lines "#define ${_name} ${namespace}${joint}${_name}\n")
+    endforeach()
+    string(APPEND _lines "namespace ${namespace} {\n"
+        "#include \"${program}\"\n"
+        "}  // namespace ${namespace}\n")
+    foreach(_name IN LISTS _pf_program_functions)
+        string(APPEND _lines "#undef ${_name}\n")
+    endforeach()
+    # Some programs define this macro, each its own.
+    string(APPEND _lines "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+    set(${out_var} "${${out_var}}${_lines}" PARENT_SCOPE)
+endfunction()
+
 # TradingView's calc_on_order_fills competing-order tapes
 # (tests/fixtures/coof_competing_tick): an exit stop or limit leg created in
 # a fill recalculation beside another order of the book books as it does
@@ -2951,30 +3044,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_cct_fixtures}/tapes.txt")
         file(STRINGS ${_pf_cct_fixtures}/tapes.txt _pf_cct_tapes)
         list(LENGTH _pf_cct_tapes _pf_cct_listed)
-        set(_pf_cct_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
-            strategy_order_shapes_api_version strategy_order_shapes_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_cct_inc "// Generated by tests/CMakeLists.txt from fixtures/coof_competing_tick/tapes.txt.\n")
         foreach(_pf_cct_tape IN LISTS _pf_cct_tapes)
             if(EXISTS "${_pf_cct_fixtures}/${_pf_cct_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_cct_tape}" _pf_cct_id)
-                foreach(_pf_cct_name IN LISTS _pf_cct_entry_points)
-                    string(APPEND _pf_cct_inc "#define ${_pf_cct_name} coof_competing_tick_${_pf_cct_id}__${_pf_cct_name}\n")
-                endforeach()
-                string(APPEND _pf_cct_inc "namespace coof_competing_tick_${_pf_cct_id} {\n"
-                    "#include \"${_pf_cct_fixtures}/${_pf_cct_tape}/generated.cpp\"\n"
-                    "}  // namespace coof_competing_tick_${_pf_cct_id}\n")
-                foreach(_pf_cct_name IN LISTS _pf_cct_entry_points)
-                    string(APPEND _pf_cct_inc "#undef ${_pf_cct_name}\n")
-                endforeach()
-                string(APPEND _pf_cct_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_cct_inc coof_competing_tick_${_pf_cct_id} __
+                    "${_pf_cct_fixtures}/${_pf_cct_tape}/generated.cpp")
                 math(EXPR _pf_cct_emitted "${_pf_cct_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3040,27 +3115,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_clt_fixtures}/tapes.txt")
         file(STRINGS ${_pf_clt_fixtures}/tapes.txt _pf_clt_tapes)
         list(LENGTH _pf_clt_tapes _pf_clt_listed)
-        set(_pf_clt_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            _pf_run_backtest_full_impl)
         set(_pf_clt_inc "// Generated by tests/CMakeLists.txt from fixtures/callback_lifecycle/tapes.txt.\n")
         foreach(_pf_clt_tape IN LISTS _pf_clt_tapes)
             if(EXISTS "${_pf_clt_fixtures}/${_pf_clt_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_clt_tape}" _pf_clt_id)
-                foreach(_pf_clt_name IN LISTS _pf_clt_entry_points)
-                    string(APPEND _pf_clt_inc "#define ${_pf_clt_name} callback_lifecycle_${_pf_clt_id}__${_pf_clt_name}\n")
-                endforeach()
-                string(APPEND _pf_clt_inc "namespace callback_lifecycle_${_pf_clt_id} {\n"
-                    "#include \"${_pf_clt_fixtures}/${_pf_clt_tape}/generated.cpp\"\n"
-                    "}  // namespace callback_lifecycle_${_pf_clt_id}\n")
-                foreach(_pf_clt_name IN LISTS _pf_clt_entry_points)
-                    string(APPEND _pf_clt_inc "#undef ${_pf_clt_name}\n")
-                endforeach()
-                string(APPEND _pf_clt_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_clt_inc callback_lifecycle_${_pf_clt_id} __
+                    "${_pf_clt_fixtures}/${_pf_clt_tape}/generated.cpp")
                 math(EXPR _pf_clt_emitted "${_pf_clt_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3119,30 +3179,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_pee_fixtures}/tapes.txt")
         file(STRINGS ${_pf_pee_fixtures}/tapes.txt _pf_pee_tapes)
         list(LENGTH _pf_pee_tapes _pf_pee_listed)
-        set(_pf_pee_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
-            strategy_order_shapes_api_version strategy_order_shapes_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_pee_inc "// Generated by tests/CMakeLists.txt from fixtures/per_entry_exit/tapes.txt.\n")
         foreach(_pf_pee_tape IN LISTS _pf_pee_tapes)
             if(EXISTS "${_pf_pee_fixtures}/${_pf_pee_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_pee_tape}" _pf_pee_id)
-                foreach(_pf_pee_name IN LISTS _pf_pee_entry_points)
-                    string(APPEND _pf_pee_inc "#define ${_pf_pee_name} per_entry_exit_${_pf_pee_id}__${_pf_pee_name}\n")
-                endforeach()
-                string(APPEND _pf_pee_inc "namespace per_entry_exit_${_pf_pee_id} {\n"
-                    "#include \"${_pf_pee_fixtures}/${_pf_pee_tape}/generated.cpp\"\n"
-                    "}  // namespace per_entry_exit_${_pf_pee_id}\n")
-                foreach(_pf_pee_name IN LISTS _pf_pee_entry_points)
-                    string(APPEND _pf_pee_inc "#undef ${_pf_pee_name}\n")
-                endforeach()
-                string(APPEND _pf_pee_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_pee_inc per_entry_exit_${_pf_pee_id} __
+                    "${_pf_pee_fixtures}/${_pf_pee_tape}/generated.cpp")
                 math(EXPR _pf_pee_emitted "${_pf_pee_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3289,29 +3331,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_sse_fixtures}/tapes.txt")
         file(STRINGS ${_pf_sse_fixtures}/tapes.txt _pf_sse_tapes)
         list(LENGTH _pf_sse_tapes _pf_sse_listed)
-        set(_pf_sse_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_sse_inc "// Generated by tests/CMakeLists.txt from fixtures/same_side_exit/tapes.txt.\n")
         foreach(_pf_sse_tape IN LISTS _pf_sse_tapes)
             if(EXISTS "${_pf_sse_fixtures}/${_pf_sse_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_sse_tape}" _pf_sse_id)
-                foreach(_pf_sse_name IN LISTS _pf_sse_entry_points)
-                    string(APPEND _pf_sse_inc "#define ${_pf_sse_name} same_side_exit_${_pf_sse_id}__${_pf_sse_name}\n")
-                endforeach()
-                string(APPEND _pf_sse_inc "namespace same_side_exit_${_pf_sse_id} {\n"
-                    "#include \"${_pf_sse_fixtures}/${_pf_sse_tape}/generated.cpp\"\n"
-                    "}  // namespace same_side_exit_${_pf_sse_id}\n")
-                foreach(_pf_sse_name IN LISTS _pf_sse_entry_points)
-                    string(APPEND _pf_sse_inc "#undef ${_pf_sse_name}\n")
-                endforeach()
-                string(APPEND _pf_sse_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_sse_inc same_side_exit_${_pf_sse_id} __
+                    "${_pf_sse_fixtures}/${_pf_sse_tape}/generated.cpp")
                 math(EXPR _pf_sse_emitted "${_pf_sse_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3371,28 +3396,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_cse_fixtures}/tapes.txt")
         file(STRINGS ${_pf_cse_fixtures}/tapes.txt _pf_cse_tapes)
         list(LENGTH _pf_cse_tapes _pf_cse_listed)
-        set(_pf_cse_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_cse_inc "// Generated by tests/CMakeLists.txt from fixtures/cross_side_exit/tapes.txt.\n")
         foreach(_pf_cse_tape IN LISTS _pf_cse_tapes)
             if(EXISTS "${_pf_cse_fixtures}/${_pf_cse_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_cse_tape}" _pf_cse_id)
-                foreach(_pf_cse_name IN LISTS _pf_cse_entry_points)
-                    string(APPEND _pf_cse_inc "#define ${_pf_cse_name} cross_side_exit_${_pf_cse_id}__${_pf_cse_name}\n")
-                endforeach()
-                string(APPEND _pf_cse_inc "namespace cross_side_exit_${_pf_cse_id} {\n"
-                    "#include \"${_pf_cse_fixtures}/${_pf_cse_tape}/generated.cpp\"\n"
-                    "}  // namespace cross_side_exit_${_pf_cse_id}\n")
-                foreach(_pf_cse_name IN LISTS _pf_cse_entry_points)
-                    string(APPEND _pf_cse_inc "#undef ${_pf_cse_name}\n")
-                endforeach()
-                string(APPEND _pf_cse_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_cse_inc cross_side_exit_${_pf_cse_id} __
+                    "${_pf_cse_fixtures}/${_pf_cse_tape}/generated.cpp")
                 math(EXPR _pf_cse_emitted "${_pf_cse_emitted} + 1")
             else()
                 # The first listed tape that is not in the tree names the skip.
@@ -3457,29 +3466,12 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
     if(EXISTS "${_pf_pcv_fixtures}/tapes.txt")
         file(STRINGS ${_pf_pcv_fixtures}/tapes.txt _pf_pcv_tapes)
         list(LENGTH _pf_pcv_tapes _pf_pcv_listed)
-        set(_pf_pcv_entry_points strategy_create run_backtest run_backtest_full
-            strategy_free report_free strategy_set_input strategy_set_override
-            strategy_set_magnifier_volume_weighted strategy_settings_api_version
-            strategy_create_checked strategy_set_input_checked
-            strategy_set_override_checked strategy_get_effective_settings
-            run_backtest_full_checked strategy_declares_bar_magnifier
-            strategy_capabilities_api_version strategy_capabilities_receipt
-            strategy_confirmed_bar_api_version strategy_confirmed_bar_receipt
-            _pf_run_backtest_full_impl)
         set(_pf_pcv_inc "// Generated by tests/CMakeLists.txt from fixtures/pooc_close_fill_view/tapes.txt.\n")
         foreach(_pf_pcv_tape IN LISTS _pf_pcv_tapes)
             if(EXISTS "${_pf_pcv_fixtures}/${_pf_pcv_tape}/generated.cpp")
                 string(MAKE_C_IDENTIFIER "${_pf_pcv_tape}" _pf_pcv_id)
-                foreach(_pf_pcv_name IN LISTS _pf_pcv_entry_points)
-                    string(APPEND _pf_pcv_inc "#define ${_pf_pcv_name} pooc_close_fill_view_${_pf_pcv_id}__${_pf_pcv_name}\n")
-                endforeach()
-                string(APPEND _pf_pcv_inc "namespace pooc_close_fill_view_${_pf_pcv_id} {\n"
-                    "#include \"${_pf_pcv_fixtures}/${_pf_pcv_tape}/generated.cpp\"\n"
-                    "}  // namespace pooc_close_fill_view_${_pf_pcv_id}\n")
-                foreach(_pf_pcv_name IN LISTS _pf_pcv_entry_points)
-                    string(APPEND _pf_pcv_inc "#undef ${_pf_pcv_name}\n")
-                endforeach()
-                string(APPEND _pf_pcv_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                pineforge_add_frame_program(_pf_pcv_inc pooc_close_fill_view_${_pf_pcv_id} __
+                    "${_pf_pcv_fixtures}/${_pf_pcv_tape}/generated.cpp")
                 math(EXPR _pf_pcv_emitted "${_pf_pcv_emitted} + 1")
             endif()
         endforeach()
@@ -3527,13 +3519,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
    AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
     set(_pf_srt_fixtures ${CMAKE_CURRENT_SOURCE_DIR}/fixtures)
     set(_pf_srt_dir ${CMAKE_BINARY_DIR}/script_rule_tapes)
-    set(_pf_srt_entry_points strategy_create run_backtest run_backtest_full
-        strategy_free report_free strategy_set_input strategy_set_override
-        strategy_set_magnifier_volume_weighted strategy_settings_api_version
-        strategy_create_checked strategy_set_input_checked
-        strategy_set_override_checked strategy_get_effective_settings
-        run_backtest_full_checked strategy_declares_bar_magnifier
-        _pf_run_backtest_full_impl)
     set(_pf_srt_inc "// Generated by tests/CMakeLists.txt from the roots' tapes.txt.\n")
     set(_pf_srt_emitted 0)
     set(_pf_srt_listed 0)
@@ -3545,17 +3530,8 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX
             foreach(_pf_srt_tape IN LISTS _pf_srt_tapes)
                 if(EXISTS "${_pf_srt_fixtures}/${_pf_srt_root}/${_pf_srt_tape}/generated.cpp")
                     string(MAKE_C_IDENTIFIER "${_pf_srt_root}_${_pf_srt_tape}" _pf_srt_id)
-                    foreach(_pf_srt_name IN LISTS _pf_srt_entry_points)
-                        string(APPEND _pf_srt_inc
-                            "#define ${_pf_srt_name} script_rule_${_pf_srt_id}__${_pf_srt_name}\n")
-                    endforeach()
-                    string(APPEND _pf_srt_inc "namespace script_rule_${_pf_srt_id} {\n"
-                        "#include \"${_pf_srt_fixtures}/${_pf_srt_root}/${_pf_srt_tape}/generated.cpp\"\n"
-                        "}  // namespace script_rule_${_pf_srt_id}\n")
-                    foreach(_pf_srt_name IN LISTS _pf_srt_entry_points)
-                        string(APPEND _pf_srt_inc "#undef ${_pf_srt_name}\n")
-                    endforeach()
-                    string(APPEND _pf_srt_inc "#undef PF_PINE_TIME_SESSION_DAY_ARGS\n")
+                    pineforge_add_frame_program(_pf_srt_inc script_rule_${_pf_srt_id} __
+                        "${_pf_srt_fixtures}/${_pf_srt_root}/${_pf_srt_tape}/generated.cpp")
                     math(EXPR _pf_srt_emitted "${_pf_srt_emitted} + 1")
                 endif()
             endforeach()
@@ -4143,7 +4119,10 @@ list(APPEND TEST_SOURCES test_native_dormant_book_cost)
 if(PINEFORGE_BUILD_SOURCE_LAYER)
     list(APPEND TEST_SOURCES test_standing_orders_wall test_projected_pending_scaling)
     list(APPEND TEST_SOURCES test_issue858_absent_exit_work_l4d test_k5_script_bar_retirement_l4d)
-    list(APPEND TEST_SOURCES test_abi_layout_probe)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+        # The layout it compares was measured on this machine: no other registers it.
+        list(APPEND TEST_SOURCES test_abi_layout_probe)
+    endif()
     list(APPEND TEST_SOURCES test_live_source_identity_shape)
     list(APPEND TEST_SOURCES test_issue_1424_open_tie_exit_bracket)
     # #1458-#1460, #1463, #1464: pending-order mirror fields read from the
@@ -4333,6 +4312,9 @@ set_tests_properties(${_pf_ownership_control_shards}
 # (src/selected_window_plan_c.cpp) is not in the kernel archive. The loop above
 # supplies pineforge and the -ffp-contract=off and -UNDEBUG flags.
 target_link_libraries(test_selected_window_plan_c PRIVATE pineforge_window_plan)
+if(TARGET test_selected_window_days_off)
+    target_link_libraries(test_selected_window_days_off PRIVATE pineforge_window_plan)
+endif()
 
 # R5 PERF-L4: the witness's two references. The source layer is compiled
 # twice more, with the kernel archive below it: once with every quiet-bar gate
@@ -5224,11 +5206,28 @@ set(PINEFORGE_PR_SLOW_TESTS
 # prefixed. The test also reads the published catalog
 # (docker/run_failure_codes.json) and holds the library's registry to it.
 if(PINEFORGE_BUILD_SOURCE_LAYER)
-    # tests/run_failure_codes_strategies.hpp #includes every case's
-    # generated.cpp -- helper_stops among them -- so the target compiles only
-    # while that include does; the row is the pinned placeholder otherwise.
+    # run_failure_codes_programs.inc #includes every case's generated.cpp --
+    # helper_stops among them -- so the target compiles only while that include
+    # does; the row is the pinned placeholder otherwise.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/run_failure_codes/helper_stops/generated.cpp")
+        set(_pf_rfc_fixtures ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/run_failure_codes)
+        set(_pf_rfc_dir ${CMAKE_BINARY_DIR}/run_failure_codes)
+        set(_pf_rfc_inc "// Generated by tests/CMakeLists.txt from fixtures/run_failure_codes.\n")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_forged _
+            "${_pf_rfc_fixtures}/forged_runtime_error/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_coof _
+            "${_pf_rfc_fixtures}/coof_runaway/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_matrix _
+            "${_pf_rfc_fixtures}/matrix_add_col/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_foreign _
+            "${_pf_rfc_fixtures}/foreign_chart_input/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_finer _
+            "${_pf_rfc_fixtures}/finer_security/generated.cpp")
+        pineforge_add_frame_program(_pf_rfc_inc rfc_helpers _
+            "${_pf_rfc_fixtures}/helper_stops/generated.cpp")
+        file(GENERATE OUTPUT ${_pf_rfc_dir}/run_failure_codes_programs.inc CONTENT "${_pf_rfc_inc}")
         add_executable(test_run_failure_codes test_run_failure_codes.cpp)
+        target_include_directories(test_run_failure_codes PRIVATE ${_pf_rfc_dir})
         target_link_libraries(test_run_failure_codes PRIVATE pineforge)
         target_compile_options(test_run_failure_codes PRIVATE -UNDEBUG -ffp-contract=off
             -Wno-unused-but-set-variable -Wno-unused-variable -Wno-unused-parameter
@@ -7805,6 +7804,9 @@ set(PINEFORGE_PR_FAST_TESTS
     test_native_kernel_edge
     test_abi_layout_probe
 )
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    list(REMOVE_ITEM PINEFORGE_PR_FAST_TESTS test_abi_layout_probe)  # registered on Linux x86_64 only
+endif()
 
 # Contract headers: append after the pre-existing line-pinned registrations.
 # Keep the unit-test inventory in sync; its main registration loop is above.
@@ -8320,8 +8322,8 @@ if(PINEFORGE_BUILD_LIVE_RUNNER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS AND 
         add_test(NAME test_pine_chart_grid_cli_ticks COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-ticks
             --runner $<TARGET_FILE:pineforge-live> --pine $<TARGET_FILE:pine_chart_grid_observer>)
-        add_test(NAME test_pine_chart_grid_cli_bars_refusal COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-bars-refusal
+        add_test(NAME test_pine_chart_grid_cli_bars COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/native_chart_grid_e2e.py --route pine-bars
             --runner $<TARGET_FILE:pineforge-live> --pine $<TARGET_FILE:pine_chart_grid_observer>)
     endif()
 endif()
@@ -9386,6 +9388,7 @@ if(TARGET test_trade_seal_l8c AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(test_trade_seal_l8c PRIVATE
         "-Wl,--wrap=_ZN9pineforge11report_sink11ScratchFileC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEENS_6detail12ScratchStoreE")
     add_test(NAME test_closed_row_cadence COMMAND test_trade_seal_l8c cadence)
+    add_test(NAME test_closed_row_quiet_bars COMMAND test_trade_seal_l8c quiet)
 endif()
 # --- lane closed-trade-seal-differential end ---
 
@@ -9472,6 +9475,14 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
     target_link_libraries(test_str_match_stack PRIVATE Threads::Threads)
 endif()
 # --- lane memory-plan end ---
+# --- lane currency-rates-by-pair begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS
+   AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
+    add_library(currency_rates_strategy MODULE native_live_declared_strategy.cpp)
+    target_link_libraries(currency_rates_strategy PRIVATE pineforge)
+    target_compile_options(currency_rates_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
+endif()
+# --- lane currency-rates-by-pair end ---
 # --- lane tick-list-report begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"
@@ -9494,6 +9505,37 @@ endif()
 # --- lane live-memory begin ---
 target_link_libraries(test_live_memory PRIVATE Threads::Threads)
 # --- lane live-memory end ---
+# --- lane range-every-timeframe begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND UNIX
+   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE)
+    # It holds the whole engine, as a released module does.
+    add_library(range_closes_strategy MODULE range_closes_strategy.cpp)
+    target_link_libraries(range_closes_strategy PRIVATE pineforge)
+    if(APPLE)
+        target_link_options(range_closes_strategy PRIVATE "-Wl,-force_load,$<TARGET_FILE:pineforge>")
+    else()
+        target_link_options(range_closes_strategy PRIVATE
+            "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    endif()
+    set_target_properties(range_closes_strategy PROPERTIES PREFIX "" SUFFIX ".so")
+endif()
+# --- lane range-every-timeframe end ---
+# --- lane request-bars-together begin ---
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    # The rounds are counted in the debug library. The test's own flags don't tell which one it is.
+    target_compile_definitions(test_request_bars_together PRIVATE PINEFORGE_LIBRARY_DEBUG_CHECKS=$<CONFIG:Debug>)
+endif()
+# --- lane request-bars-together end ---
+
+# --- lane result-file begin ---
+# One half of this test is C99, the other C++17. The header has to compile in both without a warning.
+target_sources(test_result_file PRIVATE test_result_file_c.c)
+set_target_properties(test_result_file PROPERTIES
+    C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+target_compile_options(test_result_file PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Werror)
+target_compile_definitions(test_result_file PRIVATE
+    PINEFORGE_RESULT_FILES="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/result_file")
+# --- lane result-file end ---
 # Keep the fast label and its build target last, after all test registrations.
 foreach(_pf_fast_test IN LISTS PINEFORGE_PR_FAST_TESTS)
     if(PINEFORGE_BUILD_SOURCE_LAYER AND (NOT TEST ${_pf_fast_test} OR NOT TARGET ${_pf_fast_test}))

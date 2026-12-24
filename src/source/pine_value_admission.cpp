@@ -81,7 +81,9 @@ void admit_strategy_close_token(const std::string& id, const std::string& commen
     admit_strategy_close(id, comment, qty, qty_percent, immediately);
 }
 
-void admit_strategy_close_all() noexcept {}
+void admit_strategy_close_all(const std::string& comment) {
+    admit_comment(comment, value_field::close_all_comment);
+}
 
 void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          double, double, double, double, double,
@@ -90,13 +92,12 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          const std::optional<std::string>& comment_profit,
                          const std::optional<std::string>& comment_loss,
                          const std::optional<std::string>& comment_trailing,
-                         const std::string& alert_message, const std::string& alert_profit,
-                         const std::string& alert_loss, const std::string& alert_trailing) {
+                         const ExitAlertTexts* alerts) {
     admit_text(id, value_field::exit_id);
     admit_text(from_entry, value_field::exit_from_entry);
     admit_comment(comment, value_field::exit_comment);
     admit_exit_leg_comments(comment_profit, comment_loss, comment_trailing);
-    admit_exit_alert_texts(alert_message, alert_profit, alert_loss, alert_trailing);
+    if (alerts) admit_exit_alert_texts(*alerts);
     admit_text(oca_name, value_field::exit_oca_name);
 }
 

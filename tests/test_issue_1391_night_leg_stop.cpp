@@ -11,7 +11,6 @@
 //     the exit is on that bar at its open.
 //   touch_fills_at_stop: the night-leg open bar opens above the stop and its
 //     low reaches it, so the exit is on that bar at the stop.
-//   session_legs_off_control: the comma still marks the day leg's first bar.
 //
 // In every row the bar after the night-leg open bar also trades through the
 // stop, so an exit one bar late shows as a different exit time.
@@ -64,7 +63,7 @@ std::vector<Bar> night_leg_bars(const Bar& night_open, const Bar& after) {
 
 class NightLegStopScript final : public source::PineStrategyHost {
 public:
-    explicit NightLegStopScript(bool session_legs) {
+    NightLegStopScript() {
         source::PineStrategyConfig config{};
         config.initial_capital = 100'000;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
@@ -75,7 +74,6 @@ public:
         configure_pine_strategy(config);
         set_syminfo_session(kNightFirstSession);
         set_syminfo_timezone("UTC");
-        set_syminfo_metadata("session_legs", session_legs ? 1.0 : 0.0);
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -88,10 +86,9 @@ public:
     }
 };
 
-bool check_row(const char* row, bool session_legs, const Bar& night_open, const Bar& after,
-               double exit_price) {
+bool check_row(const char* row, const Bar& night_open, const Bar& after, double exit_price) {
     const std::vector<Bar> bars = night_leg_bars(night_open, after);
-    NightLegStopScript script(session_legs);
+    NightLegStopScript script;
     script.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     if (script.last_run_status() != 0 || !script.last_error().empty()) {
         std::fprintf(stderr, "ROW %s NOT COMPARED: expected status=0 error='', "
@@ -130,7 +127,7 @@ int main() {
     // exit is on that bar at 95; 17:40 would exit at 95 too, one bar late.
     // Measured on TradingView with owned scripts (2026-12-07): on a split session the night-leg
     // open bar that gaps through a live stop fills it at its open (3 of 3).
-    if (!check_row("gap_fills_at_night_open", true,
+    if (!check_row("gap_fills_at_night_open",
                    candle(stamp(1, 1725), 95, 96, 94, 95),
                    candle(stamp(1, 1740), 95, 96, 94, 95), 95)) {
         ++failed;
@@ -139,17 +136,9 @@ int main() {
     // the stop, so the exit is on that bar at 99; 17:40 would exit at its open, 97.
     // Measured on TradingView with owned scripts (2026-12-07): the night-leg open bar that only
     // touches a live stop fills it at the stop.
-    if (!check_row("touch_fills_at_stop", true,
+    if (!check_row("touch_fills_at_stop",
                    candle(stamp(1, 1725), 100, 100.5, 98, 99.5),
                    candle(stamp(1, 1740), 97, 98, 96, 97), kStop)) {
-        ++failed;
-    }
-    // expectation corrected: no trade -> the same gap fill, because D1 marks
-    // the leg open independently of the risk metadata.
-    // derived from the rule (TradingView readings W2 + W3, 2026-12-11); the old value had no TradingView reading
-    if (!check_row("session_legs_off_control", false,
-                   candle(stamp(1, 1725), 95, 96, 94, 95),
-                   candle(stamp(1, 1740), 95, 96, 94, 95), 95)) {
         ++failed;
     }
     return failed == 0 ? 0 : 1;

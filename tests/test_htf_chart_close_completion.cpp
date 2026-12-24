@@ -462,9 +462,10 @@ public:
     void on_source_bar(const Bar&) override { reads.push_back(visible); }
 };
 
+// Each chart bar comes in as `parts` equal inputs.
 bool calendar_slot_delivery(const char* session, int minutes, int leg_open,
                             int calendar_close, int last_print, const char* tf,
-                            bool on_last, bool with_reopen = true) {
+                            bool on_last, bool with_reopen = true, int parts = 1) {
     const auto day = utc_ms(2025, 4, 7, 0);
     const auto night = utc_ms(2025, 4, 6, 15);
     const auto reopen = utc_ms(2025, 4, 7, 15);
@@ -481,7 +482,10 @@ bool calendar_slot_delivery(const char* session, int minutes, int leg_open,
     const auto last = bars.size() - 1;
     const double final_close = bars[last].close;
     if (with_reopen) bars.push_back(bar_at(reopen, 3000));
-    h.run(bars.data(), static_cast<int>(bars.size()), chart, chart);
+    std::vector<Bar> inputs;
+    for (Bar bar : bars)
+        for (int i = 0; i < parts; ++i, bar.timestamp += minutes / parts * kMinute) inputs.push_back(bar);
+    h.run(inputs.data(), static_cast<int>(inputs.size()), std::to_string(minutes / parts), chart);
     if (!h.last_error().empty() || h.reads.size() != bars.size()) {
         std::printf("NOT COMPARED: %zu chart reads, expected %zu; %s\n",
                     h.reads.size(), bars.size(), h.last_error().c_str());
@@ -504,7 +508,15 @@ void test_calendar_last_chart_slot() {
     // engine behaviour kept
     CHECK(calendar_slot_delivery(windows, 15, 525, 826, 810, "60", true));
     // The calendar shortens this day; the noon bar ends the last full slot.
-    CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", true, false));
+    CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", true));
+    // expectation corrected: with no next bar complete -> open, because a period completes "on the
+    // input whose chart bar's close reaches the period's close" (include/pineforge/timeframe.hpp),
+    // and the noon bar closes before the day does.
+    CHECK(calendar_slot_delivery(windows, 15, 525, 737, 720, "D", false, false));
+    // The slot is the chart's, whatever makes up its bars: behind 13:45 a bar of one minute
+    // would still fit, another one of fifteen wouldn't.
+    CHECK(calendar_slot_delivery(windows, 15, 525, 826, 810, "D", true, true, 15));
+    CHECK(calendar_slot_delivery(windows, 15, 525, 826, 795, "D", false, true, 15));
 }
 
 }  // namespace

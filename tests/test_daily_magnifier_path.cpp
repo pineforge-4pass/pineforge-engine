@@ -57,18 +57,7 @@ struct Daily final : source::PineStrategyHost {
     }
 
     void play(const std::vector<Bar>& days, const std::vector<Bar>& minutes) {
-        std::vector<std::int64_t> stamps;
-        for (const auto& bar : days) stamps.push_back(bar.timestamp);
-        const auto column = [&](const char* name, double Bar::*field) {
-            std::vector<double> values;
-            for (const auto& bar : days) values.push_back(bar.*field);
-            CHECK(set_recorded_series(name, stamps.data(), values.data(), static_cast<int>(days.size())));
-        };
-        column("chart.open", &Bar::open);
-        column("chart.high", &Bar::high);
-        column("chart.low", &Bar::low);
-        column("chart.close", &Bar::close);
-        column("chart.volume", &Bar::volume);
+        CHECK(set_chart_bars(days.data(), static_cast<int>(days.size())));
         run(minutes.data(), static_cast<int>(minutes.size()), "1", "1D", true);
         CHECK(last_run_status() == 0 && last_error().empty());
         CHECK(chart.size() == days.size());
@@ -128,6 +117,18 @@ void market_at_daily_close() {
     CHECK(host.report_trade_count() == 1);
     if (host.report_trade_count() == 1)
         CHECK(host.get_report_trade(0).entry_price == 94);
+}
+
+void buy_and_hold_ends_at_daily_close() {
+    // pineforge.h: "held to the last close. Without a fill use the first open". The
+    // chart opens at 100 and closes at 125. The minute that ends it closes at 110.
+    Daily host([](Daily&, int) {});
+    host.play({send, {100, 125, 99, 125, 10, 2 * day}},
+              {send, {100, 110, 99, 110, 1, 3 * day - minute}});
+    ReportC report{};
+    host.fill_report(&report);
+    CHECK(report.metrics.equity.buy_hold_return_pct == 25);
+    BacktestEngine::free_report(&report);
 }
 
 void hourly_entry_then_stop() {
@@ -346,8 +347,11 @@ void rebuilt_days_match_minutes_alone() {
     Daily split(short_at_daily_low);
     split.play({signal_day, {107, 111, 98, 107, 2, 2 * day}, {107, 108, 84, 90, 2, 3 * day}},
                minutes);
+    // Without daily bars a minute of day 4 ends day 3. It meets no order.
+    auto alone = minutes;
+    alone.push_back({90, 90, 90, 90, 1, 4 * day});
     Daily plain(short_at_daily_low);
-    plain.run(minutes.data(), static_cast<int>(minutes.size()), "1", "1D", true);
+    plain.run(alone.data(), static_cast<int>(alone.size()), "1", "1D", true);
     if (!closed_book(split, 2, "rebuilt days") || !closed_book(plain, 2, "minutes alone")) return;
     CHECK(short_fill(split.get_trade(0), 2, 100, 2, 110));
     CHECK(short_fill(split.get_trade(1), 3, 98, 3, 85));
@@ -368,6 +372,7 @@ int main() {
     daily_low_is_not_a_halt();
     stop_and_limit_at_daily_close();
     market_at_daily_close();
+    buy_and_hold_ends_at_daily_close();
     hourly_entry_then_stop();
     margin_before_waiting_stop();
     margin_survives_recovery();

@@ -32,7 +32,11 @@ class AuxStrategy final : public pineforge::source::PineStrategyHost {
     }
 
 public:
-    AuxStrategy() { configure_pine_strategy({}); }
+    AuxStrategy() {
+        pineforge::source::PineStrategyConfig config;
+        config.process_orders_on_close = std::getenv("TEST_FILL_ON_CLOSE") != nullptr;
+        configure_pine_strategy(config);
+    }
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
@@ -76,13 +80,23 @@ PF_API void strategy_free(pf_strategy_t state) {
     delete static_cast<pineforge::BacktestEngine*>(state);
 }
 
-// The driver binds feed metadata against the module's declared inputs.
+// The driver binds feed metadata against the module's declared inputs. The report of a run
+// over a range names all of these settings, so the receipt has them, as a compiled script's has.
 PF_API int strategy_get_effective_settings(pf_strategy_t state, char* json, std::size_t capacity,
                                            std::size_t* required, char* error, std::size_t size) {
     return settings::boundary(error, size, [&] {
         const auto& host = *static_cast<AuxStrategy*>(static_cast<pineforge::BacktestEngine*>(state));
+        const settings::Setting run[] = {
+            {"initial_capital", "float", "1000000"}, {"commission_value", "float", "0"},
+            {"default_qty_value", "float", "1"}, {"pyramiding", "int", "1"}, {"slippage", "int", "0"},
+            {"process_orders_on_close", "bool", std::getenv("TEST_FILL_ON_CLOSE") ? "true" : "false"},
+            {"calc_on_order_fills", "bool", "false"}, {"close_entries_rule", "string", "FIFO"},
+            {"default_qty_type", "string", "fixed"}, {"commission_type", "string", "percent"}};
+        std::string rows;
+        for (const auto& setting : run)
+            rows += (rows.empty() ? "" : ",") + settings::describe(setting, setting.default_value);
         settings::receipt("{\"version\":1," + host.list_limits_receipt()
-                              + R"("inputs":[],"overrides":[]})", json, capacity, required);
+                              + R"("inputs":[],"overrides":[)" + rows + "]}", json, capacity, required);
     });
 }
 

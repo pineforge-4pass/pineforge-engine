@@ -47,7 +47,8 @@
     !defined(PINEFORGE_HAS_PINE_SERIES_MFI) || !defined(PINEFORGE_HAS_PINE_SERIES_MOM) || \
     !defined(PINEFORGE_HAS_PINE_SERIES_ROC) || !defined(PINEFORGE_HAS_PINE_SERIES_CMO) || \
     !defined(PINEFORGE_HAS_PINE_SERIES_WPR) || !defined(PINEFORGE_HAS_PINE_SERIES_COG) || \
-    !defined(PINEFORGE_HAS_PINE_SERIES_RISING) || !defined(PINEFORGE_HAS_PINE_SERIES_FALLING)
+    !defined(PINEFORGE_HAS_PINE_SERIES_RISING) || !defined(PINEFORGE_HAS_PINE_SERIES_FALLING) || \
+    !defined(PINEFORGE_HAS_PINE_SERIES_CHANGE)
 #error "pine_ta_series_osc.hpp must define one feature macro per series class"
 #endif
 
@@ -256,17 +257,23 @@ std::vector<double> present(const std::vector<double>& s, std::size_t i, std::si
     return out;
 }
 
-double direct_cci(const std::vector<double>& s, std::size_t i, std::size_t n) {
+// The mean of the last `n` non-na values, and the deviation from it over the
+// last `n` bars, na while one of these has no value.
+// expectation corrected: the deviation of the last `n` non-na values -> of the
+// last `n` bars (measured on TradingView with owned scripts, 2026-12-22).
+double direct_cci(const std::vector<double>& s, std::size_t i, std::size_t n,
+                  double previous = NA) {
     const std::vector<double> window = present(s, i, n);
     if (window.empty()) return NA;
     double sum = 0.0;
     for (double value : window) sum += value;
     const double mean = sum / static_cast<double>(n);
     double md_sum = 0.0;
-    for (double value : window) md_sum += std::abs(value - mean);
+    for (std::size_t j = i + 1 - n; j <= i; ++j) md_sum += std::abs(s[j] - mean);
     const double mean_dev = md_sum / static_cast<double>(n);
     // Zero up to rounding: at most 1e-10 from zero, the comparison band.
-    if (pineforge::float_band_eq(mean_dev, 0.0)) return 0.0;
+    // expectation corrected: 0 -> the answer before it, as on TradingView; 0 where it had none.
+    if (pineforge::float_band_eq(mean_dev, 0.0)) return std::isnan(previous) ? 0.0 : previous;
     return (s[i] - mean) / (0.015 * mean_dev);
 }
 
@@ -432,7 +439,7 @@ struct Wpr {
 
 // The fixed-length path of ta.cci is the Pine call's own type. PineCci is
 // ta::CCI (Kernel) except on a window whose mean deviation is zero up to
-// rounding, where it answers 0.
+// rounding, where it repeats its last answer, or gives 0 where it had none.
 struct Cci {
     static constexpr const char* name = "cci";
     static constexpr bool truth = false;
@@ -486,6 +493,29 @@ struct Mom {
     using Fixed = ta::Mom;
     static double series(Series& s, const Tapes& t, std::size_t i, double n, bool again) {
         return again ? s.recompute(t.source[i], n) : s.compute(t.source[i], n);
+    }
+    static double fixed(Fixed& f, const Tapes& t, std::size_t i) { return f.compute(t.source[i]); }
+    static double direct(const Tapes& t, std::size_t i, std::size_t n) {
+        return direct_mom(t.source, i, n);
+    }
+};
+
+// ta::Change takes its length with every call.
+struct FixedChange {
+    explicit FixedChange(int n) : length(n), change(n) {}
+    double compute(double source) { return change.compute(source, length); }
+    int length;
+    ta::Change change;
+};
+
+struct Change {
+    static constexpr const char* name = "change";
+    static constexpr bool truth = false;
+    using Series = pineforge::source::SeriesChange;
+    using Fixed = FixedChange;
+    static double series(Series& s, const Tapes& t, std::size_t i, double n, bool again) {
+        const int length = static_cast<int>(n);
+        return again ? s.recompute(t.source[i], length) : s.compute(t.source[i], length);
     }
     static double fixed(Fixed& f, const Tapes& t, std::size_t i) { return f.compute(t.source[i]); }
     static double direct(const Tapes& t, std::size_t i, std::size_t n) {
@@ -630,7 +660,7 @@ void held_stoch_on_missing_close() {
         t.low.push_back(4.0 + i - (gap ? 10.0 : 0.0));
     }
     for (int n : {4, 14}) {
-        ta::Stoch fixed(n), ring(n, ta::ExtremeWindow::BarRing);
+        ta::Stoch fixed(n), charted(n);
         pineforge::source::PineFixedStoch wrapped(n);
         pineforge::source::SeriesStoch series;
         for (std::size_t i = 0; i < t.bars(); ++i) {
@@ -655,7 +685,7 @@ void held_stoch_on_missing_close() {
             // Native default also exercises compute/recompute without a chart context.
             read(fixed, "fixed stoch");
             ta::BarContextScope chart(i, 0);
-            read(ring, "bar ring stoch");
+            read(charted, "fixed stoch on the chart");
             read(wrapped, "fixed Pine stoch");
             read(series, "series stoch", n);
         }
@@ -673,7 +703,7 @@ void held_stoch_right_after_first_k() {
             t.high.push_back(20.0 + i);
             t.low.push_back(4.0 + i);
         }
-        ta::Stoch fixed(n), ring(n, ta::ExtremeWindow::BarRing);
+        ta::Stoch fixed(n), charted(n);
         pineforge::source::PineFixedStoch wrapped(n);
         pineforge::source::SeriesStoch series;
         const char* row = "missing close after the first k";
@@ -682,7 +712,7 @@ void held_stoch_right_after_first_k() {
             const double src = t.source[i], high = t.high[i], low = t.low[i];
             check("fixed stoch", row, i, n, fixed.compute(src, high, low), expected);
             ta::BarContextScope chart(i, 0);
-            check("bar ring stoch", row, i, n, ring.compute(src, high, low), expected);
+            check("fixed stoch on the chart", row, i, n, charted.compute(src, high, low), expected);
             check("fixed Pine stoch", row, i, n, wrapped.compute(src, high, low), expected);
             check("series stoch", row, i, n, series.compute(src, high, low, n), expected);
         }
@@ -693,7 +723,7 @@ void stoch_gap_rows() {
     struct Bar { double source, high, low; int length; double expected; };
     const auto fixed = [](std::initializer_list<Bar> bars) {
         const int n = bars.begin()->length;
-        ta::Stoch stoch(n, ta::ExtremeWindow::CallWindow);
+        ta::Stoch stoch(n);
         std::size_t i = 0;
         for (const auto& b : bars)
             check("stoch", "fixed present highs and lows", i++, n,
@@ -750,23 +780,19 @@ void stoch_bounds_after_gap() {
                      {4, 6, 2, 6, NA, NA, 8}, {}};
     constexpr int length = 2;
     ta::Stoch fixed(length);
-    ta::Stoch calls(length, ta::ExtremeWindow::CallWindow);
     pineforge::source::SeriesStoch series;
-    StochReference fixed_ref, calls_ref, series_ref;
+    StochReference fixed_ref, series_ref;
     for (std::size_t i = 0; i < bars.bars(); ++i) {
         const double src = bars.source[i], high = bars.high[i], low = bars.low[i];
         const double expected = direct_stoch(bars, i, length);
         const double fixed_k = fixed.compute(src, high, low);
-        const double call_k = calls.compute(src, high, low);
         const double series_k = series.compute(src, high, low, length);
         if (i == 4) {
             // An all-na bar holds the previous reading, as TradingView prints it.
             check("fixed stoch", "all inputs missing", i, length, fixed_k, 30.0);
-            check("call window stoch", "all inputs missing", i, length, call_k, 30.0);
             check("series stoch", "all inputs missing", i, length, series_k, 30.0);
         } else {
             compare_row<Stoch>(fixed_ref, bars, "fixed bounds after a gap", i, length, fixed_k, expected);
-            compare_row<Stoch>(calls_ref, bars, "call bounds after a gap", i, length, call_k, expected);
             compare_row<Stoch>(series_ref, bars, "series bounds after a gap", i, length, series_k, expected);
         }
     }
@@ -894,10 +920,13 @@ void changing_length(const Tapes& t, const char* target = "changing") {
     std::size_t omitted = 0;
     typename F::Series series;
     StochReference reference;
+    [[maybe_unused]] double last_cci = NA;
     for (std::size_t i = 0; i < t.bars(); ++i) {
         const double length = kChangingLengths[i];
         const auto n = static_cast<std::size_t>(length);
-        const double expected = F::direct(t, i, n);
+        double expected = F::direct(t, i, n);
+        if constexpr (std::is_same_v<F, Cci>)
+            expected = last_cci = direct_cci(t.source, i, n, last_cci);
         if (!std::isnan(expected)) ++values;
         if (expected == 1.0) ++ones;
         const double actual = F::series(series, t, i, length, false);
@@ -1166,6 +1195,28 @@ void shared_behaviour(const Tapes& with_na, const Tapes& generated) {
 
 }  // namespace
 
+// ta.change counts its length from zero, so it has none of the refusals of the
+// others: a zero reads the bar itself, a missing one or one below zero answers
+// na, and the source of such a call is kept for the calls behind it.
+void change_counts_from_zero() {
+    const double closes[] = {10, 12, 11, 15, 14, 18, 13, 17, 20, 16, 22, 19, 25, 21, 24, 28, 23, 27};
+    const double moves[] = {0, 2, 1, 0, -1, 3, 0, 4, 7, 0, 6, 3, 0, -4, -1, 0, -5, -1};
+    pineforge::source::SeriesChange by_bar;
+    for (std::size_t i = 0; i < 18; ++i) {
+        const int length = static_cast<int>(i % 3);
+        // A bar that is worked out twice reads the same bars back.
+        by_bar.compute(closes[i] + 1.0, length);
+        check("change", "from-zero", i, length, by_bar.recompute(closes[i], length), moves[i]);
+    }
+    const int missing = na<int>();
+    const int lengths[] = {1, missing, -1, 3, 1};
+    const double sources[] = {5, 7, 8, 11, 12};
+    const double answers[] = {NA, NA, NA, 6, 1};
+    pineforge::source::SeriesChange kept;
+    for (std::size_t i = 0; i < 5; ++i)
+        check("change", "missing-length", i, lengths[i], kept.compute(sources[i], lengths[i]), answers[i]);
+}
+
 int main() {
     const Tapes with_na = na_tape();
     const Tapes clean_extremes = clean_extremes_tape();
@@ -1204,8 +1255,11 @@ int main() {
     // both classes. The tape whose
     // first flow is 0 has the two first values of 100; its three longer
     // lengths have an na first value, as ta::MFI has. The flat tape has
-    // twelve windows of three values of 0.1 (length 3: bars 2 to 7, 11, 13
-    // to 15, 22 and 23).
+    // ten windows of three values of 0.1 (length 3: bars 2 to 7, 11, 15, 22
+    // and 23).
+    // expectation corrected: 12 -> 10, because bars 13 and 14 have the na of
+    // bar 12 among their last three (measured on TradingView with owned
+    // scripts, 2026-12-22).
     // expectation corrected: 5 -> 4, because only lengths 1, 2, 3 and 5
     // fill before the first gap. Check the delayed length-8 row directly.
     pine_type_rows<Mfi>(with_na, "na-tape", 4);
@@ -1214,7 +1268,7 @@ int main() {
         check("mfi", "eighth present flow", i, 8, Mfi::series(eight, with_na, i, 8, false),
               Mfi::direct(with_na, i, 8));
     pine_type_rows<Mfi>(zero_first_flow, "zero-first-flow", 2);
-    pine_type_rows<Cci>(flat_window, "flat-window", 12);
+    pine_type_rows<Cci>(flat_window, "flat-window", 10);
     constant_length<Mfi>(zero_first_flow, "constant-zero-first-flow");
     constant_length<Cci>(flat_window, "constant-flat-window");
 
@@ -1235,6 +1289,10 @@ int main() {
     changing_length<Falling>(with_na);
     moves_across_gaps<Rising>(1);
     moves_across_gaps<Falling>(-1);
+
+    constant_length<Change>(with_na);
+    changing_length<Change>(with_na);
+    change_counts_from_zero();
 
     shared_behaviour<Stoch>(with_na, generated);
     shared_behaviour<Wpr>(with_na, generated);

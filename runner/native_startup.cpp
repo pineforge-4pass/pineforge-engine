@@ -2,8 +2,10 @@
 #include "native_startup.hpp"
 #include "capabilities.hpp"
 #include "transport.hpp"
+#include "../src/timezone.hpp"
 
 #include <pineforge/bar.hpp>
+#include <pineforge/engine.hpp>
 #include <pineforge/market_driver.hpp>
 #include <pineforge/native_calendar.hpp>
 #include "../src/native_calendar_memo.hpp"
@@ -126,88 +128,6 @@ std::optional<std::string> read_resource_bytes(const std::string& path) {
         return std::nullopt;
     bytes.resize(off);
     return bytes;
-}
-
-bool posix_has_dst(std::string_view definition) {
-    std::size_t position = 0;
-    if (!definition.empty() && definition.front() == '<') {
-        position = definition.find('>');
-        if (position == std::string_view::npos)
-            throw std::runtime_error("chart timezone rules cannot be inspected");
-        ++position;
-    } else {
-        while (position < definition.size() &&
-               ((definition[position] >= 'A' && definition[position] <= 'Z') ||
-                (definition[position] >= 'a' && definition[position] <= 'z')))
-            ++position;
-    }
-    while (position < definition.size() &&
-           (definition[position] == '+' || definition[position] == '-' || definition[position] == ':' ||
-            (definition[position] >= '0' && definition[position] <= '9')))
-        ++position;
-    return position < definition.size();
-}
-
-bool tzfile_has_dst(const std::string& bytes, std::int64_t first_timestamp) {
-    const auto unsigned_value = [&](std::size_t offset, std::size_t width) {
-        if (offset > bytes.size() || width > bytes.size() - offset)
-            throw std::runtime_error("chart timezone rules cannot be inspected");
-        std::uint64_t value = 0;
-        for (std::size_t index = 0; index < width; ++index)
-            value = (value << 8) | static_cast<unsigned char>(bytes[offset + index]);
-        return value;
-    };
-    const auto block_size = [&](std::size_t header, std::size_t width) {
-        if (header > bytes.size() || bytes.size() - header < 44 || bytes.compare(header, 4, "TZif"))
-            throw std::runtime_error("chart timezone rules cannot be inspected");
-        return unsigned_value(header + 36, 4) * 6 + unsigned_value(header + 40, 4) +
-            unsigned_value(header + 32, 4) * (width + 1) +
-            unsigned_value(header + 28, 4) * (width + 4) +
-            unsigned_value(header + 24, 4) + unsigned_value(header + 20, 4);
-    };
-    std::size_t header = 0, width = 4;
-    auto length = block_size(header, width);
-    if (length > bytes.size() - 44)
-        throw std::runtime_error("chart timezone rules cannot be inspected");
-    if (bytes[4] != '\0') {
-        if (bytes[4] != '2' && bytes[4] != '3' && bytes[4] != '4')
-            throw std::runtime_error("chart timezone rules cannot be inspected");
-        header = 44 + static_cast<std::size_t>(length);
-        width = 8;
-        length = block_size(header, width);
-    }
-    if (length > bytes.size() - header - 44)
-        throw std::runtime_error("chart timezone rules cannot be inspected");
-    const auto count = unsigned_value(header + 32, 4);
-    const auto types = unsigned_value(header + 36, 4);
-    const auto data = header + 44;
-    const auto type_data = data + count * (width + 1);
-    if (!types || types > 256)
-        throw std::runtime_error("chart timezone rules cannot be inspected");
-    const auto daylight = [&](std::uint64_t index) {
-        if (index >= types)
-            throw std::runtime_error("chart timezone rules cannot be inspected");
-        return unsigned_value(type_data + index * 6 + 4, 1) != 0;
-    };
-    bool previous = daylight(0);
-    for (std::uint64_t index = 0; index < count; ++index) {
-        auto raw = unsigned_value(data + index * width, width);
-        if (width == 4 && (raw & 0x80000000ULL)) raw |= 0xffffffff00000000ULL;
-        const auto timestamp = raw <= static_cast<std::uint64_t>(INT64_MAX)
-            ? static_cast<std::int64_t>(raw) : -static_cast<std::int64_t>(~raw) - 1;
-        const bool next = daylight(unsigned_value(data + count * width + index, 1));
-        if (timestamp >= first_timestamp / 1000 && previous != next)
-            return true;
-        previous = next;
-    }
-    const auto footer = data + static_cast<std::size_t>(length);
-    if (width == 8 && footer < bytes.size() && bytes[footer] == '\n') {
-        const auto end = bytes.find('\n', footer + 1);
-        if (end == std::string::npos)
-            throw std::runtime_error("chart timezone rules cannot be inspected");
-        return posix_has_dst(std::string_view(bytes).substr(footer + 1, end - footer - 1));
-    }
-    return false;
 }
 
 const char* timezone_kind_name(pineforge::native_calendar::TimezoneSourceKind kind) {
@@ -435,13 +355,19 @@ pineforge::NativeRunSpec native_run_spec(const NativeConfigValues& native) {
         spec.initial_margin_fraction = native.initial_margin_fraction;
     if (native.optional_mask & 8u)
         spec.max_open_lots = native.max_open_lots;
+    // Without a native configuration these are the clocks of a script's chart.
+    spec.restart_periods_each_year = !native.present;
     return spec;
 }
 
+void require_timezone_files(const std::string& timezone, const std::string& chart_timezone) {
+    for (const auto* zone : {&timezone, &chart_timezone})
+        (void)pineforge::native_calendar::timezone_lookup_accepted(*zone);
+}
+
 void validate_native_config(NativeConfigValues& native) {
-    if (!native.input_tf.empty() && native.input_tf.back() == 'M')
-        throw std::runtime_error("native stream refuses monthly input");
     auto spec = native_run_spec(native);
+    require_timezone_files(native.timezone, native.chart_timezone);
     const auto result = pineforge::normalize_native_run_spec(spec);
     if (!result)
         throw std::runtime_error(spec_error(result.error));
@@ -451,8 +377,6 @@ void validate_native_config(NativeConfigValues& native) {
     if (!input || !script)
         throw std::runtime_error("native spec timeframe is invalid");
     const auto stream = pineforge::native_calendar::stream_compatibility(*input, *script);
-    if (stream.pairing == pineforge::native_calendar::TimeframePairing::StreamMonthlyInputRefused)
-        throw std::runtime_error("native stream refuses monthly input");
     switch (stream.pairing) {
     case pineforge::native_calendar::TimeframePairing::Passthrough:
     case pineforge::native_calendar::TimeframePairing::SameUnitMultiple:
@@ -492,20 +416,25 @@ std::string file_sha256(const std::string& path, std::size_t limit) {
 
 namespace {
 
+// A market that publishes no volume: no such column, an empty cell or NaN.
+bool no_volume(std::string_view cell) {
+    return cell.find_first_not_of(" \t") == cell.npos || cell == "NaN" || cell == "nan";
+}
+
 // The rows of a warmup CSV, handed over in pieces of any size. Of the text only
 // a line whose end has not come yet is kept.
 class WarmupRows {
-    bool header_ = false;
+    std::size_t columns_ = 0;  // of the header, which comes first
     std::string begun_;
     std::vector<pf_bar_t> bars_;
 
     void row(std::string_view text) {
         if (!text.empty() && text.back() == '\r')
             text.remove_suffix(1);
-        if (!header_) {
-            if (text != "timestamp,open,high,low,close,volume")
+        if (!columns_) {
+            if (text != "timestamp,open,high,low,close,volume" && text != "timestamp,open,high,low,close")
                 throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
-            header_ = true;
+            columns_ = 1 + static_cast<std::size_t>(std::count(text.begin(), text.end(), ','));
             return;
         }
         if (text.empty())
@@ -521,8 +450,8 @@ class WarmupRows {
                 break;
             begin = end + 1;
         }
-        if (count != cells.size())
-            throw std::runtime_error("warmup requires six CSV columns");
+        if (count != columns_)
+            throw std::runtime_error("warmup requires " + std::to_string(columns_) + " CSV columns");
         auto stamp = parse_json(cells[0]).integer<std::int64_t>();
         pf_bar_t b{};
         b.timestamp = stamp;
@@ -530,8 +459,9 @@ class WarmupRows {
         b.high = parse_json(cells[2]).real();
         b.low = parse_json(cells[3]).real();
         b.close = parse_json(cells[4]).real();
-        b.volume = parse_json(cells[5]).real();
-        if (stamp < 0 || b.low <= 0 || b.high < std::max(b.open, b.close) ||
+        b.volume = no_volume(cells[5]) ? std::numeric_limits<double>::quiet_NaN()
+                                       : parse_json(cells[5]).real();
+        if (b.high < std::max(b.open, b.close) ||
             b.low > std::min(b.open, b.close) || b.high < b.low || b.volume < 0)
             throw std::runtime_error("invalid warmup bar");
         if (!bars_.empty() && stamp <= bars_.back().timestamp)
@@ -566,7 +496,7 @@ public:
     std::vector<pf_bar_t> finish() {
         if (!begun_.empty())
             row(begun_);
-        if (!header_)
+        if (!columns_)
             throw std::runtime_error("empty warmup");
         if (bars_.empty())
             throw std::runtime_error("warmup requires at least one bar");
@@ -575,14 +505,14 @@ public:
 };
 
 // No more rows than this can follow the header. The shortest row that is
-// accepted, 0,1,1,1,1,0 and its line end, has 12 bytes.
+// accepted, 0,1,1,1,1 and its line end, has 10 bytes.
 std::size_t most_rows(const std::string& path, std::size_t limit) {
     std::size_t lines = 0, bytes = 0;
     read_pieces(path, limit, [&](std::string_view piece) {
         lines += static_cast<std::size_t>(std::count(piece.begin(), piece.end(), '\n'));
         bytes += piece.size();
     });
-    return std::min(lines, bytes / 12);
+    return std::min(lines, bytes / 10);
 }
 
 }  // namespace
@@ -633,8 +563,6 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     if (!input || !script)
         throw std::runtime_error("native spec timeframe is invalid");
     const auto stream = pineforge::native_calendar::stream_compatibility(*input, *script);
-    if (stream.pairing == pineforge::native_calendar::TimeframePairing::StreamMonthlyInputRefused)
-        throw std::runtime_error("native stream refuses monthly input");
     switch (stream.pairing) {
     case pineforge::native_calendar::TimeframePairing::Passthrough:
     case pineforge::native_calendar::TimeframePairing::SameUnitMultiple:
@@ -649,9 +577,14 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     // engine takes the array the same way.
     static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar) &&
                   offsetof(pf_bar_t, timestamp) == offsetof(pineforge::Bar, timestamp));
+    // The times are judged here. Which prices and volumes a run takes, the
+    // engine says when it begins. Without a native configuration a strategy takes
+    // its feed's labels: a week or a month opens with its first day that trades.
+    auto times = native_run_spec(spec);
+    times.legacy_tolerance = pineforge::NativeFeedTolerance::BatchStructuralBars;
     const auto result = pineforge::preflight_native_inputs(
-        native_run_spec(spec), reinterpret_cast<const pineforge::Bar*>(bars.data()),
-        static_cast<int>(bars.size()), pineforge::NativeInputPolicy::StreamWarmup);
+        times, reinterpret_cast<const pineforge::Bar*>(bars.data()), static_cast<int>(bars.size()),
+        spec.present ? pineforge::NativeInputPolicy::StreamWarmup : pineforge::NativeInputPolicy::FeedWarmup);
     if (result.ok())
         return;
     constexpr auto alignment =
@@ -668,7 +601,9 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         if (result.error == pineforge::NativeInputPreflightError::InSessionGap) {
             const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
             if (!calendar || pineforge::native_calendar::in_session(*calendar, timestamp))
-                throw std::runtime_error("native warmup has an in-session gap");
+                throw std::runtime_error(pineforge::warmup_gap_text(
+                    "native warmup has an in-session gap", times,
+                    bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
         }
         throw std::runtime_error(std::string(alignment) + ". The market is closed at timestamp " +
                                  std::to_string(timestamp) +
@@ -684,123 +619,6 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         throw std::runtime_error("native warmup calendar validation failed");
     default:
         throw std::runtime_error("native warmup preflight refused");
-    }
-}
-
-bool chart_periods_tile(const pineforge::native_calendar::Timeframe& chart,
-                        const pineforge::native_calendar::NativeInterval& last,
-                        const pineforge::native_calendar::NativeInterval& next,
-                        const pineforge::native_calendar::NativeSessionDay& next_day) {
-    using Unit = pineforge::native_calendar::TimeframeUnit;
-    if (!chart.valid() || (chart.unit() != Unit::Day && chart.unit() != Unit::Week))
-        return false;
-    constexpr std::int64_t day_ms = 86400000;
-    const auto period = static_cast<std::int64_t>(chart.count()) *
-                        (chart.unit() == Unit::Week ? 7 * day_ms : day_ms);
-    const auto elapsed = next.eligible_open_ms - last.eligible_open_ms;
-    if (elapsed % period == 0)
-        return true;
-    if (chart.unit() != Unit::Day || chart.count() < 2)
-        return false;
-    // The year's short last period, and nothing else: a closed 1 January, a
-    // period that runs past 1 January, a part of a day and a short period
-    // anywhere else in the year each fail one of these.
-    const auto opening = pineforge::native_calendar::native_civil_date(next_day.ordinal);
-    return opening.month == 1 && opening.day == 1 &&
-           !next_day.spans.empty() &&
-           next.open_ms == next_day.origin_ms &&
-           next.eligible_open_ms == next_day.spans.front().first &&
-           next.open_ms == last.next_period_open_ms &&
-           elapsed > 0 && elapsed < period && elapsed % day_ms == 0;
-}
-
-void require_chart_calendar(const std::string& script_tf, const std::string& timezone,
-                            std::int64_t first_timestamp, const std::string& session,
-                            bool confirmed_chart_bars,
-                            std::optional<std::int64_t> last_warmup_timestamp) {
-    const auto clock = pineforge::native_calendar::parse_timeframe(script_tf);
-    if (!clock)
-        throw std::runtime_error("chart timeframe is invalid");
-    using Unit = pineforge::native_calendar::TimeframeUnit;
-    const bool calendar_chart = clock->unit() == Unit::Day || clock->unit() == Unit::Week;
-    bool calendar_successors = false;
-    if (calendar_chart) {
-        const auto facts = pineforge::native_calendar::timezone_identity_descriptor(timezone);
-        if (!facts || !facts->valid())
-            throw std::runtime_error("chart timezone rules cannot be inspected");
-        using Kind = pineforge::native_calendar::TimezoneSourceKind;
-        bool daylight = facts->kind == Kind::PosixDefaultDst;
-        if (facts->kind == Kind::PosixExplicit)
-            daylight = posix_has_dst(facts->effective_definition);
-        for (const auto& resource : facts->resource_paths) {
-            const auto bytes = read_resource_bytes(resource);
-            if (!bytes)
-                throw std::runtime_error("chart timezone rules cannot be inspected");
-            daylight = daylight || tzfile_has_dst(*bytes, first_timestamp);
-        }
-        if (daylight && (!confirmed_chart_bars || clock->count() != 1))
-            throw std::runtime_error("daily/weekly chart delivery on a daylight-saving calendar is not supported yet; only confirmed count-1 daily/weekly bars are supported. Other counts and tick/clock delivery require a supported intraday chart; keep the configured session and timezone.");
-        calendar_successors = daylight;
-    }
-    if (!calendar_chart && (!confirmed_chart_bars || !clock->is_fixed()))
-        return;
-    const auto calendar = pineforge::native_calendar::parse_session(session, timezone);
-    if (!calendar)
-        throw std::runtime_error("chart session calendar is invalid");
-    constexpr std::int64_t horizon = 1098LL * 86400000;
-    const auto live_start = last_warmup_timestamp.value_or(first_timestamp);
-    if (live_start < first_timestamp || live_start > std::numeric_limits<std::int64_t>::max() - horizon)
-        throw std::runtime_error("chart calendar admission horizon is out of range");
-    const auto last_timestamp = live_start + horizon;
-    const auto period = calendar_successors ? 0 : static_cast<std::int64_t>(clock->count()) *
-                        (clock->unit() == Unit::Second ? 1000 :
-                         clock->unit() == Unit::Day ? 86400000 :
-                         clock->unit() == Unit::Week ? 604800000 : 60000);
-    const auto refuse_tiling = [&] {
-        throw std::runtime_error("chart delivery for a " + script_tf +
-            " chart on this session calendar is not supported yet: its bars do not tile the calendar's trading days. Keep the configured session and timezone, and use a supported chart timeframe (on a daylight-saving calendar, an intraday timeframe that divides 60 minutes).");
-    };
-    std::optional<std::int64_t> previous_origin;
-    std::optional<pineforge::native_calendar::NativeInterval> previous_calendar_interval;
-    pineforge::native_calendar::SessionDayMemo calendar_memo;
-    auto cursor = first_timestamp;
-    while (cursor <= last_timestamp) {
-        const auto day = pineforge::native_calendar::session_day_at(*calendar, cursor, calendar_memo);
-        if (!day || day->next_origin_ms <= cursor)
-            throw std::runtime_error("chart session-day origins cannot be inspected");
-        if (!day->spans.empty()) {
-            if (calendar_chart) {
-                const auto interval = pineforge::native_calendar::interval_containing(
-                    *calendar, *clock, day->spans.front().first, calendar_memo);
-                if (!interval)
-                    throw std::runtime_error("chart calendar intervals cannot be inspected");
-                if (calendar_successors) {
-                    if (interval->last_traded_close_ms <= interval->eligible_open_ms ||
-                        interval->next_input_open_ms <= interval->eligible_open_ms)
-                        throw std::runtime_error("chart calendar intervals cannot be inspected");
-                    // As in confirmed input admission, the calendar supplies
-                    // the next eligible opening, including closed days and
-                    // offset changes. A weekly interval is visited on each
-                    // of its session days before advancing to that successor.
-                    if (previous_calendar_interval &&
-                        interval->eligible_open_ms != previous_calendar_interval->eligible_open_ms &&
-                        interval->eligible_open_ms != previous_calendar_interval->next_input_open_ms)
-                        refuse_tiling();
-                } else if (previous_calendar_interval &&
-                           !chart_periods_tile(*clock, *previous_calendar_interval,
-                                               *interval, *day))
-                    refuse_tiling();
-                previous_calendar_interval = interval;
-            } else {
-                if (previous_origin && (day->origin_ms - *previous_origin) % period != 0)
-                    refuse_tiling();
-                for (const auto& span : day->spans)
-                    if ((span.first - day->origin_ms) % period != 0)
-                        refuse_tiling();
-                previous_origin = day->origin_ms;
-            }
-        }
-        cursor = day->next_origin_ms;
     }
 }
 

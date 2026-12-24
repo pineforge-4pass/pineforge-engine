@@ -1,19 +1,17 @@
 /*
  * test_issue_1371_selected_window_other_chart_timeframes.cpp -- #1371: a
- * selected window on a chart timeframe the selected-window planner does not
- * plan is refused at run begin as window_mode_unsupported with capability
- * selected_window_chart_timeframe and the chart's timeframe, before any bar
- * runs; never as engine_invariant.
+ * selected window runs on the intraday and second chart timeframes "2", "45"
+ * and "1S", and gives the bars and the trade of the run without a window.
  *
- * The 1D and 1W own-bar charts, the "60" control, an off-grid start and a
- * chart time zone that differs from the exchange's are covered by
- * test_n_day_chart_timeframe (selectors 31 and 32). This file covers the
- * issue's other example: intraday and second timeframes outside the planner's
- * intraday tokens ("2", "45", "1S"), which the issue says take the same path.
+ * docs/pages/public-contract.md: a range "works on every chart timeframe", and
+ * "A range over all supplied bars gives the trades of the run without a
+ * range."
+ *
+ * Charts of days, weeks and months are in test_n_day_chart_timeframe
+ * (selectors 8, 12 and 31).
  */
 
 #include <pineforge/engine.hpp>
-#include <pineforge/native_host.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/selected_window.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -59,54 +57,60 @@ void expect(bool ok, const std::string& what) {
     std::printf("FAIL #1371 %s\n", what.c_str());
 }
 
-// Four bars on the timeframe's own grid and a window from the first bar's open
-// to one interval after the last; the input and chart timeframes are equal.
-void refused(const std::string& tf, std::int64_t interval) {
+// Four bars on the timeframe's own grid, first alone and then with a window
+// from the first bar's open to one interval after the last; the input and
+// chart timeframes are equal. The bars open at 50, 51, 52 and 53.
+void runs(const std::string& tf, std::int64_t interval) {
     std::vector<Bar> bars;
+    std::vector<std::int64_t> opens;
     for (int i = 0; i < 4; ++i) {
         const double p = 50.0 + i;
-        bars.push_back({p, p + 1.0, p - 1.0, p, 1.0, base + i * interval});
+        opens.push_back(base + i * interval);
+        bars.push_back({p, p + 1.0, p - 1.0, p, 1.0, opens.back()});
     }
     pf_selected_window_config_v1 window{};
     window.struct_size = sizeof window;
     window.version = 1;
-    window.start_ms = bars.front().timestamp;
-    window.end_ms = bars.back().timestamp + interval;
+    window.start_ms = opens.front();
+    window.end_ms = opens.back() + interval;
 
-    Recorder chart;
-    auto handle = static_cast<pf_strategy_t>(&chart);
-    strategy_set_syminfo_timezone(handle, "UTC");
-    strategy_set_syminfo_session(handle, "24x7");
-    const std::string name = "chart timeframe \"" + tf + "\": ";
-    expect(strategy_set_selected_window_v1(handle, &window) == 0,
-           name + "the window is accepted when it is set");
-    chart.run(bars.data(), static_cast<int>(bars.size()), tf, tf, false, 4,
-              MagnifierDistribution::ENDPOINTS);
+    for (const bool selected : {false, true}) {
+        Recorder chart;
+        auto handle = static_cast<pf_strategy_t>(&chart);
+        strategy_set_syminfo_timezone(handle, "UTC");
+        strategy_set_syminfo_session(handle, "24x7");
+        const std::string name = "chart timeframe \"" + tf + "\" "
+            + (selected ? "with" : "without") + " a window: ";
+        if (selected)
+            expect(strategy_set_selected_window_v1(handle, &window) == 0,
+                   name + "the window is accepted when it is set");
+        chart.run(bars.data(), static_cast<int>(bars.size()), tf, tf, false, 4,
+                  MagnifierDistribution::ENDPOINTS);
 
-    const std::string code = strategy_get_last_error_code(handle);
-    const std::string args = strategy_get_last_error_args(handle);
-    std::printf("#1371 %s code '%s' args '%s' status %d bars run %zu\n", name.c_str(),
-                code.c_str(), args.c_str(), chart.last_run_status(), chart.rows.size());
-    expect(code != "engine_invariant", name + "the refusal is not an engine invariant failure");
-    expect(code == "window_mode_unsupported",
-           name + "the run is refused as window_mode_unsupported, got '" + code + "'");
-    expect(args == "{\"capability\":\"selected_window_chart_timeframe\",\"timeframe\":\"" + tf + "\"}",
-           name + "the refusal names capability selected_window_chart_timeframe and the chart "
-                  "timeframe, got '" + args + "'");
-    expect(chart.last_run_status() != 0, name + "the run reports a failure status");
-    expect(chart.native_state().kind == NativeLifecycleKind::Failed,
-           name + "the run ends in the failed state");
-    expect(chart.rows.empty(), name + "no bar runs before the refusal");
-    expect(chart.closed_trade_count() == 0, name + "no trade closes");
-    expect(chart.report_trade_count() == 0, name + "no trade is reported");
+        // expectation corrected: window_mode_unsupported -> the run, because a
+        // range works on every chart timeframe.
+        const std::string code = strategy_get_last_error_code(handle);
+        expect(code.empty() && chart.last_run_status() == 0,
+               name + "the run succeeds, got '" + code + "'");
+        expect(chart.rows == opens, name + "each bar runs once");
+        // The entry of bar 1 fills at the open of bar 2 and its close at the
+        // open of bar 3.
+        expect(chart.closed_trade_count() == 1, name + "one trade closes");
+        if (chart.closed_trade_count() != 1) continue;
+        const Trade& trade = chart.closed_trade(0);
+        expect(trade.entry_time == opens[2] && trade.entry_price == 52.0,
+               name + "the trade opens on the third bar at 52");
+        expect(trade.exit_time == opens[3] && trade.exit_price == 53.0,
+               name + "the trade closes on the fourth bar at 53");
+    }
 }
 
 }  // namespace
 
 int main() {
-    refused("2", 2 * minute);
-    refused("45", 45 * minute);
-    refused("1S", second);
+    runs("2", 2 * minute);
+    runs("45", 45 * minute);
+    runs("1S", second);
     if (failures) std::printf("#1371: %d check(s) failed\n", failures);
     else std::printf("#1371: all checks passed\n");
     return failures == 0 ? 0 : 1;

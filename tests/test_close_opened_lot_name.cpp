@@ -65,6 +65,14 @@ struct AddBelowOnePercent final : Entries {
     }
 };
 
+struct EnterWhileNoneIsOpen final : Entries {
+    EnterWhileNoneIsOpen() : Entries(3) {}
+    void on_source_bar(const Bar&) override {
+        observe();
+        if (open_trade_size(0) == 0) enter("Long", true);
+    }
+};
+
 bool first_orders() {
     Bar prices[12];
     for (int i = 0; i < 12; ++i) prices[i] = {100, 100, 100, 100, 1, (i + 1) * 60'000};
@@ -85,6 +93,16 @@ bool first_orders() {
         || add.filled != Entries::Orders{{1, "Long"}}) {
         std::cerr << "FAIL expected the first long on bar 0 and its fill on bar 1: "
                   << add.last_error() << '\n';
+        ok = false;
+    }
+
+    // The size is zero until the first lot stands, then no order follows.
+    EnterWhileNoneIsOpen first;
+    first.run(prices, 3, "1", "1");
+    if (!first.last_error().empty() || first.placed != Entries::Orders{{0, "Long"}}
+        || first.filled != Entries::Orders{{1, "Long"}}) {
+        std::cerr << "FAIL expected one long, asked for on bar 0 while no trade was open: "
+                  << first.last_error() << '\n';
         ok = false;
     }
     return ok;

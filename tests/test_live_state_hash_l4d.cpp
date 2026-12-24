@@ -78,17 +78,13 @@ public:
         namespace cap = compat::pine;
         auto& policy = adapter_.cap;
         const auto config_hash = [&](cap::CapConfiguration config) {
-            policy.restore_replay_configuration(cap::CapAttachment::LegacySource, config, 0);
+            policy.restore_replay_configuration(config);
             return broker_state_hash();
         };
-        const auto base = config_hash({9, false, false, false});
-        CHECK(config_hash({8, false, false, false}) != base);
-        CHECK(config_hash({9, true, false, false}) != base);
-        CHECK(config_hash({9, false, true, false}) != base);
-        CHECK(config_hash({9, false, false, true}) != base);
-        policy.restore_replay_configuration(cap::CapAttachment::None, {9}, 0);
-        CHECK(broker_state_hash() != base);
-        policy.attach();
+        const auto base = config_hash({9});
+        CHECK(config_hash({8}) != base);
+        CHECK(config_hash({0}) != base);
+        CHECK(config_hash({9}) == base);
         policy.reset_run();
         const auto empty = broker_state_hash();
         // Seed the retained receipts on this test host only, after dispatch.
@@ -139,7 +135,6 @@ public:
         };
         CHECK(position_side_ == PositionSide::LONG);
         vary(position_side_, PositionSide::SHORT, "position side");
-        vary(fold_exit_trail_peak_, 123.0, "exit excursion peak");
         vary(account_currency_fx_broker_epoch_initialized_,
              !account_currency_fx_broker_epoch_initialized_, "broker FX clock");
 #define VARY(field) vary(field, field + 1, #field)

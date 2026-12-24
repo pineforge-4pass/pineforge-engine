@@ -172,6 +172,7 @@ using FixedStep = std::function<Values(int bar, double source, bool again)>;
 
 struct Subject {
     const char* name = "";
+    int shortest = 1;  // the shortest length that has a value
     // The fixed-length class sums its window on every call, so an object of
     // one length run over the whole tape equals the series answer bit for bit.
     bool sums_each_call = false;
@@ -196,14 +197,19 @@ Subject wma_subject(const Tape& tape) {
             return Values{again ? fixed->recompute(source) : fixed->compute(source)};
         });
     };
+    // The weights go over the last `length` bars, from the `length`-th source
+    // on. A bar without a source shows the one before it.
+    // expectation corrected: the last `length` sources -> the last `length`
+    // bars (measured on TradingView with owned scripts, 2026-12-22).
     subject.direct = [&tape](int bar, int length) {
-        if (std::isnan(tape.source[static_cast<std::size_t>(bar)])) return Values{na<double>()};
-        const std::vector<double> window = last_present(tape.source, bar, length);
-        if (window.empty()) return Values{na<double>()};
+        if (std::isnan(tape.source[static_cast<std::size_t>(bar)]) ||
+            last_present(tape.source, bar, length).empty())
+            return Values{na<double>()};
         double weighted = 0.0;
         double weights = 0.0;
         for (int i = 0; i < length; ++i) {
-            weighted += window[static_cast<std::size_t>(i)] * (i + 1);
+            const int shown = bar - length + 1 + i;
+            weighted += last_present(tape.source, shown, 1).front() * (i + 1);
             weights += i + 1;
         }
         return Values{weighted / weights};
@@ -303,6 +309,7 @@ Subject linreg_subject(const Tape& tape) {
     static constexpr double offset = 1.0;
     Subject subject;
     subject.name = "ta.linreg";
+    subject.shortest = 2;
     subject.sums_each_call = true;
     subject.series = [] {
         auto site = std::make_shared<SeriesLinreg>();
@@ -334,7 +341,9 @@ Subject linreg_subject(const Tape& tape) {
             sxy += (i - mean_x) * (window[static_cast<std::size_t>(i)] - mean_y);
             sxx += (i - mean_x) * (i - mean_x);
         }
-        if (sxx == 0.0) return Values{mean_y};
+        // expectation corrected: source -> na, because one point does not
+        // determine a slope (recorded on TradingView).
+        if (sxx == 0.0) return Values{na<double>()};
         const double slope = sxy / sxx;
         const double intercept = mean_y - slope * mean_x;
         return Values{intercept + slope * (length - 1 - offset)};
@@ -445,7 +454,12 @@ void constant_length(const Subject& subject, const Tape& tape) {
             const Values expected = fixed(bar, source, again);
             present += same_bits(subject.name, bar, got, expected);
         }
-        require_compared(subject.name, "constant length", present, 4);
+        // expectation corrected: 4 values -> none for ta.linreg of length 1,
+        // because one point does not determine a slope (recorded on TradingView).
+        if (length < subject.shortest)
+            require(present == 0, "a length too short for a value has one");
+        else
+            require_compared(subject.name, "constant length", present, 4);
     }
 }
 
@@ -705,8 +719,8 @@ void refused_call_records_nothing() {
     close_to("ta.wma after a refused call, value", 1, Values{got}, Values{38.0 / 3.0});
 }
 
-// Under a lookback limit of 4 an object keeps five samples; lengths up to 5
-// read no further back, so it answers what an object without a limit does.
+// Under a lookback limit of 4 an object keeps at least five samples; lengths up
+// to 5 read no further back, so it answers what an object without a limit does.
 void limited_history(const Tape& tape) {
     SeriesWma open_wma;
     SeriesAlma open_alma;

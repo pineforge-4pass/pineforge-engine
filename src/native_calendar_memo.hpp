@@ -194,6 +194,12 @@ inline bool splits_overnight(const SessionCalendar& hours) {
     return masks_window_opens(hours) && extends_past_midnight(hours);
 }
 
+// The window that opens the first day part: the earliest one that starts after
+// midnight and behind a break. All that trades before it in the session day is
+// the night, in one part or in several, over midnight or not. It belongs to the
+// trading date of that day part, however many parts follow. Null without a night.
+const SessionWindow* first_day_part(const SessionCalendar& hours);
+
 // The interval `by` ms further on, for a bar with the same shape.
 inline NativeInterval interval_moved(const NativeInterval& bar, std::int64_t by) noexcept {
     return {bar.open_ms + by, bar.eligible_open_ms + by, bar.last_traded_close_ms + by,
@@ -245,12 +251,6 @@ public:
     // Forget every resolved day. Call it whenever the calendar this memo
     // serves is rebuilt.
     void reset() noexcept;
-
-    // Where its intervals of several weeks or months are counted from. A memo
-    // that has just been made or reset counts as its memo-free namesakes do.
-    // Another count holds up to the next reset() and drops the intervals kept.
-    void count_weeks(const SessionCalendar& calendar, internal::WeekCount count);
-    internal::WeekCount week_count() const noexcept;
 
     // The memo's state for `calendar`, created on first use; a calendar at
     // another address than the last one's resets it first.
@@ -308,7 +308,7 @@ std::optional<NativeInterval> interval_containing(const SessionCalendar& calenda
                                                   internal::WeekCount weeks);
 
 // Value for value what interval_containing(calendar, script_tf, input_tf, ms)
-// answers with the memo's count of weeks.
+// answers.
 std::optional<NativeInterval> interval_containing(const SessionCalendar& calendar,
                                                   const Timeframe& script_tf,
                                                   const Timeframe& input_tf,
@@ -340,11 +340,13 @@ std::optional<IntervalStretch> interval_stretch(const SessionCalendar& calendar,
                                                 SessionDayMemo& memo);
 
 // A period opening at T is whole. If T cuts a period, every input
-// contributing to it belongs to the cut, including those after T.
+// contributing to it belongs to the cut, including those after T. A period
+// whose trading has ended by T is not cut: only inputs from T on are left out.
 inline bool in_partial_start_period(const std::optional<NativeInterval>& period,
                                     std::int64_t start_ms, std::int64_t stamp) noexcept {
-    return period && period->open_ms < start_ms
-        && period->open_ms <= stamp && stamp < period->next_period_open_ms;
+    if (!period || period->open_ms >= start_ms) return false;
+    const bool cut = start_ms < period->last_traded_close_ms;
+    return (cut ? period->open_ms : start_ms) <= stamp && stamp < period->next_period_open_ms;
 }
 
 // A smaller bar belongs to the interval holding its last traded instant.
@@ -381,10 +383,76 @@ inline int64_t lower_cut(const SessionCalendar& calendar, const Timeframe& paren
     return owner && owner->open_ms >= boundary ? cell->eligible_open_ms : boundary;
 }
 
+// The period holding T, bounded by the stamps of its inputs, for
+// in_partial_start_period. None where its chart bar shows a time from T on
+// (`opens`): that bar is whole. A crossing bar goes with its new owner. An input
+// that is a chart bar of its own contributes to no other, so from T on it is whole.
+inline std::optional<NativeInterval> start_period_inputs(
+        std::optional<NativeInterval> period, int64_t opens, const SessionCalendar& calendar,
+        const Timeframe& chart, const Timeframe& input, bool own_bars,
+        int64_t start_ms, SessionDayMemo& memo) {
+    if (!period || opens >= start_ms) return std::nullopt;
+    period->next_period_open_ms = own_bars ? start_ms
+        : lower_cut(calendar, chart, input, period->next_period_open_ms, memo);
+    period->open_ms = lower_cut(calendar, chart, input, period->open_ms, memo);
+    return period;
+}
+
 // Value for value what session_day_at(calendar, ms) answers.
 std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
                                                int64_t ms,
                                                SessionDayMemo& memo);
+
+// Whether trading in a chart bar ends with `input`, the last one it gets.
+// `print` is the time of an input that is the bar's only one.
+inline bool trading_ends_with(const SessionCalendar& calendar, const NativeInterval& script,
+                              const NativeInterval& input, std::optional<int64_t> print,
+                              SessionDayMemo& memo) {
+    // A nominally unfinished bucket can be complete at the calendar's final
+    // traded input. Its last contributor reaches the script interval's
+    // last-traded close; a feed that merely stops mid-interval does not.
+    if (script.last_traded_close_ms > script.eligible_open_ms)
+        return input.last_traded_close_ms >= script.last_traded_close_ms;
+
+    // A closing print can open a bucket with no traded time. Only the
+    // print at the final span end qualifies, not a break or a later label.
+    if (script.last_traded_close_ms != script.eligible_open_ms || print != script.open_ms) return false;
+    const auto day = session_day_at(calendar, script.open_ms, memo);
+    return day && day->holds(script.open_ms) && !day->spans.empty()
+        && day->spans.back().second == script.open_ms;
+}
+
+// The slot of a run's last row, ended where that row ends (internal::row_end), for the questions
+// above and below. A row that doesn't open with its slot reaches behind it, and the trading of a
+// longer bar can be over with it.
+inline NativeInterval ended_with_row(NativeInterval slot, int64_t stamp, const Timeframe& tf,
+                                     const SessionCalendar& calendar, const SymInfo* symbol) {
+    // The slot can open before it trades. A row has either time.
+    const SessionPeriod cell{stamp == slot.eligible_open_ms ? stamp : slot.open_ms, slot.last_traded_close_ms};
+    const internal::TradingCalendarScope dates(nullptr, nullptr, symbol);
+    slot.last_traded_close_ms = internal::row_end(stamp, cell, tf, calendar.timezone(), calendar.literal());
+    slot.next_period_open_ms = std::max(slot.next_period_open_ms, slot.last_traded_close_ms);
+    return slot;
+}
+
+// Whether the market's own days leave no trading in a chart bar behind `input`,
+// the last one it gets. Asked while a TradingCalendarScope of those days is in
+// force; `dates` is its list of all trading days.
+inline bool ends_by_listed_days(const SessionDates& dates, const std::string& tz,
+                                const std::string& session, const std::string& chart_tf,
+                                const NativeInterval& bar, const NativeInterval& input) {
+    const auto traded_until = input.last_traded_close_ms;
+    // The list must extend past the input: running out of dates does not
+    // show that the rest of the bar was closed.
+    const auto next = std::upper_bound(dates.begin(), dates.end(), traded_until,
+        [](std::int64_t at, const auto& day) { return at < day.second; });
+    if (next != dates.end() && next->first >= bar.next_period_open_ms) return true;
+    auto close = internal::TradingPeriod::dated_close(
+        input.open_ms, bar.next_period_open_ms, tz, session);
+    if (!close)
+        close = internal::TradingCalendarScope::listed_close(input.open_ms, chart_tf, tz, session);
+    return close && traded_until >= *close;
+}
 
 // Value for value what session_day_ordinal(calendar, ms) answers.
 std::optional<int64_t> session_day_ordinal(const SessionCalendar& calendar, int64_t ms,
@@ -414,6 +482,22 @@ inline constexpr int64_t kNothingSaid = std::numeric_limits<int64_t>::min();
 int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
                             int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo,
                             int64_t quiet = kNothingSaid);
+// The same as trading_ends_with above, by the hours and by the days that `symbol`
+// lists: a day off, or a date with hours of its own.
+bool trading_ends_with(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& script,
+                       const NativeInterval& input, std::optional<int64_t> print, SessionDayMemo& memo);
+
+// Whether smaller bars make chart bars of several days. The first days of such a
+// bar can be without trading.
+inline bool joins_days(const Timeframe& input, const Timeframe& chart) {
+    return chart.is_calendar() && (chart.unit() != TimeframeUnit::Day || chart.count() > 1)
+        && compatibility(input, chart).pairing != TimeframePairing::Passthrough;
+}
+// The time that such a bar shows: the opening of its first day that trades, by the
+// hours and by the days that `symbol` lists, or null. `first` is the time of its
+// first input. Where that one comes before such a day, the calendar's opening stays.
+int64_t first_day_open(const SessionCalendar& calendar, const SymInfo* symbol,
+                       const NativeInterval& bar, int64_t first);
 
 // Whether `calendar`'s zone is UTC, as the memo decided once for it and the
 // memo-free calendar decides at every resolution. A UTC calendar is integer
@@ -466,11 +550,25 @@ ClippedDayEdges clipped_day_edges(const SessionCalendar& calendar, const Timefra
 bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
                         int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid);
 
-// The whole question a stream asks its calendar, in its warmup and for a
-// runner alike: is `next` the calendar's own next open after the slot at
-// `previous`, or due on any day?
+// The whole question a stream asks its calendar, in its warmup, for each live
+// bar and for a runner alike: is `next` the calendar's own next open after the
+// slot at `previous`, or due on any day? A slot that opens before it trades has
+// two labels, and `next` can be either. The next bar of days, weeks or months
+// lies in the next period that has a trading day, and opens with one of its days.
+// Behind a month whose label opens no day the next one can have any label. Days
+// and weeks with such labels have a grid of fixed steps: the answer is no.
 bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                          int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid);
+
+// Whether a trading day opens at `ms`, by the hours or as the run lists it. A feed
+// labels the bar of that day so, and the bar of a longer period whose days before
+// it had no trading.
+bool opens_a_day(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms, SessionDayMemo& memo);
+
+// The slot of a feed's bar labelled `ms`. For days, weeks and months a label that
+// opens no day belongs to the first trading after it.
+std::optional<NativeInterval> labelled_period(const SessionCalendar& calendar, const Timeframe& tf, int64_t ms,
+                                              SessionDayMemo& memo);
 
 // No bar came at `ms`, between those at `previous` and `at`. Up to when none is
 // due, or nothing when one is missing. The calendar has the hours of `symbol`,
@@ -487,7 +585,20 @@ std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInf
 
 // The refusal of a gap: its `words`, then when the first `missing` bar opens by the
 // clock of the exchange, and the fields of a run that list a day off or a short day.
-std::string gap_text(const char* words, const SessionCalendar& calendar, std::optional<int64_t> missing);
+// Where the hours end within that bar, it also says how to write them if trading ends
+// with the bar before. Only a `live` run can be told that the market was closed.
+std::string gap_text(const char* words, const SessionCalendar& calendar, const Timeframe& tf,
+                     std::optional<int64_t> missing, SessionDayMemo& memo, bool live = true);
 
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar
+
+namespace pineforge {
+inline namespace native_run_spec_v4 { struct NativeRunSpec; }
+inline namespace native_driver_v5 {
+
+// The text of a gap in the warmup of a run, between its bars at `previous` and `next`.
+std::string warmup_gap_text(const char* words, const NativeRunSpec& spec, int64_t previous, int64_t next);
+
+}  // inline namespace native_driver_v5
+}  // namespace pineforge

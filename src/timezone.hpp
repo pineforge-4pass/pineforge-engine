@@ -124,6 +124,8 @@ public:
     static std::uint64_t calendar_generation() noexcept;
     static void forget_calendars() noexcept;
 #ifndef NDEBUG
+    // Bars that a time frame took with all the questions about their end.
+    static thread_local std::uint64_t full_steps_for_test;
     static thread_local std::uint64_t calendar_lookups_for_test;
     // Time frames read from their text, and searches through a list of days.
     static thread_local std::uint64_t timeframes_read_for_test, days_searched_for_test;

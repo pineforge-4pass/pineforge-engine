@@ -627,7 +627,7 @@ void NativeOrderLink::cancellation_targets(Ticket incarnation, om::storage::Inde
     for (const auto& cover : machine_.cover()) {
         if (cover.legs.size() <= 1 || !has_leg(cover, incarnation)) continue;
         auto next = cover;
-        next.legs = om::storage::Slice<om::Leg>(machine_.order_pool());
+        next.legs = {};
         for (const auto& leg : cover.legs)
             if (leg.client_terms != incarnation) next.legs.push_back(leg);
         reserve(std::move(next));
@@ -778,9 +778,8 @@ void NativeOrderLink::protect(const Live& live, om::Instruction terms, Ticket pr
             }
         }
     }
-    // The machine copies the normalized leg into the order pool at admission.
-    om::Cover next{std::move(terms), scope, wish(live),
-                   om::storage::Slice<om::Leg>(machine_.match_pool())};
+    // The machine normalizes the leg at admission.
+    om::Cover next{std::move(terms), scope, wish(live), {}};
     if (covers_opening(r)) {
         if (previous) cancel(previous, next.terms.group, withdrawn);
         leg.client_terms = live.handle().incarnation;
@@ -1249,7 +1248,7 @@ auto NativeOrderLink::receiver(Activations& due, const Receive& receive, std::op
         quote.fill.steps = order.steps;
         quote.fill.margin = order.margin;
         // Keep sibling handles before the fill can retire the whole opening.
-        om::storage::Slice<om::Leg> legs;
+        om::storage::Held<om::Leg> legs;
         if (recipient && order.close && order.team) {
             for (const auto& lot : machine_.lots()) {
                 for (const auto& exit : lot.exits) {
@@ -1293,8 +1292,7 @@ auto NativeOrderLink::receiver(Activations& due, const Receive& receive, std::op
                         exit.number = machine_.reserve_ticket();
                         exit.sender = quote.incarnation;
                         exit.plan = std::min(left, std::abs(lot.steps));
-                        exit.legs = om::storage::Slice<om::Leg>(machine_.order_pool());
-                        exit.legs.push_back({price.kind, price.level});
+                        exit.legs = {om::Leg{price.kind, price.level}};
                     };
                     machine_.retire_price(order.terms.key, std::cref(retain));
                 }

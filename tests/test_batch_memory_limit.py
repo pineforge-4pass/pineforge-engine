@@ -63,7 +63,6 @@ def run_paths(module, work, spill):
         spill + ["--report-replay"],
         spill + ["--report-sink", work / "report.sink"],
         spill + ["--metrics-only=auto"],
-        spill + ["--metrics-only=legacy"],
         ["--profile", "jailed"],
         spill + ["--report-policy", "selected-window/v1", "--request-feed-inventory", inventory,
                  "--window-start-ms", str(START), "--fed-start-ms", str(START),

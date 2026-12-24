@@ -7,7 +7,7 @@ import tempfile
 # The chart period on which a live run takes the library, by docs/strategy-capabilities.md,
 # "Confirmed-bar extension": every request.security of the chart's own symbol whose period isn't
 # below the chart's, with any expression, any gaps and any number of them, on closed bars, and a
-# varip on every chart period.
+# varip on every chart period, both in every market.
 TAKEN = {"refused_clock_5D": "1", "refused_clock_7": "1", "refused_clock_M": "1", "refused_clock_W": "1",
          "refused_expression": "1", "refused_gaps": "1", "refused_two_requests": "1",
          "varip": "5", "htf60_close": "60"}
@@ -28,7 +28,8 @@ def main():
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         warmup = root / "warmup.csv"
-        warmup.write_text("timestamp,open,high,low,close,volume\n1577836800000,100,101,99,100,10\n")
+        # One bar at 10:00 UTC on a Thursday, when each market below is open.
+        warmup.write_text("timestamp,open,high,low,close,volume\n1577959200000,100,101,99,100,10\n")
         feed = root / "feed.jsonl"
         feed.write_text("")
         for index, argument in enumerate(libraries):
@@ -46,7 +47,7 @@ def main():
             refused = name.startswith("refused_") and not taken
             contexts = [("bars", "1", [])] if refused else [("ticks", "1", [])]
             if not refused and not pooc:
-                contexts.extend(("bars", "1", options) for options in (
+                taken.extend(("bars", "1", options) for options in (
                     ["--timezone", "Asia/Taipei"], ["--chart-timezone", "America/New_York"],
                     ["--session", "0930-1600"]))
             for context_index, (mode, timeframe, options) in enumerate(contexts + taken):

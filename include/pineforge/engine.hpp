@@ -741,8 +741,8 @@ struct SymInfo {
     std::string volumetype = "base";
     std::string description = "";
     std::string country;
-    SessionCorrections session_corrections;
-    SessionHolidays session_holidays;
+    SessionCorrections session_corrections;  // A date names the trading day whose last part ends
+    SessionHolidays session_holidays;        // on it, or before it on a date the hours leave out.
     double mintick = 0.01;
     double pointvalue = 1.0;
     // A declared quantity step takes precedence over a minimum contract.
@@ -756,6 +756,33 @@ struct SymInfo {
         return tick_table.empty() ? mintick : tick_table.finest_tick();
     }
 };
+
+namespace detail {
+// A text of the symbol's record by the name that callers use: its member and
+// the name of its setting. Both are null for a number, for a list and for a
+// name that the record doesn't have.
+inline std::pair<std::string SymInfo::*, const char*> symbol_text(std::string_view name) {
+    using Code = DiagnosticCode;
+    switch (input_code(name)) {
+    case Code::kind: return {&SymInfo::type, "instrument_type"};
+    case Code::symbol_name: return {&SymInfo::ticker, "ticker"};
+    case Code::symbol_id: return {&SymInfo::tickerid, "tickerid"};
+    case Code::denomination: return {&SymInfo::currency, "currency"};
+    case Code::base_denomination: return {&SymInfo::basecurrency, "basecurrency"};
+    case Code::summary: return {&SymInfo::description, "description"};
+    case Code::country: return {&SymInfo::country, "country"};
+    case Code::quantity_kind: return {&SymInfo::volumetype, "volumetype"};
+    case Code::session_kind: return {&SymInfo::session_kind, "session_kind"};
+    default: break;
+    }
+    // These names are no setting codes.
+    if (name == "timezone") return {&SymInfo::timezone, "instrument_timezone"};
+    if (name == "session") return {&SymInfo::session, "session"};
+    if (name == "regular_hours") return {&SymInfo::regular_hours, "regular_hours"};
+    if (name == "extended_hours") return {&SymInfo::extended_hours, "extended_hours"};
+    return {};
+}
+} // namespace detail
 
 // Value-owned runtime input transport shared by the public rich run overload
 // and the generic native pre-begin provider.  It contains no frontend policy.
@@ -1200,6 +1227,12 @@ protected:
         auto it = syminfo_metadata_.find(key);
         return it != syminfo_metadata_.end() ? it->second : na<double>();
     }
+    // The text declared for ``key``, or na<std::string>() where the symbol's
+    // record has none. A host that keeps further texts answers for them, too.
+    std::string get_syminfo_text(const std::string& key) const {
+        const auto text = detail::symbol_text(key).first;
+        return text ? syminfo_.*text : na<std::string>();
+    }
 
     order_machine::RunGrid symbol_grid(double tick, double step) const {
         return order_machine::fill_run_grid(tick, step, get_syminfo_metadata("pricescale"),
@@ -1210,15 +1243,6 @@ protected:
     Bar current_bar_;
     int bar_index_ = 0;
     uint64_t next_order_incarnation_ = 1;
-    // Transient companion for trail exits: the trail's best (peak) price at
-    // fill time, a pre-fill favorable excursion of the closing trade that
-    // first_touch_position cannot place on the bar path (the level is only
-    // active after the peak). The settlement hands it to
-    // build_close_trade_with_costs as the context's preceding_exit_trail_peak.
-    // NaN = not a trail fill -- and nothing in the tree assigns it anything
-    // else today (reset_run_state writes the NaN), so that fold never fires;
-    // it stays because it is hashed broker state (engine_state_hash.cpp).
-    double fold_exit_trail_peak_ = std::numeric_limits<double>::quiet_NaN();
     TradeLedger trades_;
     // Report-only rows for a position still open when the feed ends, produced
     // by NativeExecutionConsumer::record_open_position_report_rows when the
@@ -1638,11 +1662,11 @@ protected:
     // remainder. When the floor is a no-op the ORIGINAL double is returned:
     // reconstructing it as floor(...)*step lands one ulp away (0.3 ->
     // 0.30000000000000004), jitter that would leak into printed P&L.
-    // Calibration record: TradingView's BINANCE:ETHUSDT.P (qty_step 0.0001)
-    // splits a qty_percent=50/50 short bracket; synthetic 7.0003 becomes
-    // 3.5001 + 3.5001, leaving 0.0001 dust short open (39 of
-    // the EMA swing probe's 56 unmatched trades were
-    // such rows); the exact-fraction bracket probe's 30%-of-1 legs pin the no-op.
+    // As recorded on TradingView, with qty_step 0.0001 each leg of a
+    // qty_percent=50/50 short bracket rounds down independently. A short
+    // of 7.0003 splits into 3.5001 + 3.5001, leaving 0.0001 short open.
+    // Neither leg gets the remainder. A leg for 30% of 1 already falls
+    // on the grid, so it keeps its original value of 0.3.
     double apply_exit_qty_step(double qty) const {
         if (qty_step_ <= 0.0 || !std::isfinite(qty) || qty <= 0.0) return qty;
         const double floored = order_action::step_units(std::floor(qty / qty_step_ + 1e-6), qty_step_);
@@ -1759,14 +1783,14 @@ protected:
     int count_losstrades() const { return loss_trades_count_; }
 
     // --- Time/date extraction from bar timestamp ---
-    // The current bar's time components in UTC, the engine's storage
-    // timezone, memoized per stamp. Protected, so generated code could call
-    // them, but the codegen transpiler does not: it spells Pine's bare
-    // ``hour`` / ``minute`` / ``dayofweek`` ... as pine_hour(current_bar_.
-    // timestamp, syminfo_.timezone) and its siblings (session_time.hpp), on
-    // the symbol's exchange timezone, and no generated corpus strategy names
-    // one of these. Their callers are the tests that pin the UTC reading
-    // (test_chart_timezone, test_intraday_rollover_chart_tz_l4a).
+    // These helpers read the current bar's timestamp in UTC, the engine's
+    // storage timezone. They cache the result for that timestamp.
+    //
+    // Pine's bare ``hour``, ``minute`` and ``dayofweek`` use the symbol's
+    // exchange timezone. Generated code calls the corresponding helpers
+    // in session_time.hpp. For example, ``hour`` becomes
+    // ``pine_hour(current_bar_.timestamp, syminfo_.timezone)``.
+    // The chart's display timezone affects neither reading.
     struct BarTime {
         int year, month, dayofmonth, hour, minute, second, dayofweek, weekofyear;
 
@@ -1838,7 +1862,7 @@ protected:
     std::string script_tf_;
     // Cached internal::tf_to_clock_seconds(script_tf_). Refresh immediately after
     // every assignment to script_tf_ (the one writer is the Pine host's
-    // scheduler_prepare_script_run). Avoids a string parse per read.
+    // scheduler_name_timeframes). Avoids a string parse per read.
     int script_tf_seconds_ = 0;
     TimeframeAggregator script_tf_agg_;
     int64_t prev_bar_timestamp_ = 0;
@@ -1885,11 +1909,11 @@ protected:
         int64_t feed_count = 0;
         int64_t eval_complete_count = 0;
         int64_t eval_partial_count = 0;
-        // Requested-context bar index of the latest dispatch_security_eval()
-        // (the ring address its TA members saw, see ta::bar_context()); -1
-        // before the first dispatch. A host that replays its latest
-        // evaluation re-dispatches the same bar under the same index.
+        // The requested bar of the latest dispatch_security_eval(), as its TA
+        // members saw it (ta::bar_context()); -1 before the first. A replay of
+        // the latest evaluation keeps the index.
         int64_t ta_bar_index = -1;
+        double latest_close = na<double>(), previous_close = na<double>();  // that bar's, and the bar's before
         // Native higher-timeframe feed routing, rebuilt per run by
         // prepare_native_security_feeds(): the index into
         // native_security_feeds_ serving this state's requested timeframe
@@ -2049,10 +2073,12 @@ protected:
                                   const std::string& feed_tf, bool confirmed = false,
                                   std::optional<int64_t> next = std::nullopt);
     // A subscription takes both completed prices in order and evaluates
-    // each at delivery. A direct feed evaluates them immediately.
+    // each at delivery. A direct feed evaluates them immediately. `keeper`
+    // holds what the calendar has answered from one input to the next.
     AggregatedBar aggregate_security_input(SecurityEvalState&, const Bar&,
                                             const std::string& feed_tf, bool confirmed,
-                                            std::optional<int64_t> next);
+                                            std::optional<int64_t> next,
+                                            const internal::EarlyOpenings* keeper = nullptr);
     // `open_is_held`: the caller has seen that the hours hold the opening of
     // the chart bar this input belongs to. `kept`: the request's own answers
     // of the calendar, which the caller has put under the mark of this moment.
@@ -2104,6 +2130,9 @@ protected:
     // ordinary-close execution becomes the committed checkpoint. Historical
     // post-C fill recalculations start from it, recompute its current-bar
     // history slot, and are rolled back after their broker effects persist.
+    // On a live bar each calculation before the close stands between a
+    // snapshot and a restore. A script without these hooks keeps what such a
+    // calculation has written.
     virtual void snapshot_script_state() {}
     virtual void restore_script_state() {}
     virtual void commit_script_state() {}
@@ -2501,11 +2530,11 @@ protected:
     // Both scalar setters mark valid rates supplied; invalid rates clear the
     // mark, restore the 1.0 fallback and return false.
     bool install_account_currency_fx_scalar(double rate) noexcept;
-    virtual bool lists_trading_days() const noexcept { return false; }  // a list schedules every day's end
-    // Only listed sessions can imply a short day without a dated close.
-    bool calendar_knows_short_days() const noexcept;
-    bool feed_defines_sessions(const SessionDates& dates) const noexcept;
-    void apply_request_calendar(TimeframeAggregator&, const std::string& tf) const;
+    virtual bool hours_end_requests() const noexcept { return false; }  // each ends where its time_close says
+    // Whether a requested bar ends with its last input when that comes before the
+    // usual close, by the kind of the symbol.
+    bool data_end_days() const noexcept;
+    void apply_request_calendar(TimeframeAggregator&) const;
     void prepare_native_security_feeds(const Bar* input_bars, int n_input);
     void prepare_native_security_feeds(const Bar*, int, std::optional<int64_t> first_price_ms);
     void prepare_chart_day_partition(const Bar* input_bars, int n_input);
@@ -2695,6 +2724,10 @@ public:
                                   const std::string& value);
     virtual bool set_recorded_series(const std::string& key, const int64_t* chart_open_ms,
                                      const double* values, int n);
+    // Copies the chart's own bars for a source host whose input is finer than
+    // the chart (strategy_set_chart_bars in pineforge.h). n == 0 clears them.
+    // The kernel base keeps none and answers false, as above.
+    virtual bool set_chart_bars(const Bar* bars, int n);
 
     // Execute confirmed historical bars, then keep this exact instance alive
     // for realtime trade updates. The warmup feed must contain at least one
@@ -2756,7 +2789,15 @@ public:
     // answers: an explicit scalar, or a curve point effective at or before
     // at_ms. False where only the 1.0 fallback would answer, which includes
     // every instant before a curve's first point when no scalar was supplied.
-    bool has_account_currency_fx_at(std::int64_t at_ms) const noexcept;
+    // A host that keeps rates by pairs of currencies answers for those as well.
+    virtual bool has_account_currency_fx_at(std::int64_t at_ms) const noexcept;
+    // The rates of one pair, `to` units for one unit of `from`, for a source
+    // host whose scripts convert between currencies (strategy_set_currency_rate_series
+    // in pineforge.h). The kernel knows the two currencies of its own rate only:
+    // its base keeps no pair and answers false, as it does for set_symbol_feed.
+    virtual bool set_currency_rate_series(const std::string& from, const std::string& to,
+                                          const std::int64_t* times, const double* rates,
+                                          std::int64_t count);
 
     void run(const Bar* input_bars, int n_input,
              const std::string& input_tf,
@@ -2893,33 +2934,33 @@ public:
         assign_setting("trade_start_time", trade_start_time_, timestamp_ms);
     }
 
-    // Set the chart's display timezone. Stored in a dedicated slot so it
-    // does NOT clobber ``syminfo_.timezone`` (the symbol/exchange TZ).
+    // Set the chart's display timezone. Keep it separate from the
+    // symbol's exchange timezone so changing the display does not move
+    // bars between the hours or days a script uses for calculations.
     //
-    // Pre-fix this method wrote the chart TZ into ``syminfo_.timezone``,
-    // which the codegen reads as the default tz argument of the 1-arg
-    // ``hour(time)`` / ``minute(time)`` / ``dayofweek(time)`` form. That
-    // conflated two distinct TV concepts and silently shifted the result
-    // by the chart-vs-exchange offset (e.g. Asia/Hong_Kong vs UTC = +8h)
-    // for crypto symbols. The shift cascaded into ``hour``-bucketed
-    // accumulators — see
-    // ``validation_typed_matrix/typed-matrix-probe-01-bool-regime-mask``,
-    // whose 24x7 ``matrix<bool>`` regime mask filled in 8 hours earlier
-    // than TV and produced ~9% trade-count divergence (TV 773, engine 714
-    // before this fix; ~778 after).
+    // The two settings serve different purposes:
+    //   * ``chart_timezone_`` tells the chart how to display a timestamp.
+    //   * ``syminfo_.timezone`` tells the script which local time that
+    //     timestamp represents at the exchange. It defaults to UTC until
+    //     the feed supplies the exchange timezone via set_syminfo_timezone.
     //
-    // The time expression determines which timezone to use:
-    //   * Bare variable ``hour`` / ``minute`` / ``dayofweek``: exchange
-    //     timezone (``syminfo.timezone``). Already correct via
-    //     ``_decompose_bar_time()``'s hardcoded ``gmtime_r``, which
-    //     matches the corpus' ETH-USDT (UTC) data.
-    //   * 1-arg function form ``hour(time)``: defaults its tz arg to
-    //     ``syminfo.timezone`` (NOT the chart display TZ). With this
-    //     change, ``syminfo_.timezone`` retains its constructor default
-    //     ("UTC") and the codegen lambda lands on the cheap gmtime_r
-    //     branch — matching TV.
-    //   * 2-arg function form ``hour(time, tz)``: honours the explicit
-    //     argument, unchanged by this fix.
+    // As recorded on TradingView, Pine chooses the timezone from the
+    // expression:
+    //   * Bare ``hour``, ``minute`` and ``dayofweek`` read the current
+    //     bar's opening time in the exchange timezone.
+    //   * ``hour(time)``, ``minute(time)`` and ``dayofweek(time)`` use
+    //     the same timezone for the timestamp passed to them.
+    //   * ``hour(time, tz)`` uses the explicit ``tz`` for that call.
+    //     It does not change either setting.
+    //
+    // For example, take a symbol that trades 24x7 in UTC and a chart
+    // displayed in Asia/Hong_Kong (UTC+8). At midnight UTC:
+    //   * The chart shows 08:00.
+    //   * ``hour`` and ``hour(time)`` both return 0.
+    //   * ``hour(time, "Asia/Hong_Kong")`` returns 8.
+    //
+    // A script that groups bars by ``hour`` therefore counts this bar
+    // in the midnight bucket, even when the display reads 08:00.
     void set_chart_timezone(const std::string& tz) {
         guard_native_mutation("set_chart_timezone");
         assign_setting("chart_timezone", chart_timezone_, tz);
@@ -2953,42 +2994,21 @@ public:
         guard_native_mutation("set_syminfo_type");
         if (!t.empty()) assign_setting("instrument_type", syminfo_.type, t);
     }
-    // Unknown keys, empty values and invalid session settings leave the previous value in place. A key the kernel keeps no member for goes to the host (set_host_symbol_string).
+    // Empty values and invalid session kinds leave the previous value in place. A key the kernel keeps no member for goes to the host (set_host_symbol_string).
     bool set_syminfo_string(const std::string& key, const std::string& value) {
         guard_native_mutation("set_syminfo_string");
         if (value.empty()) return false;
-        using Code = DiagnosticCode;
-        switch (detail::input_code(key)) {
-        case Code::kind: assign_setting("instrument_type", syminfo_.type, value); return true;
-        case Code::symbol_name: assign_setting("ticker", syminfo_.ticker, value); return true;
-        case Code::symbol_id: assign_setting("tickerid", syminfo_.tickerid, value); return true;
-        case Code::denomination: assign_setting("currency", syminfo_.currency, value); return true;
-        case Code::base_denomination: assign_setting("basecurrency", syminfo_.basecurrency, value); return true;
-        case Code::summary: assign_setting("description", syminfo_.description, value); return true;
-        case Code::country: assign_setting("country", syminfo_.country, value); return true;
-        case Code::quantity_kind: assign_setting("volumetype", syminfo_.volumetype, value); return true;
-        case Code::session_kind:
-            if (value != "regular" && value != "extended") return false;
-            assign_setting("session_kind", syminfo_.session_kind, value);
-            return true;
-        case Code::session_mode: {  // Fallback when a break cannot be resolved.
-            const auto mode = detail::input_code(value);
-            if (mode != Code::per_range && mode != Code::per_date) return false;
-            set_syminfo_metadata(key, mode == Code::per_range ? 1.0 : 0.0);
+        if (key == "session_kind" && value != "regular" && value != "extended") return false;
+        const auto [text, setting] = detail::symbol_text(key);
+        if (text) {
+            assign_setting(setting, syminfo_.*text, value);
             return true;
         }
-        default:
-            // These two keys are longer than a setting code.
-            if (key == "regular_hours") {
-                assign_setting("regular_hours", syminfo_.regular_hours, value);
-                return true;
-            }
-            if (key == "extended_hours") {
-                assign_setting("extended_hours", syminfo_.extended_hours, value);
-                return true;
-            }
-            return set_host_symbol_string(key, value);
-        }
+        // A number or a list of the record has a setter of its own.
+        for (const char* other : {"mintick", "pointvalue", "qty_step", "session_corrections",
+                                  "session_holidays"})
+            if (key == other) return false;
+        return set_host_symbol_string(key, value);
     }
     bool add_session_correction(std::int32_t date, const char* session) {
         guard_native_mutation("add_session_correction");
@@ -3428,6 +3448,9 @@ private:
     struct ReportSinkState {
         bool enabled = false;
         bool trade_history_streamable = false;
+        // A result file in blocks, and the mark `more` in its end. Its origin
+        // stands behind the name in run_id, after the zero byte.
+        bool blocks = false, more = false;
         int trade_totals_fd = -1; // borrowed report companion, indexed by global row
         std::string path, run_id, scratch_dir;
         int fd = -1; // borrowed stream; -1 selects the owned path writer
@@ -3618,7 +3641,7 @@ protected:
     // Reports and actions read a detached row. The report space includes
     // terminal marks so a host can display both on the same bar coordinates.
     virtual Trade presented_closed_trade(std::size_t index) const {
-        if (index < trades_.size()) return trades_.at(index);
+        if (index < trades_.size()) return trades_.read_once(index);
         trades_.check_not_released();
         return range_end_trades_.marked_row(index - trades_.size());
     }

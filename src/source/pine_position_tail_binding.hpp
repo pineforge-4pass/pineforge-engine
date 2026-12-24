@@ -74,7 +74,7 @@ private:
         if (first != base && spill && spill->row_count()) spill->clear();
         if (first == end) return;
         if (!spill) spill = std::make_shared<PositionTailSpill>(directory, cache_bytes);
-        for (auto i = first; i < end; ++i) spill->append(trades[i]);
+        for (auto i = first; i < end; ++i) spill->append(trades.read_once(i));
     }
 };
 

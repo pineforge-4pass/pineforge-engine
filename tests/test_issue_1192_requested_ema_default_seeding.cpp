@@ -18,11 +18,8 @@
 //          at open 109.0). The site stays kernel-routed: the running spec
 //          names its one series and the kernel's series answers in a chart bar.
 //   Row D: inside evaluate_security of that kernel-routed site,
-//          ta::ema_na_warmup_flag() is on on an undeclared run and with
-//          security_chart_only_range = 0 or security_range_start_na_warmup = 0
-//          declared.
-//   Row C: the chart's own ta.ema is what it was, with chart_ema_na_warmup
-//          undeclared, 0 and 1.
+//          ta::ema_na_warmup_flag() is on.
+//   Row C: the chart's own ta.ema is what it was.
 //   Row T: a run whose evaluation throws leaves ta::ema_na_warmup_flag() at
 //          the value it had before the run.
 //   Row N: a run started inside a chart bar of another run leaves the
@@ -33,15 +30,11 @@
 //          its own ctest row, `--c-route <module>`, registered where the
 //          module is built.
 //   Row 2: control with NO ta.ema inside request.security (plain close and
-//          3-bar SMA) produces byte-identical orders and fills across
-//          undeclared, opt-out (security_chart_only_range = 0), and explicit
-//          on (security_chart_only_range = 1) runs.
-//   Row 3: security_chart_only_range = 0 gives the same hourly EMA as row 1
-//          and the same entry on bar 18 at 108.
+//          3-bar SMA): its values, orders and fills.
 //
-// The Row D and Row N flag rows whose expectation was corrected for #1380
-// read ta::ema_na_warmup_flag(): no TradingView side, an internal flag. It
-// turns on the requested ta.ema warm-up measured on TradingView with owned
+// The Row N flag row whose expectation was corrected for #1380 reads
+// ta::ema_na_warmup_flag(): no TradingView side, an internal flag. It turns
+// on the requested ta.ema warm-up measured on TradingView with owned
 // scripts (2026-12-07): na until the length-th requested close, then their
 // mean (see test_finer_request_ema_series_origin).
 
@@ -395,33 +388,24 @@ std::size_t count_flags(const std::vector<int>& flags, int value) {
     return count;
 }
 
-// The definition of ta.ema(close, 3), alpha = 2 / (3 + 1). sma_seed: na for
-// two inputs, then the simple average of the first three, then the recursion;
-// otherwise the first input seeds the recursion. Every value this feed gives
-// is an exact binary64 number whichever way the recursion's terms are grouped.
-std::vector<double> definition_ema3(const std::vector<double>& inputs, bool sma_seed) {
+// The definition of ta.ema(close, 3), alpha = 2 / (3 + 1): na for two inputs,
+// then the simple average of the first three, then the recursion. Every value
+// this feed gives is an exact binary64 number whichever way the recursion's
+// terms are grouped.
+std::vector<double> definition_ema3(const std::vector<double>& inputs) {
     std::vector<double> values(inputs.size(), na<double>());
     double previous = na<double>();
     double sum = 0.0;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        if (sma_seed && i < 3u) {
+        if (i < 3u) {
             sum += inputs[i];
             if (i == 2u) previous = sum / 3.0;
-        } else if (!sma_seed && i == 0u) {
-            previous = inputs[i];
         } else {
             previous = previous + 0.5 * (inputs[i] - previous);
         }
         values[i] = previous;
     }
     return values;
-}
-
-template <typename T>
-bool bytes_equal(const std::vector<T>& a, const std::vector<T>& b) {
-    if (a.size() != b.size()) return false;
-    if (a.empty()) return true;
-    return std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0;
 }
 
 bool double_vec_exact_equal(const std::vector<double>& a,
@@ -499,7 +483,7 @@ void test_row1_undeclared_matches_chart_ema_seeding() {
 }
 
 // Row D (RED before the fix): the seeding default in force while the kernel's
-// own step evaluates the request. It is on with or without either range key.
+// own step evaluates the request. It is on.
 void test_rowD_evaluation_reads_the_seeding_default() {
     const char* row = "Row D seeding default inside the evaluation";
     const int before = failures;
@@ -516,41 +500,13 @@ void test_rowD_evaluation_reads_the_seeding_default() {
     CHECK(count_flags(undeclared.eval_flags, 1) == undeclared.eval_flags.size(), row,
           "undeclared: ta::ema_na_warmup_flag() is on inside every evaluation");
 
-    SeedingProbeHost chart_only_off;
-    configure_crypto_host(chart_only_off, {{"security_chart_only_range", 0.0}});
-    chart_only_off.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-    CHECK(chart_only_off.last_error().empty(), row,
-          "security_chart_only_range = 0: run succeeds");
-    CHECK(chart_only_off.kernel_routed() && chart_only_off.series_seen, row,
-          "security_chart_only_range = 0: the site is kernel-routed");
-    CHECK(chart_only_off.eval_flags.size() == 5u, row,
-          "security_chart_only_range = 0: five hourly evaluations");
-    // expectation corrected: 0 -> 1, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-    CHECK(count_flags(chart_only_off.eval_flags, 1) == chart_only_off.eval_flags.size(), row,
-          "security_chart_only_range = 0: requested warm-up is on inside every evaluation");
-
-    SeedingProbeHost range_start_off;
-    configure_crypto_host(range_start_off, {{"security_range_start_na_warmup", 0.0}});
-    range_start_off.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-    CHECK(range_start_off.last_error().empty(), row,
-          "security_range_start_na_warmup = 0: run succeeds");
-    CHECK(range_start_off.kernel_routed() && range_start_off.series_seen, row,
-          "security_range_start_na_warmup = 0: the site is kernel-routed");
-    CHECK(range_start_off.eval_flags.size() == 5u, row,
-          "security_range_start_na_warmup = 0: five hourly evaluations");
-    // expectation corrected: 0 -> 1, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-    CHECK(count_flags(range_start_off.eval_flags, 1) == range_start_off.eval_flags.size(), row,
-          "security_range_start_na_warmup = 0: requested warm-up is on inside every evaluation");
-
-    CHECK(!ta::ema_na_warmup_flag(), row, "the thread's value is as it was after the runs");
+    CHECK(!ta::ema_na_warmup_flag(), row, "the thread's value is as it was after the run");
     std::printf("test_rowD_evaluation_reads_the_seeding_default: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
 // Row C (CONTROL): the chart's own ta.ema(close, 3) beside the undeclared
-// request is what the chart flag alone makes it, before and after the change:
-// na, na, then the simple average with chart_ema_na_warmup undeclared or 1,
-// the first close with chart_ema_na_warmup = 0.
+// request is na, na, then the simple average, before and after the change.
 void test_rowC_chart_ema_unchanged() {
     const char* row = "Row C chart EMA unchanged";
     const int before = failures;
@@ -558,41 +514,22 @@ void test_rowC_chart_ema_unchanged() {
     std::vector<double> closes;
     for (const Bar& bar : bars) closes.push_back(bar.close);
 
-    struct Leg {
-        const char* name;
-        std::vector<std::pair<const char*, double>> meta;
-        bool sma_seed;
-    };
-    const Leg legs[] = {
-        {"chart_ema_na_warmup undeclared", {}, true},
-        {"chart_ema_na_warmup = 0", {{"chart_ema_na_warmup", 0.0}}, false},
-        {"chart_ema_na_warmup = 1", {{"chart_ema_na_warmup", 1.0}}, true},
-    };
-    for (const Leg& leg : legs) {
-        const std::string name(leg.name);
-        RequestedEmaStrategyHost strat;
-        configure_crypto_host(strat, leg.meta);
-        strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-        CHECK(strat.last_error().empty(), row, (name + ": run succeeds").c_str());
-        const std::vector<double>& got = strat.local_on_chart;
-        CHECK(got.size() == 21u, row, (name + ": 21 chart EMA values").c_str());
-        CHECK(double_vec_exact_equal(got, definition_ema3(closes, leg.sma_seed)), row,
-              (name + ": the chart EMA equals its definition on every bar").c_str());
-        if (got.size() == 21u) {
-            // The definition's own values, by hand: the seed, the first two
-            // steps of the recursion and the last bar.
-            if (leg.sma_seed) {
-                CHECK(is_na(got[0]) && is_na(got[1]), row,
-                      (name + ": na on the first two bars").c_str());
-            } else {
-                CHECK(exact_eq(got[0], 104.0) && exact_eq(got[1], 104.0), row,
-                      (name + ": the first close seeds the first two bars").c_str());
-            }
-            CHECK(exact_eq(got[2], 104.0) && exact_eq(got[3], 102.0) && exact_eq(got[4], 103.0),
-                  row, (name + ": 104, 102, 103 on bars 2 to 4").c_str());
-            CHECK(exact_eq(got[20], 108.4816741943359375), row,
-                  (name + ": 108.4816741943359375 on the last bar").c_str());
-        }
+    RequestedEmaStrategyHost strat;
+    configure_crypto_host(strat, {});
+    strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    CHECK(strat.last_error().empty(), row, "run succeeds");
+    const std::vector<double>& got = strat.local_on_chart;
+    CHECK(got.size() == 21u, row, "21 chart EMA values");
+    CHECK(double_vec_exact_equal(got, definition_ema3(closes)), row,
+          "the chart EMA equals its definition on every bar");
+    if (got.size() == 21u) {
+        // The definition's own values, by hand: the seed, the first two
+        // steps of the recursion and the last bar.
+        CHECK(is_na(got[0]) && is_na(got[1]), row, "na on the first two bars");
+        CHECK(exact_eq(got[2], 104.0) && exact_eq(got[3], 102.0) && exact_eq(got[4], 103.0),
+              row, "104, 102, 103 on bars 2 to 4");
+        CHECK(exact_eq(got[20], 108.4816741943359375), row,
+              "108.4816741943359375 on the last bar");
     }
     std::printf("test_rowC_chart_ema_unchanged: %s\n", failures > before ? "FAIL" : "ok");
 }
@@ -648,66 +585,33 @@ NestedObservation run_nested(SeedingProbeHost& outer, SeedingProbeHost& inner,
 // Row N (CONTROL): a run started inside a chart bar of another run. Once both
 // have ended the thread's seeding default is the value it had before, and the
 // outer run's own callbacks read their own value on both sides of the inner
-// run. An inner run started inside a chart bar starts from the outer chart's
-// value, so "the inner run's own value" is asserted only where it is on
-// (leg 1); leg 2 runs the inner run under an outer value that is off and
-// asserts what the outer run and the thread read.
+// run. Chart bars and fixed requests read on in both runs, so only the
+// thread's own value, off, can show a run that left its value behind.
 void test_rowN_nested_run_restores_the_default() {
     const char* row = "Row N nested run";
     const int before = failures;
     const auto bars = make_synthetic_15m_feed();
     ta::ema_na_warmup_flag() = false;
 
-    {
-        // Leg 1: the outer chart bar holds the chart's default, on.
-        SeedingProbeHost outer;
-        configure_crypto_host(outer, {});
-        SeedingProbeHost inner;
-        configure_crypto_host(inner, {});
-        const NestedObservation seen = run_nested(outer, inner, bars);
-        CHECK(outer.last_error().empty(), row, "leg 1: the outer run succeeds");
-        CHECK(inner.last_error().empty(), row, "leg 1: the inner run succeeds");
-        CHECK(inner.kernel_routed() && inner.series_seen, row,
-              "leg 1: the inner site is kernel-routed");
-        CHECK(inner.eval_flags.size() == 5u && count_flags(inner.eval_flags, 1) == 5u, row,
-              "leg 1: the inner run's evaluations read on, its own run value");
-        CHECK(seen.before_inner == 1 && seen.after_inner == 1, row,
-              "leg 1: the outer chart bar reads its own value before and after the inner run");
-        CHECK(outer.chart_flags.size() == 21u && count_flags(outer.chart_flags, 1) == 21u, row,
-              "leg 1: every outer chart bar reads the outer chart's value");
-        CHECK(!ta::ema_na_warmup_flag(), row,
-              "leg 1: after both runs the thread's value is the prior value");
-    }
-    {
-        // Leg 2: both range and chart keys are zero in the outer run.
-        SeedingProbeHost outer;
-        configure_crypto_host(outer, {{"chart_ema_na_warmup", 0.0},
-                                      {"security_chart_only_range", 0.0}});
-        SeedingProbeHost inner;
-        configure_crypto_host(inner, {});
-        const NestedObservation seen = run_nested(outer, inner, bars);
-        CHECK(outer.last_error().empty(), row, "leg 2: the outer run succeeds");
-        CHECK(inner.last_error().empty(), row, "leg 2: the inner run succeeds");
-        CHECK(inner.kernel_routed() && inner.series_seen, row,
-              "leg 2: the inner site is kernel-routed");
-        CHECK(inner.eval_flags.size() == 5u, row, "leg 2: the inner run evaluates five hourly bars");
-        CHECK(seen.before_inner == 0 && seen.after_inner == 0, row,
-              "leg 2: the outer chart bar reads its own value before and after the inner run");
-        CHECK(outer.chart_flags.size() == 21u && count_flags(outer.chart_flags, 0) == 21u, row,
-              "leg 2: every outer chart bar reads the outer chart's value");
-        // expectation corrected: 0 -> 1, because a fixed-timeframe requested ta.ema warms up from its first requested bar (#1380).
-        // The inner run's evaluations read on as well, so this check cannot catch the inner
-        // value leaking out; it covers only that all five outer evaluations read on. The
-        // chart-bar reads above (off before and after the inner run) are what catch a leak.
-        CHECK(outer.eval_flags.size() == 5u && count_flags(outer.eval_flags, 1) == 5u, row,
-              "leg 2: the outer request reads on on both sides of the inner run");
-        CHECK(!ta::ema_na_warmup_flag(), row,
-              "leg 2: after both runs the thread's value is the prior value");
-        // Not a check: what the inner run's evaluations read under an outer
-        // value that is off.
-        std::printf("OBS: %s: leg 2: inner evaluations reading on=%zu of %zu\n", row,
-                    count_flags(inner.eval_flags, 1), inner.eval_flags.size());
-    }
+    SeedingProbeHost outer;
+    configure_crypto_host(outer, {});
+    SeedingProbeHost inner;
+    configure_crypto_host(inner, {});
+    const NestedObservation seen = run_nested(outer, inner, bars);
+    CHECK(outer.last_error().empty(), row, "the outer run succeeds");
+    CHECK(inner.last_error().empty(), row, "the inner run succeeds");
+    CHECK(inner.kernel_routed() && inner.series_seen, row,
+          "the inner site is kernel-routed");
+    CHECK(inner.eval_flags.size() == 5u && count_flags(inner.eval_flags, 1) == 5u, row,
+          "the inner run's evaluations read on, its own run value");
+    CHECK(seen.before_inner == 1 && seen.after_inner == 1, row,
+          "the outer chart bar reads its own value before and after the inner run");
+    CHECK(outer.chart_flags.size() == 21u && count_flags(outer.chart_flags, 1) == 21u, row,
+          "every outer chart bar reads the outer chart's value");
+    CHECK(outer.eval_flags.size() == 5u && count_flags(outer.eval_flags, 1) == 5u, row,
+          "the outer request reads on on both sides of the inner run");
+    CHECK(!ta::ema_na_warmup_flag(), row,
+          "after both runs the thread's value is the prior value");
     std::printf("test_rowN_nested_run_restores_the_default: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
@@ -787,9 +691,8 @@ void test_rowX_c_route_seeds_like_the_chart_ema(const char* module_path) {
 #endif  // PF_ISSUE_1192_C_ROUTE
 
 // Row 2 (CONTROL): a script with NO ta.ema inside request.security (60m close
-// and 3-bar SMA) gives byte-identical orders and fills before and after the
-// default change (undeclared vs security_chart_only_range = 0 vs = 1).
-void test_row2_control_non_ema_byte_identical() {
+// and 3-bar SMA) does not depend on the warm-up.
+void test_row2_control_non_ema() {
     const char* row = "Row 2 control non-EMA request.security";
     const int before = failures;
     const auto bars = make_synthetic_15m_feed();
@@ -799,16 +702,6 @@ void test_row2_control_non_ema_byte_identical() {
     configure_crypto_host(undeclared, {});
     undeclared.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     CHECK(undeclared.last_error().empty(), row, "undeclared control run succeeds");
-
-    ControlNonEmaStrategyHost opt_out;
-    configure_crypto_host(opt_out, {{"security_chart_only_range", 0.0}});
-    opt_out.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-    CHECK(opt_out.last_error().empty(), row, "opt-out control run succeeds");
-
-    ControlNonEmaStrategyHost explicit_on;
-    configure_crypto_host(explicit_on, {{"security_chart_only_range", 1.0}});
-    explicit_on.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-    CHECK(explicit_on.last_error().empty(), row, "explicit-on control run succeeds");
 
     const double want_close[5] = {100.0, 100.0, 124.0, 100.0, 109.0};
     const double want_sma[5] = {na<double>(), na<double>(), 108.0, 108.0, 111.0};
@@ -837,73 +730,7 @@ void test_row2_control_non_ema_byte_identical() {
               row, "control exit fills on bar 20 (05:00 UTC) at 109.0");
     }
 
-    CHECK(bytes_equal(undeclared.orders, opt_out.orders), row,
-          "undeclared orders byte-identical to opt-out (old default)");
-    CHECK(bytes_equal(undeclared.fills, opt_out.fills), row,
-          "undeclared fills byte-identical to opt-out (old default)");
-    CHECK(bytes_equal(undeclared.orders, explicit_on.orders), row,
-          "undeclared orders byte-identical to explicit-on");
-    CHECK(bytes_equal(undeclared.fills, explicit_on.fills), row,
-          "undeclared fills byte-identical to explicit-on");
-    CHECK(double_vec_exact_equal(undeclared.carried_close_on_chart,
-                                 opt_out.carried_close_on_chart),
-          row, "carried 60m close identical across routing modes");
-    CHECK(double_vec_exact_equal(undeclared.carried_sma_on_chart,
-                                 opt_out.carried_sma_on_chart),
-          row, "carried 60m SMA identical across routing modes");
-    std::printf("test_row2_control_non_ema_byte_identical: %s\n",
-                failures > before ? "FAIL" : "ok");
-}
-
-// Row 3: explicitly clearing the range key gives the same EMA and crossover as row 1.
-void test_row3_zero_range_key() {
-    const char* row = "Row 3 zero range key";
-    const int before = failures;
-    const auto bars = make_synthetic_15m_feed();
-    const std::int64_t t0 = bars.front().timestamp;
-
-    RequestedEmaStrategyHost strat;
-    configure_crypto_host(strat, {{"security_chart_only_range", 0.0}});
-    strat.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-    CHECK(strat.last_error().empty(), row, "zero range key run succeeds");
-
-    // expectation corrected: 100,100,112,106,107.5 -> na,na,108,104,106.5, because #1380: the requested ta.ema warm-up measured on TradingView with owned scripts (2026-12-07, 15-minute and 5-minute charts).
-    // The range key set above is an engine key with no TradingView side; it does not move these values.
-    const double want_ema[5] = {na<double>(), na<double>(), 108.0, 104.0, 106.5};
-    CHECK(strat.htf_emas.size() == 5u, row, "five completed hourly bars with the range key at zero");
-    for (std::size_t i = 0; i < 5u && i < strat.htf_emas.size(); ++i) {
-        CHECK(exact_eq(strat.htf_emas[i], want_ema[i]), row,
-              "the zero range key retains the requested warm-up sequence");
-    }
-
-    CHECK(strat.local_on_chart.size() == 21u, row, "21 chart local EMA values recorded");
-    CHECK(strat.higher_on_chart.size() == 21u, row, "21 chart carried values recorded");
-    if (strat.local_on_chart.size() >= 3u) {
-        CHECK(is_na(strat.local_on_chart[0]) && is_na(strat.local_on_chart[1])
-              && exact_eq(strat.local_on_chart[2], 104.0),
-              row, "chart EMA keeps its own simple-average seed");
-    }
-    for (std::size_t b = 15; b <= 18 && b < strat.higher_on_chart.size(); ++b) {
-        // expectation corrected: 106 -> 104, because #1380: follows from the measured warm-up values above.
-        CHECK(exact_eq(strat.higher_on_chart[b], 104.0), row,
-              "the fourth hourly value is carried across chart bars 15 through 18");
-    }
-    CHECK(strat.orders.size() == 1u, row, "exactly one long entry order queued");
-    CHECK(strat.fills.size() == 1u, row, "exactly one long entry fill executed");
-    if (!strat.orders.empty()) {
-        // expectation corrected: signal bar 18 -> 17, because #1380: follows from the measured warm-up values above; this order was not measured itself.
-        CHECK(strat.orders[0].signal_bar_ms == t0 + 17 * kQuarter, row,
-              "the crossover fires on chart bar 17");
-    }
-    if (!strat.fills.empty()) {
-        // expectation corrected: fill bar 19 -> 18, because #1380: follows from the signal bar above; this fill was not measured itself.
-        CHECK(strat.fills[0].fill_bar_ms == t0 + 18 * kQuarter, row,
-              "the order fills on chart bar 18");
-        // expectation corrected: fill price 109 -> 108, because #1380: follows from the fill bar above; this fill was not measured itself.
-        CHECK(exact_eq(strat.fills[0].fill_price, 108.0), row,
-              "the entry uses the open of chart bar 18");
-    }
-    std::printf("test_row3_zero_range_key: %s\n",
+    std::printf("test_row2_control_non_ema: %s\n",
                 failures > before ? "FAIL" : "ok");
 }
 
@@ -931,8 +758,7 @@ int main(int argc, char** argv) {
     test_rowC_chart_ema_unchanged();
     test_rowT_throwing_evaluation_restores_the_default();
     test_rowN_nested_run_restores_the_default();
-    test_row2_control_non_ema_byte_identical();
-    test_row3_zero_range_key();
+    test_row2_control_non_ema();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

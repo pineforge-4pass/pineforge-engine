@@ -3,6 +3,7 @@
 // A chart of ten bars closes a second trade, of a hundred units.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/pineforge.h>
+#include <pineforge/report_sink.h>
 #include <pineforge/run_failure.hpp>
 
 #include <cstdlib>
@@ -76,4 +77,15 @@ PF_API void run_backtest_full(pf_strategy_t state, pineforge::Bar* bars, int cou
 PF_API void report_free(pineforge::ReportC* report) {
     pineforge::BacktestEngine::free_report(report);
 }
+
+#ifdef TEST_LINES_ONLY
+// In place of the engine's own: a library from before there was a result file takes the text form only.
+PF_API int strategy_set_report_sink_v1(pf_strategy_t state, const pf_report_sink_v1* sink) {
+    return sink->version == 1 ? static_cast<pineforge::BacktestEngine*>(state)->set_report_sink_v1(sink) : -1;
+}
+
+PF_API int strategy_set_report_sink_fd_v1(pf_strategy_t state, const pf_report_sink_fd_v1* sink) {
+    return sink->version == 1 ? static_cast<pineforge::BacktestEngine*>(state)->set_report_sink_fd_v1(sink) : -1;
+}
+#endif
 } // extern "C"

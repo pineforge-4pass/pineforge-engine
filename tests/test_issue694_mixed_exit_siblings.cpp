@@ -295,7 +295,6 @@ public:
         set_syminfo_timezone("Etc/UTC");
         set_syminfo_mintick(kTick);
         set_syminfo_metadata("qty_step", 0.00001);
-        set_syminfo_metadata("chart_ema_na_warmup", 1.0);
     }
 
     void on_source_bar(const Bar& bar) override {

@@ -621,8 +621,8 @@ SANITIZER_FLAG = '-fsanitize=address,undefined'
 ADR_RULED_IDENTIFIERS_MIN = 193
 # 60: ADR-0001 lists three more ruled texts.
 # 64: ADR-0001 lists `matrix.inv`, `matrix.eigenvalues`, `matrix.rank`, `matrix.sort` for their stops.
-# Expectation corrected: 64 -> 65, because ADR-0001 also lists `matrix.eigenvectors`.
-ADR_RULED_TEXTS_MIN = 65
+# Expectation corrected: 64 -> 68, because ADR-0001 also lists `matrix.eigenvectors`, `matrix.mult`, `matrix.diff` and `matrix.sum`.
+ADR_RULED_TEXTS_MIN = 68
 # PR-only registration floors: the complete CTest populations of the three
 # excluded profiles at public C surface update, counted with ctest -N on the integrated tree --
 # 653/653/662 at 91d65ad6 (close-quantity and adapter update) plus six public C surface rows (frozen C header +1,
@@ -955,7 +955,7 @@ PINNED_CI_SCRIPT_TEST_ROWS = frozenset((
     *(f'test_ci_preflight_slice_{index}' for index in range(1, 9)),
 ))
 
-# Static slow-label policy: 105 timing rows + 94 other names = 199.
+# Static slow-label policy: 105 timing rows + 97 other names = 202.
 # Never derive pins from the run's registry.
 # Conditional registration may omit pins; every discovered slow name must
 # belong to this set. A new slow row requires an explicit policy change.
@@ -1064,9 +1064,11 @@ PINNED_SLOW_TEST_ROWS = frozenset((
     'test_batch_process_memory_orders_1000',
     # expectation corrected: 180 -> 199, because the arena corpus row is gone
     # and runner/CMakeLists.txt labels these 20 live rows across build options.
+    # expectation corrected: 199 -> 202, because three more rows count a restart's work.
     'test_native_live_checkpoint_measurement',
     'delivery_pending_tail_work', 'ledger_observability_status',
     'report_default_delta_work', 'restart_ratio_work',
+    'restart_ledger_work', 'restart_report_work', 'restart_digest_work',
     'ledger_observability_status_concurrent_write', 'native_live_ledger_behavior_e2e',
     *(f'native_live_memory_{case}_{host}' for host in ('native', 'pine')
       for case in ('first_report', 'limit')),

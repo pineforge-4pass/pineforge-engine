@@ -28,11 +28,11 @@ public:
             break;
         case 1:
             strategy_entry("add", false, limit_, na, 1);
-            strategy_close("", "first close");
+            strategy_close_all("first close");
             if (cancel_) strategy_cancel("add");
             break;
         case 2:
-            strategy_close("", "second close");
+            strategy_close_all("second close");
             break;
         }
     }

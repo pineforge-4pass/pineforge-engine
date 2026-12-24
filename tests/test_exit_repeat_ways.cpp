@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -128,6 +129,20 @@ struct Seat {
     }
     Seat(const Seat&) = delete;
     Seat& operator=(const Seat&) = delete;
+
+    // An exit shows another call only when it goes over to that one, even
+    // after its own call has left the book.
+    void check_labels() {
+        for (const auto& lot : desk.lots())
+            for (const auto& x : lot.exits) {
+                const std::pair now(x.cover, desk.placement(x).origin.bar);
+                const auto [it, fresh] = labels.try_emplace(x.number, now);
+                if (!fresh && it->second.first == now.first && it->second != now)
+                    throw std::runtime_error("FAIL an exit lost the label of its call");
+                it->second = now;
+            }
+    }
+    std::map<Ticket, std::pair<Ticket, std::int32_t>> labels;
 };
 
 struct Said {
@@ -139,7 +154,7 @@ struct Said {
 
 // How often each case of a repeated call really came up.
 struct Met {
-    int calls = 0, repeated = 0, waiting = 0, several = 0, unnamed = 0, in_group = 0,
+    int calls = 0, repeated = 0, same_book = 0, waiting = 0, several = 0, unnamed = 0, in_group = 0,
         without_units = 0, used_up = 0, fills = 0;
 };
 
@@ -148,6 +163,8 @@ class Game {
     Met& met_;
     Seat repeating_, whole_;
     std::map<std::pair<std::string, std::string>, Said> said_; // the last call of each exit
+    // The book and the room that each exit met when it was last repeated.
+    std::map<std::pair<std::string, std::string>, std::tuple<std::uint64_t, Steps, Steps>> stood_;
     int limits_ = 0;
 
     std::size_t under(std::size_t n) { return random_() % n; }
@@ -165,6 +182,7 @@ class Game {
             } catch (const std::exception& e) {
                 text << "threw" << e.what();
             }
+            seats[i]->check_labels();
             text << "\nbook";
             seats[i]->desk.show(text);
             shown[i] = text.out.str();
@@ -290,6 +308,10 @@ class Game {
         met_.waiting += !any;
         met_.several += covered > 1;
         met_.unnamed += next.scope.id.empty();
+        const auto& desk = repeating_.desk;
+        const std::tuple now(desk.book_revision(), desk.projected(), repeating_.room);
+        auto& before = stood_[std::pair(next.call.key, next.scope.id)];
+        met_.same_book += std::exchange(before, now) == now;
     }
 
     void order() {
@@ -350,7 +372,11 @@ public:
             } else if (what < 62) {
                 both("save", [](Seat& s, Text&) { s.saved = s.desk.snapshot(); });
             } else if (what < 63) {
-                both("restore", [](Seat& s, Text&) { if (s.saved) s.desk.restore(*s.saved); });
+                both("restore", [](Seat& s, Text&) {
+                    if (!s.saved) return;
+                    s.desk.restore(*s.saved);
+                    s.labels.clear(); // the numbers of the calls count on from the saved ones
+                });
             } else if (what < 80) {
                 const double at = price();
                 both("start", [&](Seat& s, Text&) { s.desk.start_calculation(at); });
@@ -372,12 +398,12 @@ int main() {
             return 1;
         }
     }
-    std::cout << "exit calls " << met.calls << ", repeated " << met.repeated << ": waiting " << met.waiting
-              << ", several lots " << met.several << ", unnamed " << met.unnamed << ", in a group " << met.in_group
-              << ", without units " << met.without_units << ", lots already used " << met.used_up << "; fills "
-              << met.fills / 2 << '\n';
-    for (int cases : {met.repeated, met.waiting, met.several, met.unnamed, met.in_group, met.without_units,
-                      met.used_up}) {
+    std::cout << "exit calls " << met.calls << ", repeated " << met.repeated << ": on the same book "
+              << met.same_book << ", waiting " << met.waiting << ", several lots " << met.several
+              << ", unnamed " << met.unnamed << ", in a group " << met.in_group << ", without units "
+              << met.without_units << ", lots already used " << met.used_up << "; fills " << met.fills / 2 << '\n';
+    for (int cases : {met.repeated, met.same_book, met.waiting, met.several, met.unnamed, met.in_group,
+                      met.without_units, met.used_up}) {
         if (cases) continue;
         std::cerr << "NOT COMPARED: a case of the repeated call never came up\n";
         return 1;

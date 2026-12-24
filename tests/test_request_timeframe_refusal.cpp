@@ -31,7 +31,7 @@ struct Request final : source::PineStrategyHost {
     }
 };
 
-bool check(const char* minutes, Site site, const char* expected) {
+bool check(const char* minutes, Site site, const std::string& expected, const char* chart = "1D") {
     const Bar daily{10, 20, 5, 15, 100, 4LL * 24 * 60 * 60 * 1000};
     Request host(minutes, site);
     const bool lower = site == Site::LowerRegistered || site == Site::LowerRuntime
@@ -45,12 +45,12 @@ bool check(const char* minutes, Site site, const char* expected) {
         }
         host.run(week, 7, "1D", "1W");
     } else {
-        host.run(&daily, 1, "1D", "1D");
+        host.run(&daily, 1, chart, chart);
     }
     const std::string api = lower ? "request.security_lower_tf" : "request.security";
     const auto failure = run_failure_value_of(host);
     const std::string args = failure.args ? *failure.args : "";
-    const bool refused = *expected != '\0';
+    const bool refused = !expected.empty();
     const auto code = refused ? RunFailureCode::pine_invalid_argument : RunFailureCode::none;
     const int bars = refused ? 0 : 1;
     if ((host.last_run_status() != 0) == refused && failure.code == code
@@ -60,8 +60,8 @@ bool check(const char* minutes, Site site, const char* expected) {
         return true;
     const char* label = site == Site::Runtime || site == Site::LowerRuntime ? "runtime" :
         site == Site::OtherSymbol || site == Site::LowerOtherSymbol ? "other symbol" : "registered";
-    std::cerr << "FAIL " << label << ' ' << minutes
-              << ": expected " << bars << " completed bars, " << run_failure_code_name(code)
+    std::cerr << "FAIL " << label << " '" << minutes
+              << "': expected " << bars << " completed bars, " << run_failure_code_name(code)
               << (refused ? " " + api + " RE10061, nonzero status" : ", status 0")
               << " '" << expected << "', got " << host.completed << ", "
               << run_failure_code_name(failure.code) << ", status " << host.last_run_status()
@@ -92,5 +92,21 @@ int main() {
     // Half a week = 7 * 1440 / 2: an exact divisor, still above the limit.
     ok &= check("5040", Site::LowerRuntime,
         "Invalid value of the 'timeframe' argument ('5040') in the 'security_lower_tf' function.");
+    // Seconds cover one day at most, too: 86,400 are a day, 90,000 are 25 hours.
+    ok &= check("86400S", Site::Registered, "");
+    // A period is a whole number of minutes, or one of S, D, W and M with or without
+    // a whole number before it. Any other text stops the run, and no bar completes.
+    // Recorded on TradingView for "4H".
+    for (const char* text : {"4H", "4h", "5x", "5 ", "-5", "1.5D", "0", "90000S"}) {
+        const std::string value =
+            std::string("Invalid value of the 'timeframe' argument ('") + text + "') in the '";
+        for (Site site : {Site::Registered, Site::Runtime, Site::OtherSymbol})
+            ok &= check(text, site, value + "security' function.");
+        for (Site site : {Site::LowerRegistered, Site::LowerRuntime, Site::LowerOtherSymbol})
+            ok &= check(text, site, value + "security_lower_tf' function.");
+    }
+    // On a chart of 30 seconds no period is finer than the bars. "" is the chart's own.
+    for (const char* text : {"1", "240", "1440", "D", "1D", "30S", "W", "3M", ""})
+        for (Site site : {Site::Registered, Site::Runtime}) ok &= check(text, site, "", "30S");
     return ok ? 0 : 1;
 }

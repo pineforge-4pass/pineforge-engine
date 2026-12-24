@@ -1,14 +1,21 @@
 # Report-only terminal chart quote
 
-Magnified intraday runs can explicitly declare the native chart feed through
+The quote is the chart's last price: its time and its close. It prices a position
+that is still open at the end. Every run may give it, on any chart timeframe,
+with or without finer bars. It matters where the run's own bars end at another
+price or one chart bar earlier.
+
+The harness gives it to a magnified intraday run, whose finer feed replaces the
+chart's own bars. In every other run the last close comes from the chart input
+itself, so it already is this price. The native chart feed is declared through
 `PINEFORGE_RUN_REPORT_CHART_QUOTE` and its `_SHA256` pin. The harness verifies
 that it is the original chart input, selects its terminal bar inside the original
 inclusive requested range, and passes only its timestamp and close to the Pine
 host. It does not register a security feed, change execution bars, or extend the
-run. Daily runs keep their existing input contract.
+run.
 
-`PineStrategyHost::present_report` projects this quote through the existing F09
-hook after completion. Only synthetic `open_at_end` rows change: exit time,
+`PineStrategyHost::present_report` puts this quote into the report after
+completion. Only synthetic `open_at_end` rows change: exit time,
 price, net PnL, PnL percent, and commission. Their contribution to displayed net
 profit and the final equity point changes correspondingly. The existing report
 pipeline then derives display metrics from those projected rows and equity;
@@ -16,13 +23,12 @@ these metrics are presentation, not stored execution statistics. Entry fields,
 quantity, excursions, bar indexes, actual trades, hashes, trace and diagnostic
 counters, and preceding equity points stay unchanged.
 
-The quote is inert during active streams, failed runs, nonmagnified and daily
-runs, and when older than the completed mark or more than one chart interval
-ahead. Repeated reports are idempotent. This input is deliberately absent from
-the broker-state hash: its immutable feed pin belongs to the caller's input
-manifest. No runtime C ABI export or codegen change is needed; reserved numeric
-metadata keys bridge generated strategies, and direct hosts have an explicit
-setter and clearer.
+The quote is inert during active streams and failed runs, and when older than the
+completed mark or more than one chart interval ahead. Repeated reports are
+idempotent. This input is deliberately absent from the broker-state hash: its
+immutable feed pin belongs to the caller's input manifest. No runtime C ABI
+export or codegen change is needed; reserved numeric metadata keys bridge
+generated strategies, and direct hosts have an explicit setter and clearer.
 
 A selected-window run (`strategy_set_selected_window_v1`) takes the quote as a
 pre-begin input only. Before its first admitted begin, and on every handle
@@ -40,15 +46,16 @@ quote the run was given. `tests/test_selected_quote_seal.cpp` forces every route
 and compares the host object's bytes across the rejected call.
 
 The accepted window has two chart-grid points: the completed mark itself or
-exactly one chart interval later. Off-grid timestamps and quotes beyond a
-session gap are inert. Direct hosts can inspect
+exactly one chart interval later. A month has no fixed length, so on a monthly
+chart only the completed mark itself fits. Off-grid timestamps and quotes beyond
+a session gap are inert. Direct hosts can inspect
 `report_terminal_quote_applied(report)` without mutating state. The harness
 returns `report_terminal_quote.applied` from the presented terminal timestamps
 and logs `APPLIED` or `INERT` after the run, rather than treating declaration as
 application. It reads timestamps only, not the exit price, so a quote stamped at
 the completed mark itself, where the terminal timestamps already match without
-it, logs `APPLIED` even if the engine declined it. A quote one interval later,
-the shape the measured probes use, is reported exactly. A quote persists on a
+it, logs `APPLIED` even if the engine declined it. A quote one interval later
+is reported exactly. A quote persists on a
 reused host until explicitly cleared.
 
 Runtime fingerprint provenance includes the declared quote's timestamp, close

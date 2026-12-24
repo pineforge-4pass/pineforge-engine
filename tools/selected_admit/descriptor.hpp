@@ -179,6 +179,7 @@ inline DecodeStatus decode_descriptor(std::string_view bytes, Stage stage,
             if (tolerant.kind != Json::Kind::Bool)
                 throw std::runtime_error("invalid feed_tolerant");
             c.feed_tolerant = tolerant.value == "true";
+            c.restart_periods_each_year = true;  // As a compiled strategy's run counts.
         }
         const auto& limits = root.at("limits");
         live::only_fields(limits, {"max_record_bytes"});

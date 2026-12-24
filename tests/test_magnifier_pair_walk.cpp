@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -253,18 +254,7 @@ struct Chart : PineStrategyHost {
     }
 
     void set_chart(const std::vector<Bar>& bars) {
-        std::vector<std::int64_t> times;
-        for (const auto& bar : bars) times.push_back(bar.timestamp);
-        auto column = [&](const char* key, double Bar::*field) {
-            std::vector<double> values;
-            for (const auto& bar : bars) values.push_back(bar.*field);
-            CHECK(set_recorded_series(key, times.data(), values.data(), static_cast<int>(bars.size())));
-        };
-        column("chart.open", &Bar::open);
-        column("chart.high", &Bar::high);
-        column("chart.low", &Bar::low);
-        column("chart.close", &Bar::close);
-        column("chart.volume", &Bar::volume);
+        CHECK(set_chart_bars(bars.data(), static_cast<int>(bars.size())));
     }
 
     void check(const std::vector<Bar>& bars, const std::vector<Bar>& minutes,
@@ -402,6 +392,192 @@ void chart_mark_with_a_sparse_request() {
     CHECK(row.entry_time == label + day && row.exit_time == label + day && row.pnl == 6);
 }
 
+struct Requests : Chart {
+    struct Read { std::size_t chart; int site; Bar bar; bool complete; };
+    // What the script reads by itself: the first timeframe, requested while it runs
+    // as a value and as an array, and when the next chart bar opens.
+    struct Own { double value; std::vector<double> rows; std::int64_t next; };
+    std::vector<const char*> timeframes;
+    std::vector<Read> requested;
+    std::vector<Own> own;
+    const std::vector<Bar>* input = nullptr;
+    std::size_t fed = 0;
+    std::optional<PineRuntimeSecurityCursor> value, array;
+
+    explicit Requests(std::vector<const char*> each)
+        : Chart(true, 128, 135, 119), timeframes(std::move(each)) {}
+    void on_source_bar(const Bar& bar) override {
+        Chart::on_source_bar(bar);
+        if (!value) {
+            value.emplace(make_runtime_security_cursor(timeframes.front(), false, false, false));
+            array.emplace(make_runtime_security_cursor(timeframes.front(), false, false, true));
+        }
+        Own now = own.empty() ? Own{} : own.back();
+        for (; fed < input->size() && (*input)[fed].timestamp < chart_time_close(); ++fed) {
+            const RuntimeContextEvent event{(*input)[fed], fed, fed + 1};
+            value->feed(event, [&](const Bar& row, bool) { now.value = row.close; }, [] {});
+            array->feed(event, [&](const Bar& row, bool) { now.rows.push_back(row.close); },
+                        [&] { now.rows.clear(); });
+        }
+        now.next = pine_time_offset(bar.timestamp, -1, "", "", "", 0, false);
+        own.push_back(now);
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        int site = 0;
+        for (const auto* timeframe : timeframes)
+            for (bool lookahead : {false, true})
+                register_security_eval(site++, timeframe, input_tf_, lookahead);
+    }
+    void evaluate_security(int site, const Bar& bar, bool complete) override {
+        requested.push_back({chart.size(), site, bar, complete});
+    }
+    // How often the request without lookahead completed this bar on this chart bar.
+    std::ptrdiff_t completed(std::size_t at, int site, const Bar& bar) const {
+        return std::count_if(requested.begin(), requested.end(), [&](const Read& read) {
+            return read.complete && read.chart == at && read.site == site && same(read.bar, bar);
+        });
+    }
+    static bool same(const Bar& a, const Bar& b) {
+        return a.timestamp == b.timestamp && a.open == b.open && a.high == b.high && a.low == b.low
+            && a.close == b.close && a.volume == b.volume;
+    }
+};
+
+// Requests read a second feed with prices of its own. Each chart bar takes the
+// same part of it, whichever bars the orders are filled on.
+void second_feed_beside_finer_bars(bool daily) {
+    constexpr auto hour = 60 * minute;
+    // A day of the daily chart begins an hour before its first trade. The first and
+    // the third bar have no minutes, the last has only its first one. A day
+    // without a bar lies before the third: the second bar ends its day early
+    // on the hourly chart, and is the last one of its week on the daily one.
+    const auto step = daily ? 24 * hour : hour;
+    const std::int64_t at[] = {0, step, 2 * step + 24 * hour, 3 * step + 24 * hour};
+    const auto label = daily ? 17 * hour : 26 * hour;
+    const auto open = daily ? label + hour : label;
+    const auto slot = daily ? hour : 10 * minute;      // the bars that fill the orders
+    const auto part = daily ? hour : quarter * minute; // the bars of the second feed
+    const int parts = daily ? 23 : 4;
+    const char* const timeframe = daily ? "1D" : "60";
+    const std::vector<Bar> chart{{120, 124, 119, 123, 30, label}, {125, 140, 108, 127, 40, label + at[1]},
+        {127, 133, 126, 130, 20, label + at[2]}, {130, 131, 121, 122, 25, label + at[3]}};
+    const std::vector<Bar> minutes{{126, 127, 116, 126, 1, open + at[1]}, {126, 130, 125, 129, 2, open + at[1] + slot},
+        {129, 130, 118, 120, 3, open + at[1] + 4 * slot}, {120, 122, 119, 121, 1, open + at[1] + 5 * slot},
+        {130, 131, 121, 122, 1, open + at[3]}};
+    // Five rows come before the chart. Its third bar has none.
+    std::vector<Bar> second;
+    const auto row = [&](int i, std::int64_t time) {
+        const double price = 200 + 3 * i;
+        second.push_back({price, price + 2, price - 1, price + 1, 1, time});
+    };
+    for (int i = -5; i < 0; ++i) row(i, label + i * part);
+    for (int day : {0, 1, 3})
+        for (int i = 0; i < parts; ++i) row(day * parts + i, open + at[day] + i * part);
+
+    const auto requests = daily ? std::vector<const char*>{"240", "1D", "W"}
+                                : std::vector<const char*>{"30", "60", "90", "120", "1D"};
+    const auto run = [&](Requests& host, const std::vector<Bar>& input, const char* input_tf) {
+        // The last bar of the hourly chart closes with its day.
+        host.set_syminfo_session(daily ? "1700-1700:1234567" : "0000-0600:1234567");
+        CHECK(host.set_aux_security_feed(second.data(), static_cast<int>(second.size()), daily ? "60" : "15"));
+        host.input = &input;
+        host.run(input.data(), static_cast<int>(input.size()), input_tf, timeframe, &input == &minutes);
+    };
+    Requests plain(requests), finer(requests), without(requests);
+    run(plain, chart, timeframe);
+    finer.set_chart(chart);
+    run(finer, minutes, "1");
+    for (const auto* host : {&plain, &finer}) {
+        if (host->last_run_status() == 0 && host->last_error().empty()) continue;
+        ++failures;
+        std::fprintf(stderr, "NOT COMPARED %s chart, %s bars: expected success, got status %d: %s\n", timeframe,
+                     host == &plain ? "own" : "finer", host->last_run_status(), host->last_error().c_str());
+        return;
+    }
+    // The first request takes the first rows of the chart, the second the
+    // chart's own bar where the feed has nothing.
+    // expectation corrected: 4 rows from 18:00 -> 3 rows from 17:00, because the days of
+    // this chart begin at 17:00, so its hours do too. "On `1700-1700` they count from 17:00,
+    // also where nothing trades before 18:00" (docs/pages/magnifier.md).
+    const int held = daily ? 3 : 2;
+    const double last = 200 + 3 * (held - 1);
+    const Bar first{200, last + 2, 199, last + 1, static_cast<double>(held), label};
+    for (const auto* host : {&plain, &finer}) {
+        if (!count("chart bars", host->chart.size(), chart.size())) return;
+        CHECK(host->completed(0, 0, first) == 1);
+        CHECK(host->completed(2, 2, chart[2]) == 1);
+    }
+    if (!count("requested bars", finer.requested.size(), plain.requested.size())) return;
+    for (std::size_t i = 0; i < plain.requested.size(); ++i) {
+        const auto &got = finer.requested[i], &want = plain.requested[i];
+        CHECK(got.chart == want.chart && got.site == want.site && got.complete == want.complete
+              && Requests::same(got.bar, want.bar));
+    }
+    for (std::size_t i = 0; i < chart.size(); ++i) {
+        const auto &got = finer.own[i], &want = plain.own[i];
+        CHECK(got.next == want.next);
+        // A request made while the script runs moves with the run's own bars,
+        // and the first and the third chart bar have none on the finer run.
+        if (i % 2) CHECK(!want.rows.empty() && got.rows == want.rows && got.value == want.value);
+    }
+    // The chart bar's own path meets the limit first, the finer bars the stop.
+    if (!count("trade on the chart's path", plain.trade_count(), 1)
+        || !count("trade on the finer path", finer.trade_count(), 1)) return;
+    CHECK(plain.get_trade(0).entry_price == 12800 * 0.01 && plain.get_trade(0).exit_price == 13500 * 0.01);
+    CHECK(finer.get_trade(0).entry_price == 12800 * 0.01 && finer.get_trade(0).exit_price == 11900 * 0.01);
+
+    // Without the chart's bars nothing cuts the second feed, and the script calculates no bar.
+    // expectation corrected: status 1 -> the text alone, because "a zero status alone does not
+    // establish success" (pineforge.h, strategy_last_run_status).
+    run(without, minutes, "1");
+    CHECK(without.chart.empty());
+    CHECK(without.last_error().find("requires at least one native chart bar") != std::string::npos);
+}
+
+// The bars of a weekly, a two-week and a two-day chart were handed in. Each one
+// opens at its own stamp and is filled on the smaller bars inside it.
+void longer_charts_open_at_their_own_stamps() {
+    constexpr auto day = 1440 * minute;
+    struct Row { const char* timeframe; std::int64_t opens[3], inside[3]; Bar outer; };
+    const Row rows[] = {
+        // The first week has no minutes. The second trades from its Tuesday on.
+        {"1W", {4 * day, 12 * day, 18 * day}, {12 * day, 13 * day, 15 * day},
+         {127, 133, 126, 130, 1, 18 * day}},
+        // Counted from the year's first Monday, day 4, the second bar goes from
+        // day 18 to day 31. It too trades from its Tuesday on.
+        {"2W", {4 * day, 19 * day, 32 * day}, {19 * day, 20 * day, 25 * day},
+         {127, 133, 126, 130, 1, 32 * day}},
+        // Counted from January 1, the bars would open at days 2, 4 and 6. The
+        // first price comes an hour late, the last bar has none.
+        {"2D", {3 * day, 5 * day, 7 * day}, {5 * day, 5 * day + 60 * minute, 6 * day},
+         {120, 124, 119, 123, 1, 3 * day + 60 * minute}},
+    };
+    for (const auto& row : rows) {
+        const std::vector<Bar> chart{{120, 124, 119, 123, 30, row.opens[0]},
+            {125, 140, 108, 127, 40, row.opens[1]}, {127, 133, 126, 130, 20, row.opens[2]}};
+        std::vector<Bar> minutes{{126, 127, 116, 126, 1, row.inside[0]},
+            {126, 130, 125, 129, 2, row.inside[1]}, {129, 130, 118, 120, 3, row.inside[2]}};
+        minutes.insert(row.outer.timestamp < row.inside[0] ? minutes.begin() : minutes.end(), row.outer);
+        Chart host(true, 128, 135, 119);
+        host.set_chart(chart);
+        host.run(minutes.data(), static_cast<int>(minutes.size()), "1", row.timeframe, true);
+        if (host.last_run_status() != 0 || !host.last_error().empty()) {
+            ++failures;
+            std::fprintf(stderr, "NOT COMPARED %s chart: expected success, got status %d: %s\n",
+                         row.timeframe, host.last_run_status(), host.last_error().c_str());
+            continue;
+        }
+        if (!count("longer chart bars", host.chart.size(), chart.size())
+            || !count("trade on a longer chart", host.trade_count(), 1)) continue;
+        for (std::size_t i = 0; i < chart.size(); ++i) CHECK(Requests::same(host.chart[i], chart[i]));
+        // The chart bar's own path would meet the limit first.
+        const auto& trade = host.get_trade(0);
+        CHECK(trade.entry_price == 12800 * 0.01 && trade.exit_price == 11900 * 0.01);
+        CHECK(trade.entry_time == chart[1].timestamp && trade.exit_time == chart[1].timestamp);
+    }
+}
+
 struct ChartTicks : Chart {
     std::vector<Bar> reads;
     std::vector<double> fills;
@@ -457,13 +633,15 @@ void seven_day_walk() {
     // 13:30 and ends at the session close.
     constexpr auto open = (9 * 60 + 30) * minute;
     constexpr auto hour = 60 * minute;
+    // The first hour of the next year ends the bar. Its own bar is unfinished.
     const Bar input[] = {{100, 106, 99, 102, 1, open},
                          {102, 111, 97, 109, 1, open + 3 * hour},
                          {108, 110, 100, 101, 1, open + 4 * hour},
-                         {101, 104, 92, 94, 1, open + 6 * hour}};
+                         {101, 104, 92, 94, 1, open + 6 * hour},
+                         {94, 94, 94, 94, 1, open + 365 * 24 * hour}};
     ChartTicks ticks;
     ticks.set_syminfo_session("0930-1600");
-    ticks.run(input, 4, "60", "7D", true);
+    ticks.run(input, 5, "60", "7D", true);
     const std::vector<double> quotes = {100, 97, 111, 109, 108, 110, 92, 94};
     if (!ticks.walked("7D walk", quotes.size())) return;
     for (std::size_t i = 0; i < quotes.size(); ++i) CHECK(ticks.reads[i].close == quotes[i]);
@@ -540,9 +718,11 @@ void history_and_coverage_share_the_daily_clock() {
     constexpr auto day = 1440 * minute;
     constexpr auto label = day + 17 * 60 * minute;
     constexpr auto open = label + 60 * minute;
+    // The fourth day ends the third one and is unfinished itself.
     const Bar input[] = {{100, 102, 98, 101, 1, open},
                          {101, 111, 99, 109, 2, open + day},
-                         {109, 115, 108, 114, 3, open + 2 * day}};
+                         {109, 115, 108, 114, 3, open + 2 * day},
+                         {114, 114, 114, 114, 1, open + 3 * day}};
     const Bar request{150, 155, 140, 151, 30, label + day};
     // The daily tape dates the bar in the break before the first
     // trade. A request provides that date, not its price or volume.
@@ -554,7 +734,7 @@ void history_and_coverage_share_the_daily_clock() {
         CHECK(ticks.set_native_security_feed("D", &request, 1));
         if (outer_rows)
             ticks.set_chart({{100, 102, 98, 101, 10, label}, {109, 115, 108, 114, 30, label + 2 * day}});
-        ticks.run(input, 3, "1", "1D", true);
+        ticks.run(input, 4, "1", "1D", true);
         CHECK(ticks.last_error().empty());
         const auto& coverage = ticks.history_tick_coverage();
         if (!count("daily coverage", coverage.size(), 3)
@@ -685,16 +865,18 @@ void chart_openings_survive_a_missing_middle_row() {
     }
 }
 
-void lone_recorded_open_keeps_input_chart() {
+void recorded_series_keep_the_input_chart() {
     struct Capture : Chart {
         Capture() : Chart(true, 0, 0, 0) {}
         void on_source_bar(const Bar& bar) override { chart.push_back(bar); }
     } host;
     const Bar input{70, 74, 68, 73, 5, 15 * minute};
     const double recorded = 72;
-    CHECK(host.set_recorded_series("chart.open", &input.timestamp, &recorded, 1));
-    // Equal intervals give one callback for this one input bar. An unread
-    // series alone supplies no chart, so every field comes from the input.
+    // A recorded series belongs to a request, whatever its name is.
+    for (const auto* key : {"chart.open", "chart.high", "chart.low", "chart.close", "chart.volume"})
+        CHECK(host.set_recorded_series(key, &input.timestamp, &recorded, 1));
+    // Equal intervals give one callback for this one input bar. Nobody gave
+    // the chart's own bars, so every field comes from the input.
     host.run(&input, 1, "15", "15", false);
     if (host.last_run_status() != 0 || !host.last_error().empty()) {
         ++failures;
@@ -777,7 +959,7 @@ int main() {
     fill_calculation_reads_the_chart();
     history_order_uses_input_volume();
     chart_openings_survive_a_missing_middle_row();
-    lone_recorded_open_keeps_input_chart();
+    recorded_series_keep_the_input_chart();
     passthrough_reads_each_chart_stamp();
     hours_after_an_early_close();
     flat_hour_keeps_its_reply();
@@ -787,6 +969,9 @@ int main() {
     sparse_history_walk_at_session_close();
     dated_history_walk();
     chart_mark_with_a_sparse_request();
+    second_feed_beside_finer_bars(false);
+    second_feed_beside_finer_bars(true);
+    longer_charts_open_at_their_own_stamps();
     chart_edges_replace_minute_edges();
     chart_prints_around_smaller_bars();
     daily_walk();

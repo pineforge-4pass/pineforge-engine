@@ -43,7 +43,7 @@ public:
           chart_open(open), frames_(frames), enter_(enter) {
         set_syminfo_timezone("UTC");
         set_syminfo_session(open == evening ? "1800-1800" : "24x7");
-        set_syminfo_metadata("security_range_start_na_warmup", open);
+        set_syminfo_metadata("security_range_start_ms", open);
     }
 
     void configure_security_evaluators() override {

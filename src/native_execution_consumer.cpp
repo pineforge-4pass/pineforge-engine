@@ -32,6 +32,7 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <new>
@@ -275,8 +276,9 @@ struct NativeSeriesRow {
     }
 };
 
-// The first arguments for each site and code win. Keep the key and the
-// rendered object in one byte file; sorting moves only fixed width offsets.
+// The first arguments for each site and code win, unless a count renews them.
+// Keep the key and the rendered object in one byte file; sorting moves only
+// fixed width offsets.
 class NativeWarnings {
     struct Record {
         int site;
@@ -338,13 +340,19 @@ public:
             ::munmap(view.start, view.length);
         }
     }
-    template<class Arguments> bool add(int site, const std::string& code, const Arguments& arguments) {
+    template<class Arguments> bool add(int site, const std::string& code, const Arguments& arguments,
+                                       bool renew = false) {
         std::size_t lo = 0, hi = records_.size();
+        std::uint64_t old = 0; // the length of the object that this one renews
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
-            const auto cmp = compare(records_[mid], site, code);
-            if (!cmp) return false;
-            if (cmp < 0) lo = mid + 1;
+            const auto known = records_[mid];
+            const auto cmp = compare(known, site, code);
+            if (!cmp) {
+                if (!renew) return false;
+                old = known.end - known.object;
+                lo = hi = mid;
+            } else if (cmp < 0) lo = mid + 1;
             else hi = mid;
         }
         data_.open("pineforge-warning-objects");
@@ -369,6 +377,11 @@ public:
         const auto extra = row.end - row.object + !records_.empty();
         if (extra > std::numeric_limits<std::size_t>::max() - size_)
             throw std::length_error("native warning text too large");
+        if (old) {
+            records_.set(lo, row);
+            size_ = static_cast<std::size_t>(size_ - old + (row.end - row.object));
+            return true;
+        }
         records_.push_back(row);
         for (auto i = records_.size() - 1; i > lo; --i) records_.set(i, records_[i - 1]);
         if (lo + 1 < records_.size()) records_.set(lo, row);
@@ -575,10 +588,26 @@ struct OrderReadback {
     }
 };
 
+// The days on which a request's bar was still open after the chart's last bar, so that
+// it came with the first bar of the next day. Dates count from 1 January 1970.
+struct LateEnds {
+    std::string timeframe;
+    std::int64_t first = 0, last = 0;
+    std::int64_t days = 0, told = 0; // `told`: as the list of warnings has it
+};
+
 struct NativeExecutionWindows {
+    std::map<int, LateEnds> late_ends; // by the request's site
     LotTotals totals;
     std::uint64_t hash_prefix = 0;
     std::size_t hash_lots = 0;
+    // The listed days before one trading day as the hash holds them, empty while
+    // none lies there. Kept for the bars of that day (past_listed_days).
+    struct PastDays {
+        std::int64_t trading_day = 0;
+        std::optional<std::uint64_t> digest;
+    };
+    std::optional<PastDays> past_days;
     OrderReadback order_reader;
     std::shared_ptr<ScratchRun> scratch = ScratchRun::current();
     std::shared_ptr<MapStoreHolder> script = map_store_slot();
@@ -600,6 +629,13 @@ struct NativeExecutionWindows {
     std::int64_t last_auxiliary_ms = 0;
     bool reads_auxiliary = false;
     std::size_t resident_series = 0;
+    // What the calendar has answered for the inputs of the series, and what
+    // those answers rest on. Only a run with series has it.
+    struct SeriesCalendar {
+        internal::EarlyOpenings answers;
+        internal::CalendarMark mark;
+    };
+    std::unique_ptr<SeriesCalendar> series_calendar;
     std::size_t series_count() const noexcept { return resident_series + series.count; }
     std::size_t projection_size() const noexcept { return projection.count + projection_tail.size(); }
     void clear_projection() noexcept {
@@ -955,10 +991,12 @@ bool calc_timing_on(const NativeRunSpec& spec) noexcept {
 
 // When available, use the bar-array digests already computed for this spec
 // by NativeExecutionConsumer::spec_bar_digests. The cache changes neither
-// the order of the fields nor their contribution to the hash.
+// the order of the fields nor their contribution to the hash. A run leaves out
+// the listed days here and folds those that count (past_listed_days).
 template <class F>
 void hash_spec(F& f, const NativeRunSpec& spec,
-               const NativeExecutionConsumer::SpecBarDigests* cached = nullptr) noexcept {
+               const NativeExecutionConsumer::SpecBarDigests* cached = nullptr,
+               bool listed_days = true) noexcept {
     const auto native_intrabar_path_digest = [cached](const IntrabarPath& path) noexcept {
         return cached ? cached->intrabar : pineforge::native_intrabar_path_digest(path);
     };
@@ -984,7 +1022,7 @@ void hash_spec(F& f, const NativeRunSpec& spec,
     f.u(static_cast<uint64_t>(spec.path_order));
     f.s(spec.ticker); f.s(spec.tickerid); f.s(spec.type);
     f.s(spec.currency); f.s(spec.basecurrency); f.s(spec.description); f.s(spec.volumetype);
-    hash_symbol_metadata(f, spec);
+    hash_symbol_metadata(f, spec, listed_days);
     f.s(spec.timezone); f.s(spec.session); f.s(spec.chart_timezone);
     // No word and "regular" add nothing.
     if (!spec.session_kind.empty() && spec.session_kind != "regular") f.s(spec.session_kind);
@@ -1069,6 +1107,7 @@ void hash_spec(F& f, const NativeRunSpec& spec,
         f.u(spec.limit_fill_penetration_ticks);
     }
     if (spec.exact_waypoint_execution) f.u(0x574159504f494e54ULL);  // "WAYPOINT"
+    if (spec.restart_periods_each_year) f.u(0x594541525745454bULL);  // "YEARWEEK"
     // The unfilled order cap folds only off its default, so every spec at
     // the default keeps its digest; a tag word first keeps it distinct from
     // every other optional fold.
@@ -2239,6 +2278,7 @@ const char* NativeExecutionConsumer::run_warnings_of(const BacktestEngine& engin
         if (!binding || !binding->windows) return "[]";
         try {
             const detail::ScratchRun::Scope scratch(binding->windows->scratch);
+            consumer->tell_late_ends();
             return binding->windows->warnings.text();
         } catch (...) {
             consumer->run_warnings_unavailable_ = true;
@@ -2260,6 +2300,7 @@ int NativeExecutionConsumer::write_run_warnings_of(const BacktestEngine& engine,
     int answer = 0;
     try {
         const detail::ScratchRun::Scope scratch(binding->windows->scratch);
+        consumer->tell_late_ends();
         binding->windows->warnings.hand_out([&](const char* text, std::uint64_t size) {
             answer = write(context, text, size);
             return answer == 0;
@@ -2583,9 +2624,7 @@ bool NativeExecutionConsumer::call_execution_observer(NativeStrategyHost& engine
 void NativeExecutionConsumer::fail_from_exception(NativeStrategyHost& engine,
                                                   NativeFailureOperation operation,
                                                   const std::exception& error) {
-    // Every public try enters with no input in flight. History acceptance can
-    // throw on untracked handles too; restore the next entry's nesting state
-    // before applying the selected epoch's existing first-failure policy.
+    // Every public try enters with no input in flight, and so does the next entry.
     processing_input_ = false;
     // Keep the first cause for a tracked run. An abort also owns its
     // diagnostic in every run, including the empty text of a quiet abort.
@@ -2593,7 +2632,9 @@ void NativeExecutionConsumer::fail_from_exception(NativeStrategyHost& engine,
         engine.last_run_status_ = 1;
         return;
     }
-    fail(engine, NativeFailure{NativeFailureCode::Unexpected, operation});
+    const bool memory = dynamic_cast<const std::bad_alloc*>(&error) != nullptr;
+    fail(engine, NativeFailure{memory ? NativeFailureCode::Allocation
+                                      : NativeFailureCode::Unexpected, operation});
     render_exception(engine, error);
 }
 
@@ -2741,6 +2782,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
     day_labels_.clear();
     script_period_ = {};
     batch_script_tail_ = false;
+    batch_inputs_ = -1;
     begin_bars_ = args.bars;
     begin_n_ = args.n;
     begin_is_stream_ = run_is_stream_ = args.is_stream;
@@ -3061,6 +3103,10 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
         f.s("batch-script-tail/v1");
         f.b(batch_script_tail_);
     }
+    if (batch_inputs_ >= 0) {
+        f.s("batch-inputs/v1");
+        f.i(batch_inputs_);
+    }
     // Only creation policies that aren't the default add fields to the continuation fold.
     list_limits_->fold(f);
     if (ta_lookback_limit_ != 0) {
@@ -3205,6 +3251,15 @@ std::uint64_t NativeExecutionConsumer::continuation_prefix(std::size_t deferred)
     const native_order::LimitPenetrationPolicy* penetration_policy = nullptr;
     if (const auto* spec = spec_ptr()) {
         f.u(spec_digest(*spec, f.run_base));
+        try {
+            if (const auto days = past_listed_days(*spec)) {
+                f.s("listed-days/v1");
+                f.u(*days);
+            }
+        } catch (...) {
+            requests_.carry_live_read_failure(std::current_exception());
+            return 0;
+        }
         const auto& prices = requests_.instance_->prices;
         f.d(prices.tick);
         f.d(prices.declared_move);
@@ -3466,16 +3521,48 @@ uint64_t NativeExecutionConsumer::spec_digest(const NativeRunSpec& spec,
     if (!spec_digest_ || spec_digest_run_base_ != run_base) {
         StateFold f;
         f.run_base = run_base;
-        hash_spec(f, spec, &spec_bar_digests(spec));
+        hash_spec(f, spec, &spec_bar_digests(spec), false);
         spec_digest_ = f.h;
         spec_digest_run_base_ = run_base;
     }
     return *spec_digest_;
 }
 
+// The listed days that count in the run's state: those before the trading day of
+// its last bar. A live run can hear of a day off or of a short day only when bars
+// stay away. With that day on its list it goes on as the run that it was, so the
+// day counts from the first bar of a later trading day on. The usual hours date the
+// bar, because a list may not move the day that it is measured with.
+std::optional<std::uint64_t> NativeExecutionConsumer::past_listed_days(const NativeRunSpec& spec) const {
+    auto* windows = requests_.instance_ ? requests_.instance_->windows.get() : nullptr;
+    if (!windows || !last_accepted_input_
+        || (spec.session_corrections.empty() && spec.session_holidays.empty())) return std::nullopt;
+    const internal::TradingCalendarScope usual_hours(nullptr, nullptr, nullptr);
+    const auto today = native_calendar::session_day_ordinal(
+        calendar_, last_accepted_input_->eligible_open_ms, calendar_memo_);
+    if (!today) return std::nullopt;
+    auto& kept = windows->past_days;
+    if (!kept || kept->trading_day != *today) {
+        kept.emplace();
+        kept->trading_day = *today;
+        StateFold f;
+        bool any = false;
+        hash_listed_days(f, spec, [&](std::int32_t date) {
+            const bool past = native_calendar::native_civil_days(
+                date / 10000, date / 100 % 100, date % 100) < *today;
+            any |= past;
+            return past;
+        });
+        if (any) kept->digest = f.h;
+    }
+    return kept->digest;
+}
+
 void NativeExecutionConsumer::forget_spec_digests() const noexcept {
     spec_bar_digests_.reset();
     spec_digest_.reset();
+    if (requests_.instance_ && requests_.instance_->windows)
+        requests_.instance_->windows->past_days.reset();
 }
 
 bool NativeExecutionConsumer::timeframe_args_ok(const std::string& input_tf,
@@ -3483,8 +3570,8 @@ bool NativeExecutionConsumer::timeframe_args_ok(const std::string& input_tf,
     const auto* spec = spec_ptr();
     if (!spec) return false;
     if (spec->timeframe_undetected) return input_tf.empty() && script_tf.empty();
-    if (!input_tf.empty() && input_tf != spec->input_tf) return false;
-    if (!script_tf.empty() && script_tf != spec->script_tf) return false;
+    if (!input_tf.empty() && !internal::same_timeframe(input_tf, spec->input_tf)) return false;
+    if (!script_tf.empty() && !internal::same_timeframe(script_tf, spec->script_tf)) return false;
     return true;
 }
 
@@ -3611,13 +3698,85 @@ NativeExecutionConsumer::script_interval_resolved(std::int64_t timestamp) const 
 // take an input of another bar. A lookup by a moved label is the bar's own
 // (day_label_origin): its intervals, its sub-bars and its session day are the
 // calendar's. No daily feed, a calendar or raw-label input, or a script
-// timeframe other than one day: no label moves, and no calendar lookup is made.
+// timeframe other than one day: the feed moves no label, and no calendar lookup
+// is made for it.
+// The chart's own bars, where the host gives them, date their days before the
+// feed. They date the weeks and months of a chart in the same way. A bar of
+// several days without either opens with its first day that trades
+// (first_day_labels).
+NativeExecutionConsumer::DayLabels NativeExecutionConsumer::run_day_labels(
+        const BacktestEngine& engine, const Bar* input_bars, int n_input) const {
+    if (!script_tf_.valid() || uses_raw_label_partition()) return {};
+    const auto feed = input_tf_.is_fixed()
+            && internal::native_feed_period(script_tf_) == internal::daily_feed_period
+        ? resolve_day_labels(engine, calendar_, script_tf_, input_bars, n_input) : DayLabels{};
+    // The bars of a period source open with their first trading date already.
+    const auto joined = script_period_.source ? DayLabels{}
+        : first_day_labels(calendar_, input_tf_, script_tf_, listed_symbol(), input_bars, n_input,
+                           calendar_memo_);
+    const bool ranged = selected_epoch_.admitted_selected && !run_is_stream_;
+    return merge_day_labels(active_bar_views_.chart_labels, feed, joined,
+                            ranged ? &selected_epoch_.admitted_window : nullptr);
+}
+
+NativeExecutionConsumer::DayLabels NativeExecutionConsumer::merge_day_labels(
+        const DayLabels& own, const DayLabels& feed, const DayLabels& joined,
+        const pf_selected_window_config_v1* range) {
+    const auto both = [](const DayLabels& leading, const DayLabels& other) {
+        DayLabels all;
+        std::set_union(leading.begin(), leading.end(), other.begin(), other.end(), std::back_inserter(all),
+                       [](const auto& a, const auto& b) { return a.first < b.first; });
+        return all;
+    };
+    auto labels = both(own, feed);
+    const auto side = [range](std::int64_t at) { return at < range->start_ms ? 0 : at < range->end_ms ? 1 : 2; };
+    if (range) labels.erase(std::remove_if(labels.begin(), labels.end(), [&](const auto& entry) {
+        return side(chart_label(joined, entry.first)) != side(entry.second); }), labels.end());
+    labels = both(labels, joined);
+    labels.erase(std::remove_if(labels.begin(), labels.end(),
+        [](const auto& entry) { return entry.first == entry.second; }), labels.end());
+    return labels;
+}
+
+NativeExecutionConsumer::DayLabels NativeExecutionConsumer::first_day_labels(
+        const native_calendar::SessionCalendar& calendar, const native_calendar::Timeframe& input_tf,
+        const native_calendar::Timeframe& chart, const SymInfo* symbol, const Bar* input, int count,
+        native_calendar::SessionDayMemo& memo) {
+    DayLabels labels;
+    if (!input || count <= 0 || !native_calendar::joins_days(input_tf, chart)) return labels;
+    const auto* const end = input + count;
+    for (const auto* bar = input; bar != end;) {
+        const auto period = native_calendar::interval_containing(calendar, chart, bar->timestamp, memo);
+        if (!period) {
+            ++bar;
+            continue;
+        }
+        const auto label = native_calendar::first_day_open(calendar, symbol, *period, bar->timestamp);
+        if (label != period->open_ms && (labels.empty() || labels.back().first < period->open_ms))
+            labels.emplace_back(period->open_ms, label);
+        bar = std::lower_bound(bar + 1, end, period->next_period_open_ms,
+            [](const Bar& row, std::int64_t at) { return row.timestamp < at; });
+    }
+    return labels;
+}
+
+void NativeExecutionConsumer::label_live_bar(std::int64_t input_ms) {
+    const auto* running = std::get_if<NativeRunning>(&state_);
+    if (!running || running->phase != NativeRunPhase::Realtime || has_forming_
+        || script_period_.source || uses_raw_label_partition()
+        || !native_calendar::joins_days(input_tf_, script_tf_)) return;
+    const auto bar = native_calendar::interval_containing(calendar_, script_tf_, input_ms, calendar_memo_);
+    if (!bar || (last_accepted_input_ && last_accepted_input_->open_ms >= bar->open_ms)
+        || (!day_labels_.empty() && day_labels_.back().first >= bar->open_ms)) return;
+    const auto label = native_calendar::first_day_open(calendar_, listed_symbol(), *bar, input_ms);
+    if (label == bar->open_ms) return;
+    day_labels_.emplace_back(bar->open_ms, label);
+    clock_.clear();
+}
+
 void NativeExecutionConsumer::prepare_day_labels(const NativeStrategyHost& engine,
                                                  const Bar* input_bars, int n_input) {
-    day_labels_.clear();
-    if (!script_tf_.valid() || internal::native_feed_period(script_tf_) != internal::daily_feed_period
-        || !input_tf_.is_fixed() || uses_raw_label_partition()) return;
-    day_labels_ = resolve_day_labels(engine, calendar_, script_tf_, input_bars, n_input);
+    day_labels_ = run_day_labels(engine, input_bars, n_input);
     if (!day_labels_.empty()) clock_.clear();
 }
 
@@ -3667,7 +3826,8 @@ NativeExecutionConsumer::DayLabels NativeExecutionConsumer::resolve_day_labels(
             calendar, timeframe, *covered, memo);
         if (!interval || interval->open_ms <= last_open) continue;
         last_open = interval->open_ms;
-        if (interval->open_ms == label) continue;
+        // A stamp at the period's opening is a label too: the tables that follow in
+        // merge_day_labels don't move its bar.
         if (input_bars != nullptr && n_input > 0) {
             const std::int64_t from = std::min(label, interval->open_ms);
             const std::int64_t to = std::max(label, interval->open_ms);
@@ -3760,7 +3920,7 @@ bool NativeExecutionConsumer::apply_spec(NativeStrategyHost& engine, const Nativ
     engine.syminfo_.extended_hours = spec.extended_hours;
     engine.chart_timezone_ = spec.chart_timezone;
     engine.slippage_ = 0;
-    auto parsed_session = native_calendar::parse_session(spec.session, spec.timezone);
+    auto parsed_session = run_calendar(spec);
     if (!parsed_session) return false;
     intrabar_tf_.reset();
     if (!spec.timeframe_undetected) {
@@ -3971,7 +4131,7 @@ NativeSetupResult NativeExecutionConsumer::configure_spec(NativeStrategyHost& en
         components.instruments = native_bar_views_v1::native_instrument_feeds_digest(
             candidate.instrument_feeds, views);
     const std::size_t lower_count = views.lower_path == nullptr ? 0 : views.lower_path->count();
-    auto parsed_session = native_calendar::parse_session(candidate.session, candidate.timezone);
+    auto parsed_session = run_calendar(candidate);
     if (!parsed_session) {
         fail(engine, NativeFailure{NativeFailureCode::Calendar, NativeFailureOperation::Configure});
         render(engine, "native calendar parse failed at configure",
@@ -4176,7 +4336,8 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     engine.runtime_contexts().reset();
     engine.reset_trade_percent_prefix();
     closed_trade_prefix_ = {};
-    closed_trade_seal_bar_.reset();
+    closed_trade_seal_bar_ = std::numeric_limits<std::int64_t>::min();
+    closed_rows_searched_ = 0;
     closed_trade_report_.reset();
     for (std::size_t index = 0; index < sealed_exit_phase_basis_.size(); ++index)
         sealed_exit_phase_basis_[index] = index;
@@ -4393,7 +4554,6 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     // The host can say otherwise in on_native_run_begin.
     type_ends_short_periods_ = true;
     first_bar_dates_periods_ = true;
-    set_week_count(internal::WeekCount::from_1969);
     fills_raise_position_peaks_ =
         spec_ptr()->report_policy != NativeReportPolicy::KernelRecordedAtHostMarks;
     // The host's opaque state is dropped here: after the final pre-host check has
@@ -4403,6 +4563,10 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
     host_state_.reset();
     hours_end_series_bars_ = true; // The host can say otherwise in on_native_run_begin.
     provision_run_command_scratch_for_run(); // Both command stores are run-owned before the callback.
+    // The host's begin asks how many chart bars run and when the last one opens.
+    // No feed that it hands in dates a week or a month.
+    const bool weeks = script_tf_.is_calendar() && script_tf_.unit() != native_calendar::TimeframeUnit::Day;
+    if (weeks) prepare_day_labels(engine, begin_bars, begin_n);
     if (auto* host = native_host(engine)) {
         in_callback_ = true;
         in_run_begin_ = true;
@@ -4447,14 +4611,14 @@ bool NativeExecutionConsumer::begin_ready(NativeStrategyHost& engine, NativeRunP
             book->host = std::move(host_state_);
             host_state_ = std::move(book);
         }
-        if (!begin_timeframe_subscriptions(engine, *running, begin_bars, begin_n,
+        if (!begin_timeframe_subscriptions(engine, *running, begin_bars, batch_inputs(begin_n),
                                            begin_is_stream)) {
             return false;
         }
     }
     // Every feed this run reads is installed by now, the host's and the
     // declared series' alike: the daily feed's stamps label the D bars.
-    prepare_day_labels(engine, begin_bars, begin_n);
+    if (!weeks) prepare_day_labels(engine, begin_bars, begin_n);
     return true;
 }
 
@@ -4542,8 +4706,6 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
                 indexed("low", " must not exceed open or close", "low_above_body");
             } else if (bar.high < std::max(bar.open, bar.close)) {
                 indexed("high", " must not be below open or close", "high_below_body");
-            } else if (stream && !reject_negative) {
-                indexed("volume", " must be non-negative finite", "volume_invalid");
             } else if (const char* price = price_not_above_zero(bar)) {
                 indexed(price, " must be positive", "structural");
             } else if (std::isnan(bar.volume)) {
@@ -4583,8 +4745,8 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
         timestamped(" overlaps the previous input slot", "overlaps_previous_slot");
         break;
     case NativeInputPreflightError::InSessionGap:
-        timestamped(" follows an in-session gap", "in_session_gap");
-        break;
+        timestamped(warmup_gap_text(" follows an in-session gap", *spec, bars[result.index - 1].timestamp,
+                                    bars[result.index].timestamp).c_str(), "in_session_gap"); break;
     case NativeInputPreflightError::CalendarFailure:
         refuse("native calendar parse failed during input preflight");
         break;
@@ -8591,9 +8753,25 @@ void NativeExecutionConsumer::match_orders(
             ++match_dormant_counts_.fast;
             match_dormant_was_fast_ = true;
             const auto resident = match_book_resident();
+            // The awake rows in the file take their places among the others.
+            MatchSpilledRow spilled;
+            if (resident.spilled) match_book_next_spilled(spilled);
+            const auto visit_spilled = [&](std::uint64_t until) {
+                for (; spilled.priority < until; match_book_next_spilled(spilled)) {
+                    if (spilled.market) {
+                        visit(*requests_.hold_live({requests_.identity(), spilled.incarnation}));
+                        continue;
+                    }
+                    ++match_dormant_counts_.scanned;
+                    refresh.push_back({spilled.priority, spilled.incarnation});
+                }
+            };
             for (std::size_t i = 0; i < requests_.live_.size(); ++i) {
-                if (!resident.dormant(i)) visit(requests_.live_[i]);
+                if (resident.dormant(i)) continue;
+                if (resident.spilled) visit_spilled(requests_.live_[i].priority());
+                visit(requests_.live_[i]);
             }
+            if (resident.spilled) visit_spilled(std::numeric_limits<std::uint64_t>::max());
         } else {
             ++match_dormant_counts_.eager;
             match_book_note_class_guard_failure(eval);
@@ -9282,7 +9460,7 @@ void NativeExecutionConsumer::note_partial_point(
         if (price < partial_.low) partial_.low = price;
         partial_.close = price;
     }
-    if (volume_delta > 0.0 && std::isfinite(volume_delta)) partial_.volume += volume_delta;
+    partial_.volume += volume_delta;
 }
 
 void NativeExecutionConsumer::clear_partial() noexcept {
@@ -10221,7 +10399,8 @@ void NativeExecutionConsumer::invoke_callback(NativeStrategyHost& engine, const 
         return;
     }
     ++engine.diag_script_bars_processed_;
-    count_selected_script(published_label);
+    // The host leaves the bar that it calculated here.
+    count_selected_script(engine.current_bar_, published_label);
     // The closing pass shares the calculation's print. Finish the
     // synchronous fills and the waiting call before taking the look.
     draining_notifications_ = true;
@@ -10360,7 +10539,9 @@ void NativeExecutionConsumer::present_session_day(NativeDecisionContext& context
     const bool held = has_bucket && pump_bars_ != nullptr;
 
     std::optional<int64_t> before;
-    const bool run_start = has_bucket && script_.first_index <= 0;
+    // In the pump, a bar without a bucket is a chart bar that came without input.
+    const bool run_start = has_bucket ? script_.first_index <= 0
+                                      : pump_bars_ != nullptr && next_script_index_ == 0;
     if (held && !run_start) {
         before = pumped_last_index_ == script_.first_index - 1
             ? std::optional<int64_t>(pumped_last_label_)
@@ -11126,11 +11307,7 @@ void NativeExecutionConsumer::record_report_point(
 // answers are resolved once into bounded numeric scratch for those readers.
 //
 // Nothing here is a policy: the caller decides when to mark, what to clear
-// first and what (if anything) downstream of the rows it re-marks. The
-// `preceding_exit_trail_peak` carry is the same one the kernel's own settling
-// path folds (engine_execution.cpp), so a mark row and a close row fold the
-// identical excursion facts; the member is a run-scoped NaN today, which makes
-// the branch inert rather than absent.
+// first and what (if anything) downstream of the rows it re-marks.
 double NativeExecutionConsumer::append_open_position_report_rows(
         BacktestEngine& engine, double mark_price, int64_t mark_time_ms,
         int interval_index, double account_fx) const {
@@ -11153,8 +11330,7 @@ bool NativeExecutionConsumer::script_bucket_completions(
     if (!spec) return false;
     completes.assign(n, 0U);
     boundary_completes.assign(n, 0U);
-    ScriptBucketCursor cursor(*spec, script_period_.source, script_period_.first_ms, std::nullopt, {},
-                              week_count());
+    ScriptBucketCursor cursor(*spec, script_period_.source, script_period_.first_ms);
     for (std::size_t i = 0; i < n; ++i) {
         const auto flags = cursor.next(bars[i]);
         completes[i] = flags.complete;
@@ -11254,6 +11430,12 @@ bool NativeExecutionConsumer::seal_stale_script(NativeStrategyHost& engine,
     return true;
 }
 
+bool NativeExecutionConsumer::script_waits(std::int64_t next_open_ms) const noexcept {
+    return script_.has_data && !script_.sealed && script_.key != next_open_ms
+        && ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
+                                             script_.interval.open_ms);
+}
+
 void NativeExecutionConsumer::seal_script(NativeStrategyHost& engine, NativeCompletionKind kind) {
     if (!script_.has_data || script_.sealed) return;
     // An installed chart partition returns bars beginning inside its input
@@ -11288,31 +11470,55 @@ void NativeExecutionConsumer::seal_script(NativeStrategyHost& engine, NativeComp
     ++next_script_index_;
 }
 
-bool NativeExecutionConsumer::final_script_session_closed() const noexcept {
+bool NativeExecutionConsumer::script_trading_ends(
+        const native_calendar::NativeInterval& script, const native_calendar::NativeInterval& input,
+        std::optional<std::int64_t> print) const {
+    const SymInfo* const symbol = listed_symbol();
+    if (!symbol)
+        return native_calendar::trading_ends_with(calendar_, script, input, print, calendar_memo_);
+    return native_calendar::trading_ends_with(calendar_, *symbol, script, input, print,
+                                              calendar_memo_);
+}
+
+bool NativeExecutionConsumer::final_script_session_closed(
+        bool listed_days, std::optional<std::int64_t> stamp) const noexcept {
     if (!script_.has_data || script_.sealed || !last_accepted_input_) return false;
-    const auto& slot = script_.interval;
-    if (!run_is_stream_ && script_period_.source
-        && ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
-                                              slot.open_ms)) return true;
-
-    // A nominally unfinished bucket can be complete at the calendar's final
-    // traded input. Its last contributor reaches the script interval's
-    // last-traded close; a feed that merely stops mid-interval does not.
-    if (slot.last_traded_close_ms > slot.eligible_open_ms)
-        return last_accepted_input_->last_traded_close_ms >= slot.last_traded_close_ms;
-
-    // A closing print can open a bucket with no traded time. Only the
-    // print at the final span end qualifies, not a break or a later label.
-    if (slot.last_traded_close_ms != slot.eligible_open_ms || script_.first_index != script_.last_index
-        || script_.first_source_time_ms != slot.open_ms) return false;
+    std::optional<std::int64_t> print;
+    if (script_.first_index == script_.last_index) print = script_.first_source_time_ms;
     try {
-        const auto day = native_calendar::session_day_at(calendar_, slot.open_ms, calendar_memo_);
-        return day && day->holds(slot.open_ms) && !day->spans.empty()
-            && day->spans.back().second == slot.open_ms;
+        // A nominally unfinished bucket can be complete at the calendar's
+        // final traded input; a feed that merely stops mid-interval is not.
+        const auto input = stamp ? ended_with_row(*last_accepted_input_, *stamp) : *last_accepted_input_;
+        if (listed_days) return script_trading_ends(script_.interval, input, print);
+        return native_calendar::trading_ends_with(calendar_, script_.interval, input,
+                                                  print, calendar_memo_);
     } catch (...) {
         requests_.carry_live_read_failure(std::current_exception());
         return false;
     }
+}
+
+bool NativeExecutionConsumer::last_script_runs(
+        const native_calendar::NativeInterval& script, const native_calendar::NativeInterval& input,
+        std::int64_t stamp) const {
+    if (!ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
+                                            script.open_ms)) return false;
+    // A pending pre-roll bar is sealed at the selected start even if there
+    // is no later input (complete_selected_preroll_horizon).
+    return run_is_stream_ || batch_script_tail_
+        || (selected_epoch_.admitted_selected && selected_preroll(script.open_ms))
+        || input.next_period_open_ms >= script.next_period_open_ms
+        || script_trading_ends(script, ended_with_row(input, stamp), stamp);
+}
+
+std::optional<native_calendar::NativeInterval> NativeExecutionConsumer::cut_start_period() const {
+    if (!selected_epoch_.admitted_selected || run_is_stream_) return std::nullopt;
+    const auto start = selected_epoch_.admitted_window.start_ms;
+    const auto period = script_period_.source ? script_interval_at(start)
+        : native_calendar::interval_containing(calendar_, script_tf_, start, calendar_memo_);
+    if (!period) return std::nullopt;
+    return native_calendar::start_period_inputs(period, chart_label(day_labels_, period->open_ms),
+        calendar_, script_tf_, input_tf_, uses_raw_label_partition(), start, calendar_memo_);
 }
 
 // Input counts advance after dispatch. Seed the balance before the first
@@ -11353,14 +11559,17 @@ void NativeExecutionConsumer::count_selected_input(const Bar& bar) noexcept {
     }
 }
 
-void NativeExecutionConsumer::count_selected_script(std::int64_t label) noexcept {
+void NativeExecutionConsumer::count_selected_script(const Bar& bar, std::int64_t label) noexcept {
     if (!selected_epoch_.admitted_selected) return;
     pf_selected_window_counts_v1& counts = selected_epoch_.counts;
     ++counts.fed_script_bars;
     if (selected_preroll(label)) {
         ++counts.preroll_script_bars;
     } else {
-        ++counts.window_script_bars;
+        // A chart bar can have other prices than its inputs, or no input at all.
+        if (counts.window_script_bars++ == 0) selected_first_open_ = bar.open;
+        selected_has_window_input_ = true;
+        selected_last_close_ = bar.close;
     }
 }
 
@@ -11446,17 +11655,22 @@ bool NativeExecutionConsumer::contribute_input(
     const bool exhausted = kind == InputContribution::ConfirmedBar && accepted_input_
         ? accepted_input_->context.completes_script_interval
         : interval.next_period_open_ms >= script_.interval.next_period_open_ms;
+    const int before = next_script_index_;
     if (exhausted) {
         seal_script(engine, NativeCompletionKind::Confirmed);
         if (failed()) return false;
         script_ = ScriptBucket{};
     }
+    // A chart bar can close at another price than its last input. Once it is
+    // calculated, its own close is the last one, and the report reads it here.
+    const double close = next_script_index_ == before ? bar.close : engine.current_bar_.close;
     engine.current_bar_ = bar;
+    engine.current_bar_.close = close;
     engine.bar_index_ = latest_script_index();
     next_interval_index_ = index + 1;
     if (!failed()) {
         ++engine.diag_input_bars_processed_;
-        count_selected_input(bar);
+        count_selected_input(engine.current_bar_);
     }
     return !failed();
 }
@@ -11614,6 +11828,8 @@ bool NativeExecutionConsumer::begin_timeframe_subscriptions(
         // zero for the whole population that registers none.
         subscription_states_base_ = engine.security_eval_states_.size();
         auto& windows = *requests_.instance_->windows;
+        windows.series_calendar = std::make_unique<detail::NativeExecutionWindows::SeriesCalendar>();
+        windows.series_calendar->answers.hours = &calendar_;
         const auto bytes = requests_.instance_->policy.subscription_cache_bytes;
         const auto limit = windows.series.allowance<TimeframeSubscription>(
             bytes, spec.subscriptions.size());
@@ -12029,6 +12245,14 @@ bool NativeExecutionConsumer::feed_fixed_subscription(
     return drain(horizon_ms) && !failed();
 }
 
+#ifndef NDEBUG
+static thread_local std::uint64_t series_steps = 0;
+
+std::uint64_t NativeExecutionConsumer::debug_series_steps() noexcept {
+    return series_steps;
+}
+#endif
+
 // Deliver the older bucket before advancing the expression to the next one.
 // A boundary input is the first contributor to the new bucket, even when
 // that bucket also finishes on this input.
@@ -12037,26 +12261,44 @@ bool NativeExecutionConsumer::feed_aggregated_subscription(
         NativeStrategyHost& engine, TimeframeSubscription& subscription, int index,
         const Bar& input, std::optional<std::int64_t> next, Completed&& completed) {
     auto& state = engine.security_eval_states_[static_cast<std::size_t>(subscription.sec_id)];
+    const auto start = [&] {
+        subscription.bucket_first_index = index;
+        subscription.bucket_first_ms = input.timestamp;
+    };
+    // Most inputs only join the bucket. The last whole step said how far that goes.
+    if (next && *next > input.timestamp && state.aggregator.merges(subscription.merges, *next)) {
+        if (subscription.bucket_first_index < 0) start();
+        ++state.feed_count;
+        state.current_bar = state.aggregator.merge(input);
+        state.current_sub_bar_count = state.aggregator.merged_bars();
+        return true;
+    }
+#ifndef NDEBUG
+    ++series_steps;
+#endif
+    const auto& calendar = *requests_.instance_->windows->series_calendar;
+    // Until when the hours hold the openings of later inputs as they hold this one's.
+    auto held_until = std::numeric_limits<std::int64_t>::max();
     // Under the word "regular" a bar that opens outside the hours is in no day,
     // week or month and says nothing about the end of one. With a chart width of
     // its own the engine asks for the chart's bar instead (aggregate_request_input).
     const auto& symbol = engine.syminfo_;
     if (symbol.session_kind == "regular" && engine.script_tf_seconds_ <= 0
         && state.aggregator.calendar_period() != CalendarPeriod::NONE) {
-        const internal::TradingCalendarScope hours(nullptr, nullptr, &symbol);
+        const internal::TradingCalendarScope hours(nullptr, nullptr, &symbol, nullptr, &calendar.answers);
         const auto counts = [&](std::int64_t open) {
             return internal::TradingCalendarScope::holds_chart_open(open, symbol.timezone, symbol.session);
         };
         if (!counts(input.timestamp)) return true;
+        held_until = internal::TradingCalendarScope::chart_open_until(
+            input.timestamp, symbol.timezone, symbol.session);
         if (next && !counts(*next)) next.reset();
     }
-    const auto start = [&] {
-        subscription.bucket_first_index = index;
-        subscription.bucket_first_ms = input.timestamp;
-    };
     if (subscription.bucket_first_index < 0) start();
     const auto result = engine.aggregate_security_input(
-        state, input, state.evaluator_input_tf, !subscription.lookahead, next);
+        state, input, state.evaluator_input_tf, !subscription.lookahead, next, &calendar.answers);
+    subscription.merges = result.merges;
+    subscription.merges.until = std::min(subscription.merges.until, held_until);
     const auto finish = [&](const Bar& bar, int count, NativeCompletionKind kind) {
         const int first = subscription.bucket_first_index;
         const auto stamp = subscription.bucket_first_ms;
@@ -12212,6 +12454,18 @@ bool NativeExecutionConsumer::pump_timeframe_subscriptions(
         if (subscription.gaps) engine.clear_security(subscription.sec_id);
     };
     auto& live = *requests_.instance_->windows;
+    // How far the inputs of a series only join its bucket stands until the
+    // calendar can answer otherwise.
+    {
+        auto& calendar = *live.series_calendar;
+        const internal::TradingCalendarScope trading_days(
+            nullptr, &engine.daily_stamp_calendar_, &engine.syminfo_, nullptr, &calendar.answers);
+        const auto mark = internal::TradingCalendarScope::mark(engine.daily_stamp_calendar_);
+        if (!mark.generation || !(mark == calendar.mark)) {
+            for (auto& subscription : subscriptions_) subscription.merges = {};
+            calendar.mark = mark;
+        }
+    }
     auto consumed = std::numeric_limits<std::size_t>::max();
     const bool ok = live.visit_series(subscriptions_, [&](TimeframeSubscription& subscription) {
         if (subscription.instrument) {
@@ -12471,39 +12725,27 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     // Both looks for a missing bar begin here.
     const auto quiet = quiet_until();
     std::optional<std::int64_t> calendar_successor;
-    if (realtime_labels && last_accepted_input_ && native_calendar::follows_on_any_day(
-            calendar_, input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet)) {
+    // The calendar says where the next bar opens, for every period and count.
+    // A raw partition does not retain it, so ask from the accepted label.
+    if (realtime_labels && last_accepted_input_ && native_calendar::follows_without_gap(
+            calendar_, engine.syminfo_, input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_,
+            quiet)) {
         calendar_successor = bar.timestamp;
-    } else if (tolerant_realtime && last_accepted_input_
-        && (input_tf_.unit() == native_calendar::TimeframeUnit::Day
-            || input_tf_.unit() == native_calendar::TimeframeUnit::Week)) {
-        // A calendar-labelled predecessor advances by its declared unit and
-        // count, including closed days and UTC-offset changes. Raw partitions
-        // do not retain that successor, so resolve it from the accepted label.
-        const auto previous = native_calendar::interval_containing(
-            calendar_, input_tf_, last_accepted_input_->open_ms, calendar_memo_);
-        if (previous
-            && native_confirmed_bar_label_admitted(*previous, last_accepted_input_->open_ms)
-            && previous->last_traded_close_ms > previous->eligible_open_ms) {
-            calendar_successor = native_calendar::next_open_with_bars(
-                calendar_, engine.syminfo_, input_tf_, previous->next_input_open_ms,
-                last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
-            std::optional<native_calendar::NativeInterval> candidate;
-            if (*calendar_successor > last_accepted_input_->open_ms
-                && bar.timestamp == *calendar_successor) {
-                candidate = native_calendar::interval_containing(
-                    calendar_, input_tf_, bar.timestamp, calendar_memo_);
-            }
-            if (!candidate
-                || !native_confirmed_bar_label_admitted(*candidate, bar.timestamp)
-                || candidate->open_ms <= previous->open_ms
-                || candidate->last_traded_close_ms <= candidate->eligible_open_ms) {
-                processing_input_ = false;
-                present_refusal(engine, native_calendar::gap_text("native confirmed bar timestamp is out of order "
-                    "or off the input grid", calendar_, *calendar_successor < bar.timestamp ? calendar_successor
-                        : std::nullopt).c_str(), RunFailureCode::stream_input_rejected);
-                return false;
-            }
+    } else if (tolerant_realtime && last_accepted_input_ && !input_tf_.is_fixed()) {
+        // Days, weeks and months have no fixed width. Behind a month, and behind
+        // a bar that opens with a trading day, only the calendar's next one
+        // follows. Days and weeks with other labels have the steps below.
+        const auto before = last_accepted_input_->open_ms;
+        const auto previous = native_calendar::labelled_period(calendar_, input_tf_, before, calendar_memo_);
+        if (previous && previous->last_traded_close_ms > previous->eligible_open_ms
+            && (input_tf_.unit() == native_calendar::TimeframeUnit::Month
+                || native_calendar::opens_a_day(calendar_, engine.syminfo_, before, calendar_memo_))) {
+            processing_input_ = false;
+            present_refusal(engine, native_calendar::gap_text("native confirmed bar timestamp is out of order "
+                "or off the input grid", calendar_, input_tf_, native_calendar::missing_bar(calendar_,
+                    engine.syminfo_, input_tf_, before, bar.timestamp, calendar_memo_, quiet), calendar_memo_)
+                .c_str(), RunFailureCode::stream_input_rejected);
+            return false;
         }
     }
     if (tolerant_realtime && last_accepted_input_ && !calendar_successor) {
@@ -12548,8 +12790,8 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             if (missing >= quiet && !native_calendar::closed_until(calendar_, engine.syminfo_, missing, previous,
                                                                    bar.timestamp, calendar_memo_)) {
                 processing_input_ = false;
-                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
-                                    calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_,
+                    input_tf_, missing, calendar_memo_).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
             if (missing > std::numeric_limits<std::int64_t>::max() - step) {
@@ -12571,7 +12813,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         return false;
     }
     const bool canonical_labels = !legacy_tolerant_slot_labels() || realtime_labels;
-    if (canonical_labels
+    // A period can begin with days without trading. A feed's bar then has the
+    // opening of a later day.
+    if (canonical_labels && !(tolerant_realtime && calendar_successor)
         && !native_confirmed_bar_label_admitted(*interval, bar.timestamp)) {
         processing_input_ = false;
         present_refusal(engine, "native confirmed bar timestamp is not a canonical slot label",
@@ -12631,22 +12875,17 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
             }
             expected_label = native_calendar::next_open_with_bars(calendar_, engine.syminfo_, input_tf_,
                 expected_label, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
-            // A calendar successor can be spelled at either of its admitted
-            // opens. The raw fallback above still requires its exact label.
-            const bool clipped_successor = !uses_raw_label_partition()
-                && bar.timestamp == interval->open_ms
-                && interval->open_ms < interval->eligible_open_ms
-                && interval->eligible_open_ms == expected_label;
-            if (bar.timestamp != expected_label && !clipped_successor) {
+            if (bar.timestamp != expected_label) {
                 processing_input_ = false;
                 const auto missing = native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_,
                     last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
-                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap",
-                                    calendar_, missing).c_str(), RunFailureCode::stream_input_rejected);
+                present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_,
+                    input_tf_, missing, calendar_memo_).c_str(), RunFailureCode::stream_input_rejected);
                 return false;
             }
         }
     }
+    label_live_bar(bar.timestamp);
     NativeInputContext input_context;
     if (!read_script_interval(interval->open_ms, input_context.script_interval)) {
         processing_input_ = false;
@@ -12698,7 +12937,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         processing_input_ = false;
         return false;
     }
-    select_equity_window(engine, bar.timestamp);
+    select_equity_window(engine, script_open);
     if (engine.runtime_contexts().history_enabled()) {
         if (run_is_stream_)
             engine.runtime_contexts().append_live(bar);
@@ -12868,11 +13107,9 @@ void NativeExecutionConsumer::pump_batch(NativeStrategyHost& engine, const Bar* 
             hint([&] { requests_.reserve(events); });
         }
     };
-    // Resolve the cut period once. Stream warm-up has its own input contract.
+    // Resolve the cut period once.
     const auto start = selected_epoch_.admitted_window.start_ms;
-    const auto start_period = selected_epoch_.admitted_selected && !run_is_stream_
-        ? native_calendar::interval_containing(calendar_, script_tf_, start, calendar_memo_)
-        : std::nullopt;
+    const auto start_period = cut_start_period();
     // The pump compares the projected fields before its first input and after
     // its last (v19, lane V19-C). Every boundary in between -- each input's own
     // checks, and every callback and policy hook the inputs drive -- re-reads
@@ -12902,6 +13139,7 @@ void NativeExecutionConsumer::pump_batch(NativeStrategyHost& engine, const Bar* 
                 base.completion = NativeCompletionKind::Confirmed;
                 last_price_ = bar.close;
                 has_last_price_ = true;
+                select_equity_window(engine, bar.timestamp);
                 deliver_confirmed_script(engine, bar, base);
                 if (failed()) return;
                 ++next_script_index_;
@@ -12937,7 +13175,7 @@ void NativeExecutionConsumer::pump_batch(NativeStrategyHost& engine, const Bar* 
         // stream_begin uses this pump for Warmup too. Its pending bucket must
         // carry into Realtime; only a complete batch ends its input here.
         const auto* running = std::get_if<NativeRunning>(&state_);
-        const bool session_closed = final_script_session_closed();
+        const bool session_closed = n > 0 && final_script_session_closed(true, bars[n - 1].timestamp);
         if (running && running->phase == NativeRunPhase::Batch
             && (session_closed
                 || (batch_script_tail_ && script_.has_data && !script_.sealed))) {
@@ -12985,6 +13223,7 @@ void NativeExecutionConsumer::run_simple(NativeStrategyHost& engine, const Bar* 
         const int64_t initial = n > 0 ? bars[0].timestamp
                                       : std::numeric_limits<int64_t>::min();
         if (!begin_ready(engine, NativeRunPhase::Batch, initial)) return;
+        n = batch_inputs(n);
         if (engine.runtime_contexts().history_enabled()) {
             runtime_lease.emplace(bars, static_cast<std::size_t>(n));
             engine.runtime_contexts().bind_batch(*runtime_lease);
@@ -13045,6 +13284,7 @@ void NativeExecutionConsumer::run_tf(NativeStrategyHost& engine,
         const int64_t initial = n_input > 0 ? input_bars[0].timestamp
                                             : std::numeric_limits<int64_t>::min();
         if (!begin_ready(engine, NativeRunPhase::Batch, initial)) return;
+        n_input = batch_inputs(n_input);
         if (engine.runtime_contexts().history_enabled()) {
             runtime_lease.emplace(input_bars, static_cast<std::size_t>(n_input));
             engine.runtime_contexts().bind_batch(*runtime_lease);
@@ -13103,6 +13343,7 @@ void NativeExecutionConsumer::run_rich(NativeStrategyHost& engine,
         const int64_t initial = n_input > 0 ? input_bars[0].timestamp
                                             : std::numeric_limits<int64_t>::min();
         if (!begin_ready(engine, NativeRunPhase::Batch, initial)) return;
+        n_input = batch_inputs(n_input);
         if (engine.runtime_contexts().history_enabled()) {
             runtime_lease.emplace(input_bars, static_cast<std::size_t>(n_input));
             engine.runtime_contexts().bind_batch(*runtime_lease);
@@ -13205,13 +13446,6 @@ bool NativeExecutionConsumer::stream_begin(NativeStrategyHost& engine,
         auto script = native_calendar::parse_timeframe(spec->script_tf);
         if (!parsed || !script) {
             present_refusal(engine, "native stream timeframe parse failed");
-            return false;
-        }
-        const auto stream_pair = native_calendar::stream_compatibility(*parsed, *script);
-        if (stream_pair.pairing == native_calendar::TimeframePairing::StreamMonthlyInputRefused) {
-            present_refusal(engine, "native stream refuses monthly input",
-                            RunFailureCode::run_mode_unsupported,
-                            {{"feature", "stream_monthly_input"}});
             return false;
         }
         if (n_warmup <= 0 || warmup_bars == nullptr) {
@@ -13419,7 +13653,9 @@ bool NativeExecutionConsumer::preflight_ticks(NativeStrategyHost& engine, const 
                             RunFailureCode::stream_input_rejected);
             return false;
         }
-        if (!std::isfinite(tick.quantity) || tick.quantity < 0.0) {
+        // NaN is a quantity that the feed does not have.
+        if ((!std::isfinite(tick.quantity) || tick.quantity < 0.0)
+            && !(signed_prices && std::isnan(tick.quantity))) {
             present_refusal(engine, "native tick quantity must be finite and non-negative",
                             RunFailureCode::stream_input_rejected);
             return false;
@@ -13470,7 +13706,7 @@ bool NativeExecutionConsumer::preflight_ticks(NativeStrategyHost& engine, const 
             partial_volume.reset(step);
         }
         partial_volume.add(tick.quantity);
-        if (!std::isfinite(volume.value()) || !std::isfinite(partial_volume.value())) {
+        if (std::isinf(volume.value()) || std::isinf(partial_volume.value())) {
             present_refusal(engine, "native tick volume overflow",
                             RunFailureCode::stream_input_rejected);
             return false;
@@ -13637,6 +13873,7 @@ bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const Tra
         processing_input_ = false;
         return false;
     }
+    label_live_bar(tick.timestamp);
     // A script bar that its own last input never sealed is calculated before
     // this print opens the next one, in the confirmed path's order
     // (consume_confirmed_input): the point below is built after that
@@ -13911,10 +14148,12 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
         const bool heard = input_mode_ != InputMode::Unselected || time_said_;
-        if (heard && input_mode_ != InputMode::ConfirmedBars && !finalize_last_bar(engine)) return false;
+        // Without finished bars the time last said ends the bar on a listed day too.
+        const bool timed = heard && input_mode_ != InputMode::ConfirmedBars;
+        if (timed && !finalize_last_bar(engine)) return false;
         const bool seal_session_tail = finalize_partial_input_bar || heard;
         if ((finalize_partial_input_bar && has_forming_)
-            || (seal_session_tail && final_script_session_closed())) {
+            || (seal_session_tail && final_script_session_closed(!timed))) {
             PumpScope pump(*this);
             if (finalize_partial_input_bar && has_forming_) {
                 auto forming_interval = native_calendar::interval_containing(
@@ -13926,7 +14165,7 @@ bool NativeExecutionConsumer::stream_end(NativeStrategyHost& engine, bool finali
                     }
                 }
             }
-            if (seal_session_tail && final_script_session_closed()) {
+            if (seal_session_tail && final_script_session_closed(!timed)) {
                 processing_input_ = true;
                 seal_script(engine, NativeCompletionKind::Confirmed);
                 processing_input_ = false;
@@ -14830,6 +15069,8 @@ void NativeExecutionConsumer::rewind_closed_rows(std::size_t first) const {
     if (first < base)
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "closed-row rewind precedes the sealed prefix");
+    // A changed row can have another exit time.
+    closed_rows_searched_ = 0;
     if (first >= closed_rows_digested_) return;
     const std::size_t checkpoint_base = closed_rows_digested_ - closed_row_prefix_.size();
     if (first > checkpoint_base) {
@@ -16389,6 +16630,8 @@ std::size_t NativeExecutionConsumer::closed_rows_sealable(
         if (row.exit_time >= script_bar_open
             || (mutable_entry && row.entry_incarnation == *mutable_entry)) break;
     }
+    // Only the last block and the row before it are left. They stay until another trade closes.
+    if (next == keep_from) closed_rows_searched_ = rows.size();
     return next;
 }
 
@@ -16619,18 +16862,20 @@ void NativeExecutionConsumer::fill_streamed_report(
     *out = local;
 }
 
+bool NativeExecutionConsumer::script_tail_open(std::int64_t final_input_ms) const {
+    const auto input = input_interval_at(final_input_ms);
+    const auto script = input ? script_interval_at(input->open_ms) : std::nullopt;
+    return script
+        && ScriptBucketCursor::includes_open(script_period_.source, script_period_.first_ms,
+                                              script->open_ms)
+        && !last_script_runs(*script, *input, final_input_ms);
+}
+
 bool NativeExecutionConsumer::include_batch_script_tail(std::int64_t final_input_ms) {
     batch_script_tail_ = false;
     const auto* running = std::get_if<NativeRunning>(&state_);
-    if (!running || running->phase != NativeRunPhase::Batch || run_is_stream_) return false;
-    const auto input = input_interval_at(final_input_ms);
-    if (!input) return false;
-    const auto script = script_interval_at(input->open_ms);
-    if (!script) return false;
-    const bool reaches_end = input->next_period_open_ms >= script->next_period_open_ms
-        || (script->last_traded_close_ms > script->eligible_open_ms
-            && input->last_traded_close_ms >= script->last_traded_close_ms);
-    batch_script_tail_ = !reaches_end;
+    batch_script_tail_ = running && running->phase == NativeRunPhase::Batch && !run_is_stream_
+        && script_tail_open(final_input_ms);
     return batch_script_tail_;
 }
 
@@ -16653,24 +16898,48 @@ std::optional<std::size_t> NativeExecutionConsumer::batch_script_population(
         if (!script || script->open_ms != next->open_ms) ++count;
         script = next;
     }
-    // A pending pre-roll group is sealed at the selected start even if
-    // there is no later input (complete_selected_preroll_horizon).
-    const bool preroll = script && selected_epoch_.admitted_selected
-        && selected_preroll(script->open_ms);
-    if (script && !batch_script_tail_ && !preroll) {
-        // A confirmed calendar input has its actual month/session close;
-        // no fixed-seconds projection or request cursor can supply it.
-        const bool reaches_end = input->next_period_open_ms >= script->next_period_open_ms
-            || (script->last_traded_close_ms > script->eligible_open_ms
-                && input->last_traded_close_ms >= script->last_traded_close_ms);
-        if (!reaches_end) --count;
-    }
+    // A confirmed calendar input has its actual month/session close;
+    // no fixed-seconds projection or request cursor can supply it.
+    if (script && !last_script_runs(*script, *input, bars[n - 1].timestamp)) --count;
     return count;
+}
+
+std::size_t NativeExecutionConsumer::chart_only_bars() const {
+    const auto start = selected_epoch_.admitted_window.start_ms;
+    const auto start_period = cut_start_period();
+    const auto& chart_only = active_bar_views_.chart_only;
+    return static_cast<std::size_t>(std::count_if(chart_only.begin(), chart_only.end(), [&](const Bar& bar) {
+        return !native_calendar::in_partial_start_period(start_period, start, bar.timestamp);
+    }));
+}
+
+std::optional<std::int64_t> NativeExecutionConsumer::last_script_open(
+        const Bar* bars, std::size_t n) const {
+    const auto start = selected_epoch_.admitted_window.start_ms;
+    const auto start_period = cut_start_period();
+    const auto left_out = [&](const Bar& bar) {
+        return native_calendar::in_partial_start_period(start_period, start, bar.timestamp);
+    };
+    // The order of the pump: a chart bar without input comes before every later input.
+    const auto& chart_only = active_bar_views_.chart_only;
+    const auto own = std::find_if_not(chart_only.rbegin(), chart_only.rend(), left_out);
+    std::optional<std::int64_t> unfinished;
+    while (n != 0 && (own == chart_only.rend() || own->timestamp < bars[n - 1].timestamp)) {
+        const Bar& bar = bars[--n];
+        if (left_out(bar)) continue;
+        const auto input = input_interval_at(bar.timestamp);
+        const auto script = input ? script_interval_at(input->open_ms) : std::nullopt;
+        if (!script) return std::nullopt;
+        if (!unfinished && !last_script_runs(*script, *input, bar.timestamp)) unfinished = script->open_ms;
+        // The first input of an unfinished bar sealed the bar before it.
+        if (unfinished != script->open_ms) return script->open_ms;
+    }
+    return own == chart_only.rend() ? std::nullopt : std::optional<std::int64_t>(own->timestamp);
 }
 
 void NativeExecutionConsumer::set_script_period_source(
         std::shared_ptr<TimeframeAggregator::PeriodSource> source,
-        const Bar* bars, std::size_t n) {
+        const Bar* bars, std::size_t n, std::int64_t first_ms) {
     script_period_ = {};
     clock_.clear();
     if (!source || !bars || n == 0) return;
@@ -16687,21 +16956,20 @@ void NativeExecutionConsumer::set_script_period_source(
         fold.i(next);
     }
     script_period_.source = std::move(source);
-    script_period_.first_ms = bars[0].timestamp;
+    script_period_.first_ms = first_ms;
     script_period_.last_ms = run_is_stream_ ? 0 : bars[n - 1].timestamp;
     script_period_.digest = fold.h;
 }
 
 ScriptBucketCursor::ScriptBucketCursor(const NativeRunSpec& spec,
         std::shared_ptr<TimeframeAggregator::PeriodSource> source,
-        std::int64_t first_ms, std::optional<std::int64_t> last_ms, After after,
-        internal::WeekCount weeks)
+        std::int64_t first_ms, std::optional<std::int64_t> last_ms, After after)
     : script_tf_(spec.script_tf), input_tf_(spec.input_tf), timezone_(spec.timezone),
       session_(spec.session), aggregator_(script_tf_, input_tf_, timezone_, session_),
       source_(std::move(source)), first_ms_(first_ms), last_ms_(last_ms), after_(after),
       several_(calendar_period_for(script_tf_) >= CalendarPeriod::WEEK && tf_multiplier(script_tf_) > 1) {
+    if (spec.restart_periods_each_year) aggregator_.set_week_count(internal::WeekCount::each_year);
     if (source_) aggregator_.set_native_period_source(source_);
-    aggregator_.set_week_count(weeks);
 }
 
 ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
@@ -16711,11 +16979,24 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
     if (told) aggregator_.set_early_close_completes(false);
     const auto next_ms = told || (source_ && after_.open && (!last_ms_ || bar.timestamp < *last_ms_))
         ? after_.open(after_.holder, position_) : std::nullopt;
+    // Between the first input of a bucket and its last ones nothing can end, so they
+    // only merge. An input whose successor isn't known has to end in that time.
+    static const internal::TradingSessions no_dates;
+    const auto mark = internal::TradingCalendarScope::mark(no_dates);
+    const bool followed = next_ms && *next_ms > bar.timestamp;
+    if (mark.generation && mark == mark_ && bar.timestamp < merges_.until
+        && aggregator_.merges(merges_, followed ? *next_ms : bar.timestamp + 1)) {
+        aggregator_.merge(bar);
+        ++position_;
+        return last_ = {0U, 0U};
+    }
     // Only with the texts does the aggregator count several months. A bar of
     // several weeks or months that this input has ended is still the current one.
     const AggregatedBar aggregate = several_
         ? aggregator_.feed(bar, next_ms, std::nullopt, input_tf_, script_tf_)
         : aggregator_.feed(bar, next_ms);
+    merges_ = source_ || several_ ? MergeRange{} : aggregate.merges;
+    mark_ = mark;
     const bool complete = aggregate.is_complete
         && includes_open(source_, first_ms_, aggregate.bar.timestamp);
     last_.complete = complete ? 1U : 0U;
@@ -16733,8 +17014,9 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
 void ScriptBucketCursor::reset() {
     const auto weeks = aggregator_.week_count();
     aggregator_ = TimeframeAggregator(script_tf_, input_tf_, timezone_, session_);
-    if (source_) aggregator_.set_native_period_source(source_);
     aggregator_.set_week_count(weeks);
+    if (source_) aggregator_.set_native_period_source(source_);
+    merges_ = {};
     position_ = 0;
     last_ = Flags{};
 }
@@ -17063,20 +17345,13 @@ std::int64_t NativeExecutionConsumer::fixed_clock_seat(
     return horizon_ms;
 }
 
-// A new run has a new list. Hours with a window over midnight, a comma and no
-// named days leave the choice of days to the engine, so the list says so.
+// A new run has a new list. Hours that name no days and open both on Friday's
+// evening and on Sunday's do not say which one trades, so the list says so.
 void NativeExecutionConsumer::begin_run_warnings() noexcept {
     // Cleared twice: early in begin_ready, so that a start that fails on its way
     // here does not show the mark of the run before, and here with the new list.
     run_warnings_unavailable_ = false;
-    if (calendar_.dated() || calendar_.declared_days()) return;
-    bool comma = false, overnight = false;
-    for (const auto& window : calendar_.windows()) {
-        comma = comma || window.separator_before() == ',';
-        // A window that ends at 0000 stays within its day.
-        overnight = overnight || (window.wraps() && window.end_minutes() != 0);
-    }
-    if (!comma || !overnight) return;
+    if (!native_calendar::opens_both_evenings(calendar_)) return;
     try {
         std::string args = "{\"session\":";
         internal::canonical_json::append_json_string(args, calendar_.literal());
@@ -17085,6 +17360,78 @@ void NativeExecutionConsumer::begin_run_warnings() noexcept {
         finish_run_warnings();
     } catch (...) {
         run_warnings_unavailable_ = true;
+    }
+}
+
+std::optional<NativeExecutionConsumer::LastBar> NativeExecutionConsumer::last_bar_before(
+        const BacktestEngine& engine, std::int64_t stamp, std::optional<std::int64_t> previous) const {
+    if (calendar_.all_day() && !calendar_.declared_days() && !calendar_.dated()) return std::nullopt;
+    const bool within_day = input_tf_.is_fixed();
+    const auto date_of = [&](std::int64_t label) {
+        // A daily bar can carry a stamp from the break before its session.
+        const auto at = within_day ? day_label_origin(label)
+            : session_covered_instant_ms(label, engine.syminfo_.timezone, engine.syminfo_.session);
+        return native_calendar::session_day_ordinal(calendar_, at, calendar_memo_);
+    };
+    const auto today = date_of(stamp);
+    const auto before = [&](std::int64_t label) -> std::optional<LastBar> {
+        const auto date = date_of(label);
+        if (!date || !today || *date >= *today) return std::nullopt;
+        const auto chart = script_calendar_interval(label);
+        if (!chart) return std::nullopt;
+        return LastBar{label, chart->last_traded_close_ms, *date};
+    };
+    if (previous) return before(*previous);
+    // A request can read a bar before the run accepts it, or after that. Then the last
+    // bar is the preceding one of the chart, which also keeps a daily bar's own stamp.
+    const auto chart_bar = engine.prev_bar_timestamp_;
+    if (last_accepted_input_ && (within_day || !chart_bar))
+        if (const auto last = before(last_accepted_input_->open_ms)) return last;
+    return chart_bar ? before(chart_bar) : std::nullopt;
+}
+
+void NativeExecutionConsumer::look_for_late_end(
+        const BacktestEngine& engine, int site_id, const std::string& timeframe,
+        const TimeframeAggregator& aggregator, std::int64_t stamp,
+        std::optional<std::int64_t> previous) noexcept {
+    try {
+        // Otherwise the day's last bar ends its requested bars, or each day has its own close.
+        if (!engine.hours_end_requests() || !engine.daily_stamp_calendar_.empty()) return;
+        const auto last = last_bar_before(engine, stamp, previous);
+        if (last && aggregator.close_ahead(last->open_ms, last->end_ms))
+            count_late_end(site_id, timeframe, last->date);
+    } catch (...) {
+        run_warnings_unavailable_ = true;
+    }
+}
+
+void NativeExecutionConsumer::count_late_end(int site_id, const std::string& timeframe,
+                                             std::int64_t date) {
+    auto& late = requests_.instance_->windows->late_ends[site_id];
+    if (late.days && late.last == date) return;
+    if (!late.days) {
+        late.timeframe = timeframe;
+        late.first = date;
+    }
+    late.last = date;
+    ++late.days;
+}
+
+void NativeExecutionConsumer::tell_late_ends() {
+    auto& windows = *requests_.instance_->windows;
+    const auto two_digits = [](int n) { return (n < 10 ? "0" : "") + std::to_string(n); };
+    for (auto& [site, late] : windows.late_ends) {
+        if (late.told == late.days) continue;
+        const auto first = native_calendar::native_civil_date(late.first);
+        std::string args = "{\"days\":" + std::to_string(late.days) + ",\"first_day\":\""
+            + std::to_string(first.year) + '-' + two_digits(first.month) + '-' + two_digits(first.day)
+            + "\",\"requested_tf\":";
+        internal::canonical_json::append_json_string(args, late.timeframe);
+        args += ",\"sec_id\":" + std::to_string(site) + '}';
+        windows.warnings.add(site, "request_ended_next_day",
+                             [&](const auto& write) { write(args); }, /*renew=*/true);
+        windows.warnings.finish();
+        late.told = late.days;
     }
 }
 

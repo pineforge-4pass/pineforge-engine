@@ -114,6 +114,7 @@ public:
     double sum() const;
 
     // Arithmetic
+    NumericMatrix sum(const NumericMatrix& other) const;
     NumericMatrix diff(const NumericMatrix& other) const;
     NumericMatrix mult(const NumericMatrix& other) const;
     NumericMatrix pow(int n) const;

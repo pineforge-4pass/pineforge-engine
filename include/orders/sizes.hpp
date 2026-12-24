@@ -170,12 +170,18 @@ inline void check_made(const Desk& machine, const om::Outcome& made, const om::S
     };
     // A fresh order has a new place, the last in the queue.
     if (made.place != made.before) return check(machine.orders().back().steps);
-    for (const auto& lot : machine.lots()) {
-        if (!scope.includes(lot.id)) continue;
+    // A count between two good ones is good.
+    om::Steps least = 0, most = 0;
+    machine.each_lot(scope, [&](std::size_t, const om::Lot& lot) {
         // An exit without units or without a price has no order.
-        for (const auto& x : lot.exits)
-            if (x.terms.key == made.key && x.made && !x.work.empty()) check(x.plan);
-    }
+        for (const auto& x : lot.exits) {
+            if (!x.made || x.work.empty() || x.terms.key != made.key) continue;
+            least = std::min(least, x.plan);
+            most = std::max(most, x.plan);
+        }
+    });
+    check(least);
+    check(most);
 }
 
 // Recorded on TradingView: an entry or plain order of 1e100 to 1e307 units is dropped

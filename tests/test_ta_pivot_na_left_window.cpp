@@ -1,9 +1,17 @@
-// test_ta_pivot_na_left_window -- ta::PivotHigh / ta::PivotLow when bars to the
-// left of the candidate hold no value yet.
+// test_ta_pivot_na_left_window -- ta::PivotHigh / ta::PivotLow when bars beside
+// the candidate hold no value.
 //
-// For {na,29,79,50,43}, TradingView gives 79 on bar 4 with two bars
-// on each side. Warm-up counts bars, while only present values compete.
-// A gap on either side can keep an older extreme in the window.
+// A source that is na during its own warm-up (an oscillator, a moving average)
+// has its first values within `leftbars` of its na bars. A candidate among them
+// has na on some or all of its left bars. Every number here is invented.
+//
+// A missing value takes no place on either side: a pivot stands where the
+// extreme of the last left + right + 1 numbers lies exactly `right` bars back.
+// Measured on TradingView with owned scripts, 2026-12-22.
+//
+// The checks named "target" were red while a left bar without a value rejected
+// the candidate. The checks named "unchanged" mark what stays: a left value
+// beyond the candidate, an na candidate, and a window that is not complete yet.
 
 #include <pineforge/na.hpp>
 #include <pineforge/ta.hpp>
@@ -119,14 +127,15 @@ void gaps_on_either_side() {
     check(is_na(run_pivot(ta::PivotLow(3, 2), lower_left)[5]),
           "unchanged, low: a left value below the candidate (20.0 under 27.5) rejects it");
 
-    // expectation corrected: na -> 61.5 and 27.5, because the extremes
-    // are two bars back even though the intervening bar is missing.
+    // expectation corrected: na -> 61.5 and na -> 27.5, because a right bar
+    // without a value takes no place either (measured on TradingView with owned
+    // scripts, 2026-12-22).
     const std::vector<double> na_right_high = {50.0, 51.0, 52.0, 61.5, kNa, 57.0};
     check(same(run_pivot(ta::PivotHigh(3, 2), na_right_high)[5], 61.5),
-          "high: the gap still counts toward the two bars on the right");
+          "high: an na right bar does not compete with the candidate");
     const std::vector<double> na_right_low = {40.0, 39.0, 38.0, 27.5, kNa, 30.0};
     check(same(run_pivot(ta::PivotLow(3, 2), na_right_low)[5], 27.5),
-          "low: the gap still counts toward the two bars on the right");
+          "low: an na right bar does not compete with the candidate");
 
     // A source with values from its first bar: the candidate on bar 0 has no bars
     // to its left at all, and no result comes before six bars have been seen.

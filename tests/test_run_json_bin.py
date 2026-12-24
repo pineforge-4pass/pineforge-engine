@@ -157,7 +157,7 @@ def test_binary_chart_cli_is_a_chart_source(tmp_path, monkeypatch):
     assert csv_result[3].rows == bin_result[3].rows == [binary.read_bytes()]
 
 
-@pytest.mark.parametrize("volume", ["0", "-0", "nan", "-nan", "NaN"])
+@pytest.mark.parametrize("volume", ["0", "-0", "nan", "-nan", "NaN", ""])
 def test_mapped_bytes_and_source_identity_preserve_float_bits(tmp_path, volume):
     source = tmp_path / "bits.csv"
     source.write_text(HEADER + f"{T0},1,2,0.5,1.5,{volume}\n", encoding="utf-8")
@@ -420,15 +420,14 @@ def test_chart_index_resolves_relative_paths_and_matching_explicit_source(tmp_pa
     assert first[1]["input"]["ohlcv"] == str(path)
 
 
-@pytest.mark.parametrize("source", ["none", "both", "index-conflict", "csv-index", "selected"])
+@pytest.mark.parametrize("source", ["none", "both", "index-conflict", "csv-index"])
 def test_chart_source_conflicts_are_request_failures(tmp_path, monkeypatch, source):
     path, _ = binary_file(tmp_path)
     csv = csv_file(tmp_path)
     index = index_file(tmp_path, chart=path.name)
     options = {"none": [], "both": ["--ohlcv", csv, "--ohlcv-bin", path],
                "index-conflict": ["--symbol-feeds", index, "--ohlcv-bin", tmp_path / "other.bin"],
-               "csv-index": ["--symbol-feeds", index, "--ohlcv", csv],
-               "selected": ["--ohlcv-bin", path, "--report-policy", "selected-window/v1"]}[source]
+               "csv-index": ["--symbol-feeds", index, "--ohlcv", csv]}[source]
     status, report, _, library = invoke(monkeypatch, *options)
     assert status in (1, 2)
     assert report["code"] == "run_request_invalid"
@@ -436,10 +435,8 @@ def test_chart_source_conflicts_are_request_failures(tmp_path, monkeypatch, sour
     assert not library.calls
 
 
-def test_legacy_ohlcv_abbreviation_and_new_verify_option(tmp_path, monkeypatch):
+def test_an_unknown_way_to_verify_is_refused(tmp_path, monkeypatch):
     source = csv_file(tmp_path)
-    status, _, _, _ = invoke(monkeypatch, "--ohl", source)
-    assert status == 0  # formerly unique before --ohlcv-bin was added
     status, report, _, _ = invoke(monkeypatch, "--ohlcv", source, "--verify-bin", "wrong")
     assert status == 2
     assert report["args"] == {"option": "verify_bin"}
@@ -497,13 +494,17 @@ def test_borrowed_ctypes_signature(tmp_path, monkeypatch):
     assert getattr(loaded, BORROWED).restype is ctypes.c_int
 
 
+@pytest.mark.parametrize("ranges", [False, True])
 @pytest.mark.parametrize("borrowed", [False, True])
-def test_binary_capability_requires_the_borrowed_runtime(monkeypatch, borrowed):
+def test_binary_capability_requires_the_borrowed_runtime(monkeypatch, borrowed, ranges):
+    monkeypatch.setattr(run_json, "_runtime_supports_selected_window", lambda library: ranges)
     status, document, _, library = invoke(monkeypatch, "--capabilities-json",
                                          library=Library(borrowed=borrowed))
     assert status == 0
     assert document["capabilities"].get("bars_bin_version") == (1 if borrowed else None)
-    assert document["capabilities"]["selected_window_bars_bin_version"] == 0
+    # expectation corrected: 0 -> 1 where the library takes both, because docs/pages/public-contract.md
+    # says "1 when a range takes a binary chart".
+    assert document["capabilities"]["selected_window_bars_bin_version"] == (1 if borrowed and ranges else 0)
     assert not library.calls  # load_strategy is the stand-in; no construction/run
 
 

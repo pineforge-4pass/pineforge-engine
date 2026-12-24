@@ -324,8 +324,7 @@ void precision_and_order() {
 void retained_history_and_storage() {
     // Independent closed form: the last C of the first m odd integers have
     // mean 2*m-C. More than two full rings must preserve that suffix.
-    constexpr std::size_t capacity =
-        pineforge::source::SeriesWindowExtreme::kMaxBarsBack + 1;
+    constexpr std::size_t capacity = 15001; // 15,000 bars back and the bar itself
     const pineforge::detail::TaLookbackScope tv_cap(capacity - 1);
     constexpr std::size_t updates = 2 * capacity + 1;
     const std::array<std::size_t, 3> capacities{
@@ -371,7 +370,7 @@ void retained_history_and_storage() {
                 const auto usage = observation.usage();
                 assert(usage.complete());
                 // expectation corrected: O(bars) lower bound -> one fixed ring,
-                // because retained history is capped at kMaxBarsBack+1.
+                // because the limit caps the retained history at `capacity`.
                 assert(usage.logical_payload_bytes == capacity * sizeof(double));
                 if (m == capacity) resident_at_full = usage.resident_bytes();
                 assert(usage.resident_bytes() <= resident_at_full);

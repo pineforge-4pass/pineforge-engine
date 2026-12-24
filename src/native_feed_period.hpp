@@ -26,4 +26,11 @@ inline std::optional<NativeFeedPeriod> native_feed_period(std::string_view spell
     return std::nullopt;
 }
 
+// "D" and "1D" name one timeframe, and so do "60S" and "1".
+inline bool same_timeframe(std::string_view one, std::string_view other) {
+    if (one == other) return true;
+    const auto period = native_feed_period(one);
+    return period && period == native_feed_period(other);
+}
+
 } // namespace pineforge::internal

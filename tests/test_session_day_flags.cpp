@@ -62,54 +62,51 @@ bool check(const char* session, int minutes, std::initializer_list<Window> windo
             expected.push_back({t, first, first, last, last, true});
         }
     }
-    for (int legacy : {0, 1}) {
-        Chart chart;
-        chart.mask = mask;
-        chart.set_syminfo_session(session);
-        chart.set_syminfo_timezone("UTC");
-        chart.set_syminfo_metadata("session_legs", legacy);
-        const auto tf = std::to_string(minutes);
-        chart.run(bars.data(), static_cast<int>(bars.size()), tf, tf);
-        if (bars.empty() || chart.last_run_status() != 0 || !chart.last_error().empty()
-            || chart.seen.size() != expected.size()) {
-            std::fprintf(stderr, "NOT COMPARED %s %dm key=%d: expected status=0 error='' "
-                         "bars=%zu (>0), got %d '%s' %zu\n", session, minutes, legacy,
-                         expected.size(), chart.last_run_status(), chart.last_error().c_str(),
-                         chart.seen.size());
+    Chart chart;
+    chart.mask = mask;
+    chart.set_syminfo_session(session);
+    chart.set_syminfo_timezone("UTC");
+    const auto tf = std::to_string(minutes);
+    chart.run(bars.data(), static_cast<int>(bars.size()), tf, tf);
+    if (bars.empty() || chart.last_run_status() != 0 || !chart.last_error().empty()
+        || chart.seen.size() != expected.size()) {
+        std::fprintf(stderr, "NOT COMPARED %s %dm: expected status=0 error='' "
+                     "bars=%zu (>0), got %d '%s' %zu\n", session, minutes,
+                     expected.size(), chart.last_run_status(), chart.last_error().c_str(),
+                     chart.seen.size());
+        return false;
+    }
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const auto& e = expected[i];
+        const auto& a = chart.seen[i];
+        if (a.time != e.time) {
+            std::fprintf(stderr, "NOT COMPARED %s %dm bar=%zu expected %lld got %lld\n",
+                         session, minutes, i, (long long)e.time, (long long)a.time);
             return false;
         }
-        for (std::size_t i = 0; i < expected.size(); ++i) {
-            const auto& e = expected[i];
-            const auto& a = chart.seen[i];
-            if (a.time != e.time) {
-                std::fprintf(stderr, "NOT COMPARED %s %dm key=%d bar=%zu expected %lld got %lld\n",
-                             session, minutes, legacy, i, (long long)e.time, (long long)a.time);
-                return false;
-            }
-            if (!chart.mask.empty() && is_na(chart.mask_opens[i]) != (a.time == at(0, 0))) {
-                std::fprintf(stderr, "FAIL %s %dm at %lld: mask excludes expected=%d got=%d\n",
-                             mask, minutes, (long long)a.time, a.time == at(0, 0),
-                             is_na(chart.mask_opens[i]));
-                return false;
-            }
-            if (a.first != e.first || a.first_regular != e.first_regular ||
-                a.last != e.last || a.last_regular != e.last_regular || a.market != e.market) {
-                std::fprintf(stderr, "FAIL %s %dm key=%d at %lld: first/regular last/regular "
-                             "market expected %d/%d %d/%d 1 got %d/%d %d/%d %d\n",
-                             session, minutes, legacy, (long long)a.time, e.first, e.first_regular,
-                             e.last, e.last_regular, a.first, a.first_regular, a.last,
-                             a.last_regular, a.market);
-                return false;
-            }
-            if (trading_date && (chart.dates[i] != trading_date ||
-                                 chart.daily_opens[i] != bars.front().timestamp)) {
-                std::fprintf(stderr, "FAIL %s %dm key=%d at %lld: trading date/daily open "
-                             "expected %lld/%lld got %lld/%lld\n", session, minutes, legacy,
-                             (long long)a.time, (long long)trading_date,
-                             (long long)bars.front().timestamp, (long long)chart.dates[i],
-                             (long long)chart.daily_opens[i]);
-                return false;
-            }
+        if (!chart.mask.empty() && is_na(chart.mask_opens[i]) != (a.time == at(0, 0))) {
+            std::fprintf(stderr, "FAIL %s %dm at %lld: mask excludes expected=%d got=%d\n",
+                         mask, minutes, (long long)a.time, a.time == at(0, 0),
+                         is_na(chart.mask_opens[i]));
+            return false;
+        }
+        if (a.first != e.first || a.first_regular != e.first_regular ||
+            a.last != e.last || a.last_regular != e.last_regular || a.market != e.market) {
+            std::fprintf(stderr, "FAIL %s %dm at %lld: first/regular last/regular "
+                         "market expected %d/%d %d/%d 1 got %d/%d %d/%d %d\n",
+                         session, minutes, (long long)a.time, e.first, e.first_regular,
+                         e.last, e.last_regular, a.first, a.first_regular, a.last,
+                         a.last_regular, a.market);
+            return false;
+        }
+        if (trading_date && (chart.dates[i] != trading_date ||
+                             chart.daily_opens[i] != bars.front().timestamp)) {
+            std::fprintf(stderr, "FAIL %s %dm at %lld: trading date/daily open "
+                         "expected %lld/%lld got %lld/%lld\n", session, minutes,
+                         (long long)a.time, (long long)trading_date,
+                         (long long)bars.front().timestamp, (long long)chart.dates[i],
+                         (long long)chart.daily_opens[i]);
+            return false;
         }
     }
     return true;

@@ -69,15 +69,15 @@ tail, not the chart's rightmost historical bar. This is **persistent
 configuration**, not one-shot: it stays in effect until a caller passes
 `on == 0`. When `on` is non-zero:
 
-1. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. A horizon beyond the supplied script bars therefore makes it false on the forming bar.
+1. In a chart callback `barstate.islast` is true exactly when `bar_index == last_bar_index`. A horizon beyond the supplied script bars therefore makes it false on the forming bar. In a stream it is false on every warmup bar, because another bar follows, and true on every new one.
 2. The session flags do not read this setting. `session.isfirstbar` is the first
    bar that came. `session.islastbar` goes by the timetable: it is the bar that
    reaches the end of the day, on a chart with early (pre-market) and late
-   (post-market) bars the end of late trading at 20:00 local time; a day that
-   brings no bar there has none. A list of days (`session_corrections`,
-   `session_holidays` or a trading calendar) gives the end of the days it names,
-   and the usual hours give it on the others. Late trading keeps its end on a
-   short day.
+   (post-market) bars the end of late trading; a day that brings no bar there has
+   none. A list of days (`session_corrections`, `session_holidays` or a trading
+   calendar) gives the end of the days it names, and the usual hours give it on the
+   others. Late trading keeps its end on a short day, unless `extended_hours` name
+   another one for that date.
 
    Without a list of days a run has no timetable of a single day: on a chart of the
    usual hours the last bar before the next day is then the last one. The same holds
@@ -90,14 +90,14 @@ configuration**, not one-shot: it stays in effect until a caller passes
    a list. In a historical run a separate print at the scheduled close takes both
    flags from the bar before it in its session, unless the chart has early or late bars.
 
-   A chart has early and late bars when the host sets its `session_kind` to
-   `extended`, or once the run has shown one of them; a print at the close is
-   neither. A request goes by the `session` fact of its own symbol. Hours that run
-   past midnight or around the clock have no early or late bars.
-3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise.
-   With a positive horizon, `last_bar_time` is exact
-   when the horizon bar is in the script-bar array, one script-TF step per
-   missing bar past the array's last bar otherwise; under aggregation
+   A chart has early and late bars when the host sets its `session_kind` to `extended`, or
+   once the run has shown one of them; a print at the close is neither. They run from the start
+   to the end of `extended_hours`, or from 04:00 to 20:00 local time without them. A request reads
+   the facts of its own symbol. Hours past midnight or around the clock have no such bars.
+3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
+   With a positive horizon, `last_bar_time` is exact when the horizon bar is in the
+   script-bar array, one script-TF step per missing bar past the array's last bar
+   otherwise, leaving out closed hours and dates listed as off; under aggregation
    (`input_tf < script_tf`) it is extrapolated from the first bar instead.
 4. The range-end synthetic close row/trade is skipped (no `open_at_end`
    row). Each point shows equity right after that bar's last fill at its
@@ -105,9 +105,9 @@ configuration**, not one-shot: it stays in effect until a caller passes
    keep the prices and lot changes seen during execution.
 5. The tail flag leaves the kernel's session close facts for interior bars unchanged.
 
-The session flags are evaluated when the timeframe is known, including on
-the aggregated and magnified batch paths. With no dated override and a horizon beyond
-the six script bars, a tape from one regular session ending at its scheduled close gives:
+Every run evaluates the session flags, also on the aggregated and magnified batch paths. A single
+bar without a timeframe has no known end: neither last-bar flag is set on it. With no dated override and
+a horizon beyond the six script bars, a tape from one regular session ending at its scheduled close gives:
 
 | path | `session.ismarket` | `session.islastbar` | `barstate.islast` |
 |---|---|---|---|
@@ -151,28 +151,24 @@ on the bar's path, and the adapter still runs its post-script close pass
 (`on_bar_close`) whether or not the script ran. A margin call or an
 intraday-cap close that
 comes due against the forming bar is therefore **booked on that bar**, not
-deferred to the next non-suppressed run. Measured on a two-bar short tape
-whose second bar liquidates: with the flag on, the host is called once
+deferred to the next non-suppressed run. Measured on two bars of a short
+position whose second bar liquidates: with the flag on, the host is called once
 (bar 0 only) and the closed-trade row is still
 `Margin call @105.0000 qty=3.809524 t=2000` — the same row, at the same
-timestamp, as the same tape with the flag off. That row is the kernel's
+timestamp, as on the same bars with the flag off. That row is the kernel's
 path liquidation; the close pass books its own: a carried 9.5 @ 100 short
 with a 0.1 % fee whose tail bar reaches 105 books the adapter's margin call
 1.7504761904761923 @ 105 at the post-script checkpoint, flag on or off
-(the private test `test_adapter_margin_schedule_differential`; an earlier build
-booked neither route on the tail).
+(the private test `test_adapter_margin_schedule_differential`).
 
-This paragraph used to promise the opposite ("surfaces only at settlement")
-and to list `process_margin_call` among the steps that never run. The
-ruling of 2026-09-22 is that the scheduler is right and the promise was
-wrong: a caller polling a forming bar wants the liquidation the broker has
-already decided, not a report that arrives one run late.
+So a caller that polls a forming bar sees the liquidation that the broker has
+already decided, not a report that comes one run late.
 
 Resting orders can fill on the forming bar; the post-run pending-order
-book shows which orders are still resting after fills and close checks.
-This is persistent configuration, like
-`strategy_set_realtime_tail`, and **independent of it** — the two flags are
-not coupled; set each explicitly.
+book shows which orders are still resting after fills and close checks. The
+report has the rows of a position that is still open, on every chart.
+This is persistent configuration, like `strategy_set_realtime_tail`, and
+**independent of it** — the two flags are not coupled; set each explicitly.
 
 Dispatch-path scope, measured on a ten-bar 1m tape (and a 17-bar one for
 the aggregation row), counting the host calls with the flag off and on:
@@ -194,8 +190,8 @@ for the fill); with it on, bar 9 is calculated once, and that one call has
 `barstate.islast` set — it is the fill recalculation.
 
 In the 1-minute to 5-minute example above, the trailing partial bucket is
-not calculated with either flag setting. A historical calendar chart can
-instead calculate its partial final period when both tail flags are off. On
+not calculated with either flag setting, as on every timeframe
+([The last chart bar](@ref lifecycle_historical_calendar_tail)). On
 17 1-minute bars aggregated to 5 minutes, the host sees the buckets opening
 at +0, +5 and +10 minutes with the flag off, and +0 and +5 with it on. The
 bucket opening at +15, which holds only two of its five inputs, appears on
@@ -417,17 +413,17 @@ The plan does not predict other races with staged or conditional closes.
 
 ## Evidence {#live_surface_evidence}
 
-Three measurement scripts showed, when the surface landed (fork point
-`e3f0d28`, 2026-09-08), that the ABI v4 surface changes nothing about a
+Three measurement scripts showed, when the surface landed in September 2026, that
+the ABI v4 surface changes nothing about a
 historical run when its flags are left at their defaults, and that the
 engine's own bar aggregation agrees with the corpus's graded feed. They are
 not CI gates; re-run them to hold the claim on a later tree:
 
-| Lane | Script | Result |
+| Check | Script | Result |
 | --- | --- | --- |
-| Flags-off identity | `scripts/live_flags_off_identity.py` | 312 corpus probes, 0 differ vs the branch's fork point (`e3f0d28`) — compared against a reference built from a separate checkout at that commit, per the script's own branch-point reference procedure (`--root`/`--emit`/`--reference`), not the (possibly stale) committed corpus CSVs. |
-| Live-flags lane | `scripts/live_flags_lane.py` | 312 probes, 0 positives, 130 open-at-end trades correctly subtracted as a harness reporting artifact (not evidence of live-runtime-state reactivity) before the trade-level comparison. |
-| Bar-identity lane, row 1 | `scripts/bar_identity_lane.py` | 222,295 bars compared (engine `aggregate(1m)` vs the graded derived 15m feed); 2 explained open divergences (leading zero-volume rows, the documented derive-rule disagreement); 0 unexplained across open/high/low/close/volume/missing. |
+| Flags off | `scripts/live_flags_off_identity.py` | 312 corpus strategies, 0 differ from the build before the surface. The reference was built from a separate checkout, as the script describes (`--root`/`--emit`/`--reference`), not taken from the committed corpus CSVs, which can be older. |
+| Live flags on | `scripts/live_flags_lane.py` | 312 strategies, 0 react to the flags. 130 trades still open at the end were taken out before the trades were compared, because the harness alone reports them. |
+| Bars built here | `scripts/bar_identity_lane.py` | 222,295 bars compared (engine `aggregate(1m)` with the graded 15m feed); 2 explained differences in the open (leading rows without volume); 0 unexplained across open/high/low/close/volume/missing. |
 
 All three are read-only: none writes to the `corpus/` submodule or changes
 a build target. Run them from a clean tree with the corpus strategy

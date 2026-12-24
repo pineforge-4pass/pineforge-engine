@@ -420,20 +420,6 @@ def test_a_run_without_the_options_is_left_alone(tmp_path, monkeypatch):
     assert library.strategy_memory_plan_v1.questions == []
 
 
-@pytest.mark.parametrize("prefix,name", [
-    ("--mem", "memory_limit"), ("--memory", "memory_limit"), ("--memory-", "memory_limit"),
-    ("--chart", "chart_tz")])
-def test_a_prefix_that_named_an_older_option_still_does(prefix, name):
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--profile")
-    parser.add_argument("--chart-tz", type=int)
-    args = run_json._parse_output_series_limit(parser, [prefix, "1000000", "--pro", "jailed"])
-    assert (getattr(args, name), args.profile) == (1_000_000, "jailed")
-    assert (args.memory_plan, args.process_memory_limit, args.memory_record) == (False, None, None)
-    assert (args.chart_bars, args.aux_bars, args.work_file_limit) == (None, None, None)
-    assert args.container_memory_limit is None
-
-
 # --- the plan from counts ----------------------------------------------------------
 
 def bar_file(tmp_path, name, count, kind, *, feed=True):

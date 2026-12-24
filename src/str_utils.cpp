@@ -395,15 +395,26 @@ void write_number(double value, const Text& pattern, bool message, Output& out) 
     form.write_text(own ? form.below_back() : form.back(), message, out);
 }
 
+// Only names ignore case. A custom pattern keeps its letters and blanks.
+template <class Text>
+bool keyword(const Text& name, std::string_view word) {
+    if (name.size() != word.size()) return false;
+    for (std::size_t i = 0; i < word.size(); ++i) {
+        char c = name[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != word[i]) return false;
+    }
+    return true;
+}
+
 // A number in str.format, with the words for a style as patterns.
 template <class Text, class Output>
 void write_number_style(double value, const Text& style, Output& out) {
     const auto name = trim_blanks(style);
-    const auto code = format_code(name);
     const std::string_view pattern = name.empty() ? "#,##0.###"
-        : code == DiagnosticCode::whole ? "#,##0"
-        : code == DiagnosticCode::percentage ? "#,##0%"
-        : code == DiagnosticCode::denomination ? "¤#,##0.00" : "";
+        : keyword(name, "integer") ? "#,##0"
+        : keyword(name, "percent") ? "#,##0%"
+        : keyword(name, "currency") ? "¤#,##0.00" : "";
     if (pattern.empty()) write_number(value, style, true, out);
     else write_number(value, pattern, true, out);
 }
@@ -431,40 +442,115 @@ template <class Text = std::string_view>
         run_error_bar_prefix() + message);
 }
 
-// A missing argument keeps its placeholder. A number that cannot fit in
-// a signed integer is invalid, regardless of how many arguments were given.
+// Read a signed 32-bit index directly from either kind of text. Leading
+// zeros can be arbitrarily long, and blanks are not part of the number.
 template <class Text>
-std::uint64_t argument_position(const Text& digits) {
+std::size_t argument_position(const Text& digits) {
     const auto invalid = [&] {
         invalid_format("str.format", "unparseable", "can't parse argument number: ", digits);
     };
     if (digits.empty()) invalid();
-    std::int64_t position = 0;
-    for (typename Text::size_type i = 0; i < digits.size(); ++i) {
+    const bool negative = digits[0] == '-';
+    typename Text::size_type i = negative || digits[0] == '+' ? 1 : 0;
+    if (i == digits.size()) invalid();
+    const std::uint32_t limit = std::numeric_limits<std::int32_t>::max() + (negative ? 1u : 0u);
+    std::uint32_t position = 0;
+    for (; i < digits.size(); ++i) {
         const int digit = digits[i] - '0';
-        if (digit < 0 || digit > 9 ||
-            position > (std::numeric_limits<std::int64_t>::max() - digit) / 10)
-            invalid();
+        if (digit < 0 || digit > 9 || position > (limit - digit) / 10) invalid();
         position = position * 10 + digit;
     }
-    return static_cast<std::uint64_t>(position);
+    if (negative && position != 0)
+        invalid_format("str.format", "unparseable",
+                       "negative argument number: -" + std::to_string(position));
+    if (position >= 10000)
+        invalid_format("str.format", "unparseable",
+                       std::to_string(position) + " exceeds the ArgumentIndex implementation limit");
+    return position;
 }
 
-// One grammar for legacy and external strings. TextArgs borrows arguments;
-// formatting an accumulated text no longer constructs owning argument copies.
-template <class Text, class Args, class Output>
-void format_values(const Text& fmt, const Args& args, Output& result) {
-    if constexpr (std::is_same_v<Text, ScriptString>) {
-        result = fmt;
-        result.clear(); // Keep a compatibility Store owner with the result.
+enum class FormatType { plain, number, date, time, choice };
+
+template <class Text>
+FormatType format_type(const Text& token) {
+    const auto name = trim_blanks(token);
+    if (name.empty()) return FormatType::plain;
+    if (keyword(name, "number")) return FormatType::number;
+    if (keyword(name, "date")) return FormatType::date;
+    if (keyword(name, "time")) return FormatType::time;
+    if (keyword(name, "choice")) return FormatType::choice;
+    invalid_format("str.format", "unparseable", "unknown format type: ", token);
+}
+
+// Read the index, type and style as slices. Quotes belong to the part they
+// enclose, and hide commas and braces from the surrounding pattern.
+template <class Text>
+bool read_placeholder(const Text& fmt, typename Text::size_type& at, std::array<Text, 3>& parts) {
+    using Index = typename Text::size_type;
+    Index begin = ++at, depth = 1;
+    std::size_t part = 0;
+    bool quoted = false;
+    for (; at < fmt.size(); ++at) {
+        const char c = fmt[at];
+        if (c == '\'') quoted = !quoted;
+        if (quoted) continue;
+        if (c == '{') ++depth;
+        if (c == '}' && --depth == 0) {
+            parts[part] = fmt.substr(begin, at - begin);
+            ++at;
+            return true;
+        }
+        if (c == ',' && part < 2) {
+            parts[part++] = fmt.substr(begin, at - begin);
+            begin = at + 1;
+        } else if (c == ' ' && part == 1 && at == begin) {
+            ++begin; // Even in a diagnostic, skip initial spaces before the type.
+        }
     }
+    if (depth == 1)
+        invalid_format("str.format", "unparseable", "Unmatched braces in the pattern.");
+    return false; // An unfinished inner brace takes the rest of the pattern with it.
+}
+
+template <class Text, class Output>
+void write_calendar(double value, FormatType type, const Text& style, Output& result) {
+    if (std::isnan(value)) value = 0;
+    if (std::fabs(value) >= 9.2e18) {
+        TextPieces<Output> pieces(result);
+        write_number_style(value, std::string_view{}, pieces);
+        pieces.flush();
+        return;
+    }
+    const bool date = type == FormatType::date;
+    const auto name = trim_blanks(style);
+    std::string_view pattern;
+    std::string custom;
+    if (name.empty() || keyword(name, "medium")) pattern = date ? "MMM d, yyyy" : "h:mm:ss\u202Fa";
+    else if (keyword(name, "short")) pattern = date ? "M/d/yy" : "h:mm\u202Fa";
+    else if (keyword(name, "long")) pattern = date ? "MMMM d, yyyy" : "h:mm:ss\u202Fa z";
+    else if (keyword(name, "full")) pattern = date ? "EEEE, MMMM d, yyyy" : "h:mm:ss\u202Fa zzzz";
+    else if constexpr (std::is_same_v<Text, ScriptString>) {
+        // Only this placeholder's calendar pattern needs a contiguous view.
+        custom.resize(style.size());
+        style.read(0, custom.data(), custom.size());
+        pattern = custom;
+    } else {
+        pattern = style;
+    }
+    // The zone's spelling selects the UTC names for z and zzzz.
+    visit_str_format_time(static_cast<long long>(value), pattern, "Etc/UTC",
+                          [&](std::string_view part) { result += part; });
+}
+
+template <class Text, class Args, class Output>
+void read_format(const Text& fmt, const Args& args, Output& result, bool render) {
     bool quoted = false;
     using Index = typename Text::size_type;
     for (Index i = 0; i < fmt.size();) {
         const char c = fmt[i];
         if (c == '\'') {
             if (i + 1 < fmt.size() && fmt[i + 1] == '\'') {
-                result += '\'';
+                if (render) result += '\'';
                 i += 2;
             } else {
                 quoted = !quoted;
@@ -472,54 +558,55 @@ void format_values(const Text& fmt, const Args& args, Output& result) {
             }
             continue;
         }
-        if (quoted || (c != '{' && c != '}')) {
-            result += c;
+        if (quoted || c != '{') {
+            if (render) result += c;
             ++i;
             continue;
         }
-        const Index end = c == '{' ? fmt.find('}', i + 1) : Text::npos;
-        if (end == Text::npos)
-            invalid_format("str.format", "unparseable", "Unmatched braces in the pattern.");
-        const Text inside = fmt.substr(i + 1, end - i - 1);
-        const Index first_comma = inside.find(',');
-        const auto index = argument_position(trim_blanks(inside.substr(0, first_comma)));
-        // Leave the placeholder intact if its argument is missing.
+        const Index begin = i;
+        std::array<Text, 3> parts{};
+        if (!read_placeholder(fmt, i, parts)) break;
+        const auto index = argument_position(parts[0]);
+        const auto type = format_type(parts[1]);
+        if (!render) continue;
         if (index >= args.size()) {
-            result += fmt.substr(i, end - i + 1);
-            i = end + 1;
+            result += '{';
+            result += std::to_string(index);
+            result += '}';
             continue;
         }
         const auto& arg = args[index];
-        const bool text = arg.kind == std::decay_t<decltype(arg)>::Kind::Text;
-        Index second_comma = Text::npos;
-        if (first_comma != Text::npos) {
-            second_comma = inside.find(',', first_comma + 1);
-            const Text type = trim_blanks(inside.substr(
-                first_comma + 1, second_comma - first_comma - 1));
-            if (type.compare("date") == 0)
+        if (arg.kind == std::decay_t<decltype(arg)>::Kind::Text) {
+            if (type == FormatType::number)
+                invalid_format("str.format", "unsupported_combination",
+                               "Cannot format given Object as a Number");
+            if (type == FormatType::date || type == FormatType::time)
                 invalid_format("str.format", "unsupported_combination",
                                "Cannot format given Object as a Date");
-            if (format_code(type) == DiagnosticCode::numeric) {
-                if (text)
-                    invalid_format("str.format", "unsupported_combination",
-                                   "Cannot format given Object as a Number");
-            } else if (!text) {
-                result += fmt.substr(i, end - i + 1);
-                i = end + 1;
-                continue;
-            }
-        }
-        if (text) {
             result += arg.text;
+        } else if (type == FormatType::choice) {
+            result += fmt.substr(begin, i - begin);
+        } else if (type == FormatType::date || type == FormatType::time) {
+            write_calendar(arg.number, type, parts[2], result);
         } else {
-            const Text style = second_comma == Text::npos
-                ? Text{} : inside.substr(second_comma + 1);
             TextPieces<Output> pieces(result);
-            write_number_style(arg.number, style, pieces);
+            if (type == FormatType::plain) parts[2] = Text{};
+            write_number_style(arg.number, parts[2], pieces);
             pieces.flush();
         }
-        i = end + 1;
     }
+}
+
+// Validate before looking at arguments or sending a byte to a visitor.
+// Rereading the same slices keeps even a stored pattern out of working memory.
+template <class Text, class Args, class Output>
+void format_values(const Text& fmt, const Args& args, Output& result) {
+    read_format(fmt, args, result, false);
+    if constexpr (std::is_same_v<Text, ScriptString>) {
+        result = fmt;
+        result.clear(); // Keep a compatibility Store owner with the result.
+    }
+    read_format(fmt, args, result, true);
 }
 
 } // namespace
@@ -624,11 +711,14 @@ static Output number_text(double value, const Text& mode, double mintick, double
     if (code == DiagnosticCode::percentage) {
         write_number(value, std::string_view("0.00"), false, out);
         out += '%'; // The sign stands behind a missing number too.
-    } else if (is_na(value)) {
+    } else if (std::isinf(value) && code == DiagnosticCode::price_grid && mintick > 0) {
+        out += value < 0 ? "-Infinity" : "Infinity";
+    } else if (is_na(value) && code != DiagnosticCode::scaled) {
         out += "NaN";
     } else if (code == DiagnosticCode::price_grid && mintick > 0) {
         write_tick(value, mintick, pricescale, out);
     } else if (code == DiagnosticCode::scaled) {
+        // An infinity gets the largest unit: NaNT.
         const double magnitude = std::fabs(value);
         double scale = 1;
         std::string_view unit;
@@ -640,9 +730,10 @@ static Output number_text(double value, const Text& mode, double mintick, double
         out += unit;
     } else if (mode.empty() || code == DiagnosticCode::price_grid) {
         // Without a pattern, or a positive tick: up to ten places, by the exact value, and
-        // from 10^21 on an exponent. A zero has no sign.
-        write_number(value, std::string_view(std::fabs(value) < 1e21 ? "#.##########"
-                                                                     : "0.##########E0"), true, out);
+        // an exponent from 10^21 on and from 10^-21 down. A zero has no sign.
+        const double size = std::fabs(value);
+        const bool in_full = size == 0.0 || (size > 1e-21 && size < 1e21);
+        write_number(value, std::string_view(in_full ? "#.##########" : "0.##########E0"), true, out);
         out.flush();
         if (output.compare("-0") == 0) output = output.substr(1);
         return output;
@@ -676,8 +767,22 @@ static_assert(std::is_nothrow_copy_constructible_v<decltype(time_format_storage_
 struct TimeFields {
     std::tm local;         // the calendar fields of the zone, with its offset
     int millisecond;
-    std::string_view zone; // as the caller names it
+    const tz_util::ZoneName* zone_name = nullptr;
 };
+
+// Some zones mark winter as daylight time. Prefer an abbreviation that
+// identifies just one of the two names, then fall back to the daylight flag.
+const tz_util::ZoneName* zone_name_at(const tz_util::ZoneNames* names, const std::tm& local) {
+    if (!names) return nullptr;
+    if (local.tm_zone) {
+        const std::string_view abbreviation = local.tm_zone;
+        const bool matches_standard = abbreviation == names->standard.brief;
+        const bool matches_daylight = abbreviation == names->daylight.brief;
+        if (matches_standard != matches_daylight)
+            return matches_daylight ? &names->daylight : &names->standard;
+    }
+    return local.tm_isdst > 0 ? &names->daylight : &names->standard;
+}
 
 // Gathers the text in one window of fixed size: a short text leaves in one
 // piece, and a long one needs no further memory.
@@ -766,9 +871,8 @@ bool write_time_field(TimeText& text, const TimeFields& time, char letter, std::
     case 's': number(at.tm_sec); break;
     case 'S': number(time.millisecond); break;
     case 'z':
-        if (const auto* names = tz_util::zone_names(time.zone)) {
-            const auto& chosen = at.tm_isdst > 0 ? names->daylight : names->standard;
-            name(chosen.brief, chosen.full);
+        if (time.zone_name) {
+            name(time.zone_name->brief, time.zone_name->full);
         } else if (minutes == 0) {
             name("GMT", "Greenwich Mean Time");
         } else {
@@ -824,13 +928,17 @@ void format_time_to(long long timestamp_ms, std::string_view format,
     const std::string& timezone = tz_util::resolve_script_timezone(timezone_in, "format_time");
     const bool before = timestamp_ms % 1000 < 0; // the second began before it
     const time_t secs = static_cast<time_t>(timestamp_ms / 1000 - before);
-    TimeFields time{{}, static_cast<int>(timestamp_ms % 1000 + before * 1000), timezone};
+    TimeFields time{{}, static_cast<int>(timestamp_ms % 1000 + before * 1000)};
+    const auto* names = format.find('z') == format.npos ? nullptr : tz_util::zone_names(timezone);
     if (!timezone.empty() && timezone != "UTC" && timezone != "Etc/UTC") {
         tz_util::ScopedTimezone guard(timezone);
         localtime_r(&secs, &time.local);
+        // Restoring the previous zone can invalidate tm_zone. Keep the table entry.
+        time.zone_name = zone_name_at(names, time.local);
     } else {
         gmtime_r(&secs, &time.local);
         time.local.tm_gmtoff = 0;
+        time.zone_name = zone_name_at(names, time.local);
     }
     time_format_pattern(format, time, output);
 }

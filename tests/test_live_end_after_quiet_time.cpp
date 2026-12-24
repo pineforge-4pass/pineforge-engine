@@ -131,11 +131,13 @@ bool check(const char* kind, const Row& row, bool partial) {
     return false;
 }
 
-constexpr char by_day[] = "0930-1600", from_evening[] = "1800-1700";
+constexpr char by_day[] = "0930-1600", from_evening[] = "1800-1700", evening_and_day[] = "1800-0200,0930-1600";
 
 // Monday whole, and Tuesday until 11:00.
 const std::vector<std::pair<Stamp, Stamp>> morning{{at(8, 930), at(8, 1530)}, {at(9, 930), at(9, 1030)}};
 const std::vector<std::pair<Stamp, Stamp>> night{{at(7, 1800), at(8, 1630)}, {at(8, 1800), at(9, 1030)}};
+const std::vector<std::pair<Stamp, Stamp>> split{{at(7, 1800), at(8, 130)}, {at(8, 930), at(8, 1530)},
+                                                 {at(8, 1800), at(9, 130)}, {at(9, 930), at(9, 1030)}};
 
 // Tuesday's last trade before a quiet hour comes at 15:10.
 std::vector<Event> tuesday(const std::vector<Event>& then) {
@@ -160,6 +162,11 @@ const std::vector<Row> rows{
      1, true, {100, 110, 90, 90, 32, at(9, 930)}, {}, {20010109, "0930-1300"}},
     {"a week that ends with days off", by_day, "30", "W", morning, tuesday({{at(9, 1530)}, {at(9, 1600)}}),
      0, true, {100, 110, 90, 105, 164, at(8, 930)}, {20010110, 20010111, 20010112}},
+    // Without a comma the evening is part of the day off. docs/pages/timeframes.md:
+    // "Trading on any other date that is off belongs to the next trading date".
+    {"a week that ends with days off and their evenings", from_evening, "30", "W", night,
+     tuesday({{at(9, 1645), 101}, {at(9, 1700)}}), 0, true, {100, 110, 90, 101, 805, at(7, 1800)},
+     {20010110, 20010111, 20010112}},
     // The header at stream_end: "A trailing script bar whose session has closed by the
     // calendar is completed, as a batch run completes it at its end".
     {"a day that is its own input", by_day, "D", "D", {{at(8, 930), at(8, 930)}},
@@ -168,12 +175,18 @@ const std::vector<Row> rows{
      tuesday({{at(9, 1540), 104}, {at(9, 1600), 107}, {at(9, 1600)}}), 1, true, {100, 110, 90, 107, 36, at(9, 930)}},
     {"a trade at the close", by_day, "30", "240", morning, tuesday({{at(9, 1540), 104}, {at(9, 1600), 107}}),
      3, true, {95, 107, 95, 107, 4, at(9, 1330)}},
+    {"finished bars until the close of a listed short day", by_day, "30", "D", morning,
+     {{at(9, 1100), 100}, {at(9, 1130), 100}, {at(9, 1200), 100}, {at(9, 1230), 100}},
+     1, true, {100, 103, 98, 100, 34, at(9, 930)}, {}, {20010109, "0930-1300"}, true},
 
     {"a trade in the last minute", by_day, "30", "D", morning, tuesday({{at(9, 1559), 106}, {at(9, 1600)}}),
      1, true, {100, 110, 90, 106, 35, at(9, 930)}},
     {"a trade after the close", by_day, "30", "D", morning,
      tuesday({{at(9, 1559), 106}, {at(9, 1600)}, {at(9, 1610), 120}}), 1, true, {100, 110, 90, 106, 35, at(9, 930)}},
     {"a day that isn't over", by_day, "30", "D", morning, tuesday({{at(9, 1530)}}), 1, false},
+    // An evening that a comma splits from a day off can still trade.
+    {"a week before days off, up to an evening", evening_and_day, "30", "W", split,
+     tuesday({{at(9, 1545), 101}, {at(9, 1600)}}), 0, false, {}, {20010110, 20010111, 20010112}},
     {"a feed that merely stops", by_day, "30", "D", morning, tuesday({}), 1, false},
     {"a day that is its own input and isn't over", by_day, "D", "D", {{at(8, 930), at(8, 930)}},
      tuesday({{at(9, 1530)}}), 1, false},

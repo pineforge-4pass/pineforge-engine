@@ -30,13 +30,17 @@ struct Probe final : source::PineStrategyHost {
             auto child = make_runtime_security_cursor("240", true, false, false);
             assert(!current_request_read(child).caller_valid);
             int child_deliveries = 0;
-            child.feed({first, 0, 1}, [&](const Bar& value, bool complete) {
+            const auto evaluate = [&](const Bar& value, bool complete) {
                 ++child_deliveries;
                 assert(complete && value.close == first.close);
                 const auto facts = current_request_delivery(child);
                 assert(facts.caller_valid && facts.caller == caller);
                 assert(facts.actual_complete && !facts.eligible);
-            }, [] {});
+            };
+            // As in a run: the row, then the event behind the rows. With lookahead
+            // the child takes its bar there.
+            child.feed({first, 0, 1}, evaluate, [] {});
+            child.feed({{}, 1, 1, false}, evaluate, [] {});
             assert(child_deliveries == 1);
             assert(child.parent_caller == parent);
             const auto binding = current_request_read(child);
@@ -48,8 +52,10 @@ struct Probe final : source::PineStrategyHost {
         // callers of its own. In the first chart bar the slot at first_check
         // follows that many slots that had no child, so its body caller is
         // the next one after theirs; the slot after it follows the child.
+        // The slots run for the chart bar, and between its caller and the
+        // first slot's lies the one of its input.
         const std::uint64_t body =
-            delivery.caller + 1 + static_cast<std::uint64_t>(first_check);
+            delivery.caller + 2 + static_cast<std::uint64_t>(first_check);
         if (deliveries == first_check) check_child(body, body + 1);
         if (deliveries == first_check + 1 && deliveries < sub_bars)
             check_child(body + 3, body + 4);
@@ -71,6 +77,9 @@ void nested_security_caller_control() {
         {100, 102, 99, 101, 240, origin},
         {101, 103, 100, 102, 240, origin + chart_ms},
     }};
+    std::array<Bar, 2 * sub_bars> hours;
+    for (int i = 0; i < 2 * sub_bars; ++i)
+        hours[i] = {100, 102, 99, 101, 60, origin + i * chart_ms / sub_bars};
     // One run per slot of the first chart bar: every slot is read once after
     // slots without a child, and every slot but the first once after a child.
     for (int first_check = 0; first_check < sub_bars; ++first_check) {
@@ -79,6 +88,9 @@ void nested_security_caller_control() {
         strategy.set_syminfo_session("24x7");
         strategy.set_syminfo_type("crypto");
         strategy.first = bars[0];
+        const bool installed = strategy.set_aux_security_feed(
+            hours.data(), static_cast<int>(hours.size()), "60");
+        assert(installed);
         strategy.run(bars.data(), 2, "240", "240");
         assert(strategy.last_error().empty());
         assert(strategy.deliveries == 2 * sub_bars);

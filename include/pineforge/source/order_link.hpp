@@ -24,6 +24,7 @@ inline namespace engine_script_run_v23 { class BrokerStateHashSink; }
 namespace pineforge::source {
 
 class PineStrategyHost;
+struct ExitAlertTexts;
 struct PineCancellationReceipt;
 struct PineExitLevels;
 enum class PineOrderFamily : std::uint8_t;
@@ -74,8 +75,6 @@ public:
         std::string group;
         std::string comment;
         std::optional<std::string> comment_profit, comment_loss, comment_trailing;
-        // Shown nowhere. They only tell an order from the last one made.
-        std::string alert_message{}, alert_profit{}, alert_loss{}, alert_trailing{};
     };
     // An exit without prices still claims units but has no working orders.
     void exit(const Exit& call);
@@ -177,7 +176,7 @@ public:
         std::uint64_t place = 0;
         const PineCancellationReceipt* cancellation = nullptr;
         std::uint64_t exit_number = 0; // Only an exit attached to a lot has a number.
-        const order_machine::storage::Slice<order_machine::Leg>* definition = nullptr;
+        const order_machine::storage::Held<order_machine::Leg>* definition = nullptr;
         std::uint64_t cover_number = 0;
         std::int32_t created_bar = -1;
         std::int32_t created_position_side = 0;
@@ -211,7 +210,7 @@ private:
     void close(const std::string& entry_id, const std::string& comment, double qty,
                double percent, bool immediately);
     bool has_exit_target(const std::string& from_entry) const;
-    void exit_on_target(const Exit& call);
+    void exit_on_target(const Exit& call, const ExitAlertTexts* alerts = nullptr);
     PineCancellationReceipt* mutable_cancellation(std::uint64_t place);
 
     static int losing_day_count(double days);

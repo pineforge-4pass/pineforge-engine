@@ -3,12 +3,10 @@
 //
 // ta.tsi(source, short, long) is the ratio of two double-smoothed series: the
 // source's bar-to-bar change, and that change's absolute value, each through
-// an EMA of `long` and then an EMA of `short`. With the chart seeding, which
-// is the default, the inner EMAs are na until `long` changes exist and the
-// outer ones until `short` inner values exist, so the first value is on bar
-// long + short - 1; with chart_ema_na_warmup = 0 every EMA starts from its
-// first input and the first value is on bar 1. TsiStrategy is the generated
-// shape of
+// an EMA of `long` and then an EMA of `short`. The inner EMAs are na until
+// `long` changes exist and the outer ones until `short` inner values exist, so
+// the first value is on bar long + short - 1. EMAs that start from their first
+// input would give it on bar 1. TsiStrategy is the generated shape of
 // test_chart_ema_generated_cache_seed with the checked ta.tsi adapter and
 // constant lengths.
 //
@@ -378,13 +376,13 @@ Metadata applied_to(const Metadata& metadata, const std::vector<Bar>& bars) {
     return applied;
 }
 
-void tsi_row(const char* name, const Metadata& metadata, bool sma_seed) {
+void tsi_row(const char* name, const Metadata& metadata) {
     row = name;
     const int before = failures;
     const std::vector<Bar> bars = swing_feed(40);
     const Metadata applied = applied_to(metadata, bars);
-    const std::vector<double> expected = oracle_tsi(bars, kShort, kLong, sma_seed);
-    const std::vector<double> other = oracle_tsi(bars, kShort, kLong, !sma_seed);
+    const std::vector<double> expected = oracle_tsi(bars, kShort, kLong, /*sma_seed=*/true);
+    const std::vector<double> other = oracle_tsi(bars, kShort, kLong, /*sma_seed=*/false);
     const Observed cached = run_script(applied, bars, nullptr);
     const Observed per_bar = run_script(applied, bars, "15");
     std::printf("OBS [%s] cached: allowed=%d precalc_bars=%d cache_reads=%d per_bar_computes=%d "
@@ -405,10 +403,9 @@ void tsi_row(const char* name, const Metadata& metadata, bool sma_seed) {
     check_path("cached", cached, bars, /*cached=*/true);
     check_path("per-bar", per_bar, bars, /*cached=*/false);
     // The definition tells the two seedings apart on this feed.
-    const int first_expected = sma_seed ? kLong + kShort - 1 : 1;
+    const int first_expected = kLong + kShort - 1;
     expect_int(first_finite(expected), first_expected, "definition: first finite bar");
-    expect_int(first_finite(other), sma_seed ? 1 : kLong + kShort - 1,
-               "definition: first finite bar under the other seeding");
+    expect_int(first_finite(other), 1, "definition: first finite bar under the other seeding");
     int finite = 0;
     int differing = 0;
     for (std::size_t i = 0; i < expected.size(); ++i) {
@@ -428,14 +425,8 @@ void tsi_row(const char* name, const Metadata& metadata, bool sma_seed) {
 }  // namespace
 
 int main() {
-    tsi_row("ta.tsi 3/5, nothing declared", {}, /*sma_seed=*/true);
-    tsi_row("ta.tsi 3/5, declared origin", {{"series_origin_ms", 0.0}}, /*sma_seed=*/true);
-    tsi_row("ta.tsi 3/5, chart_ema_na_warmup=1", {{"chart_ema_na_warmup", 1.0}},
-            /*sma_seed=*/true);
-    tsi_row("ta.tsi 3/5, chart_ema_na_warmup=0 on purpose", {{"chart_ema_na_warmup", 0.0}},
-            /*sma_seed=*/false);
-    tsi_row("ta.tsi 3/5, declared origin, then chart_ema_na_warmup=0 on purpose",
-            {{"series_origin_ms", 0.0}, {"chart_ema_na_warmup", 0.0}}, /*sma_seed=*/false);
+    tsi_row("ta.tsi 3/5, nothing declared", {});
+    tsi_row("ta.tsi 3/5, declared origin", {{"series_origin_ms", 0.0}});
 
     chart_warmup_row("declared start: first ta.ema and ta.tsi values", 0);
     chart_warmup_row("earlier bars: ta.ema and ta.tsi have values at range start", 38);

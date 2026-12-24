@@ -9,12 +9,13 @@
 // The session is 0900-1130,1230-1530 on a 240-minute chart built from
 // 15-minute bars: three whole days, then a day that trades the morning only
 // (its ten bars, 09:00 to 11:15), then three whole days. The half day is told
-// by its missing bars alone; the session text does not know it and no dated
-// roster is supplied, so the day still closes at 15:30. Its last morning bar
-// ends at 11:30, short of that close, so no input of the half day completes
-// it: the half day's one chart bar still reads the day before, and the next
-// day's first input completes the half day, so the next day's first chart bar
-// reads the ten morning bars' volume.
+// by its missing bars alone; the session text does not know it, and the run
+// has no list of trading days, or one that names another date. So the day
+// still closes at 15:30. Its last morning bar ends at 11:30, short of that
+// close, so no input of the half day completes it: the half day's one chart
+// bar still reads the day before, and the next day's first input completes the
+// half day, so the next day's first chart bar reads the ten morning bars'
+// volume.
 //
 // The feed is synthetic: the k-th bar of a day has volume 2^k and the day's
 // first bar also carries 2^(kDayBit + day), so a daily value says which day
@@ -125,35 +126,12 @@ bool as_bits(double volume, std::uint64_t& bits) {
     return true;
 }
 
-}  // namespace
-
-int main() {
-    const std::vector<int> morning = quarter_hours(9 * 60, 11 * 60 + 30);
-    const std::vector<int> afternoon = quarter_hours(12 * 60 + 30, 15 * 60 + 30);
-    // Not vacuous: ten morning bars and twelve afternoon bars.
-    CHECK(static_cast<int>(morning.size()) == kMorningBars && afternoon.size() == 12);
-    CHECK(kHalfDay > 0 && kHalfDay + 1 < kDays);
-
-    std::vector<Bar> bars;
-    std::int64_t day_open[kDays] = {};
-    for (int day = 0; day < kDays; ++day) {
-        std::vector<int> opens = morning;
-        if (day != kHalfDay) opens.insert(opens.end(), afternoon.begin(), afternoon.end());
-        for (std::size_t k = 0; k < opens.size(); ++k) {
-            const auto at = nc::resolve_civil(kTimezone, kDates[day].year, kDates[day].month,
-                                              kDates[day].day, opens[k] / 60, opens[k] % 60);
-            CHECK(at.has_value());
-            if (!at) return 1;
-            if (k == 0) day_open[day] = at->epoch_ms;
-            double volume = std::ldexp(1.0, static_cast<int>(k));
-            if (k == 0) volume += std::ldexp(1.0, kDayBit + day);
-            bars.push_back(Bar{100.0, 100.0, 100.0, 100.0, volume, at->epoch_ms});
-        }
-    }
-
+void check_run(const std::vector<Bar>& bars, const std::int64_t (&day_open)[kDays], bool another_date_listed) {
     DailyRequestHost host;
     host.set_syminfo_timezone(kTimezone);
     host.set_syminfo_session(kSession);
+    // A holiday after the feed.
+    if (another_date_listed) CHECK(host.add_session_holiday(20250701));
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "240");
     CHECK(host.last_error().empty());
     if (!host.last_error().empty()) {
@@ -187,6 +165,7 @@ int main() {
     std::uint64_t next_bits = 0;
     const bool half_read = as_bits(at_half, half_bits);
     const bool next_read = as_bits(at_next, next_bits);
+    std::printf("%s\n", another_date_listed ? "a list of another date" : "no list");
     std::printf("half day's chart bar: value %s, days 0x%llx, bars 0x%llx\n",
                 half_read ? "read" : "none",
                 static_cast<unsigned long long>(half_bits >> kDayBit),
@@ -197,13 +176,41 @@ int main() {
                 static_cast<unsigned long long>(next_bits & ((std::uint64_t{1} << kDayBit) - 1)));
 
     // At the half day's own chart bar the request still returns the day before.
-    // derived from the rule; the old value had no TradingView reading
+    // derived from the rule; the value has no TradingView reading
     CHECK(half_read && (half_bits >> kDayBit) == (std::uint64_t{1} << (kHalfDay - 1)));
     // At the next day's first chart bar it returns the half day: its ten
     // morning bars and no other.
     CHECK(next_read && next_bits == half_value);
+    std::printf("%zu chart bars\n", host.chart_bars.size());
+}
 
-    std::printf("test_split_session_half_day_request: %zu chart bars, %lld checks, %d failed\n",
-                host.chart_bars.size(), checks, failures);
+}  // namespace
+
+int main() {
+    const std::vector<int> morning = quarter_hours(9 * 60, 11 * 60 + 30);
+    const std::vector<int> afternoon = quarter_hours(12 * 60 + 30, 15 * 60 + 30);
+    // Not vacuous: ten morning bars and twelve afternoon bars.
+    CHECK(static_cast<int>(morning.size()) == kMorningBars && afternoon.size() == 12);
+    CHECK(kHalfDay > 0 && kHalfDay + 1 < kDays);
+
+    std::vector<Bar> bars;
+    std::int64_t day_open[kDays] = {};
+    for (int day = 0; day < kDays; ++day) {
+        std::vector<int> opens = morning;
+        if (day != kHalfDay) opens.insert(opens.end(), afternoon.begin(), afternoon.end());
+        for (std::size_t k = 0; k < opens.size(); ++k) {
+            const auto at = nc::resolve_civil(kTimezone, kDates[day].year, kDates[day].month,
+                                              kDates[day].day, opens[k] / 60, opens[k] % 60);
+            CHECK(at.has_value());
+            if (!at) return 1;
+            if (k == 0) day_open[day] = at->epoch_ms;
+            double volume = std::ldexp(1.0, static_cast<int>(k));
+            if (k == 0) volume += std::ldexp(1.0, kDayBit + day);
+            bars.push_back(Bar{100.0, 100.0, 100.0, 100.0, volume, at->epoch_ms});
+        }
+    }
+
+    for (const bool another_date_listed : {false, true}) check_run(bars, day_open, another_date_listed);
+    std::printf("test_split_session_half_day_request: %lld checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

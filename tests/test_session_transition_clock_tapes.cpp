@@ -240,9 +240,9 @@ Tally replay(const std::string& name, int print, bool& broken) {
 
 // The chart's own time_close. The Pine host reads its bar close through the
 // SYMBOL's session (chart_bar_close_ms, and pine_time_offset's close of a chart
-// bar) on the plain wall-clock windows: the session clock is pinned on script
-// arguments only. 0200-2200 Europe/Berlin starts at the 2026-03-29 switch's
-// pre-transition wall time, so the two readings differ that morning.
+// bar). One text of hours means the same hours, whoever gives it, so it follows
+// the clock that these tapes pin on script arguments. 0200-2200 Europe/Berlin
+// starts at the 2026-03-29 switch's pre-transition wall time.
 class ChartCloseHost final : public pineforge::source::PineStrategyHost {
 public:
     ChartCloseHost() {
@@ -258,10 +258,11 @@ public:
     }
 };
 
-// Returns the number of bars whose plain and clock readings differ (must be
-// > 0 for the check to bite); `ok` turns false on any host read that is not
-// the plain one.
-int chart_close_stays_plain(bool& ok) {
+// Whether every host read is the script argument's.
+// expectation corrected: the plain wall clock -> the clock of these tapes, because one
+// text of hours means the same hours, whoever gives it. The bar of 2026-03-29 00:00 UTC
+// shows it: it opens at 02:00 on the new offset, and at 01:00, before the hours, on the old.
+bool chart_close_follows_the_clock() {
     const int64_t from = 1774699200000;  // 2026-03-28 12:00 UTC
     const int64_t to = 1774872000000;    // 2026-03-30 12:00 UTC
     std::vector<pineforge::Bar> bars;
@@ -276,30 +277,27 @@ int chart_close_stays_plain(bool& ok) {
     host.run(bars.data(), static_cast<int>(bars.size()), kChartTf, kChartTf, false);
     if (!host.last_error().empty()) {
         std::printf("chart close host: run error %s\n", host.last_error().c_str());
-        ok = false;
-        return 0;
+        return false;
     }
-    int differing = 0;
+    const int64_t opening = 1774742400000;  // 2026-03-29 00:00 UTC
+    bool ok = host.chart_close(opening) == opening + 15 * 60000;
     for (const pineforge::Bar& bar : bars) {
-        const int64_t plain = pineforge::detail::symbol_session_time_close(
-            bar.timestamp, kChartTf, "0200-2200", "Europe/Berlin", kChartTf);
         const int64_t clock = pineforge::pine_time_close(bar.timestamp, kChartTf, "0200-2200",
                                                          "Europe/Berlin", kChartTf);
         const auto same = [](int64_t a, int64_t b) {
             return (pineforge::is_na(a) && pineforge::is_na(b)) || a == b;
         };
-        if (!same(plain, clock)) ++differing;
-        if (!same(host.chart_close(bar.timestamp), plain)
-            || !same(host.offset_close(bar.timestamp), plain)) {
-            std::printf("chart close at %lld: host %lld / offset %lld, plain %lld\n",
+        if (!same(host.chart_close(bar.timestamp), clock)
+            || !same(host.offset_close(bar.timestamp), clock)) {
+            std::printf("chart close at %lld: host %lld / offset %lld, argument %lld\n",
                         static_cast<long long>(bar.timestamp),
                         static_cast<long long>(host.chart_close(bar.timestamp)),
                         static_cast<long long>(host.offset_close(bar.timestamp)),
-                        static_cast<long long>(plain));
+                        static_cast<long long>(clock));
             ok = false;
         }
     }
-    return differing;
+    return ok;
 }
 
 }  // namespace
@@ -325,14 +323,12 @@ int main() {
     const int64_t on_edt = engine_time(open_edt, ny);
     const int64_t on_est = engine_time(open_est, ny);
     const int64_t on_phantom = engine_time(phantom, ny);
-    bool chart_ok = true;
-    const int chart_differing = chart_close_stays_plain(chart_ok);
-    // Reading the symbol's plain windows must not change the session cache.
+    const bool chart_ok = chart_close_follows_the_clock();
+    // Reading a symbol's hours must not change the session cache.
     const int64_t again_edt = engine_time(open_edt, ny);
     const int64_t again_phantom = engine_time(phantom, ny);
-    std::printf("chart time_close on the plain windows: %s (%d bars where the session clock "
-                "would differ, must be > 0)\n", chart_ok ? "yes" : "NO", chart_differing);
-    bool ok = !broken && failures == 0 && chart_ok && chart_differing > 0;
+    std::printf("chart time_close on the session clock: %s\n", chart_ok ? "yes" : "NO");
+    bool ok = !broken && failures == 0 && chart_ok;
     ok = ok && pineforge::is_na(on_edt);
     ok = ok && on_est == open_est;
     ok = ok && on_phantom == phantom;

@@ -7,10 +7,7 @@
 // ta.rma, ta.ema, ta.rsi, ta.atr, ta.dmi, ta.macd, ta.kc, ta.hma, ta.tsi,
 // ta.rci and ta.supertrend's atrPeriod refuse it at compile time (CE10123
 // "An argument of series int type was used but a simple int is expected").
-// Checked fixed-length Pine calls use the wrappers below. For a direct
-// native construction of an extreme or range, the generated code must
-// select ta::ExtremeWindow::CallWindow. The one-argument constructor keeps
-// the native default.
+// Checked fixed-length Pine calls use the wrappers below.
 //
 // * A simple length is fixed for the whole run: TradingView answers exactly
 //   the const-length call (rec-simple: ta.rsi/ema/rma/atr, chart and a
@@ -19,8 +16,8 @@
 //   simple length equals the const one on 46/46 calls). FirstCallBound builds
 //   the fixed-length class from the arguments of the site's first execution.
 // * A series length re-windows every call: SeriesHighest, SeriesLowest,
-//   SeriesHighestBars and SeriesLowestBars implement the rule documented at
-//   SeriesWindowExtreme.
+//   SeriesHighestBars, SeriesLowestBars, SeriesPivotHigh and SeriesPivotLow
+//   implement the rule documented at SeriesWindowExtreme.
 // * ta.percentile_nearest_rank with a series length appends its source on
 //   every call at the call site, including repeated calls in one bar, then
 //   ranks the last `length` appended values. It answers na until that many
@@ -37,13 +34,19 @@
 // A length of 0, a negative length or an na length stops the run, as it
 // stops TradingView's (the texts below are TradingView's own).
 #include <pineforge/ta.hpp>
+#include <pineforge/math.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/detail/ta_lookback.hpp>
+#include <pineforge/run_failure.hpp>
 #include <pineforge/ta_compare_band.hpp>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <stdexcept>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -86,25 +89,10 @@ double ta_length_number(T value) {
     return ta_number(value);
 }
 
-// Only this adapter chooses call-ordered history for fixed Pine extremes.
-template <class T>
-inline constexpr bool pine_extreme_window =
-    std::is_same_v<T, ta::Highest> || std::is_same_v<T, ta::Lowest> ||
-    std::is_same_v<T, ta::HighestBars> || std::is_same_v<T, ta::LowestBars> ||
-    std::is_same_v<T, ta::Range> || std::is_same_v<T, ta::Stoch> || std::is_same_v<T, ta::WPR>;
-
-template <class T>
-void emplace_fixed_ta(std::optional<T>& object, int length) {
-    if constexpr (pine_extreme_window<T>)
-        object.emplace(length, ta::ExtremeWindow::CallWindow);
-    else
-        object.emplace(length);
-}
-
 // A fixed-length TA object built on the first execution of its call site
 // from that execution's arguments (a simple length is the same on every
 // bar, so the first execution's value is the run's value). `make` returns
-// the object, or its checked int length for a window extreme. Later calls
+// the object, or the checked int length it is built from. Later calls
 // reuse it and never evaluate `make` again.
 // compute(make, args...) / recompute(make, args...) bind, then forward.
 template <class T>
@@ -114,21 +102,7 @@ class FirstCallBound {
 public:
     template <class Make>
     T& bind(Make&& make) {
-        if (!object_) {
-            if constexpr (!pine_extreme_window<T>) {
-                object_.emplace(std::forward<Make>(make)());
-            } else if constexpr (std::is_same_v<std::invoke_result_t<Make>, int>) {
-                emplace_fixed_ta(object_, std::forward<Make>(make)());
-            } else {
-                // Older factories return a new native object instead of its
-                // length. Select the Pine window before its first sample.
-                T value(std::forward<Make>(make)());
-                if (const auto length = initial_extreme_length(value))
-                    emplace_fixed_ta(object_, *length);
-                else
-                    object_.emplace(std::move(value));
-            }
-        }
+        if (!object_) object_.emplace(std::forward<Make>(make)());
         return *object_;
     }
     bool bound() const { return object_.has_value(); }
@@ -339,6 +313,250 @@ private:
     long long count_ = 0;       // bars held
 };
 
+// What the source of a site showed, for a length that changes by call: every
+// number with its bar, oldest first, and one missing value for a stretch of
+// them. Where `missing_counts`, a missing value is a value like any other and
+// each call has its own. A bar without a sample of its own shows the sample
+// before it, so a gap costs nothing, however long it is. The bars are stored
+// only once two samples next to each other lie more than one bar apart. A
+// lookback cap keeps the last cap + 2 numbers, one more than the longest window
+// it admits.
+class SourceHistory {
+    template <class T>
+    using Values = ::pineforge::detail::WindowValues<T>;
+    static constexpr std::size_t kMostSlots =
+        std::numeric_limits<std::size_t>::max() / sizeof(double);
+
+public:
+    SourceHistory(WindowCacheCapacity cache, std::int64_t maximum, bool missing_counts = false)
+        : values_(cache), bars_(cache), missing_counts_(missing_counts) {
+        if (maximum > 0 && static_cast<std::uint64_t>(maximum) < kMostSlots - 2)
+            keep_ = static_cast<std::size_t>(maximum) + 2;
+    }
+    // Copy even from an rvalue: the counts still name the source's storage.
+    SourceHistory(const SourceHistory&) = default;
+    SourceHistory& operator=(const SourceHistory&) = default;
+
+    WindowCacheCapacity cache_capacity() const { return values_.cache_capacity(); }
+    std::size_t numbers() const noexcept { return numbers_; }
+    // The latest call's bar, counted from the site's first call, and from the
+    // chart's first bar.
+    std::int64_t bar() const noexcept { return bar_; }
+    std::int64_t chart_bar() const { return call_.bars(); }
+    // The sample `back` places before the newest one, and how many bars before
+    // the latest call it was given.
+    double value(std::size_t back) const { return values_.read(slot(size_ - 1 - back)); }
+    std::int64_t age(std::size_t back) const {
+        if (bars_.size() != 0) return bar_ - bars_.read(slot(size_ - 1 - back));
+        return bar_ - newest_ + static_cast<std::int64_t>(back);
+    }
+    // What the source showed `bars` bars before the latest call, na before the
+    // site's first one.
+    double shown(std::uint64_t bars) const {
+        if (bars >= static_cast<std::uint64_t>(bar_)) return na<double>();
+        const auto wanted = static_cast<std::int64_t>(bars);
+        // Samples lie at least one bar apart, so the one shown is at most `bars`
+        // places back, and exactly that many where every bar has its own.
+        std::size_t back = std::min(static_cast<std::size_t>(bars), size_ - 1);
+        std::size_t newer = back != 0 && age(back - 1) < wanted ? back : 0;
+        while (newer < back) {
+            const std::size_t middle = newer + (back - newer) / 2;
+            if (age(middle) < wanted) newer = middle + 1;
+            else back = middle;
+        }
+        return value(back);
+    }
+    // How many of the newest samples hold the last `count` numbers; the caller
+    // keeps `count` at or below numbers().
+    std::size_t holding(std::size_t count) const {
+        if (count <= in_a_row_) return count;
+        std::size_t samples = 0;
+        for (; count != 0; ++samples) count -= !is_na(value(samples));
+        return samples;
+    }
+    void give(double value, bool advance) {
+        const long long bars = call_.step(advance);
+        bar_ += bars;
+        if (bars) {
+            before_ = in_a_row_;
+        } else if (added_) {
+            // Another call on the same bar takes the place of the one before.
+            numbers_ -= in_a_row_ != 0;
+            in_a_row_ = before_;
+            --newest_;
+            --size_;
+        }
+        const bool number = missing_counts_ || !is_na(value);
+        // A missing value that the source shows already adds nothing.
+        added_ = number || in_a_row_ != 0 || size_ == 0;
+        if (added_) append(value, number);
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        ::pineforge::observe_owned_members(out, values_, bars_);
+    }
+
+private:
+    std::size_t slot(std::size_t index) const {
+        const std::size_t remaining = values_.size() - oldest_;
+        return index >= remaining ? index - remaining : oldest_ + index;
+    }
+    void append(double value, bool number) {
+        if (number && keep_ != 0 && numbers_ == keep_) {
+            // The oldest number leaves, and a missing value before it.
+            for (bool left = false; !left; --size_) {
+                left = in_a_row_ >= size_ || !is_na(values_.read(oldest_));
+                oldest_ = oldest_ + 1 == values_.size() ? 0 : oldest_ + 1;
+            }
+            --numbers_;
+        }
+        if (size_ == values_.size()) grow();
+        if (size_ != 0 && bars_.size() == 0 && bar_ != newest_ + 1) {
+            Values<std::int64_t> bars(values_.size(), 0, cache_capacity());
+            for (std::size_t back = 0; back < size_; ++back)
+                bars.write(slot(size_ - 1 - back), newest_ - static_cast<std::int64_t>(back));
+            bars_ = std::move(bars);
+        }
+        values_.write(slot(size_), value);
+        if (bars_.size() != 0) bars_.write(slot(size_), bar_);
+        newest_ = bar_;
+        ++size_;
+        numbers_ += number;
+        in_a_row_ = number ? in_a_row_ + 1 : 0;
+    }
+    void grow() {
+        const std::size_t held = values_.size();
+        std::size_t capacity = held == 0 ? Values<double>::kChunk
+                                         : (held > kMostSlots / 2 ? kMostSlots : 2 * held);
+        if (held < keep_ && capacity > keep_) capacity = keep_;
+        // One more than the representable extent is refused by the storage.
+        if (capacity <= held) capacity = held + 1;
+        Values<double> values(capacity, na<double>(), cache_capacity());
+        Values<std::int64_t> bars(bars_.size() != 0 ? capacity : 0, 0, cache_capacity());
+        for (std::size_t index = 0; index < size_; ++index) {
+            values.write(index, values_.read(slot(index)));
+            if (bars.size() != 0) bars.write(index, bars_.read(slot(index)));
+        }
+        values_ = std::move(values);
+        bars_ = std::move(bars);
+        oldest_ = 0;
+    }
+
+    Values<double> values_;
+    Values<std::int64_t> bars_;    // empty while the samples lie one bar apart
+    ::pineforge::detail::CallBar call_;
+    std::size_t keep_ = 0;         // how many numbers stay, 0 for all of them
+    std::size_t oldest_ = 0;       // the slot of the oldest sample
+    std::size_t size_ = 0;
+    std::size_t numbers_ = 0;
+    std::size_t in_a_row_ = 0;     // numbers since the last missing value
+    std::size_t before_ = 0;       // the same without the latest bar
+    std::int64_t bar_ = 0;
+    std::int64_t newest_ = 0;      // the newest sample's bar
+    bool added_ = false;           // whether the latest call added the newest sample
+    bool missing_counts_;
+};
+
+// What a fixed-length class remembers of its source, and so what a new object is
+// given of the calls before.
+enum class WindowReach {
+    Numbers,   // the last `length` numbers, each on its bar, and one more:
+               // another call on the same bar needs the number that has left
+    Bars,      // what the source showed on each of the last `length` bars
+    Ring       // `length` + 1 places that the chart's bars take in turn
+};
+
+// A fixed-length class at the length each call gives. While the length stays,
+// every call goes to one object. Another length builds a new object and gives it
+// what it would remember. A ring begins anew with the last `length` + 1 calls:
+// a place that none of them wrote shows 0, whatever older rounds left there.
+template <class Fixed, WindowReach Reach = WindowReach::Numbers>
+class ReplayedWindow {
+public:
+    explicit ReplayedWindow(WindowCacheCapacity cache)
+        : history_(cache, max_lookback_, Reach != WindowReach::Numbers) {}
+    ReplayedWindow(const ReplayedWindow&) = default;
+    ReplayedWindow& operator=(const ReplayedWindow&) = default;
+
+    // The host's lookback cap, for the check of a length.
+    std::int64_t max_lookback() const noexcept { return max_lookback_; }
+    // The next call builds a new object, whatever its length.
+    void renew() noexcept { length_ = 0; }
+
+    // One call with its checked length: na while the window isn't full.
+    double call(double source, std::uint64_t length, bool advance) {
+        return call(source, length, advance,
+                    [](Fixed& fixed, double value) { return fixed.compute(value); });
+    }
+    // The same where the object takes more: `compute` gives it one value, and
+    // `arguments` are its constructor's after the length.
+    template <class Compute, class... Arguments>
+    double call(double source, std::uint64_t length, bool advance, Compute compute,
+                Arguments... arguments) {
+        history_.give(source, advance);
+        // A call that doesn't come to its end leaves no object to go on with.
+        const bool same = std::exchange(length_, 0) == length;
+        if (filled() < length) {
+            fixed_.reset();
+            return na<double>();
+        }
+        // The object's own chart begins with the oldest bar it can be given.
+        const ta::BarContextScope own_bars(history_.bar(),
+                                           history_.bar() - static_cast<std::int64_t>(length));
+        if (!same) replay(length, compute, arguments...);
+        const double answer = compute(*fixed_, source);
+        length_ = length;
+        return answer;
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        ::pineforge::observe_owned_members(out, history_, fixed_);
+    }
+
+private:
+    // The longest window that is full: a ring goes by the chart's bars, the bars
+    // before the site's first call included.
+    std::uint64_t filled() const {
+        if constexpr (Reach == WindowReach::Numbers) return history_.numbers();
+        else if constexpr (Reach == WindowReach::Bars) return static_cast<std::uint64_t>(history_.bar());
+        else return static_cast<std::uint64_t>(history_.chart_bar());
+    }
+    // A new object of `length` with what it would remember before the call.
+    template <class Compute, class... Arguments>
+    void replay(std::uint64_t length, Compute& compute, const Arguments&... arguments) {
+        if (length > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+            throw coded<std::length_error>(RunFailureCode::scratch_capacity_exceeded,
+                {{"resource", "layout"}}, "window length is not representable");
+        {
+            const WindowCacheScope scope(history_.cache_capacity());
+            fixed_.emplace(static_cast<int>(length), arguments...);
+        }
+        const auto give = [&](std::uint64_t age, double value) {
+            ta::bar_context().bar_index = history_.bar() - static_cast<std::int64_t>(age);
+            compute(*fixed_, value);
+        };
+        if constexpr (Reach == WindowReach::Numbers) {
+            const auto numbers = std::min(static_cast<std::size_t>(length) + 1, history_.numbers());
+            for (std::size_t back = history_.holding(numbers); back-- != 0;)
+                if (history_.age(back) != 0) give(history_.age(back), history_.value(back));
+        } else if constexpr (Reach == WindowReach::Bars) {
+            for (std::uint64_t age = length; --age != 0;) give(age, history_.shown(age));
+        } else {
+            // A place shows the newest of those calls that lies whole rounds back.
+            const std::size_t places = static_cast<std::size_t>(length) + 1;
+            ::pineforge::detail::WindowValues<double> ring(places, 0.0, history_.cache_capacity());
+            for (std::size_t back = std::min(places, history_.numbers()); back-- != 0;)
+                ring.write(static_cast<std::uint64_t>(history_.age(back)) % places,
+                           history_.value(back));
+            for (std::uint64_t age = length; age != 0; --age) give(age, ring.read(age));
+        }
+        ta::bar_context().bar_index = history_.bar();
+    }
+
+    std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
+    SourceHistory history_;
+    std::optional<Fixed> fixed_;   // has taken every call up to the latest
+    std::uint64_t length_ = 0;     // its length, 0 while there is none
+};
+
 using ExtremeCallWindow = ::pineforge::detail::ExtremeCallWindow;
 using SeriesCallWindow = ::pineforge::detail::SeriesCallWindow;
 
@@ -358,9 +576,6 @@ using PineFixedLowestBarsCore = PineFixedExtremeCore<false, true>;
 // is over.
 class SeriesWindowExtreme {
 public:
-    // TradingView compatibility value, not the default run policy.
-    static constexpr long long kMaxBarsBack = 15000;
-
     SeriesWindowExtreme() : SeriesWindowExtreme(WindowCacheScope::current()) {}
     explicit SeriesWindowExtreme(WindowCacheCapacity cache);
     struct Result {
@@ -371,6 +586,10 @@ public:
                   const char* function);
     Result update_series(double src, double length, bool advance, bool want_max,
                          const char* function);
+    // The extreme of the last left + right + 1 numbers where it stands exactly
+    // `right` bars back, na elsewhere.
+    double pivot(double src, double left, double right, bool advance, bool want_max,
+                 const char* function);
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         history_.observe_owned_storage(out);
     }
@@ -432,6 +651,37 @@ public:
     double recompute(double src, double length);
 };
 
+// ta.pivothigh(source, leftbars, rightbars) and ta.pivotlow with strengths that
+// change by call. Both are the present call's, cut toward zero. A call with a
+// strength that is na or below zero gives its source and answers na. A lookback
+// cap bounds leftbars + rightbars, the bars the call reads back. With strengths
+// that never change the answers are ta::PivotHigh's and ta::PivotLow's.
+class SeriesPivotHigh {
+    SeriesWindowExtreme core_;
+
+public:
+    SeriesPivotHigh() = default;
+    explicit SeriesPivotHigh(WindowCacheCapacity cache) : core_(cache) {}
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        core_.observe_owned_storage(out);
+    }
+    double compute(double src, double left, double right);
+    double recompute(double src, double left, double right);
+};
+
+class SeriesPivotLow {
+    SeriesWindowExtreme core_;
+
+public:
+    SeriesPivotLow() = default;
+    explicit SeriesPivotLow(WindowCacheCapacity cache) : core_(cache) {}
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        core_.observe_owned_storage(out);
+    }
+    double compute(double src, double left, double right);
+    double recompute(double src, double left, double right);
+};
+
 // ta.percentile_nearest_rank(source, length, percentage) with a series
 // length. Every compute() appends one source value to this call site's own
 // ring, even when the site executes more than once in a bar. The answer is
@@ -459,6 +709,24 @@ private:
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
 };
 
+// The same call with its length last, where every other class for a length that
+// changes by call takes it.
+class SeriesPercentileNearest {
+public:
+    double compute(double source, double percentage, double length) {
+        return window_.compute(source, length, percentage);
+    }
+    double recompute(double source, double percentage, double length) {
+        return window_.recompute(source, length, percentage);
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        window_.observe_owned_storage(out);
+    }
+
+private:
+    SeriesPercentileNearestRank window_;
+};
+
 // ta.supertrend(factor, atrPeriod) as TradingView computes it: the Pine
 // reference implementation (hl2 +/- factor * ta.atr(atrPeriod), the bands
 // ratcheted against nz(band[1]) and close[1], direction 1 while atr[1] is na)
@@ -471,8 +739,7 @@ private:
 // the answer alternates 0 / na with direction -1 / 1 once atr[1] is valid,
 // 120/120 (st-latch A and B). The warm-up is the reference's too: bar 0
 // answers the line 0, bars 1 .. atrPeriod - 1 na, direction 1 throughout.
-// close[1] and the true range read the site's own previous execution (the
-// chart's for a site executed every bar).
+// The values are those of the ta::Supertrend built from the two arguments.
 class PineSupertrend {
 public:
     ta::SupertrendResult compute(double factor, double atr_period, double high, double low,
@@ -480,24 +747,12 @@ public:
     ta::SupertrendResult recompute(double factor, double atr_period, double high, double low,
                                    double close);
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        ::pineforge::observe_owned_storage(out, atr_);
+        ::pineforge::observe_owned_storage(out, object_);
     }
 
 private:
-    struct State {
-        double prev_upper = na<double>();
-        double prev_lower = na<double>();
-        double prev_st = na<double>();
-        double prev_atr = na<double>();
-        double prev_close = na<double>();
-    };
-    ta::SupertrendResult step(double high, double low, double close, bool again);
-
-    bool latched_ = false;
-    double factor_ = na<double>();
-    std::optional<ta::ATR> atr_;
-    State state_;
-    State saved_state_;
+    ta::Supertrend& bound(double factor, double atr_period);
+    std::optional<ta::Supertrend> object_;
 };
 
 // Series-length SMA for one written site with one ordinary update per call.
@@ -560,19 +815,19 @@ private:
 // ta.roc as `100 * ta.change(source, length) / source[length]`. A history
 // subscript counts bars, so a bar whose source is na still holds a position:
 // the call reads the bar `length` positions back whatever lies between, and
-// answers na when that bar or the current one is na. This is the rule of the
-// reference text; no TradingView tape pins it yet for a source with an na
-// bar. ta.change already follows it: ta::Change keeps one slot per call, na
-// included. ta::Mom and ta::ROC keep a window of non-missing samples
-// instead, so after an na bar they read the length-th previous PRESENT
+// answers na when that bar or the current one is na. A bar that skipped the
+// call shows the source of the last call before it. Measured on TradingView
+// with owned scripts, 2026-12-22. ta::Change keeps the same history, one slot
+// per bar, na included. ta::Mom and ta::ROC keep a window of non-missing
+// samples instead, so after an na bar they read the length-th previous PRESENT
 // sample, which is older than `source[length]`, until the na bar is more
 // than `length` bars back. That window is those two classes' own contract
 // and stays as it is; PineMom and PineRoc are the Pine call's objects.
 //
-// PositionalLag is the history the two share: one slot per compute(), na
-// included, the last `length + 1` of them. recompute() rewrites the newest
-// slot, so a recalculation of the same bar adds no position; a recompute()
-// before the first compute() is that first compute().
+// PositionalLag is the history the two share: one slot per bar, na included,
+// the last `length + 1` of them. Another call on the same bar rewrites the
+// newest slot, so a recalculation adds no position; a recompute() before the
+// first compute() is that first compute().
 //
 // For a source with no na after its first value (leading na bars included)
 // PineMom and PineRoc answer what ta::Mom and ta::ROC answer, bit for bit,
@@ -583,23 +838,20 @@ private:
 // na on every call, as the two classes do. The length is taken as the int
 // the classes take; no length stops the run here.
 class PositionalLag {
-    ::pineforge::detail::TaSamples lag_slots_;
+    ::pineforge::detail::HeldSamples lag_slots_;
     int length_;
 
 public:
     explicit PositionalLag(int length) : length_(length) {}
 
-    // One call of the site. `advance` records `src` at a new position;
-    // otherwise `src` replaces the newest position. Returns false while
-    // fewer than `length` earlier positions exist, and for a negative
+    // One call of the site; `advance` is true for compute(). Returns false
+    // while fewer than `length` earlier positions exist, and for a negative
     // length; otherwise `previous` is the value `length` positions back,
     // na if that position holds na.
     bool step(double src, bool advance, double& previous) {
         if (length_ < 0) return false;
         const std::size_t keep = static_cast<std::size_t>(length_) + 1;
-        if (advance || lag_slots_.empty())
-            ::pineforge::detail::append_window_sample(lag_slots_, src, keep);
-        else lag_slots_.replace_back(src);
+        lag_slots_.give(src, keep, advance);
         if (lag_slots_.size() < keep) return false;
         previous = lag_slots_.front();
         return true;
@@ -792,13 +1044,13 @@ private:
     struct State {
         double prev_high = na<double>();
         double prev_low = na<double>();
-        double prev_close = na<double>();
-        bool first_bar = true;
         double held_plus = na<double>();    // fixnan: the last non-na +DI
         double held_minus = na<double>();   // fixnan: the last non-na -DI
     };
+    ta::DMIResult sample(double high, double low, double close, bool advance);
 
     ta::RMA rma_plus_, rma_minus_, rma_tr_, rma_adx_;
+    ::pineforge::detail::PreviousClose close_;
     State state_;
     State saved_state_;
 };
@@ -815,18 +1067,17 @@ private:
 // site chooses this class to get TradingView's comparisons. (ta.supertrend's
 // built-in compares raw, as ta::Supertrend does, so it has no banded twin.)
 //
-// ta.sar(start, inc, max) with those comparisons. The recipe and its
-// arithmetic are ta::SAR's, statement for statement: na until the second bar
-// with values; the first trend bar is long when close is greater than
-// close[1], takes the bar's high as its extreme (the low when short) and
-// starts the line at the previous low (high); every bar projects the line
-// toward the extreme by the acceleration, reverses when the projection is
-// greater than the bar's low (long) or less than its high (short), steps the
-// acceleration when the bar sets a new extreme (never on a first trend bar),
-// and holds the line behind the previous two bars' lows (highs). The five
-// comparisons named in that sentence are the banded ones; min and max are
-// exact. While no compared pair lies inside the band the answers are
-// ta::SAR's, bit for bit. Same constructor and members as ta::SAR.
+// ta.sar(start, inc, max) with those comparisons, else ta::SAR's recipe and
+// arithmetic, statement for statement. The line starts on the second bar of
+// the chart or of the request: a call that this bar skips is na for the whole
+// run. Without a bar context it starts on the second bar with values. It starts
+// long when close is greater than close[1], at the previous low and with the
+// bar's high as its extreme (short: at the high, with the low). Every bar
+// projects it toward the extreme by the acceleration, reverses it when it
+// passes the bar's low (long) or high (short), steps the acceleration when the
+// bar sets a new extreme (never on a first trend bar), and holds it behind the
+// previous two bars' lows (highs). min and max are exact. With no compared pair
+// inside the band, a call on every bar gives the bits of ta::SAR.
 class PineSar {
 public:
     PineSar(double start, double increment, double maximum)
@@ -849,11 +1100,12 @@ private:
         double prev_prev_high = na<double>();
         double prev_prev_low = na<double>();
     };
-    double step(double high, double low, double close);
+    double sample(double high, double low, double close, bool advance);
 
     double start_;
     double increment_;
     double maximum_;
+    ::pineforge::detail::CallBar bar_;
     State state_;
     State saved_state_;  // the state before the current bar
 };
@@ -927,37 +1179,33 @@ public:
 };
 
 // ta.rci(source, length) with TradingView's first value. TradingView's value
-// is the rank correlation ta::RCI computes over the last `length` values, but
-// it is na on bar length - 1, where ta::RCI's window first holds `length`
-// values, and starts on bar `length` (observed on a synthetic script, length
-// 5). The adapter answers na until ta::RCI has taken length + 1 values and
-// ta::RCI's own answer from then on. Values are counted as ta::RCI's window
-// counts them: an na source adds none, so a series with na values starts one
-// value after ta::RCI would; TradingView's start on such a series is not
-// pinned here. recompute() replaces the last call. The members are the ones
-// generated code uses on ta::RCI: the length constructor, compute, recompute
-// and observe_owned_storage.
+// is the rank correlation ta::RCI computes, but it is na on bar length - 1,
+// where the chart first has `length` bars, and starts on bar `length`
+// (observed on a synthetic script, length 5). The adapter answers na until the
+// chart has length + 1 bars and ta::RCI's own answer from then on. A call with
+// an na source repeats the answer of the call before, where ta::RCI answers na
+// (measured on TradingView with owned scripts, 2026-12-22).
+// recompute() replaces the last call. The members are the ones generated code
+// uses on ta::RCI: the length constructor, compute, recompute and
+// observe_owned_storage.
 class PineRci {
     ta::RCI rci_;
     long long length_;
-    long long value_count_ = 0;        // non-na sources taken, at most length_ + 1
-    long long saved_value_count_ = 0;  // the count before the last call
+    ::pineforge::detail::CallBar bar_;
+    double answer_ = na<double>();  // of the latest call
+    double before_ = na<double>();  // of the latest call on an earlier bar
 
-    double step(double kernel, double src) {
-        if (value_count_ <= length_ && !is_na(src)) ++value_count_;
-        return value_count_ > length_ ? kernel : na<double>();
+    double answer(double kernel, double src, bool advance) {
+        if (bar_.step(advance)) before_ = answer_;
+        if (is_na(src)) answer_ = before_;
+        else answer_ = bar_.bars() > length_ ? kernel : na<double>();
+        return answer_;
     }
 
 public:
     explicit PineRci(int length) : rci_(length), length_(length) {}
-    double compute(double src) {
-        saved_value_count_ = value_count_;
-        return step(rci_.compute(src), src);
-    }
-    double recompute(double src) {
-        value_count_ = saved_value_count_;
-        return step(rci_.recompute(src), src);
-    }
+    double compute(double src) { return answer(rci_.compute(src), src, true); }
+    double recompute(double src) { return answer(rci_.recompute(src), src, false); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         rci_.observe_owned_storage(out);
     }
@@ -1024,9 +1272,16 @@ public:
 //   ta.atr                   'length' in 'atr'->'rma': the error is raised in
 //                            the ta.rma that ta.atr calls
 //   ta.vwma                  'length' in 'vwma'->'sma', likewise
+//   ta.stdev                 'length' in 'stdev'->'variance', likewise
+//   ta.alma, ta.variance, ta.percentile_nearest_rank,
+//   ta.percentile_linear_interpolation, math.sum
+//                            'length' in the call's own function
 //   ta.dmi, diLength         'DI Length' in 'dmi'
 //   ta.dmi, adxSmoothing     'ADX Smoothing' in 'dmi', with the relation
 //                            "greater than": "It must be greater than 0."
+//
+// With a negative length, ta.linreg and ta.percentrank name 'length' in
+// the call's own function.
 //
 // TradingView's reply carries the function part as a field of its own, with
 // its quotes for most calls ('sma', 'atr'->'rma') and bare for ta.rsi and
@@ -1034,7 +1289,7 @@ public:
 // one pair of quotes around each name, as its texts always did. An na length
 // keeps the same names in "Invalid value of the '<argument>' argument in the
 // <caller>'<function>' function. It must not be na"; that text was not
-// observed for the calls above, nor was a negative length.
+// observed for the calls above.
 //
 // pine_length_wording(function, argument) answers the wording for a Pine
 // function and argument as generated code spells them ("atr", "length"); a
@@ -1046,9 +1301,8 @@ public:
 // it is given and "> 0", byte for byte the text it gave before these adapters
 // existed, for every one of its callers: a simple length in generated code,
 // the checked EMA-family and supertrend adapters above, and the series-length
-// classes that check their length with it. Of the calls listed above only
-// ta.vwma has such a class (SeriesVwma, pine_ta_series_ma.hpp), so a series
-// length of ta.vwma reads 'length' in 'vwma'. The observation above covers a
+// classes that check their length with it. For example, a series length of
+// ta.vwma reads 'length' in 'vwma'. The observation above covers a
 // constant and an input length only: TradingView's text for a simple or a
 // series length of those calls was not recorded with it, and the two paths
 // keep the text they had. On every path the coded failure names the function
@@ -1068,11 +1322,16 @@ PineLengthWording pine_length_wording(const char* function, const char* argument
 // and argument as given, the rule must_not_be_na or must_be_positive), and a
 // float value truncates toward zero. Only the text differs: it words the call
 // as TradingView does (pine_length_wording), so for most calls it is
-// simple_ta_length's text and for ta.rsi, ta.atr, ta.vwma and ta.dmi it is
-// not. The checked fixed-length adapters below are its callers.
+// simple_ta_length's text and for ta.rsi, ta.atr, ta.vwma, ta.stdev and
+// ta.dmi it is not. The checked fixed-length adapters below are its callers.
 int fixed_ta_length(double value, const char* function, const char* argument);
 
-// Checked fixed-length adapters: a ta.* call whose length is a constant or an
+// Both percentiles accept 0 through 100. A missing percentage gives na.
+// Another one stops the run with TradingView's words, before the length is
+// looked at: a call with two wrong arguments names its percentage.
+double percentile_percentage(double percentage, const char* function);
+
+// Checked fixed-length adapters: a call whose length is a constant or an
 // input, with the length check of fixed_ta_length: simple_ta_length's rules
 // and coded failure, in TradingView's wording of the call.
 //
@@ -1087,16 +1346,9 @@ int fixed_ta_length(double value, const char* function, const char* argument);
 // only adxSmoothing is invalid, as ta::DMI does; ta::SMA, and so the two
 // windows of PineVwma, are outside the positive length their windows assume.
 // Those are the types' own contracts and stay as they are. A Pine call stops
-// instead. TradingView compiles each of these calls with a constant or an
-// input length of 0 and stops the run on the bar where the call first
-// executes; no call computes (the observation above: every function below,
-// both lengths of ta.dmi). The adapters make the check a simple length of the
-// same value gets (fixed_ta_length keeps simple_ta_length's rules), so a
-// negative length and an na length stop the same way, with the same coded
-// failure; those two were not observed with a constant or input length. The
-// text is TradingView's for the call (PineLengthWording), which for ta.rsi,
-// ta.atr, ta.vwma and ta.dmi is not the text a simple length of that call
-// gives. For 0 and a negative value the error is also, code and text, the
+// instead, on the bar where it first executes. The adapters apply the same
+// rules and coded failure as simple_ta_length, with the fixed call's wording
+// (PineLengthWording). For 0 and a negative value the error is also the
 // one the series-length classes of this header raise for ta.highest,
 // ta.lowest, ta.highestbars, ta.lowestbars and ta.sma. Those classes also
 // enforce the lookback cap, which a fixed length is not held to here, and the
@@ -1109,7 +1361,7 @@ int fixed_ta_length(double value, const char* function, const char* argument);
 // Pine type for ta.vwma (PineVwma), ta.mfi (PineMfi), ta.rsi (PineRsi) and
 // ta.dmi (PineDmiReference).
 //
-// PineLengthCall<Object>::function is the Pine function name (without "ta.")
+// PineLengthCall<Object>::function is the Pine function name (without its namespace)
 // the check is made under for the type Object; the argument is named
 // "length" in every one of these signatures. The text names both as
 // TradingView does (PineLengthWording above).
@@ -1187,6 +1439,38 @@ template <>
 struct PineLengthCall<PineFixedLowestBarsCore> {
     static constexpr const char* function = "lowestbars";
 };
+template <>
+struct PineLengthCall<ta::ALMA> {
+    static constexpr const char* function = "alma";
+};
+template <>
+struct PineLengthCall<ta::Linreg> {
+    static constexpr const char* function = "linreg";
+};
+template <>
+struct PineLengthCall<ta::StdDev> {
+    static constexpr const char* function = "stdev";
+};
+template <>
+struct PineLengthCall<ta::Variance> {
+    static constexpr const char* function = "variance";
+};
+template <>
+struct PineLengthCall<ta::PercentRank> {
+    static constexpr const char* function = "percentrank";
+};
+template <>
+struct PineLengthCall<ta::PercentileNearestRank> {
+    static constexpr const char* function = "percentile_nearest_rank";
+};
+template <>
+struct PineLengthCall<ta::PercentileLinearInterpolation> {
+    static constexpr const char* function = "percentile_linear_interpolation";
+};
+template <>
+struct PineLengthCall<math::Sum> {
+    static constexpr const char* function = "sum";
+};
 
 // The checked form of a type built from one length, as PineEma is of
 // ta::EMA. The constructor stores the length and never throws, so an invalid
@@ -1207,7 +1491,7 @@ class PineFixedLength {
 
     Object& bound() {
         if (!object_)
-            emplace_fixed_ta(object_, fixed_ta_length(length_, PineLengthCall<Object>::function, "length"));
+            object_.emplace(fixed_ta_length(length_, PineLengthCall<Object>::function, "length"));
         return *object_;
     }
 
@@ -1223,6 +1507,73 @@ public:
     template <class... Args>
     decltype(auto) recompute(Args&&... args) {
         return bound().recompute(std::forward<Args>(args)...);
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        ::pineforge::observe_owned_storage(out, object_);
+    }
+};
+
+// Like PineFixedLength, but save the other constructor settings until the
+// first call has checked the length.
+template <class Object, class... Settings>
+class PineFixedLengthWith {
+    double length_;
+    std::tuple<Settings...> settings_;
+    std::optional<Object> object_;
+
+    Object& bound() {
+        if (!object_) {
+            const int length =
+                fixed_ta_length(length_, PineLengthCall<Object>::function, "length");
+            std::apply(
+                [&](const Settings&... settings) { object_.emplace(length, settings...); },
+                settings_);
+        }
+        return *object_;
+    }
+
+public:
+    template <class Length,
+              class = std::enable_if_t<std::is_arithmetic<Length>::value>>
+    explicit PineFixedLengthWith(Length length, Settings... settings)
+        : length_(ta_length_number(length)), settings_(settings...) {}
+    template <class... Args>
+    decltype(auto) compute(Args&&... args) {
+        return bound().compute(std::forward<Args>(args)...);
+    }
+    template <class... Args>
+    decltype(auto) recompute(Args&&... args) {
+        return bound().recompute(std::forward<Args>(args)...);
+    }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        ::pineforge::observe_owned_storage(out, object_);
+    }
+};
+
+// A percentile with a fixed length. Check the percentage before the length
+// and before updating the window. When it is missing, keep the source but do
+// not return the native nearest rank's first value.
+template <class Percentile>
+class PineFixedPercentile {
+    PineFixedLength<Percentile> object_;
+
+    double update(double source, double percentage, bool replace) {
+        percentile_percentage(percentage, PineLengthCall<Percentile>::function);
+        const double value = replace ? object_.recompute(source, percentage)
+                                     : object_.compute(source, percentage);
+        return is_na(percentage) ? na<double>() : value;
+    }
+
+public:
+    // Arithmetic lengths only, so the copy constructor is never shadowed.
+    template <class Length,
+              class = std::enable_if_t<std::is_arithmetic<Length>::value>>
+    explicit PineFixedPercentile(Length length) : object_(length) {}
+    double compute(double source, double percentage) {
+        return update(source, percentage, false);
+    }
+    double recompute(double source, double percentage) {
+        return update(source, percentage, true);
     }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         ::pineforge::observe_owned_storage(out, object_);
@@ -1267,10 +1618,7 @@ public:
     }
 };
 
-// The types a Pine call with constant or input lengths is built with. Four
-// wrap the Pine type of their call, not the class of <pineforge/ta.hpp>:
-// PineFixedVwma (PineVwma), PineFixedMfi (PineMfi), PineFixedRsi (PineRsi)
-// and PineFixedDmi (PineDmiReference).
+// The types a Pine call with constant or input lengths is built with.
 using PineFixedRma = PineFixedLength<ta::RMA>;
 class PineFixedSma;  // defined after the aliases below
 using PineFixedRsi = PineFixedLength<PineRsi>;
@@ -1285,6 +1633,12 @@ using PineFixedLowestBars = PineFixedLength<ta::LowestBars>;
 using PineFixedRange = PineFixedLength<ta::Range>;
 using PineFixedStoch = PineFixedLength<ta::Stoch>;
 using PineFixedWpr = PineFixedLength<ta::WPR>;
+using PineFixedLinreg = PineFixedLength<ta::Linreg>;
+using PineFixedPercentrank = PineFixedLength<ta::PercentRank>;
+using PineFixedPercentileNearest = PineFixedPercentile<ta::PercentileNearestRank>;
+using PineFixedPercentileLinear =
+    PineFixedPercentile<ta::PercentileLinearInterpolation>;
+using PineFixedMathSum = PineFixedLength<math::Sum>;
 using PineFixedDmi = PineFixedDmiLengths<PineDmiReference>;
 
 // ta.sma with a constant or input length. SMA itself skips missing sources.
@@ -1299,11 +1653,37 @@ public:
     }
 };
 
+class PineFixedStdev : public PineFixedLengthWith<ta::StdDev, bool> {
+public:
+    template <class Length,
+              class = std::enable_if_t<std::is_arithmetic<Length>::value>>
+    explicit PineFixedStdev(Length length, bool biased = true)
+        : PineFixedLengthWith<ta::StdDev, bool>(length, biased) {}
+};
+
+class PineFixedVariance : public PineFixedLengthWith<ta::Variance, bool> {
+public:
+    template <class Length,
+              class = std::enable_if_t<std::is_arithmetic<Length>::value>>
+    explicit PineFixedVariance(Length length, bool biased = true)
+        : PineFixedLengthWith<ta::Variance, bool>(length, biased) {}
+};
+
+class PineFixedAlma : public PineFixedLengthWith<ta::ALMA, double, double, bool> {
+public:
+    template <class Length,
+              class = std::enable_if_t<std::is_arithmetic<Length>::value>>
+    explicit PineFixedAlma(Length length, double offset, double sigma, bool floor = false)
+        : PineFixedLengthWith<ta::ALMA, double, double, bool>(length, offset, sigma, floor) {}
+};
+
 }  // namespace source
 }  // namespace pineforge
 
 // Feature macro: the classes above exist.
 #define PINEFORGE_HAS_TA_SERIES_LENGTH 1
+// Feature macro: SeriesPivotHigh and SeriesPivotLow exist.
+#define PINEFORGE_HAS_PINE_SERIES_PIVOT 1
 // Feature macro: PineMom and PineRoc exist.
 #define PINEFORGE_HAS_PINE_POSITIONAL_LAG 1
 // Feature macro: PineFixedSupertrend exists.

@@ -292,6 +292,7 @@ void a_removed_one_is_na(std::size_t room) {
         const auto held = arena.at(first.id);
         require(!held->alive, "a borrow of a removed drawing is alive");
         held->alive = true;
+        require(arena.alive(first.id), "a borrow does not answer for its drawing");
     }
     removed(arena, Handle<Rec>{});  // stores what was borrowed
     require(!arena.alive(first.id), "a borrow made a drawing out of nothing");

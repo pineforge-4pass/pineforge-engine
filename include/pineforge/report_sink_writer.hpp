@@ -32,9 +32,11 @@ struct RecordSet {
 /// Only types present in the header are emitted as counts, in header order.
 /// sha256_hex is 64 lowercase hex digits followed by NUL. Completion and
 /// trades_retained belong to the runtime receipt, not to this wire trailer.
+/// tables holds PF_REPORT_SINK_HAS_* of a result file, and 0 for the lines.
 struct Trailer {
     std::int64_t count_e, count_t, count_o, count_v, count_k, count_x, count_h;
     char sha256_hex[65];
+    std::uint8_t tables;
 };
 
 /// One complete JSON f64 token, exactly Python 3 repr(double), or "null"
@@ -56,7 +58,12 @@ void visit_escaped_string(std::string_view utf8, std::size_t window_bytes,
 using TradeFieldReader = std::function<void(report::TradeTextV1,
     const std::function<void(std::string_view)>&)>;
 
+struct Blocks;
+
 /// Checked 64 KiB buffered path/borrowed-fd writer, with opaque state.
+/// A version-2 descriptor (pf_report_sink_blocks_v1, pf_report_sink_fd_blocks_v1)
+/// selects the blocks of a result file (docs/pages/result-file.md): the same
+/// calls, rows, order, counts and errors. All else below describes version 1.
 /// Every line is one compact JSON value plus LF, UTF-8 without BOM, at most
 /// 1 MiB including LF. No whitespace outside strings, blank lines or CR.
 /// Integers are base 10 without leading zeros/+ or exponents, within
@@ -154,7 +161,9 @@ public:
 
 private:
     struct State;
-    std::unique_ptr<State> state_;
+    State& companion_state();
+    std::unique_ptr<State> state_;   // the lines of version 1
+    std::unique_ptr<Blocks> blocks_; // or the blocks of a result file
 };
 
 } // namespace report_sink

@@ -19,17 +19,17 @@
 // Pairs configure_native refuses are counted and skipped: no run holds them,
 // and the former copy's answer for them was never read. On every admitted pair
 // the two agree but two classes, each counted here exactly:
-//   - byte-identical monthly literals ("M" on "M", "3M" on "3M"): the clock value
+//   - equal months ("M" on "M", "1M" on "M", "3M" on "3M"): the clock value
 //     is negative, tf_ratio answers -1 and the former copy said "aggregates";
 //     the kernel pairs them Passthrough, a chart-timeframe run;
 //   - one-bucket pairings the kernel gathers but tf_ratio rounds to 0 or 1
-//     ("1D" on "D", "1440" on "D", "999" on "D", "60S" on "1", "9999" on "W"):
-//     a multiple of one, or an input under a script bar less than twice it.
+//     ("1440" on "D", "999" on "D", "9999" on "W"): an input under a script bar
+//     less than twice it. "1D" on "D" and "60S" on "1" are the same timeframe.
 // The one Pine reader left (PineStrategyHost::on_native_applied) re-dates a
 // row to its chart bar's open on a chart the kernel buckets, because the
 // kernel dates a bucket's close point at the bucket's close. A chart-timeframe
 // run already dates every modeled point at that open, so the first class moves
-// no row; the second class's rows were dated at the bucket's close -- for "1D"
+// no row; the second class's rows were dated at the bucket's close -- for "1440"
 // on "D" the next day's open -- and are now dated at their own bar's open, as a
 // chart-timeframe run and TradingView date them (the lane report measures both
 // classes on a POOC run).
@@ -104,8 +104,12 @@ void check_pair(const std::string& input, const std::string& script, bool undete
         return;
     }
     const bool got = *answer;
-    const bool monthly_equal = !undetected && input == script && !script.empty()
-        && script.back() == 'M';
+    // expectation corrected: the same letters -> the same months, because "1M" and
+    // "M" name one timeframe (docs/pages/timeframes.md).
+    const auto from = native_calendar::parse_timeframe(input);
+    const auto to = native_calendar::parse_timeframe(script);
+    const bool monthly_equal = !undetected && from && to && from->count() == to->count()
+        && from->unit() == native_calendar::TimeframeUnit::Month && to->unit() == from->unit();
     if (monthly_equal) {
         // tf_ratio -1, a Passthrough pairing.
         ++monthly_passthrough;
@@ -201,7 +205,7 @@ int main() {
     if (failures == 0) {
         std::printf("test_aggregates_input_bars_literals: ok (%lld pairs, %lld of them refused "
                     "by configure_native, the rest against tf_ratio, %zu literals; %lld "
-                    "byte-identical monthly pairs tf_ratio called aggregated, %lld one-bucket "
+                    "equal monthly pairs tf_ratio called aggregated, %lld one-bucket "
                     "pairs it did not)\n", checks, refused_pairs, literals.size(),
                     monthly_passthrough, one_bucket);
     }

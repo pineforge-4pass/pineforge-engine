@@ -401,6 +401,109 @@ bool across_break(int width, const Cells& cells, std::size_t index) {
     return ok;
 }
 
+struct CloseReader final : source::PineStrategyHost {
+    struct Read { Cell own, containing, delivered; };
+    std::vector<Read> reads;
+    Cell latest{};
+    const std::string tf;
+
+    explicit CloseReader(int width) : tf(std::to_string(width)) {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session(paused);
+    }
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, tf, input_tf_, false, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool complete) override {
+        if (complete) latest = {bar.timestamp, time_close()};
+    }
+    void on_source_bar(const Bar& bar) override {
+        const auto& tz = syminfo_.timezone;
+        const auto& hours = syminfo_.session;
+        reads.push_back({{bar.timestamp, time_close()},
+                         {pine_time(bar.timestamp, tf, "", "", script_tf_, tz, hours),
+                          pine_time_close(bar.timestamp, tf, "", "", script_tf_, tz, hours)},
+                         latest});
+    }
+};
+
+// Each column names a bar in the day's timetable above, counting from one.
+// Zero means no value yet; -1 means the previous day's last bar.
+struct CloseRow {
+    Cell own;
+    std::array<int, 6> containing, delivered;  // 45, 60, 90, 120, 180, 240 minutes
+};
+
+bool request_closes(int chart_width, const std::vector<CloseRow>& first,
+                    const std::vector<CloseRow>& full) {
+    const std::array<int, 6> widths{45, 60, 90, 120, 180, 240};
+    const std::array<Cells, 6> periods{width45, controls(60, true), width90,
+                                       controls(120, true), width180, width240};
+    // Begin partway through the first morning. The finer input starts at
+    // 11:00, so neither the 45 nor the 90 ending at 11:00 has a row yet.
+    std::vector<Bar> chart, fine;
+    std::vector<CloseRow> rows;
+    // Use three consecutive weekdays, the 16th through the 18th, in UTC.
+    const Time start = nc::native_civil_days(2024, 10, 16) * day - stamp(0);
+    for (int d = 0; d < 3; ++d) {
+        const Time shift = start + d * day;
+        for (const auto& row : d == 0 ? first : full) {
+            rows.push_back(row);
+            chart.push_back({1, 1, 1, 1, 1, row.own.open + shift});
+        }
+        for (auto bar : inputs(15, true)) {
+            if (d == 0 && bar.timestamp < stamp(1100)) continue;
+            bar.timestamp += shift;
+            fine.push_back(bar);
+        }
+    }
+    bool ok = true;
+    const auto chart_tf = std::to_string(chart_width);
+    for (std::size_t k = 0; k < widths.size(); ++k) {
+        // Use whole chart bars when they tile a request. Otherwise a
+        // request can finish inside a chart bar and needs finer inputs.
+        const bool whole = widths[k] % chart_width == 0;
+        const auto& bars = whole ? chart : fine;
+        CloseReader host(widths[k]);
+        host.run(bars.data(), static_cast<int>(bars.size()), whole ? chart_tf : "15", chart_tf);
+        const auto label = chart_tf + "->" + host.tf;
+        if (host.last_run_status() || !host.last_error().empty() || host.reads.size() != rows.size()) {
+            std::cerr << "NOT COMPARED " << label << " expected " << rows.size()
+                      << " reads, status 0 and no error, got " << host.reads.size() << ", "
+                      << host.last_run_status() << ", " << host.last_error() << '\n';
+            return false;
+        }
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto& got = host.reads[i];
+            const auto& row = rows[i];
+            if (got.own.open != chart[i].timestamp) {
+                std::cerr << "NOT COMPARED " << label << " row " << i << " expected chart open "
+                          << chart[i].timestamp << ", got " << got.own.open << '\n';
+                return false;
+            }
+            const Time shift = chart[i].timestamp - row.own.open;
+            const auto period = [&](int n) -> Cell {
+                if (!n) return {};
+                const auto& cell = n < 0 ? periods[k].back() : periods[k].at(n - 1);
+                const Time offset = n < 0 ? shift - day : shift;
+                return {cell.open + offset, cell.end + offset};
+            };
+            const auto compare = [&](const char* name, Cell value, Cell expected) {
+                if (value.open == expected.open && value.end == expected.end) return;
+                std::cerr << "FAIL " << label << " row " << i << ' ' << name << " expected "
+                          << expected.open << '-' << expected.end << ", got "
+                          << value.open << '-' << value.end << '\n';
+                ok = false;
+            };
+            compare("chart", got.own, {chart[i].timestamp, row.own.end + shift});
+            compare("containing", got.containing, period(row.containing[k]));
+            compare("delivered", got.delivered, period(row.delivered[k]));
+        }
+    }
+    return ok;
+}
+
 }  // namespace
 
 int main() {
@@ -432,5 +535,19 @@ int main() {
     ok &= across_break(75, width75, 1);
     ok &= across_break(90, width90, 1);
     ok &= across_break(180, width180, 0);
+    // The first day starts on the second chart bar. Repeat the full day
+    // twice so that a carried value must belong to the right date.
+    const CloseRow last{{stamp(1400), stamp(1501)}, {5, 4, 3, 2, 2, 1}, {6, 4, 3, 2, 2, 1}};
+    ok &= request_closes(90,
+        {{width90[1], {3, 2, 2, 1, 1, 1}, {4, 3, 2, 1, 1, 0}}, last},
+        {{width90[0], {1, 1, 1, 1, 1, 1}, {2, 1, 1, -1, -1, -1}},
+         {width90[1], {3, 2, 2, 1, 1, 1}, {4, 3, 2, 1, 1, -1}}, last});
+    const auto hours = controls(60, true);
+    ok &= request_closes(60,
+        {{hours[1], {2, 2, 1, 1, 1, 1}, {0, 2, 0, 1, 0, 0}},
+         {hours[2], {3, 3, 2, 2, 1, 1}, {4, 3, 2, 1, 1, 0}}, last},
+        {{hours[0], {1, 1, 1, 1, 1, 1}, {1, 1, -1, -1, -1, -1}},
+         {hours[1], {2, 2, 1, 1, 1, 1}, {2, 2, 1, 1, -1, -1}},
+         {hours[2], {3, 3, 2, 2, 1, 1}, {4, 3, 2, 1, 1, -1}}, last});
     return ok ? 0 : 1;
 }

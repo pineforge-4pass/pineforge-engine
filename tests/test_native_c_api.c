@@ -8585,10 +8585,12 @@ static void check_decision_session_day_of_a_dated_bar(void) {
     strategy_native_host_free(host);
 }
 
-/* Only a 1D script reads its bar's day at the first in-session instant: a
- * monthly bar on a weekday session whose month opens on a Saturday (February
- * 2025, 0930-1600:23456) keeps the day of its nominal open, as every C host
- * has read it. */
+/* A month that begins on a Saturday (February 2025, 0930-1600:23456) opens
+ * with its first day that trades, Monday 3 February, and that is the session
+ * day of its bar.
+ * expectation corrected: the Saturday -> that Monday, because "a bucket of
+ * several days, weeks or months shows the opening of its first day that
+ * trades" (docs/pages/native-engine.md). */
 #define MASKED_HOUR_MS 3600000LL
 #define MASKED_DAYS    40
 
@@ -8653,10 +8655,12 @@ static void check_decision_session_day_of_a_masked_month(void) {
     CHECK_EQ_INT(state.calculations, 2, "the masked-month run calculated another count");
     for (i = 0; i < 2 && i < state.calculations; ++i)
         CHECK(state.day[i] >= 0, "a masked month carried no session day");
-    /* February's nominal open precedes its first session (Mon 02-03); its
-     * day stays the nominal open's. */
-    CHECK(state.eligible[1] > state.open[1], "February opens at its first session");
-    CHECK(state.day[1] < 20122, "a masked month's day moved to its first session");
+    CHECK(state.open[1] == 20122LL * 86400000LL + 14LL * MASKED_HOUR_MS + 1800000LL,
+          "February does not open with its first day that trades");
+    CHECK(state.eligible[1] == state.open[1],
+          "February's first session does not begin at its opening");
+    CHECK_EQ_INT((int)state.day[1], 20122,
+                 "a masked month's session day is not that of its opening");
     strategy_native_host_free(host);
 }
 

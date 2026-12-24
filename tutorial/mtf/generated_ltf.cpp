@@ -8,7 +8,7 @@
 //      this site wants per-sub-bar dispatch instead of the standard
 //      complete/partial cadence.
 //
-//   2. evaluate_security() is invoked once per synthetic sub-bar with
+//   2. evaluate_security() is invoked once per requested sub-bar with
 //      is_complete=true. The engine resets security_lower_tf_sub_bar_index
 //      to 0 at the start of each chart bar and increments it after every
 //      dispatch — codegen detects index==0 to clear its accumulator.
@@ -16,9 +16,9 @@
 //   3. on_bar() reads the accumulated vector — that is the Pine array
 //      that request.security_lower_tf returns.
 //
-// Engine-side pipeline lives in src/engine_security.cpp (registration +
-// validation) and src/engine_lower_tf.cpp (sub-bar synthesis from the
-// input bar's OHLC path).
+// Engine-side pipeline lives in src/source/pine_security_eval.cpp
+// (registration, validation, and the handed-in bars of each chart
+// bar; a chart bar without one calls clear_security()).
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
@@ -88,11 +88,11 @@ public:
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        // Target "1" minute. The engine validates that input_tf_ is a
-        // clean integer multiple of this and is strictly coarser; if
-        // input_tf_ is "15", the engine synthesizes 15 sub-bars per
-        // chart bar from each chart bar's OHLC path.
-        register_security_lower_tf_eval(0, std::string("1"), input_tf_);
+        // Target "15" minutes. The engine validates that this is finer
+        // than the chart and a whole multiple of input_tf_; if input_tf_
+        // is "15" and the chart is "60", the array holds the four 15m
+        // bars that the feed has in each chart bar.
+        register_security_lower_tf_eval(0, std::string("15"), input_tf_);
     }
 
     void evaluate_security(int sec_id, const Bar& bar, bool is_complete) override {

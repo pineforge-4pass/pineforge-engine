@@ -47,6 +47,9 @@ struct RuntimeAmbient {
 struct ThreadRuntimeAmbient {
     RuntimeAmbient* installed = nullptr;  // a pump's block, or null: `own`
     RuntimeAmbient own{};
+    // ta::previous_bar_close. No block carries it: the bar scopes set it and
+    // put it back themselves.
+    double previous_close = std::numeric_limits<double>::quiet_NaN();
 };
 extern thread_local ThreadRuntimeAmbient tl_runtime_ambient;
 
@@ -121,15 +124,19 @@ private:
 
 class AmbientBarContextScope {
 public:
-    AmbientBarContextScope(RuntimeAmbient* block, long long bar_index, long long origin) noexcept
-        : block_(block), prior_(block ? block->bar_context : ta::bar_context()) {
+    AmbientBarContextScope(RuntimeAmbient* block, long long bar_index, long long origin,
+                           double previous_close = na<double>()) noexcept
+        : block_(block), prior_(block ? block->bar_context : ta::bar_context()),
+          close_(tl_runtime_ambient.previous_close), prior_close_(close_) {
         ta::BarContext& context = block_ ? block_->bar_context : ta::bar_context();
         context.installed = true;
         context.bar_index = bar_index;
         context.origin = origin;
+        close_ = previous_close;
     }
     ~AmbientBarContextScope() {
         (block_ ? block_->bar_context : ta::bar_context()) = prior_;
+        close_ = prior_close_;
     }
     AmbientBarContextScope(const AmbientBarContextScope&) = delete;
     AmbientBarContextScope& operator=(const AmbientBarContextScope&) = delete;
@@ -137,56 +144,9 @@ public:
 private:
     RuntimeAmbient* block_;
     ta::BarContext prior_;
+    double& close_;       // the thread's, looked up once a scope
+    double prior_close_;
     detail::MapBarContextScope map_context_;
-};
-
-// Whether the chart symbol's day starts at a roll before its first trade, as
-// a host declares it for the symbol on a handle with set_syminfo_metadata
-// under kDayRollMetadataKey. The declaration describes the feed; it does
-// not shift the first window of the symbol's session.
-inline constexpr const char* kDayRollMetadataKey = "day_starts_before_first_trade";
-inline constexpr signed char kDayRollUnset = -1;
-inline constexpr signed char kDayRollNo = 0;
-inline constexpr signed char kDayRollYes = 1;
-
-inline const std::string& day_roll_key() {
-    static const std::string key(kDayRollMetadataKey);
-    return key;
-}
-
-inline signed char day_roll_from_metadata(double value) noexcept {
-    return value == 0.0 ? kDayRollNo : value == 1.0 ? kDayRollYes : kDayRollUnset;
-}
-
-// The calling thread's declared day roll; defined in timeframe.cpp.
-extern thread_local signed char tl_day_roll;
-
-// The day stamp's lead under the declared day roll: none where the host
-// declared that the day starts at the first trade.
-inline int declared_stamp_lead(int lead) noexcept {
-    return lead != 0 && tl_day_roll == kDayRollNo ? 0 : lead;
-}
-
-// Holds a declared day roll on the calling thread for its lifetime, then the
-// value held before. The engine opens one around each public call with its
-// handle's value (the metadata value; NaN when none), so everything the call
-// computes for the chart symbol reads the same day: the day partition it
-// prepares, the requested-timeframe grids, the script's bars. The requested
-// context of another symbol opens one with kDayRollUnset, so the chart
-// symbol's fact never reaches the clock of the symbol it requests.
-class DayRollScope {
-public:
-    explicit DayRollScope(signed char day_roll) noexcept : prior_(tl_day_roll) {
-        tl_day_roll = day_roll;
-    }
-    explicit DayRollScope(double metadata_value) noexcept
-        : DayRollScope(day_roll_from_metadata(metadata_value)) {}
-    ~DayRollScope() { tl_day_roll = prior_; }
-    DayRollScope(const DayRollScope&) = delete;
-    DayRollScope& operator=(const DayRollScope&) = delete;
-
-private:
-    signed char prior_;
 };
 
 }  // namespace internal

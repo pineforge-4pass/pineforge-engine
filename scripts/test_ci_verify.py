@@ -3690,8 +3690,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 129 + observer 3 + window 3 + sink 6 + plan 1 + bars from CSV 1;
-        # 123 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 131 + observer 3 + window 3 + sink 6 + plan 1 + bars from CSV 1;
+        # 125 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
@@ -3721,8 +3721,14 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # declares pf_bar_csv_read_v1: "The runtime supplies the definition."
         # expectation corrected: 142 -> 143 and 122 -> 123, because report_sink.h
         # declares pf_report_rows_take_v1: "Lines of a report file, and their rows as JSON text."
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 143)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 123)
+        # expectation corrected: 143 -> 144 and 123 -> 124, because pineforge.h
+        # declares strategy_set_currency_rate_series: "Install the rates of one
+        # pair of currencies".
+        # expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
+        # declares strategy_set_chart_bars: "Copy the chart's own bars for a run
+        # whose input is finer than the chart."
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 145)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 125)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))
@@ -3736,6 +3742,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
         self.assertIn('strategy_configure_native_fx_curve_ext_v1', runtime)
         self.assertIn('strategy_set_account_currency_fx_scalar', header)
         self.assertIn('strategy_set_account_currency_fx_scalar', runtime)
+        self.assertIn('strategy_set_currency_rate_series', header)
+        self.assertIn('strategy_set_currency_rate_series', runtime)
         for name in ('strategy_set_report_sink_fd_v1',
                      'strategy_report_sink_summary_v1',
                      'strategy_report_sink_diagnostics_v1',
@@ -3754,7 +3762,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
                      'strategy_set_symbol_feed', 'strategy_set_symbol_feed_borrowed_v1',
                      'strategy_set_aux_security_feed_borrowed_v1',
                      'strategy_set_symbol_feed_column',
-                     'strategy_set_symbol_facts', 'strategy_set_recorded_series'):
+                     'strategy_set_symbol_facts', 'strategy_set_recorded_series',
+                     'strategy_set_chart_bars'):
             self.assertIn(name, header)
             self.assertIn(name, runtime)
         # Generated, only by a script declaring use_bar_magnifier = true.
@@ -5926,7 +5935,8 @@ class PrivateFixtureFloors(unittest.TestCase):
         # expectation corrected: 179 -> 180, because the batch of a thousand orders is a slow row.
         # expectation corrected: 180 -> 199, because runner/CMakeLists.txt labels
         # 20 more live rows and arena-bound-formulas-and-runtime.cmake dropped the corpus row.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 199)
+        # expectation corrected: 199 -> 202, because three more rows count a restart's work.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 202)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):

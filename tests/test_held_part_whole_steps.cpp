@@ -40,7 +40,7 @@ public:
         if (bar == lots + 1) {
             before_ = signed_position_size();
             first_ = open_trade_size(0);
-            while (open_ <= lots && !std::isnan(open_trade_size(open_))) ++open_;
+            open_ = static_cast<int>(physical_position().lot_count);
             if (close_ == Close::All) {
                 strategy_close_all();
                 return;
@@ -103,9 +103,10 @@ public:
                 return false;
         }
         if (!all && !row(lots + 1, "add", lots - 1 + delay, label, last, 1)) return false;
-        if (closed != steps || live_position_size() != 0 || !std::isnan(open_trade_size(0))) {
-            std::fprintf(stderr, "%s FAIL: close steps %d/%d held %.17g/0 open size %.17g/na\n",
-                         name, closed, steps, live_position_size(), open_trade_size(0));
+        const int left = static_cast<int>(physical_position().lot_count);
+        if (closed != steps || live_position_size() != 0 || left != 0) {
+            std::fprintf(stderr, "%s FAIL: close steps %d/%d held %.17g/0 open lots %d/0\n",
+                         name, closed, steps, live_position_size(), left);
             return false;
         }
         return true;

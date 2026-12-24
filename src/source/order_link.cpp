@@ -229,6 +229,7 @@ void OrderLink::Run::configure_calls(const PineStrategyConfig& config) noexcept 
     machine.set_slippage(market.slippage);
     account.set_slippage(market.slippage);
     walk.set_after_fills(config.calc_on_order_fills);
+    if (!config.calc_on_every_history_tick) walk.end_every_point();
 }
 
 OrderLink::Run::Run(PineStrategyHost& owner, const PineStrategyConfig& config)

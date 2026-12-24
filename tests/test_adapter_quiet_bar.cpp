@@ -128,7 +128,6 @@ struct Setup {
     double intraday_loss = 0.0;
     bool fx_series = false;
     int intraday_cap = 0;             // max_intraday_filled_orders
-    bool cap_defers_close = false;    // intraday_cap_defer_pooc_close
     int trail_ticks = 0;              // shortest start distance the script can request
     int trail_choices = 1;            // consecutive tick distances, starting there
 };
@@ -516,8 +515,6 @@ public:
             set_pine_risk_max_intraday_loss(scenario.setup.intraday_loss, false);
         if (scenario.setup.intraday_cap > 0)
             set_pine_risk_max_intraday_filled_orders(scenario.setup.intraday_cap);
-        if (scenario.setup.cap_defers_close)
-            set_syminfo_metadata("intraday_cap_defer_pooc_close", 1.0);
         if (scenario.setup.fx_series) {
             set_account_currency_fx_series(fx_times, fx_rates, 3);
         }
@@ -932,7 +929,6 @@ std::vector<Scenario> fixtures() {
         Setup setup{base_config()};
         setup.config.process_orders_on_close = true;
         setup.intraday_cap = 1;
-        setup.cap_defers_close = true;
         out.push_back(scenario("IntradayCapDeferred", setup, wave(24),
             [](QuietHost& h, int i, const Bar&) {
                 if (i == 3) h.strategy_entry("L", true);

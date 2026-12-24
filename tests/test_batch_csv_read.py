@@ -19,6 +19,12 @@ GOOD = "1000,1,2,0.5,1.5,3\n"
 NEXT = "61000,1.5,2.5,1,2,4\n"
 FIRST = (1, 2, 0.5, 1.5, 3, 1000)
 SECOND = (1.5, 2.5, 1, 2, 4, 61000)
+# The same rows of a market without volume.
+UNKNOWN = [(*row[:4], math.nan, row[5]) for row in (FIRST, SECOND)]
+NO_VOLUME = {
+    "no volume": HEADER + "1000,1,2,0.5,1.5,\n61000,1.5,2.5,1,2, \n",
+    "no volume column": "timestamp,open,high,low,close\n1000,1,2,0.5,1.5\n61000,1.5,2.5,1,2\n",
+}
 
 
 def packed(rows):
@@ -96,12 +102,14 @@ def rows(runner, work):
         got = read(runner, work, path, path)
         assert got["chart"] == packed([FIRST, SECOND]), (name, got)
         assert got["feed"] == with_close([FIRST, SECOND]), (name, got)
-    unknown = [(*row[:4], math.nan, row[5]) for row in (FIRST, SECOND)]
+    for name, text in (*NO_VOLUME.items(), ("no volume on the chart", (
+            "time,open,high,low,close\n1,1,2,0.5,1.5\n61,1.5,2.5,1,2\n"))):
+        path.write_bytes(text.encode())
+        got = read(runner, work, path, path)
+        assert got["chart"] == packed(UNKNOWN), (name, got)
+        assert got["feed"] == with_close(UNKNOWN), (name, got)
     for name, text, expected in (
             ("a mark at the start", "\ufeff" + HEADER + GOOD + NEXT, with_close([FIRST, SECOND])),
-            ("no volume", HEADER + "1000,1,2,0.5,1.5,\n61000,1.5,2.5,1,2, \n", with_close(unknown)),
-            ("no volume column", "timestamp,open,high,low,close\n1000,1,2,0.5,1.5\n"
-                                 "61000,1.5,2.5,1,2\n", with_close(unknown)),
             ("close times", "time_close," + HEADER + "31000," + GOOD + "," + NEXT,
              [packed([FIRST])[0] + struct.pack("<q", 31000), with_close([SECOND])[0]])):
         path.write_bytes(text.encode())
@@ -165,11 +173,10 @@ def refusals(runner, work):
     plain.write_text(HEADER + GOOD, encoding="utf-8")
     chart = {
         "a missing column": (
-            "timestamp,open,high,low,close\n1000,1,2,0.5,1.5\n", ": no column volume", "columns"),
+            "timestamp,open,high,low,volume\n1000,1,2,0.5,3\n", ": no column close", "columns"),
         "a bad cell before the missing column": (
-            "timestamp,open,high,low,close\n1000,x,2,0.5,1.5\n", " line 2: not a number", "value"),
+            "timestamp,open,high,low,volume\n1000,x,2,0.5,3\n", " line 2: not a number", "value"),
         "a mark at the start": ("\ufeff" + HEADER + GOOD, ": no column timestamp", "columns"),
-        "no volume": (HEADER + "1000,1,2,0.5,1.5,\n", " line 2: not a number", "value"),
         "a time with a fraction": (HEADER + GOOD + "61000.5,1,2,0.5,1.5,3\n",
                                    " line 3: not a number", "value"),
         "a time beyond 64 bits": (HEADER + "9223372036854775808,1,2,0.5,1.5,3\n",
@@ -184,9 +191,6 @@ def refusals(runner, work):
             "time,open,high,low,close,Volume\n1710053940000,1,2,0.5,1.5,3\n",
             " line 2: a column named time holds seconds; milliseconds belong in a column named "
             "timestamp", "value"),
-        "no volume on the chart": (
-            "time,open,high,low,close\n1710053940,1,2,0.5,1.5\n",
-            ": no column volume; show the volume on the chart and export again", "columns"),
         "a date without an offset": (
             "time,open,high,low,close,Volume\n2024-01-02T09:30:00,1,2,0.5,1.5,3\n",
             " line 2: time is not a date with a time and an offset, such as "
@@ -274,6 +278,26 @@ def sums(runner, work, module):
         "first_ts": bars[0][5], "last_ts": bars[-1][5]}
 
 
+def notes(runner, work, module):
+    """The report says once that no bar of the chart has a volume."""
+    chart, feed = work / "chart.csv", work / "feed.csv"
+    feed.write_text(HEADER + "".join(f"{START + i * MINUTE},7,7,7,7,1\n" for i in range(30)),
+                    encoding="utf-8")
+    opens = [START + i * 5 * MINUTE for i in range(6)]
+    note = ("the chart's file has no volume; volume is na on every bar. "
+            "TradingView writes it only when the volume is shown on the chart.")
+    for name, text, expected in (
+            ("a volume on the last bar", HEADER + "".join(
+                f"{at},100,101,99,100,{1 if at == opens[-1] else ''}\n" for at in opens), None),
+            ("no volume on the chart", "time,open,high,low,close\n" + "".join(
+                f"{at // 1000},100,101,99,100\n" for at in opens), [note])):
+        chart.write_text(text, encoding="utf-8")
+        found = json.loads(invoke([
+            runner, "--so", module, "--ohlcv", chart, "--input-tf", "5", "--script-tf", "5",
+            "--spill-dir", work, FEED, feed, FRAME, "1"], 0))["diagnostics"]
+        assert found.get("notes") == expected, (name, found)
+
+
 def once(runner, work):
     """A run without a memory limit gets every byte of a file of bars one time."""
     def bytes_read(pid):
@@ -292,8 +316,8 @@ if __name__ == "__main__":
     case, runner, module = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         work = Path(directory)
-        if case == "sums":
-            sums(runner, work, module)
+        if case in ("sums", "notes"):
+            {"sums": sums, "notes": notes}[case](runner, work, module)
         else:
             {"rows": rows, "border": border, "refusals": refusals, "pipe": pipe,
              "once": once}[case](runner, work)

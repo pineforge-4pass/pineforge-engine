@@ -1345,6 +1345,8 @@ public:
         return *this;
     }
     bool forgets() const noexcept { return forgets_; }
+    // Not even a direct C++ borrow is left of a removed drawing.
+    bool holds_only_standing() const noexcept { return forgets_ && !table(); }
     std::int32_t size() const noexcept { return count_; }
     std::size_t spilled() const noexcept { return pages_ ? count_ : 0; }
     std::uint64_t archive_bytes() const { return pages_ ? pages_->storage_bytes() : 0; }
@@ -1860,6 +1862,14 @@ class DrawingArena {
         return bound_->slots.write(static_cast<std::uint32_t>(slot)).borrow();
     }
 
+    // The part of alive() that is too long for a script's loop.
+    [[gnu::noinline]] bool find_alive(int32_t id) const {
+        if (!bound_) return id >= 0 && id < recs_.size() && recs_.alive(id);
+        const std::int32_t slot = (id >= 0) ? bound_->slot_for(id) : -1;
+        return slot >= 0
+            && bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
+    }
+
     // The three writes of a bounded arena -- creation, deletion and an edit --
     // change the arena's own state in place, after ensure_bound_unique().  Each
     // does every step that can allocate or throw (the private copy of the state,
@@ -2078,14 +2088,15 @@ public:
     }
 
     bool alive(int32_t id) const {
-        if (bound_) {
-            const std::int32_t slot = (id >= 0) ? bound_->slot_for(id) : -1;
-            return slot >= 0
-                && bound_->slots.read(static_cast<std::uint32_t>(slot)).value->alive;
+        if constexpr (detail::is_builtin_drawing_record_v<Rec>) {
+            // A script may ask on every bar about all that it ever drew. The order holds what
+            // stands, the oldest first: what went before that needs neither a look nor a call.
+            if (recs_.holds_only_standing() && (order_.empty() || id < order_.front())) return false;
+            return find_alive(id);
+        } else {
+            return id >= 0 && id < recs_.size()
+                && recs_.read(static_cast<std::uint32_t>(id)).alive;
         }
-        if (id < 0 || id >= recs_.size()) return false;
-        if constexpr (detail::is_builtin_drawing_record_v<Rec>) return recs_.alive(id);
-        else return recs_.read(static_cast<std::uint32_t>(id)).alive;
     }
 
     std::size_t spilled_records() const noexcept {

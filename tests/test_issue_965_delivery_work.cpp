@@ -110,12 +110,19 @@ struct Probe final : source::PineStrategyHost {
 };
 
 Run measure(const char* tf, int slots, int charts, bool force_setter, bool clear_catalog) {
-    std::vector<Bar> bars;
+    std::vector<Bar> bars, rows;
     for (int i = 0; i < charts; ++i) {
         const double p = 100.0 + i;
         bars.push_back({p, p + 3, p - 2, p + 1, 480, origin + i * 240 * minute});
+        // The finer bars beside a chart bar close like it.
+        for (int slot = 0; slot < slots; ++slot)
+            rows.push_back({p, p + 3, p - 2, p + 1, 2, bars.back().timestamp + slot * (240 * minute / slots)});
     }
     Probe probe(tf, slots, clear_catalog);
+    if (!probe.set_aux_security_feed(rows.data(), static_cast<int>(rows.size()), tf)) {
+        std::fprintf(stderr, "NOT COMPARED: finer bars refused, error '%s'\n", probe.last_error().c_str());
+        std::exit(EXIT_FAILURE);
+    }
     const Work start = probe.prior;
     const bool saved = std::exchange(source::detail::force_static_delivery_setter_for_test, force_setter);
     probe.run(bars.data(), charts, "240", "240");
@@ -163,9 +170,11 @@ Work compare(const char* tf, int slots, int charts, bool& ok, bool clear_catalog
         }
         // Structural controls, independent of any v1.12.0 measurement. The
         // ordinary run must actually bypass setter/append calls on this bar.
-        if (a.work.syntheses != 1 || b.work.syntheses != 1 ||
+        // expectation corrected: 1 synthesis -> none, because the finer bars
+        // are handed in and the engine makes none up.
+        if (a.work.syntheses != 0 || b.work.syntheses != 0 ||
             b.work.sets >= a.work.sets || b.work.appends >= a.work.appends) {
-            std::fprintf(stderr, "FAIL: chart %d TF %s reference/ordinary syntheses %llu/%llu (one each), "
+            std::fprintf(stderr, "FAIL: chart %d TF %s reference/ordinary syntheses %llu/%llu (none), "
                          "setter %llu/%llu and append %llu/%llu (ordinary must do less)\n",
                          i, tf, static_cast<unsigned long long>(a.work.syntheses),
                          static_cast<unsigned long long>(b.work.syntheses),

@@ -31,7 +31,8 @@ GROWTH = {
 }
 ORDERS = {
     "strategy_entry", "strategy_order", "strategy_exit", "strategy_close",
-    "strategy_exit_with_leg_comments", "strategy_cancel", "strategy_cancel_all",
+    "strategy_close_all", "strategy_exit_with_leg_comments", "strategy_cancel",
+    "strategy_cancel_all",
 }
 ARRAY = re.compile(r"(?:vector|_PFSliceArray\w*|_PFArrayHistoryValue)")
 WORD = re.compile(r"[A-Za-z_]\w*")
@@ -295,7 +296,17 @@ class Inventory:
                 feed["timeframes"].append(tf)
             feed["registrations"].append(dict(line=site["line"], op=op, args=args))
         elif op in ORDERS:
-            self.rows["orders"].append(dict(site, op=op, args=self.parts(i + 1)))
+            args = self.parts(i + 1)
+            row = dict(site, op=op, args=args)
+            if op == "strategy_exit_with_leg_comments" and len(args) == 17:
+                # The last argument is a borrowed lambda. Keep its four
+                # expressions separate from the work done at every call.
+                end = self.mate[i + 1] - 1
+                body = self.mate.get(end)
+                if (body and w[body - 1:body + 3] == ["ExitAlertTexts", "{", "return", "{"]
+                        and self.mate.get(body + 2) == end - 2 and w[end - 1] == ";"):
+                    row["alert_texts"] = self.parts(body + 2)
+            self.rows["orders"].append(row)
         elif w[i - 1] in (".", "->"):
             name = w[i - 2]
             group, field = self.fields.get(name, (None, None))

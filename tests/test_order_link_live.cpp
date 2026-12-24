@@ -57,12 +57,11 @@ struct Strategy : source::PineStrategyHost {
     using PineStrategyHost::strategy_order;
     using PineStrategyHost::open_trade_max_drawdown;
     using PineStrategyHost::get_syminfo_metadata;
+    using PineStrategyHost::get_syminfo_text;
 
     auto limits() const { return adapter_.capture_replay_risk_config(); }
     auto declaration() const { return config_; }
     double step() const { return qty_step_; }
-    bool warmup() const { return chart_ema_na_warmup_; }
-    bool projection() const { return historical_security_lookahead_projection_; }
     const std::string& session() const { return syminfo_.session; }
 
     void on_source_bar(const Bar& bar) override {
@@ -743,9 +742,7 @@ void next_limits() {
     s.begin();
     s.push(2, 51);
     limits(2);
-    s.set_syminfo_metadata("intraday_cap_defer_pooc_close", 0);
     read(4);
-    expect(s.limits().cap_configuration.defer_pooc_close, "late limit option visible");
     s.push(3, 52);
     s.push(4, 53);
     s.finish();
@@ -753,7 +750,6 @@ void next_limits() {
     // Replay still reads the finished link's losses until the next begin.
     expect(s.limits().drawdown.amounts[1] == 40 && s.limits().intraday_loss.amounts[0] == 400,
            "next limits changed the finished book");
-    expect(!s.limits().cap_configuration.defer_pooc_close, "lost limit option");
     s.calls.clear();
     s.begin();
     read(2);
@@ -881,13 +877,16 @@ void observer_and_script() {
 // instrument metadata wait for the next run while checked setters refuse the write."
 void unknown_chart_string() {
     Strategy s;
-    expect(!s.set_syminfo_string("unknown_field", "other"), "unknown key accepted while idle");
+    // expectation corrected: refused -> kept, because "Any other name, such as
+    // "sector", is a text for the script alone" (strategy_set_syminfo_string).
+    expect(s.set_syminfo_string("unknown_field", "other"), "text refused while idle");
     s.begin();
     const auto before = s.broker_state_hash();
-    expect(!s.set_syminfo_string("unknown_field", "other"), "unknown key accepted in stream");
-    expect(s.broker_state_hash() == before, "unknown chart string was queued");
+    expect(s.set_syminfo_string("unknown_field", "another"), "text refused in stream");
+    expect(s.broker_state_hash() != before, "waiting text missing from hash");
+    expect(s.get_syminfo_text("unknown_field") == "other", "text changed mid-run");
     s.finish();
-    expect(s.last_error().empty(), "unknown chart string failed at install");
+    expect(s.last_error().empty() && s.get_syminfo_text("unknown_field") == "another", "lost text");
 }
 
 void next_chart_name() {
@@ -941,17 +940,14 @@ void next_metadata() {
     expect(s.broker_state_hash() != before, "pending setting missing from hash");
     s.set_syminfo_metadata("mincontract", 4);
     s.set_syminfo_metadata("qty_step", 5);
-    s.set_syminfo_metadata("session_legs", 1);
-    s.set_syminfo_metadata("chart_ema_na_warmup", 0);
-    s.set_syminfo_metadata("historical_security_lookahead_projection", 0);
     s.push(2, 51);
-    expect(s.pine_bar_index() == 2 && s.step() == 1 && s.warmup() && s.projection()
+    expect(s.pine_bar_index() == 2 && s.step() == 1
            && std::isnan(s.get_syminfo_metadata("qty_step"))
            && std::isnan(s.get_syminfo_metadata("margin_long")), "late metadata visible");
     s.finish();
     expect(s.has_account_currency_fx_at(minute(2)) && s.session() == "0100-0200",
            "lost rate or session");
-    expect(s.pine_bar_index() == 5 && s.step() == 5 && !s.warmup() && !s.projection()
+    expect(s.pine_bar_index() == 5 && s.step() == 5
            && s.get_syminfo_metadata("mincontract") == 4
            && s.get_syminfo_metadata("qty_step") == 5, "lost metadata");
 }
@@ -1720,6 +1716,34 @@ void market_from_closing_read() {
     expect(s.calls.size() == 4 && s.actions() == 0, "buy traded on its sending close");
     const auto next = s.trade(3, 103);
     s.action(0, 3, next, true, true, "one", 103);
+    s.finish();
+}
+
+// Recorded on TradingView: a strategy.close with immediately = true in a calculation on a live
+// print trades at that print. Derived from it: strategy.close_all does the same.
+void immediate_close_at_read(bool all) {
+    struct Script final : EveryTick {
+        bool all;
+        void on_source_bar(const Bar& bar) override {
+            EveryTick::on_source_bar(bar);
+            if (calls.size() == 2) strategy_entry("held", true, none, none, 1);
+            if (calls.size() != 3) return;
+            if (all) strategy_close_all("", true);
+            else strategy_close("held", "", none, none, true);
+        }
+    } s;
+    s.all = all;
+    s.begin();
+    s.trade(2, 100);
+    expect_count("fills at the open", 1, s.actions());
+    const auto stamp = s.trade(2, 103);
+    s.read(103, stamp);
+    expect(s.calls.size() == 3 && s.calls.back().position == 1, "the calculation lost the lot");
+    if (s.actions() != 2) throw std::runtime_error("the close didn't trade at its own print");
+    s.action(1, 2, stamp, false, true,
+             all ? "Close position order" : "Close entry(s) order strategy.close_0", 103);
+    s.read(105, s.trade(2, 105));
+    expect(s.calls.back().position == 0 && s.actions() == 2, "the close traded twice");
     s.finish();
 }
 
@@ -3214,6 +3238,8 @@ int main() {
     run("historical close after entry", historical_close_after_entry);
     run("margin at read", margin_at_read);
     run("market from closing read", market_from_closing_read);
+    run("immediate close at its print", [] { immediate_close_at_read(false); });
+    run("immediate close of all at its print", [] { immediate_close_at_read(true); });
     run("reached at placement", reached_at_placement);
     run("reply at last print", reply_at_last_print);
     run("stationary calculation", stationary_calculation);

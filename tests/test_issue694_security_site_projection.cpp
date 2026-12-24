@@ -7,10 +7,12 @@
  *
  * reads, on every chart bar of a requested bar, that requested bar's final
  * value. The registration of a same-symbol request site takes an optional
- * seventh argument that asks for this on that one site. Since #1142 (a
+ * seventh argument that once asked for this on that one site. Since #1142 (a
  * TradingView reading), a plain six-argument historical lookahead_on site reads
- * the final value by default too, whether or not another site of the run has the
- * seventh argument (R2, #1107); explicit option 0 and streams keep the developing value.
+ * the final value too, whether or not another site of the run has the seventh
+ * argument (R2, #1107), and the argument changes nothing any more. The rule
+ * holds for every period, with gaps on, and for finer input bars; the live bars
+ * of a stream keep the value so far.
  *
  * The daily rows use invented hourly bars and hand-derived expectations.
  * Smaller feeds distinguish evaluator dispatch, history slots and chart reads.
@@ -190,9 +192,8 @@ struct RunResult {
 };
 
 RunResult run_batch(const std::vector<Site>& sites, const std::vector<Bar>& bars,
-                    bool run_level_flag, bool realtime_tail) {
+                    bool realtime_tail) {
     SiteHost host(sites);
-    if (run_level_flag) host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
     if (realtime_tail) host.set_realtime_tail(true, static_cast<int>(bars.size()));
     host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
     RunResult result;
@@ -247,13 +248,6 @@ void finish(const char* row, bool pass) {
     ++rows_run;
     if (!pass) ++rows_failed;
     std::printf("[694-B5] ROW %s %s\n", row, pass ? "PASS" : "FAIL");
-}
-
-// The developing close: every chart bar reads its own close.
-std::vector<double> developing_closes(const std::vector<Bar>& bars) {
-    std::vector<double> out;
-    for (const Bar& bar : bars) out.push_back(bar.close);
-    return out;
 }
 
 // The final close of each bar's hour over the bars [0, last].
@@ -392,7 +386,6 @@ void check_native_forming_tail() {
                           {40, 810, 39, 800, 200, 2 * kHourMs}};
     SiteHost host({site_of(true, false, true), site_of(true, false, false)});
     const bool installed = host.set_native_security_feed("60", native, 2);
-    host.set_syminfo_metadata("historical_security_lookahead_projection", 1.0);
     host.set_realtime_tail(true, static_cast<int>(chart.size()));
     host.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
     RunResult got{installed ? host.last_error() : "native feed refused", host.observed(),
@@ -400,7 +393,7 @@ void check_native_forming_tail() {
     check_chart("forming-hour-excludes-native-final", "red-on-base", got, 0,
                 {400, 400, 400, 400, 50, 60}, true);
     // Derived from the rule; the old value had no TradingView reading.
-    check_chart("run-level-projection-excludes-native-final", "red-on-base", got, 1,
+    check_chart("default-projection-excludes-native-final", "red-on-base", got, 1,
                 {400, 400, 400, 400, 50, 60}, false);
 
     const auto& seen = got.sites[0];
@@ -416,12 +409,18 @@ void check_native_forming_tail() {
 
 void check_indivisible_native_periods() {
     const auto chart = quarter_hour_bars(6);
-    // A 15-minute chart cannot reconstruct the close at 01:20 inside its 01:15 bar.
+    // A 15-minute chart cannot reconstruct the close at 01:20 inside its 01:15 bar:
+    // a period holds the chart bars that open in it. 01:00 holds the bars that
+    // close at 10 and 20, 01:20 the one at 30, 01:40 the one at 40, 02:00 those
+    // at 50 and 60.
+    // expectation corrected: {10,20,30,40,50,60} -> {20,20,30,40,60,60}, because
+    // a chart bar no longer reads the period so far. Source, docs/order-machine.md:
+    // "Lookahead on gives its final value throughout."
     SiteHost unbacked({site_of(true, false, true)}, "20");
     unbacked.run(chart.data(), static_cast<int>(chart.size()), "15", "15");
     check_chart("indivisible-timeframe-without-native-bars", "control",
                 {unbacked.last_error(), unbacked.observed(), unbacked.seven_argument()}, 0,
-                developing_closes(chart), true);
+                {20, 20, 30, 40, 60, 60}, true);
 
     // Each chart open selects the native 20-minute bar that contains it.
     std::vector<Bar> native;
@@ -471,7 +470,7 @@ void check_foreign_literal() {
 }
 
 void check_registration_hash() {
-    // Sample before feeding any bars: differing results cannot account for a differing hash.
+    // Sample before feeding any bars: the hash holds the registration alone.
     const auto fingerprint = [](bool project) {
         SiteHost host({site_of(true, false, project)});
         host.configure_security_evaluators();
@@ -479,9 +478,12 @@ void check_registration_hash() {
     };
     const auto plain = fingerprint(false);
     const auto asked = fingerprint(true);
-    const char* row = "registration-option-enters-broker-hash";
-    std::printf("ROW %s OBSERVED equal=%d EXPECTED equal=0\n", row, plain == asked);
-    finish(row, plain != asked);
+    // expectation corrected: different -> equal, because the seventh argument
+    // changes nothing any more. Source, PineStrategyHost::register_security_eval:
+    // the arguments of the script's call alone say how a request is read.
+    const char* row = "registration-option-changes-no-state";
+    std::printf("ROW %s OBSERVED equal=%d EXPECTED equal=1\n", row, plain == asked);
+    finish(row, plain == asked);
 }
 
 void check_suppressed_tail() {
@@ -509,24 +511,28 @@ int main() {
         check_daily_close(hourly, true);
     }
     const std::vector<Bar> bars = quarter_hour_bars(12);  // three whole hours
-    const std::vector<double> developing = developing_closes(bars);
     const std::vector<double> projected = final_closes(bars, bars.size() - 1);
     check_native_forming_tail();
     check_indivisible_native_periods();
     check_foreign_literal();
     check_registration_hash();
     check_suppressed_tail();
+    // Chart bars of half an hour, cut from the quarter hours: two in each hour.
+    // expectation corrected: {20,40,60,80,100,120} -> {40,40,80,80,120,120},
+    // because the timeframe the bars came in does not change what the script
+    // reads. Source, docs/order-machine.md: "Lookahead on gives its final value
+    // throughout."
     {
         SiteHost host({site_of(true, false, true)});
         host.run(bars.data(), static_cast<int>(bars.size()), "15", "30");
-        check_chart("finer-input-keeps-developing-close", "control",
+        check_chart("finer-input-reads-final-hour-close", "red-on-base",
                     {host.last_error(), host.observed(), host.seven_argument()}, 0,
-                    {20, 40, 60, 80, 100, 120}, true);
+                    {40, 40, 80, 80, 120, 120}, true);
     }
 
     // ---- The site that asks: every chart bar reads its hour's final close --
     {
-        const RunResult got = run_batch({site_of(true, false, true)}, bars, false, false);
+        const RunResult got = run_batch({site_of(true, false, true)}, bars, false);
         check_chart("B5.site-opt-in.chart-reads-final-hour-close", "red-on-base", got, 0,
                     projected, true);
 
@@ -565,7 +571,7 @@ int main() {
     // a 15m chart requesting 60m close with lookahead_on reads each hour's
     // final close on all four 15m children (one completed evaluation per hour).
     {
-        const RunResult plain = run_batch({site_of(true, false, false)}, bars, false, false);
+        const RunResult plain = run_batch({site_of(true, false, false)}, bars, false);
         check_chart("B5.control.six-argument.chart-reads-developing-close", "control", plain, 0,
                     projected, false);
 
@@ -586,17 +592,10 @@ int main() {
         finish(row, pass);
     }
 
-    // ---- Control: the run-level switch still projects a six-argument site --
-    {
-        const RunResult got = run_batch({site_of(true, false, false)}, bars, true, false);
-        check_chart("B5.control.run-level-switch.chart-reads-final-hour-close", "control", got,
-                    0, projected, false);
-    }
-
     // ---- Per site: two sites of one run, one asks and one does not --------
     {
         const RunResult got = run_batch({site_of(true, false, true), site_of(true, false, false)},
-                                        bars, false, false);
+                                        bars, false);
         check_chart("B5.per-site.asking-site-reads-final-hour-close", "red-on-base", got, 0,
                     projected, true);
         // the value R2 gives; measured on TradingView with owned scripts (2026-12-04)
@@ -606,26 +605,30 @@ int main() {
 
     // With lookahead off only the fourth child publishes; gaps_off holds it.
     {
-        const RunResult asked = run_batch({site_of(false, false, true)}, bars, false, false);
+        const RunResult asked = run_batch({site_of(false, false, true)}, bars, false);
         check_chart("B5.control.lookahead-off.same-as-six-argument", "control", asked, 0,
                     {na<double>(), na<double>(), na<double>(), 40, 40, 40, 40, 80, 80, 80, 80, 120},
                     true);
     }
 
-    // ---- Control: gaps on is unchanged by the seventh argument -------------
+    // ---- Gaps on: each hour is read once, on its first chart bar -----------
+    // expectation corrected: the twelve chart closes -> {40,80,120}, because gaps
+    // say on which chart bars a value shows, not which value it is. Source,
+    // docs/order-machine.md: "Lookahead on gives its final value throughout."
     {
-        const RunResult asked = run_batch({site_of(true, true, true)}, bars, false, false);
-        const char* row = "B5.control.gaps-on.evaluator-gets-every-bar";
+        const RunResult asked = run_batch({site_of(true, true, true)}, bars, false);
+        const char* row = "B5.gaps-on.evaluator-gets-whole-hour-once";
         const Observed empty;
         const Observed& site = asked.sites.empty() ? empty : asked.sites[0];
         const std::vector<double> closes = dispatch_closes(site);
-        const bool pass = asked.error.empty() && same_values(closes, developing);
-        std::printf("[694-B5] ROW %s RUN kind=control registration=%s\n", row,
+        const std::vector<double> want_closes = {40.0, 80.0, 120.0};
+        const bool pass = asked.error.empty() && same_values(closes, want_closes);
+        std::printf("[694-B5] ROW %s RUN kind=red-on-base registration=%s\n", row,
                     form_name(asked.seven_argument));
         std::printf("[694-B5] ROW %s OBSERVED dispatch_closes=%s error=\"%s\"\n", row,
                     text_of(closes).c_str(), asked.error.c_str());
         std::printf("[694-B5] ROW %s EXPECTED dispatch_closes=%s\n", row,
-                    text_of(developing).c_str());
+                    text_of(want_closes).c_str());
         finish(row, pass);
     }
 
@@ -637,16 +640,21 @@ int main() {
     // developing close.
     {
         const std::vector<Bar> six = quarter_hour_bars(6);
-        const RunResult got = run_batch({site_of(true, false, true)}, six, false, true);
+        const RunResult got = run_batch({site_of(true, false, true)}, six, true);
         std::vector<double> want = final_closes(six, six.size() - 2);
         want.push_back(six.back().close);
         check_chart("B5.site-opt-in.forming-tail-not-read-by-confirmed-bars", "red-on-base", got,
                     0, want, true);
     }
 
-    // ---- Control: a stream stays on the developing value --------------------
+    // ---- A stream: its warm-up is history, its live bars read the value so far
+    // The warm-up holds the first hour whole: one reading of 40. The two live
+    // bars belong to the second hour and read it as far as it has come.
+    // expectation corrected: {10,20,30,40,50,60} -> {40,50,60}, because the bars
+    // of a warm-up are historical bars. Source, docs/order-machine.md: "Lookahead
+    // on gives its final value throughout."
     {
-        const char* row = "B5.control.stream.evaluator-gets-developing-values";
+        const char* row = "B5.stream.warm-up-reads-final-live-bars-the-value-so-far";
         const std::vector<Bar> six = quarter_hour_bars(6);
         SiteHost host({site_of(true, false, true)});
         bool accepted = host.stream_begin(six.data(), 4, "15", "15");
@@ -660,9 +668,9 @@ int main() {
         const Observed empty;
         const Observed& site = host.observed().empty() ? empty : host.observed()[0];
         const std::vector<double> closes = dispatch_closes(site);
-        const std::vector<double> want = developing_closes(six);
+        const std::vector<double> want = {40.0, 50.0, 60.0};
         const bool pass = accepted && host.last_error().empty() && same_values(closes, want);
-        std::printf("[694-B5] ROW %s RUN kind=control registration=%s\n", row,
+        std::printf("[694-B5] ROW %s RUN kind=red-on-base registration=%s\n", row,
                     form_name(host.seven_argument()));
         std::printf("[694-B5] ROW %s OBSERVED dispatch_closes=%s stream_calls_accepted=%d error=\"%s\"\n",
                     row, text_of(closes).c_str(), accepted ? 1 : 0, host.last_error().c_str());

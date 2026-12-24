@@ -425,37 +425,33 @@ void unbiased_checkpoint_control() {
     for (int length : {2, 7}) {
         ta::StdDev deviation(length, false);
         std::vector<double> history;
+        // expectation corrected: the deviation of the window in two passes ->
+        // the one from the sums of the sources and of their squares, because
+        // the unbiased form reads the sums of the biased one and divides by
+        // length - 1 instead of length.
         const auto expected = [&](const std::vector<double>& inputs) {
-            if (inputs.size() < static_cast<std::size_t>(length)) return na<double>();
-            double sum = 0.0;
-            for (double value : inputs) sum += value;
-            const double mean = sum / length;
-            double squares = 0.0;
-            for (double value : inputs) squares += (value - mean) * (value - mean);
-            return std::sqrt(squares / (length - 1));
+            std::vector<double> squares;
+            for (double value : inputs) squares.push_back(value * value);
+            const auto sum = replay(length, inputs), square_sum = replay(length, squares);
+            if (!sum.seeded()) return na<double>();
+            const double n = length;
+            const double mean = sum.sum() / n;
+            const double variance = square_sum.sum() / n - mean * mean;
+            return std::sqrt(std::max(variance, 0.0) * (n / (n - 1.0)));
         };
         for (int bar = 0; bar < 40; ++bar) {
             const double value = bar % 9 == 0 ? na<double>() : source_value(bar);
-            if (!is_na(value)) {
-                history.push_back(value);
-                if (history.size() > static_cast<std::size_t>(length))
-                    history.erase(history.begin());
-            }
+            if (!is_na(value)) history.push_back(value);
             same_value(deviation.compute(value), expected(history));
             const auto checkpoint = deviation;
             // A recalculation replaces this bar's value. An na bar added none,
             // so its new value joins the window like any new value and the
             // previous bar's value stays.
             auto replacement = history;
-            if (is_na(value)) {
-                replacement.push_back(source_value(bar + 23));
-                if (replacement.size() > static_cast<std::size_t>(length))
-                    replacement.erase(replacement.begin());
-            } else {
-                replacement.back() = source_value(bar + 23);
-            }
+            if (is_na(value)) replacement.push_back(source_value(bar + 23));
+            else replacement.back() = source_value(bar + 23);
             same_value(deviation.recompute(replacement.back()), expected(replacement));
-            ta::StdDev restored(1); // Restoring also changes from biased to unbiased storage.
+            ta::StdDev restored(1); // Restoring also changes the length and the form.
             restored = checkpoint;
             same_value(restored.recompute(replacement.back()), expected(replacement));
             deviation = checkpoint;

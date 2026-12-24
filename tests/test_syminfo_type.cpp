@@ -73,7 +73,9 @@ void test_set_string_members() {
           && h.sym().volumetype == "tick" && h.sym().type == "forex",
           "all generic string members read back");
     CHECK(!h.set_syminfo_string("mintick", "0.01"), "numeric member rejected by string setter");
-    CHECK(!h.set_syminfo_string("nonsense", "x"), "unknown key rejected");
+    // expectation corrected: false -> true, because "Any other name, such as
+    // "sector", is a text for the script alone" (strategy_set_syminfo_string).
+    CHECK(h.set_syminfo_string("nonsense", "x"), "a name for the script alone is kept");
     CHECK(!h.set_syminfo_string("ticker", ""), "empty value rejected");
     CHECK(h.sym().ticker == "EURUSD", "rejected empty value leaves field intact");
 }
@@ -89,8 +91,10 @@ void test_c_abi() {
     CHECK(strategy_set_syminfo_string(s, "basecurrency", "EUR") == 0,
           "C ABI strategy_set_syminfo_string returns 0 on success");
     CHECK(h.sym().basecurrency == "EUR", "C ABI string member lands");
-    CHECK(strategy_set_syminfo_string(s, "bogus", "x") == -1,
-          "C ABI unknown key returns -1");
+    // expectation corrected: "bogus" -> "mintick", because any name but that of
+    // a number or a list is kept (strategy_set_syminfo_string, pineforge.h).
+    CHECK(strategy_set_syminfo_string(s, "mintick", "x") == -1,
+          "C ABI number as a text returns -1");
     CHECK(strategy_set_syminfo_string(s, nullptr, "x") == -1,
           "C ABI NULL key returns -1");
     CHECK(strategy_set_syminfo_string(nullptr, "type", "x") == -1,

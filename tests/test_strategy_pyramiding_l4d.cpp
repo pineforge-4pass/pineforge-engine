@@ -521,7 +521,7 @@ static void test_per_leg_fifo_pnl_three_legs() {
             // Bar 4: full close. Engine emits ONE trade per pyramid
             // entry — three rows total, each with its own entry price.
             if (bar_index_ == 4 && position_side_ == PositionSide::LONG)
-                strategy_close("", "close all");
+                strategy_close_all("close all");
             if (bar_index_ == 6) {
                 for (const auto& t : trades_) {
                     closed_trades.push_back(

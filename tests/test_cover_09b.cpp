@@ -43,7 +43,6 @@ struct DailyEntry final : source::PineStrategyHost {
         config.process_orders_on_close = true;
         configure_pine_strategy(config);
         set_pine_risk_max_intraday_filled_orders(1);
-        set_syminfo_metadata("intraday_cap_defer_pooc_close", 1);
     }
 
     void on_source_bar(const Bar&) override {
@@ -99,16 +98,13 @@ struct Step {
 struct Shorts final : source::PineStrategyHost {
     const std::vector<Step>& steps;
 
-    Shorts(const std::vector<Step>& schedule, bool separate) : steps(schedule) {
+    explicit Shorts(const std::vector<Step>& schedule) : steps(schedule) {
         source::PineStrategyConfig config{};
         config.process_orders_on_close = true;
         config.pyramiding = 0;
         configure_pine_strategy(config);
         set_syminfo_timezone("Asia/Taipei");
         set_syminfo_session("1500-0500,0845-1345:23456");
-        if (separate)
-            require(set_syminfo_string("session_legs", "leg"),
-                    "NOT COMPARED separate sessions refused/required");
     }
 
     void on_source_bar(const Bar&) override {
@@ -123,9 +119,9 @@ struct Shorts final : source::PineStrategyHost {
     }
 };
 
-void last_short(const std::vector<Step>& steps, bool separate, int entry, int exit,
+void last_short(const std::vector<Step>& steps, int entry, int exit,
                 execution::CloseCause cause) {
-    Shorts host(steps, separate);
+    Shorts host(steps);
     std::vector<Bar> bars;
     for (const auto& step : steps)
         bars.push_back({100, 100, step.low, 100, 1, stamp(step.minutes)});
@@ -151,7 +147,7 @@ void morning_entry_after_two_round_trips() {
                 {at(9, 0), Call::Sell}, {at(9, 30), Call::Cover},
                 {at(11, 15), Call::Target}, {at(11, 30), Call::Bracket},
                 {at(15, 0), Call::None}, {day + at(2, 0), Call::None, 98}},
-               true, at(11, 15), day + at(2, 0), execution::CloseCause::Bracket);
+               at(11, 15), day + at(2, 0), execution::CloseCause::Bracket);
 }
 
 const std::vector<Step> carried = {
@@ -163,7 +159,7 @@ const std::vector<Step> carried = {
 };
 
 void morning_count_starts_again() {
-    last_short(carried, true, at(10, 0), at(17, 45), execution::CloseCause::Bracket);
+    last_short(carried, at(10, 0), at(17, 45), execution::CloseCause::Bracket);
 }
 
 void night_count_crosses_midnight() {
@@ -172,11 +168,7 @@ void night_count_crosses_midnight() {
                 {at(0, 0), Call::Sell}, {at(0, 15), Call::Cover},
                 {at(0, 30), Call::Target}, {at(0, 45), Call::None},
                 {at(1, 0), Call::Sell}, {at(1, 15), Call::Cover}},
-               true, at(0, 30), at(0, 45), execution::CloseCause::FillCap);
-}
-
-void whole_day_counts_each_window() {
-    last_short(carried, false, at(10, 0), at(17, 45), execution::CloseCause::Bracket);
+               at(0, 30), at(0, 45), execution::CloseCause::FillCap);
 }
 
 constexpr std::int64_t first = (18'267LL * day + at(10, 0)) * minute;
@@ -219,7 +211,7 @@ struct ClosingLong final : source::PineStrategyHost {
     void on_source_bar(const Bar& bar) override {
         if (!session_islastbar_regular_) return;
         ++closing_bars;
-        strategy_close("", scheduled);
+        strategy_close_all(scheduled);
         if (bar.timestamp < first + 3 * daily) strategy_entry("L", true);
     }
 
@@ -295,7 +287,6 @@ int main() {
         {"morning entry after two round trips", morning_entry_after_two_round_trips},
         {"morning count starts again", morning_count_starts_again},
         {"night count crosses midnight", night_count_crosses_midnight},
-        {"whole day counts each window", whole_day_counts_each_window},
         {"loss limit below the opening gain", [] { closing_reentry(9, true); }},
         {"no loss limit", [] { closing_reentry(0, false); }},
         {"loss limit above the opening gain", [] { closing_reentry(27, false); }},

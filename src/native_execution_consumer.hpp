@@ -195,6 +195,8 @@ public:
     void refuse_source_mutation(const char* operation) override;
     bool stage_account_currency_fx_series(const std::vector<std::int64_t>& timestamps,
                                           const std::vector<double>& rates) override;
+    // Whether that setter holds a series, as opposed to rates the host itself worked out.
+    bool caller_rate_series() const noexcept { return staged_ingress_fx_; }
     // A fill, look or calculation keeps its chart bar's opening quote,
     // even when its execution time reaches the next opening boundary.
     template<class ChartPoint>
@@ -213,10 +215,11 @@ public:
     std::uint64_t script_hash(std::uint64_t prefix) const noexcept;
     uint64_t order_fill_digest(const BacktestEngine& engine) const;
 
-    // Installed at run begin by an adapter that owns a chart partition.
+    // Installed at run begin by an adapter that owns a chart partition. A
+    // period that opens before `first_ms` is no chart bar.
     // Empty leaves all nominal calendar and completion paths unchanged.
     void set_script_period_source(std::shared_ptr<TimeframeAggregator::PeriodSource>,
-                                  const Bar* bars, std::size_t n);
+                                  const Bar* bars, std::size_t n, std::int64_t first_ms);
     // A path preview uses the same daily feed clock as execution.
     using DayLabels = std::vector<std::pair<std::int64_t, std::int64_t>>;
     static DayLabels resolve_day_labels(const BacktestEngine& engine,
@@ -225,22 +228,66 @@ public:
     static DayLabels resolve_day_labels(const native_calendar::SessionCalendar& calendar,
         const native_calendar::Timeframe& timeframe, const Bar* input, int count,
         std::size_t days, const std::function<std::int64_t(std::size_t)>& stamp);
+    // The chart bars of these inputs that open with a later day than their period
+    // (native_calendar::first_day_open).
+    static DayLabels first_day_labels(const native_calendar::SessionCalendar& calendar,
+        const native_calendar::Timeframe& input_tf, const native_calendar::Timeframe& chart,
+        const SymInfo* symbol, const Bar* input, int count, native_calendar::SessionDayMemo& memo);
+    // One table of them all: the chart's own bars lead, then the daily feed, then
+    // `joined`, the first_day_labels. A bar belongs to the range in which it opens
+    // by the calendar and by `joined`. An own bar or a stamp of the feed on the
+    // other side of a bound would move it, so that one is left out. `range` can be null.
+    static DayLabels merge_day_labels(const DayLabels& own, const DayLabels& feed,
+        const DayLabels& joined, const pf_selected_window_config_v1* range);
     static std::int64_t chart_label(const DayLabels& labels, std::int64_t open);
+    // The labels of this run's chart bars. Weeks and months have them before the
+    // host's begin, days only after it: it can still hand in the feed that dates them.
+    DayLabels run_day_labels(const BacktestEngine& engine, const Bar* input, int count) const;
     // The source and a daily request can label the same calendar
     // interval differently. Keep their clocks independent.
     void stage_chart_labels(DayLabels labels, std::vector<Bar> chart_only = {}) {
         pending_bar_views_.chart_labels = std::move(labels);
         pending_bar_views_.chart_only = std::move(chart_only);
     }
+    // How many chart bars without input run. The one that the start of a range cuts does not.
+    std::size_t chart_only_bars() const;
+    // When the first of them behind `time` opens.
+    std::optional<std::int64_t> chart_only_after(std::int64_t time) const {
+        const auto& bars = active_bar_views_.chart_only;
+        const auto bar = std::upper_bound(bars.begin(), bars.end(), time,
+            [](std::int64_t at, const Bar& later) { return at < later.timestamp; });
+        if (bar == bars.end()) return std::nullopt;
+        return bar->timestamp;
+    }
+    // When the last of them before `time` opens.
+    std::optional<std::int64_t> chart_only_before(std::int64_t time) const {
+        const auto& bars = active_bar_views_.chart_only;
+        const auto bar = std::lower_bound(bars.begin(), bars.end(), time,
+            [](const Bar& earlier, std::int64_t at) { return earlier.timestamp < at; });
+        if (bar == bars.begin()) return std::nullopt;
+        return (bar - 1)->timestamp;
+    }
     std::int64_t chart_open_for(std::int64_t script_open) const;
-    // Run-begin opt-in: include the available aggregate at a batch's input
-    // horizon. A selected calendar chart can request this seal when a dated
-    // schedule establishes an earlier close than the repeating calendar.
+    // Whether trading is left in the chart bar of a batch's last input, behind
+    // that input (script_trading_ends). Such a bar is not calculated.
+    bool script_tail_open(std::int64_t final_input_ms) const;
+    // The symbol whose days off and short days can end a chart bar, or null.
+    const SymInfo* listed_symbol() const noexcept {
+        return downcast_host_ ? &downcast_host_->syminfo_ : nullptr;
+    }
+    // Run-begin opt-in: calculate that bar all the same. A host asks for it
+    // when it knows that the bar is over: it holds the whole bar or a later
+    // input, or a dated schedule closes earlier than the repeating calendar.
     bool include_batch_script_tail(std::int64_t final_input_ms);
+    // Run-begin opt-in: the batch takes only the first inputs that it was handed.
+    void end_batch_after(std::size_t inputs) noexcept { batch_inputs_ = static_cast<int>(inputs); }
     // Read-only chart population over the admitted native intervals. Counts
     // lazy boundary seals and a final natural close or opted-in batch tail,
     // independently of the request-completion preview.
     std::optional<std::size_t> batch_script_population(const Bar*, std::size_t) const;
+    // The opening of the last chart bar over these inputs that is calculated.
+    // The bar that a stream still builds is calculated later, so it counts.
+    std::optional<std::int64_t> last_script_open(const Bar*, std::size_t) const;
     std::optional<native_calendar::NativeInterval> script_period_interval(
             std::int64_t stamp) const {
         return script_period_.source ? script_interval_at(stamp) : std::nullopt;
@@ -249,6 +296,16 @@ public:
     // execution uses raw passthrough labels. Does not change that partition.
     std::optional<native_calendar::NativeInterval> script_calendar_interval(
         std::int64_t stamp) const;
+    // The interval of an input, before the run has accepted any.
+    std::optional<native_calendar::NativeInterval> input_calendar_interval(
+            std::int64_t stamp) const {
+        return input_interval_at(stamp);
+    }
+    // `slot` is that of the row at `stamp`: the same, ended where the row itself ends.
+    native_calendar::NativeInterval ended_with_row(const native_calendar::NativeInterval& slot,
+                                                   std::int64_t stamp) const {
+        return native_calendar::ended_with_row(slot, stamp, input_tf_, calendar_, listed_symbol());
+    }
     // Day edges a clipped opening bar shares with the bar after it.
     native_calendar::ClippedDayEdges script_clipped_day_edges(std::int64_t stamp) const {
         return native_calendar::clipped_day_edges(calendar_, script_tf_, stamp, calendar_memo_);
@@ -407,6 +464,12 @@ public:
     bool aggregates_input() const noexcept {
         return native_calendar::pairing_aggregates(pairing_);
     }
+    // Whether the run makes its script bars from the input at all. Rows that
+    // cross the bounds of those bars count here too.
+    bool joins_input() const noexcept {
+        return aggregates_input()
+            || pairing_.pairing == native_calendar::TimeframePairing::IndivisibleFixed;
+    }
     NativeLifecycleKind state_kind() const {
         return running_spec_ ? NativeLifecycleKind::Running : view().kind;
     }
@@ -466,6 +529,11 @@ public:
         // A print can move the forming bar without another calculation.
         return has_forming_ ? forming_.close : chart_close;
     }
+    // The input bar in progress, or null. It takes a print after the print's callbacks.
+    const Bar* forming_input() const noexcept { return has_forming_ ? &forming_ : nullptr; }
+    // Whether a script bar still waits for its calculation when an input of the one that
+    // opens at `next_open_ms` comes. That input seals it (seal_stale_script).
+    bool script_waits(std::int64_t next_open_ms) const noexcept;
     // A calculation can share an execution's callback. Present its decision
     // to host reads without changing the anchor commands execute against.
     class CalculationScope {
@@ -732,14 +800,6 @@ public:
     bool first_bar_dates_periods() const noexcept { return first_bar_dates_periods_; }
     void set_fills_raise_position_peaks(bool raise) noexcept { fills_raise_position_peaks_ = raise; }
     bool fills_raise_position_peaks() const noexcept { return fills_raise_position_peaks_; }
-    // Where the bars of the input and of the chart are counted from if they take
-    // several weeks or months. Say it before anything asks for one of them.
-    void set_week_count(internal::WeekCount count) {
-        if (count == week_count()) return;
-        calendar_memo_.count_weeks(calendar_, count);
-        clock_.clear();
-    }
-    internal::WeekCount week_count() const noexcept { return calendar_memo_.week_count(); }
     // Which hooks the host implements. A capability of the host, kept
     // across runs and folded into nothing: the kernel skips only work whose
     // one reader is the missing hook, and the run is the one the host would
@@ -764,6 +824,8 @@ public:
     // these static functions add no consumer state or layout difference.
     static std::uint64_t debug_closed_row_fold_work() noexcept;
     static void reset_debug_closed_row_fold_work() noexcept;
+    // The inputs of declared series that took a whole step, per thread.
+    static std::uint64_t debug_series_steps() noexcept;
 #endif
     // NativeStrategyHost::native_closed_rows_amended: the rows from `first` on
     // changed after they were final; the next read folds them again.
@@ -782,10 +844,12 @@ public:
     };
     bool streams_closed_rows(const BacktestEngine& engine) const noexcept;
     const std::string& report_scratch_directory(const BacktestEngine& engine) const noexcept;
-    bool begin_closed_row_seal(std::int64_t script_bar_open) noexcept {
-        if (closed_trade_seal_bar_ && *closed_trade_seal_bar_ == script_bar_open) return false;
+    // Once at each script bar. When every row that may go has been found, not again before
+    // another trade has closed.
+    bool begin_closed_row_seal(std::int64_t script_bar_open, std::size_t closed) noexcept {
+        if (closed_trade_seal_bar_ == script_bar_open) return false;
         closed_trade_seal_bar_ = script_bar_open;
-        return true;
+        return closed != closed_rows_searched_;
     }
     std::size_t closed_rows_final() const noexcept { return closed_rows_final_; }
     std::size_t resident_closed_row_checkpoints() const noexcept {
@@ -1328,6 +1392,9 @@ private:
         // opens one.
         int bucket_first_index = -1;
         std::int64_t bucket_first_ms = 0;
+        // How far the inputs to come only join that bucket, by the last whole
+        // step. A spilled row doesn't carry it, and its next input asks again.
+        MergeRange merges;
         // lookahead_on: the whole series, resolved at begin over the
         // historical input (a stream's is its warmup), each bucket keyed to
         // the input index it is delivered on.
@@ -1531,12 +1598,13 @@ private:
         std::int64_t timestamp) const;
     std::optional<native_calendar::NativeInterval> script_interval_resolved(
         std::int64_t timestamp) const;
-    // The installed daily feed dates the script's D bars (prepare_day_labels,
-    // native_execution_consumer.cpp): per bar a stamp labels, the bar's
-    // calendar open and that stamp, ascending in both. Empty -- every label
-    // the calendar's -- unless an intraday input aggregates into "D" script
-    // bars with a daily feed installed. Derived from the installed feed at
-    // begin, never folded, as the feed store's own period stamps are not.
+    // The chart's own bars or the installed daily feed date the script's D bars
+    // (prepare_day_labels, native_execution_consumer.cpp): per bar a stamp
+    // labels, the bar's calendar open and that stamp, ascending in both. A bar of
+    // several days made from smaller ones has a label when its first days do not
+    // trade. Empty -- every label the calendar's -- in every other run. Derived
+    // from the bars at begin and as a live bar opens, never folded, as the feed
+    // store's own period stamps are not.
     DayLabels day_labels_;
     struct ScriptPeriod {
         std::shared_ptr<TimeframeAggregator::PeriodSource> source;
@@ -1545,7 +1613,12 @@ private:
         std::uint64_t digest = 0;
     } script_period_;
     bool batch_script_tail_ = false;
+    int batch_inputs_ = -1;  // every one that was handed in
+    int batch_inputs(int n) const noexcept { return batch_inputs_ < 0 ? n : std::min(n, batch_inputs_); }
     void prepare_day_labels(const NativeStrategyHost& engine, const Bar* input_bars, int n_input);
+    // The label of a live chart bar that the input at `input_ms` opens. Asked
+    // before the first lookup of that bar, so its label never moves.
+    void label_live_bar(std::int64_t input_ms);
     std::int64_t calendar_open_for(std::int64_t label) const;
     // The instant a lookup by `timestamp` reads the calendar at: a label a
     // stamp moved before its bar's calendar open names that bar, so it reads
@@ -1643,7 +1716,22 @@ private:
     // was to seal or the sealed calculation succeeded.
     bool seal_stale_script(NativeStrategyHost& engine, std::int64_t script_key);
     void seal_script(NativeStrategyHost& engine, NativeCompletionKind kind);
-    bool final_script_session_closed() const noexcept;
+    // Whether the hours and the days that the run lists leave no trading in a
+    // chart bar behind `input`. `print`: the time of its only input.
+    bool script_trading_ends(const native_calendar::NativeInterval& script,
+                             const native_calendar::NativeInterval& input,
+                             std::optional<std::int64_t> print) const;
+    // The same for the bar that is still open and its last input. Without
+    // `listed_days` the hours alone decide. `stamp`: of the last row, which can
+    // reach behind its slot (ended_with_row).
+    bool final_script_session_closed(bool listed_days = true,
+                                     std::optional<std::int64_t> stamp = std::nullopt) const noexcept;
+    // Whether the chart bar that holds a run's last input is calculated.
+    bool last_script_runs(const native_calendar::NativeInterval& script,
+                          const native_calendar::NativeInterval& input, std::int64_t stamp) const;
+    // The chart bar that the start of a range cuts, by the stamps of its
+    // inputs. None of them runs. A stream's warm-up has its own input contract.
+    std::optional<native_calendar::NativeInterval> cut_start_period() const;
     // The selected window's consumption counts (pineforge/selected_window.h):
     // facts of the primary input and script callbacks that actually completed,
     // written into selected_epoch_.counts beside the two engine diagnostics they
@@ -1657,7 +1745,7 @@ private:
     }
     void select_equity_window(NativeStrategyHost& engine, std::int64_t label) const noexcept;
     void count_selected_input(const Bar& bar) noexcept;
-    void count_selected_script(std::int64_t label) noexcept;
+    void count_selected_script(const Bar& bar, std::int64_t label) noexcept;
     // The accepted pre-roll horizon of a selected batch: seals the last pending
     // script bucket whose label precedes T once, from the real aggregate its own
     // inputs left (LazyComplete, the native lazy seal), and resets it. A window
@@ -2124,6 +2212,7 @@ private:
                                const TradeC& row) const;
     void fill_streamed_report(const BacktestEngine& engine, ReportC* out) const;
     uint64_t spec_digest(const NativeRunSpec& spec, uint64_t run_base) const noexcept;
+    std::optional<std::uint64_t> past_listed_days(const NativeRunSpec& spec) const;
     void forget_spec_digests() const noexcept;
 
     // Source services survive source-adapter destruction in the base consumer,
@@ -2479,7 +2568,9 @@ private:
         return values;
     }();
     ClosedTradePrefix closed_trade_prefix_;
-    std::optional<std::int64_t> closed_trade_seal_bar_;
+    std::int64_t closed_trade_seal_bar_ = std::numeric_limits<std::int64_t>::min();
+    // The size of the ledger when every row that may go had been found.
+    mutable std::size_t closed_rows_searched_ = 0;
     // Report output only: neither this fold nor ClosedTradeReport participates
     // in StateFold, closed_rows_digest or the source host extension hash.
     // Persistent state advances at seal only; finalization folds a COPY.
@@ -2826,11 +2917,11 @@ private:
     // same way: M for a selected capture, the length itself for every other.
     // Published and zeroed with the capture.
     int64_t presentation_metric_observations_ = 0;
-    // A selected generation's buy-and-hold facts, written beside the native
-    // input count (count_selected_input) and reset at admission: the open of
-    // the first primary input at or after T and the close of the latest one. NaN
-    // until a window input is consumed, so an empty selected coverage never
-    // borrows a pre-roll price.
+    // A selected generation's buy-and-hold facts, reset at admission: the open of
+    // the first chart bar at or after T, and the close of the latest one or of an
+    // input behind it. A chart bar has its own prices, which can be others than
+    // its inputs'. NaN until the window has one, so an empty selected coverage
+    // never borrows a pre-roll price.
     bool selected_has_window_input_ = false;
     double selected_first_open_ = std::numeric_limits<double>::quiet_NaN();
     double selected_last_close_ = std::numeric_limits<double>::quiet_NaN();
@@ -3155,9 +3246,19 @@ private:
         const unsigned char* flags = nullptr;
         std::size_t stride = 0;
         std::size_t active = 0;
+        std::uint64_t spilled = 0;  // awake rows in the file that a price finds by themselves
         bool dormant(std::size_t index) const noexcept {
             return flags && flags[index * stride] != 0;
         }
+    };
+    // One of those spilled rows, in the order of the queue. Past the last one
+    // the place lies behind every other. A market order has to be read.
+    struct MatchSpilledRow {
+        std::uint64_t priority = std::numeric_limits<std::uint64_t>::max();
+        std::uint64_t incarnation = 0;
+        std::uint64_t at = 0;
+        std::uint64_t seen = 0;
+        bool market = false;
     };
     // Define these bridges beside BookSpill's implementation. Its archive
     // helpers stay private to native_order.cpp; no public ABI header changes.
@@ -3183,6 +3284,7 @@ private:
     };
     bool match_book_fast_path_ok(const native_order::EvaluationContext&) const noexcept;
     MatchDormantResident match_book_resident() const noexcept;
+    void match_book_next_spilled(MatchSpilledRow& row) const;
     std::uint64_t match_book_projected_reads() const noexcept;
     std::uint64_t match_book_class_guard_failures() const noexcept;
     std::uint64_t match_book_index_poisonings() const noexcept;
@@ -3203,9 +3305,10 @@ private:
     void reset_match_counters() noexcept;
     void open_match_point_epoch();
     bool match_dormant_ = true;
-    // No recovery scan: an eager pass that leaves active rows spilled
-    // stays eager while they remain; class guards are checked anew per point.
-    // Only BookSpill's index poison is permanent until the next run.
+    // An eager pass can leave awake rows in the file. Plain orders go to sleep
+    // at the next price. While a row stays there that takes the whole book
+    // (BookSpill::asked_at_a_price), so does the eager way. Class guards are
+    // checked anew per point; only the index poison lasts until the next run.
     bool match_dormant_was_fast_ = false;
     MatchDormantCounts match_dormant_counts_;
 
@@ -3269,6 +3372,27 @@ public:
         std::function<void(const std::function<void(std::string_view)>& write)>;
     void record_live_run_warning(int site_id, const std::string& code,
                                  const RunWarningArguments& arguments);
+    // The last bar before the trading day of `stamp`: its opening, the end of its chart
+    // bar, and its trading date in days from 1 January 1970. None on hours round the clock.
+    // A reader with a history of its own names the bar it read before as `previous`.
+    struct LastBar {
+        std::int64_t open_ms, end_ms, date;
+    };
+    std::optional<LastBar> last_bar_before(const BacktestEngine& engine, std::int64_t stamp,
+                                           std::optional<std::int64_t> previous = std::nullopt) const;
+    // A request's bar was still open after the last bar of `date`, and came with the first
+    // bar of the next day. The run counts such dates in one warning for each request.
+    void count_late_end(int site_id, const std::string& timeframe, std::int64_t date);
+    // Counts so if the bar at `stamp`, which a request's aggregator has just taken, was
+    // that first bar. Looks nothing up unless it ended a requested bar it isn't in itself.
+    void note_late_end(const BacktestEngine& engine, int site_id, const std::string& timeframe,
+                       const TimeframeAggregator& aggregator, const AggregatedBar& result,
+                       std::int64_t stamp, std::optional<std::int64_t> previous = std::nullopt) noexcept {
+        if (result.earlier_completion
+            || (result.is_complete && aggregator.is_active()
+                && aggregator.current().timestamp != result.bar.timestamp))
+            look_for_late_end(engine, site_id, timeframe, aggregator, stamp, previous);
+    }
     // The instant a fixed clock observes an input at: its label `stamp_ms`, moved onto traded
     // time of this run's calendar and never past `horizon_ms`, the end of what the input is
     // accepted for. `eligible_open_ms` is the first traded instant of the input's slot. For a
@@ -3292,6 +3416,11 @@ public:
     }
 
 private:
+    void look_for_late_end(const BacktestEngine& engine, int site_id, const std::string& timeframe,
+                           const TimeframeAggregator& aggregator, std::int64_t stamp,
+                           std::optional<std::int64_t> previous) noexcept;
+    // Brings the list of warnings up to the counted dates before somebody reads it.
+    void tell_late_ends();
     // Starts the run's list of warnings with what its hours leave open.
     void begin_run_warnings() noexcept;
     std::uint64_t scratch_live_order_ids_limit_ = 0;
@@ -3364,15 +3493,16 @@ public:
         const void* holder;
     };
 
-    // `weeks` says where a chart of several weeks or months is counted from.
     explicit ScriptBucketCursor(const NativeRunSpec&,
         std::shared_ptr<TimeframeAggregator::PeriodSource> source = {},
         std::int64_t first_ms = 0, std::optional<std::int64_t> last_ms = std::nullopt,
-        After after = {}, internal::WeekCount weeks = internal::WeekCount::from_1969);
+        After after = {});
     Flags next(const Bar&);
     void reset();
     std::size_t position() const noexcept { return position_; }
     Flags last() const noexcept { return last_; }
+    // Whether no flag has completed yet the bar of the last input, one within a day.
+    bool pending() const { return aggregator_.has_pending_partial(); }
 
 private:
     std::string script_tf_;
@@ -3382,6 +3512,10 @@ private:
     // The calendar of these hours. Each completed bucket asks it once more.
     internal::CalendarBinding calendar_;
     TimeframeAggregator aggregator_;
+    // Which of the inputs to come only merge, as the last full step found it,
+    // and what of the calendar that rests on.
+    MergeRange merges_;
+    internal::CalendarMark mark_;
     std::shared_ptr<TimeframeAggregator::PeriodSource> source_;
     std::int64_t first_ms_ = 0;
     std::optional<std::int64_t> last_ms_;

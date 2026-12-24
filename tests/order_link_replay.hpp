@@ -413,9 +413,7 @@ protected:
             strategy_close(c.id, c.name, c.qty, c.percent, c.immediate, c.site);
             break;
         case Kind::CloseAll:
-            // The generated immediate form is an unsized close with no id.
-            if (c.immediate) strategy_close({}, c.name, omitted, omitted, true);
-            else strategy_close_all(c.name);
+            strategy_close_all(c.name, c.immediate);
             break;
         case Kind::Exit:
             send_exit(c, std::isnan(c.percent) ? 100 : c.percent);

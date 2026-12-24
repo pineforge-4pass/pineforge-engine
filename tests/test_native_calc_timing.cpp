@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -416,6 +417,37 @@ void test_every_modeled_point_intrabar() {
     CHECK(host.log[14] == "close t=180000 bar.c=103.0000 partial=none");
     // Source: derived: rules :54-57,249, the second closing call ends at index 2 * 15 - 1.
     CHECK(host.log[29] == "close t=360000 bar.c=106.0000 partial=none");
+}
+
+// The bar in progress has no volume from the first finer bar without one, as
+// the finished bar has none.
+void test_intrabar_without_volume() {
+    scenario = "a finer bar without volume";
+    struct Host final : NativeStrategyHost {
+        std::vector<double> so_far;
+        double finished = 0;
+        void on_native_bar(const Bar& bar, const NativeDecisionContext&) override { finished = bar.volume; }
+        void on_native_sub_bar(const Bar&, const NativeDecisionContext&) override {
+            const auto partial = current_partial_bar();
+            so_far.push_back(partial ? partial->volume : 0);
+        }
+    } host;
+    auto lower = minute_bars(3);  // The first minute has volume 10.
+    lower[1].volume = std::numeric_limits<double>::quiet_NaN();
+    auto spec = base_spec("native-calc-no-volume", "3");
+    spec.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
+    IntrabarPath::lower_tf path;
+    path.bars = lower;
+    path.tf = "1";
+    path.samples = 4;
+    spec.intrabar.value = path;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    host.run(lower.data(), static_cast<int>(lower.size()), "1", "3", false, 4,
+             MagnifierDistribution::ENDPOINTS);
+    CHECK(host.last_error().empty());
+    CHECK(std::isnan(host.finished));
+    CHECK(host.so_far.size() == 3 && host.so_far[0] == 10 && std::isnan(host.so_far[1])
+          && std::isnan(host.so_far[2]));
 }
 
 void test_distribution_point_across_sub_bars() {
@@ -977,6 +1009,7 @@ int main() {
     test_fill_cascade();
     test_every_modeled_point_confirmed();
     test_every_modeled_point_intrabar();
+    test_intrabar_without_volume();
     test_distribution_point_across_sub_bars();
     test_later_market_destination();
     test_crossings_start_at_the_cursor();

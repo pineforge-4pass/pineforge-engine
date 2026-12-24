@@ -32,7 +32,9 @@ const char* scenario = "initialization";
         }                                                                      \
     } while (false)
 
+// A volume that is missing in both (NaN) is the same.
 bool same(double a, double b) {
+    if (std::isnan(a) && std::isnan(b)) return true;
     return std::isfinite(a) && std::isfinite(b) && std::abs(a - b) <= 1e-9;
 }
 

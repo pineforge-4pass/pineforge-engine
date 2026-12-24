@@ -1062,7 +1062,7 @@ std::vector<Bar> pine_feed() {
     return bars;
 }
 
-// Batch, 1m -> 15m with the magnifier: the shape in which the terminal quote is presented.
+// Batch, 1m -> 15m with the magnifier. The run ends with open trades for the quote to price.
 void pine_run(source::PineStrategyHost& host, const std::vector<Bar>& bars) {
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "15", true);
 }

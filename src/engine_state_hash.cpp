@@ -124,8 +124,8 @@ uint64_t BacktestEngine::broker_state_hash_from_execution_hash(
         }
     }
 
-    // The trade excursion input is separate from the best on each exit.
-    f.d(fold_exit_trail_peak_);
+    // A constant of this hash version. No run has a value for it.
+    f.d(std::numeric_limits<double>::quiet_NaN());
 
     f.b(position_close_obligation_.pending());
     if (const auto& request = position_close_obligation_.peek()) {

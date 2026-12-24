@@ -1,9 +1,9 @@
 #pragma once
 // TradingView's oscillator and momentum ta.* calls whose length is a series:
-// ta.stoch, ta.cci, ta.mfi, ta.mom, ta.roc, ta.cmo, ta.wpr, ta.cog, ta.rising
-// and ta.falling.
+// ta.stoch, ta.cci, ta.mfi, ta.mom, ta.change, ta.roc, ta.cmo, ta.wpr, ta.cog,
+// ta.rising and ta.falling.
 //
-// TradingView compiles each of these ten functions with a length that changes
+// TradingView compiles each of these eleven functions with a length that changes
 // from bar to bar (observed on synthetic scripts, one call per script). The
 // fixed-length classes of <pineforge/ta.hpp> size their window in the
 // constructor, so they cannot take such a length. The classes below take the
@@ -18,7 +18,7 @@
 // A length that stays constant therefore gives the fixed-length class's
 // values on every bar, bit for bit, na bars included, for a site that
 // executes on every bar. The values TradingView gives after the length
-// changes are not recorded for these ten functions: the rule above is the
+// changes are not recorded for these eleven functions: the rule above is the
 // definition of each function applied to the last `length` bars.
 //
 // The fixed-length call is the Pine call's. For ta.mfi and ta.cci that is
@@ -30,34 +30,35 @@
 // Which inputs a class keeps, and what an na input does, follow the
 // fixed-length class of the same function:
 //
-// * SeriesMom, SeriesRoc: one position per call, na included. The answer
-//   reads the position `length` calls back and is na when that position or
-//   the current source is na (`source - source[length]`, and
+// * SeriesMom, SeriesChange, SeriesRoc: the source `length` bars back, na included. A bar
+//   that skipped the call shows the source given last, and before the site's
+//   first call it is na. The answer is na when that source or the current one
+//   is na (`source - source[length]`, and
 //   `(source - source[length]) / source[length] * 100` with na for a zero
-//   `source[length]`). On a source with no na after its first value this is
-//   ta::Mom and ta::ROC bit for bit; after an na bar those two classes read
-//   the length-th previous present sample instead, and the positional rule
-//   here is the one of Pine's history subscript.
+//   `source[length]`). On a source with no na after its first value, called on
+//   every bar, this is ta::Mom and ta::ROC bit for bit; after an na bar those
+//   two classes read the length-th previous present sample instead, and the
+//   positional rule here is the one of Pine's history subscript.
 // * SeriesRising, SeriesFalling: the source of the call before and how many times
 //   in a row it has risen (fallen), counted by ta::RisingRun as for ta::Rising
 //   and ta::Falling. The answer is 1 when that count reaches the length of the
 //   call, else 0, on an na source as well; the result type is the double those
 //   two classes return.
-// * SeriesCci: the last `length` non-na sources, as ta::CCI keeps them. An na
-//   source answers na and records nothing. A window whose mean deviation is
-//   zero up to rounding (inside the comparison band) answers 0, as PineCci
-//   answers it.
-// * SeriesCog: one position per call, na included, as ta::COG keeps them; an
-//   na inside the window makes the answer na.
+// * SeriesCci: the mean is that of the last `length` non-na sources, the
+//   deviation from it that of the last `length` bars, as in ta::CCI. An na
+//   source, or an na among those bars, answers na. A mean deviation that is
+//   zero up to rounding (inside the comparison band) repeats the value of
+//   the call before, or gives 0 where that had none, as PineCci does.
+// * SeriesCog: the weighted sum goes over the last `length` bars, the sum it is
+//   divided by over the last `length` non-na sources, as in ta::COG; an na
+//   among those bars makes the answer na.
 // * SeriesCmo: rises count bars, falls count present changes. SeriesMfi
 //   counts present prices. Both take changes against the previous call,
 //   even if that call had no price.
 // * SeriesStoch, SeriesWpr: the highest high and the lowest low of the last
-//   `length` bars come from SeriesWindowExtreme, the series-length rule of
+//   `length` calls come from SeriesWindowExtreme, the series-length rule of
 //   ta.highest and ta.lowest, where ta::Stoch and ta::WPR read ta::Highest
-//   and ta::Lowest. For a site that executes on every bar the two rules give
-//   the same extremes for a constant length. A site inside an `if` follows
-//   SeriesWindowExtreme's held history, not the fixed classes' ring.
+//   and ta::Lowest. For a constant length the two give the same extremes.
 //
 // The length is checked before anything is recorded, as SeriesSma checks it:
 // an na or non-finite length stops the run ("... It must not be na"), a
@@ -235,29 +236,14 @@ private:
     double evicted_value_ = na<double>();
 };
 
-// One position per call, na included. False while fewer than `length`
-// earlier positions exist; otherwise `previous` is the value `length`
-// positions back, na if that position holds na.
-inline bool lagged(History& history, double source, std::uint64_t length, bool replace,
-                   double& previous) {
-    if (replace) history.undo();
-    history.push(source);
-    if (history.size() <= length) return false;
-    previous = history.newest(static_cast<std::size_t>(length));
-    return true;
-}
-
-// The last `count` non-na sources including this one. False when the source
-// is na (nothing is recorded) or fewer than `count` are held.
-inline bool present_window(History& history, double source, std::uint64_t count,
-                           bool replace) {
-    if (replace) history.undo();
-    if (is_na(source)) {
-        history.skip();
-        return false;
+// The sum of the last `count` numbers the site was given, oldest first.
+inline double sum_of_numbers(const SourceHistory& history, std::size_t count) {
+    double sum = 0.0;
+    for (std::size_t back = history.holding(count); back > 0; --back) {
+        const double number = history.value(back - 1);
+        if (!is_na(number)) sum += number;
     }
-    history.push(source);
-    return history.size() >= count;
+    return sum;
 }
 
 }  // namespace series_osc_detail
@@ -331,45 +317,60 @@ private:
     SeriesWindowExtreme lowest_;
 };
 
-// ta.cci(source, length) with a series length, over the last `length` non-na
-// sources: (source - mean) / (0.015 * mean absolute deviation) in ta::CCI's
-// operation order (both sums oldest first), and 0 on a deviation that is
-// zero up to rounding: at most 1e-10 from zero, the comparison band of
-// <pineforge/ta_compare_band.hpp>. That is the rule of PineCci
+// ta.cci(source, length) with a series length:
+// (source - mean) / (0.015 * mean absolute deviation), the mean over the last
+// `length` non-na sources and the deviation over the last `length` bars, in
+// ta::CCI's operation order (both sums oldest first). A deviation that is zero
+// up to rounding, at most 1e-10 from zero, the comparison band of
+// <pineforge/ta_compare_band.hpp>, repeats the value of the call before, or
+// gives 0 where that had none. That is the rule of PineCci
 // (<pineforge/source/pine_ta_cci.hpp>), the Pine call's fixed-length type:
 // identical values such as three of 0.1 leave a deviation of one rounding
 // step, on which the quotient would read about -66.67. The deviation tested
-// here is the one PineCci tests: the same window, summed in the same order.
+// here is the one PineCci tests: the same windows, summed in the same order.
 class SeriesCci {
 public:
     SeriesCci() : SeriesCci(WindowCacheScope::current()) {}
-    explicit SeriesCci(WindowCacheCapacity cache)
-        : history_(cache, series_osc_detail::history_slots(max_lookback_, 0)) {}
-    double compute(double source, double length) { return update(source, length, false); }
-    double recompute(double source, double length) { return update(source, length, true); }
+    explicit SeriesCci(WindowCacheCapacity cache) : history_(cache, max_lookback_) {}
+    double compute(double source, double length) {
+        const double before = value_;
+        value_ = update(source, length, true, before);
+        value_before_ = before;
+        return value_;
+    }
+    double recompute(double source, double length) {
+        return value_ = update(source, length, false, value_before_);
+    }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         history_.observe_owned_storage(out);
     }
 
 private:
-    double update(double source, double length, bool replace) {
+    double update(double source, double length, bool advance, double before) {
         const std::uint64_t n = series_osc_detail::checked_length(length, "cci", max_lookback_);
-        if (!series_osc_detail::present_window(history_, source, n, replace))
-            return na<double>();
+        history_.give(source, advance);
+        if (is_na(source) || history_.numbers() < n) return na<double>();
         const auto count = static_cast<std::size_t>(n);
-        double sum = 0.0;
-        for (std::size_t back = count; back > 0; --back) sum += history_.newest(back - 1);
-        const double mean = sum / static_cast<double>(n);
+        const double mean =
+            series_osc_detail::sum_of_numbers(history_, count) / static_cast<double>(n);
+        // Every bar with the sample it shows. The first of `count` numbers is
+        // at least `count - 1` bars old.
         double md_sum = 0.0;
-        for (std::size_t back = count; back > 0; --back)
-            md_sum += std::abs(history_.newest(back - 1) - mean);
+        std::size_t shown = history_.holding(count) - 1;
+        for (std::size_t back = count; back > 0; --back) {
+            while (shown > 0 && history_.age(shown - 1) >= static_cast<std::int64_t>(back - 1))
+                --shown;
+            md_sum += std::abs(history_.value(shown) - mean);
+        }
         const double mean_dev = md_sum / static_cast<double>(n);
-        if (float_band_eq(mean_dev, 0.0)) return 0.0;
+        if (float_band_eq(mean_dev, 0.0)) return is_na(before) ? 0.0 : before;
         return (source - mean) / (0.015 * mean_dev);
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_osc_detail::History history_;
+    SourceHistory history_;
+    double value_ = na<double>();
+    double value_before_ = na<double>();  // of the call before the last
 };
 
 // Classify each flow before dropping missing prices from the window.
@@ -431,62 +432,86 @@ private:
     std::uint64_t calls_ = 0;
 };
 
-// ta.mom(source, length) with a series length: `source - source[length]`,
-// positions counted one per call, na included.
+// ta.mom(source, length) with a series length: `source - source[length]`, the
+// source as it was that many bars back.
 class SeriesMom {
 public:
     SeriesMom() : SeriesMom(WindowCacheScope::current()) {}
-    explicit SeriesMom(WindowCacheCapacity cache)
-        : history_(cache, series_osc_detail::history_slots(max_lookback_, 1)) {}
-    double compute(double source, double length) { return update(source, length, false); }
-    double recompute(double source, double length) { return update(source, length, true); }
+    explicit SeriesMom(WindowCacheCapacity cache) : history_(cache, max_lookback_, true) {}
+    double compute(double source, double length) { return update(source, length, true); }
+    double recompute(double source, double length) { return update(source, length, false); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         history_.observe_owned_storage(out);
     }
 
 private:
-    double update(double source, double length, bool replace) {
+    double update(double source, double length, bool advance) {
         const std::uint64_t n = series_osc_detail::checked_length(length, "mom", max_lookback_);
-        double previous = na<double>();
-        if (!series_osc_detail::lagged(history_, source, n, replace, previous) ||
-            is_na(source) || is_na(previous)) {
-            return na<double>();
-        }
+        history_.give(source, advance);
+        const double previous = history_.shown(n);
+        if (is_na(source) || is_na(previous)) return na<double>();
         return source - previous;
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_osc_detail::History history_;
+    SourceHistory history_;
 };
 
-// ta.roc(source, length) with a series length:
-// `(source - source[length]) / source[length] * 100` in ta::ROC's operation
-// order, na for a zero `source[length]`, positions counted as SeriesMom
-// counts them.
-class SeriesRoc {
+// ta.change(source, length) with a series length: `source - source[length]`,
+// the source as it was that many bars back. The length is ta::Change's: a
+// whole number that counts from zero. A length of zero reads the bar itself,
+// a missing one or one below zero answers na, and neither stops the run. The
+// source is recorded in every case.
+class SeriesChange {
 public:
-    SeriesRoc() : SeriesRoc(WindowCacheScope::current()) {}
-    explicit SeriesRoc(WindowCacheCapacity cache)
-        : history_(cache, series_osc_detail::history_slots(max_lookback_, 1)) {}
-    double compute(double source, double length) { return update(source, length, false); }
-    double recompute(double source, double length) { return update(source, length, true); }
+    SeriesChange() : SeriesChange(WindowCacheScope::current()) {}
+    explicit SeriesChange(WindowCacheCapacity cache) : history_(cache, max_lookback_, true) {}
+    double compute(double source, int length) { return update(source, length, true); }
+    double recompute(double source, int length) { return update(source, length, false); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         history_.observe_owned_storage(out);
     }
 
 private:
-    double update(double source, double length, bool replace) {
+    double update(double source, int length, bool advance) {
+        const bool counts = !is_na(length) && length >= 0;
+        const std::uint64_t n = counts && length > 0
+            ? series_osc_detail::checked_length(length, "change", max_lookback_) : 0;
+        history_.give(source, advance);
+        if (!counts) return na<double>();
+        const double previous = n == 0 ? source : history_.shown(n);
+        if (is_na(source) || is_na(previous)) return na<double>();
+        return source - previous;
+    }
+
+    std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
+    SourceHistory history_;
+};
+
+// ta.roc(source, length) with a series length:
+// `(source - source[length]) / source[length] * 100` in ta::ROC's operation
+// order, na for a zero `source[length]`, which is SeriesMom's.
+class SeriesRoc {
+public:
+    SeriesRoc() : SeriesRoc(WindowCacheScope::current()) {}
+    explicit SeriesRoc(WindowCacheCapacity cache) : history_(cache, max_lookback_, true) {}
+    double compute(double source, double length) { return update(source, length, true); }
+    double recompute(double source, double length) { return update(source, length, false); }
+    void observe_owned_storage(OwnedStorage& out) const noexcept {
+        history_.observe_owned_storage(out);
+    }
+
+private:
+    double update(double source, double length, bool advance) {
         const std::uint64_t n = series_osc_detail::checked_length(length, "roc", max_lookback_);
-        double previous = na<double>();
-        if (!series_osc_detail::lagged(history_, source, n, replace, previous) ||
-            is_na(source) || is_na(previous) || previous == 0.0) {
-            return na<double>();
-        }
+        history_.give(source, advance);
+        const double previous = history_.shown(n);
+        if (is_na(source) || is_na(previous) || previous == 0.0) return na<double>();
         return (source - previous) / previous * 100.0;
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_osc_detail::History history_;
+    SourceHistory history_;
 };
 
 // ta.cmo(series, length) needs two histories: the last `length` bars
@@ -538,39 +563,39 @@ private:
     double prev_ = na<double>(), saved_prev_ = na<double>();
 };
 
-// ta.cog(source, length) with a series length, over the last `length` calls:
-// minus the sum of source[i] * (i + 1), newest first, over the sum of the
-// sources, oldest first, as ta::COG adds them; na on a zero sum and until
-// `length` calls exist.
+// ta.cog(source, length) with a series length: minus the sum of
+// source[i] * (i + 1) over the last `length` bars, newest first, over the sum
+// of the last `length` non-na sources, oldest first, as ta::COG adds them; na
+// on a zero sum and until `length` of them exist.
 class SeriesCog {
 public:
     SeriesCog() : SeriesCog(WindowCacheScope::current()) {}
-    explicit SeriesCog(WindowCacheCapacity cache)
-        : history_(cache, series_osc_detail::history_slots(max_lookback_, 0)) {}
-    double compute(double source, double length) { return update(source, length, false); }
-    double recompute(double source, double length) { return update(source, length, true); }
+    explicit SeriesCog(WindowCacheCapacity cache) : history_(cache, max_lookback_) {}
+    double compute(double source, double length) { return update(source, length, true); }
+    double recompute(double source, double length) { return update(source, length, false); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         history_.observe_owned_storage(out);
     }
 
 private:
-    double update(double source, double length, bool replace) {
+    double update(double source, double length, bool advance) {
         const std::uint64_t n = series_osc_detail::checked_length(length, "cog", max_lookback_);
-        if (replace) history_.undo();
-        history_.push(source);
-        if (history_.size() < n) return na<double>();
+        history_.give(source, advance);
+        if (history_.numbers() < n) return na<double>();
         const auto count = static_cast<std::size_t>(n);
-        double num = 0, den = 0;
+        double num = 0;
+        std::size_t shown = 0;   // the sample that the bar i bars back shows
         for (std::size_t i = 0; i < count; ++i) {
-            num += history_.newest(i) * static_cast<double>(i + 1);
-            den += history_.newest(count - 1 - i);
+            while (history_.age(shown) < static_cast<std::int64_t>(i)) ++shown;
+            num += history_.value(shown) * static_cast<double>(i + 1);
         }
+        const double den = series_osc_detail::sum_of_numbers(history_, count);
         if (den == 0) return na<double>();
         return -num / den;
     }
 
     std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
-    series_osc_detail::History history_;
+    SourceHistory history_;
 };
 
 // ta.rising(source, length) with a series length: 1 when the source has risen at
@@ -627,6 +652,7 @@ private:
 #define PINEFORGE_HAS_PINE_SERIES_CCI 1
 #define PINEFORGE_HAS_PINE_SERIES_MFI 1
 #define PINEFORGE_HAS_PINE_SERIES_MOM 1
+#define PINEFORGE_HAS_PINE_SERIES_CHANGE 1
 #define PINEFORGE_HAS_PINE_SERIES_ROC 1
 #define PINEFORGE_HAS_PINE_SERIES_CMO 1
 #define PINEFORGE_HAS_PINE_SERIES_WPR 1

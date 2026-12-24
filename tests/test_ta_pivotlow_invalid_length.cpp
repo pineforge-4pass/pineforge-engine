@@ -4,17 +4,16 @@
 
 namespace {
 
-// The window is private: read how many values it holds.
-template<class Tag, auto Field>
-struct Access { friend auto member(Tag) { return Field; } };
-struct Window { friend auto member(Window); };
-template struct Access<Window, &pineforge::ta::PivotLow::buffer_>;
-
 void row(int left_bars, int right_bars, const char* label) {
     using namespace ta_invalid_length;
     const double missing = pineforge::na<double>();
     pineforge::ta::PivotLow pivot(left_bars, right_bars);
-    const auto held = [&pivot] { return (pivot.*member(Window{})).size(); };
+    // The bytes the window holds.
+    const auto held = [&pivot] {
+        pineforge::OwnedStorage storage;
+        pivot.observe_owned_storage(storage);
+        return static_cast<std::size_t>(storage.usage().storage_bytes());
+    };
 
     calling("pivotlow", label, "compute(4)");
     expect_na("pivotlow", label, "compute(4)", pivot.compute(4.0));
@@ -34,10 +33,7 @@ void row(int left_bars, int right_bars, const char* label) {
 }  // namespace
 
 int main() {
-    // The longest trim first: with a left count of -100 the loop that trims
-    // the window asks for ninety-nine more values than the one it holds, and
-    // the candidate is then read a hundred slots before the start of what is
-    // left.
+    // left + right + 1 is -99, 1, 0, 0 and -3.
     row(-100, 0, "left -100, right 0");
     row(-1, 1, "left -1, right 1");
     row(0, -1, "left 0, right -1");

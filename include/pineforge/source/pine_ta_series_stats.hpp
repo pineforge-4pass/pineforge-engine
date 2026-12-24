@@ -13,23 +13,28 @@
 // (for math.sum, math::Sum's window):
 //
 // * While the length of a call site stays the same, every call goes to one
-//   fixed-length object (ta.range and ta.correlation: see below), so the
-//   values are that class's own, bit for bit, its na rule included. A site
-//   whose length never changes is the fixed-length call.
+//   fixed-length object (ta.range, ta.percentrank and ta.correlation: see
+//   below), so the values are that class's own, bit for bit, its na rule
+//   included. A site whose length never changes is the fixed-length call.
 // * A call with another length builds the fixed-length object of the new
 //   length and replays the site's retained inputs through it, oldest first,
 //   then the current input. The answer is the function over the last
 //   `length` inputs as a new fixed-length object computes it.
-// * ta.stdev, ta.variance, ta.dev, ta.median, ta.mode and math.sum never let
-//   an na source into their window, so the site retains its non-na sources
-//   and the window is the last `length` of them. An na call answers what the
-//   fixed-length class answers: ta.dev answers na, the rest hold the value
-//   of the full window.
-// * ta.percentrank and ta.percentile_linear_interpolation
-//   keep one slot per call, na included: the window is the last `length`
-//   calls (for ta.percentrank the current source and the `length` before
-//   it). After a length change the percentile window is replayed in call
-//   order, as SeriesPercentileNearestRank replays its own.
+// * ta.stdev, ta.variance, ta.median, ta.mode and math.sum never let an na
+//   source into their window, so the site retains its non-na sources and the
+//   window is the last `length` of them. An na call holds the value of the
+//   full window, as the fixed-length classes do.
+// * ta.dev takes its mean over the last `length` non-na sources and the
+//   distances from it over the last `length` bars, so the site retains each
+//   source with its bar (SourceHistory, pine_ta_length.hpp). An na among those
+//   bars makes the answer na.
+// * ta.percentrank ranks the current source among the `length` bars before it,
+//   na included. The site retains each source with its bar as well: a bar that
+//   skipped the call shows the source given last, and the answer is na until
+//   the site's first call is `length` bars back.
+// * ta.percentile_linear_interpolation keeps one slot per call, na included:
+//   the window is the last `length` calls. After a length change it is
+//   replayed in call order, as SeriesPercentileNearestRank replays its own.
 // * ta.correlation takes the last `length` present values of each source
 //   and of their product separately. A length change reads each history
 //   directly, as their oldest values can come from three different calls.
@@ -50,7 +55,7 @@
 // length, from the state the call found. Each compute() is one logical
 // update of its site.
 //
-// math.sum and the biased ta.stdev replay their finite sums on a length
+// math.sum and ta.stdev replay their finite sums on a length
 // change. SeriesSma adjusts one running pair instead, so the two can differ
 // in the last bits of a sum.
 #include <pineforge/source/pine_ta_length.hpp>
@@ -60,8 +65,10 @@
 #include <pineforge/run_failure.hpp>
 #include <pineforge/series.hpp>
 #include <pineforge/ta.hpp>
+#include <pineforge/ta_compare_band.hpp>
 #include <pineforge/window_sum.hpp>
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstddef>
@@ -260,10 +267,9 @@ private:
 };
 
 // A site of a one-source function whose fixed-length class `Window` keeps
-// one slot per call, na included. `extra` is how many sources the window
-// holds beyond `length`; `step(window, source, again)` makes one call of the
-// fixed-length object. While a Window exists, its last call is this site's
-// last call.
+// one slot per call, na included. `step(window, source, again)` makes one
+// call of the fixed-length object. While a Window exists, its last call is
+// this site's last call.
 template <class Window>
 class EveryCall {
 public:
@@ -273,15 +279,13 @@ public:
     EveryCall& operator=(const EveryCall&) = default;
 
     template <class Step>
-    double update(const char* function, double source, double length, std::size_t extra,
-                  bool replace, Step step) {
+    double update(const char* function, double source, double length, bool replace, Step step) {
         const std::uint64_t requested = checked_length(length, function, max_lookback_);
         const bool again = replace && called_;
         if (again) history_.replace_back(source);
         else history_.append(source);
         called_ = true;
-        const std::size_t held = history_.size();
-        if (held < extra || requested > held - extra) {
+        if (requested > history_.size()) {
             window_.reset();
             return na<double>();
         }
@@ -291,7 +295,7 @@ public:
             window_.emplace(fixed_length(requested));
         }
         window_length_ = requested;
-        for (std::size_t back = static_cast<std::size_t>(requested) + extra - 1; back != 0; --back)
+        for (std::size_t back = static_cast<std::size_t>(requested) - 1; back != 0; --back)
             step(*window_, history_.from_back(back), false);
         return step(*window_, source, false);
     }
@@ -400,18 +404,20 @@ public:
     explicit SeriesDev(WindowCacheCapacity cache) : core_(cache) {}
     SeriesDev(const SeriesDev&) = default;
     SeriesDev& operator=(const SeriesDev&) = default;
-    double compute(double source, double length) {
-        return core_.update("dev", source, length, false, false);
-    }
-    double recompute(double source, double length) {
-        return core_.update("dev", source, length, false, true);
-    }
+    double compute(double source, double length) { return update(source, length, true); }
+    double recompute(double source, double length) { return update(source, length, false); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
         core_.observe_owned_storage(out);
     }
 
 private:
-    series_stats_detail::ValidSources<ta::Dev> core_;
+    double update(double source, double length, bool advance) {
+        return core_.call(
+            source, series_stats_detail::checked_length(length, "dev", core_.max_lookback()),
+            advance);
+    }
+
+    ReplayedWindow<ta::Dev> core_;
 };
 
 // ta.median(source, length) with a series length.
@@ -490,28 +496,39 @@ private:
 };
 
 // ta.percentrank(source, length) with a series length: the current source
-// ranked among the `length` sources of the calls before it.
+// ranked among what the source showed on the `length` bars before it, by the
+// comparison and the arithmetic of ta::PercentRank.
 class SeriesPercentrank {
 public:
     SeriesPercentrank() : SeriesPercentrank(WindowCacheScope::current()) {}
-    explicit SeriesPercentrank(WindowCacheCapacity cache) : core_(cache) {}
+    explicit SeriesPercentrank(WindowCacheCapacity cache) : history_(cache, max_lookback_, true) {}
     SeriesPercentrank(const SeriesPercentrank&) = default;
     SeriesPercentrank& operator=(const SeriesPercentrank&) = default;
-    double compute(double source, double length) { return update(source, length, false); }
-    double recompute(double source, double length) { return update(source, length, true); }
+    double compute(double source, double length) { return update(source, length, true); }
+    double recompute(double source, double length) { return update(source, length, false); }
     void observe_owned_storage(OwnedStorage& out) const noexcept {
-        core_.observe_owned_storage(out);
+        history_.observe_owned_storage(out);
     }
 
 private:
-    double update(double source, double length, bool replace) {
-        return core_.update("percentrank", source, length, 1, replace,
-                            [](ta::PercentRank& window, double src, bool again) {
-                                return again ? window.recompute(src) : window.compute(src);
-                            });
+    double update(double source, double length, bool advance) {
+        const std::uint64_t n =
+            series_stats_detail::checked_length(length, "percentrank", max_lookback_);
+        history_.give(source, advance);
+        if (static_cast<std::uint64_t>(history_.bar()) <= n) return na<double>();
+        // A source counts once for each of those bars that shows it.
+        const auto bars = static_cast<std::int64_t>(n);
+        std::int64_t count = 0, newer = 0;
+        for (std::size_t back = 1; newer != bars; ++back) {
+            const std::int64_t age = std::min(history_.age(back), bars);
+            if (float_band_le(history_.value(back), source)) count += age - newer;
+            newer = age;
+        }
+        return 100.0 * static_cast<double>(count) / static_cast<double>(n);
     }
 
-    series_stats_detail::EveryCall<ta::PercentRank> core_;
+    std::int64_t max_lookback_ = ::pineforge::detail::ta_lookback_limit();
+    SourceHistory history_;
 };
 
 // ta.percentile_linear_interpolation(source, length, percentage) with a
@@ -534,10 +551,11 @@ public:
 
 private:
     double update(double source, double percentage, double length, bool replace) {
+        percentage = percentile_percentage(percentage, "percentile_linear_interpolation");
         // The window's state does not depend on the percentage, so a replayed
         // call may carry the current one.
         return core_.update(
-            "percentile_linear_interpolation", source, length, 0, replace,
+            "percentile_linear_interpolation", source, length, replace,
             [percentage](ta::PercentileLinearInterpolation& window, double src, bool again) {
                 return again ? window.recompute(src, percentage)
                              : window.compute(src, percentage);

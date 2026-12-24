@@ -200,7 +200,7 @@ public:
 private:
     void cleanup() {
         strategy_cancel_all();
-        strategy_close("", "cleanup", kNaN, kNaN, false);
+        strategy_close_all("cleanup");
     }
 
     void stop_reversal(std::int64_t t) {

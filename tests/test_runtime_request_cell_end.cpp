@@ -89,12 +89,14 @@ struct Host final : source::PineStrategyHost {
 bool batch(const char* row, const char* session, const char* chart, const std::vector<Bar>& bars,
            const std::vector<double>& expected, const std::vector<double>& history,
            const SessionDates& dates = {}, const char* target = "60", const char* type = nullptr,
-           bool gaps = false) {
+           bool gaps = false, bool another_date_listed = false) {
     Host host(session);
     host.target = target;
     host.gaps = gaps;
     if (type) host.set_syminfo_type(type);
-    if (!dates.empty() && !host.set_symbol_calendar(dates)) {
+    // A holiday after the bars.
+    if ((!dates.empty() && !host.set_symbol_calendar(dates))
+        || (another_date_listed && !host.add_session_holiday(19700202))) {
         std::cerr << "NOT COMPARED " << row << ": expected " << dates.size()
                   << " scheduled days, got calendar rejection: " << host.last_error() << '\n';
         return false;
@@ -113,10 +115,11 @@ bool uneven_hour() {
         std::cerr << "FAIL 45 to 60: expected the first input to leave its hour open\n";
         return false;
     }
-    // The run has no finer bars, and an hour is shorter than two inputs: both
-    // requests read each chart bar as it is (test_request_no_multiple.cpp).
-    const std::vector<double> each{10, 20, 30, 40, 50, 60};
-    return batch("45 to 60", session, "45", bars, each, each, {}, "60", "stock");
+    // The run has no finer bars: an hour is put together from the chart bars
+    // that open in it (test_request_no_multiple.cpp). Their ends (10:30, 11:15,
+    // 12:00) each cross one hour, and tomorrow's open ends the last one.
+    return batch("45 to 60", session, "45", bars, {na<double>(), 20, 30, 40, 50, 50},
+                 {20, 30, 40, 50}, {}, "60", "stock");
 }
 
 bool live() {
@@ -164,6 +167,15 @@ int main() {
     ok &= batch("cfd close 1440", "0900-1600", "30", short_day,
                 {missing, missing, missing, missing, missing, missing, missing, missing, 80},
                 {80}, {}, "1440", "cfd");
+    // Nor for a stock whose list names another date.
+    ok &= batch("another date listed 1440", "0900-1600", "30", short_day,
+                {missing, missing, missing, missing, missing, missing, missing, missing, 80},
+                {80}, {}, "1440", "stock", false, true);
+    // Listed, 13:00 is that day's close: 12:30 publishes 80, and the reopen holds it.
+    ok &= batch("listed early close 1440", "0900-1600", "30", short_day,
+                {missing, missing, missing, missing, missing, missing, missing, 80, 80}, {80},
+                {{start + 540 * minute, start + 780 * minute},
+                 {start + day + 540 * minute, start + day + 960 * minute}}, "1440", "stock");
     // 09:30 + 390 minutes = 16:00, the clipped 1440 close. Each
     // input finishes its own day, so both closes appear even with gaps on.
     ok &= batch("one input per 1440", "0930-1600", "390",

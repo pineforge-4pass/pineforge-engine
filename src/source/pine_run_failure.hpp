@@ -39,4 +39,8 @@ RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept;
 // (66-71), or nullptr for any other field.
 const char* instrument_feed_field_name(NativeRunSpecField field) noexcept;
 
+// Throws setting_rejected for the name of a setting that an earlier version
+// took, with the text that says what to do instead. Any other name passes.
+void refuse_old_setting(const std::string& name);
+
 }  // namespace pineforge::source

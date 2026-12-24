@@ -57,7 +57,7 @@ public:
     Chart() {
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
-        set_syminfo_metadata("security_range_start_na_warmup", start);
+        set_syminfo_metadata("security_range_start_ms", start);
     }
     void on_source_bar(const Bar& bar) override {
         if (first_chart < 0) first_chart = bar.timestamp;

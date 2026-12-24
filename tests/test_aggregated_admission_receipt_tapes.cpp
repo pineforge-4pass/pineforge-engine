@@ -199,7 +199,7 @@ public:
             strategy_entry("B-L", true, kNaN, kNaN, kNaN, "B long");
         if (at(3, 6) || at(3, 13) || at(3, 20) || at(4, 6) || at(4, 13) || at(4, 20)) {
             strategy_cancel_all();
-            strategy_close("", "flat", kNaN, kNaN, false);
+            strategy_close_all("flat");
         }
     }
 };
@@ -245,7 +245,7 @@ public:
         if (active && flat && phase == 7) pair(true, q_under, "U");
         if (active && flat && phase == 10) pair(false, q_under, "U");
         if (phase == 3 || phase == 6 || phase == 9 || phase == 0)
-            strategy_close("", "X", kNaN, kNaN, false);
+            strategy_close_all("X");
     }
 };
 

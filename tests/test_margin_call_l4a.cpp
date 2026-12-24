@@ -285,27 +285,16 @@ void test_short_one_step_boundary() {
             bar(1000, entry, entry, entry - 1, entry),
             bar(2000, entry, high, entry - 1, entry),
         };
-        ShortPathHost plain(100, step, capital);
-        ShortPathHost tagged(100, step, capital);
-        tagged.set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
-        const bool plain_ready = single_short_call(plain, tape);
-        const bool tagged_ready = single_short_call(tagged, tape);
+        ShortPathHost host(100, step, capital);
+        if (!single_short_call(host, tape)) continue;
         if (high == 2000.00) {
             // A shortfall of 0.20 at 2000 covers exactly one step.
-            if (tagged_ready) {
-                CHECK(near(tagged.trade_size(0), 4 * step, 1e-12));
-                CHECK(near(tagged.position(), -(10 - 4 * step), 1e-12));
-            }
+            CHECK(near(host.trade_size(0), 4 * step, 1e-12));
+            CHECK(near(host.position(), -(10 - 4 * step), 1e-12));
         } else {
             // At 2000.01 the same shortfall covers less than one step.
-            if (plain_ready) {
-                CHECK(near(plain.trade_size(0), 1.0, 1e-12));
-                CHECK(near(plain.position(), -9.0, 1e-12));
-            }
-            if (tagged_ready) {
-                CHECK(near(tagged.trade_size(0), 1.0, 1e-12));
-                CHECK(near(tagged.position(), -9.0, 1e-12));
-            }
+            CHECK(near(host.trade_size(0), 1.0, 1e-12));
+            CHECK(near(host.position(), -9.0, 1e-12));
         }
     }
 }
@@ -316,7 +305,6 @@ void test_short_nonzero_cover() {
         bar(2000, 100, 100.80, 99, 100),
     };
     ShortPathHost host(100, 0.1);
-    host.set_syminfo_metadata("margin_zero_cover_full_liquidation", 1.0);
     if (!single_short_call(host, tape)) return;
     // The deficit buys 1.58 steps. Count one step before multiplying by four.
     CHECK(near(host.trade_size(0), 0.4));

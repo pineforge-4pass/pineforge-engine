@@ -173,7 +173,7 @@ void two_losing_days() {
         if (i == 1 || i == 3 || i == 5) h.strategy_close_all();
     };
     s.play({flat(0), flat(minute, 90), flat(day), flat(day + minute, 90),
-            flat(2 * day), flat(2 * day + minute, 90)});
+            flat(2 * day), flat(2 * day + minute, 90)}, "1");
     s.closed(2);
     expect("first loss", s.row(0, "loss0").pnl, -10);
     expect("second loss", s.row(1, "loss2").pnl, -10);
@@ -387,15 +387,9 @@ void adjacent_sessions(bool buy) {
     s.flat_finish();
 }
 
-enum class Split { Separate, Unset, Restore, Unknown };
-
-void split_losses(bool buy, Split mode) {
+void split_losses(bool buy) {
     const double adverse = buy ? 90 : 110;
     Session s(buy, "1500-0500,0845-1345", "Asia/Taipei", true, 0, "Asia/Taipei");
-    if (mode == Split::Separate || mode == Split::Restore)
-        s.set_syminfo_string("session_legs", "leg");
-    if (mode == Split::Restore) s.set_syminfo_string("session_legs", "day");
-    if (mode == Split::Unknown) s.set_syminfo_string("session_legs", "legs");
     s.set_pine_risk_max_cons_loss_days(2);
     s.entries = {{0, 1, "N1"}, {2, 3, "D1"}, {4, 5, "N2"}};
     const Bars bars = {flat(7 * hour), flat(8 * hour, adverse), flat(day + 45 * minute),
@@ -766,10 +760,7 @@ int main() {
     ok &= both("timed block with clocks aligned", timed_block, 29, "America/New_York");
     ok &= both("timed fees at the open", timed_fees, false);
     ok &= both("adjacent timed losses", adjacent_sessions);
-    ok &= both("split losses with separate legs", split_losses, Split::Separate);
-    ok &= both("split losses without a setting", split_losses, Split::Unset);
-    ok &= both("split losses after switching back", split_losses, Split::Restore);
-    ok &= both("split losses with an unknown setting", split_losses, Split::Unknown);
+    ok &= both("split losses", split_losses);
     ok &= both("continuous fees across chart midnight", continuous_fees, false);
     ok &= both("continuous fees across local midnight", continuous_fees, true);
     ok &= both("continuous losing day", continuous_streak);

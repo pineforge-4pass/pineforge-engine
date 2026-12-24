@@ -149,6 +149,22 @@ void test_batch_routes() {
         check_report("run D -> W", host, {86400, 604800, 7, 1, 0});
     }
     {
+        // A month has no fixed number of seconds, so both read -1.
+        // Its own bars still pass through.
+        std::vector<Bar> monthly = bars(12, 0);
+        std::int64_t open = 1746057600000LL;  // 2025-05-01 00:00 UTC
+        std::size_t month = 0;
+        for (int days : {31, 30, 31, 31, 30, 31, 30, 31, 31, 28, 31, 30}) {
+            monthly[month++].timestamp = open;
+            open += days * 1440 * kMinute;
+        }
+        for (const char* input : {"M", "1M"}) {
+            Host host;
+            host.run(monthly.data(), static_cast<int>(monthly.size()), input, "M");
+            check_report(input, host, {-1, -1, 1, 0, 0});
+        }
+    }
+    {
         // A reused host reports its latest run, not the one before it.
         Host host;
         host.run(m15.data(), n15, "15", "60");

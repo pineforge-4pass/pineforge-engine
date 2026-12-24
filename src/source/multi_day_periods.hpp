@@ -11,8 +11,8 @@
 // hours. A continuous midnight grid counts every day. A break within the
 // day does not change a declared day mask.
 //
-// Where held sessions supply the calendar and no holiday is listed, count the
-// feeds' dates in their range. Elsewhere a scheduled date needs no bar.
+// Where the bars end the days, count the feeds' dates in their range. Where a
+// list or the hours do, a scheduled date needs no bar.
 // A held daily bar supplies its own timestamp; intraday and unheld dates
 // use the session stamp. Planning proves the periods through the year after
 // the last held date. The source goes on after it, as a live run does, up to
@@ -103,6 +103,15 @@ struct MultiDayFeeds {
     /// year before this instant's.
     std::optional<std::int64_t> scheduled_from;
     const multi_day_detail::LiveDays* live = nullptr;  ///< Extra dates since the warmup.
+    /// The days of a chart of single days. Nothing is counted then.
+    std::shared_ptr<TimeframeAggregator::PeriodSource> by_hours;
+};
+
+/// The weekdays between the first and the last day with bars that a plan counts by the hours,
+/// although no bar came on them.
+struct WeekdaysWithoutBars {
+    int count = 0;
+    std::int64_t first = 0;  ///< the first of them, in days since 1970-01-01
 };
 
 namespace multi_day_detail {
@@ -382,9 +391,10 @@ private:
 template<class Days>
 class PeriodWalk {
 public:
-    explicit PeriodWalk(const Params& params, bool goes_on = false)
+    explicit PeriodWalk(const Params& params, bool goes_on = false, WeekdaysWithoutBars* without = nullptr)
         : params_(&params),
           held_(params),
+          without_(without),
           goes_on_(goes_on),
           year_(params.first_year),
           day_(native_calendar::native_civil_days(params.first_year, 1, 1)),
@@ -506,6 +516,9 @@ private:
                 trading = scheduled(d, is_held);
             }
             if (!trading) continue;
+            if (without_ && !is_held && d > p.first && d < p.last
+                && includes_date(native_calendar::SessionCalendar::weekdays(), d) && !without_->count++)
+                without_->first = d;
             if (count_++ % p.days == 0) {
                 open.date = d;
                 open.held = is_held;
@@ -517,6 +530,7 @@ private:
 
     const Params* params_;
     Days held_;
+    WeekdaysWithoutBars* without_;  // none but in the walk that proves a plan
     std::size_t live_dates_ = params_->live ? params_->live->size() : 0;
     const native_calendar::SessionCalendar* active_ = nullptr;
     std::uint8_t mask_ = 0;
@@ -776,7 +790,7 @@ private:
 };
 
 inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_rescanned_source(
-        std::shared_ptr<Params> params) {
+        std::shared_ptr<Params> params, WeekdaysWithoutBars* without = nullptr) {
     bool any = false;
     const auto scan_bounds = [&](FeedTimes bars, std::size_t n, bool own_open) {
         FeedWalk walk(*params, bars, n, own_open);
@@ -802,7 +816,7 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_rescanned_source(
     {
         // Allocate the date arrays only after the ordered scan failed;
         // keep them out of the ordered generator and source objects.
-        auto stamps = std::make_unique<RescannedStamps>(*params);
+        auto stamps = std::make_unique<RescannedStamps>(*params, false, without);
         std::int64_t stamp = 0;
         bool have_stamp = false;
         while (stamps->next(stamp)) {
@@ -858,9 +872,11 @@ inline thread_local std::uint64_t multi_day_plans_for_test = 0;
 /// exist. Ordered planning walks the feeds twice (the first and last held
 /// day, then every period once to prove the partition whole). An unordered
 /// feed instead uses full-feed rescans with at most kUnorderedRescanDays
-/// retained date slots; neither path keeps a table of all held days.
+/// retained date slots; neither path keeps a table of all held days. A plan
+/// with bars counts the weekdays that had none in `without`.
 inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_source(
-        const MultiDayFeeds& feeds, std::shared_ptr<const native_calendar::SessionCalendar> shared) {
+        const MultiDayFeeds& feeds, std::shared_ptr<const native_calendar::SessionCalendar> shared,
+        WeekdaysWithoutBars* without = nullptr) {
     namespace detail = multi_day_detail;
     if (feeds.days < (feeds.single_dates ? 1 : 2)) return nullptr;
     ++multi_day_plans_for_test;
@@ -897,6 +913,7 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
         const auto year = native_calendar::native_civil_date(day->ordinal).year;
         params->first = native_calendar::native_civil_days(year, 1, 1) - 1;
         params->last = day->ordinal;
+        without = nullptr;
     } else {
         detail::HeldDays held(*params);
         detail::HeldDay day;
@@ -908,7 +925,7 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
         }
         if (!any || !held.ordered()) {
             if (!any) return nullptr;
-            return detail::make_rescanned_source(std::move(params));
+            return detail::make_rescanned_source(std::move(params), without);
         }
     }
     params->first_year = native_calendar::native_civil_date(params->first).year;
@@ -916,7 +933,7 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     std::int64_t first_stamp = 0;
     std::int64_t last_stamp = 0;
     {
-        detail::Stamps stamps(*params);
+        detail::Stamps stamps(*params, false, without);
         std::int64_t stamp = 0;
         bool any = false;
         while (stamps.next(stamp)) {

@@ -1,1 +1,1 @@
-pineforge_add_unit_test(bench_order_seal_scan NO_DEFAULT_ROW)
+pineforge_add_unit_test(bench_order_seal_scan NO_DEFAULT_ROW ROWS test_order_seal_scan count)

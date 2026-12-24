@@ -198,8 +198,8 @@ def _csv_rows(path, tf, feed):
                         close = int(cell) if cell else None
                         values = (o, h, l, c, volume, timestamp)
                     else:
-                        values = (float(row["open"]), float(row["high"]), float(row["low"]),
-                                  float(row["close"]), float(row["volume"]), int(row["timestamp"]))
+                        values = (float(row["open"]), float(row["high"]), float(row["low"]), float(row["close"]),
+                                  float((row.get("volume") or "").strip() or "nan"), int(row["timestamp"]))
                         close = None
                 except KeyError as error:
                     raise BarsError(f"{where}: no column {error.args[0]}",

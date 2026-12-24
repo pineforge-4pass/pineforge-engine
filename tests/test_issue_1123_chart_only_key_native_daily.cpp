@@ -1,4 +1,5 @@
-// Derived, not measured. A legacy chart-only declaration does not change the requested seed.
+// Derived, not measured. A weekly request seeds with three weekly closes, from native daily bars
+// and from the chart alone.
 #include <pineforge/na.hpp>
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -53,7 +54,7 @@ bool expect(const char* row, const char* field, double got, double wanted) {
     return false;
 }
 
-bool check(const char* row, bool native, bool key) {
+bool check(const char* row, bool native) {
     std::vector<Bar> chart, daily;
     // Start the native history one day earlier. The fourth Monday closes the third week.
     for (int i = -1; i <= days; ++i) {
@@ -68,7 +69,6 @@ bool check(const char* row, bool native, bool key) {
     WeeklyEma host;
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session("24x7");
-    if (key) host.set_syminfo_metadata("security_chart_only_range", 1.0);
     if (native && !expect(row, "feed installed", host.set_native_security_feed(
             "1D", daily.data(), static_cast<int>(daily.size())), true)) return false;
     host.run(chart.data(), static_cast<int>(chart.size()), "D", "D");
@@ -96,8 +96,7 @@ bool check(const char* row, bool native, bool key) {
 }  // namespace
 
 int main() {
-    bool ok = check("native without key", true, false);
-    ok &= check("native with key", true, true);
-    ok &= check("chart with key", false, true);
+    bool ok = check("native", true);
+    ok &= check("chart", false);
     return ok ? 0 : 1;
 }

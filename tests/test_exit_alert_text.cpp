@@ -1,7 +1,6 @@
-// An exit remembers what each of its orders was last made with: price, units,
-// comment and alert text (docs/order-machine.md, rule 11). Called again with
-// the same terms, an order keeps the units that its group left it. With another
-// alert text it is a new order with all its units, at the back of the queue.
+// A grouped exit remembers each order's price, units, comment and alert text.
+// Called again with the same terms, it keeps the units its group left it.
+// A change of text restores the units and puts the enlarged order at the back.
 //
 // Prices and texts are made up; the tick and the unit step are 1. Prices are
 // written for a long position. A short one mirrors them at 100.
@@ -64,6 +63,7 @@ struct Host final : source::PineStrategyHost {
     const bool buy;
     const Script script;
     std::string fill_comments;
+    int alerts_made = 0;
 
     Host(bool long_side, Script calls) : buy(long_side), script(std::move(calls)) {
         attach_pine_execution_adapter();
@@ -83,14 +83,15 @@ struct Host final : source::PineStrategyHost {
 
     void open(double units) { strategy_entry("L", buy, none, none, units); }
 
-    void send(const Exit& x) {
-        strategy_exit_with_leg_comments(x.id, "L", at(x.limit), at(x.stop), none, x.offset, at(x.start),
+    void send(const Exit& x, const char* from = "L") {
+        strategy_exit_with_leg_comments(x.id, from, at(x.limit), at(x.stop), none, x.offset, at(x.start),
                                         x.percent, x.comment, x.units, x.group, none, none,
-                                        std::nullopt, x.comment_loss, std::nullopt
-#ifdef PINEFORGE_HAS_EXIT_ALERT_TEXTS_V1
-                                        , x.alert_message, x.alert_profit, x.alert_loss, x.alert_trailing
-#endif
-        );
+                                        std::nullopt, x.comment_loss, std::nullopt,
+                                        [&]() -> source::ExitAlertTexts {
+                                            ++alerts_made;
+                                            return {x.alert_message, x.alert_profit,
+                                                    x.alert_loss, x.alert_trailing};
+                                        });
     }
 
     // One bar for each price: it opens at the last one and closes at this one.
@@ -145,6 +146,33 @@ std::string second_call(const std::string& row, bool buy, const Exit& x, const E
 }
 
 std::string side(bool buy) { return buy ? "long, " : "short, "; }
+
+void when_text_is_made() {
+    Host host(true, [](Host& h, int bar) {
+        const auto row = "bar " + std::to_string(bar) + ", ";
+        const auto check = [&](const char* name, const Exit& x, const char* from, int calls) {
+            const int before = h.alerts_made;
+            h.send(x, from);
+            expect(row + name, "maker calls", h.alerts_made - before, calls);
+        };
+        // Flat for two bars, a waiting entry at the third close, then an open lot.
+        if (bar == 2) h.open(10);
+        expect(row + "position", "units", h.live_position_size(), bar > 2 ? 10 : 0);
+        auto x = named("X", 2);
+        x.limit = 110;
+        x.stop = 90;
+        check("no such entry", x, "missing", 0);
+        check("group", x, "L", bar >= 2 ? 1 : 0);
+        check("same call again", x, "L", bar >= 2 ? 1 : 0);
+        x.group.clear();
+        x.id = "Y";
+        check("no group", x, "L", 0);
+    });
+    host.play({100, 100, 100, 100, 100, 100});
+    // Two calls at the waiting entry and two at each of three open bars.
+    expect("one waiting and three open", "maker calls", host.alerts_made, 2 + 3 * 2);
+    expect("out of reach", "sales are", host.sales("out of reach"), "");
+}
 
 // Recorded on TradingView, each row in 75 of 75 cycles. Its last row there,
 // disable_alert, reaches no engine call, so it is the first row here.
@@ -324,6 +352,64 @@ void beside_a_rival_uncut(bool buy) {
     expect(side(buy) + "beside a rival, no cut", "the turns are", sales(true), ids);
 }
 
+// X is first at 110, just ahead of R. Only joining or leaving a group
+// puts X behind R. Both orders have room for their full quantities.
+void group_and_queue_place(bool buy) {
+    const auto sales = [&](const std::string& row, bool before, bool after, bool changes) {
+        Host host(buy, [&](Host& h, int bar) {
+            if (bar == 0) h.open(20);
+            if (bar < 1 || bar > 3) return;
+            auto x = named("X", 6);
+            x.limit = 110;
+            const bool grouped = bar == 1 ? before : after;
+            if (!grouped) x.group.clear();
+            x.alert_message = "bar " + std::to_string(changes ? bar : 1);
+            h.send(x);
+            if (bar == 1) {
+                auto rival = named("R", 5);
+                rival.limit = 110;
+                rival.group.clear();
+                h.send(rival);
+            }
+        });
+        host.play({100, 100, 101, 102, 110, 110});
+        expect(row, "maker calls", host.alerts_made, (before ? 1 : 0) + (after ? 2 : 0));
+        return host.sales(row);
+    };
+    for (const bool changes : {false, true}) {
+        const auto row = side(buy) + (changes ? "different texts, " : "equal texts, ");
+        for (const bool join : {true, false}) {
+            const auto name = row + (join ? "join a group" : "leave a group");
+            expect(name, "sales are", sales(name, !join, join, changes),
+                   "R 5 at 110 note, X 6 at 110 note");
+        }
+    }
+    const auto row = side(buy) + "no group";
+    const auto fixed = sales(row, false, false, false);
+    expect(row, "sales with one text", fixed, "X 6 at 110 note, R 5 at 110 note");
+    expect(row, "sales with a new text each bar", sales(row, false, false, true), fixed);
+}
+
+// Generated calls with only the three leg comments can omit the maker.
+void without_a_maker() {
+    const auto sales = [](bool leg_comments) {
+        Host host(true, [&](Host& h, int bar) {
+            if (bar == 0) h.open(10);
+            if (bar != 1) return;
+            if (leg_comments)
+                h.strategy_exit_with_leg_comments("Y", "L", 106, 94, none, none, none, 100,
+                    "note", none, "pair", none, none, std::nullopt, std::nullopt, std::nullopt);
+            else
+                h.strategy_exit("Y", "L", 106, 94, none, none, none, 100, "note", none, "pair");
+        });
+        host.play({100, 100, 94, 94});
+        return host.sales("without a maker");
+    };
+    const auto plain = sales(false);
+    expect("plain exit", "the stop sells the whole lot", plain, "Y 10 at 94 note");
+    expect("without a maker", "sales are", sales(true), plain);
+}
+
 // An exit that is sent with its entry waits for that fill. Its orders then show
 // the comment, as those of any other exit do.
 void sent_with_the_entry(bool buy) {
@@ -394,33 +480,41 @@ void state_tells_the_texts_apart() {
     expect(row, "no text gives another state:", waiting_state("") != first, true);            // red before
 }
 
-// An alert text goes through the check of a comment.
+// Only a text that is made goes through the check of a comment.
 void text_that_is_not_utf8() {
     for (Text text : {&Exit::alert_message, &Exit::alert_profit, &Exit::alert_loss, &Exit::alert_trailing}) {
-        Host host(true, [&](Host& h, int bar) {
-            if (bar == 0) h.open(10);
-            if (bar != 1) return;
-            auto y = named("Y");
-            y.stop = 94;
-            y.*text = "\xff";
-            h.send(y);
-        });
-        host.play({100, 100, 100});
-        // red before: no failure, because the call lost the text
-        expect("a text that is not UTF-8", "the failure is",
-               std::string(run_failure_code_of(host)) + ' ' + run_failure_args_of(host),
-               R"(strategy_value_invalid {"field":"exit.comment","reason":"invalid_unicode"})");
+        for (const bool grouped : {true, false}) {
+            Host host(true, [&](Host& h, int bar) {
+                if (bar == 0) h.open(10);
+                if (bar != 1) return;
+                auto y = named("Y");
+                if (!grouped) y.group.clear();
+                y.stop = 94;
+                y.*text = "\xff";
+                h.send(y);
+            });
+            host.play({100, 100, 94, 94});
+            if (grouped)
+                expect("a text that is not UTF-8", "the failure is",
+                       std::string(run_failure_code_of(host)) + ' ' + run_failure_args_of(host),
+                       R"(strategy_value_invalid {"field":"exit.comment","reason":"invalid_unicode"})");
+            else
+                expect("no text to check", "the stop still fills", host.sales("no group"), "Y 10 at 94 note");
+        }
     }
 }
 } // namespace
 
 int main() {
+    when_text_is_made();
+    without_a_maker();
     for (const bool buy : {true, false}) {
         recorded_table(buy);
         text_of_a_leg(buy);
         text_of_the_other_leg(buy);
         beside_rivals(buy);
         beside_a_rival_uncut(buy);
+        group_and_queue_place(buy);
         sent_with_the_entry(buy);
     }
     another_text_on_every_bar();

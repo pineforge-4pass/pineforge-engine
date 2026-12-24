@@ -289,14 +289,16 @@ void short_gap_rows() {
     pf::source::SeriesPercentileNearestRank sn;
     pf::ta::Correlation corr(3);
     pf::source::SeriesCorrelation sc;
-    // TradingView selects the first rank for a missing percentage.
+    // The native window selects the first rank for a missing percentage.
+    // expectation corrected: 2 -> na, because the Pine call has no
+    // percentile to select when its percentage is missing.
     // With a constant first source the correlation denominator is zero.
     bar = 0;
     for (double x : {2.0, 8.0, 5.0}) {
         const double first = bar < 2 ? gap : 2;
         const double flat = bar < 2 ? gap : 0;
         check_gap_call("missing percentage", bar, 3, first, 0, rank, x, gap);
-        check_gap_call("series missing percentage", bar, 3, first, 0, sn, x, 3, gap);
+        check_gap_call("series missing percentage", bar, 3, gap, 0, sn, x, 3, gap);
         check_gap_call("flat correlation", bar, 3, flat, 0, corr, 2, x);
         check_gap_call("series flat correlation", bar, 3, flat, 0, sc, 2, x, 3);
         ++bar;
@@ -362,14 +364,18 @@ double variance_model(const std::vector<Row>& seen, std::size_t length, bool bia
     return denominator > 0.0 ? squares / denominator : missing();
 }
 
-// ta.dev: the mean absolute deviation of the last `length` non-na sources.
+// ta.dev: the mean of the last `length` non-na sources, and the mean distance
+// from it over the last `length` bars, na while one of these has no source.
+// expectation corrected: the distances of the last `length` non-na sources ->
+// of the last `length` bars (measured on TradingView with owned scripts,
+// 2026-12-22).
 double dev_model(const std::vector<Row>& seen, std::size_t length) {
-    if (is_missing(seen.back().a)) return missing();
     const std::vector<double> window = last_valid(seen, length);
     if (window.empty()) return missing();
     const double mean = mean_of(window);
     double deviation = 0.0;
-    for (double value : window) deviation += std::fabs(value - mean);
+    for (std::size_t i = seen.size() - length; i != seen.size(); ++i)
+        deviation += std::fabs(seen[i].a - mean);
     return deviation / static_cast<double>(length);
 }
 
@@ -418,7 +424,8 @@ double percentrank_model(const std::vector<Row>& seen, std::size_t length) {
     for (std::size_t i = seen.size() - 1 - length; i != seen.size() - 1; ++i) {
         if (seen[i].a <= current) ++count;
     }
-    return static_cast<double>(count) / static_cast<double>(length) * 100.0;
+    // expectation corrected: count / length * 100 -> 100 * count / length (recorded on TradingView).
+    return 100.0 * count / static_cast<double>(length);
 }
 
 // ta.percentile_linear_interpolation over the last `length` calls, ranked in
@@ -902,7 +909,7 @@ void range_gap_rows() {
     struct Bar { double source; int length; double range; };
     const auto fixed = [](std::initializer_list<Bar> bars) {
         const int length = bars.begin()->length;
-        pf::ta::Range range(length, pf::ta::ExtremeWindow::CallWindow);
+        pf::ta::Range range(length);
         int i = 0;
         for (const auto& bar : bars) {
             require_same("ta.range", "fixed present samples", i++, length,
@@ -970,11 +977,10 @@ void extreme_gap_rows() {
     struct Answers { double high, low, hb, lb; };
     const auto fixed = [](std::initializer_list<ExtremeBar> bars) {
         const int n = bars.begin()->length;
-        const auto policy = pf::ta::ExtremeWindow::CallWindow;
-        pf::ta::Highest high(n, policy);
-        pf::ta::Lowest low(n, policy);
-        pf::ta::HighestBars hb(n, policy);
-        pf::ta::LowestBars lb(n, policy);
+        pf::ta::Highest high(n);
+        pf::ta::Lowest low(n);
+        pf::ta::HighestBars hb(n);
+        pf::ta::LowestBars lb(n);
         check_extreme_bars(bars, [&](const ExtremeBar& b) {
             return Answers{high.compute(b.source), low.compute(-b.source),
                            hb.compute(b.source), lb.compute(-b.source)};

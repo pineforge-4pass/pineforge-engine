@@ -135,6 +135,7 @@
 #include <cmath>
 #if defined(PINEFORGE_D2D_PUBLICATION_DUMP)
 #include <cstdarg>
+#include <cstdlib>
 #endif
 #include <cstdint>
 #include <cstdio>
@@ -787,14 +788,21 @@ struct Digest {
         }
     }
     template <class V> void vh(V x) { bytes_hash_only(&x, sizeof x); }
+    // The whole line, however long the names in it are.
     void line(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
-        char buf[1024];
         va_list ap;
         va_start(ap, fmt);
-        std::vsnprintf(buf, sizeof buf, fmt, ap);
+        va_list again;
+        va_copy(again, ap);
+        const int written = std::vsnprintf(nullptr, 0, fmt, ap);
         va_end(ap);
-        dump += buf;
-        dump += '\n';
+        if (written < 0) std::abort();
+        const std::size_t length = static_cast<std::size_t>(written);
+        const std::size_t start = dump.size();
+        dump.resize(start + length + 1);
+        std::vsnprintf(&dump[start], length + 1, fmt, again);
+        va_end(again);
+        dump.back() = '\n';
     }
 #endif
     void s(const std::string& text) {

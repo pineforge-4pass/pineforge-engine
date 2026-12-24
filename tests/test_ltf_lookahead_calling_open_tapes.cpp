@@ -430,7 +430,7 @@ void test_aggregated_buckets_under_the_break_stamp() {
     FiveMinuteProbe probe;
     const auto handle = static_cast<pf_strategy_t>(&probe);
     strategy_set_syminfo_timezone(handle, "America/New_York");
-    strategy_set_syminfo_session(handle, "1800-1700");
+    strategy_set_syminfo_session(handle, "1700-1700");
     CHECK(strategy_set_aux_security_feed(
               handle, reinterpret_cast<const pf_bar_t*>(aux.data()),
               static_cast<int>(aux.size()), "1") == 0);

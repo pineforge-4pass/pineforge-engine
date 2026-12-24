@@ -231,7 +231,8 @@ class TapeRegistration(unittest.TestCase):
             'test_series_origin_tailh_tape': [tail + name for name in
                                               ('tv_trades.csv', 'bounds.csv', 'bars.csv')],
         }
-        declared_inputs((REPO / 'tests/CMakeLists.txt', registration.REMOVED_PATHS))
+        declared_inputs((REPO / 'tests/CMakeLists.txt', REPO / 'tests/lanes.d',
+                         registration.REMOVED_PATHS))
         promised = registration.removed_files()
         with tempfile.TemporaryDirectory() as temporary, \
                 mock.patch.object(registration.TOOLS, 'cmake', 'cmake'), \

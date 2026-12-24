@@ -58,7 +58,7 @@ Transpiler dispatcher misses identifier → emits literal `0` / `false` / namesp
 | 8 | `footprint.*` (9 fns + 1 type) | ❓ Unknown | **[RESOLVED 2026-05-29, PR codegen#12]** Rejected via `UNSUPPORTED_NAMESPACES`. | C (CI-A8) |
 | 9 | `volume_row.*` (8 fns + 1 type) | ❓ Unknown | **[RESOLVED 2026-05-29, PR codegen#12]** Rejected via `UNSUPPORTED_NAMESPACES`. | D (CD-4) |
 | 10 | `timeframe.from_seconds()` | 🔧 Transpiler | **[RESOLVED 2026-05-29, PR codegen#12]** Added to `NOT_YET_FUNC`; `visit_call.py:809` fallthrough now raises `ValueError` defensively. | D (CD-3) |
-| 11 | `syminfo.prefix()` / `syminfo.ticker()` fn forms | ✅ Runtime | **[RESOLVED]** Plumbed in signatures, analyzer, and visit_call to use `_pf_derive_prefix` / `syminfo_.ticker`. | D (CD-2) |
+| 11 | `syminfo.prefix()` / `syminfo.ticker()` fn forms | ✅ Runtime | **[RESOLVED]** Plumbed in signatures, analyzer, and visit_call to use `_pf_derive_prefix` / `_pf_derive_ticker`. | D (CD-2) |
 | 12 | `max_bars_back()` | 🔧 Transpiler | ❌ hard-reject (`NOT_YET_FUNC`) | D (CD-1) |
 | 36 | `chart.left_visible_bar_time` / `chart.right_visible_bar_time` | ❌ Unsupported | **[RESOLVED 2026-05-29, PR codegen#12]** Rejected via `UNSUPPORTED_MEMBERS`. `visit_expr.py:340` fallthrough now raises `ValueError`. | F2 |
 | 37 | `dividends.*` / `earnings.*` (12 vars) | ❌ Unsupported (Pine: returns na) | **[RESOLVED 2026-05-29, PR codegen#12]** Rejected via `UNSUPPORTED_NAMESPACE_VARS` (`dividends`, `earnings`). | F3 |

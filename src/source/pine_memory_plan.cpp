@@ -65,6 +65,13 @@ constexpr std::size_t kSessionChars = 64;
 // The longest name of a time zone.
 constexpr std::size_t kZoneChars = 32;
 
+// A list that orders share: one block for its counters and itself, one for its
+// rows, and two words that the allocator adds to each.
+template<class T>
+constexpr std::uint64_t shared_list(std::uint64_t rows) noexcept {
+    return plus(sizeof(std::vector<T>) + 6 * sizeof(void*), times(rows, sizeof(T)));
+}
+
 using Version = std::uint32_t (*)();
 using Receipt = int (*)(pf_strategy_t, char*, std::size_t, std::size_t*, char*, std::size_t);
 
@@ -275,7 +282,8 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
     if (!literal_ids && limit > made) parts.open |= OpenPlace::orders;
     const auto waiting = plus(1, literal_ids
         ? std::min(limit, plus(sites.entries, sites.orders, sites.closes)) : made);
-    parts.order = plus(times(growing_slots(waiting), sizeof(order_machine::Order)),
+    // With each order go its places in the table that finds the orders of a name.
+    parts.order = plus(times(growing_slots(waiting), sizeof(order_machine::Order) + 3 * sizeof(std::size_t)),
                        times(times(waiting, 4), label));
 
     // Pyramiding is checked when an entry is placed, so a full position can
@@ -299,6 +307,8 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
     }
     parts.cuts = plus(exits, 1);
     const auto lots = parts.lots, terms = plus(exits, parts.made_exits, 1);
+    const auto standing = plus(times(lots, exits), parts.made_exits);
+    const auto legs = shared_list<order_machine::Leg>(6);
     parts.position = plus(
         times(growing_slots(lots), sizeof(order_machine::Lot) + sizeof(order_machine::Account::Lot)
                                    + sizeof(OrderLink::Run::ListedLot)),
@@ -307,8 +317,19 @@ void PineMemoryPlan::positions_and_orders(const PineStrategyHost& host, const Me
         times(plus(lots, 1), times(exits, 2 * sizeof(order_machine::Exit))),
         times(growing_slots(parts.made_exits), sizeof(order_machine::Exit)),
         times(growing_slots(terms), sizeof(order_machine::Cover)),
-        // The id of a lot, and four texts with each exit and its terms.
-        times(label, plus(lots, times(4, plus(times(lots, exits), parts.made_exits, terms)))));
+        // A table finds the rows of a name. It has at most four places a row, for a
+        // moment the old table beside it, and the next row of each.
+        times(plus(growing_slots(lots), growing_slots(terms)), 3 * sizeof(std::size_t)),
+        // What a fill has ended is listed until the labels have gone too.
+        times(growing_slots(standing), 2 * sizeof(order_machine::Ticket)),
+        times(growing_slots(terms), sizeof(order_machine::Ticket) + sizeof(order_machine::Scope)),
+        // An exit has room for its prices and for two legs. More legs are a list,
+        // that of its terms or of older ones. One call at a time has both the
+        // old and the new list.
+        times(plus(standing, terms, 1), legs),
+        // The id of a lot, four texts with each exit and its terms, and the scope of
+        // a call that has ended.
+        times(label, plus(lots, times(4, plus(standing, terms)), terms)));
 }
 
 void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
@@ -347,22 +368,39 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
                     heap_bytes(facts.session_holidays));
         for (const auto& correction : facts.session_corrections)
             feed = plus(feed, heap_bytes(correction.second));
-        if (facts.trading_hours) feed = plus(feed, heap_bytes(*facts.trading_hours));
+        for (const auto& [name, text] : facts.others)
+            feed = plus(feed, node_bytes<decltype(facts.others)>, heap_bytes(name), heap_bytes(text));
         if (facts.calendar)
             feed = plus(feed, node_bytes<Facts>, times(facts.calendar->size(), day));
-        feed = plus(feed, times(openings(facts, facts.trading_hours.value_or(facts.session)), day));
+        feed = plus(feed, times(openings(facts, facts.session), day));
     }
+    for (const auto& [name, text] : host.chart_texts_)
+        feed = plus(feed, node_bytes<decltype(host.chart_texts_)>, heap_bytes(name), heap_bytes(text));
     const auto days = std::max<std::uint64_t>(host.symbol_calendar_.size(),
         static_cast<std::uint64_t>(std::max<long long>(0, host.symbol_calendar_days_)));
     feed = plus(feed, times(plus(days, openings(host.syminfo_, host.syminfo_.session)), day));
     for (const auto* field : {host.symbol_calendar_opens_.get(), host.symbol_calendar_closes_.get()})
         if (field) feed = plus(feed, sizeof(*field), field->resident_bytes());
 
+    // The pairs of currencies. One of them can be the account's rate: the run
+    // then holds five more copies, as many as of a series without names.
+    std::uint64_t rates = 0;
+    feed = plus(feed, heap_bytes(host.currency_pairs_));
+    for (const auto& pair : host.currency_pairs_) {
+        feed = plus(feed, heap_bytes(pair.from), heap_bytes(pair.to),
+                    heap_bytes(pair.rates.effective_from_ms),
+                    heap_bytes(pair.rates.account_per_quote));
+        rates = std::max<std::uint64_t>(rates, pair.rates.effective_from_ms.size());
+    }
+    feed = plus(feed, times(times(rates, 5), sizeof(std::int64_t) + sizeof(double)));
+
     // Recorded series lie on disk behind their windows.
     if (host.series_accounting_) feed = plus(feed, host.recorded_series_resident_bytes());
     const auto window = consumer.cache_policy_config().recorded_series_pages.capacity_bytes;
     for (const auto& series : host.recorded_series_)
         feed = plus(feed, series.second.cache_capacity_override.value_or(window));
+    // The chart's own bars are a copy in memory.
+    feed = plus(feed, heap_bytes(host.chart_bars_.copied()));
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     // A finer feed is lent or copied. The first one has two columns behind windows
     // beside it: its first and last bar of each chart row.
@@ -377,11 +415,15 @@ void PineMemoryPlan::feeds(const PineStrategyHost& host, MemoryParts& parts) {
 
 void PineMemoryPlan::requests(const PineStrategyHost& host, const MemoryRun& run,
                               MemoryParts& parts) {
-    // Only a chart that calculates on its own input rows reads ahead.
+    // Only a chart with rows of its own reads ahead: the run's input, or, where a
+    // second feed stands beside a finer input, the chart's own bars.
     const auto input = internal::native_feed_period(run.input_tf);
     const auto script = internal::native_feed_period(run.script_tf);
-    if (!host.historical_security_lookahead_projection_ || !run.bars
-        || (input && script && input != script)) return;
+    if (input && script && input != script) {
+        if (!host.scheduler_uses_aux_security_feed()) return;
+        parts.chart_rows = host.chart_bars_.size();
+    }
+    if (!run.bars) return;
     const auto document = stated(host, "strategy_capabilities",
         PF_LINKED(detail::strategy_capabilities_api_version), PF_LINKED(detail::strategy_capabilities_receipt));
     const auto* sites = child(document ? &*document : nullptr, "requests");

@@ -34,6 +34,7 @@ from pathlib import Path
 from unittest import mock
 
 import run_strategy as rs
+from program_route import FACT_KEYS
 from run_strategy import (
     REQUESTS_ROOT_ENV,
     RequestsManifestError,
@@ -216,7 +217,9 @@ class LoadRequests(unittest.TestCase):
             self.assertEqual(facts["SYN:DXY"]["type"], "index")
             self.assertEqual(facts["SYN:DXY"]["mintick"], "0.001")
             self.assertEqual(facts["SYN:DXY"]["valid"], "true")
-            self.assertNotIn("trading_hours", facts["SYN:DXY"])
+            # The manifest's "session" is the kind. This one names no hours.
+            self.assertEqual(facts["SYN:DXY"]["session_kind"], "regular")
+            self.assertNotIn("session", facts["SYN:DXY"])
             self.assertEqual(facts["SYN:GONE"], {"valid": "false"})
             provenance = probe_requests_provenance(requests)
             self.assertEqual(provenance["feeds"][0]["sha256"], _sha(FEED_CSV))
@@ -410,9 +413,9 @@ class InstallRequests(unittest.TestCase):
             fake = _FakeLibrary()
             _strategy(fake).run(_chart(root), probe_requests=requests)
             facts = [e[1:] for e in fake.events if e[0] == "facts"]
-            self.assertIn(("SYN:DXY", "session", "regular"), facts)
-            self.assertEqual([f for f in facts if f[1] == "trading_hours"],
-                             [("SYN:DXY", "trading_hours", "1700-1600")])
+            self.assertIn(("SYN:DXY", "session_kind", "regular"), facts)
+            self.assertEqual([f for f in facts if f[1] == "session"],
+                             [("SYN:DXY", "session", "1700-1600")])
 
     def test_the_hours_of_both_session_words_reach_the_chart_and_the_request(self) -> None:
         # Four early closes make each text longer than any other fact.
@@ -430,6 +433,16 @@ class InstallRequests(unittest.TestCase):
         self.assertEqual([f for f in self._installed_facts(doc) if f[1].endswith("_hours")],
                          [("SYN:DXY", "regular_hours", regular),
                           ("SYN:DXY", "extended_hours", extended)])
+
+    def test_the_program_is_handed_every_fact_a_request_can_hold(self) -> None:
+        doc = _manifest()
+        doc["symbols"]["SYN:DXY"]["facts"].update(
+            tradingHours="1700-1600", regularHours="0930-1600", extendedHours="0400-2000",
+            pointvalue=7)
+        installed = {field for _, field, _ in self._installed_facts(doc)}
+        # A pinned calendar adds the symbol's days (test_run_strategy_request_calendars).
+        installed.add("session_calendar")
+        self.assertEqual(sorted(installed - set(FACT_KEYS)), [])
 
     def test_missing_path_setter_keeps_the_default(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -500,7 +513,6 @@ def _run_main(strategy_dir: Path, feed: Path, env: dict, *extra: str) -> tuple[i
             mock.patch.object(rs, "find_strategy_lib",
                               lambda d, so_name="strategy.so": d / so_name), \
             mock.patch.object(rs, "Strategy", _FakeStrategy), \
-            mock.patch.object(rs, "REFERENCE_OHLCV", feed), \
             mock.patch.object(sys, "argv", argv), \
             mock.patch.dict(rs.os.environ, env, clear=False), \
             contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):

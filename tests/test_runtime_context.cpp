@@ -301,6 +301,61 @@ void nested_discovery_keeps_references_and_keys_separate() {
     CHECK(service.usage().contexts == 2);
 }
 
+// An expression outside the service asks as a context does: each one has its own
+// copy of the same request. Only one that reads ahead gets rows not accepted yet.
+// Each time such an expression asks, one event without a row follows its rows.
+struct Asked final : RuntimeContextEvaluator {
+    double total = 0;
+    std::vector<std::uint64_t> without_row;  // the index of each such event
+    void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent& event) override {
+        CHECK(event.frontier == event.index + (event.has_row ? 1 : 0));
+        if (event.has_row) total += event.bar.close;
+        else without_row.push_back(event.index);
+    }
+    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+};
+void outside_callers_keep_their_requests_apart() {
+    RuntimeContextService service;
+    std::array<Bar, 9> bars;
+    for (std::size_t i = 0; i < bars.size(); ++i) bars[i] = bar(i);
+    RuntimeBatchLease lease(bars.data(), bars.size());
+    service.bind_batch(lease);
+    service.accept_batch(4);
+    const auto ask = [&](std::uint64_t frontier) {
+        const auto h = service.get_or_create({31, "same request", service.active_context()},
+                                             [] { return std::make_unique<Asked>(); });
+        service.advance(h, frontier);
+        return h;
+    };
+    const auto got = [&](RuntimeContextHandle h, double total, const std::vector<std::uint64_t>& without_row) {
+        const auto& asked = dynamic_cast<Asked&>(service.published(h));
+        return asked.total == total && asked.without_row == without_row;
+    };
+    const auto alone = ask(4);
+    RuntimeContextHandle first, second;
+    {
+        RuntimeCallerScope caller(service, 1, false);
+        first = ask(2);
+        CHECK(service.callback_frontier() == 4);
+        CHECK(service.row(3) && service.row(3)->close == 4 && !service.row(4));
+        CHECK(throws<std::out_of_range>([&] { service.advance(first, 5); }));
+        {
+            RuntimeCallerScope ahead(service, 2, true);
+            CHECK(service.callback_frontier() == 9 && service.accepted_frontier() == 4);
+            CHECK(service.frontier_before(480000) == 8);
+            CHECK(service.row(8) && service.row(8)->close == 9 && !service.row(9));
+            second = ask(9);
+        }
+        CHECK(service.callback_frontier() == 4);
+        CHECK(ask(3) == first);  // the caller before is back, with what it had
+    }
+    CHECK(service.callback_frontier() == 4);
+    CHECK(ask(4) == alone);
+    CHECK(alone != first && alone != second && first != second);
+    CHECK(got(alone, 10, {}) && got(first, 6, {2, 3}) && got(second, 45, {9}));
+    CHECK(throws<std::invalid_argument>([&] { RuntimeCallerScope none(service, 0, false); }));
+}
+
 void seed_live(RuntimeContextService& service, std::size_t n,
                std::optional<std::uint64_t> budget, std::size_t resident = 0) {
     service.configure({resident, budget});
@@ -2505,6 +2560,7 @@ int main(int argc, char** argv) {
         batch_storage_is_independent_of_caller_history_size();
         factory_cycles_do_not_publish_a_partial_context();
         nested_discovery_keeps_references_and_keys_separate();
+        outside_callers_keep_their_requests_apart();
         exact_budget_and_default_none();
         service_copy_keeps_the_policy_and_drops_the_run();
         spill_and_fixed_resident_bookkeeping();

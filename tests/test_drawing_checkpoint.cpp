@@ -34,18 +34,19 @@
 //                 refusal partway through copying a block's records.
 //
 // Under AddressSanitizer (whose fake stack makes every call dear) the random
-// rows run an eighth of their steps, the two long ones a thirty-second, and
-// the cost row a third of its bars; the 40,000-record row still takes the
-// arena past three block levels.
+// rows run an eighth of their steps and the cost row a third of its bars; the
+// 40,000-record row still gives the index of the arena's file four levels.
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 
+#include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/drawing.hpp>
 
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -65,7 +66,6 @@ constexpr int kSanitized = 0;
 constexpr int kSanitized = 0;
 #endif
 constexpr int kStepDivisor = kSanitized ? 8 : 1;
-constexpr int kDeepDivisor = kSanitized ? 32 : 1;
 constexpr int kCostDivisor = kSanitized ? 3 : 1;
 
 static int g_pass = 0;
@@ -663,13 +663,14 @@ struct Differential {
     }
 };
 
+// Returns how many drawings the file of the live arena holds in the end.
 template <class Rec>
-void run_differential(const char* kind, int cap, std::uint64_t seed, int steps, int full_every,
-                      int ckpt_percent = 30, int burst = 1, int divisor = kStepDivisor) {
+std::size_t run_differential(const char* kind, int cap, std::uint64_t seed, int steps,
+                             int full_every, int ckpt_percent = 30, int burst = 1) {
     Differential<Rec> d(cap, ckpt_percent, burst);
     Rng r{seed};
-    steps /= divisor;
-    full_every = full_every / divisor > 0 ? full_every / divisor : 1;
+    steps /= kStepDivisor;
+    full_every = full_every / kStepDivisor > 0 ? full_every / kStepDivisor : 1;
     for (int i = 0; i < steps; ++i) {
         d.step(r);
         if ((i + 1) % full_every == 0 && !d.all_same()) {
@@ -685,6 +686,7 @@ void run_differential(const char* kind, int cap, std::uint64_t seed, int steps, 
                 kind, cap, steps, d.live.size(), d.full_checks, d.slot_checks, d.disagreements);
     CHECK(d.disagreements == 0);
     CHECK(final_same);
+    return d.live.spilled_records();
 }
 
 void test_random_differential() {
@@ -701,12 +703,23 @@ void test_random_differential() {
     run_differential<LinefillRec>("LinefillRec", 50, 42, 20000, 251);
 }
 
-// Long runs whose arenas grow past three block levels (32 * 32 * 32 records),
-// checkpointed and rolled back throughout (past two under AddressSanitizer).
+// Longer runs, checkpointed and rolled back throughout, whose arenas pass 4,096
+// drawings: there the index of an arena's file gets its fourth level, and the
+// next one comes only at 65,536. Under AddressSanitizer they pass 256, where it
+// gets its third.
 void test_random_differential_deep() {
     std::printf("test_random_differential_deep\n");
-    run_differential<LineRec>("LineRec", 100, 51, 60000, 6007, 4, 12, kDeepDivisor);
-    run_differential<LabelRec>("LabelRec", 500, 52, 50000, 5003, 4, 12, kDeepDivisor);
+    constexpr std::size_t level = kSanitized ? 256 : 4096;
+    CHECK(run_differential<LineRec>("LineRec", 100, 51, 15000, 1501, 4, 12) > level);
+    CHECK(run_differential<LabelRec>("LabelRec", 500, 52, 12500, 1251, 4, 12) > level);
+}
+
+// The same on plain files: checkpoints that share one, and writes after them.
+// Only a short run, because there every read is a system call.
+void test_random_differential_on_disk() {
+    std::printf("test_random_differential_on_disk\n");
+    CHECK(run_differential<LineRec>("LineRec", 3, 61, 2000, 97) > 0);
+    CHECK(run_differential<LabelRec>("LabelRec", 5, 62, 2000, 97) > 0);
 }
 
 // ---- 2. the scheduler's sequence --------------------------------------------
@@ -1197,10 +1210,19 @@ void test_checkpoint_cost_is_linear() {
 }  // namespace
 
 int main() {
-    test_random_differential();
-    test_random_differential_deep();
-    test_scheduler_sequence();
-    test_deep_trie_writes_after_checkpoint();
+    {
+        // An arena made with a count soon keeps its drawings in a file, and
+        // these rows read every one of them many times. So the files lie where
+        // a run of the engine has them, in its page pool. In the rows after
+        // these, a file is a plain one on the disk.
+        const detail::ScratchRun::Scope run(
+            std::make_shared<detail::ScratchRun>(CacheDefaults::default_history_bytes));
+        test_random_differential();
+        test_random_differential_deep();
+        test_scheduler_sequence();
+        test_deep_trie_writes_after_checkpoint();
+    }
+    test_random_differential_on_disk();
     test_moved_from_arena();
     test_unchanged_checkpoint_copies_nothing();
     test_checkpoint_cost_is_linear();

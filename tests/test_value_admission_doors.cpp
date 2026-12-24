@@ -88,6 +88,7 @@ const Row admitted[] = {
     {"close.comment", Door::Close, Arg::Comment, "close.comment", true},
     {"close_token.id", Door::CloseToken, Arg::Id, "close.id", true},
     {"close_token.comment", Door::CloseToken, Arg::Comment, "close.comment", true},
+    {"close_all.comment", Door::CloseAll, Arg::Comment, "close_all.comment", true},
     {"exit_cancel_bracket.exit_id", Door::BracketCancel, Arg::ExitId,
         "exit_cancel_bracket.exit_id", true},
     {"exit_cancel_bracket.from_entry", Door::BracketCancel, Arg::FromEntry,
@@ -205,7 +206,7 @@ public:
                 strategy_close(raw_.id, raw_.comment, raw_.qty, raw_.percent, false); break;
             case Door::CloseToken:
                 strategy_close(raw_.id, raw_.comment, raw_.qty, raw_.percent, false, 17); break;
-            case Door::CloseAll: strategy_close_all(); break;
+            case Door::CloseAll: strategy_close_all(raw_.comment); break;
             case Door::Exit:
                 // Give the text checks a waiting target below every low. Keep
                 // the empty-id call targetless (matched ids have their own test).
@@ -901,10 +902,11 @@ int main(int argc, char** argv) {
     CHECK(rows_run > 0);
     // Pin the full authored population as well as each individual row. The
     // order.comment row is 5 placements of 13 invalid and 4 valid texts: 85.
+    // expectation corrected: 1939 -> 2024, because close_all.comment adds as many.
     // entry.qty adds 5 placements of 17 quantity cases: 85.
     // One opening table, two trail paths, five comparisons per side and a competing exit.
     // Derived from the general path (no special case); no TradingView reading; internal: no visible output
-    if (only_row.empty()) CHECK(rows_run == 1939);
+    if (only_row.empty()) CHECK(rows_run == 2024);
     else CHECK(rows_run == 1);
     std::printf("%d rows, %d checks, %d failures\n", rows_run, checks, failures);
     return failures == 0 ? 0 : 1;

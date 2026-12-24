@@ -6,11 +6,9 @@ from __future__ import annotations
 import contextlib
 import csv
 import io
-import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -148,98 +146,32 @@ class _FakeStrategy:
 
 
 class CorpusMincontractTests(unittest.TestCase):
-    """A corpus names its market once; a strategy on other prices names its own contract."""
-
-    MARKET = {
-        "schema_version": "pineforge-corpus-market-v1",
-        "market": "SYN:A",
-        "price_files": ["data/minutes.csv"],
-        "mintick": 0.5,
-        "point_value": 1,
-        "qty_step": 0.25,
-    }
-
-    def run_one(self, market: dict | None = MARKET, *, group: str = "validation",
-                prices: str = "minutes.csv", named: bool = True,
-                **own) -> tuple[dict | None, list[str]]:
-        """The symbol's numbers that a run hands the engine, and what the run says of them.
-
-        ``named``: inputs.json names the price file; otherwise it is the default chart.
-        """
+    def test_corpus_declares_the_eth_perpetual_mincontract(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            corpus = Path(tmp).resolve() / "corpus"
-            strategy = corpus / group / "one"
-            strategy.mkdir(parents=True)
-            (corpus / "data").mkdir()
-            elsewhere = corpus.parent / "workspace"
-            elsewhere.mkdir()
-            for feed in (corpus / "data" / "minutes.csv", corpus / "data" / "others.csv",
-                         elsewhere / "quarters.csv"):
-                feed.write_text("timestamp,open,high,low,close,volume\n"
-                                "0,10,10,10,10,1\n900000,10,10,10,10,1\n", encoding="utf-8")
-            if market is not None:
-                (corpus / "market.json").write_text(json.dumps(market), encoding="utf-8")
-            inputs = {"runtime_overrides": own}
-            if named:
-                inputs["ohlcv_csv"] = f"{'../' * (group.count('/') + 2)}data/{prices}"
-            (strategy / "inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
-            said = io.StringIO()
+            d = Path(tmp)
+            feed = d / "ohlcv_ETH-USDT-USDT_15m.csv"
+            feed.write_text("timestamp,open,high,low,close,volume\n"
+                            "0,10,10,10,10,1\n900000,10,10,10,10,1\n",
+                            encoding="utf-8")
+            (d / "inputs.json").write_text("{}", encoding="utf-8")
+            argv = ["run_strategy.py", str(d), "--no-trim-output"]
             _FakeStrategy.calls.clear()
-            with mock.patch.object(run_strategy, "DEFAULT_OHLCV", elsewhere / "quarters.csv"), \
-                    mock.patch.object(run_strategy, "DERIVED_15M", elsewhere / "quarters.csv"), \
-                    mock.patch.object(run_strategy._derive_corpus_feeds, "SOURCE_1M",
-                                      corpus / "data" / "minutes.csv"), \
+            with mock.patch.object(run_strategy, "DEFAULT_OHLCV", feed), \
+                    mock.patch.object(run_strategy, "DERIVED_15M", feed), \
                     mock.patch.object(run_strategy, "ensure_derived", return_value=None), \
                     mock.patch.object(run_strategy, "find_strategy_lib",
-                                      return_value=strategy / "strategy.so"), \
+                                      return_value=d / "strategy.so"), \
                     mock.patch.object(run_strategy, "Strategy", _FakeStrategy), \
-                    mock.patch.dict(run_strategy.os.environ, {}, clear=True), \
-                    mock.patch.object(sys, "argv",
-                                      ["run_strategy.py", str(strategy), "--no-trim-output"]), \
-                    contextlib.redirect_stdout(io.StringIO()), \
-                    contextlib.redirect_stderr(said):
+                    mock.patch.dict(run_strategy.os.environ,
+                                    {"PINEFORGE_CORPUS_PARITY": "1"}, clear=True), \
+                    mock.patch.object(sys, "argv", argv), \
+                    contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(run_strategy.main(), 0)
             count = len(_FakeStrategy.calls)
-            self.assertEqual(count, 1, f"NOT COMPARED: engine calls: got {count}, expected 1")
-            return (_FakeStrategy.calls[0]["syminfo_metadata"],
-                    [line for line in said.getvalue().splitlines() if "mincontract" in line])
-
-    def test_a_strategy_on_the_markets_prices_takes_its_quantity_step(self) -> None:
-        for where in ({}, {"group": "special-validation/leverage"}):
-            with self.subTest(**where):
-                self.assertEqual(self.run_one(**where), ({"mincontract": 0.25}, []))
-
-    def test_a_feed_derived_from_the_markets_prices_is_the_markets_too(self) -> None:
-        self.assertEqual(self.run_one(named=False), ({"mincontract": 0.25}, []))
-        other = {**self.MARKET, "price_files": ["data/others.csv"]}
-        metadata, said = self.run_one(other, named=False)
-        self.assertIsNone(metadata)
-        self.assertIn("its prices quarters.csv aren't those of SYN:A", said[0])
-
-    def test_a_number_of_the_strategys_own_stays(self) -> None:
-        for own in ({"mincontract": 2}, {"qty_step": 2}):
-            with self.subTest(**own):
-                self.assertEqual(self.run_one(**own), (own, []))
-
-    def test_a_strategy_without_a_number_is_named(self) -> None:
-        for market, prices, reason in (
-                (self.MARKET, "others.csv", "its prices others.csv aren't those of SYN:A"),
-                (None, "minutes.csv", "the corpus has no market.json")):
-            with self.subTest(reason=reason):
-                self.assertEqual(self.run_one(market, prices=prices), (None, [
-                    f"note: validation/one names no mincontract, and {reason}; "
-                    "syminfo.mincontract is na"]))
-
-    def test_a_folder_outside_a_corpus_runs_as_before(self) -> None:
-        self.assertEqual(self.run_one(group="strategies"), (None, []))
-
-    def test_a_market_file_that_lacks_a_field_stops_the_run(self) -> None:
-        without_step = {key: value for key, value in self.MARKET.items() if key != "qty_step"}
-        for market in (without_step, {**self.MARKET, "qty_step": 0},
-                       {**self.MARKET, "schema_version": "another"}):
-            with self.subTest(market=market), self.assertRaises(SystemExit) as stop:
-                self.run_one(market)
-            self.assertIn("market.json is no market file", str(stop.exception))
+            self.assertEqual(count, 1,
+                             f"NOT COMPARED: engine calls: got {count}, expected 1")
+            self.assertEqual(_FakeStrategy.calls[0]["syminfo_metadata"],
+                             {"mincontract": 0.0001})
 
 
 class _TimingClock:
@@ -260,10 +192,9 @@ class _TimingClock:
 
 
 class _TimedLibrary:
-    def __init__(self, clock, durations=(0.25,), *, retry=False, fail=False):
+    def __init__(self, clock, durations=(0.25,), *, fail=False):
         self.clock = clock
         self.durations = iter(durations)
-        self.retry = retry
         self.fail = fail
         self.runs = 0
         self.starts = []
@@ -282,21 +213,6 @@ class _TimedLibrary:
         self.runs += 1
         report = _rest[-1]._obj
         report.input_bars_processed = report.script_bars_processed = count
-        if self.retry:
-            # The first attempt enters before the reference window. The
-            # second enters at the reference fill on the fifth synthetic bar.
-            index = 0 if self.runs == 1 else 4
-            trade = run_strategy.TradeC(
-                entry_time=bars[index].timestamp,
-                exit_time=bars[index + 1].timestamp,
-                entry_price=10.0, exit_price=11.0, qty=1.0, pnl=1.0,
-                pnl_pct=10.0, is_long=1,
-                entry_bar_index=index, exit_bar_index=index + 1,
-            )
-            self.trades = (run_strategy.TradeC * 1)(trade)
-            report.trades = self.trades
-            report.trades_len = report.total_trades = 1
-            report.net_profit = 1.0
 
     def strategy_get_last_error(self, _state):
         return b"injected execution failure" if self.fail else b""
@@ -392,29 +308,6 @@ class EngineLoopTimingTests(unittest.TestCase):
             "engine.loop: 0.250000s",
             'diagnostics.warnings: [{"args":{},"code":"fixture_warning"}]',
         ])
-
-    def test_ctypes_loop_uses_only_the_emit_window_retry(self):
-        # A synthetic reference with its first entry on bar five and no
-        # known chart range. A known range would start the run once.
-        zone = timezone(timedelta(hours=8))
-
-        def stamp(minutes):
-            return datetime.fromtimestamp(minutes * 60, zone).strftime(
-                "%Y-%m-%d %H:%M")
-
-        with (self.directory / "tv_trades.csv").open(
-                "w", newline="", encoding="utf-8") as file:
-            csv.writer(file).writerows([
-                ["Trade number", "Type", "Date and time", "Signal"],
-                [1, "Exit long", stamp(6), "X"],
-                [1, "Entry long", stamp(5), "E"],
-            ])
-        library = _TimedLibrary(self.clock, (0.25, 0.5), retry=True)
-        self.assertEqual(self._run_main(library), 0)
-        self.assertEqual(library.runs, 2)
-        self.assertEqual(library.starts, [60000, 240000])
-        self.assertIn("run again from", self.stdout.getvalue())
-        self.assertEqual(self._loop_seconds(), 0.5)
 
     def test_docker_cli_has_no_local_engine_loop(self):
         library = _TimedLibrary(self.clock)

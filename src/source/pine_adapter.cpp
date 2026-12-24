@@ -86,7 +86,7 @@ bool PineExecutionAdapter::modeled_input() const {
 
 namespace {
 
-void throw_timeframe_refusal(const NativeRunSpec&, NativeRunSpecValidation);
+void throw_named_refusal(const NativeRunSpec&, NativeRunSpecValidation);
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
 using detail::ExitCommentOwner;
@@ -205,14 +205,12 @@ QuietBarCounts& quiet_bar_counts() noexcept {
 }  // namespace detail
 #endif
 
-PineExecutionAdapter::PineExecutionAdapter(compat::pine::CapAttachment attachment)
-    : cap(attachment) {
+PineExecutionAdapter::PineExecutionAdapter() {
     pending_view_.owner_ = this;
 }
 
-PineExecutionAdapter::PineExecutionAdapter(NativeStrategyHost& host,
-                                           compat::pine::CapAttachment attachment)
-    : PineExecutionAdapter(attachment) {
+PineExecutionAdapter::PineExecutionAdapter(NativeStrategyHost& host)
+    : PineExecutionAdapter() {
     bind(host);
 }
 
@@ -825,6 +823,13 @@ RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept {
         std::move(failure), "Pine adapter produced invalid native run spec field " + label);
 }
 
+// The caller names no timeframe, and the bars don't tell it.
+[[noreturn]] static void ask_for_input_timeframe() {
+    throw coded<std::runtime_error>(
+        RunFailureCode::run_options_rejected, {{"option", "input_timeframe"}},
+        "cannot infer input timeframe from the distance between the bars; pass input_tf explicitly");
+}
+
 NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
                                              const StagedConfiguration& staged,
                                              const NativeBeginArgs& args,
@@ -850,8 +855,16 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {
             effective_input = detect_timeframe(args.bars, args.n);
         }
+        if (effective_input.empty()) ask_for_input_timeframe();
         spec.input_tf = std::move(effective_input);
         spec.script_tf = args.script_tf.empty() ? spec.input_tf : args.script_tf;
+        // A chart counts several weeks or months as its requests do. Any other
+        // chart leaves the setting alone, so its run identity stays.
+        const auto restarts = [](const std::string& tf) {
+            return native_calendar::parse_timeframe(tf)
+                && !internal::counts_agree(calendar_period_for(tf), tf_multiplier(tf));
+        };
+        spec.restart_periods_each_year = restarts(spec.input_tf) || restarts(spec.script_tf);
     }
     spec.ticker = staged.syminfo.ticker;
     spec.tickerid = staged.syminfo.tickerid;
@@ -915,36 +928,55 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.path_order = path_order;
     // The link runs both the fill calculations and the orders at the close.
     spec.close_execution = NativeCloseExecution::NextEligiblePoint;
+    // A chart bar that opens after the end of the run is not part of it.
+    std::int64_t end_ms = std::numeric_limits<std::int64_t>::max();
+    if (const auto* pine = pine_view_of(host_)) {
+        pf_selected_window_config_v1 range{};
+        end_ms = detail::last_chart_open(pine->get_syminfo_metadata("series_end_ms"),
+            args.is_stream || NativeExecutionConsumer::selected_window_pending(*pine, &range));
+    }
     ChartLookup chart_lookup;
     std::vector<Bar> chart_only;
     NativeExecutionConsumer::DayLabels chart_labels;
     if (host_ != nullptr) {
         auto& consumer = NativeExecutionConsumer::bound(*host_);
         consumer.stage_lower_path_source(nullptr);
-        // Only a shifted daily stamp needs a translation. All other
-        // rows, including raw passthrough labels, keep their own key.
+        // Only a shifted stamp of a day, a week or a month needs a translation.
+        // All other rows, including raw passthrough labels, keep their own key.
         const auto* pine = pine_view_of(host_);
-        if (pine && args.bars && args.n > 0 && pine->recorded_series_.count("chart.open")) {
-            const auto& rows = pine->recorded_series_.at("chart.open").rows;
+        if (pine && args.bars && args.n > 0 && !pine->chart_bars_.empty()) {
+            const auto& rows = pine->chart_bars_;
             const auto chart = native_calendar::parse_timeframe(spec.script_tf);
             const auto input = native_calendar::parse_timeframe(spec.input_tf);
-            if (chart && input && input->is_fixed()
-                && internal::native_feed_period(*chart) == internal::daily_feed_period) {
-                const auto cal = native_calendar::parse_session(session, timezone);
-                if (cal) chart_labels = NativeExecutionConsumer::resolve_day_labels(
+            if (chart && input && (input->is_fixed() || native_calendar::joins_days(*input, *chart))
+                && internal::native_feed_period(*chart) != internal::native_feed_period(*input)) {
+                const auto cal = run_calendar(spec);
+                // A chart of several days is cut at the stamps themselves.
+                const bool labelled = chart->is_calendar()
+                    && (chart->unit() != native_calendar::TimeframeUnit::Day || chart->count() == 1);
+                if (cal && labelled) chart_labels = NativeExecutionConsumer::resolve_day_labels(
                     *cal, *chart, args.bars, args.n, rows.size(),
-                    [&rows](std::size_t i) { return rows[i].open_ms; });
-                if (args.bar_magnifier) {
+                    [&rows](std::size_t i) { return rows.timestamp(i); });
+                if (args.bar_magnifier && input->is_fixed()) {
                     // A price anywhere between consecutive chart stamps is
                     // enough. Only bars with no input need a separate turn.
+                    // An input that trades across a stamp belongs to the later bar.
+                    native_calendar::SessionDayMemo memo;
+                    const auto cut = [&](std::size_t i) {
+                        return cal ? native_calendar::lower_cut(*cal, *chart, *input, rows.timestamp(i), memo)
+                                   : rows.timestamp(i);
+                    };
+                    // One that opens at the end of a range or later is not part of it.
+                    pf_selected_window_config_v1 range{};
+                    const auto last = NativeExecutionConsumer::selected_window_pending(*pine, &range)
+                        ? range.end_ms - 1 : end_ms;
                     const auto* first = args.bars;
                     const auto* end = first + args.n;
-                    for (std::size_t i = 0; i < rows.size(); ++i) {
-                        const auto stamp = rows[i].open_ms;
-                        first = std::lower_bound(first, end, stamp,
+                    for (std::size_t i = 0; i < rows.size() && rows.timestamp(i) <= last; ++i) {
+                        first = std::lower_bound(first, end, cut(i),
                             [](const Bar& bar, std::int64_t t) { return bar.timestamp < t; });
-                        if (first == end || (i + 1 < rows.size() && first->timestamp >= rows[i + 1].open_ms))
-                            chart_only.push_back(*pine->recorded_chart_bar(stamp));
+                        if (first == end || (i + 1 < rows.size() && first->timestamp >= cut(i + 1)))
+                            chart_only.push_back(rows[i]);
                     }
                 }
             }
@@ -954,10 +986,11 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         }
     }
     if (args.bar_magnifier) {
-        // A lower path requires a clock. With no pair of stamps to
-        // measure, use the detector's short-input default for both labels.
+        // A lower path requires a clock, and a single bar has no distance to
+        // read it from. Without a bar nothing reads the label.
         if (spec.timeframe_undetected) {
-            spec.input_tf = spec.script_tf = detect_timeframe(nullptr, args.n);
+            if (args.n > 0) ask_for_input_timeframe();
+            spec.input_tf = spec.script_tf = "1";
             spec.timeframe_undetected = false;
         }
         // The source returns the input itself when it cannot build finer
@@ -1002,10 +1035,6 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     // The chart walk supplies each calculation. The script
     // owns its checkpoint and the storage of values that survive it.
     if (config.calc_on_every_history_tick) {
-        if (args.is_stream)
-            throw coded<std::runtime_error>(RunFailureCode::run_mode_unsupported,
-                {{"feature", "calc_on_every_history_tick"}},
-                "close-only stream cannot honour compiled declaration: calc_on_every_history_tick");
         // The bound host already captured this begin. Standalone projections
         // have the same borrowed input lifetime and use the same admission.
         std::optional<PineScheduler> standalone;
@@ -1013,17 +1042,48 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         const bool retained = pine && &pine->adapter_ == this;
         if (!retained) standalone.emplace().capture_begin(args);
         auto input = (retained ? pine->scheduler_ : *standalone).retained_input();
-        // The driver's daily labels date its history even without a separate chart's prices.
+        // The driver's labels date its history even without a separate chart's prices.
         // This preview uses the same input; each calculation still checks its own bar.
         NativeExecutionConsumer::DayLabels labels;
-        if (pine) {
-            const auto chart = native_calendar::parse_timeframe(spec.script_tf);
-            const auto source = native_calendar::parse_timeframe(spec.input_tf);
-            const auto cal = native_calendar::parse_session(session, timezone);
-            if (cal && chart && source && source->is_fixed()
-                && internal::native_feed_period(*chart) == internal::daily_feed_period)
-                labels = NativeExecutionConsumer::resolve_day_labels(
-                    *pine, *cal, *chart, input.data(), static_cast<int>(input.size()));
+        // A bar of the chart's own keeps its prices also where a range leaves out its stamp.
+        ChartLookup shown;
+        if (chart_lookup) shown = [&](std::int64_t open) {
+            auto bar = chart_lookup(open);
+            if (bar) bar->timestamp = NativeExecutionConsumer::chart_label(labels, open);
+            return bar;
+        };
+        // The period of the chart that the start of a range cuts.
+        pf_selected_window_config_v1 range{};
+        std::optional<native_calendar::NativeInterval> cut;
+        const auto chart = native_calendar::parse_timeframe(spec.script_tf);
+        const auto source = native_calendar::parse_timeframe(spec.input_tf);
+        const auto cal = run_calendar(spec);
+        if (pine && cal && chart && source) {
+            const int count = static_cast<int>(input.size());
+            NativeExecutionConsumer::DayLabels feed, joined;
+            if (source->is_fixed() && internal::native_feed_period(*chart) == internal::daily_feed_period)
+                feed = NativeExecutionConsumer::resolve_day_labels(*pine, *cal, *chart, input.data(), count);
+            native_calendar::SessionDayMemo memo;
+            // A batch cuts a chart of several days at the dates that trade.
+            if (native_calendar::joins_days(*source, *chart)
+                && (args.is_stream || chart->unit() != native_calendar::TimeframeUnit::Day)) {
+                auto market = staged.syminfo;
+                market.timezone = timezone;
+                market.session = session;
+                joined = NativeExecutionConsumer::first_day_labels(
+                    *cal, *source, *chart, &market, input.data(), count, memo);
+            }
+            const bool ranged = NativeExecutionConsumer::selected_window_pending(*pine, &range);
+            labels = NativeExecutionConsumer::merge_day_labels(chart_labels, feed, joined,
+                                                               ranged ? &range : nullptr);
+            const auto period = ranged
+                ? native_calendar::interval_containing(*cal, *chart, range.start_ms, memo) : std::nullopt;
+            if (period) {
+                const auto pairing = native_calendar::compatibility(*source, *chart).pairing;
+                cut = native_calendar::start_period_inputs(
+                    period, NativeExecutionConsumer::chart_label(labels, period->open_ms), *cal, *chart,
+                    *source, pairing == native_calendar::TimeframePairing::Passthrough, range.start_ms, memo);
+            }
         }
         const auto* run = host_ ? &detail::run_consumer(*host_) : nullptr;
         history_coverage_ = {(run ? run->host_windows() : CacheDefaults::NativeWindows{}).diagnostic_cache_bytes,
@@ -1031,10 +1091,22 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
             run ? run->scratch_io_policy_for_run() : ScratchIoPolicy{}};
         std::optional<HistoryTickCoverage> refused;
         visit_history_tick_window(input.data(), static_cast<int>(input.size()), spec.input_tf,
-            spec.script_tf, session, timezone, spec.intrabar.lower() && spec.input_tf != spec.script_tf,
-            chart_lookup, chart_only, [&](HistoryTickCoverage& row) {
+            spec.script_tf, session, timezone,
+            spec.intrabar.lower() && !internal::same_timeframe(spec.input_tf, spec.script_tf),
+            shown, chart_only, [&](HistoryTickCoverage& row) {
+                // A bar that is cut does not run, so it has no row. A first piece
+                // that crosses the bar's open begins before it.
+                const auto& first = row.available_from_ms;
+                if (first && native_calendar::in_partial_start_period(
+                        cut, range.start_ms, std::max(*first, row.chart_open_ms.value_or(*first)))) return;
                 if (!labels.empty() && row.chart_open_ms && !pine->recorded_chart_bar(*row.chart_open_ms))
                     row.chart_open_ms = NativeExecutionConsumer::chart_label(labels, *row.chart_open_ms);
+                // Nor does a bar behind the end of the run. A gap before it goes with it.
+                if ((first ? row.chart_open_ms.value_or(*first) : row.chart_end_ms.value_or(end_ms)) > end_ms)
+                    return;
+                // Live prices go on with a chart bar that the warmup leaves open.
+                if (args.is_stream && row.available_to_ms < row.chart_end_ms
+                    && row.available_to_ms > input.back().timestamp) row.reason.clear();
                 if (!refused && !row.reason.empty()) refused = row;
                 history_coverage_.push_back(row);
             });
@@ -1046,9 +1118,13 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
             throw coded<std::runtime_error>(RunFailureCode::run_options_rejected,
                                              std::move(facts), refused->reason);
         }
-        spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
-        spec.max_recalculations_per_point = 0;
-        spec.exact_waypoint_execution = true;
+        // The order link plays all four points when a bar closes. In a stream the
+        // driver goes on with live bars, so it calculates once a bar throughout.
+        if (!args.is_stream) {
+            spec.calculation = NativeCalculationTrigger::EveryModeledPoint;
+            spec.max_recalculations_per_point = 0;
+            spec.exact_waypoint_execution = true;
+        }
     } else if (config.calc_on_order_fills) {
         spec.calculation = NativeCalculationTrigger::BarCloseAndFills;
         spec.max_recalculations_per_point = kCoofLoopGuard;
@@ -1069,7 +1145,7 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
         ? NativeExecutionConsumer::bound(*host_).normalize_projected_spec(spec)
         : native_bar_views_v1::normalize_native_run_spec(spec, {});
     if (!validation) {
-        throw_timeframe_refusal(spec, validation);
+        throw_named_refusal(spec, validation);
         refuse_run_spec_field(validation.field);
     }
     // Projection owns only the standalone exit service. Trade and dependency
@@ -1447,9 +1523,7 @@ PineReplayRiskConfig PineExecutionAdapter::capture_replay_risk_config() const no
     snapshot.direction = risk_.direction;
     snapshot.max_cons_loss_days = risk_.max_cons_loss_days;
     snapshot.max_position_size = risk_.max_position_size;
-    snapshot.cap_attachment = cap.attachment();
     snapshot.cap_configuration = cap.configuration();
-    snapshot.cap_declared = cap.declared();
     if (const auto* run = loss_limit_run()) {
         const auto& limits = run->risk.limits;
         // Until the host restores its settings, replay sees the book's
@@ -1509,10 +1583,8 @@ void PineExecutionAdapter::restore_replay_risk_config(const PineReplayRiskConfig
         risk_.intraday_loss = snapshot.intraday_loss;
     }
     risk_.max_position_size = snapshot.max_position_size;
-    cap.restore_replay_configuration(snapshot.cap_attachment, snapshot.cap_configuration,
-                                     snapshot.cap_declared);
+    cap.restore_replay_configuration(snapshot.cap_configuration);
 }
-void PineExecutionAdapter::enable_intraday_cap() noexcept { cap.attach(); }
 void PineExecutionAdapter::attach_execution_adapter() noexcept { priority.attach(); }
 
 
@@ -2398,11 +2470,15 @@ namespace pineforge::source {
 
 namespace {
 
-void throw_timeframe_refusal(const NativeRunSpec& spec,
-                             NativeRunSpecValidation validation) {
+void throw_named_refusal(const NativeRunSpec& spec,
+                         NativeRunSpecValidation validation) {
     using E = NativeRunSpecError;
     using F = NativeRunSpecField;
     using P = native_calendar::TimeframePairing;
+    // The lookup names a zone file or a database that it cannot read.
+    if (validation.error == E::UnresolvedTimezone)
+        (void)native_calendar::timezone_lookup_accepted(
+            validation.field == F::Timezone ? spec.timezone : spec.chart_timezone);
     const bool intrabar_failure = validation.error == E::InvalidIntrabarPath
         && validation.field == F::IntrabarTimeframe;
     const bool pairing_failure = validation.error == E::IncompatibleTimeframes
@@ -2485,6 +2561,29 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     return session_day_key(timestamp, session, timezone, nullptr);
 }
 
+// Up to when the exchange's date stays `date`, the one of `timestamp`: its
+// midnight, or the first instant that may have another offset. The time
+// itself where neither is known.
+static std::int64_t date_until(std::int64_t timestamp, std::int64_t date, const std::string& timezone,
+                               const native_calendar::SessionCalendar& schedule) {
+    using Limits = std::numeric_limits<std::int64_t>;
+    if (date == Limits::min() || timestamp > Limits::max() - kMsPerDay) return timestamp;
+    // exchange_day_key truncates to whole seconds, including before the epoch.
+    const auto seconds = timestamp / 1000;
+    auto until = Limits::max();
+    std::int64_t offset = 0;
+    if (!source::utc_day_zone(timezone)) {
+        std::tm fields{};
+        decompose_ms_local(seconds * 1000, timezone, fields);
+        offset = fields.tm_gmtoff;
+        until = native_calendar::offset_until(schedule, seconds * 1000);
+    }
+    const auto midnight = (date + 1) * kSecPerDay - offset;
+    if (midnight > Limits::max() / 1000) return timestamp;
+    until = std::min(until, midnight * 1000);
+    return until <= 0 && until >= Limits::min() + 999 ? until - 999 : until;
+}
+
 std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::string& session,
                                          const std::string& timezone, DayCursor* cursor, bool own_date) {
     // Hours of a single date say themselves where its sessions begin.
@@ -2493,7 +2592,7 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     if (listed) cursor = nullptr;
     const auto generation = cursor ? tz_util::ZoneRestoreScope::calendar_generation() : 0;
     if (!generation) cursor = nullptr;
-    if (cursor && cursor->generation == generation && cursor->roll == internal::tl_day_roll
+    if (cursor && cursor->generation == generation
         && cursor->from <= timestamp && timestamp < cursor->until) return cursor->key;
     const auto* schedule = native_calendar::kept_calendar(session, timezone);
     if (!schedule) return exchange_day_key(timestamp, timezone);
@@ -2501,27 +2600,8 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
     const auto* calendar = &native_calendar::schedule_at(*schedule, timestamp, schedule_end);
     if (calendar->all_day()) {
         const auto key = exchange_day_key(timestamp, timezone);
-        if (cursor && key != std::numeric_limits<std::int64_t>::min()
-            && timestamp <= std::numeric_limits<std::int64_t>::max() - kMsPerDay) {
-            // exchange_day_key truncates to whole seconds, including
-            // before the epoch. Stop at the first possible offset change.
-            const auto seconds = timestamp / 1000;
-            auto until = std::numeric_limits<std::int64_t>::max();
-            std::int64_t offset = 0;
-            if (!source::utc_day_zone(timezone)) {
-                std::tm fields{};
-                decompose_ms_local(seconds * 1000, timezone, fields);
-                offset = fields.tm_gmtoff;
-                until = native_calendar::offset_until(*schedule, seconds * 1000);
-            }
-            const auto midnight = (key + 1) * kSecPerDay - offset;
-            if (midnight <= std::numeric_limits<std::int64_t>::max() / 1000) {
-                until = std::min(until, midnight * 1000);
-                if (until <= 0 && until >= std::numeric_limits<std::int64_t>::min() + 999)
-                    until -= 999;
-                *cursor = {generation, timestamp, std::min(until, schedule_end), key, internal::tl_day_roll};
-            }
-        }
+        if (cursor) *cursor = {generation, timestamp,
+            std::min(date_until(timestamp, key, timezone, *schedule), schedule_end), key};
         return key;
     }
     // The cycle locates the opens on the wall clock. The calendar assigns
@@ -2534,11 +2614,14 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
         // Hours within one date have no evening before it. A bar ahead of the
         // opening counts for the date it trades on.
         const auto date = exchange_day_key(timestamp, timezone);
+        // The cycle reads one offset for a whole UTC date. When the clocks change,
+        // its midnight can be an hour away from the one at which the date changes.
+        if (cursor) until = std::min(until, date_until(timestamp, date, timezone, *schedule));
         const auto& hours = schedule->on_day(date);
         if (date > cycle && !hours.windows().empty() && !native_calendar::extends_past_midnight(hours)) {
             const auto opens = wall_minute_ms(date * (kSecPerDay / 60) + hours.origin_minutes(), timezone);
             if (timestamp < opens) {
-                const auto key = session_day_key(opens, session, timezone, cursor);
+                const auto key = session_day_key(opens, session, timezone, cursor, own_date);
                 // Every bar up to the opening has this key.
                 if (cursor && cursor->from == opens) cursor->from = timestamp;
                 return key;
@@ -2556,8 +2639,7 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
             const auto span = native_calendar::cycle_certificate(*schedule, timestamp, memo);
             until = span ? std::min(until, span->next_origin_ms) : timestamp;
         }
-    } else if (listed && calendar->windows().size() > 1 && !session_grid_policy::has_restart(*calendar)
-               && native_calendar::extends_past_midnight(*calendar)) {
+    } else if (listed && session_grid_policy::joined_over_night(*calendar)) {
         // Joined by U over a night, trading on a holiday goes on in the evening of the
         // next trading date. On TradingView the first flag and the fill limit do so.
         day = listed->date - internal::session_trading_date_shift_days(session);
@@ -2573,7 +2655,7 @@ std::int64_t IntradayCap::session_day_key(std::int64_t timestamp, const std::str
         if (timestamp < open) until = std::min(until, open);
         key += day - (timestamp < open);
     }
-    if (cursor) *cursor = {generation, timestamp, std::min(until, schedule_end), key, internal::tl_day_roll};
+    if (cursor) *cursor = {generation, timestamp, std::min(until, schedule_end), key};
     return key;
 }
 

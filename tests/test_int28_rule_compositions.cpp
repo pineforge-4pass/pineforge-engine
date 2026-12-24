@@ -250,7 +250,7 @@ public:
     }
 
 private:
-    void close_all(const char* comment) { strategy_close("", comment, kNaN, kNaN, false); }
+    void close_all(const char* comment) { strategy_close_all(comment); }
 
     // int28-c1-two-parent-reversal-v6
     void two_parent_reversal(std::int64_t t) {
@@ -306,7 +306,7 @@ private:
             strategy_exit("AX2", "A", 1868.0, 1800.0, kNaN, kNaN, kNaN, 100.0, {}, 1);
         }
         if (t == at(1, 12, 0)) strategy_entry("A", true, kNaN, kNaN, 1);
-        if (t == at(1, 13, 30)) strategy_close("");
+        if (t == at(1, 13, 30)) strategy_close_all();
     }
 
     // w8a-dca-open (tests/fixtures/open_fill_order), as its generated TU
