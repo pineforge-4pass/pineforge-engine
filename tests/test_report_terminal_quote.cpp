@@ -72,6 +72,12 @@ public:
             block.profit_factor = block.gross_loss > 0.0 ? block.gross_profit / block.gross_loss
                                                          : std::numeric_limits<double>::quiet_NaN();
             block.avg_trade = block.net_profit / block.num_trades;
+            // expectation corrected: the closed loss -> the whole gross loss, because the average
+            // loss holds the fees of open lots (docs/pages/metrics.md). One trade has closed.
+            if (block.num_losses) {
+                block.avg_loss = block.gross_loss / block.num_losses;
+                block.expectancy = -block.avg_loss;
+            }
             return block;
         };
         return {

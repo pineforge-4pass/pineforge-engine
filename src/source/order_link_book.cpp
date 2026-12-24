@@ -32,11 +32,12 @@ Trade reported_cut(const order_machine::Account::Closed& cut, double units, doub
     row.exit_commission = cut.exit_fee;
     row.commission = cut.entry_fee + cut.exit_fee;
     row.pnl = cut.profit;
-    row.pnl_pct = internal::closed_trade_return_percent(row, point_value, rate);
+    row.pnl_pct = order_action::trade_return_percent(cut.entry, cut.exit, units, row.is_long, cut.entry_fee,
+                                                     cut.exit_fee, point_value, rate, 0.0);
     row.max_runup = cut.run_up;
-    row.max_drawdown = std::abs(cut.drawdown);
-    row.sampled_max_runup_pct = cut.run_up_percent;
-    row.sampled_max_drawdown_pct = cut.drawdown_percent;
+    row.max_drawdown = -cut.drawdown;
+    row.sampled_max_runup_pct = units < 0 ? 0.0 - cut.run_up_percent : cut.run_up_percent;
+    row.sampled_max_drawdown_pct = units < 0 ? 0.0 - cut.drawdown_percent : cut.drawdown_percent;
     return row;
 }
 
@@ -256,9 +257,10 @@ void OrderLink::Run::activated(const order_machine::Instruction& terms, order_ma
         order_machine::Ticket owner) {
     if (requested(terms)) return requests.hears->activated(terms, place, trigger, price, side, steps, owner);
     using namespace native_order;
-    // The lot sees the first best price of its trail. A start that counts to zero ticks makes it
-    // zero, even when the price at the call is better.
-    if (owner) account.observe_lot(owner, trigger.level == 0 ? 0 : price);
+    // A start that counts to zero ticks lets the lot see zero, even when the price at the call is
+    // better (recorded). Any other trail starts at a price of the way: the account looks there
+    // itself, and a lot that has ended before that look hasn't seen it (recorded).
+    if (owner && trigger.level == 0) account.observe_lot(owner, 0);
     // Project the same definition and cursor as a match, with all units still outstanding.
     order_machine::Fill order{terms, side, 0, price, {}, 0, 0, owner, 0, false,
                               order_machine::Deal::None, place, steps};
@@ -637,9 +639,15 @@ execution::Result OrderLink::Run::write_rows(const order_machine::Fill& fill, co
     if (place && !fill.opened) machine.note_opener(fill);
     if (place && host.stream_observe_actions_) name_action();
     if (!gone.empty()) requests.link->lost_openings(gone, part.incarnation);
-    // The report's buying and holding starts at the run's first opening.
-    if (cycle != 1 && host.position_cycle_seq_ == 1)
+    // The report's buying and holding starts at the entry of the first trade in its list: the first to
+    // open, unless a lot that opened later is the first to close.
+    if (cycle != 1 && host.position_cycle_seq_ == 1) {
         host.record_first_fill(host.pyramid_entries_.back().price, rate);
+    } else if (result.closed_trade_count && result.first_trade_index == 0 && stage.closing_indices[0] != 0) {
+        const Trade first = host.trades_.numeric_at(0);
+        const auto opened_at = fill_bar_opens.find(first.entry_bar_index).value_or(first.entry_time);
+        host.record_first_fill(first.entry_price, host.account_currency_fx_at(opened_at));
+    }
     host.count_broker_fill();
     return result;
 }

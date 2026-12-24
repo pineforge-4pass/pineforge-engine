@@ -6544,7 +6544,7 @@ bool WorkingRequestCore::nothing_to_lower(const LiveRequest& live, GroupEffect e
 Preparation<Installed> WorkingRequestCore::apply_group_effect(
         const EventId& applied,
         const RequestHandle& recipient,
-        uint64_t& next_timeline_ordinal, bool whole, bool ends) {
+        uint64_t& next_timeline_ordinal, bool whole, bool ends, bool stop_again) {
     require_identity(identity_);
     // Nothing below reads an old page of the journal, so the event stands until the seal.
     const CommandEvent* cause = event_at(applied);
@@ -6567,7 +6567,16 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     }
     LiveRequest& live = live_[live_index];
     const GroupEffect effect = ends ? GroupEffect::Cancel : member->effect;
-    if (nothing_to_lower(live, effect)) return NoChange{NoChangeReason::NoTransition};
+    // In the queue a stop that was met waits for its price again. A trail stays started.
+    const auto goes_on = [&] {
+        if (!stop_again) return;
+        if (std::holds_alternative<StopLimitLive>(live.trigger_state)) live.trigger_state = StopLimitPending{};
+        if (std::holds_alternative<StopActive>(live.trigger_state)) live.trigger_state = StopIdle{};
+    };
+    if (nothing_to_lower(live, effect)) {
+        goes_on();
+        return NoChange{NoChangeReason::NoTransition};
+    }
     begin_direct();
     const double filled_working = payload->filled_working;
     // The receipt comes after the events and the row change.
@@ -6605,6 +6614,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
         const std::size_t first = history_end();
         append_direct(std::move(*event), false);
         live.pending = after;
+        goes_on();
         receipt(ordinal);
         return Installed{finish_direct(first)};
     }
@@ -6651,6 +6661,7 @@ Preparation<Installed> WorkingRequestCore::apply_group_effect(
     const std::size_t first = history_end();
     append_direct(std::move(reduced), false);
     live.remaining = tail;
+    goes_on();
     receipt(ordinal);
     return Installed{finish_direct(first)};
 }

@@ -401,6 +401,8 @@ public:
         virtual void traded_at_once() {}
         // The rate at which the account books here, where the driver would take this one.
         virtual double rate(double fx) const { return fx; }
+        // The price at which the order has traded whose fill is being told. Its row gives this one.
+        virtual double traded_at(double raw) const { return raw; }
 
         // Does an order with this number stand here beside the requests?
         virtual bool stands(Ticket) const { return false; }

@@ -373,8 +373,8 @@ struct NativeMarketEvent {
 enum class NativeSetupStatus : std::uint8_t { Applied = 0, Failed = 1 };
 
 /// What configure_native answers: the status and, on refusal, the first error
-/// field validate_native_run_spec found. A refusal changes nothing — there is no
-/// partial apply.
+/// field validate_native_run_spec found. A refusal applies nothing of the spec, and
+/// the host is Failed behind it, as native_state() says.
 struct NativeSetupResult {
     NativeSetupStatus status = NativeSetupStatus::Failed;
     NativeRunSpecValidation validation{};
@@ -1962,8 +1962,8 @@ protected:
     // The position has the lot's size, or `total_qty` where it counts in other units.
     void open_quoted_position(PositionSide requested, PyramidEntry lot, double average_price,
                               std::optional<double> total_qty = {});
-    // The fill at which the report's buying and holding starts. Without one it
-    // starts at the first open; the kernel itself hands in none.
+    // The entry at which the report's buying and holding starts: the last one handed in.
+    // Without one it starts at the first open; the kernel itself hands in none.
     void record_first_fill(double price, double fx);
     // A host can book a result of its own, trade.pnl, without spending a lot.
     // The next order is sized, tested and limited with the new equity.

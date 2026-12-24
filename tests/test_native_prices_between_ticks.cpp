@@ -925,6 +925,18 @@ const OnItsStop on_its_stop[] = {
      {{-0.5, -0.5, -0.5, -0.5}, {-0.5, 1, -0.5, 1}, {1, 1, half, 1}, {1, 1, 0.05, 0.05}}, 3},
 };
 
+// It is sent ahead of another one. A stop trades where it is met. The limit of the stop-limit and the stop of the trail
+// lie far away, so these two only wait from there on.
+void put_ahead(Host& h, double side, Ahead ahead, double level) {
+    if (ahead == Ahead::AStop) put(h, priced(Kind::Stop, side, level));
+    if (ahead == Ahead::AStopLimit) put(h, priced(Kind::StopLimit, side, level, 100 - side * 5));
+    if (ahead == Ahead::ATrail) {
+        auto trail = priced(Kind::Trail, -side, 0, 50);
+        std::get<no::Trail>(trail.trigger).arm_price = level;
+        put(h, trail);
+    }
+}
+
 void a_limit_on_its_stop(double side, const OnItsStop& row) {
     const auto at = [side](double distance) {
         return distance == half && side < 0 ? std::nextafter(99.875, 0.) : 100 + side * distance;
@@ -939,13 +951,7 @@ void a_limit_on_its_stop(double side, const OnItsStop& row) {
         const auto here = h.current_execution_point();
         if (sent || !here || (row.at_the_turn && here->price != at(half))) return;
         sent = true;
-        if (row.ahead == Ahead::AStop) put(h, priced(Kind::Stop, side, at(0.20)));
-        if (row.ahead == Ahead::AStopLimit) put(h, priced(Kind::StopLimit, side, at(0.20), at(-5)));
-        if (row.ahead == Ahead::ATrail) {
-            auto trail = priced(Kind::Trail, -side, 0, 50);
-            std::get<no::Trail>(trail.trigger).arm_price = at(0.20);
-            put(h, trail);
-        }
+        put_ahead(h, side, row.ahead, at(0.20));
         put(h, row.ahead == Ahead::AFill ? priced(Kind::Stop, side, at(-0.25)) : order);
     };
     host.notification = [&](Host& h, const no::ExecutionAppliedEvent&) {
@@ -963,6 +969,51 @@ void a_limit_on_its_stop(double side, const OnItsStop& row) {
     const bool another = row.ahead != Ahead::Nothing && row.ahead != Ahead::AStopLimit;
     last_fill(host, another ? 2 : 1, at(0.10), 100, Told::TriggerLevel);
     CHECK(events<no::ExecutionAppliedEvent>(host).back().interval_index() == row.bar);
+}
+
+// 100.30 and 100.45 both count from 100.375. An order at one of them only meets its stop or its start there and waits.
+// The stop-limit behind it has its stop at the other one and its limit at 100.60, good at once, so it trades at the
+// price at which its stop is met: "A crossing starts from the order's level as it was written"
+// (docs/pages/native-engine.md). The first level is the price there. 100.45 has reached a stop at 100.30, and 100.45 is
+// paid. 100.30 has not reached a stop at 100.45, which is met at its own level, so 100.45 is paid again. The nearest
+// tick is 100.50. Version 1.16.0 has the same where 100.45 comes first. Else it passes the second one by until the
+// corner.
+void a_limit_from_where_its_stop_is_met(double side, Ahead ahead, bool far_first) {
+    const auto at = [side](double distance) { return 100 + side * distance; };
+    Telling host;
+    host.beginning = [&](Host& h) {
+        if (ahead == Ahead::ATrail) put(h, tx(side, "held"));
+    };
+    host.calculation = [&](Host& h) {
+        if (h.calculations != 1) return;
+        put_ahead(h, side, ahead, at(far_first ? 0.45 : 0.30));
+        put(h, priced(Kind::StopLimit, side, at(far_first ? 0.30 : 0.45), at(0.60)));
+    };
+    REQUIRE(host.configure_native(settings(0.25, Grid::QuantizeFillsAndTriggers, Rounding::HalfUp)).status
+            == NativeSetupStatus::Applied);
+    const double end = at(1);
+    const Bar bars[] = {{100, 100, 100, 100, 1, T},
+                        {100, std::max(100., end), std::min(100., end), end, 1, T + 60000}};
+    host.run(bars, 2);
+    last_fill(host, ahead == Ahead::ATrail ? 2 : 1, at(0.45), at(0.50), Told::PointPrice);
+}
+
+// With Directional a stop at 100.25 is met by the first price past 100.00, and a limit at 100.00 is good up to the last
+// one before 100.25. So both are met in one place, right past 100.00. The price there is the stop's level, 100.25, and
+// that is not good for the limit. "A limit is held at the tick it stands on, and that is its price when it is met on
+// the way" (docs/pages/native-engine.md). Version 1.16.0 pays the same, a moment later on that way.
+void a_limit_one_tick_behind_its_stop(double side) {
+    const double from = 100 - side * 0.50, end = 100 + side;
+    Telling host;
+    host.calculation = [&](Host& h) {
+        if (h.calculations == 1) put(h, priced(Kind::StopLimit, side, 100 + side * 0.25, 100));
+    };
+    REQUIRE(host.configure_native(settings(0.25, Grid::QuantizeFillsAndTriggers, Rounding::Directional)).status
+            == NativeSetupStatus::Applied);
+    const Bar bars[] = {{from, from, from, from, 1, T},
+                        {from, std::max(from, end), std::min(from, end), end, 1, T + 60000}};
+    host.run(bars, 2);
+    last_fill(host, 1, 100, 100, Told::TriggerLevel);
 }
 
 void play_prints_and_levels(double side) {
@@ -1073,6 +1124,13 @@ int main() {
         play_prints_and_levels(side);
         for (const auto& row : on_its_stop)
             test((order + "a stop-limit with one price, " + row.name).c_str(), [&] { a_limit_on_its_stop(side, row); });
+        for (const auto ahead : {Ahead::AStopLimit, Ahead::ATrail})
+            for (const bool far_first : {false, true})
+                test((order + "a limit from where its stop is met, behind "
+                      + (ahead == Ahead::ATrail ? "the start of a trail" : "another stop-limit")
+                      + (far_first ? ", the far one first" : "")).c_str(),
+                     [&] { a_limit_from_where_its_stop_is_met(side, ahead, far_first); });
+        test((order + "a limit one tick behind its stop").c_str(), [&] { a_limit_one_tick_behind_its_stop(side); });
     }
     for (const auto& edge : edges) {
         test(edge.name, [&] {

@@ -91,8 +91,10 @@ struct Host final : source::PineStrategyHost {
         std::vector<Shown> shown;
     };
     std::vector<Read> reads;
+    std::vector<std::vector<Shown>> over;  // by inner request, with each outer bar that is over
 
-    Host(const Scene& played, bool made) : scene(played), during(made), now(played.inner.size()) {
+    Host(const Scene& played, bool made)
+        : scene(played), during(made), now(played.inner.size()), over(played.inner.size()) {
         set_syminfo_type(scene.type);
         set_syminfo_timezone(scene.zone);
         set_syminfo_session(scene.hours);
@@ -123,6 +125,7 @@ struct Host final : source::PineStrategyHost {
                 now[i].text += ' ' + rows_of(bar);
                 now[i].newest = std::max(now[i].newest, bar.close);
             }
+            if (complete) over[i].push_back(now[i]);
         }
     }
 };
@@ -238,8 +241,9 @@ bool shows(const Scene& scene, const std::vector<std::vector<std::string>>& expe
 
 // "A lower-timeframe array holds the bars of the outer bar" (docs/pages/mtf.md), and what else is asked inside
 // of it reads no other rows. So a request in the timeframe of the rows ends with the outer bar's own last row,
-// whichever rows are missing. The run shows `bars` outer bars at least.
-bool ends_with_its_bar(const Scene& scene, std::size_t bars) {
+// whichever rows are missing. The run shows `bars` outer bars at least. Of several that share a chart bar the last
+// one is looked at, or `each` that is over.
+bool ends_with_its_bar(const Scene& scene, std::size_t bars, bool each = false) {
     bool ok = true;
     for (const bool during : {false, true}) {
         Host host(scene, during);
@@ -252,8 +256,10 @@ bool ends_with_its_bar(const Scene& scene, std::size_t bars) {
                           << (scene.inner[i].array ? ", array" : "") << " in " << scene.outer
                           << (during ? ", both made during the run" : "") << ": " << what << '\n';
             };
-            for (const auto& read : host.reads) {
-                const auto& now = read.shown[i];
+            std::vector<Host::Shown> seen;
+            if (each) seen = host.over[i];
+            else for (const auto& read : host.reads) seen.push_back(read.shown[i]);
+            for (const auto& now : seen) {
                 if (now.text.empty() || (!shown.empty() && shown.back() == now.text)) continue;
                 shown.push_back(now.text);
                 if (now.newest != now.last)
@@ -535,6 +541,22 @@ bool with_the_next_bar_close_by() {
     sooner.official = own;
     ok &= shows(sooner, {{"4-21: 24-24", "30-47: 50-50", "54-71: 74-74"}});
 
+    // A week of regular hours in front of a Friday off, day 11. That one trades all the same, and "trading on a day
+    // that is off counts for the next trading day" (docs/pages/timeframes.md): the list joins it with the Monday. The
+    // exchange's file has neither of the two. The week ends with the rows of its Thursday, up to the 108th.
+    Scene joined{"a week in front of a day off that the exchange's file lacks", "stock", "UTC", "0600-1800:23456",
+                 "0900-1500:23456", "60", "60", {}, "W", {{"60"}, {"D"}}};
+    joined.ahead = true;
+    for (const int date : {0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 21, 22}) {
+        const auto first = joined.rows.size();
+        trade(joined.rows, date, 6, 18);
+        if (date == 11) continue;
+        joined.days.emplace_back(at(date == 14 ? 11 : date, 6), at(date, 18));
+        if (date != 14) joined.official.push_back(own_bar(joined.rows, first + 3, first + 9));
+    }
+    ok &= shows(joined, {{"4-57: 60-60", "64-105: 108-108", "136-177: 180-180", "184-201: 204-204"},
+                         {"4-57: 52-57*", "64-105: 100-105*", "136-177: 172-177*", "184-201: 196-201*"}});
+
     // Rows of ten minutes, and day 1 opens at 07:40 by the list. Each chart bar of two hours, three a day at least,
     // shows the half hour at its opening.
     Scene half_hours{"half an hour on a date that opens early", "stock", "UTC", hours, "", "10", "120", {}, "30",
@@ -569,6 +591,34 @@ bool with_the_next_bar_close_by() {
         closes.days.emplace_back(at(date, 9), at(date, 15));
     }
     ok &= ends_with_its_bar(closes, 3);
+
+    // Such rows beside a night and a day, and nobody tells the run that the Saturday, day 12, trades. By the hours it
+    // counts for Monday, whose own bar has no end by them then. A chart bar of five days shows its first day, and the
+    // other ones wait for the next chart bar. What is asked in one of these reads no row of that chart bar.
+    Scene waits{"a Saturday in days stamped at their close, beside a night", "futures", "UTC", "1700-0100,0900-1500",
+                "", "1D", "5D", {}, "D", {{"D"}, {"D", true}}};
+    waits.ahead = true;
+    for (const int date : {0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 21, 22, 23})
+        trade(waits.rows, date, 15, 16);
+    ok &= ends_with_its_bar(waits, 4, true);
+
+    // A date of the list can last longer than a day. Friday, day 4, begins on Wednesday's evening, since Thursday is a
+    // holiday, and both of them stop trading at noon. A bar of 1440 minutes ends with its minutes there, so what is
+    // asked in the first one, the rows 70 to 88, reads none of the second one's.
+    Scene holiday{"1440 minutes of a date with a holiday in it", "futures", "UTC", "1700-1600", "", "60", "3D", {},
+                  "1440", {{"60"}, {"60", true}}};
+    for (const int date : {0, 1, 2, 3, 4, 7, 8, 9, 10}) {
+        const int until = date == 3 || date == 4 ? 12 : 16;
+        trade(holiday.rows, date, -7, until);
+        if (date != 3) holiday.days.emplace_back(at(date == 4 ? 3 : date, -7), at(date, until));
+    }
+    ok &= ends_with_its_bar(holiday, 7, true);  // the third chart bar isn't over
+    // Or Tuesday, day 8, has the trading of Friday and Monday, too, which are off: the rows 25 to 42.
+    Scene off{"1440 minutes of a date with two days off in it", "stock", "UTC", hours, "", "60", "1W",
+              by_day({0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 14, 15}), "1440", {{"60"}, {"60", true}}};
+    for (const int date : {0, 1, 2, 3, 8, 9, 10, 11, 14, 15})
+        off.days.emplace_back(at(date == 8 ? 4 : date, 9), at(date, 15));
+    ok &= ends_with_its_bar(off, 10, true);
     return ok;
 }
 }  // namespace
@@ -577,8 +627,8 @@ int main() {
     const char* const night = "1700-0100,0900-1500";
     bool ok = true;
 
-    // Nobody tells the run that Wednesday, day 2, is off. So Tuesday's evening, rows 29 to 36, ends the
-    // two days for it. The day that this evening trades for has six more rows, on Thursday.
+    // Nobody tells the run that Wednesday, day 2, is off. Tuesday's evening, rows 29 to 36, trades for
+    // Thursday, which has six more rows. So Tuesday and Thursday are the two days.
     const std::vector<int> dates{0, 1, 3, 4, 7, 8, 9};
     const auto one_off = with_nights(dates);
     const std::vector<Request> all{{"60"}, {"60", true}, {"D"}, {"D", true}};
@@ -594,14 +644,17 @@ int main() {
                  fours_with_nights(one_off), "2D", {{"60"}, {"60", true}}, one_off});
 
     // The exchange's daily bars beside the run, marked with a star. Each has the 14 rows of its date, so
-    // Thursday's has the rows 29 to 42 and goes on behind the two days that end with row 36. Its prices are
-    // not known there. An array, which is cut by the usual hours, then has the rows themselves: 29 to 36
-    // there, and 37 to 42 in the next two days. A single day is the last one that is over.
+    // Thursday's has the rows 29 to 42, and with Tuesday's it makes the two days. "The chart's bars that the run
+    // joins from them count" such a night "as a request does: for the next day that trades"
+    // (docs/pages/timeframes.md). An array is cut by the usual hours. They end Wednesday with the night, so the
+    // array has the rows themselves there, 29 to 36 and 37 to 42. A single day is the last one that is over.
+    // expectation corrected: 15-36, 37-56 and 57-84 -> 15-42, 43-70 and 71-98, because a day off that has nothing
+    // but its night is no longer one of the two days. So it is below, too, where the run is told of the day off.
     Scene own{"a day off that nobody has told, beside the exchange's days", "futures", "UTC", night, "", "60", "240",
               one_off, "2D", {{"D"}, {"D", true}}};
     for (std::size_t k = 0; k < one_off.size(); k += 14) own.official.push_back(own_bar(one_off, k, k + 14));
-    ok &= shows(own, {{"15-36: 15-28*", "37-56: 43-56*", "57-84: 71-84*"},
-                      {"15-36: 15-28* 29-36", "37-56: 37-42 43-56*", "57-84: 57-70* 71-84*"}});
+    ok &= shows(own, {{"15-42: 29-42*", "43-70: 57-70*", "71-98: 85-98*"},
+                      {"15-42: 15-28* 29-36 37-42", "43-70: 43-56* 57-70*", "71-98: 71-84* 85-98*"}});
     // Told of the day off, the run takes Tuesday and Thursday for the two days. They have whole bars alone.
     own.name = "a day off that the run is told, beside the exchange's days";
     own.day_off = 20250108;
@@ -832,6 +885,20 @@ int main() {
     ok &= shows(two, {{"4-21: 24-24", "28-33: 36-36", "41-58: 61-61"},
                       {"4-21: 21-24", "28-33: 33-36", "41-58: 58-61"}});
 
+    // In a week such a date is one of its days. The regular hours of the week have no row of it, and a request inside
+    // the week reads its late rows like those of every other day: here Friday's, the rows 49 to 51. On a chart of
+    // days the week holds them itself, and what is asked inside of it is the same.
+    Scene friday{"a week that ends with late rows alone", "stock", "UTC", "0600-1800:23456", "0900-1500:23456", "60",
+                 "60", {}, "W", {{"60"}, {"240", true}}};
+    for (const int date : {0, 1, 2, 3, 4, 7, 8, 9, 10, 11}) trade(friday.rows, date, date == 4 ? 15 : 6, 18);
+    friday.ahead = true;
+    const std::string first_week = "1-4 5-8 9-12 13-16 17-20 21-24 25-28 29-32 33-36 37-40 41-44 45-48 49-51";
+    const std::string second_week =
+        "52-55 56-59 60-63 64-67 68-71 72-75 76-79 80-83 84-87 88-91 92-95 96-99 100-103 104-107 108-111";
+    ok &= shows(friday, {{"4-45: 51-51", "55-108: 111-111"}, {"4-45: " + first_week, "55-108: " + second_week}});
+    friday.chart = "1D";
+    ok &= shows(friday, {{"1-51: 51-51", "52-111: 111-111"}, {"1-51: " + first_week, "52-111: " + second_week}});
+
     // The same on the Monday behind a week. "The exchange's daily bars leave out a date that trades only beside
     // these hours" (docs/pages/mtf.md). Its row, the 61st, lies in the next week by its date, and a request
     // inside the first week shows the last one of that week, row 60.
@@ -872,6 +939,24 @@ int main() {
             off.ahead = true;
             ok &= shows(off, {{"4-57: 60-60", "77-106: 109-109"}, {"4-57: 57-60", "77-106: 106-109"}});
         }
+
+    // A date with a late row alone can be the last one of a longer period, too. That one is over with the outer bar
+    // all the same: "a chart bar sees the last period that has ended by the chart bar's end" (docs/pages/mtf.md).
+    // Here a week ends with Friday, the 24th of January, day 18, the second one of two days. Then February 2027 does
+    // so with its last Friday, day 781, inside a week.
+    Scene last{"a week that ends with a late row alone, inside two days", "stock", "UTC", "0600-1800:23456",
+               "0900-1500:23456", "60", "60", {}, "2D", {{"W"}}};
+    for (const int date : {11, 14, 15, 16, 17, 18, 21, 22}) trade(last.rows, date, date == 18 ? 17 : 6, 18);
+    last.ahead = true;
+    ok &= shows(last, {{"4-21:", "28-45:", "52-57: 16-57", "65-82: 16-57"}});
+    last.name = "a month that ends with a late row alone, inside a week";
+    last.outer = "W";
+    last.inner = {{"M"}};
+    last.rows.clear();
+    for (int date = 756; date < 782; ++date)
+        if (date % 7 < 5) trade(last.rows, date, date == 781 ? 17 : 6, 18);
+    for (const int date : {784, 785}) trade(last.rows, date, 6, 18);
+    ok &= shows(last, {{"4-57:", "64-117:", "124-177:", "184-225: 4-225", "233-250: 4-225"}});
 
     // On a chart of two days Friday, the 17th, shares its bar with Monday. By the list of all trading days it
     // closes at noon, with row 27. The week ends there, and a request inside it reads none of Monday's rows.

@@ -15,8 +15,9 @@
 // stamped at 09:30. Friday's stamp doesn't make the Saturday behind it a trading day, whether the run is told
 // nothing, one day off or all trading days, and no Monday is said to have no bar. A Saturday that trades counts,
 // as recorded on TradingView for days stamped at their opening (test_weekend_dates_in_several_days.cpp), and
-// for the month of its own date. In a request for days each bar keeps the stamp of its row, that Saturday's,
-// too. The dates and the prices are made up: a day trades at its number.
+// for the month of its own date. In a request for days on such a chart each bar has the opening of its day for
+// its time, as from the days stamped at 09:30, that Saturday's, too. The dates and the prices are made up: a day
+// trades at its number.
 
 namespace {
 using namespace pineforge;
@@ -92,10 +93,7 @@ bool check(const Run& run) {
         if (date == first || run.period(date) != run.period(before)) wanted.emplace_back(number, number);
         wanted.back().second = number;
     }
-    // The file can end inside its last chart bar. And one of several days that opened before the file's first
-    // stamp is no chart bar.
-    wanted.pop_back();
-    if (run.at_close && run.chart != "1M") wanted.erase(wanted.begin());
+    wanted.pop_back();  // the file can end inside its last chart bar
     const auto last_day = static_cast<std::size_t>(wanted.back().second);
 
     Chart chart;
@@ -125,11 +123,11 @@ bool check(const Run& run) {
                   << want << ", got " << got << '\n';
     }
     for (std::size_t i = 0; i < last_day; ++i) {
-        const auto got = chart.stamps[i];
-        if (got == rows[i].timestamp) continue;
+        const auto got = chart.stamps[i], opened = listed[i].first;
+        if (got == opened) continue;
         ok = false;
-        std::cerr << "FAIL " << run.name() << ", the request for days, day " << i + 1 << ": expected its stamp "
-                  << rows[i].timestamp << ", got " << got << '\n';
+        std::cerr << "FAIL " << run.name() << ", the request for days, day " << i + 1 << ": expected its opening "
+                  << opened << ", got " << got << '\n';
         break;
     }
     const std::string said = strategy_get_run_warnings(static_cast<BacktestEngine*>(&chart));

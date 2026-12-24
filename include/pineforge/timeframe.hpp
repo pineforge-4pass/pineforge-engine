@@ -99,6 +99,9 @@ struct CalendarBinding {
 // 1969-12-29, months from January of the year 0. Or in each year: weeks from its first Monday
 // (the days before belong to the last period of the year before), months from its January.
 enum class WeekCount : unsigned char { from_1969, each_year };
+// Where a file stamps its days, weeks or months (row_stamps): at the close of each one itself, as a share's days
+// at 16:00, at the close of the day in front of it, as Monday's on the Sunday, or at another time.
+enum class RowStamps : unsigned char { plain, own_close, close_before };
 }
 
 /// Convert a TradingView timeframe string to seconds. A bare count is minutes.
@@ -558,13 +561,14 @@ private:
 /// ms, sorted and disjoint), the last stamp, which has no next stamp, takes
 /// calendar_trade_instant() as its trade instant, and so does the one on whose
 /// listed day the input ends, and those behind it; empty `days`: no dating.
-/// `file_stamp` is the stamp that this last bar has in its file, where it has
-/// been laid on another opening (internal::opened_rows): at midnight it says
-/// the bar's date. With `whole_days` the chart's bars are days or longer. Such
-/// a bar holds a date that the hours leave out together with the next one that
-/// they name, and so does the last bar on file, if its stamp says nothing else.
-/// `at_openings`: the file itself has its bars at these stamps. Then the next one
-/// can say for which date a night counts that has no input.
+/// `file` has the exchange's bars as they stand in it, those of the first
+/// stamps. One of them can have been laid on another opening
+/// (internal::opened_rows): its stamp there says the bar's date, if it lies at
+/// midnight. A file that has all of its bars at these stamps says it with the
+/// next one. That dates the last bar, and a bar in or before which the input
+/// ends. With `whole_days` the chart's bars are days or longer. Such a bar
+/// holds a date that the hours leave out together with the next one that they
+/// name, and so does the last bar on file, if its stamp says nothing else.
 bool build_native_day_partition(NativeDayPartition& out,
                                 const std::string& tz,
                                 const std::string& session,
@@ -573,8 +577,8 @@ bool build_native_day_partition(NativeDayPartition& out,
                                 std::size_t projection_cache_bytes,
                                 const std::string& scratch_directory = {},
                                 const SessionDates& days = {},
-                                std::optional<int64_t> file_stamp = std::nullopt,
-                                bool whole_days = false, bool at_openings = false);
+                                const std::vector<Bar>* file = nullptr,
+                                bool whole_days = false);
 
 /// The trade instant of a daily stamp under the calendar `days` ({open,
 /// close} real ms, sorted and disjoint): the last instant of the first listed
@@ -1106,9 +1110,15 @@ public:
     void set_hours_end_bars(bool on) { hours_end_bars_ = on; }
     bool hours_end_bars() const { return hours_end_bars_; }
 
-    /// Whether the run's days are stamped at their own close, as a share's at 16:00
-    /// (internal::days_end_at_stamps). Set it before the first input.
-    void set_days_end_at_stamps(bool on) { days_end_at_stamps_ = on; }
+    /// Where the run's bars of a day or longer are stamped, as at their own close, a share's at 16:00
+    /// (internal::row_stamps). Set it before the first input.
+    void set_row_stamps(internal::RowStamps stamps) { row_stamps_ = stamps; }
+    internal::RowStamps row_stamps() const { return row_stamps_; }
+
+    /// Whether several days count an input that is stamped at its day's close for that day, as a chart
+    /// bar of several days does, and not for the next one that trades. Set it before the first input.
+    void set_days_by_own_date(bool on) { days_by_own_date_ = on; }
+    bool days_by_own_date() const { return days_by_own_date_; }
 
     /// When the input behind a day stamped so is due: at the close of the next day that
     /// trades. The day ends at its stamp, so where no later input is known this one tells
@@ -1269,7 +1279,8 @@ private:
     // set_early_close_completes: the next-input-bar completion applies.
     bool early_close_completes_ = true;
     bool hours_end_bars_ = false;  // set_hours_end_bars
-    bool days_end_at_stamps_ = false;  // set_days_end_at_stamps
+    internal::RowStamps row_stamps_ = internal::RowStamps::plain;  // set_row_stamps
+    bool days_by_own_date_ = false;  // set_days_by_own_date
     internal::WeekCount week_count_ = internal::WeekCount::from_1969;
 
     Bar current_bar_{};
@@ -1291,6 +1302,9 @@ private:
     int native_index(int64_t ms) const;
     // Whether an evening that the feed lacks opens the period of the input at `ms`, or the next one.
     bool evening_begins_period(int64_t ms) const;
+    // The same for a night on file that the hours count for the period before. By the hours and the lists the period
+    // of that input opens at `opens`, and the next one at `next`.
+    bool night_begins_period(int64_t ms, int64_t opens, std::optional<int64_t> next) const;
     std::optional<int64_t> counted_day_close(int64_t ms, std::optional<int64_t> next_input_ms) const;
     // close_ahead for any instant, also one that is not the end of an input.
     bool closes_after(int64_t ms, int64_t end_ms) const;
@@ -1424,6 +1438,21 @@ struct EarlyOpenings {
     // other bars show one only where trading on a day off counts for it (name_shown_dates). Without
     // hours it is one more day off (name_shown_date).
     std::vector<std::pair<std::int32_t, std::string>> bars_of;
+    // The rows of a file of weeks or months that open another one than the hours say. Such a file has one row for
+    // each of them. With a night in front of the day, the evening before a day off opens the day behind it, and so
+    // the evening before a Friday off opens the next week. Where nobody told the run of that day off, the hours
+    // give this row the week that the row in front of it has already. Each row with the opening by the hours of
+    // the week or month that it counts for (note_own_period).
+    std::vector<std::pair<int64_t, int64_t>> own_periods;
+    int count = 1;  // of weeks or months in a row
+    // The last row that was looked at, and the first date of what it counts for.
+    std::optional<int64_t> last_row;
+    int64_t last_period = 0;
+    std::optional<int64_t> own_period(int64_t stamp) const {
+        for (const auto& [row, opens] : own_periods)
+            if (row == stamp) return opens;
+        return std::nullopt;
+    }
     // The symbol with these dates among its hours of single dates. A scope lends it in place of
     // the symbol: then each of them counts as if the run had listed it. Null without any.
     std::shared_ptr<const SymInfo> dated;
@@ -1659,6 +1688,10 @@ public:
     // for a date with hours of its own, without a day off there, and where they open no day at `open`.
     static std::optional<int64_t> night_over_days_off(int64_t open, const std::string& tz,
                                                       const std::string& session);
+    // Whether the rows show that the market opens the night of a Monday on Friday's evening. Where it opens on
+    // Sunday's, each night lies right in front of its date, also behind a day off.
+    static bool opens_over_weekends(const Bar* rows, const Bar* end, const std::string& tz,
+                                    const std::string& session);
     // Hours that open on both evenings beside a weekend answer Friday's as the
     // `open` of a day, a week or a month. Sunday's instead, when the bars show
     // that this one trades and `ms` does not lie before it. Else it opens behind
@@ -1675,6 +1708,11 @@ public:
     static void find_early_openings(const SymInfo& symbol, const Bar* bars, std::size_t n,
                                     EarlyOpenings& openings);
     static void note_early_opening(int64_t ms, const SymInfo& symbol, EarlyOpenings& openings);
+    // Notes the row of a week or a month at `ms`, the next one of its file, if it opens another one than the
+    // hours say (EarlyOpenings::own_periods). The second function finds such a row in the scope in force: the
+    // opening by the hours of what it counts for.
+    static void note_own_period(int64_t ms, const SymInfo& symbol, EarlyOpenings& openings);
+    static std::optional<int64_t> own_period(int64_t stamp, const std::string& tz, const std::string& session);
     // Trading on a day off counts for the next date that trades. That can be one which the hours
     // leave out and no list has, such as a Saturday: a bar in its day part shows it. Puts such dates
     // among the openings' own (EarlyOpenings::bars_of), so that a run goes by them as if it had
@@ -1767,9 +1805,15 @@ public:
     // the hours leave no close between two days, as 1700-1700 does, a file can stamp its bars at 18:00, and
     // that row is of the next bar's date. Nor do the regular rows of a later weekday without a bar, such as a
     // day off that trades for a date with late trading alone, if the day of `stamp` has one itself. Without a
-    // row inside the hours it is the last one within a day of `stamp`.
+    // row inside the hours it is the last one within a day of `stamp`. Where the night in front of days off has
+    // none, it is the evening before the date behind them.
     static int64_t dating_instant(int64_t stamp, int64_t next, const Bar* rows, std::size_t count,
                                   const std::string& tz, const std::string& session, const SessionDates& listed);
+    // How many of these rows an official bar of one day can have by that list: those up to the close of its day.
+    // The file can lack a date behind it, and the rows of that one come ahead of the next official bar, too.
+    static std::size_t rows_up_to_listed_close(int64_t stamp, const Bar* rows, std::size_t count,
+                                               const std::string& tz, const std::string& session,
+                                               const SessionDates& listed);
     // Whether `rows` have the print at the close `ms` of a day: the last row of this day. A later
     // one shows that the market trades on, so the row at the close is a late one. Early trading of
     // the next date shows nothing of this. A file that has traded outside its hours before has no
@@ -1813,6 +1857,12 @@ public:
     // named it. With one row inside its hours, all that trades on it counts for the next trading date
     // (corrected_day). This takes these days out of the list of `symbol`, by rows shorter than a day.
     static void drop_traded_evenings(SymInfo& symbol, const Bar* rows, std::size_t count);
+    // One that trades inside its hours is a trading day as well, if the exchange has a bar of its own for it among
+    // `days`, its bars of days as they are on file. The bar in which it joins such a date with the next trading date
+    // can be stamped on the day off, too, and then the next one is of a later date still. So the last bar on file
+    // shows nothing. This takes these days out of the list, by the same rows.
+    static void drop_days_on_file(SymInfo& symbol, const std::vector<Bar>& days, const Bar* rows, std::size_t count,
+                                  const std::string& scratch_directory);
     // The same for one row at `ms` behind the row at `before`: whether it trades in such an evening.
     static bool in_traded_evening(int64_t before, int64_t ms, const SymInfo& symbol);
     void count_every_bar() { every_bar_ = true; }
@@ -1918,19 +1968,28 @@ struct TradingPeriod {
     // date, whatever trades at the label itself. A week or a month can be dated on a day without
     // trading: it stands for the next one with some. A label on a day on file stays as it is, and
     // so does a time of day inside the usual hours of a listed day off: it shows that this trades.
+    // Where the file says how it stamps its bars (`stamps`), a label at a close stands for the bar that
+    // ends there, and the instant is the one at which that bar has opened, or for the next one.
     static int64_t labelled(int64_t label, CalendarPeriod unit, const std::string& tz,
-                            const std::string& session);
+                            const std::string& session, RowStamps stamps = RowStamps::plain);
+    // Where the day, the week or the month opened that ends at `stamp`: by the list of all trading days
+    // (`listed`, or null), by the hours of that date alone or by the usual ones. A stamp inside the hours
+    // ends its day, too, which has closed early then. None where no session has ended, and for a stamp
+    // that carries only a date. Whether a file stamps its bars so tells row_stamps.
+    static std::optional<int64_t> opening_of_ended(int64_t stamp, CalendarPeriod unit, const std::string& tz,
+                                                   const std::string& session, const SessionDates* listed);
     // Whether it carries only a date.
     static bool only_a_date(int64_t label, const std::string& tz);
     // The instant at which a row of `unit`, a day or longer, counts for a longer bar: inside the
     // session that its stamp stands for, which can open behind the stamp. A stamp at the close of
-    // its own session stays: the next session can follow it, and a row's length counts from it.
+    // its own session stays: the next session can follow it, and a row's length counts from it. In a
+    // file with all of its stamps there (RowStamps::own_close) it is the instant of labelled().
     static int64_t row_instant(int64_t stamp, CalendarPeriod unit, const std::string& tz,
-                               const std::string& session);
+                               const std::string& session, RowStamps stamps = RowStamps::plain);
     // The instant by which days are counted for a day's row. One that is stamped at a close counts for the
     // session that opens next: the next day on the list of all trading days, or by the hours.
     static int64_t counting_instant(int64_t stamp, const std::string& tz, const std::string& session);
-    // The same in a file whose days are stamped where they end (days_end_at_stamps). There a stamp inside the
+    // The same in a file whose days are stamped where they end (RowStamps::own_close). There a stamp inside the
     // hours ends its day, too: that day has closed early, and nobody has told the run.
     static int64_t behind_its_day(int64_t stamp, const std::string& tz, const std::string& session);
     // The same for a bar of an official file beside rows of a day or longer. As beside shorter rows
@@ -1947,7 +2006,7 @@ struct TradingPeriod {
     // Where a night opens on the trading date before its own, the row behind listed days off
     // opens with the night before them.
     static int64_t row_opening(int64_t stamp, CalendarPeriod unit, const std::string& tz,
-                               const std::string& session);
+                               const std::string& session, RowStamps stamps = RowStamps::plain);
     static std::optional<TradingPeriod> at(int64_t ms, const std::string& tz,
                                            const std::string& session,
                                            CalendarPeriod unit, int count = 1);
@@ -1979,9 +2038,16 @@ struct TradingPeriod {
 };
 
 // The rows of a run that joins them, bars of `unit`, into longer ones: each with its opening
-// (TradingPeriod::row_opening) as its stamp. Empty where every row has that stamp already.
-std::vector<Bar> dated_rows(const Bar* rows, std::size_t count, CalendarPeriod unit,
-                            const std::string& tz, const std::string& session);
+// (dated_opening) as its stamp. Empty where every row has that stamp already.
+std::vector<Bar> dated_rows(const Bar* rows, std::size_t count, CalendarPeriod unit, const std::string& tz,
+                            const std::string& session, const SessionDates* listed, RowStamps stamps, bool counted);
+// The stamp that one of them gets: the opening of the session that its own stamp stands for
+// (TradingPeriod::row_opening). In a file whose bars end at their stamps (`stamps`, row_stamps) that is the opening
+// of the bar which ends there, and the same dates stand together as if the file had stamped the openings.
+// `listed` are all trading days where the run is told them, else null. A chart of several days counts its bars by
+// them (`counted`), so there a day opens where the list says, also behind or ahead of the usual opening.
+int64_t dated_opening(int64_t stamp, CalendarPeriod unit, const std::string& tz, const std::string& session,
+                      const SessionDates* listed, RowStamps stamps, bool counted);
 // Whether these bars, each of `unit`, are stamped at the close of their own session, as a share's at
 // 16:00. Not where they count for the session that opens next, unless one of the days has the last
 // close of a week. A stamp at midnight carries only a date.
@@ -1992,8 +2058,11 @@ bool stamped_at_a_close(const Bar* rows, std::size_t count, CalendarPeriod unit,
 // Friday's close, too, where the Saturday trades. One of days stamped at their own close has it in every week.
 bool stamped_at_the_close_before(const Bar* rows, std::size_t count, const std::string& tz,
                                  const std::string& session);
-// Whether they are stamped at the close of their own day, and not at that of the day before.
-bool days_end_at_stamps(const Bar* rows, std::size_t count, const std::string& tz, const std::string& session);
+// What the bars of a file, each of `unit`, say about their stamps as a whole. One bar of a day or a month can't tell
+// where the hours open again on the same evening: the close of its own day is the one in front of the next, too. A
+// file with Fridays and no Sundays has the closes of its own bars.
+RowStamps row_stamps(const Bar* rows, std::size_t count, CalendarPeriod unit, const std::string& tz,
+                     const std::string& session);
 // The bars of an official file, each of `unit`, at the openings that they have among rows shorter
 // than a day: each opens with the session that its stamp stands for. A stamp at midnight carries
 // only a date. One behind the opening of its session, as that of the regular hours on a chart

@@ -10,7 +10,6 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
-#include <type_traits>
 #include <utility>
 
 namespace pine::orders {
@@ -52,6 +51,13 @@ struct RiskLimits {
     int fills_per_day = 0;
     double losing_days = infinity;
 
+    // By their bits, so a NaN is the same NaN again. Nobody writes the gap behind the count.
+    bool same_as(const RiskLimits& other) const {
+        const auto same = [](const auto& a, const auto& b) { return !std::memcmp(&a, &b, sizeof a); };
+        return same(loss_per_day, other.loss_per_day) && same(drawdown, other.drawdown)
+            && fills_per_day == other.fills_per_day && same(losing_days, other.losing_days);
+    }
+
     // What the account's limits are told. A value that bounds nothing is left out.
     om::Limits::Terms terms() const {
         om::Limits::Terms terms;
@@ -78,8 +84,7 @@ public:
     const RiskLimits& limits() const { return declared_; }
     // A script states its rules on every bar. The ones that stand already change nothing.
     void declare(const RiskLimits& limits) {
-        static_assert(std::is_trivially_copyable_v<RiskLimits>);
-        if (terms().loss_days && !std::memcmp(&limits, &declared_, sizeof declared_)) return;
+        if (terms().loss_days && limits.same_as(declared_)) return;
         declared_ = limits;
         Limits::declare(pineforge::limit_rules(rules_, limits.terms()));
     }

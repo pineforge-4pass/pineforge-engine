@@ -109,11 +109,12 @@ the private fixture set `magnifier_intrabars`).
 On the measured two-leg session chart, the pairs start at each leg's open.
 During the straddling pair the running high and low include prices from
 both minutes. Each of an intrabar's four executions adds a quarter of its
-volume to the running volume. A chart open that no intrabar holds comes
-before all of it and reads 0. The straddling pair counts whole, so the
-running volume can pass the chart bar's own. The final execution reports
-the served chart bar's high, low and volume, even when that brings an
-extreme back inside its earlier range.
+volume to the running volume. Without intrabars each of the chart bar's own
+four executions adds a quarter of the chart bar's volume. A chart open that
+no intrabar holds comes before all of it and reads 0. The straddling pair
+counts whole, so the running volume can pass the chart bar's own. The final
+execution reports the served chart bar's high, low and volume, even when
+that brings an extreme back inside its earlier range.
 The adapter fills a market order placed on a pair open or extreme at that
 execution's price. An order placed on a pair close or a single boundary
 print fills at the next execution's price. An order placed on the final

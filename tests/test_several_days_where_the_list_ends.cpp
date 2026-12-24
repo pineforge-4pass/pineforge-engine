@@ -20,7 +20,9 @@
 // them a script asks first, over history and live, also where the list opens the first day of its last
 // period later than the hours do. So does a request for these days, known before the run or made during it,
 // and a chart of them that the run joins from hours. A list can begin inside the year as well, for instance
-// with the bars. The hours count up to its first day then. The dates and the prices are made up.
+// with the bars. The hours count up to its first day then. The bars can also begin with the year's first date,
+// behind a New Year's Day off. Its night lies in front of that day off, and by the hours it is that one's. The
+// list says that it isn't. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -52,6 +54,8 @@ struct Setup {
     Stamp until;         // the last date with bars
     bool late = false;   // the list's last period opens an hour later than by the hours
     Stamp listed_from = list_begins;
+    Stamp bars_from = bars_begin;  // if this is the turn of the year, New Year's Day is off
+    std::size_t lacks = 0;         // so many rows of its first date the file lacks
 
     std::string name() const {
         const auto text = [](Stamp date) {
@@ -60,7 +64,8 @@ struct Setup {
         };
         return std::string(market.hours) + ", \"" + std::to_string(count) + "D\", a list "
             + (listed_from == list_begins ? "" : "from " + text(listed_from) + ' ') + "up to " + text(listed_until)
-            + ", bars up to " + text(until) + (late ? ", a late opening" : "");
+            + ", bars " + (bars_from == bars_begin ? "" : "from the year's first date ") + "up to " + text(until)
+            + (late ? ", a late opening" : "") + (lacks ? ", without the first night" : "");
     }
 };
 
@@ -81,8 +86,7 @@ struct Dates {
         const auto& market = setup.market;
         Stamp before = list_begins - 3;
         for (Stamp date = list_begins; date < on(2030, 6, 1); ++date) {
-            if (!weekday(date) || date == day_off) continue;
-            if (date == new_year) year = days.size();
+            if (!weekday(date) || date == day_off || (date == new_year && setup.bars_from == new_year)) continue;
             Day day{date, {}};
             const Stamp evening = market.over_days_off ? before : date - 1;
             for (int n = 0; n < market.night_rows; ++n)
@@ -91,6 +95,7 @@ struct Dates {
             days.push_back(std::move(day));
             before = date;
         }
+        year = place(new_year);
         if (!setup.late) return;
         auto& rows = days[first_of(place(setup.listed_until))].rows;
         rows.erase(rows.begin());
@@ -188,15 +193,21 @@ bool check(const Setup& setup, const std::string& chart, Way way) {
     std::vector<Expected> bars;
     std::size_t warmup = 0;  // a live run begins behind the day off
     const bool own_chart = chart != "60" && chart != "1D";
-    auto at = dates.place(bars_begin);
+    auto at = dates.place(setup.bars_from);
+    auto lacks = setup.lacks;
     for (; days[at].date <= setup.until; ++at) {
         for (const Stamp row : days[at].rows) {
+            if (lacks) {
+                --lacks;
+                continue;
+            }
             const double price = 100 + static_cast<double>(rows.size());
             rows.push_back({price, price, price, price, 1, row});
             const bool over = row == days[at].rows.back();
-            const bool begins = chart == "60" || (row == days[at].opens()
-                && (!own_chart || rows.size() == 1 || at == dates.first_of(at)));
-            if (begins) bars.push_back({row, at, chart != "60" || over});
+            const bool begins = chart == "60" || rows.size() == 1
+                || (row == days[at].opens() && (!own_chart || at == dates.first_of(at)));
+            // A day has its opening, also where the file begins with a later row of it.
+            if (begins) bars.push_back({chart == "60" ? row : days[at].opens(), at, chart != "60" || over});
             bars.back().last_row = static_cast<Stamp>(price);
             ++bars.back().rows;
         }
@@ -204,6 +215,9 @@ bool check(const Setup& setup, const std::string& chart, Way way) {
     }
     // "An unfinished bar is not calculated, on every timeframe" (docs/pages/lifecycle.md).
     if (own_chart && at != dates.first_of(at)) bars.pop_back();
+    // "If the first row of such a chart of several days lies inside a period that opened before it, that period is
+    // no bar of the chart" (docs/pages/streaming.md).
+    if (own_chart && setup.lacks) bars.erase(bars.begin());
 
     Chart script(setup, way == history_closes_first);
     bool taken = script.set_symbol_calendar(list);
@@ -263,14 +277,19 @@ bool check(const Setup& setup, const std::string& chart, Way way) {
     if (way == live || own_chart) return ok;
     constexpr const char* requests[]{"a request", "a request with lookahead", "a request made during the run",
                                      "a request with lookahead made during the run"};
+    // A period that opened ahead of the first chart bar isn't there.
+    const auto shown = [&](std::size_t number) {
+        const auto opens = days[first(number)].opens();
+        return opens < bars.front().opens ? Stamp{0} : opens;
+    };
     for (std::size_t request = 0; request < std::size(requests); ++request)
         compare(requests[request], [&](std::size_t i) {
             const auto now = period(i);
-            if (request % 2) return days[first(now)].opens();
+            if (request % 2) return shown(now);
             // Without lookahead it shows the last one that is over.
             const bool over = bars[i].over && bars[i].day + 1 == first(now + 1);
-            if (over) return days[first(now)].opens();
-            return now == period(0) ? Stamp{0} : days[first(now - 1)].opens();
+            if (over) return shown(now);
+            return now == period(0) ? Stamp{0} : shown(now - 1);
         }, [request](const auto& read) { return read.requested[request]; });
     return ok;
 }
@@ -282,9 +301,10 @@ struct Openings final : source::PineStrategyHost {
 
 // Each year counts from its own first trading date. So over two years the chart bars are those of a longer list,
 // if a list begins with the first of these years or inside it. The second year has two dates off of its own.
-// With `joined` the two dates ahead of the 8th of March are off and trade all the same. The list has that trading
-// in the day of the 8th, so they are no dates of their own, also where the list begins with this day.
-bool check_years(int count, bool joined) {
+// So many dates ahead of the first one with bars are `joined`: they are off and trade all the same. The list has
+// that trading in the first one's day, so they are no dates of their own, also where the list begins with this
+// day. New Year's Day can be one of them.
+bool check_years(int count, int joined, Stamp begins) {
     std::vector<Stamp> dates;
     for (Stamp date = list_begins; date < on(2031, 3, 1); ++date)
         if (weekday(date) && date != day_off && date != on(2031, 1, 1) && date != on(2031, 1, 9)) dates.push_back(date);
@@ -293,10 +313,10 @@ bool check_years(int count, bool joined) {
         std::vector<SessionDates::value_type> list;
         std::vector<Bar> rows;
         for (const Stamp date : dates) {
-            if (joined && (date == bars_begin - 2 || date == bars_begin - 1)) continue;
-            const Stamp first = joined && date == bars_begin ? date - 2 : date;
+            if (date >= begins - joined && date < begins) continue;
+            const Stamp first = date == begins ? date - joined : date;
             if (date >= listed_from) list.emplace_back((first * 24 + 9) * hour, (date * 24 + 15) * hour);
-            if (date < bars_begin) continue;
+            if (date < begins) continue;
             for (Stamp day = first; day <= date; ++day)
                 for (int n = 9; n < 15; ++n) rows.push_back({1, 1, 1, 1, 1, (day * 24 + n) * hour});
         }
@@ -310,13 +330,14 @@ bool check_years(int count, bool joined) {
     };
     const auto longer = openings(list_begins);
     bool ok = true;
-    for (const Stamp from : {new_year, bars_begin}) {
+    for (const Stamp from : {new_year, begins}) {
         const auto got = openings(from);
         if (!longer.empty() && got == longer) continue;
         const auto place = std::mismatch(got.begin(), got.end(), longer.begin(), longer.end());
-        std::cerr << "FAIL chart " << chart << " over two years, a list from " << (from == new_year ? "1/1" : "3/8")
-                  << (joined ? ", with two days off in the day of 3/8" : "") << ": expected the " << longer.size()
-                  << " chart bars of a longer list, got " << got.size();
+        std::cerr << "FAIL chart " << chart << " over two years, a list from "
+                  << (from == new_year ? "the year's begin" : "the bars' begin") << ", the bars begin on day "
+                  << begins - new_year << " of the year with " << joined << " days off in it: expected the "
+                  << longer.size() << " chart bars of a longer list, got " << got.size();
         if (place.first != got.end() && place.second != longer.end())
             std::cerr << ", and chart bar " << place.first - got.begin() + 1 << " opens at " << *place.first
                       << ", expected " << *place.second;
@@ -329,8 +350,25 @@ bool check_years(int count, bool joined) {
 
 int main() {
     bool ok = true;
-    for (const int count : {2, 3, 4})
-        for (const bool joined : {false, true}) ok &= check_years(count, joined);
+    for (const int count : {2, 3, 4}) {
+        for (const int joined : {0, 2}) ok &= check_years(count, joined, bars_begin);
+        ok &= check_years(count, 1, new_year + 1);
+    }
+    // The bars begin with the 2nd of January, the year's first date, with the night in front of it or without.
+    // A list that begins with this date tells of the day off by that night alone. Else the usual hours count it.
+    for (const auto& market : markets)
+        for (const int count : {2, 3, 5})
+            for (const Stamp listed_from : {list_begins, new_year})
+                for (const bool by_day : {false, true}) {
+                    if (by_day && (!market.night_rows || !market.rows)) continue;
+                    if (listed_from == new_year && !market.over_days_off) continue;
+                    const auto until = on(2030, 4, 3);
+                    const Setup turn{market, count, until, until, false, listed_from, new_year,
+                                     static_cast<std::size_t>(by_day ? market.night_rows : 0)};
+                    const auto own = std::to_string(count) + "D";
+                    for (const Way way : {history, live})
+                        for (const char* chart : {"60", "1D", own.c_str()}) ok &= check(turn, chart, way);
+                }
     for (const auto& market : markets)
         for (const int count : {2, 3}) {
             const std::string own = std::to_string(count) + "D";

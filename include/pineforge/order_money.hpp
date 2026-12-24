@@ -126,7 +126,8 @@ struct Terms {
     }
 
     // A lot's largest gain and loss are worked out for so many units and taken as often as it
-    // holds them (order_action::runup_after_fee).
+    // holds them (order_action::runup_after_fee). In ten digits its best and its worst return
+    // are those of so many units, too.
     double extreme_units = 1;
     double extreme_count = order_action::scaled_quantity_count(1); // of these units, for their fee
 
@@ -642,14 +643,14 @@ public:
         }
 
         // Both a close and a mark use the money observed along the path.
-        // Losses carry a minus sign. Units below zero gain where a unit loses.
+        // Losses carry a minus sign. Units below zero turn both signs (recorded).
         // `paid` is the opening fee of `each` units, Terms::extreme_units, and `times` says how
         // often the size holds them, Terms::extreme_times().
         double run_up(double times, double each, double paid) const {
-            return order_action::runup_after_fee(times < 0 ? worst : best, paid, times, fee.how, each);
+            return order_action::runup_after_fee(best, paid, times, fee.how, each);
         }
         double drawdown(double times, double each, double paid) const {
-            return -order_action::drawdown_after_fee(times < 0 ? -best : -worst, paid, times, fee.how, each);
+            return -order_action::drawdown_after_fee(-worst, paid, times, fee.how, each);
         }
     };
 
@@ -716,7 +717,7 @@ private:
     double closed_equity() const {
         return terms_.capital + (state_.gain - (state_.loss + state_.fees.value_or(0)));
     }
-    void count_percent(Lot& lot, double value) const;
+    void count_percent(Lot& lot, double price, double value) const;
     void count(Lot& lot, double price);
     void count(double price);
     // The price of a look that asks nothing of the lots.

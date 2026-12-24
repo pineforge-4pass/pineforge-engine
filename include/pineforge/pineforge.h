@@ -178,13 +178,13 @@ typedef struct pf_trade_s {
     int64_t exit_time;      /**< Exit  fill time (Unix ms). */
     double  entry_price;    /**< Entry fill price (incl. slippage). */
     double  exit_price;     /**< Exit  fill price (incl. slippage). */
-    double  pnl;            /**< Net realized PnL in account currency (commission-inclusive); for an open_at_end row that of a close at its mark. */
+    double  pnl;            /**< Net realized PnL in account currency (commission-inclusive); for an open_at_end row that of a close at its mark. Pine: 0, and so is pnl_pct, for a trade that closed at a price of exactly 0. */
     double  pnl_pct;        /**< Net return in percent: pnl / (entry value in account
                              *   currency + entry_commission) * 100, or zero at zero cost.
-                             *   The exit fee reduces pnl only. */
+                             *   The entry value takes qty without its sign. The exit fee reduces pnl only. In ten-digit money, as in every Pine run, the difference of the values at both prices less both fees stands for pnl. */
     int     is_long;        /**< 1 if long, 0 if short. */
-    double  max_runup;      /**< Peak favorable whole-trade excursion, account currency, net of entry fees. */
-    double  max_drawdown;   /**< Peak adverse whole-trade excursion, account currency, net of entry fees. */
+    double  max_runup;      /**< Peak favorable whole-trade excursion, account currency, net of entry fees. Has the sign of qty. */
+    double  max_drawdown;   /**< Peak adverse whole-trade excursion, account currency, net of entry fees. Has the sign of qty. */
     double  qty;            /**< Filled quantity, below zero for a lot that units below zero opened. */
     double  commission;     /**< Entry+exit commission actually deducted from pnl, in account
                              *   currency. An open row of a Pine script shows only the paid entry share. */
@@ -228,7 +228,7 @@ typedef struct pf_trade_stats_s {
     double  avg_win;                   /**< gross_profit / num_wins. NaN when num_wins == 0. */
     double  avg_win_pct;               /**< Mean of per-trade pnl_pct over winning trades.
                                         *   NaN when num_wins == 0. */
-    double  avg_loss;                  /**< gross_loss / num_losses (positive magnitude). Pine: over the closed losses only.
+    double  avg_loss;                  /**< gross_loss / num_losses (positive magnitude), in a Pine run with the open entry fees.
                                         *   NaN when num_losses == 0. */
     double  avg_loss_pct;              /**< Mean of the NEGATED pnl_pct of the losing trades: a POSITIVE magnitude,
                                         *   but negative where the entry cost is negative.
@@ -263,10 +263,10 @@ typedef struct pf_equity_stats_s {
     double max_equity_runup;           /**< Trough-to-peak rise where the trough resets on each new equity peak. Pine: closed
                                         *   money plus open gains after each lot, equity while invested at each look. */
     double max_equity_runup_pct;       /**< max_equity_runup relative to that trough (PERCENT), NaN if that is not positive. Pine: the largest
-                                        *   percentage, each rise divided by its ending high even at or below zero. */
-    double buy_hold_return;            /**< initial_capital * (last_close / first_open - 1). Pine: after a fill, the profit
-                                        *   on whole size steps bought at the first fill and held to the
-                                        *   last close. NaN for a missing or nonpositive start. */
+                                        *   percentage, each rise divided by its ending high; below zero also each lot's step to a lower low, divided by the low before it. */
+    double buy_hold_return;            /**< initial_capital * (last_close / first_open - 1), NaN for a missing or nonpositive
+                                        *   start. Pine: after a fill, the profit on whole size steps bought at the first trade's
+                                        *   entry and held to the last close. A price below zero makes the size negative. */
     double buy_hold_return_pct;        /**< buy_hold_return as PERCENT of the initial capital.
                                         *   NaN when buy_hold_return is, or when initial capital <= 0. */
     /** Month-end-resampled equity simple returns (chart timezone, open-time
@@ -364,7 +364,7 @@ typedef struct pf_report_s {
     pf_trade_t*     trades;             /**< Heap array of report rows; booked exits
                                          *   first, then the range-end rows (open_at_end=1). */
     int             trades_len;         /**< Resident length of #trades, not the logical total. */
-    /** Sum of pnl over all rows. Pine: closed PnL less paid entry fees still carried by open lots. */
+    /** Sum of pnl over all rows. Pine: closed PnL less paid entry fees still carried by open lots, with what a trade made that closed at a price of exactly 0. */
     double          net_profit;
 
     /* Bar processing counts */
@@ -1179,7 +1179,8 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *       usual hours the last bar before the next day is then the last one. No bar comes after the
  *       forming bar, so that one is last only where it reaches the end of its day.
  *       `session.islastbar_regular` keeps to the regular hours by the same rule; without a list it is on
- *       the last regular bar of every day. A chart has early and late bars when "session_kind" is
+ *       the last regular bar of every day. A requested day that stops trading ahead of its end has
+ *       neither, unless a list gives that end. A chart has early and late bars when "session_kind" is
  *       "extended" (#strategy_set_syminfo_string), or once the run has shown one of them; a print at the
  *       close is neither. docs/pages/live-surface.md adds the rules for several windows in a day and for
  *       a print at the close.

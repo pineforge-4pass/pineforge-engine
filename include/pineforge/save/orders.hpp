@@ -70,7 +70,7 @@ PF_SAVED(order_machine::BookLot, id, steps, lot, below);
 PF_SAVED(order_machine::Order::Target, kind_, scope_);
 PF_SAVED(order_machine::Order, terms, side, steps, price, close, place, armed, margin, team, first_leg, no_side,
          lowered, sent, seed, joined);
-PF_SAVED_NOT(order_machine::Order, start_ahead, "only the run of a program has it, and none of these is saved");
+PF_SAVED_NOT(order_machine::Order, start_ahead, "only the trail of a program has it, and no run with one is saved");
 PF_SAVED_NOT(order_machine::Order, looked, "only spares a look for its group");
 PF_SAVED_NOT(order_machine::Order, began, "the run of a script never reads it, and none of a program is saved");
 PF_SAVED_BY_HAND(order_machine::OrderQueue, rows_, list_, size_);

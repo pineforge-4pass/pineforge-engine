@@ -187,6 +187,57 @@ struct Called final : source::PineStrategyHost {
         return 1;
     }
 };
+
+// This one is asked ahead of the trade whether its order may fill. It says yes, and cancels an entry of the script
+// while it is asked. So in the list of events the end of that entry stands right ahead of the fill, and older orders
+// move the two rows as above.
+struct Asked final : source::PineStrategyHost {
+    const int older;
+
+    explicit Asked(int older) : older(older) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 1000000;
+        config.pyramiding = 5;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+        set_syminfo_metadata("qty_step", 1);
+        fixture_retain_all_events();
+    }
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() == 0) {
+            strategy_entry("a", true, none, none, 3);
+            strategy_entry("b", true, 50, none, 1);
+            for (int i = 0; i < older; ++i) submit(Host::order(Transact{1}, no::Limit{1}));
+        }
+        if (pine_bar_index() != 1) return;
+        auto own = Host::reduce(1);
+        own.label = "own";
+        submit(own);
+    }
+    NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
+        if (view.definition->request.label == "own") const_cast<Asked*>(this)->strategy_cancel("b");
+        return NativePrecommitVerdict::Admit;
+    }
+    bool play() {
+        std::vector<Bar> bars;
+        for (const auto& p : steps)
+            bars.push_back({p[0], p[1], p[2], p[3], 1, minute * static_cast<std::int64_t>(bars.size() + 1)});
+        run(bars.data(), static_cast<int>(bars.size()), "1", "1");
+        bool ended = false, beside = false;
+        for (const auto& row : native_events(0)) {
+            if (!row.command) continue;
+            const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&*row.command);
+            beside |= ended && fill && fill->request().label == "own";
+            const auto* end = std::get_if<no::CancelledEvent>(&*row.command);
+            ended = end && end->request().label == "b";
+        }
+        if (beside && closed_trade_count() == 1 && signed_position_size() == 2 && last_error().empty()) return true;
+        std::cerr << "FAIL an entry cancelled while the host is asked, behind " << older << " older orders: "
+                  << (beside ? "" : "the two rows don't stand side by side, ") << closed_trade_count()
+                  << " trades, holds " << signed_position_size() << ' ' << last_error() << '\n';
+        return false;
+    }
+};
 } // namespace
 
 int main() {
@@ -195,5 +246,6 @@ int main() {
     failed |= play(behind_an_older_order());
     std::cout << "as a trail starts:\n";
     failed |= play(as_a_trail_starts());
+    for (int older = 0; older < 32; ++older) failed |= !Asked(older).play();
     return failed | Called().play();
 }

@@ -1,22 +1,26 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 // "A bar belongs to the chart bar in which it closes, even if it opens earlier" (docs/pages/mtf.md). A chart bar of a
-// day or longer closes with the last of its dates that trades. The list of all trading days names that date, so
-// behind its close the chart bar has no bar of another symbol: none of a day off that comes next, none in front of
-// a next day that opens late, and none behind an early close. As recorded on TradingView, a chart bar that is
-// cut short shows what ends at the cut. The other symbol trades around the clock here, in bars of an hour. It is the
-// same whether the request is known before the run or made by the script while it runs, and in an array.
+// day or longer closes with the last of its dates that trades, and time_close shows that close. The list of all
+// trading days names that date, or the days off and the hours of single dates do. So behind its close the chart bar
+// has no bar of another symbol: none of a day off that comes next, none in front of a next day that opens late, and
+// none behind an early close. As recorded on TradingView, a chart bar that is cut short shows what ends at the cut.
+// The other symbol trades around the clock here, in bars of an hour. It is the same whether the request is known
+// before the run or made by the script while it runs, and in an array. With lookahead a request shows the bar that
+// opens with the chart bar.
 //
-// The list joins days 2 and 3 to one, as where the 2nd is off and trades for the 3rd. The hours, the dates and the
-// prices are made up.
+// In the first scenes the list joins days 2 and 3 to one, as where the 2nd is off and trades for the 3rd. The hours,
+// the dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -31,11 +35,13 @@ struct ChartBar {
 };
 
 struct Scene {
-    const char* name;
+    std::string name;
     const char *type, *hours, *chart;
     std::vector<Stamp> rows;  // of an hour
     std::vector<ChartBar> bars;
     SessionDates days{};  // the list of all trading days
+    std::vector<std::int32_t> off{};  // without it: days off, and the hours of single dates
+    std::vector<std::pair<std::int32_t, const char*>> own_hours{};
 };
 
 struct Made final : RuntimeContextEvaluator {
@@ -51,10 +57,10 @@ struct Made final : RuntimeContextEvaluator {
 
 struct Host final : source::PineStrategyHost {
     struct Read {
-        Stamp opens, known, made, element;
+        Stamp opens, closes, known, made, element, ahead;
     };
     std::vector<Read> reads;
-    Stamp known = 0, element = 0;
+    Stamp known = 0, element = 0, ahead = 0;
 
     explicit Host(const Scene& scene) {
         set_syminfo_type(scene.type);
@@ -67,9 +73,11 @@ struct Host final : source::PineStrategyHost {
         security_eval_states_.clear();
         register_security_eval(0, std::string("TEST:B"), std::string("60"), input_tf_, false, false, false);
         register_security_lower_tf_eval(1, std::string("TEST:B"), std::string("60"), input_tf_);
+        register_security_eval(2, std::string("TEST:B"), std::string("60"), input_tf_, true, false, false);
     }
     void evaluate_security(int id, const Bar& bar, bool complete) override {
-        if (complete) (id == 0 ? known : element) = bar.timestamp;
+        if (id == 2) ahead = bar.timestamp;
+        else if (complete) (id == 0 ? known : element) = bar.timestamp;
     }
     void clear_security(int) override {}
     void on_source_bar(const Bar& bar) override {
@@ -79,7 +87,8 @@ struct Host final : source::PineStrategyHost {
                 make_runtime_security_cursor(std::string("TEST:B"), std::string("60"), false, false, false));
         });
         service.advance(handle, runtime_security_frontier());
-        reads.push_back({bar.timestamp, known, dynamic_cast<Made&>(service.published(handle)).opened, element});
+        reads.push_back({bar.timestamp, chart_time_close(), known,
+                         dynamic_cast<Made&>(service.published(handle)).opened, element, ahead});
     }
 };
 
@@ -92,7 +101,10 @@ bool check(const Scene& scene) {
         closes.push_back(time + hour);
     }
     Host host(scene);
-    const bool taken = host.set_symbol_calendar(scene.days)
+    bool taken = scene.days.empty() || host.set_symbol_calendar(scene.days);
+    for (const auto date : scene.off) taken = taken && host.add_session_holiday(date);
+    for (const auto& [date, hours] : scene.own_hours) taken = taken && host.add_session_correction(date, hours);
+    taken = taken
         && host.set_symbol_feed("TEST:B", "60", others.data(), closes.data(), static_cast<int>(others.size()));
     if (taken) host.run(rows.data(), static_cast<int>(rows.size()), "60", scene.chart);
     if (!taken || !host.last_error().empty() || host.reads.size() != scene.bars.size()) {
@@ -102,8 +114,8 @@ bool check(const Scene& scene) {
     }
     bool ok = true;
     const auto told = [](Stamp time) {
-        const auto hours = (time - at(0, 0)) / hour;
-        return "day " + std::to_string(hours / 24) + ", hour " + std::to_string(hours % 24);
+        const auto hours = (time - at(-7, 0)) / hour;
+        return "day " + std::to_string(hours / 24 - 7) + ", hour " + std::to_string(hours % 24);
     };
     for (std::size_t i = 0; i < scene.bars.size(); ++i) {
         const auto& bar = scene.bars[i];
@@ -115,12 +127,20 @@ bool check(const Scene& scene) {
                       << ": expected " << told(expected) << ", got " << told(got) << '\n';
         };
         compare("its opening", read.opens, bar.opens);
+        compare("time_close", read.closes, bar.closes);
         compare("the last hour", read.known, bar.closes - hour);
         compare("the last hour, requested during the run", read.made, bar.closes - hour);
         compare("the last element", read.element, bar.closes - hour);
+        compare("the hour with lookahead", read.ahead, bar.opens);
     }
     return ok;
 }
+
+// Trades from Monday to Friday, in hours of the date. Where a day begins in the evening before, Monday does on Sunday.
+struct Market {
+    const char *type, *hours, *short_hours;
+    int opens, closes, closes_early;
+};
 }  // namespace
 
 int main() {
@@ -154,5 +174,46 @@ int main() {
     bool ok = check(days);
     ok &= check(weeks);
     ok &= check(pairs);
+
+    // Several days count from 1 January, and a day off isn't counted. So it can lie inside a chart bar, as day 14 does
+    // in the pair of 11 and 15, or behind its last date, as day 8 behind 4 and 7. Day 2 closes early in front of one,
+    // and day 10 closes early at the end of a pair.
+    constexpr int off[]{3, 8, 14, 18, 25}, early[]{2, 9, 10, 11};
+    const struct {
+        const char* chart;
+        std::vector<std::pair<int, int>> bars;  // the first and the last date that trades in each
+    } charts[]{
+        {"2D", {{1, 2}, {4, 7}, {9, 10}, {11, 15}, {16, 17}, {21, 22}}},
+        {"3D", {{0, 2}, {4, 9}, {10, 15}, {16, 21}, {22, 24}, {28, 30}}},
+        {"5D", {{2, 10}, {11, 21}, {22, 29}}},
+        {"1W", {{0, 4}, {7, 11}, {15, 17}, {21, 24}, {28, 32}}},
+        {"1M", {{-5, 24}, {28, 53}}},
+    };
+    const auto among = [](const auto& dates, int date) {
+        return std::find(std::begin(dates), std::end(dates), date) != std::end(dates);
+    };
+    for (const Market& market : {Market{"stock", "0900-1600", "0900-1200", 9, 16, 12},
+                                 Market{"futures", "1700-1600", "1700-1200", -7, 16, 12}})
+        for (const auto& [chart, bars] : charts)
+            for (const bool listed : {false, true}) {
+                Scene scene{std::string(market.hours) + ", a chart of " + chart
+                                + (listed ? ", by the list" : ", by single dates"),
+                            market.type, market.hours, chart, {}, {}};
+                const auto closes = [&](int date) { return among(early, date) ? market.closes_early : market.closes; };
+                for (const auto& [from, to] : bars)
+                    scene.bars.push_back({at(from, market.opens), at(to, closes(to))});
+                const int last = bars.back().second;
+                for (int date = bars.front().first; date <= last + 14; ++date) {
+                    if ((date + 7) % 7 > 4 || among(off, date)) continue;
+                    if (listed) scene.days.emplace_back(at(date, market.opens), at(date, closes(date)));
+                    if (date > last) continue;
+                    for (int time = market.opens; time < closes(date); ++time) scene.rows.push_back(at(date, time));
+                }
+                if (!listed) {
+                    for (const int date : off) scene.off.push_back(20250106 + date);
+                    for (const int date : early) scene.own_hours.emplace_back(20250106 + date, market.short_hours);
+                }
+                ok &= check(scene);
+            }
     return ok ? 0 : 1;
 }

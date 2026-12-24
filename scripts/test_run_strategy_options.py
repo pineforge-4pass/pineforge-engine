@@ -649,7 +649,7 @@ class TradingViewDigitsTests(unittest.TestCase):
 
 
 class TradingViewPercentTests(unittest.TestCase):
-    def export(self, *rows, capital=200.0, win=math.nan, loss=math.nan):
+    def export(self, *rows, capital=200.0, win=math.nan, loss=math.nan, rates=None):
         usual = dict(is_long=True, entry_time=0, exit_time=60000, entry_price=5.0,
                      exit_price=5.0, qty=2.0, pnl=0.0, pnl_pct=0.0, max_runup=0.0,
                      max_drawdown=0.0)
@@ -672,23 +672,62 @@ class TradingViewPercentTests(unittest.TestCase):
                         patch.object(runner, "Strategy") as strategy:
                     strategy.return_value.declares_bar_magnifier = False
                     strategy.return_value.run.return_value = dict(
-                        runner._report_to_dict(report), trades=given, initial_capital=capital)
+                        runner._report_to_dict(report), trades=given, initial_capital=capital,
+                        account_currency_fx_series=rates)
                     self.assertEqual(runner.main(), 0)
                 outputs.append(((root / "custom_tv_percent.csv").read_bytes(),
                                 (root / "custom_tv_figures.json").read_bytes()))
         self.assertEqual(*outputs)
         return list(csv.reader(io.StringIO(outputs[0][0].decode()))), json.loads(outputs[0][1])
 
-    def test_excursions_use_the_converted_entry_value_and_shortest_float(self):
-        # A profit of 5.1 at 10% implies a cost of 51. The entry fee is 1,
-        # so 50 bought the position. Twice 6.17283945 rounds to 12.345679.
-        rows, _ = self.export(dict(pnl=5.1, pnl_pct=10.0, entry_commission=1.0,
+    def test_excursions_use_the_converted_cost_and_shortest_float(self):
+        # A profit of 5 at 10% implies a cost of 50, the entry fee of 1 in it. TradingView's
+        # list has the fee in the base (recorded). Twice 6.17283945 rounds to 12.345679.
+        rows, _ = self.export(dict(pnl=5.0, pnl_pct=10.0, entry_commission=1.0,
                                    max_runup=6.17283945, max_drawdown=0.625,
-                                   _engine_total=4.0))
+                                   _engine_total=4.0), rates=((0,), (5.0,)))
         self.assertEqual(rows, [
             ["Trade #", "Favorable excursion %", "Adverse excursion %", "Cumulative PnL %"],
             ["1", "12.345679", "-1.25", "2"],  # 4 of 200
         ])
+
+    def test_an_even_trade_keeps_its_entry_value(self):
+        # A move of 2 on 3 units pays the fee of 3 at either end. What is left of the profit
+        # and of its percentage are roundings. 3.03 and 6.06 are 1 and 2 percent of 300 and
+        # the entry fee; TradingView's list has it in the base (recorded).
+        rows, _ = self.export(dict(entry_price=100.0, exit_price=102.0, qty=3.0, pnl=-4e-14,
+                                   pnl_pct=1e-14, entry_commission=3.0, max_runup=3.03,
+                                   max_drawdown=6.06))
+        self.assertEqual(rows[1][:3], ["1", "1", "-2"])
+
+    def test_the_base_of_an_excursion_is_what_the_entry_cost(self):
+        # TradingView's list divides by the entry value and the entry fee in one sum, which then
+        # loses the sign of the size. A unit below zero gets a fee by units back and pays one by
+        # orders (both recorded). At a price below zero the two change places, recorded only
+        # without a fee. The return has a base of its own for a size below zero: the value
+        # without the sign and the fee as it was paid (recorded). These numbers are made up.
+        fee = dict(entry_price=25.0, qty=4.0, entry_commission=5.0)
+        for name, trade, best, worst, base in (
+                # 4 units at 25 and the fee of 5 cost 105.
+                ("a fee", dict(fee, max_runup=21.0, max_drawdown=5.25), "20", "-5", 105),
+                ("no fee", dict(fee, entry_commission=0.0, max_runup=20.0, max_drawdown=5.0),
+                 "20", "-5", 100),
+                # -100 and -5, then -100 and 5.
+                ("a size below zero, a fee by units", dict(
+                    fee, qty=-4.0, entry_commission=-5.0, max_runup=-21.0, max_drawdown=-5.25),
+                 "-20", "5", 95),
+                ("a size below zero, a fee by orders", dict(
+                    fee, qty=-4.0, max_runup=-19.0, max_drawdown=-4.75), "-20", "5", 105),
+                # -100 and the fee of 5 are a cost of -95. A gain of 19 is 20 percent lost.
+                ("a price below zero", dict(fee, entry_price=-25.0, max_runup=19.0,
+                                            max_drawdown=4.75), "5", "-20", -95)):
+            # With a list of rates the return tells the rate, and for an even trade the list.
+            won = dict(pnl=base / 10, pnl_pct=10.0)
+            for rates, result in ((None, {}), (None, won), (((0,), (1.0,)), {}),
+                                  (((0,), (9.0,)), won)):
+                with self.subTest(name=name, rates=rates, result=result):
+                    rows, _ = self.export({**trade, **result}, rates=rates)
+                    self.assertEqual(rows[1][1:3], [best, worst])
 
     def test_only_missing_entry_values_leave_excursions_blank(self):
         # A flat result still has an entry value: 5 times 2.

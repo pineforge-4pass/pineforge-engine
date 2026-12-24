@@ -128,7 +128,7 @@ public:
 
 private:
     Trade numeric_value(LogicalIndexV1 index) const override {
-        return ledger_.numeric_at(static_cast<std::size_t>(index));
+        return ledger_.shown_at(static_cast<std::size_t>(index));
     }
     std::string text_value(LogicalIndexV1 index, TradeTextV1 field) const override {
         const auto row = static_cast<std::size_t>(index);

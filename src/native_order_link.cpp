@@ -1003,8 +1003,9 @@ void NativeOrderLink::lost_lots(const om::Instruction& terms) {
     if (const auto incarnation = key_incarnation(terms.key)) lost_.push_back({0, *incarnation});
 }
 
-// What a trade leaves beside what has moved: a new lot on its rosters. A close that waits
-// can be asked about it at the very next turn.
+// What a trade leaves beside what has moved: a new lot on its rosters. The lots that it has taken have
+// left theirs before, so a roster that it has emptied begins anew. A close that waits can be asked about it
+// at the very next turn.
 void NativeOrderLink::complete(const Delivery& booked) {
     if (booked.fill.opened && booked.incarnation && !rosters_of_.empty()) join_rosters(booked.incarnation);
 }
@@ -1093,9 +1094,11 @@ std::optional<NativeOrderLink::Activation> NativeOrderLink::start_trail(Ticket i
 void NativeOrderLink::show_opening(Ticket incarnation, double price, double booked) {
     if (market_.trail_counts_call) price = booked;
     else if (!way_on_from_distance_) return;
-    if (price == machine_.state().here) return;
+    else price = queue_->traded_at(price);
+    auto& machine = queue_->machine;
+    if (price == machine.state().here) return;
     const auto* order = order_of(incarnation);
-    if (order && machine_.sees_opening(order->terms).value_or(false)) machine_.start_trail(order->place, price);
+    if (order && machine.sees_opening(order->terms).value_or(false)) machine.start_trail(order->place, price);
 }
 
 // A trail can meet its lots, and start, only behind a fill of its own batch. The program
@@ -1677,7 +1680,6 @@ void NativeOrderLink::settle(Delivery& booked, const Take& take, const om::Scope
     booked.incarnation = offer.incarnation;
     queue_->trade(offer.take, scope, booked.fill, {quote.steps, quote.left, beside(quote, closed)}, price,
                   highest, std::cref(affected));
-    complete(booked);
 }
 
 } // namespace pineforge

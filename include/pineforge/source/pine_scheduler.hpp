@@ -21,7 +21,8 @@ class PineStrategyHost;
 
 // The periods around the present input: the present period, and the next one
 // because a reader has to know when it starts. A forming last input adds its
-// own entry, so at most three are held. An ended period is dropped; a request's
+// own entry, so at most three are held, and between them the exchange's days,
+// weeks or months in which the input has no bar. An ended period is dropped; a request's
 // own history keeps its values. The other fields say where the retained input
 // is read next, and repeat what was in force before the first input: a period
 // has the same values whenever it is read.

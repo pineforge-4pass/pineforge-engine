@@ -7,6 +7,9 @@
 #if defined(__x86_64__) && defined(__GNUC__)
 #include <cpuid.h>
 #include <immintrin.h>
+#elif defined(__aarch64__) && defined(__linux__)
+#include <arm_neon.h>
+#include <sys/auxv.h>
 #endif
 
 namespace pineforge {
@@ -121,6 +124,39 @@ void compress_instructions(std::uint32_t* words, const std::uint8_t* data, std::
     const __m128i dchg = _mm_shuffle_epi32(cdgh, 0xB1);
     _mm_storeu_si128(reinterpret_cast<__m128i*>(words), _mm_blend_epi16(feba, dchg, 0xF0));
     _mm_storeu_si128(reinterpret_cast<__m128i*>(words + 4), _mm_alignr_epi8(dchg, feba, 8));
+}
+#elif defined(__aarch64__) && defined(__linux__) && (!defined(__clang__) || __clang_major__ >= 16)
+// An older Clang takes these instructions for a whole file only.
+#define PINEFORGE_SHA256_INSTRUCTIONS 1
+
+// Whether the processor has the SHA-256 instructions, as the system says.
+bool has_sha_instructions() noexcept { return (getauxval(AT_HWCAP) & HWCAP_SHA2) != 0; }
+
+// The same rounds, four at a time. These instructions keep the words in their own order.
+// GCC 11 and 12 know them only by the name crypto, and later compilers take it too.
+__attribute__((target("+crypto")))
+void compress_instructions(std::uint32_t* words, const std::uint8_t* data, std::size_t blocks) noexcept {
+    const auto load = [](const std::uint8_t* at) { return vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(at))); };
+    uint32x4_t abcd = vld1q_u32(words), efgh = vld1q_u32(words + 4);
+    for (; blocks; --blocks, data += 64) {
+        const uint32x4_t abcd_before = abcd, efgh_before = efgh;
+        uint32x4_t w0 = load(data), w1 = load(data + 16), w2 = load(data + 32), w3 = load(data + 48);
+        for (unsigned i = 0; i < 64; i += 4) {
+            const uint32x4_t sum = vaddq_u32(w0, vld1q_u32(round_constants + i));
+            const uint32x4_t abcd_next = vsha256hq_u32(abcd, efgh, sum);
+            efgh = vsha256h2q_u32(efgh, abcd, sum);
+            abcd = abcd_next;
+            const uint32x4_t next = vsha256su1q_u32(vsha256su0q_u32(w0, w1), w2, w3);
+            w0 = w1;
+            w1 = w2;
+            w2 = w3;
+            w3 = next;
+        }
+        abcd = vaddq_u32(abcd, abcd_before);
+        efgh = vaddq_u32(efgh, efgh_before);
+    }
+    vst1q_u32(words, abcd);
+    vst1q_u32(words + 4, efgh);
 }
 #endif
 

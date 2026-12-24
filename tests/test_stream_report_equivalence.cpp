@@ -113,7 +113,8 @@ void compare_reports(const pineforge::ReportC& batch, const pineforge::ReportC& 
 }
 
 // One unit bought at 10. With no fees, each close after entry gives
-// open profit = close - 10 and equity = 100 + open profit.
+// open profit = close - 10 and equity = 100 + open profit. That is what the
+// report shows; at the close of exactly 0 the script reads something else.
 const struct {
     pineforge::Bar bar;
     int lots;
@@ -155,9 +156,13 @@ public:
             CHECK(open_trade_entry_price(0) == 10);
             CHECK(open_trade_entry_time(0) == 60000);
         }
+        // expectation corrected: at the close of 0 a profit of -10 and an equity of 90
+        // -> 0 and 100, because a script reads nothing of what is open there
+        // (recorded; docs/order-machine.md, rule 25). The report keeps -10 and 90.
+        const double open = bar.close == 0 ? 0 : row.profit;
         const double profit = open_profit(bar.close);
-        CHECK(profit == row.profit);
-        CHECK(current_equity() + profit == row.equity);
+        CHECK(profit == open);
+        CHECK(current_equity() + profit == 100 + open);
         if (bar_index_ == 0) strategy_entry("hold", true);
     }
 };

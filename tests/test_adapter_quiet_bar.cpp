@@ -247,12 +247,23 @@ double rate_at(const Setup& setup, const Bar& bar) {
     return end == fx_times ? 1.0 : fx_rates[end - fx_times - 1];
 }
 
+// The entry of the first trade in the report's list: of the first lot that is cut, or of the
+// first one opened while none has been.
+const Booking& first_listed(const std::vector<Booking>& fills) {
+    for (auto cut = fills.begin(); cut != fills.end(); ++cut)
+        for (auto entry = fills.begin(); entry != cut; ++entry)
+            if (entry->lot == cut->lot) return *entry;
+    return fills.front();
+}
+
 // One point is worth one unit of quote currency on these tapes. Buy
-// whole steps once, at the first fill's exchange rate, and keep the change.
+// whole steps once, at that entry's exchange rate, and keep the change.
+// expectation corrected: the first fill -> the entry of the first listed trade, because
+// TradingView starts there (seven runs with close_entries_rule = "ANY", recorded).
 void buy_and_hold(pf_equity_stats_t& e, const Setup& setup, const std::vector<Bar>& bars,
                   const std::vector<Booking>& fills) {
     const double capital = setup.config.initial_capital;
-    const double start = fills.empty() ? bars.front().open : fills.front().price;
+    const double start = fills.empty() ? bars.front().open : first_listed(fills).price;
     const double finish = bars.back().close;
     e.buy_hold_return = e.buy_hold_return_pct = kNa;
     if (!(start > 0) || !std::isfinite(start) || !std::isfinite(finish)) return;
@@ -262,7 +273,7 @@ void buy_and_hold(pf_equity_stats_t& e, const Setup& setup, const std::vector<Ba
         e.buy_hold_return_pct = change * 100.0;
         return;
     }
-    const double rate = rate_at(setup, bars[fills.front().bar]);
+    const double rate = rate_at(setup, bars[first_listed(fills).bar]);
     const auto step = setup.qty_step > 0 ? std::llround(setup.qty_step / unit) : 1LL;
     const auto affordable = static_cast<std::int64_t>(std::max(0.0, capital) * 1e8 / (start * rate));
     const double units = (affordable / step * step) * unit;

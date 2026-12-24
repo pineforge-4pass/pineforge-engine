@@ -228,10 +228,11 @@ public:
     Trade operator[](size_type global) const;
     Trade at(size_type global) const;
     Trade back() const;
-    // Same retained-row read contract as at(). numeric_at() returns every
-    // numeric field and flag with empty strings, reading only the descriptor.
-    // entry_id_at() returns only that string and shares the field read cache.
+    // Same retained-row read contract as at(). numeric_at() returns every numeric field and flag
+    // with empty strings, reading only the descriptor. shown_at() does so with the profit that the
+    // report shows. entry_id_at() returns only that string and shares the field read cache.
     Trade numeric_at(size_type global) const;
+    Trade shown_at(size_type global) const;
     std::string entry_id_at(size_type global) const;
     // Pine field reads use the same check(global) as at(). A numeric
     // hit reads the Record from its private cache entry without
@@ -457,12 +458,22 @@ private:
     }
     // A text of any row that may be read: where it lies in a row at hand, else a copy.
     LentText lend(size_type global, ReportText field) const;
+    // A row that was read, as the report shows it. A run can ask that a trade which closed at a price
+    // of exactly 0 shows no profit; its row here keeps what it has made.
+    Trade shown(Trade row) const;
+    // Whether there is such a trade, so that the rows of the report leave a profit out.
+    bool hides_a_profit() const noexcept;
     struct PercentFold {
         // Keep the signed list sum with the ordered percentage sums so a
         // seal or a rewind preserves the exact sequence of additions.
         double pnl_sum = 0.0, gains = 0.0, losses = 0.0;
         double all_sum = 0.0, win_sum = 0.0, loss_sum = 0.0;
         size_type all_count = 0, win_count = 0, loss_count = 0;
+        size_type zero_closes = 0; // so many closed at a price of exactly 0
+        void add(const Numbers& row) noexcept {
+            add(row.pnl, row.pnl_pct);
+            zero_closes += row.exit_price == 0.0;
+        }
         // Without a jump: nobody can foretell whether the next row wins. No sum is ever
         // minus zero, so adding zero leaves it as it is.
         void add(double pnl, double pct) noexcept {

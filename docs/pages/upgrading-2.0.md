@@ -21,7 +21,7 @@ See the [full changelog](../../CHANGELOG.md).
    To open one, use a stop or send a market order when your own trail triggers.
 7. **Signed prices:** An order for a number of units, given in the call or as the script's default, can trade at zero or below.
    Keep the sign for margin and fees: 1% on two units at -100 credits 2.
-   At a price of exactly zero there is still no margin call.
+   At a price of exactly zero there is still no margin call. A script's report now shows a profit of 0 for a trade that closes there, where 1.16.0 showed what the trade had made.
 8. **Hours that end a minute behind the last bar:** If your market's hours end so, such as `0845-1346` or `1500-0500,0845-1346`,
    write that minute as extended hours before you upgrade a live run: `0845-1345E0845-1346`. 1.16.0 joined the last minute to the
    bar before it. 2.0.0 counts it as a bar of its own and waits for it: a live run whose feed has no such bar does not start when
@@ -70,6 +70,8 @@ See the [full changelog](../../CHANGELOG.md).
   Unknown pattern letters stop the run, and `%` prints as written.
 - In `str.format()`, a pattern that can't be read stops the run, such as `"a{"` or `"{x}"`, and so does a text under `{0,number}` or `{0,date}`.
   Put a brace that should be printed between single quotes, as in ``"'{' {0} '}'"``.
+- A number pattern that TradingView refuses, such as `"0#"`, `"#.#0"` or `"#,"`, stops the run in `str.tostring()`, `str.format()` and `log.*()`; 1.16.0 printed a number with it.
+  Next to the point stands `0`, and `#` only outside of it: write `"#0"` and `"0.0#"`. Put a text in quotes and write an apostrophe twice: `"0.00'EUR'"`, `"0 o''clock"`.
 - A constant or input length of 0 or less now stops the run in `ta.stdev`, `ta.linreg`, `ta.alma`, `math.sum` and others as well, as it did in `ta.sma`.
   So does a percentage outside 0 to 100 in the two percentiles. Give the input a range, as in `input.int(14, minval = 1)`.
 - Matrix calls stop the run when their arguments don't fit: a row or a column outside the matrix, sizes that don't match in `matrix.sum`,
@@ -345,7 +347,7 @@ The following settings stop a run before its first bar.
 - CAGR and Calmar use the closing value even if the equity curve ends at a fill.
   The live report also values open positions at the close.
 - Run-up and drawdown percentages track their own peaks, apart from money amounts.
-  A rise uses its ending high even below zero; drawdown is zero for a nonpositive base.
+  A rise uses its ending high; below zero a trade's step to a lower low counts as well, as a part of the low before it. Drawdown is zero for a nonpositive base.
 - The largest drawdown and run-up of the equity count every look at the account inside a bar, no longer only the bar's end, so `strategy.max_drawdown`, Calmar and the recovery factor can change.
   A trade's own run-up and drawdown take in every price while it was open, the one at which it opened included.
 - A trade's highest profit and deepest loss in percent use the rate at each price and include the entry fee.
@@ -356,7 +358,7 @@ The following settings stop a run before its first bar.
 - `strategy.grossloss`, `strategy.grossloss_percent` and `strategy.avg_losing_trade` show positive losses; the average loss percentage stays signed.
 - Fees round per unit, split entry fees and trade extremes round to ten significant digits, and totals rebuilt from rounded shares can differ in the last digits.
 - A negative cost reverses the sign of returns and swaps gains and losses for drawdown and run-up; the largest win and loss percentages follow the return sign.
-- Buy and hold invests at the first fill in whole steps, at least one.
+- Buy and hold invests at the entry of trade number 1 in whole steps, at least one, and ends at the last close on its tick.
   Time in the market counts the position after orders at the close.
 - `max_contracts_held_all` and the long and short peaks count every opening fill.
 - Empty groups show zero average bars, losses without wins give a zero win/loss ratio, and best and worst trades are missing until a trade closes.
@@ -475,7 +477,7 @@ Behind a limit for the risk, a close that names several lots gets its units back
 | `pf_native_request_v1` from an old header | Nothing, but compile again | The fields from `owner` on lie 8 bytes lower; the size stays 208 bytes. |
 | An old `pf_trade_t` array or the 64-byte `pf_report_sink_summary_v1` | Append `entry_commission` to mirrors of a trade; version 1 and 72 bytes for the summary | The summary has `open_count` at its end. |
 | All rows in `num_trades` and in the divisor of `avg_trade`, in the report of a script | Closed rows only | Wins, losses, `best_trade` and `worst_trade` leave open positions out, too, and so does the `summary` of the container's report. |
-| Open fees left out of the totals of a script's report | Deduct them in `net_profit`, include them in `gross_loss` and `commission_paid` | A native run keeps the totals of 1.16.0. `NativeRunSpec::report_entry_fee_when_paid` gives it the script's way. |
+| Open fees left out of the totals of a script's report | Deduct them in `net_profit`, include them in `gross_loss`, `avg_loss` and `commission_paid` | A native run keeps the totals of 1.16.0. `NativeRunSpec::report_entry_fee_when_paid` gives it the script's way. |
 
 ### Margin settings and callbacks
 

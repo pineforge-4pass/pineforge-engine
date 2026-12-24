@@ -100,7 +100,7 @@ Some words have a fixed value there: `ask` and `bid` are `na` on every bar, `tim
 | `second` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC) |
 | `time` | var | ✅ Runtime | `current_bar_.timestamp` | |
 | `time_close` | var | ✅ Runtime | `pine_time_close(...)` in `session_time.hpp` | |
-| `time_tradingday` | var | ✅ Runtime | `pine_time_tradingday(bar_ms, session, tz)` in `session_time.hpp` | 00:00 UTC of the date of the bar's trading day, its session day in `syminfo_.timezone` (#1384); DST-edge fallback for Havana/Lord_Howe. On the chart `PineStrategyHost::pine_time_tradingday_calendar` adds the days that the run lists: a bar behind an early close has `na`, as `time("D")` has (`tests/test_bars_behind_an_early_close.cpp`). In a request of several days, of weeks or of months it is the last trading day of the requested bar |
+| `time_tradingday` | var | ✅ Runtime | `pine_time_tradingday(bar_ms, session, tz)` in `session_time.hpp` | 00:00 UTC of the date of the bar's trading day, its session day in `syminfo_.timezone` (#1384); DST-edge fallback for Havana/Lord_Howe. On the chart `PineStrategyHost::pine_time_tradingday_calendar` adds the days that the run lists: a bar behind an early close has `na`, as `time("D")` has (`tests/test_bars_behind_an_early_close.cpp`). On a bar of several days, of a week or of a month, the chart's or a requested one, it is the last trading day in the bar |
 | `timenow` | var | 🔧 Transpiler | The current bar's `time` (`current_bar_.timestamp`); codegen warns it is not wall-clock time | |
 | `volume` | var | ✅ Runtime | `current_bar_.volume` on `BacktestEngine` | |
 | `weekofyear` | var | 🔧 Transpiler | `pine_<field>(current_bar_.timestamp, syminfo_.timezone)` in `session_time.hpp` (`BAR_BUILTINS`) | 2026-06-10: exchange-TZ aware (was UTC); the ISO 8601 week: the one with the year's first Thursday is week 1 (#1781) |
@@ -181,7 +181,7 @@ Some words have a fixed value there: `ask` and `bid` are `na` on every bar, `tim
 | `strategy.avg_winning_trade` | var | ✅ Runtime | `avg_winning_trade()` | |
 | `strategy.avg_winning_trade_percent` | var | ✅ Runtime | `avg_winning_trade_percent()` | |
 | `strategy.closedtrades` | var | ✅ Runtime | `trades_.size()` | |
-| `strategy.closedtrades.first_index` | var | 🔧 Transpiler | Always `0` (`visit_expr.py`): every closed trade is kept | TradingView can drop the oldest trades of a long list and then counts from a higher number |
+| `strategy.closedtrades.first_index` | var | 🔧 Transpiler | Always `0` (`visit_expr.py`): every closed trade is kept, as TradingView does in a run over a chosen range | On the chart itself TradingView keeps the newest 9,000 trades and counts from there |
 | `strategy.equity` | var | ✅ Runtime | `current_equity() + open_profit(current_bar_.close)` | |
 | `strategy.eventrades` | var | ✅ Runtime | The closed trades with a profit of exactly 0 (`eventrades()`) | |
 | `strategy.grossloss` | var | ✅ Runtime | `gross_loss()` | |

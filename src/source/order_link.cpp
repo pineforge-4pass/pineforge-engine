@@ -121,7 +121,7 @@ void OrderLink::begin() {
 // What the host books itself and what it sends itself goes where the script's calls go.
 void OrderLink::bind() {
     auto& consumer = detail::run_consumer(host_);
-    host_.bind_trade_account(run_->account, run_->machine, true);
+    host_.bind_trade_account(run_->account, run_->machine, true, run_->even_at_zero());
     // A program that hears of a fill can trade there at once. So it hears of each one before the script's
     // next order trades, from the first one on. Where nobody listens a round trades as a whole.
     if (consumer.listens(host_, NativeExecutionConsumer::HostHook::MarginCall)
@@ -271,6 +271,7 @@ void OrderLink::start(double open, Stamp stamp) {
     run.account.rate(run.rate);
     run.looked.print = pine::orders::none;
     run.walk.ask_first(detail::quiet_reads(host_).quiet_point_match());
+    run.requests.counts_lots(); // bars of single trades can follow others
 }
 
 void OrderLink::open(double price, const Calculate& calculate) {
@@ -324,6 +325,7 @@ void OrderLink::jump_to_close(double price, const Calculate& calculate) {
     auto& run = *run_;
     Run::ScriptScope script(run, calculate);
     run.at_point = true;
+    run.requests.before_round = run.machine.state().tail;
     run.phase = NativePathPhase::Close;
     run.walk.jump_to_close(price);
     finish_bar();
@@ -346,7 +348,8 @@ void OrderLink::walk_piece(const Bar& piece, std::size_t index, const Calculate&
         run.at_point = true;
         run.requests.before_round = run.machine.state().tail;
         run.phase = NativePathPhase::Open;
-        run.walk.jump(piece.open, high_first ? NativePathPhase::High : NativePathPhase::Low);
+        run.walk.jump(piece.open, high_first ? NativePathPhase::High : NativePathPhase::Low,
+                      high_first ? piece.high : piece.low);
         run.destination = high_first ? piece.high : piece.low;
         run.walk.move_after_reply(run.destination);
     }
@@ -412,7 +415,9 @@ bool OrderLink::Run::keep_pieces(const PieceAt& piece_at, std::size_t first, std
                 internal::fill_bar_path_points_ordered(
                     piece, detail::quiet_reads(host).path_high_first(piece), path);
                 for (const double price : path)
-                    host.observe_equity(settled, outstanding, account.balance(price).open);
+                    // As in look(). Farther than a tick from zero no price can stand on it.
+                    if (std::abs(price) > market.tick || machine.mark(price) != 0)
+                        host.observe_equity(settled, outstanding, account.balance(price).open);
             }
     }
     requests.before_round = machine.state().tail; // the bars have opened, too
@@ -437,9 +442,9 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
                              : std::max<std::size_t>(1, bar.pieces.size());
     const auto piece_at = [&](std::size_t i) -> Bar {
         if (first) return first[i];
-        if (bar.pieces.empty()) return {bar.open, bar.high, bar.low, bar.close, 0.0, bar.time_ms};
+        if (bar.pieces.empty()) return {bar.open, bar.high, bar.low, bar.close, bar.volume, bar.time_ms};
         const auto& part = bar.pieces[i];
-        return {part.open, part.high, part.low, part.close, 0.0, bar.time_ms};
+        return {part.open, part.high, part.low, part.close, part.volume, bar.time_ms};
     };
     // A smaller bar can straddle two charts. The running range ends
     // with the chart's own prices and volume, not the union of the smaller bars.
@@ -449,8 +454,8 @@ void OrderLink::bar(const ChartBar& bar, const Calculate& calculate) {
     const Calculate at_close = whole_bar;
 
     start(bar.open, {bar.time_ms, bar.index, bar.day, count});
-    // Only smaller bars tell how the volume has come. A bar without volume has none at any price.
-    run_->so_far.volume = first && !std::isnan(bar.volume) ? 0 : bar.volume;
+    // A bar without volume has none at any price.
+    run_->so_far.volume = std::isnan(bar.volume) ? bar.volume : 0;
     const bool band = driver.quiet_point_match() && std::isfinite(run_->rate);
     // Compare the prints before rounding. A separate chart open takes
     // waiting orders, then the first piece opens with what the look
@@ -524,12 +529,12 @@ void OrderLink::Run::update_open_excursions() {
         if (lot.number != entry_lots[i].ticket) continue;
         auto& entry = host.pyramid_entries_[i];
         // The host stores points times units, without any fee.
-        // Units below zero gain where a unit loses.
+        // Units below zero gain where a unit loses. The percentages take their sign, as a script reads them.
         const double units = entry.qty / (settings.point_value * rate);
         entry.max_runup = units < 0 ? std::max(0.0, lot.worst * units) : lot.best * units;
         entry.max_drawdown = std::max(0.0, -(units < 0 ? lot.best : lot.worst) * units);
-        entry.sampled_max_runup_pct = lot.run_up_percent;
-        entry.sampled_max_drawdown_pct = lot.drawdown_percent;
+        entry.sampled_max_runup_pct = units < 0 ? 0.0 - lot.run_up_percent : lot.run_up_percent;
+        entry.sampled_max_drawdown_pct = units < 0 ? 0.0 - lot.drawdown_percent : lot.drawdown_percent;
         ++next;
     }
     account.read_to(next);
@@ -601,8 +606,8 @@ order_machine::Due OrderLink::Run::booked(const order_machine::Booked& lot,
                                          order_machine::Steps waiting) {
     checked_position = pine::orders::none;
     const auto before_lot = [this](double equity) { risk.between_lots(equity); };
-    const auto after_lot = [this](order_machine::Account::Balance balance) {
-        host.observe_lot(balance.settled, balance.outstanding, balance.open);
+    const auto after_lot = [this, at_zero = lot.price == 0](order_machine::Account::Balance balance) {
+        host.observe_lot(balance.settled, balance.outstanding, balance.open, at_zero);
     };
     // The host receives the whole round later, in settlement order.
     const auto settle = [this](const order_machine::Account::Closed& cut) { rows.push_back(cut); };
@@ -663,7 +668,8 @@ order_machine::Due OrderLink::Run::look(double price, order_machine::Steps waiti
     } else {
         const double last = state.last; // Then the account takes the print, on its tick.
         auto [asked, balance, equity] = order_machine::AccountTurn::balance(account, price, waiting);
-        if (has_position)
+        // TradingView's extremes count nothing of what is open at a price of exactly zero.
+        if (has_position && state.last != 0)
             host.observe_equity(balance.settled, balance.outstanding, balance.open);
         // The account has one price: that of its last look, or the booked price of
         // a fill since then. The daily loss is asked each time this price changes
@@ -793,6 +799,11 @@ void OrderLink::Run::publish(native_order::ExecutionAppliedEvent event, const or
             call->ticket = fill.place;
         }
         const auto parent = event.handle().incarnation;
+        struct Telling {
+            const order_machine::Fill*& told;
+            const order_machine::Fill* const before; // a host can settle one from the notice of another
+            ~Telling() { told = before; }
+        } const telling{requests.told, std::exchange(requests.told, &fill)};
         consumer.publish_settled_execution(host, std::move(event), rate, fill.arms.size(),
             [&](std::size_t i) {
                 const auto& arm = fill.arms[i];
@@ -838,7 +849,7 @@ std::optional<double> OrderLink::excursion_at(std::size_t index, double units, b
     if (!lot || std::isinf(lot->worst)) return {};
     const double each = run_->terms.extreme_units, times = run_->terms.extreme_times(units);
     const double fee = lot->entry_fee(each);
-    return gain ? lot->run_up(times, each, fee) : std::abs(lot->drawdown(times, each, fee));
+    return gain ? lot->run_up(times, each, fee) : -lot->drawdown(times, each, fee);
 }
 
 void OrderLink::hash_state(BrokerStateHashSink& f) const {
@@ -929,6 +940,7 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
         if (order.close) name(order.close->id);
         f.u(order.place); f.b(order.armed); f.b(order.margin);
         if (order.no_side) f.s("no-lots-met/v1");
+        if (order.start_ahead) f.s("start-ahead/v1");
         if (order.first_leg == order_machine::Passage::Continuous) f.s("resting-limit/v1");
         if (state.run_past.count(order.place)) f.s("run-past/v1");
         if (order.lowered) {
@@ -976,6 +988,8 @@ std::size_t OrderLink::hash_state_and_count_text_writes(BrokerStateHashSink& f) 
             const auto& trail = exit.trail;
             optional_price(trail.price); optional_price(trail.distance);
             f.d(trail.start); f.d(trail.offset); optional_price(trail.best); f.u(trail.place);
+            // At the next pass the way makes no pause at this start any more.
+            if (trail.place && !trail.pending()) f.s("start-visited/v1");
             f.b(exit.asleep);
         }
     }

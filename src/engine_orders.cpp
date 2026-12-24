@@ -133,7 +133,11 @@ TradeLedger::Numbers BacktestEngine::build_close_numbers(const PyramidEntry& pe,
     trade.commission = entry_commission + exit_commission;
     trade.entry_commission = entry_commission;
     trade.exit_commission = exit_commission;
-    trade.pnl_pct = internal::closed_trade_return_percent(trade, pv, fx);
+    // In ten digits the return starts from the two values, no longer from the profit.
+    trade.pnl_pct = how == order_action::Arithmetic::TenDigits
+        ? order_action::trade_return_percent(accounting_price(entry_price), accounting_price(fill_price), close_qty,
+                                             was_long, entry_commission, exit_commission, pv, fx, 0.0)
+        : internal::closed_trade_return_percent(trade, pv, fx);
     const auto move = [&](double price) {
         return was_long ? price - entry_price : entry_price - price;
     };
@@ -1808,7 +1812,7 @@ struct TradeLedger::State : Front {
     void free_place() {
         if (count != kResidentRows) return;
         const auto& oldest = window[0].rows[head];
-        before_resident_percent.add(oldest.pnl, oldest.pnl_pct);
+        before_resident_percent.add(oldest);
         // The report has yet to read this row. It must not come back from the file for that.
         if (retiring) remember(resident_first, oldest);
         leave();
@@ -1839,10 +1843,8 @@ struct TradeLedger::State : Front {
     }
 
     PercentFold fold_percent_rows(PercentFold prefix, size_type from, size_type to) const {
-        for (auto i = from; i < to; ++i) {
-            const auto row = uncached_descriptor(i);
-            prefix.add(row.pnl, row.pnl_pct);
-        }
+        for (auto i = from; i < to; ++i)
+            prefix.add(uncached_descriptor(i));
         return prefix;
     }
 
@@ -1858,6 +1860,7 @@ struct TradeLedger::State : Front {
     order_machine::Account* account = nullptr;
     const order_machine::Machine* book = nullptr;
     bool leads = false; // the account can have fills that no row says yet
+    bool even_at_zero = false; // the report shows no profit for a trade that closed at 0 exactly
 
     bool losses_hold_open_fees() const noexcept {
         return account && account->arithmetic() == order_action::Arithmetic::TenDigits;
@@ -1875,7 +1878,7 @@ void BacktestEngine::record_first_fill(double price, double fx) {
     const auto* consumer = execution_consumer_slot_.ptr.get();
     const auto* spec = consumer ? as_native_consumer(*consumer).state_spec() : nullptr;
     trades_.state_->first_fill = {price, syminfo_.pointvalue, fx,
-                                  spec ? spec->quantity_grid.value_or(0.0) : qty_step_};
+        spec ? spec->quantity_grid.value_or(0.0) : qty_step_, mark_step().tick, mark_step().unit};
 }
 
 const metrics::FirstFill* StrategyTrades::first_fill() const {
@@ -1926,6 +1929,7 @@ TradeLedger::TradeLedger(const TradeLedger& other)
     state_->first_fill = other.state_->first_fill;
     state_->direct_trades = other.state_->direct_trades;
     state_->profit_rewritten = other.state_->profit_rewritten;
+    state_->even_at_zero = other.state_->even_at_zero;
     // The byte-policy path may exceed the legacy row setter's ceiling.
     // This fresh State copies an already validated physical allowance.
     state_->cache_rows = other.state_->cache_rows;
@@ -2223,11 +2227,11 @@ std::int64_t TradeLedger::seal_time(size_type global) const {
 }
 
 Trade TradeLedger::report_row(size_type global) const {
-    if (!state_->retiring && !state_->grows()) return at(global);
+    if (!state_->retiring && !state_->grows()) return shown(at(global));
     state_->check(global);
     const auto* entry = state_->cached(global);
-    if (entry && entry->strings_valid()) return State::decode_cached(*entry).row;
-    return state_->decode(entry ? entry->record : state_->uncached_descriptor(global)).row;
+    if (entry && entry->strings_valid()) return shown(State::decode_cached(*entry).row);
+    return shown(state_->decode(entry ? entry->record : state_->uncached_descriptor(global)).row);
 }
 
 std::string TradeLedger::entry_id_at(size_type global) const {
@@ -2443,7 +2447,7 @@ void TradeLedger::append(const Numbers& numbers, const Texts& texts) {
     if (waits) state.keep(record, numbers, texts);
     ++state.count;
     ++state.end;
-    state.total_percent.add(record.pnl, record.pnl_pct);
+    state.total_percent.add(record);
     state.sync_cache_mode();
     // The window holds the new row. Where rows are given up, the next of them would take
     // a second copy along, with its whole page.
@@ -2509,6 +2513,17 @@ bool TradeLedger::previous(size_type& cursor, Trade& value) const {
     value = read(cursor - 1);
     --cursor;
     return true;
+}
+
+Trade TradeLedger::shown(Trade row) const {
+    if (state_->even_at_zero && row.exit_price == 0.0) row.pnl = row.pnl_pct = 0.0;
+    return row;
+}
+
+Trade TradeLedger::shown_at(size_type global) const { return shown(numeric_at(global)); }
+
+bool TradeLedger::hides_a_profit() const noexcept {
+    return state_->even_at_zero && state_->total_percent.zero_closes != 0;
 }
 
 const Trade& TradeLedger::materialize(size_type global) const {
@@ -2673,7 +2688,7 @@ public:
     Row at(Index index) const override {
         ledger_.check_not_released();
         if (index >= size()) throw std::out_of_range("trade source index");
-        const Trade value = ledger_.numeric_at(static_cast<size_type>(index));
+        const Trade value = ledger_.shown_at(static_cast<size_type>(index));
         Row row{};
         auto& out = row.value;
         out.entry_time = value.entry_time; out.exit_time = value.exit_time;
@@ -2730,10 +2745,12 @@ std::unique_ptr<report::TradeSourceV1> TradeLedger::retained_trade_source() cons
 }
 
 void StrategyTrades::bind_trade_account(order_machine::Account& account,
-                                        const order_machine::Machine& book, bool leads) noexcept {
+                                        const order_machine::Machine& book, bool leads,
+                                        bool even_at_zero) noexcept {
     trades_.state_->account = &account;
     trades_.state_->book = &book;
     trades_.state_->leads = leads;
+    trades_.state_->even_at_zero = even_at_zero;
 }
 
 void StrategyTrades::unbind_trade_account(order_machine::Account& account) noexcept {

@@ -2335,11 +2335,13 @@ constexpr Trade kReissue_trades[] = {
 // expectation corrected (kTrail_rows, 32 of 32 values), for the reason given at kSubmit_rows.
 // expectation corrected (kTrail_rows[3]): 5119832848707123034 -> 13672238732632155575, because what a better price of a
 // trail asks for is noted as the last call of its exit, and that is part of the state's number.
+// expectation corrected (kTrail_rows[3]): 13672238732632155575 -> 7720979772401034308, because whether a start of a
+// trail has had its pause is part of the state's number.
 constexpr std::uint64_t kTrail_rows[] = {
     3156305229807744510ull,
     498763031643999440ull,
     7213417982326646473ull,
-    13672238732632155575ull,
+    7720979772401034308ull,
     16197581322457959450ull,
     16085538459569370276ull,
     5398231745513682693ull,

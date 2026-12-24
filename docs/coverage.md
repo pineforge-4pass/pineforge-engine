@@ -314,6 +314,10 @@ entry_price, exit_price, entry_time, exit_time,
 size, max_runup, max_runup_percent, max_drawdown, max_drawdown_percent
 ```
 
+PineForge keeps every closed trade, as TradingView does in a run over a chosen range,
+so `strategy.closedtrades.first_index` is always 0. On the chart itself TradingView
+keeps the newest 9,000 trades and counts from there.
+
 `strategy.opentrades.*` accessors mirror the closed set minus the four
 `exit_*` fields (exits do not exist for an open trade):
 
@@ -1129,14 +1133,6 @@ conversions give the amount back unchanged, with a warning.
 Each entry in this section is a behaviour PineForge keeps different from
 TradingView on purpose. An entry gives TradingView's behaviour, PineForge's
 default, and every way to select TradingView's behaviour for a run.
-
-### The list of closed trades has no limit
-
-PineForge keeps every closed trade of a run. So `strategy.closedtrades.first_index`
-is always 0, and a script can read each trade back to the first one, as with
-`strategy.closedtrades.profit(0)`. TradingView can drop the oldest trades of a
-long list and then counts from a higher number. PineForge has no setting for such
-a limit.
 
 ### Lookback limit of series-length `ta.*` windows
 

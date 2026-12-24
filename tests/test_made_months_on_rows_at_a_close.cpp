@@ -8,11 +8,13 @@
 #include <utility>
 #include <vector>
 
-// A file can stamp each daily bar at the end of its day, a share's at 16:00. A request of several months counts a row
-// that is stamped at a close for the session that opens next. So where a month begins with a Saturday, the bar of the
-// Friday before is the first one of the months behind it. Without lookahead they show once they are over, on every
-// chart, and a request that the script makes while it runs shows the same bars as one in its text: that Friday alone
-// is no bar of theirs. The dates and the prices are made up: a day trades at its number.
+// A file can stamp each daily bar at the end of its day, a share's at 16:00. On a chart that the run joins from such
+// days every request on it holds the same dates "as with each day stamped at its opening" (docs/pages/mtf.md). So
+// where a month begins with a Saturday, the bar of the Friday before is the last one of its own months. On a chart of
+// single days a request of several months counts the row for the session that opens next, and that Friday is the first
+// one of the months behind it. Without lookahead they show once they are over, on every chart, and a request that the
+// script makes while it runs shows the same bars as one in its text: that Friday alone is no bar of theirs. The dates
+// and the prices are made up: a day trades at its number.
 
 namespace {
 using namespace pineforge;
@@ -26,10 +28,8 @@ constexpr Stamp at(Stamp date, int minutes) { return (date * 1440 + minutes) * 6
 // read "na until the first whole one has closed" (CHANGELOG.md).
 constexpr Stamp first = on(2, 3), last = on(7, 11);
 
-// The two months of the session behind the close of this date, from 0 on.
-int months_of(Stamp date) {
-    return (static_cast<int>(native_calendar::native_civil_date(date + 1).month) - 1) / 2;
-}
+// The two months that hold this date, from 0 on.
+int months_of(Stamp date) { return (static_cast<int>(native_calendar::native_civil_date(date).month) - 1) / 2; }
 
 std::string words(const Bars& bars) {
     std::string text;
@@ -75,7 +75,9 @@ bool check(const char* chart, bool gaps, bool listed) {
     std::vector<Bar> rows;
     std::vector<std::pair<Stamp, Stamp>> list;
     Bars expected;
-    auto months = months_of(first);
+    // A single day counts for the session behind its close.
+    const Stamp behind = chart == std::string("1D") ? 1 : 0;
+    auto months = months_of(first + behind);
     for (Stamp date = on(1, 1); date <= on(9, 30); ++date) {
         if ((date + 3) % 7 >= 5) continue;
         list.emplace_back(at(date, 570), at(date, 960));
@@ -83,9 +85,9 @@ bool check(const char* chart, bool gaps, bool listed) {
         const int number = static_cast<int>(rows.size()) + 1;
         const double price = number;
         rows.push_back({price, price, price, price, 1, at(date, 960)});
-        if (months_of(date) != months) expected.emplace_back(number, number);
+        if (months_of(date + behind) != months) expected.emplace_back(number, number);
         else if (!expected.empty()) expected.back().second = number;
-        months = months_of(date);
+        months = months_of(date + behind);
     }
     expected.pop_back();  // the data end inside the last ones
 

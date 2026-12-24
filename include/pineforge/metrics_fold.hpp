@@ -250,14 +250,11 @@ struct EquityExtremes {
         return std::isfinite(value) ? value : 0.0;
     }
 
-    static double best_runup_percent(double best, double rise, double high) {
-        // An open loss can put equity below the low without moving it.
-        if (rise <= 0.0) return best;
-        // A rise that ends at zero, or so near it that the percentage is not
-        // a finite number, has no percentage.
-        const double percent = rise / high * 100.0;
-        if (!std::isfinite(percent)) return best;
-        return std::max(best, percent);
+    // A basis of zero, or so near it that the percentage is not a finite
+    // number, gives no percentage.
+    static double best_runup_percent(double best, double amount, double basis) {
+        const double percent = amount / basis * 100.0;
+        return std::isfinite(percent) ? std::max(best, percent) : best;
     }
 
     double runup_percent() const { return runup_pct; }
@@ -267,16 +264,21 @@ struct EquityExtremes {
     void settle(double closed, double open, double& low, double& peak) {
         const double high = closed + std::max(open, 0.0);
         const double deep = closed + std::min(open, 0.0);
+        const double left = low;
         low = std::min(low, high);
         peak = std::max(peak, deep);
         score(high, deep, low, peak);
+        // Below zero a lot's step to a new low counts as well, as a part of
+        // the low it left: both are negative. In money it is no rise.
+        if (low < left && left < 0.0) runup_pct = best_runup_percent(runup_pct, low - left, left);
     }
 
     // At each account look, mark the remaining position at the path price.
     void halt(double closed, double open, double& low, double& peak) {
         const double equity = closed + open;
+        // Without an open gain it is the peak's turn, also where the open result is exactly zero.
         if (open > 0.0) low = std::min(low, equity);
-        if (open < 0.0) peak = std::max(peak, equity);
+        else peak = std::max(peak, equity);
         score(equity, equity, low, peak);
     }
 
@@ -319,7 +321,8 @@ private:
         const double drop = peak - deep;
         runup = std::max(runup, rise);
         drawdown = std::max(drawdown, drop);
-        runup_pct = best_runup_percent(runup_pct, rise, high);
+        // An open loss can put equity below the low without moving it.
+        if (rise > 0.0) runup_pct = best_runup_percent(runup_pct, rise, high);
         drawdown_pct = std::max(drawdown_pct, percent(drop, peak));
     }
 };
@@ -512,12 +515,12 @@ private:
     bool held_observation_ = false, held_exposed_ = false, have_held_ = false;
 };
 
-// The opening quote belongs to the run, even after its first lot is gone.
+// The entry of the report's first trade, also when its lot is gone. The last close counts on the tick.
 struct FirstFill {
     double price = fold_detail::nan;
     double point_value = 1.0;
     double fx = 1.0;
-    double step = 0.0;
+    double step = 0.0, tick = 0.0, unit = 0.0;
 };
 
 struct EquityMetricInputs {

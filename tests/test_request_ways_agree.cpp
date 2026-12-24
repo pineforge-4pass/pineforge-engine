@@ -11,6 +11,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -65,6 +66,7 @@ struct Request {
     bool other = false;       // of the other symbol
     bool array = false;       // request.security_lower_tf: instead of one bar each chart bar
     std::vector<std::vector<int>> elements{};  // has these, by the last row of each
+    bool chosen = false;      // asked by a choice on each chart bar, too
 };
 
 // The array of bars of so many rows, on a chart of an hour. It holds the ones that end in the
@@ -127,6 +129,25 @@ struct Host final : source::PineStrategyHost {
         bool twice = false;
     };
     std::vector<Numbered> numbered;
+    // A script can take the timeframe out of a list, in a loop or by a choice. The run keeps a request for each
+    // text then, and one goes on behind the chart bars on which it wasn't asked.
+    struct Kept final : RuntimeContextEvaluator {
+        source::PineRuntimeSecurityCursor cursor;
+        double value = std::numeric_limits<double>::quiet_NaN();
+
+        explicit Kept(source::PineRuntimeSecurityCursor made) : cursor(std::move(made)) {}
+        void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent& event) override {
+            cursor.feed(event, [&](const Bar& bar, bool) { value = bar.close; },
+                        [&] { if (cursor.gaps_on) value = std::numeric_limits<double>::quiet_NaN(); });
+        }
+        std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+    };
+    struct Chosen {
+        std::size_t request, bar;  // its place in the list, and the number of the chart bar
+        std::int64_t opening;      // of that one
+        double value;
+    };
+    std::vector<Chosen> chosen;
 
     explicit Host(const std::vector<Request>& list, bool made_during_run = true)
         : requests(list), current(list.size(), std::numeric_limits<double>::quiet_NaN()), selected(current),
@@ -223,6 +244,18 @@ struct Host final : source::PineStrategyHost {
             request.cursor.feed({{}, given, given, false}, take, begin);
             read.push_back(request.value);
         }
+        auto& service = runtime_contexts();
+        for (std::size_t i = 0; i < requests.size(); ++i) {
+            const auto& request = requests[i];
+            if (!request.chosen || (reads.size() + i) % 3 == 0) continue;
+            const auto handle = service.get_or_create({i + 1, request.timeframe, service.active_context()}, [&] {
+                return std::make_unique<Kept>(make_runtime_security_cursor(
+                    request.timeframe, request.ahead, request.gaps, false, request.heikinashi));
+            });
+            service.advance(handle, given);
+            chosen.push_back({i, reads.size() - 1, bar.timestamp,
+                              dynamic_cast<Kept&>(service.published(handle)).value});
+        }
     }
 };
 
@@ -239,22 +272,28 @@ bool check(const std::string& way, const std::vector<Request>& requests,
         return false;
     }
     bool ok = true;
+    const auto compare = [&](const Request& request, std::size_t bar, std::int64_t opening, double got,
+                             const char* made) {
+        const double want = expected(request, bar);
+        if (got == want || (std::isnan(got) && std::isnan(want))) return;
+        std::cerr << "FAIL " << way << ", " << request.timeframe << (request.ahead ? ", lookahead" : "")
+                  << (request.gaps ? ", gaps" : "") << (request.heikinashi ? ", Heikin-Ashi" : "")
+                  << (request.array ? ", array" : "") << made
+                  << ", chart bar " << (opening - start) / minute << ": expected " << want
+                  << ", got " << got << '\n';
+        ok = false;
+    };
     std::size_t bar = 0;
     for (const auto& entry : host.reads) {
         for (std::size_t i = 0; i < entry.second.size(); ++i) {
             const bool in_run = i >= requests.size();
-            const auto& request = requests[in_run ? host.in_run[i - requests.size()].request : i];
-            const double want = expected(request, bar), got = entry.second[i];
-            if (got == want || (std::isnan(got) && std::isnan(want))) continue;
-            std::cerr << "FAIL " << way << ", " << request.timeframe << (request.ahead ? ", lookahead" : "")
-                      << (request.gaps ? ", gaps" : "") << (request.heikinashi ? ", Heikin-Ashi" : "")
-                      << (request.array ? ", array" : "") << (in_run ? ", made during the run" : "")
-                      << ", chart bar " << (entry.first - start) / minute << ": expected " << want
-                      << ", got " << got << '\n';
-            ok = false;
+            compare(requests[in_run ? host.in_run[i - requests.size()].request : i], bar, entry.first,
+                    entry.second[i], in_run ? ", made during the run" : "");
         }
         ++bar;
     }
+    for (const auto& one : host.chosen)
+        compare(requests[one.request], one.bar, one.opening, one.value, ", by a choice on each chart bar");
     return ok;
 }
 
@@ -339,6 +378,8 @@ bool finer_requests(bool late) {
     auto finer = held;
     add(finer, {"45", true, {three[0], three[1], {6, 8}, {12, 14}, {15, 17}, {18, 20}, {24, 26}, {27, 29}}});
     add(finer, {"45", false, {three[0], three[1], {9, 11}, {12, 14}, {15, 17}, {21, 23}, {24, 26}, {27, 29}}});
+    // It is the same where only the chart bar knows the timeframe (recorded with a list, a loop and a choice).
+    for (auto& request : finer) request.chosen = true;
 
     bool ok = over_history(late, finer, held);
     const auto hours = bars_of(chart_rows, late);

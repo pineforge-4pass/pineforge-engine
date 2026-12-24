@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -66,9 +67,62 @@ void trade(bool buy, double price, double points, bool attached, double high,
     expect("account run-up", 2 * (high - 100), s.equity_extremes().runup);
     expect("account drawdown", 0, s.equity_extremes().drawdown);
 }
+
+// One unit bought at 100, with a fee of 3 an order. Its exit has a limit and, unless `start` is
+// none, a trail that has started already where the lot opens.
+struct WithFees final : source::PineStrategyHost {
+    double limit, start;
+
+    WithFees(double limit_price, double trail_price) : limit(limit_price), start(trail_price) {
+        attach_pine_execution_adapter();
+        source::PineStrategyConfig config;
+        config.initial_capital = 10000;
+        config.margin_long = config.margin_short = 0;
+        config.default_qty_type = static_cast<int>(QtyType::FIXED);
+        config.default_qty_value = 1;
+        config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
+        config.commission_value = 3;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+        set_syminfo_metadata("qty_step", 1);
+    }
+    void on_source_bar(const Bar&) override {
+        if (pine_bar_index() != 0) return;
+        strategy_entry("owner", true);
+        strategy_exit("exit", "owner", limit, none, none, std::isnan(start) ? none : 200, start);
+    }
+};
+
+void sold(double limit, double start, double runup, double drawdown) {
+    WithFees s(limit, start);
+    // The last bar stands at the limit if the second one has not reached it.
+    const double last = std::max(limit, 100.0);
+    const Bar bars[] = {{100, 100, 100, 100, 1, 60'000}, {100, 100, 100, 100, 1, 120'000},
+                        {last, last, last, last, 1, 180'000}};
+    s.run(bars, 3, "1", "1");
+    if (s.last_run_status() || !s.last_error().empty()) {
+        ++failures;
+        std::cerr << "NOT COMPARED: " << s.last_error() << '\n';
+        return;
+    }
+    if (!expect("NOT COMPARED: sold lots", 1, s.closed_trade_count())) return;
+    const auto row = s.closed_trade(0);
+    expect("sold at", last, row.exit_price);
+    expect("run-up with fees", runup, row.max_runup);
+    expect("drawdown with fees", drawdown, row.max_drawdown);
+}
 } // namespace
 
 int main() {
+    // The limit of 95 is met where the lot opens, so one round opens and sells it at 100. Nobody
+    // has looked in between: the trade has no fall, and the fee is none (recorded). It makes no
+    // difference that its trail has started there.
+    sold(95, none, 0, 0);
+    sold(95, 90, 0, 0);
+    // A lot that stays is looked at, first at 100: there it lacks its fee.
+    sold(105, none, 2, 3);
+    sold(105, 90, 2, 3);
     for (bool attached : {false, true}) {
         trade(true, 0, none, attached, 100, 0, 100);
         trade(false, 0, none, attached, 100, 100, 0);

@@ -269,6 +269,46 @@ struct Printer final : Strategy {
         CHECK(text == row.equity);
     }
 };
+
+// Two trades lose 4 and 6 with their fees, one wins 8, and a unit still held has paid 1.
+// The average loss is the whole gross loss over the trades that lost, 11 / 2. The ratio and
+// the expectancy are made from it, so the expectancy is the average trade, -3 / 3
+// (docs/pages/metrics.md). While the last bar still forms, the held unit has no row in the
+// list, and its fee counts all the same.
+// Red before: the average left out what the held unit has paid, 10 / 2.
+struct AverageLoss final : Strategy {
+    const bool buy;
+
+    explicit AverageLoss(bool b) : Strategy(1000, per_unit, 1), buy(b) {}
+
+    void on_source_bar(const Bar&) override {
+        const int i = pine_bar_index();
+        if (i > 6) return;
+        if (i % 2 == 0) strategy_entry("unit", buy, missing, missing, 1);
+        else strategy_close("unit");
+    }
+
+    void play(bool forming) {
+        std::vector<double> prices;
+        for (const double move : {0., 0., -2., -2., -6., -6., 4., 4., 4.})
+            prices.push_back(buy ? 100 + move : 100 - move);
+        REQUIRE(set_realtime_tail(forming, int(prices.size())));
+        Strategy::play(at(prices));
+        ReportC report{};
+        fill_report(&report);
+        CHECK(report.trades_len == (forming ? 3 : 4));
+        const auto& metrics = report.metrics;
+        for (const auto* block : {&metrics.all, buy ? &metrics.longs : &metrics.shorts}) {
+            CHECK(block->num_trades == 3 && block->num_losses == 2);
+            same("gross loss", block->gross_loss, 11);
+            same("average loss", block->avg_loss, 5.5);
+            same("ratio of the averages", block->ratio_avg_win_avg_loss, 8 / 5.5);
+            same("expectancy", block->expectancy, -1);
+            same("average trade", block->avg_trade, -1);
+        }
+        BacktestEngine::free_report(&report);
+    }
+};
 } // namespace
 
 int main() {
@@ -277,5 +317,9 @@ int main() {
     test("each trade's own share", [] { Shares().play(); });
     for (const auto& row : own_fees) test(row.name, [&] { WholeFee(row).play(); });
     for (const auto& row : printed) test(row.name, [&] { Printer(row).play(); });
+    for (const bool buy : {true, false}) {
+        test("the average loss", [=] { AverageLoss(buy).play(false); });
+        test("the average loss while the last bar forms", [=] { AverageLoss(buy).play(true); });
+    }
     return failures == 0 ? 0 : 1;
 }

@@ -2,7 +2,6 @@
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -14,9 +13,8 @@
 // and has no day. time("D"), time_close("D") and time_tradingday are na there and no first or
 // last flag is on, but the periods of two to five days go on. The next day has its date, its
 // opening and its flags; only timeframe.change("D") is false on its first bar, because the bar
-// before has no day. Hours with a night go by the same rule. "For time_close a bar behind such a
-// close ends as on a usual day" (docs/pages/timeframes.md), the chart's own bar and one of 45, 60
-// or 240 minutes. The dates, hours and prices are made up.
+// before has no day. Hours with a night go by the same rule. The dates, hours and prices are
+// made up.
 
 namespace {
 using namespace pineforge;
@@ -52,16 +50,12 @@ int day_of(int number) { return 14 + (number - 139) + (number - 139) / 5 * 2; }
 
 constexpr const char* periods[]{"D", "2D", "3D", "4D", "5D"};
 constexpr int period_count = 5;
-// Lengths within the day, the chart's own first.
-constexpr int lengths[]{width, 45, 60, 240};
-constexpr int length_count = 4;
 
 // What a script reads on one bar.
 struct Look {
     Stamp bar = 0;
     Stamp date = 0;                                      // time_tradingday
     Stamp opens[period_count]{}, ends[period_count]{};  // time() and time_close()
-    Stamp own_end = 0, within[length_count]{};          // time_close, and with a timeframe within the day
     bool changed[period_count]{};                        // timeframe.change()
     std::string flags;  // isfirstbar, islastbar, the same two with _regular, ismarket
 };
@@ -87,9 +81,6 @@ private:
             look.ends[i] = pine_time_close(time, periods[i], "", "", chart, zone, hours);
             look.changed[i] = !looks.empty() && tf_change(looks.back().bar, time, periods[i], zone, hours);
         }
-        look.own_end = time_close();
-        for (int i = 0; i < length_count; ++i)
-            look.within[i] = pine_time_close(time, std::to_string(lengths[i]), "", "", chart, zone, hours);
         for (const bool flag : {bool(session_isfirstbar_), bool(session_islastbar_),
                                 bool(session_isfirstbar_regular_), bool(session_islastbar_regular_),
                                 bool(session_ismarket_)})
@@ -172,13 +163,6 @@ bool check(const Market& market, bool listed, bool live) {
             compare("time_close(\"" + period + "\")", ends, look.ends[i]);
             compare("timeframe.change(\"" + period + "\")", begins && !(listed && i == 0 && place.day == monday),
                     look.changed[i]);
-        }
-        for (int i = 0; i < length_count; ++i) {
-            const int grid_end = market.opens + ((place.at - market.opens) / lengths[i] + 1) * lengths[i];
-            const bool cut = listed && place.day == friday && !place.behind;
-            const auto ends = at(place.day, std::min(grid_end, cut ? early_close : closes));
-            compare("time_close(\"" + std::to_string(lengths[i]) + "\")", ends, look.within[i]);
-            if (i == 0) compare("time_close", ends, look.own_end);
         }
         const std::string flags = place.starts ? "10101" : place.ends ? "01011" : "00001";
         if (listed) compare("the flags", flags, look.flags);

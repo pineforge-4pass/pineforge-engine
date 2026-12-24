@@ -2,6 +2,7 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
@@ -23,6 +24,10 @@
 // The rows of the Saturday's evening can be missing. A chart that joins its days from shorter bars has Monday
 // with its day part alone then, and dates it by its rows. The pair of the Saturday and that Monday still ends
 // with Monday's close, on both of its bars.
+//
+// The Tuesday behind a Monday off can end its month. Its bar opens with the night in front of the day off, more
+// than two days ahead of its close. "With lookahead off, a chart bar sees the last period that has ended by the
+// chart bar's end" (docs/pages/mtf.md), so the month comes with that bar and not with the next one.
 
 namespace {
 using namespace pineforge;
@@ -252,6 +257,77 @@ bool check_joined(const Market& market, bool any_day) {
     }
     return ok;
 }
+
+// The last price and the close of the last whole "M", and of the last whole "2M".
+struct Months final : source::PineStrategyHost {
+    std::vector<std::array<Stamp, 4>> reads;  // by chart bar
+
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "M", input_tf_, false, false);
+        register_security_eval(1, "2M", input_tf_, false, false);
+    }
+    void evaluate_security(int id, const Bar& bar, bool complete) override {
+        const auto place = static_cast<std::size_t>(2 * id);
+        if (!complete) return;
+        last_[place] = static_cast<Stamp>(bar.close);
+        last_[place + 1] = time_close();
+    }
+    void on_source_bar(const Bar&) override { reads.push_back(last_); }
+
+private:
+    std::array<Stamp, 4> last_{};
+};
+
+// From 1 March on. April ends with Tuesday the 30th, and so do two months that are counted from January.
+bool check_months(const Market& market, const Case& dates) {
+    const Calendar calendar{market, dates};
+    std::vector<Bar> rows;
+    std::vector<Stamp> trading;
+    for (Stamp date = on(2030, 3, 1); date <= on(2030, 5, 10); ++date) {
+        if (!calendar.trades(date)) continue;
+        trading.push_back(date);
+        const double price = static_cast<double>(trading.size());
+        rows.push_back({price, price, price, price, 1, calendar.opening(date)});
+    }
+    const std::string hours = std::string(market.night) + ',' + market.day;
+    const std::string name = hours + market.named + ", the month's last day behind " + dates.name;
+    Months reader;
+    reader.set_syminfo_type("futures");
+    reader.set_syminfo_timezone("Etc/GMT-8");
+    reader.set_syminfo_session(hours + market.named);
+    bool told = reader.add_session_holiday(number(dates.off));
+    if (dates.own) told = reader.add_session_correction(number(dates.own), hours.c_str()) && told;
+    if (told) reader.run(rows.data(), static_cast<int>(rows.size()), "1D", "1D");
+    if (!told || reader.last_run_status() || !reader.last_error().empty() || reader.reads.size() != rows.size()) {
+        std::cerr << "NOT COMPARED [" << name << "]: expected " << rows.size() << " bars without an error, got "
+                  << reader.reads.size() << " and '" << reader.last_error() << "'\n";
+        return false;
+    }
+    const auto month = [](Stamp date) { return native_calendar::native_civil_date(date).month; };
+    constexpr const char* what[]{"the price of the last \"M\"", "time_close inside it",
+                                 "the price of the last \"2M\"", "time_close inside it"};
+    bool ok = true;
+    std::array<Stamp, 4> want{};
+    for (std::size_t i = 0; i < trading.size(); ++i) {
+        const Stamp date = trading[i], price = static_cast<Stamp>(i) + 1;
+        if (month(calendar.next(date)) != month(date)) {
+            want[0] = price;
+            want[1] = calendar.closing(date);
+            if (month(date) % 2 == 0) {
+                want[2] = want[0];
+                want[3] = want[1];
+            }
+        }
+        for (std::size_t n = 0; n < want.size(); ++n) {
+            if (reader.reads[i][n] == want[n]) continue;
+            ok = false;
+            std::cerr << "FAIL [" << name << "] " << what[n] << " on the bar of " << number(date) << ": expected "
+                      << want[n] << ", got " << reader.reads[i][n] << '\n';
+        }
+    }
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -264,6 +340,9 @@ int main() {
                 if (*market.named) ok &= check(market, dates, any_day, true);
             }
         for (const bool any_day : {false, true}) ok &= check_joined(market, any_day);
+        constexpr Stamp monday_off = on(2030, 4, 29);
+        ok &= check_months(market, {"a Saturday and a Monday off", monday_off - 2, false, monday_off});
+        ok &= check_months(market, {"a Monday off", 0, false, monday_off});
     }
     return ok ? 0 : 1;
 }

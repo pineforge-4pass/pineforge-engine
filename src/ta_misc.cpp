@@ -336,13 +336,13 @@ double PercentileWindow::RankedView::nearest_rank(double percentage) const {
     return (*this)[static_cast<std::size_t>(std::max(rank, 1.0)) - 1];
 }
 
-// The ranked window read at k = pct/100 * n - 0.5, clamped to [0, n - 1]:
+// The ranked window read at k = pct * n/100 - 0.5, clamped to [0, n - 1]:
 // the two elements around k weighted by its fraction (an na one makes the
 // value na, however small its weight), the last element at k = n - 1.
 double PercentileWindow::RankedView::linear_interpolation(double percentage) const {
     if (!size_) return na<double>();
     const auto n = size_;
-    const double k = std::min(std::max(percentage / 100.0 * n - 0.5, 0.0), n - 1.0);
+    const double k = std::min(std::max(percentage * n / 100.0 - 0.5, 0.0), n - 1.0);
     if (std::isnan(k)) return na<double>();
     const auto lo = static_cast<std::size_t>(std::floor(k));
     if (lo >= n - 1) return (*this)[n - 1];

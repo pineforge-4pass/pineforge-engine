@@ -1722,12 +1722,12 @@ protected:
     EvenTrades eventrades_count_{this};
     // @broker-state end
 
-    // The account that prices this run's orders, and the machine that holds its
-    // lots. A result the host books itself is posted to that account too. Bind
-    // both again when the run gets others. `leads`: the account can be some fills ahead of the list
-    // of trades, which gets them behind their round.
+    // The account that prices this run's orders, and the machine that holds its lots. A result the
+    // host books itself is posted to that account too. Bind both again when the run gets others.
+    // `leads`: the account can be some fills ahead of the list of trades, which gets them behind their
+    // round. `even_at_zero`: the report shows no profit for a trade that closed at 0 exactly.
     void bind_trade_account(order_machine::Account& account, const order_machine::Machine& book,
-                            bool leads = false) noexcept;
+                            bool leads = false, bool even_at_zero = false) noexcept;
     void unbind_trade_account(order_machine::Account& account) noexcept;
     const order_machine::Account* trade_account() const noexcept;
     bool account_leads() const noexcept;
@@ -2184,7 +2184,8 @@ protected:
             || (std::isfinite(window_low_)
                 && !report_sink_state_.equity_prefix.covers(closed, least, most, window_low_, window_peak_));
     }
-    void observe_lot(double settled_balance, double outstanding, double open) {
+    // Booked at a price of exactly zero, a lot shows the extremes the closed money alone.
+    void observe_lot(double settled_balance, double outstanding, double open, bool at_zero = false) {
         // The source account can be a whole round ahead of the host ledger.
         // Keep its own operands, including the charge on the surviving units.
         auto marks = curve_marks();
@@ -2193,10 +2194,11 @@ protected:
         marks.pending = true;
         set_curve_marks(marks);
         const double closed = closed_money(settled_balance, outstanding);
+        const double counted = at_zero ? 0.0 : open;
         take_points();
-        taken_.best.settle(closed, open, taken_.low, taken_.peak);
+        taken_.best.settle(closed, counted, taken_.low, taken_.peak);
         if (std::isfinite(window_low_))
-            report_sink_state_.equity_prefix.settle(closed, open, window_low_, window_peak_);
+            report_sink_state_.equity_prefix.settle(closed, counted, window_low_, window_peak_);
     }
     // Once per closing calculation, with the equity at the bar's close. The
     // curve's point of that calculation takes the same value.

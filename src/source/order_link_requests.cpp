@@ -81,6 +81,7 @@ void OrderLink::Run::at_turn(const Order& order, double raw, double price,
                              const order_machine::Machine::Preferred& first,
                              const order_machine::Machine::Take& take, std::size_t) {
     const bool own = requested(order.terms);
+    requests.shows(raw);
     // Of all others only the account's can belong to a batch of the host's, and these are closes.
     if (!requests.whole_batch)
         requests.whole_batch = own || ((order.margin || order.close) && requests.wait_in(order.terms.batch));
@@ -115,8 +116,7 @@ bool OrderLink::Run::Requests::at_corner() const {
 }
 
 bool OrderLink::Run::Requests::market_trades() const {
-    return run.host.scheduler_.input_is_observed_ticks() || at_corner()
-        || (run.at_point && (run.closing || run.phase == NativePathPhase::Open));
+    return run.host.scheduler_.input_is_observed_ticks() || at_corner() || run.at_point;
 }
 
 bool OrderLink::Run::Requests::takes(const Order& order) const {
@@ -136,8 +136,8 @@ bool OrderLink::Run::Requests::takes(const Order& order) const {
         return false;
     } else if (sent_on_way(order)) {
         // A trail without a start has no price to come to.
-        const double level = order.has_side() ? order.working_price().level : order.sent.level;
-        if (std::isfinite(level) && !stands_at(level)) return false;
+        const auto level = met_at(order);
+        if (!level || (std::isfinite(*level) && !stands_at(*level))) return false;
         // Nor has its limit seen the price at which its stop is met.
         if (order.armed && run.machine.first_place(order.place) != order.place) return false;
     }
@@ -150,40 +150,93 @@ bool OrderLink::Run::Requests::stands_at(double level) const {
     return desk.tick_or_price(level) == desk.tick_or_price(desk.state().here);
 }
 
-// A child that sees the price at which it has been armed has its turn there. All others have not
-// seen where they were sent. A stop-limit whose stop is met here takes another place, and is as old as
-// it was. One that was older than this way is done with its limit in that round, or the way leaves the
-// limit behind. A trail that runs goes with the path.
-bool OrderLink::Run::Requests::sent_on_way(const Order& order) const {
-    if (order.price.kind == Price::Market || (order.armed && order.price.kind != Price::StopLimit)) return false;
-    return requested(order.terms) && run.on_the_way() && run.machine.first_place(order.place) > before_way
-        && !run.machine.sees_opening(order.terms).value_or(false);
+// The price at which one that was sent on the way has its turn there. A limit that needs extra ticks has none
+// on a way back, until that way ends.
+std::optional<double> OrderLink::Run::Requests::met_at(const Order& order) const {
+    const auto& desk = run.machine;
+    if (!order.has_side()) return order.sent.level;
+    const auto due = desk.due_at(order);
+    const bool rises = run.destination > run.so_far.close, back = due.reached_above(order.side) != rises;
+    if (back && due.kind == Price::Limit && desk.limit_distance(order.terms) != 0
+        && desk.state().here != run.destination) return {};
+    return due.level;
 }
 
-// None of them has a turn at this price, so none stands ahead of another there. A trail without a
-// start begins with it. A close that finds nothing here never gets what another order opens later on.
-void OrderLink::Run::Requests::meet_lots() {
+// A child that sees the price at which it has been armed has its turn there. All others have not
+// seen where they were sent. A stop-limit whose stop is met on the way takes another place there, and is
+// as old as its request. A trail that runs goes with the path.
+bool OrderLink::Run::Requests::sent_on_way(const Order& order) const {
+    if (order.price.kind == Price::Market || (order.armed && order.price.kind != Price::StopLimit)) return false;
+    if (!requested(order.terms) || !run.on_the_way() || run.machine.first_place(order.place) <= before_way)
+        return false;
+    const auto sees = run.machine.sees_opening(order.terms);
+    if (sees || !order.armed) return !sees.value_or(false);
+    const auto& journal = journal_of(run.host);
+    return journal.place_in_book({journal.identity(), order.terms.key.number()}) > before_way;
+}
+
+// A trail without a start begins with this price. If the way leaves its stop there, it has its turn ahead of
+// the closes sent behind it, and these get at the next look what it has left. No other has a turn here. A
+// close that finds nothing never gets what another order opens later on.
+void OrderLink::Run::Requests::meet_lots(std::optional<double> onward) {
     auto& desk = run.machine;
     if (!in_turn || desk.state().tail <= before_way) return;
-    desk.take_sides([this](const Order& order) { return !order.has_side() && sent_on_way(order); });
+    desk.take_sides([this](const Order& order) {
+        if (!order.has_side()) return sent_on_way(order);
+        return order.price.kind == Price::Trail && requested(order.terms) && takes(order);
+    }, onward);
     for (const auto& order : desk.orders())
         if (order.price.kind == Price::Trail && order.has_side() && std::isnan(order.sent.level)
             && sent_on_way(order)) desk.start_trail(order.place, desk.state().here);
     tell_starts(); // ahead of whatever has its turn farther on
 }
 
+void OrderLink::Run::Requests::counts_lots() {
+    if (in_turn) run.machine.counts_every_lot(run.host.scheduler_.input_is_observed_ticks());
+}
+
+void OrderLink::Run::Requests::bind_trails() {
+    if (!in_turn || run.host.scheduler_.input_is_observed_ticks()) return;
+    run.machine.bind_trails([this](const Order& order) { return takes(order); });
+}
+
+void OrderLink::Run::Requests::show_trails() {
+    if (!in_turn || run.host.scheduler_.input_is_observed_ticks()) return;
+    bind_trails();
+    run.machine.show_new(run.machine.state().here);
+    run.machine.stops_to_back();
+}
+
+void OrderLink::Run::Requests::shows(double price) {
+    if (std::exchange(first_turn, false)) run.machine.show_new(price);
+}
+
 std::optional<double> OrderLink::Run::Requests::halts_at(double to) {
     auto& desk = run.machine;
-    if (desk.state().tail <= before_way) return {};
-    meet_lots();
     std::optional<double> nearest;
     const double here = desk.state().here;
+    const auto comes_to = [&](double level) {
+        const double end = nearest.value_or(to);
+        if (to > here ? here < level && level < end : end < level && level < here) nearest = level;
+    };
+    // The start of a trail that runs already, too: the way comes there for the first time (halted()).
+    desk.each_trail([&](const Order& order) {
+        if (order.start_ahead && order.has_side()) comes_to(desk.start_of(order, /*falls=*/to < here));
+    });
+    if (desk.state().tail <= before_way) return nearest;
+    meet_lots(to);
     for (const auto& order : desk.orders()) {
         if (!sent_on_way(order) || !order.has_side()) continue;
-        const double level = desk.tick_or_price(order.working_price().level), end = nearest.value_or(to);
-        if (to > here ? here < level && level < end : end < level && level < here) nearest = level;
+        if (const auto met = met_at(order)) comes_to(desk.tick_or_price(*met));
     }
     return nearest;
+}
+
+// The account looks there as at the start of an exit's trail, and what it has waiting trades in one more round.
+bool OrderLink::Run::halted(double) {
+    const auto start = machine.comes_to_start();
+    if (start) machine.look(*start);
+    return start.has_value();
 }
 
 bool OrderLink::Run::Requests::wait_in(std::uint64_t batch) const {
@@ -192,12 +245,20 @@ bool OrderLink::Run::Requests::wait_in(std::uint64_t batch) const {
     run.machine.each_collected([&](const Order& order) { found = found || one(order); });
     // One that this price hasn't reached has no turn here.
     const auto reached = [&](const Order& order) {
-        return order.working_price().reached(order.side, run.machine.state().here, run.market.tick);
+        return run.machine.due_at(order).reached(order.side, run.machine.state().here, run.market.tick);
     };
     const auto& orders = run.machine.orders();
     return found || std::any_of(orders.begin(), orders.end(), [&](const Order& order) {
         return one(order) && run.machine.can_trade(order, reached);
     });
+}
+
+// The row of a script's fill says where the way stands. A limit that needs some ticks more has traded at its
+// own price then. At a print nobody has traded there.
+double OrderLink::Run::Requests::traded_at(double raw) const {
+    const bool at_level = told && !run.host.scheduler_.input_is_observed_ticks()
+        && told->price_order.kind == Price::Limit && told->raw_price == told->price_order.level;
+    return at_level ? told->raw_price : raw;
 }
 
 void OrderLink::Run::Requests::tell_turns() {
@@ -238,8 +299,10 @@ void OrderLink::Run::Requests::catch_up() {
     run.walk.tell_rest();
     run.walk.ask();
     if (!std::exchange(in_turn, true)) arrived(); // all that it sends is newer than what stands here
+    run.machine.halts_at_starts = true; // an exit's trail doesn't ask for this, only one that is an order
+    counts_lots();
     // From here on each fill is written before the next one trades.
-    run.host.bind_trade_account(run.account, run.machine);
+    run.host.bind_trade_account(run.account, run.machine, false, run.even_at_zero());
 }
 
 Ticket OrderLink::Run::Requests::called(Ticket next) {
@@ -429,10 +492,12 @@ void OrderLink::Run::Requests::trade(const order_machine::Machine::Take& take, c
         ~Booking() { named = nullptr; }
     } booking{naming_};
     if (scope.names_openings() && !run.settings.close_by_id) naming_ = &scope;
+    told = nullptr; // in a notice of the script's fill, too: the row of a request has its own price
     // What the script has called and what still waits sees it now.
     run.machine.trade_first([&] {
         return !traded_.emplace(take(amount, price, first, highest, affected)).refused;
-    }, [&](const Order& close) { return run.for_all(close); });
+    }, [&](const Order& close) { return run.for_all(close); }, /*here=*/nullptr,
+       [&](const Order& entry) { return run.own_units(entry); });
     const auto& fill = *traded_;
     moved.side = fill.side;
     moved.refused = fill.refused;

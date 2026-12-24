@@ -1,0 +1,4 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_request_in_the_charts_own_days)
+    pineforge_add_unit_test(test_request_in_the_charts_own_days)
+endif()

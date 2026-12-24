@@ -161,8 +161,9 @@ bool has_chart_bar(const Script& script, std::size_t at, double above, bool stam
 enum Told { Nothing, AllDays, OwnHours };
 constexpr const char* words[]{"", ", all trading days listed", ", hours of its own"};
 
+// The file can have two dates more, Tuesday and Wednesday `behind` the data. They trade at its last price.
 bool check(const std::string& name, const std::vector<Bar>& rows, const std::vector<Day>& days, bool midnight,
-           Told told, const char* chart) {
+           Told told, const char* chart, bool behind = false) {
     std::vector<Bar> official;
     SessionDates listed;
     for (const Day& day : days) {
@@ -171,6 +172,11 @@ bool check(const std::string& name, const std::vector<Bar>& rows, const std::vec
         official.push_back({open, close, open, close, 1, midnight ? at(day.date, 0) : opens.timestamp});
         listed.emplace_back(opens.timestamp, at(day.date, 15));
     }
+    if (behind)
+        for (const int date : {8, 9}) {
+            const double price = official.back().close;
+            official.push_back({price, price, price, price, 1, midnight ? at(date, 0) : at(date - 1, 17)});
+        }
     bool ok = true;
     for (const bool made : {false, true}) {
         Script script(made);
@@ -270,6 +276,9 @@ int main() {
         }
         // A stamp on Friday's evening doesn't tell yet whose bar it is. One at midnight has Monday's date.
         ok &= check("the data end with the Saturday", cut, begun, true, Nothing, chart);
+        // Where the file goes on, its next bar opens on Monday's evening. So the one before is Monday's.
+        for (const bool midnight : {false, true})
+            ok &= check("the data end with the Saturday, the file goes on", cut, begun, midnight, Nothing, chart, true);
     }
     // On a chart of days it is Monday's, as the chart's own bar is, which holds the Saturday. That one isn't over
     // here, so no chart bar has the Saturday's prices, and the week before shows none.

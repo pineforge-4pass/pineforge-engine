@@ -10,14 +10,15 @@
 #include <utility>
 #include <vector>
 
-// In a requested bar of several days, of a week or of a month time_tradingday is the last trading day
-// of that bar, at 0:00 UTC of its date. Recorded on TradingView in requests of "2D", "W" and "M", and
-// its page on time says so of every timeframe above a day. So a Friday that is off gives the Thursday
-// before it, and a month whose last day is off the day before that one. It is the same in a request
-// that is known before the run, in one that the script makes while it runs and in one of another
-// symbol, with lookahead and without, over history and live, where a week or a month that isn't over
-// yet has the last day that the hours and the lists give it.
-// The dates, the hours and the prices are made up.
+// In a bar of several days, of a week or of a month, the chart's own or a requested one,
+// time_tradingday is the last trading day of that bar, at 0:00 UTC of its date. Recorded on
+// TradingView in requests of "2D", "W" and "M" and on each bar of a weekly chart, and its page on time
+// says so of every timeframe above a day. So a Friday that is off gives the Thursday before it, and a
+// month whose last day is off the day before that one. It is the same in a request that is known
+// before the run, in one that the script makes while it runs and in one of another symbol, with
+// lookahead and without, over history and live, where a week or a month that isn't over yet has the
+// last day that the hours and the lists give it. The chart and a request of its own timeframe say the
+// same. The dates, the hours and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -55,9 +56,9 @@ std::vector<Stamp> dates_of(const Hours& hours) {
 
 constexpr const char* timeframes[]{"2D", "W", "M"};
 
-// The number of the bar that holds the trading date at `place`. Pairs count from 1 January.
+// The number of the bar that holds the trading date at `place`. Several days count from 1 January.
 Stamp period(const std::string& timeframe, const std::vector<Stamp>& dates, std::size_t place) {
-    if (timeframe == "2D") return static_cast<Stamp>(place / 2);
+    if (timeframe.back() == 'D') return static_cast<Stamp>(place) / (timeframe[0] - '0');
     if (timeframe == "W") return (dates[place] + 3) / 7;
     return native_calendar::native_civil_date(dates[place]).month;
 }
@@ -251,6 +252,84 @@ bool check(const Hours& hours, Told told, const std::string& timeframe, bool liv
     }
     return ok;
 }
+
+// time_tradingday on each bar of a chart, and there in a request of the chart's own timeframe.
+struct Charted final : source::PineStrategyHost {
+    const std::string& timeframe;
+    std::vector<std::pair<Stamp, Stamp>> reads;
+
+    explicit Charted(const std::string& own) : timeframe(own) {}
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, timeframe, input_tf_, true, false);
+    }
+    void evaluate_security(int, const Bar& bar, bool) override {
+        asked_ = pine_time_tradingday_calendar(bar.timestamp);
+    }
+    void on_source_bar(const Bar&) override {
+        reads.emplace_back(pine_time_tradingday_calendar(current_bar_.timestamp), asked_);
+    }
+
+private:
+    Stamp asked_ = 0;
+};
+
+// The bars of such a chart are the market's own, or the run joins them from a row for each trading day.
+enum class Fed { own, own_live, joined, joined_live };
+constexpr const char* fed_names[]{"", ", live", ", joined from daily rows", ", joined from daily rows, live"};
+
+bool check_chart(const Hours& hours, Told told, const std::string& timeframe, Fed fed) {
+    const bool joined = fed == Fed::joined || fed == Fed::joined_live;
+    const auto dates = dates_of(hours);
+    std::vector<Bar> rows;
+    std::vector<Stamp> wanted;  // for each bar of the chart
+    std::size_t known = 0;
+    for (std::size_t place = 0; place < dates.size() && dates[place] <= last; ++place) {
+        const auto [from, to] = ends_of(timeframe, dates, place);
+        // The data begin with a whole bar.
+        if (rows.empty() && (place != from || (timeframe != "M" && dates[place] < first))) continue;
+        if (joined || place == from) {
+            const double price = 100 + static_cast<double>(rows.size());
+            rows.push_back({price, price, price, price, 1, opening(hours, dates[place])});
+            if (dates[place] < live_from) known = rows.size();
+        }
+        // A joined bar that isn't over at the end of the rows isn't calculated.
+        if (place == (joined ? to : from)) wanted.push_back(dates[to] * 1440 * minute);
+    }
+    Charted chart(timeframe);
+    const std::string input = joined ? "D" : timeframe;
+    bool played = tell(chart, hours, told, dates);
+    if (fed == Fed::own_live || fed == Fed::joined_live) {
+        played = played && chart.stream_begin(rows.data(), static_cast<int>(known), input, timeframe);
+        for (auto i = known; played && i < rows.size(); ++i)
+            played = (!joined || chart.stream_advance_time(rows[i].timestamp)) && chart.stream_push_bar(rows[i]);
+        played = played && chart.stream_end(false);
+    } else if (played) {
+        chart.run(rows.data(), static_cast<int>(rows.size()), input, timeframe);
+    }
+    const std::string name = std::string(hours.text)
+        + (hours.every_day ? "" : told == Told::days_off ? ", days off listed" : ", all trading days listed")
+        + ", on a chart of " + timeframe + fed_names[static_cast<int>(fed)];
+    if (!played || chart.last_run_status() || !chart.last_error().empty() || chart.reads.size() != wanted.size()) {
+        std::cerr << "NOT COMPARED " << name << ": expected " << wanted.size() << " chart bars without an error, got "
+                  << chart.reads.size() << " and '" << chart.last_error() << "'\n";
+        return false;
+    }
+    bool ok = true;
+    const auto compare = [&](const char* where, Stamp std::pair<Stamp, Stamp>::*read) {
+        std::size_t wrong = 0, bar = 0;
+        for (std::size_t i = 0; i < wanted.size(); ++i)
+            if (chart.reads[i].*read != wanted[i] && !wrong++) bar = i;
+        if (!wrong) return;
+        ok = false;
+        std::cerr << "FAIL " << name << ", " << where << ": " << wrong << " of " << wanted.size()
+                  << " chart bars, first on bar " << bar + 1 << ": expected " << date_text(wanted[bar]) << ", got "
+                  << date_text(chart.reads[bar].*read) << '\n';
+    };
+    compare("the chart's bar", &std::pair<Stamp, Stamp>::first);
+    compare("a request of its timeframe", &std::pair<Stamp, Stamp>::second);
+    return ok;
+}
 }  // namespace
 
 int main() {
@@ -260,6 +339,13 @@ int main() {
             if (hours.every_day && told == Told::all_days) continue;  // nothing to tell
             for (const char* chart : {"60", "D"})
                 for (const bool live : {false, true}) ok &= check(hours, told, chart, live);
+            for (const std::string chart : {"2D", "3D", "W", "M"})
+                for (const Fed fed : {Fed::own, Fed::own_live, Fed::joined, Fed::joined_live}) {
+                    // A live run takes no own bars of several days over a weekend. Which week or month it waits for,
+                    // the hours and the days off say.
+                    if (fed == Fed::own_live && (chart.back() == 'D' || told == Told::all_days)) continue;
+                    ok &= check_chart(hours, told, chart, fed);
+                }
         }
     return ok ? 0 : 1;
 }

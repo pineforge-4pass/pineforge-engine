@@ -67,9 +67,9 @@ void Run::open(double price) {
     point(price);
 }
 
-void Run::jump(double price, NativePathPhase next) {
+void Run::jump(double price, NativePathPhase next, std::optional<double> onward) {
     open(price);
-    reply(next);
+    reply(next, onward);
 }
 
 bool Run::quiet(double price) {
@@ -80,7 +80,10 @@ bool Run::quiet(double price) {
 
 void Run::reply(NativePathPhase next) { reply(next, {}); }
 
+// The round where a way begins. What trades as the way leaves this price has its turn in it.
 void Run::reply(NativePathPhase next, std::optional<double> onward) {
+    if (!trades_here_) onward.reset(); // only a host with a say sends such an order
+    if (trades_here_) host_.begins();
     if (!asks_ || !quiet(machine_.state().here)) {
         deliver(machine_.reply(at_turn_, trades_here_, onward));
         if (onward) rounds_behind(*onward);
@@ -101,6 +104,16 @@ bool Run::arrive(double price, bool walks, bool ends) {
     return fresh;
 }
 
+// A halt on the way can lie between two ticks. An order that counts in ticks has no turn there and waits for the next.
+void Run::once_more(double onward) {
+    const double here = machine_.state().here;
+    const auto keeps = [&](const Order& order) {
+        return (order.terms.as_sent || order.margin) && trades_here_(order);
+    };
+    const bool between = machine_.way.halted && !machine_.on_a_tick(here);
+    deliver(machine_.point(here, true, at_turn_, between ? Machine::Eligible(keeps) : trades_here_, onward));
+}
+
 bool Run::rounds_behind(double onward) {
     if (!trades_here_) return false;
     const double& here = machine_.state().here;
@@ -109,7 +122,7 @@ bool Run::rounds_behind(double onward) {
             back = true;
             deliver(machine_.point(here, true, at_turn_, trades_here_, onward, !machine_.on_one_tick(here, onward)));
         } else if (host_.halted(here)) {
-            deliver(machine_.point(here, true, at_turn_, trades_here_, onward));
+            once_more(onward);
         } else {
             return back;
         }
@@ -202,14 +215,14 @@ void Run::prices(double price, Machine::Visit visit) {
 }
 
 void Run::pause_before_jump(double price) {
-    reply(NativePathPhase::Close);
+    reply(NativePathPhase::Close, price);
     prices(price, Machine::Visit::Point);
     pass(price);
 }
 
 void Run::move(double price, NativePathPhase destination) {
     if (when_.host_looks) return travel(price);
-    reply(destination, trades_here_ ? std::optional<double>(price) : std::nullopt);
+    reply(destination, price);
     // The close of a smaller bar is no extreme.
     prices(price, destination == NativePathPhase::Close ? Machine::Visit::Point : Machine::Visit::Extreme);
     point(price);
@@ -344,19 +357,6 @@ void Run::look_at_start(double start) {
     host_.looked_at_start(start);
 }
 
-// No order trades between two single trades, and a trail that runs learns nothing there: one of the two is better for
-// it. If the start is its own, it has been there now. Any other trail starts on this way (Machine::begin_trail).
-void Run::pass_starts(double price) {
-    double& here = machine_.state_.here;
-    const double from = here;
-    while (const auto start = machine_.next_start(price)) {
-        here = *start;
-        machine_.comes_to_start(/*shows=*/false);
-        look_at_start(here);
-    }
-    here = from;
-}
-
 // The first visit to the start of a trail is a pause.
 void Run::pause_at_starts(double price) {
     while (const auto start = machine_.comes_to_start(/*shows=*/false)) {
@@ -368,12 +368,12 @@ void Run::pause_at_starts(double price) {
 }
 
 void Run::print(double price, bool opens, bool quiet) {
-    if (!opens && !quiet) pass_starts(price);
     {
         Fills fills;
+        const auto at_start = [this](double start) { look_at_start(start); };
         if (quiet) quiet_print(price);
         else fills = opens ? machine_.jump(price, at_turn_, trades_here_, announced(), false, 0, /*leaves=*/true)
-                           : machine_.observed(price, at_turn_, trades_here_, announced());
+                           : machine_.observed(price, at_turn_, trades_here_, announced(), at_start);
         machine_.met_print(met_print_); // what the fills make the host send meets the next one first
         deliver(fills);
     } // the calculation takes their room again
@@ -424,7 +424,7 @@ void Run::calculate(double price) {
 }
 
 void Run::close(double price) {
-    reply(NativePathPhase::Close);
+    reply(NativePathPhase::Close, price);
     close_after_reply(price);
 }
 
@@ -448,7 +448,7 @@ void Run::pass_prices(double last, std::size_t prints) {
     machine_.state_.tick += prints;
     machine_.state_.here = last;
     machine_.state_.run_past.clear();
-    machine_.saw_quiet(/*every=*/true); // each bar among them has its opening
+    machine_.saw_quiet(/*every=*/machine_.shown_ == Machine::every_lot);
 }
 
 void Run::closing_print(double price, std::optional<double> mark) {

@@ -477,8 +477,9 @@ void check_tick_rounding_queries() {
 }
 
 // The question ends no run. Recorded on TradingView with other amounts: a size past the range of a
-// double has no answer, and where the count of its steps comes back as 0 the answer is 0. At a
-// price past the count of ticks it is 0 as well; the plain quotient would be 80 there.
+// double has no answer, and where the count of its steps comes back as 0 the answer is 0. The count
+// of a price stops at the end of its 64 bits, so with ticks of 0.01 a price past
+// 92233720368547758.07 counts as that one. The plain quotient would be 80 at 5e304.
 void check_sizes_past_the_range() {
     struct Row {
         QtyType type;
@@ -495,6 +496,11 @@ void check_sizes_past_the_range() {
         {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 0.02, none},
         {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 25.0, 0.0},
         {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 5e304, 0.0},
+        // 4e22 / 9.2e16, still below the end, and then 4e22 / 92233720368547758.07 each time. The
+        // plain quotients of the last two would be 430107.5268 and 0.
+        {QtyType::CASH, 100000.0, 4e22, 9.2e16, 434782.6086},
+        {QtyType::CASH, 100000.0, 4e22, 9.3e16, 433680.8689},
+        {QtyType::CASH, 100000.0, 4e22, 1e27, 433680.8689},
     };
     const auto feed = bars();
     for (const auto& row : rows) {
@@ -503,7 +509,8 @@ void check_sizes_past_the_range() {
             host.run(feed.data(), static_cast<int>(feed.size()));
             assert(host.last_error().empty());
             assert(host.calculations == static_cast<int>(feed.size()));
-            assert(std::isnan(row.expected) ? std::isnan(host.answer) : host.answer == row.expected);
+            assert(std::isnan(row.expected) ? std::isnan(host.answer)
+                                            : std::abs(host.answer - std::copysign(row.expected, price)) < 1e-6);
             assert(host.trade_count() == 0);
         }
     }

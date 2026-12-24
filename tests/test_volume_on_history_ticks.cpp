@@ -1,6 +1,7 @@
 // `volume` in the calculations of a bar with calc_on_every_history_tick. Recorded on
 // TradingView: each of the four prices of a smaller bar adds a quarter of its volume, and the
-// last calculation of the chart bar reads the chart bar's own.
+// last calculation of the chart bar reads the chart bar's own. Without smaller bars each of
+// the chart bar's four prices adds a quarter.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
 
@@ -39,8 +40,8 @@ struct Script final : source::PineStrategyHost {
         volumes.push_back(bar.volume);
         obvs.push_back(obv.compute(bar.close, bar.volume));
     }
-    bool calculated(const std::vector<Bar>& bars, std::size_t count) {
-        run(bars.data(), static_cast<int>(bars.size()), "1", "15", true);
+    bool calculated(const std::vector<Bar>& bars, std::size_t count, bool smaller = true) {
+        run(bars.data(), static_cast<int>(bars.size()), smaller ? "1" : "15", "15", smaller);
         if (last_run_status() == 0 && last_error().empty() && volumes.size() == count) return true;
         ++failures;
         std::cerr << "NOT COMPARED: expected " << count << " calculations, got " << volumes.size()
@@ -142,6 +143,12 @@ void decimals() {
     compare("decimals", expected, script.volumes.data());
 }
 
+void without_smaller_bars() {
+    Script script;
+    if (!script.calculated({{100, 104, 99, 103, 40, 0}, {105, 106, 101, 102, 10, 15 * minute}}, 8, false)) return;
+    compare("without smaller bars", {10, 20, 30, 40, 2.5, 5, 7.5, 10}, script.volumes.data());
+}
+
 void market_without_volume() {
     auto bars = minutes();
     for (auto& bar : bars) bar.volume = std::numeric_limits<double>::quiet_NaN();
@@ -160,6 +167,7 @@ void market_without_volume() {
 int main() {
     volume_so_far();
     decimals();
+    without_smaller_bars();
     market_without_volume();
     return failures ? 1 : 0;
 }

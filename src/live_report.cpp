@@ -312,7 +312,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
     };
     // For a visitor the closed rows before the last one are not staged: they go
     // over in small groups below.
-    for (std::size_t i = staged; i < closed; ++i) append(engine.trades_.numeric_at(i));
+    for (std::size_t i = staged; i < closed; ++i) append(engine.trades_.shown_at(i));
     engine.range_end_trades_.visit_marks(append);
     std::unique_ptr<TradeC[],internal::ReportTradeRows::Deleter> rows(staging.finish());
 
@@ -410,7 +410,7 @@ report::LiveReportPatch NativeExecutionConsumer::fill_live_report_patch(
         part.equity_curve_len = 0;
         const auto from = at;
         for (; at < staged && at - from < std::size(group); ++at) {
-            group[part.trades_len++] = internal::report_trade_row(engine.trades_.numeric_at(at));
+            group[part.trades_len++] = internal::report_trade_row(engine.trades_.shown_at(at));
             ++state.work.trade_rows_materialized;
         }
         present(part);

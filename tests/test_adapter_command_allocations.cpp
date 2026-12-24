@@ -393,6 +393,12 @@ constexpr Script kScripts[] = {Script::ExitReissue, Script::FarReissue, Script::
 // open lots and used bars are folded in another form (docs/pages/abi-stability.md, "Broker v22,
 // consumer v14"): a call's id, comment and text, for one, as words and no longer as the numbers
 // under which a run keeps them. Trades and both counts did not move.
+// expectation corrected (rows_digest of the four TrailReissue rows), because whether a start of a trail has had
+// its pause is part of the state's number. Trades, both counts and the final hashes did not move.
+//   false/false: 0x54c611188ecd366f -> 0x26383b231933b6a6
+//   false/true: 0x44282d73aef10f38 -> 0x17f38d304f6967b1
+//   true/false: 0x860e3ba26d4fc26d -> 0x5883832bdd0374e7
+//   true/true: 0xc6a84a19f95a64c2 -> 0x7aa7c2c673f238f0
 const Pin kPins[] = {
     {Script::ExitReissue, false, false, 0x91be9492b5979dbbull, 60ull, 3867840961411814308ull, 0x584fc4b9ebbba609ull, 4},
     {Script::ExitReissue, false, true, 0x91368978a3b639d5ull, 60ull, 10217935297160206572ull, 0x584fc4b9ebbba609ull, 4},
@@ -406,10 +412,10 @@ const Pin kPins[] = {
     {Script::EntryReissue, false, true, 0x338af163650250eaull, 60ull, 13399620555403297999ull, 0xfa79a63a9a8de06aull, 29},
     {Script::EntryReissue, true, false, 0x931f0fdb45fe7d34ull, 60ull, 4706762419933983225ull, 0xfa79a63a9a8de06aull, 29},
     {Script::EntryReissue, true, true, 0xf8011bf53c871d57ull, 60ull, 16680396071075556881ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::TrailReissue, false, false, 0x54c611188ecd366full, 60ull, 13438988329603266119ull, 0x8eb5bdb429f6a089ull, 3},
-    {Script::TrailReissue, false, true, 0x44282d73aef10f38ull, 60ull, 9163597686007403727ull, 0x8eb5bdb429f6a089ull, 3},
-    {Script::TrailReissue, true, false, 0x860e3ba26d4fc26dull, 60ull, 5140949435927615017ull, 0x8b0ddde366eb3a4cull, 3},
-    {Script::TrailReissue, true, true, 0xc6a84a19f95a64c2ull, 60ull, 5423322853789658593ull, 0x8b0ddde366eb3a4cull, 3},
+    {Script::TrailReissue, false, false, 0x26383b231933b6a6ull, 60ull, 13438988329603266119ull, 0x8eb5bdb429f6a089ull, 3},
+    {Script::TrailReissue, false, true, 0x17f38d304f6967b1ull, 60ull, 9163597686007403727ull, 0x8eb5bdb429f6a089ull, 3},
+    {Script::TrailReissue, true, false, 0x5883832bdd0374e7ull, 60ull, 5140949435927615017ull, 0x8b0ddde366eb3a4cull, 3},
+    {Script::TrailReissue, true, true, 0x7aa7c2c673f238f0ull, 60ull, 5423322853789658593ull, 0x8b0ddde366eb3a4cull, 3},
 };
 
 void the_scripts_produce_the_values_pinned_before_the_lane() {

@@ -6,6 +6,7 @@
 
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -63,6 +64,8 @@ struct Scene {
     std::function<void(Host&, int)> at_bar;
     std::string expected;
     std::function<void(Host&, const std::string&)> at_fill = {};
+    std::vector<double> chart_opens = {}; // of the chart's bars, where the first smaller ones open elsewhere
+    std::vector<double> chart_closes = {}; // of the same bars, where the last smaller ones close elsewhere
 };
 
 // What the log says:
@@ -76,6 +79,7 @@ struct Scene {
 struct Host final : source::PineStrategyHost {
     const Scene& scene;
     std::map<std::string, no::RequestHandle> sent, opened;
+    std::optional<no::CohortHandle> cohort;
     std::set<std::string> names;
     std::ostringstream log;
     bool replying = false;
@@ -187,6 +191,27 @@ struct Host final : source::PineStrategyHost {
         std::get<no::WaitForApplied>(request.owner).scope = no::NativeArmScope::Book;
         return request;
     }
+    // An order whose lot joins the scene's cohort, a purchase of one unit, and a close of all that this cohort holds.
+    void for_cohort(const char* label, no::Request request) {
+        if (!cohort) cohort = cohort_open();
+        send(label, std::move(request));
+        cohort_add(*cohort, sent[label]);
+    }
+    void buy_for_cohort(const char* label, no::Trigger trigger = no::Market{}) {
+        for_cohort(label, order(no::Transact{1}, std::move(trigger)));
+    }
+    no::Request of_cohort(no::Trigger trigger = no::Market{}) {
+        if (!cohort) cohort = cohort_open();
+        auto request = order(no::HostSized{no::HostSizedKind::Close, std::nullopt}, std::move(trigger));
+        request.owner = no::BindCohort{*cohort};
+        return request;
+    }
+    no::ExecutionTerms resolve_execution_terms(const NativeExecutionTermsFacts& facts) const override {
+        auto terms = PineStrategyHost::resolve_execution_terms(facts);
+        if (std::holds_alternative<no::BindCohort>(facts.definition->request.owner))
+            terms.units = facts.scope_exposure_units;
+        return terms;
+    }
     void list() {
         std::string rows;
         for (const auto& row : native_working_requests()) rows += ' ' + row.definition->request.label;
@@ -240,6 +265,22 @@ struct Host final : source::PineStrategyHost {
         std::vector<Bar> bars;
         for (const auto& p : scene.prices)
             bars.push_back({p[0], p[1], p[2], p[3], 1, first + apart * static_cast<std::int64_t>(bars.size())});
+        std::vector<Bar> chart;
+        for (const double open : scene.chart_opens) {
+            Bar whole = bars[chart.size() * wide];
+            for (std::size_t i = 0; i < wide; ++i) {
+                const Bar& piece = bars[chart.size() * wide + i];
+                whole = {open, std::max({whole.high, piece.high, open}), std::min({whole.low, piece.low, open}),
+                         piece.close, whole.volume, whole.timestamp};
+            }
+            if (chart.size() < scene.chart_closes.size()) {
+                whole.close = scene.chart_closes[chart.size()];
+                whole.high = std::max(whole.high, whole.close);
+                whole.low = std::min(whole.low, whole.close);
+            }
+            chart.push_back(whole);
+        }
+        if (!chart.empty() && !set_chart_bars(chart.data(), static_cast<int>(chart.size()))) note("no chart");
         if (scene.setup.prints) feed_trades(bars);
         else run(bars.data(), static_cast<int>(bars.size()), "1", std::to_string(wide), wide > 1);
         for (const auto& row : native_events(0))

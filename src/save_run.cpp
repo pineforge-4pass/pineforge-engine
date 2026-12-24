@@ -301,7 +301,9 @@ std::string NativeExecutionConsumer::load_run(BacktestEngine& engine, const Bar*
                 const auto& symbol = engine.syminfo_;
                 const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
                 dated = internal::dated_rows(history, static_cast<std::size_t>(n), dated_unit_, symbol.timezone,
-                                             symbol.session);
+                                             symbol.session, active_bar_views_.trading_days,
+                                             row_stamps_.value_or(internal::RowStamps::plain),
+                                             native_calendar::counts_days(script_tf_));
             }
             file.part("curve", [&](Reader& in) {
                 stores.equity.reset(engine.equity_curve_.points_, stores.bytes);

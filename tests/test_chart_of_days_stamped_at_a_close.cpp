@@ -11,11 +11,12 @@
 
 // A chart of several days that a run joins from daily bars which are stamped at the end of their day, as at 16:00
 // beside 0930-1600 and at 13:00 on a short day. Its bars don't depend on the day with which the data begin, nor
-// on the one with which they end: a run over fewer days shows the same bars as one over more. Only the one in
-// which the data begin is no bar of the chart (docs/pages/streaming.md), nor is one that their end cuts short. So
-// it is where the run is told of the short day and of the day off behind it, by entries or by the list of all
-// trading days, and then each bar holds as many days as its timeframe says. And so it is where the run is told
-// nothing.
+// on the one with which they end: a run over fewer days shows the same bars as one over more. Only one that
+// opened before the data is no bar of the chart (docs/pages/streaming.md), nor is one that their end cuts short.
+// One that opens with the first day of the data is, as with "each day stamped at its opening"
+// (docs/pages/mtf.md). So it is where the run is told of the short day and of the day off behind it, by entries
+// or by the list of all trading days, and then each bar holds as many days as its timeframe says. And so it is
+// where the run is told nothing.
 //
 // TradingView has no such stamps. The dates are made up, and each day trades at its number.
 
@@ -127,16 +128,20 @@ bool check(const Market& market) {
                 fail(begins, last_day, std::to_string(market.days) + " days in each bar", whole);
                 break;
             }
-    const auto compare = [&](int from, int until) {
-        std::vector<Held> want;
-        for (const Held& bar : whole.bars)
-            if (bar.first > from && bar.last <= until) want.push_back(bar);
-        const auto got = play(market, from, until);
-        if (!got.error.empty() || !(got.bars == want)) fail(from, until, "the bars " + words(want), got);
-    };
     // Without a word about the days the hours tell those of forex and the bars those of a stock. So there a day
     // off ahead of the bars counts, and the short day behind which none comes ends as any other.
     const bool any_day = market.told != Told::nothing || market.type == std::string("forex");
+    const auto compare = [&](int from, int until) {
+        std::vector<Held> want;
+        for (const Held& bar : whole.bars) {
+            // One that the day off opens has begun before the data of the next day.
+            const bool before = market.told == Told::nothing && any_day && from == day_off + 1 && bar.first == from
+                && bar.count < market.days;
+            if (bar.first >= from && bar.last <= until && !before) want.push_back(bar);
+        }
+        const auto got = play(market, from, until);
+        if (!got.error.empty() || !(got.bars == want)) fail(from, until, "the bars " + words(want), got);
+    };
     for (int day = begins; day < last_day - 7; ++day)
         if (trades(day) && (any_day || day <= short_day)) compare(day, last_day);
     for (const int until : {short_day - 1, short_day, day_off + 1, day_off + 4})

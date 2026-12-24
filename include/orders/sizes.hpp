@@ -112,22 +112,7 @@ inline om::Steps missing_size_step(om::Steps count) noexcept {
     return step;
 }
 
-// The whole steps of a size, by its shortest decimal digits. The count has 64 bits
-// with a sign and comes back at the other end: 2^64 steps count as 0.
-inline om::Steps step_count(double units, const pineforge::order_action::SizeStep& step) noexcept {
-    if (!std::isfinite(units) || !(step > 0) || !std::isfinite(step)) return 0;
-    const pineforge::order_action::SizeDecimal size(std::abs(units));
-    const auto& grid = step.decimal();
-    auto digits = size.digits;
-    for (int p = size.power; p < grid.power; ++p) digits /= 10;
-    std::uint64_t count = digits / grid.digits, rest = digits % grid.digits;
-    for (int p = grid.power; p < size.power; ++p) {
-        rest *= 10;
-        count = count * 10 + rest / grid.digits;
-        rest %= grid.digits;
-    }
-    return static_cast<om::Steps>(units < 0 ? 0 - count : count);
-}
+using om::step_count;
 
 inline om::OrderSize cut_size(double quantity, const QuantityStep& step) {
     const double magnitude = std::abs(quantity);
@@ -207,7 +192,7 @@ inline void check_made(const Desk& machine, const om::Outcome& made, const om::S
     machine.each_named(scope.id, [&](std::size_t, const om::Lot& lot) {
         // An exit without units or without a price has no order.
         for (const auto& x : lot.exits) {
-            if (!x.made || x.work.empty() || x.terms.key != made.key) continue;
+            if (!x.made || x.work.empty() || om::is_account_call(x.terms) || x.terms.key != made.key) continue;
             if (x.cover > last) check_size(own, function);
             if (x.plan == om::all_there_is) continue; // the whole lot in any unit, and no count
             most = std::max(most, std::abs(x.plan));

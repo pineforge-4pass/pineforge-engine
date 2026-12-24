@@ -100,7 +100,8 @@ session. With the minute written as extended hours, `0845-1345E0845-1346`, nothi
 When the market is closed for a day or for part of it and the list doesn't say so,
 batch knows from the next bar that the period is over. A stream has no such bar
 yet, and refuses it when it comes, because bars could have been lost before it. So
-give the list (`session_holidays`, `session_corrections`) before the stream begins.
+give the list (`session_holidays`, `session_corrections`) before the stream begins. The
+list of all trading days (`symbol_calendar_days`, see @ref live_surface) says it as well.
 
 For overnight hours such as `1800-1700`, supply the exchange's trading days
 before #strategy_stream_begin. Include days off with #strategy_add_syminfo_session_holiday.
@@ -253,16 +254,16 @@ follows the same rule as every other chart: bars of the closed market are refuse
   a Pine strategy gets no bar there. Intervals outside the configured syminfo
   session are skipped, so closed markets do not acquire synthetic bars. A
   confirmed bar is missing only where the session and the run's lists of days
-  off and short days have one, and the refusal names the first missing bar. With
-  none missing, it names the bar itself if that lies outside the hours. A
+  off, of short days and of all trading days have one, and the refusal names the
+  first missing bar. With none missing, it names the bar itself if that lies
+  outside the hours and on no day of the list of all trading days. A
   bar of days, weeks or months carries the opening of its first day with trading
   by session and lists. A feed can also stamp every bar of weeks or months with
   another time, such as midnight: the bar is then the one of the first trading
-  behind its stamp. A daily bar stamped at midnight in UTC lies in the evening of
-  the day before where the hours last that long, as `0400-2000` in New York does in
-  winter. The run then misses a bar of Friday's evening and refuses Monday's: stamp
-  the bars with the opening of their day, or say with #strategy_stream_advance_time
-  that nothing traded. A Pine strategy fed with the chart's own bars of a day or a week
+  behind its stamp. A daily bar stamped at midnight, by the exchange's clock or in
+  UTC, is the bar of that date, also where this midnight lies in the evening of the
+  day before, as it does in New York in winter beside `0400-2000`. So Monday's bar
+  follows Friday's. A Pine strategy fed with the chart's own bars of a day or a week
   doesn't notice a missing one if they are stamped at midnight, ahead of their hours.
   With the stamp of their opening it stops there and names the bar.
 - A Pine strategy's chart of days, weeks or months that the run joins from shorter
@@ -433,6 +434,13 @@ one farther from the preceding state's price comes first, even if the
 other has gone farther past its old mark; at equal distances the high
 comes first. A limit that waits for a new bar fills at its own level at
 the bar's first state, or at the open if the bar opens beyond it.
+
+TradingView itself doesn't look at every state of a script that calculates
+only at the close. Its server looks at moments of its own, on a chart of five
+seconds two or three times in a bar, and each look takes the bar as it stands
+then (recorded). A stop that the price has passed in between is booked at the
+next look, at the bar's new high or low. Here it is booked at the state that
+passes it.
 
 See [Lifecycle](@ref lifecycle) for handle ownership and
 [FFI from Python](@ref ffi_python) for the complete POD mirrors.

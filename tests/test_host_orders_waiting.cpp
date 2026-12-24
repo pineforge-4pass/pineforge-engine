@@ -17,6 +17,7 @@ using no::Trail;
 constexpr Setup every_point{false, false, false, 0, 0, 1, true};
 constexpr Setup trades{false, false, false, 0, 0, 1, false, false, true};
 constexpr Setup in_fives_after_fills{false, false, true, 0, 0, 1, false, true};
+constexpr Setup a_tick_more{false, false, false, 0, 1}; // than its level is what each limit needs
 // Five smaller bars for each bar of the chart. Each one opens 1 above the last one, goes up by 3 and
 // down to 5 below its open, and ends 1 above it.
 const Prices climb = [] {
@@ -26,6 +27,19 @@ const Prices climb = [] {
 }();
 // Bar 1 opens at its high.
 const Prices from_the_high{{100, 100, 100, 100}, {110, 110, 104, 108}, {120, 121, 109, 118}};
+// Bar 1 ends on its way up from 104.
+const Prices up_to_111{{100, 100, 100, 100}, {110, 112, 104, 111}, {120, 121, 109, 118}};
+void sells_at_107(Host& h, int bar) {
+    if (bar == 0) h.enter("a", -3, 107, 105);
+}
+// The host closes all with a trail without a distance when it hears of `a`, and sells or buys one at a stop.
+std::function<void(Host&, const std::string&)> trail_and_stop(double level) {
+    return [level](Host& h, const std::string& filled) {
+        if (filled != "a") return;
+        h.send("one", Host::flatten(Trail{0, std::nullopt}));
+        h.send("two", Host::reduce(1, Stop{level}));
+    };
+}
 
 const std::vector<Scene> scenes{
     // The script's order trades at an open. What waits for it can trade at the same price.
@@ -132,6 +146,27 @@ const std::vector<Scene> scenes{
         if (bar == 0) h.enter("a", 3);
     }, "1 a 0/3@110, 1 own 1/0@110, holds 2, 1 a 110>110 own 1=0",
      [](Host& h, const std::string& filled) { if (filled == "a") h.send("own", Host::reduce(1, Stop{111})); }},
+    // This one is met where the way comes to 105, and it pays its own price.
+    {"a limit farther on that needs a tick more, when it hears of it", a_tick_more, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3, none, 107);
+    }, "1 a 0/-3@107, 1 own 1/0@106, holds -2, -1 a 107>106 own 1=1",
+     [](Host& h, const std::string& filled) { if (filled == "a") h.send("own", Host::reduce(1, Limit{106})); }},
+    // On a way back it has its turn only where that way ends. The way up from 107 ends at 111. That is a tick ahead of the
+    // first one, and the price that the second one needs is on the way.
+    {"a limit that needs a tick more, on a way back that ends there", a_tick_more, up_to_111, sells_at_107,
+     "1 a 0/-3@107, 1 own 1/0@112, holds -2, -1 a 107>112 own 1=-5",
+     [](Host& h, const std::string& filled) { if (filled == "a") h.send("own", Host::reduce(1, Limit{112})); }},
+    {"the same on a way back that goes on", a_tick_more, up_to_111, sells_at_107,
+     "1 a 0/-3@107, 2 own 1/0@111, holds -2, -1 a 107>111 own 2=-4",
+     [](Host& h, const std::string& filled) { if (filled == "a") h.send("own", Host::reduce(1, Limit{111})); }},
+    // Such a trail trades as the way leaves its price. It was sent first, so it has its turn ahead of a stop that is
+    // reached there, too. At the high the stop has got its lots before the way goes on.
+    {"a trail without a distance, then a stop, both at an open", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+    }, "1 a 0/-3@110, 1 one 3/0@110, two nothing, holds 0, -3 a 110>110 one 1=0", trail_and_stop(105)},
+    {"the same at the high", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3, none, 112);
+    }, "1 a 0/3@112, 1 one 3/0@112, two gone, holds 0, 3 a 112>112 one 1=0", trail_and_stop(115)},
 
     // The host sends it where the script calculates, behind the fill or at each price of a bar. It
     // has the rest of that bar.

@@ -212,11 +212,36 @@ void margin_call() {
 }
 
 // `math.round_to_mintick` goes to the nearest tick at once, a half away from zero. -0.875 is -3.5
-// ticks and 1.100 is 4.4.
+// ticks and 1.100 is 4.4. Below zero that is recorded on a chart with these ticks: all 15 numbers
+// that lie exactly on a half there go away from zero.
 void own_rounding() {
     const Script host(8, 2);
     same("rounded by the script, below zero", host.round_to_mintick(-0.875), -1);
     same("rounded by the script, above zero", host.round_to_mintick(1.100), 1);
+    // Every price here is a half tick, and price / tick falls a last bit short of it. That such a
+    // half goes away from zero all the same is recorded, above zero; below it follows from that and
+    // from the 15 numbers. The prices themselves are made up.
+    const struct {
+        double scale, price, ticks;
+    } halves[] = {
+        {100, 0.235, 24}, {100, 0.575, 58}, {100, 4.515, 452}, {100, 8.145, 815}, {100, 8.735, 874},
+        {100, 34.995, 3500}, {100, 81.645, 8165}, {100, 284.455, 28446}, {100, 636.685, 63669},
+        {100, 2.005, 201}, {100, 0.565, 57}, {100, 7.145, 715}, {100, 27.955, 2796},
+        {100, 39.205, 3921}, {100, 262.645, 26265}, {100, 283.405, 28341}, {100, 1954.745, 195475},
+        {100, 2370.495, 237050}, {100, 4357.105, 435711}, {1000, 1.0145, 1015},
+        {1000, 1.0715, 1072}, {1000, 6.1785, 6179}, {1000, 23.8315, 23832},
+        {1000, 510.6115, 510612}, {10000, 0.64765, 6477}, {10000, 1.30185, 13019},
+        {10000, 2.79425, 27943}, {10000, 17.34585, 173459}, {10000, 25.09735, 250974}};
+    for (const auto& row : halves) {
+        const Script at(row.scale, 1);
+        const auto name = "rounded by the script, " + std::to_string(row.price);
+        same(name, at.round_to_mintick(row.price), row.ticks * (1 / row.scale));
+        same(name + " below zero", at.round_to_mintick(-row.price), -row.ticks * (1 / row.scale));
+    }
+    // Half of 1e-10 of a tick short of the half still counts as the half, twice 1e-10 doesn't.
+    const Script cents(100, 1);
+    same("rounded by the script, a hair short", cents.round_to_mintick(1.0049999999995), 101 * (1 / 100.0));
+    same("rounded by the script, short", cents.round_to_mintick(1.004999999998), 100 * (1 / 100.0));
 }
 
 struct Tape final : om::Host {

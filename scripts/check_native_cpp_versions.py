@@ -267,6 +267,8 @@ BAR_VIEW_READS = {
         '? symbol_feed_views_[i].size : data.bars.size;',
         'if (effective_input.empty() && args.n >= 2 && args.bars != nullptr) {',
         'effective_input = detail::timeframe_of_rows(args.bars, args.n, args.script_tf);',
+        # Which of the told days off have a bar on the exchange's daily file.
+        'internal::TradingCalendarScope::drop_days_on_file(syminfo_, feed.bars, rows.first, rows.second,',
         # A run takes the rows that the consumer gives, with their stamps, and the caller
         # history starts at the first one's open.
         'projected.bars = read.first;',

@@ -24,7 +24,8 @@ PF_SAVED_NONE(TradeLedger::State, "how many of these rows stay; its readers show
               kept_pages, old_pages, visited, crossings, crossed_at, lost, gone_first, gone_last);
 PF_SAVED_NONE(TradeLedger::State, "added up as the rows come back", sealed_percent, before_resident_percent,
               total_percent, first_percent_replacement);
-PF_SAVED_NONE(TradeLedger::State, "from the start: the account and the book beside it", account, book, leads);
+PF_SAVED_NONE(TradeLedger::State, "from the start: the account, the book, and how the report shows a trade", account,
+              book, leads, even_at_zero);
 PF_SAVED_NOT(TradeLedger::State, rollback_failure, "a run that has failed is not saved");
 
 void Kind<TradeLedger>::write(Writer& out, const TradeLedger& trades) {
@@ -44,8 +45,12 @@ void Kind<TradeLedger>::write(Writer& out, const TradeLedger& trades) {
 }
 
 void Kind<TradeLedger>::read(Reader& in, TradeLedger& trades) {
+    // An empty list has forgotten what the start gave it.
+    const auto& begun = *std::get<0>(tie_by_hand(trades));
+    const auto start = std::make_tuple(begun.account, begun.book, begun.leads, begun.even_at_zero);
     trades.clear();
     auto& state = *std::get<0>(tie_by_hand(trades));
+    std::tie(state.account, state.book, state.leads, state.even_at_zero) = start;
     save::read(in, state.first_fill);
     for (std::size_t left = in.count(); left; --left) {
         Trade row{};

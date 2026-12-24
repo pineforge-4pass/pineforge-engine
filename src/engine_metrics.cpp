@@ -704,6 +704,16 @@ static void set_trade_totals(pf_trade_stats_t& s, double net, double loss, doubl
     s.gross_loss_pct = cap_ok ? s.gross_loss / capital * 100.0 : kNaN;
     s.profit_factor = s.gross_loss > 0.0 ? s.gross_profit / s.gross_loss : kNaN;
     s.avg_trade = s.num_trades > 0 ? s.net_profit / s.num_trades : kNaN;
+    s.avg_win = s.num_wins > 0 ? s.gross_profit / s.num_wins : kNaN;
+    // The whole gross loss, with what open lots have paid at their entries.
+    s.avg_loss = s.num_losses > 0 ? s.gross_loss / s.num_losses : kNaN;
+    // A group without a trade has no average, and the ratio needs both.
+    s.ratio_avg_win_avg_loss = s.num_wins > 0 && s.avg_loss > 0.0
+        ? s.avg_win / s.avg_loss : kNaN;
+    s.expectancy = s.num_trades > 0
+        ? ((double)s.num_wins / s.num_trades) * (s.num_wins > 0 ? s.avg_win : 0.0)
+          - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0)
+        : kNaN;
 }
 
 static void finish_trade_totals(pf_trade_stats_t& s, double fees, double capital,
@@ -783,26 +793,16 @@ struct TradeStatsAccumulator::State {
         // Finalize a value copy: a subsequent fold, copy or report read must
         // still see the unfinalized prefix and its original left-fold sums.
         pf_trade_stats_t s = stats;
-        const double closed_loss = s.gross_loss;
         finish_trade_totals(s, open_fees, initial_capital, how);
         s.percent_profitable = s.num_trades > 0
             ? (double)s.num_wins / (double)s.num_trades * 100.0 : kNaN;
         s.avg_trade_pct = s.num_trades > 0 ? pct_sum / s.num_trades : kNaN;
-        s.avg_win       = s.num_wins   > 0 ? s.gross_profit / s.num_wins : kNaN;
         s.avg_win_pct   = s.num_wins   > 0 ? win_pct_sum / s.num_wins : kNaN;
-        s.avg_loss      = s.num_losses > 0 ? closed_loss / s.num_losses : kNaN;
         s.avg_loss_pct  = s.num_losses > 0 ? loss_pct_sum / s.num_losses : kNaN;
-        // A group without a trade has no average, and the ratio needs both.
-        s.ratio_avg_win_avg_loss = s.num_wins > 0 && s.avg_loss > 0.0
-            ? s.avg_win / s.avg_loss : kNaN;
         s.largest_win      = s.num_wins   > 0 ? largest_win      : kNaN;
         s.largest_win_pct  = best_return  > 0.0 ? best_return : kNaN;
         s.largest_loss     = s.num_losses > 0 ? largest_loss     : kNaN;
         s.largest_loss_pct = worst_return < 0.0 ? -worst_return : kNaN;
-        s.expectancy = s.num_trades > 0
-            ? ((double)s.num_wins / s.num_trades) * (s.num_wins > 0 ? s.avg_win : 0.0)
-              - ((double)s.num_losses / s.num_trades) * (s.num_losses > 0 ? s.avg_loss : 0.0)
-            : kNaN;
         s.avg_bars_in_trade  = s.num_trades > 0 ? bars_sum / s.num_trades : kNaN;
         s.avg_bars_in_wins   = s.num_wins   > 0 ? win_bars_sum / s.num_wins : kNaN;
         s.avg_bars_in_losses = s.num_losses > 0 ? loss_bars_sum / s.num_losses : kNaN;
@@ -840,26 +840,26 @@ static void buy_and_hold(pf_equity_stats_t& equity, double capital, double first
                          double last_close, const FirstFill* fill) {
     equity.buy_hold_return = equity.buy_hold_return_pct = kNaN;
     const double start = fill ? fill->price : first_open;
-    if (!(start > 0.0) || std::isnan(last_close)) return;
+    if (!(start > 0.0 || (fill && start < 0.0)) || std::isnan(last_close)) return;
     if (!fill) {
         // Without a fill the benchmark still follows the full opening-price move.
         const double move = last_close / start - 1.0;
-        if (capital > 0.0)
-            equity.buy_hold_return_pct = move * 100.0;
+        if (capital > 0.0) equity.buy_hold_return_pct = move * 100.0;
         equity.buy_hold_return = capital * move;
         return;
     }
-
-    // Buy whole size steps at the first fill and leave the unspent cash idle.
-    // This benchmark quotes a purchase; it never submits a sized order.
+    // Buy whole size steps there, at least one, and leave the unspent cash idle. The size has the price's
+    // sign. As for an order, more steps than 64 bits count come back at the other end.
     const double cost = order_action::sizing_unit_value(start, fill->point_value, fill->fx);
     const double step = fill->step > 0.0 ? fill->step : order_action::quantity_unit;
     const double quantity = order_action::UnitCost{cost, cost}.units(order_action::budget_after_fee(capital, 0));
-    const double units = std::max(step, order_machine::whole_step_size(quantity, step).units);
-    equity.buy_hold_return = order_machine::position_profit(
-        start, last_close, units, fill->point_value, fill->fx);
-    if (capital > 0.0)
-        equity.buy_hold_return_pct = equity.buy_hold_return / capital * 100.0;
+    const auto size = order_machine::whole_step_size(std::abs(quantity), step);
+    double units = std::copysign(size.units, quantity);
+    if (!size.steps && step != 1) units = order_machine::book_units(order_machine::step_count(quantity, step), step);
+    if (units == 0) units = step;
+    const double close = order_action::nearest_tick(last_close, fill->tick, 0, fill->unit).mark;
+    equity.buy_hold_return = order_machine::position_profit(start, close, units, fill->point_value, fill->fx);
+    if (capital > 0.0) equity.buy_hold_return_pct = equity.buy_hold_return / capital * 100.0;
 }
 
 pf_equity_stats_t finalize_equity_metrics(
@@ -1169,10 +1169,13 @@ void BacktestEngine::account_unmarked_entries(ReportC& report) const {
     // and account nets reconciles commission only, even when every cut won.
     // Where the losses hold the open fees, each trade books the profit it shows. Only the
     // fees of open rows that stand beside the totals can differ from that sum.
-    const double net = report_net_profit(&report);
+    // The account has booked every profit, also one that the rows leave out. Then the block keeps
+    // the sums of its rows, as the long and the short one do.
+    const bool by_rows = trades_.hides_a_profit();
+    const double net = by_rows ? blocks.all.net_profit : report_net_profit(&report);
     const double fee_adjustment = !losses_hold_open_fees() ? blocks.all.net_profit - net
         : uncounted_open_rows() ? paid - open_entry_fees(pyramid_entries_) : 0.0;
-    const double loss = paid - counted_profit_sums(&report).losses;
+    const double loss = by_rows ? blocks.all.gross_loss : paid - counted_profit_sums(&report).losses;
     metrics::set_trade_totals(blocks.all, net, loss, fee_adjustment, initial_capital_);
     present_metrics(blocks);
 }

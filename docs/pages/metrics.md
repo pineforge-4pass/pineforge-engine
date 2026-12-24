@@ -26,7 +26,9 @@ Conventions: loss-side currency fields are **positive magnitudes**; percent
 fields are on the 0–100 scale; per-trade `%` derives from
 `pf_trade_t::pnl_pct` = **net return-on-cost** (`net pnl / (entry_price ×
 qty × pointvalue × fx + entry fee) × 100`, TradingView-arbitrated; the exit
-fee reduces the pnl only).
+fee reduces the pnl only). With `NativeRunSpec::ten_digit_money`, and in every
+Pine strategy, the difference of the trade's values at its two prices less both
+fees stands in place of `net pnl`, which can end in another last digit.
 
 | Field | Definition | Undefined → NaN when |
 | --- | --- | --- |
@@ -41,7 +43,7 @@ fee reduces the pnl only).
 | `profit_factor` | `gross_profit / gross_loss` | zero gross loss |
 | `avg_trade` (+`_pct`) | `net_profit / num_trades`; pct = mean `pnl_pct` | no trades |
 | `avg_win` (+`_pct`) | `gross_profit / num_wins`; pct = mean `pnl_pct` of trades that made money | no wins |
-| `avg_loss` (+`_pct`) | Mean absolute closed loss; pct = minus the mean `pnl_pct` of trades that lost money, which can give a negative average at negative cost | no losses |
+| `avg_loss` (+`_pct`) | `gross_loss / num_losses`; pct = minus the mean `pnl_pct` of trades that lost money, which can give a negative average at negative cost | no losses |
 | `ratio_avg_win_avg_loss` | `avg_win / avg_loss` | either side empty, or no positive average loss |
 | `largest_win` (+`_pct`) | Largest gain in money; `_pct` = largest positive `pnl_pct` among all closed trades in the block | no money gain; for `_pct`, no positive return |
 | `largest_loss` (+`_pct`) | Largest loss in money; `_pct` = magnitude of the most negative `pnl_pct` among all closed trades in the block | no money loss; for `_pct`, no negative return |
@@ -55,10 +57,17 @@ A native host can ask for the rows of a position it still holds at the end
 above, with an estimated exit fee.
 
 A converted Pine script is counted the way TradingView does it. A position
-still held at the end stays in the trade list and out of the counts and the
-averages. The entry fees its lots have paid are taken off `net_profit` and are
-part of `gross_loss` and `commission_paid`. An empty group shows 0 average
+still held at the end stays in the trade list and out of the counts. The entry
+fees its lots have paid are taken off `net_profit` and are part of `gross_loss`,
+so of `avg_loss` too, and of `commission_paid`. An empty group shows 0 average
 bars, and with losses but no wins `ratio_avg_win_avg_loss` is 0.
+
+A trade of a converted script that closes at a price of exactly 0, long or short,
+has a `pnl` and a `pnl_pct` of 0 in the report. It counts in `num_trades`, in
+`num_even` and in the averages over all trades. What it has really made is in none
+of the figures above, but `pf_report_t::net_profit`, the equity and all that the
+script reads keep it. With `--report-replay` the trades and the figures show it too,
+because whoever reads that file adds the trades up to the money of the account.
 
 Native settlement converts each percentage fee at the account rate of the
 fill that pays it. Each lot closed or opened takes its own
@@ -126,7 +135,7 @@ paid so far. Open profit is gross. Both bounds start at initial capital.
   and `peak - deep` using the updated bounds.
 - **At every account look**, mark any remaining position at the path price
   without slippage. Equity can lower the low only with open profit and
-  raise the peak only with open loss. Compare `equity - low` and `peak - equity`.
+  raise the peak only without one. Compare `equity - low` and `peak - equity`.
 
 The account looks after the first round at each halt, including the
 first visit to a trail start. It also looks after the closing calculation
@@ -138,17 +147,28 @@ For example, with a charge of 1 per order, buying at 100 reduces 1000 to
 and the run-up is 4. Holding through a halt at 105 before selling at the
 following open instead gives a run-up of 5.
 
-Divide each rise by its ending high, even at or below zero, and multiply
-by 100. Keep the largest percentage seen so far. A fall cannot set a
-run-up record. Divide each drop by its peak and multiply by 100; a
-nonpositive peak contributes zero. Keep both percentage records separate
-from the largest cash moves.
+Divide each rise by its ending high and multiply by 100. Keep the largest
+percentage seen so far. A rise that ends at or below zero has none. A fall
+sets a run-up percentage in one case: a lot lowers a low that is below zero
+already. Divide that step by the low before it: from -100 to -150 it is 50%.
+Divide each drop by its peak and multiply by 100; a nonpositive peak
+contributes zero. Keep both percentage records separate from the largest
+cash moves.
 
-Buying and holding starts at the first fill. It buys as many whole size steps
-as starting capital affords, and at least one step, even when the capital
-cannot pay for one. The move to the last close is valued with the fill's point
-value and exchange rate; unspent cash earns nothing. Without a fill it follows
-the first open, as in the table.
+Buying and holding starts at the entry of the first trade in the report's list.
+That is the first trade to close, and with `close_entries_rule = "ANY"` it need
+not be the first to open. Until a trade has closed, it is the first one opened.
+It buys as many whole size steps as starting capital affords, and at least one
+step, even when the capital cannot pay for one. The last close counts on its
+tick, as for an open position: 100.125 is 100.25 where a tick is 0.25. The move
+to it is valued with the entry's point value and exchange rate; unspent cash
+earns nothing. Without a fill it follows the first open, as in the table.
+
+Starting capital divided by a price below zero is a size below zero. With
+100,000 and a point worth 100, an entry at -8 comes to -125 units. Up to a last
+close of 4 they lose 125 · 12 · 100 = 150,000. An entry at exactly zero has no
+such size, so the value is `NaN`. The count of steps has 64 bits, as for an
+order's size, and a greater one comes back at the other end.
 
 ## Validation status
 
@@ -174,6 +194,11 @@ exactly from the engine curve:
 | Max DD / run-up "(intrabar)" | Settled realized curve (with entry-commission dips) vs per-trade excursion extremes | closest to a converted script's extremes, which use each lot's booked price and the position held at each account look |
 | CAGR | Net over the **configured backtesting range** day count, 365-day year | `cagr`: traded calendar span, 365.25 |
 | All currency rows | Converted to **account currency** at the last daily close of the quote-currency pair before the pair's running day; for a pair that trades around the clock that is the previous UTC day's close | account currency too; here it was the symbol's (USDT) |
+
+TradingView's list of trades holds money in 32 bits. An amount beyond about 3.4e38 is
+empty there (recorded); the engine writes it in full. TradingView also works out the sums of
+the short trades as those of all trades less those of the long ones. Without any short trade
+they can show a rest of up to a few millionths (recorded); the engine's are 0.
 
 TV-only fields not computed by the engine: outliers, run-up/drawdown
 durations, intrabar excursion variants, account-size/margin rows. The retired research scripts and overrides are preserved in

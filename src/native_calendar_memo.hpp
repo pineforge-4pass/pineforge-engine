@@ -349,6 +349,23 @@ private:
 // for every copy of that entry's calendar, `calendar` among them.
 SessionDayMemo& window_calendar_memo(const SessionCalendar& calendar);
 
+// What the hours alone say of the stamp of a daily bar: where the usual day opens that holds it, an instant of the
+// day for which the bar stands, and where that day and its week open and close on a chart. It follows from the
+// weekdays and the wall clock, so what keep_day_edge was told for the same time of another week holds, moved by the
+// weeks between, as long as no clock change lies near. Nothing without such an answer.
+enum class DayEdge { UsualOpening, Instant, Opening, Close, WeekOpening, WeekClose, Named, Counted };
+std::optional<std::int64_t> day_edge_of_another_week(const SessionCalendar& calendar, DayEdge edge,
+                                                     std::int64_t stamp, SessionDayMemo& memo);
+void keep_day_edge(const SessionCalendar& calendar, DayEdge edge, std::int64_t stamp, std::int64_t at,
+                   SessionDayMemo& memo);
+
+// If hours traded on every day, an instant would have a date that they can leave out, such as the Saturday behind
+// Friday's evening. Whether they name that date, and whether they count the instant for it, too. The hours alone
+// tell it, so the answer of another week is taken here as well. Asked without the lists of a run in force. No for
+// hours of several entries.
+bool names_its_date(const SessionCalendar& calendar, std::int64_t ms, SessionDayMemo& memo);
+bool counts_for_its_date(const SessionCalendar& calendar, std::int64_t ms, SessionDayMemo& memo);
+
 // An upper bound on the spans of one session day of `calendar`, a function of
 // the calendar value alone: a day merges at most one span per declared window
 // for each of the three civil dates its cycle reads (the date before the open
@@ -544,12 +561,13 @@ inline constexpr int64_t kNothingSaid = std::numeric_limits<int64_t>::min();
 // `expected` is the slot after the bar at `previous`, `at` the bar that came: the
 // first slot from `expected` on that is due, or that lacks its bar (closed_until).
 // Here and below nothing traded before `quiet`: no slot that opened earlier lacks a bar.
+// Nor does one that the list of all `trading_days` leaves out (left_out_until).
 // Behind the bar of a day, a week or a month that opened with trading on a listed day off
 // the next date's own can be missing: that one bar can hold both (early_period). The bar
 // of a week or a month that opens so comes before the calendar's own opening.
 int64_t next_open_with_bars(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& input_tf,
                             int64_t expected, int64_t previous, int64_t at, SessionDayMemo& memo,
-                            int64_t quiet = kNothingSaid);
+                            int64_t quiet = kNothingSaid, const SessionDates* trading_days = nullptr);
 // The same as trading_ends_with above, by the hours and by the days that `symbol`
 // lists: a day off, or a date with hours of its own.
 bool trading_ends_with(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& script,
@@ -573,6 +591,10 @@ inline bool single_days(const Timeframe& chart) {
 }
 inline bool weeks_or_months(const Timeframe& chart) {
     return chart.is_calendar() && chart.unit() != TimeframeUnit::Day;
+}
+// Whether each of its bars holds several days, which are counted.
+inline bool counts_days(const Timeframe& chart) {
+    return chart.is_calendar() && chart.unit() == TimeframeUnit::Day && chart.count() > 1;
 }
 // Whether smaller bars make chart bars of single days.
 inline bool joins_one_day(const Timeframe& input, const Timeframe& chart) {
@@ -673,6 +695,11 @@ inline NativeInterval opened_with_bar(NativeInterval cell, int64_t bar_open) {
     cell.last_traded_close_ms = std::max(cell.last_traded_close_ms, bar_open);
     return cell;
 }
+// The cell of a row of a day on such a chart. The run reads it at the opening of its date (internal::dated_rows), and
+// that can lie behind the usual one, as where a Monday opens on Sunday's evening. The time before it is the bar's
+// before. So the cell opens with the row. The list can open the next date ahead of its usual opening as well, as
+// behind a Saturday that trades: there the cell ends.
+NativeInterval opened_with_row(NativeInterval cell, int64_t row, const SessionDates* trading_days);
 // The one of them that holds `ms`, if one does. The days off behind the last trading of a
 // bar of several dates still count for it.
 std::optional<NativeInterval> early_day(const SessionCalendar& calendar, const Timeframe& chart,
@@ -777,9 +804,12 @@ bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
 // next bar of days, weeks or months lies in the next period that has a trading
 // day, and opens with one of its days. Behind a week or a month whose label opens
 // no day the next one can have any label. Days with such labels have a grid of
-// fixed steps: the answer is no.
+// fixed steps: the answer is no. With the list of all `trading_days` none is due
+// where it has no day, and a bar on one of its days is taken as it comes, also
+// ahead of the usual hours, if none is missing before it.
 bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
-                         int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid);
+                         int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid,
+                         const SessionDates* trading_days = nullptr);
 // The same for a row of a day that is or follows a date which the hours leave out (row_beside_left_out),
 // behind the row with the interval `last`. The row right behind such a date can open with any part of its
 // day or carry midnight, and no hours name either as the opening of a day.
@@ -788,7 +818,8 @@ bool follows_beside_left_out(const SessionCalendar& calendar, const SymInfo& sym
                              int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid);
 // And of a feed that sends closing prints: is `next` the close itself, with no bar missing before it?
 bool closing_print_follows(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
-                           int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid);
+                           int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid,
+                           const SessionDates* trading_days = nullptr);
 
 // The instant that a feed's bar labelled `ms` is read at. A bar of days, weeks or
 // months can have the usual opening of a date with hours of its own (own_hours): it
@@ -813,11 +844,15 @@ std::optional<NativeInterval> labelled_period(const SessionCalendar& calendar, c
 // evening without a single bar was closed.
 std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
                                     int64_t previous, int64_t at, SessionDayMemo& memo);
+// Where the list of all `trading_days` has no day within the slot that opens at `ms`, between two of its days: the
+// opening of the slot in which the next one begins. Null for no list.
+std::optional<int64_t> left_out_until(const SessionCalendar& calendar, const Timeframe& tf,
+                                      const SessionDates* trading_days, int64_t ms, SessionDayMemo& memo);
 
 // The first bar that is missing between those at `previous` and `next`, if one is.
 std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                                    int64_t previous, int64_t next, SessionDayMemo& memo,
-                                   int64_t quiet = kNothingSaid);
+                                   int64_t quiet = kNothingSaid, const SessionDates* trading_days = nullptr);
 
 // The refusal of a gap: its `words`, then when the first `missing` bar opens by the
 // clock of the exchange, and the fields of a run that list a day off or a short day.

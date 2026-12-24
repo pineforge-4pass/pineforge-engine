@@ -18,6 +18,8 @@ constexpr Setup trades{false, false, false, 0, 0, 1, false, false, true};
 constexpr Setup trades_on_close{false, true, false, 0, 0, 1, false, false, true};
 constexpr Setup slips_on_close{false, true, false, 1};
 constexpr Setup each_day{false, false, false, 0, 0, 1, false, false, false, true};
+constexpr Setup a_tick_more{false, false, false, 0, 1}; // than its level is what each limit needs
+constexpr Setup smaller_bars{false, false, false, 0, 0, 1, false, true};
 
 // This script may hold 5 units. With 3 of its own and 9 of the host's its next entry opens 7 below
 // zero (tests/test_units_below_zero.cpp), so the lots are 3, 9 and -7, and the position is 5.
@@ -38,6 +40,54 @@ void batch_of_two(Host& h, int bar) {
     h.send("one", one);
     h.send("two", two);
 }
+
+// The first lot of the cohort comes at 100 and goes at 102, and the trail four behind keeps 102 as its best price. If it
+// counts the 110 behind that, the lot of 107 goes at 105. If not, that lot stays.
+const Prices up_to_110{{100, 100, 100, 100}, {100, 100, 100, 100}, {102, 102, 102, 102},
+                       {110, 110, 110, 110}, {107, 107, 107, 107}, {105, 105, 105, 105}};
+const Prices turns_at_110{{100, 100, 100, 100}, {100, 100, 100, 100}, {102, 102, 102, 102},
+                          {102, 110, 101, 104}, {107, 107, 107, 107}, {105, 105, 105, 105}};
+// The same way up to 110. Behind it a lot of 105 goes at 103 if the trail has counted 108, and stays if it hasn't.
+const Prices down_to_103{{100, 100, 100, 100}, {100, 100, 100, 100}, {102, 102, 102, 102},
+                         {102, 110, 101, 104}, {105, 105, 105, 105}, {103, 103, 103, 103}};
+// A limit at 110 behind a stop at 114 trades exactly at the close. If the trail counts that, the lot goes at 105.
+const Prices closes_at_110{{100, 100, 100, 100}, {100, 100, 100, 100}, {102, 102, 102, 102},
+                           {102, 114, 102, 110}, {107, 107, 107, 107}, {105, 105, 105, 105}};
+// Five still bars for each one of the chart.
+const Prices down_from_an_opening_of_its_own = [] {
+    Prices all;
+    for (const double price : {100., 100., 102., 104., 104.})
+        for (int i = 0; i < 5; ++i) all.push_back({price, price, price, price});
+    return all;
+}();
+// Bar 3 goes from 110 straight down to 101, and in the next row bar 2 from 100 straight up to 130.
+const Prices down_from_110{{100, 100, 100, 100}, {100, 100, 100, 100}, {102, 102, 102, 102}, {110, 110, 101, 101}};
+const Prices up_to_130{{100, 100, 100, 100}, {100, 100, 100, 100}, {100, 130, 100, 130}, {130, 130, 130, 130}};
+const Prices up_then_103{{100, 100, 100, 100}, {100, 100, 100, 100}, {100, 110, 100, 110}, {105, 105, 105, 105},
+                         {103, 103, 103, 103}};
+// Bar 2 goes from 89 straight up to 97.
+const Prices turns_at_94{{100, 100, 100, 100}, {89, 89, 89, 89}, {89, 97, 89, 97}, {97, 97, 97, 97}};
+// Two bars of the chart, five still ones each.
+const Prices ends_at_96 = [] {
+    Prices all;
+    for (const double price : {100., 100., 100., 100., 100., 94., 94., 94., 94., 96.})
+        all.push_back({price, price, price, price});
+    return all;
+}();
+void cohort_with_a_trail(Host& h, int bar) {
+    if (bar == 0) { h.buy_for_cohort("one"); h.send("trail", h.of_cohort(Trail{4, std::nullopt})); }
+    if (bar == 1) h.send("all", h.of_cohort());
+}
+// The second lot is bought in the calculation behind the 102, and a target older than the trail takes it at 110.
+void older_target(Host& h, int bar) {
+    if (bar == 0) h.send("out", h.of_cohort(Limit{110}));
+    cohort_with_a_trail(h, bar);
+    if (bar == 2) { h.buy_for_cohort("two"); h.at_once("two"); }
+    if (bar == 3) h.buy_for_cohort("three");
+}
+const std::string lot_sold_at_105 =
+    "1 one 0/1@100, 2 all 1/0@102, 2 two 0/1@102, 3 out 1/0@110, 4 three 0/1@107, 5 trail 1/0@105, holds 0, "
+    "1 one 100>102 all 2=2, 1 two 102>110 out 3=8, 1 three 107>105 trail 5=-2";
 
 // This script may lose on one day. It is 3 short, and the day of bar 2 ends 30 lower. So the account closes that
 // at the next opening. Its order goes with the newest batch that waits, and that is the host's.
@@ -355,6 +405,24 @@ const std::vector<Scene> scenes{
         more.batch = 7;
         if (filled == "one") h.send("more", more);
     }},
+    // The first of this batch takes both lots that the last one is for, so that one ends there. The group of the second
+    // reaches it all the same: its turn was still to come.
+    {"a group reaches an order for two lots that are gone", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 1); h.enter("b", 2); }
+        if (bar != 1) return;
+        auto all = Host::flatten(), sale = Host::in_group(Host::order(no::Transact{-1}), 1),
+             lots = Host::in_group(Host::flatten(), 2);
+        const auto one = std::get<no::BindOpening>(h.of_lot("a", all).owner);
+        no::BindOpenings both;
+        both.openings = {one.opening, h.opened["b"]};
+        both.cycle = one.cycle;
+        lots.owner = both;
+        all.batch = sale.batch = lots.batch = 7;
+        h.send("all", all);
+        h.send("sale", sale);
+        h.send("lots", lots);
+    }, "1 a 0/1@110, 1 b 0/2@110, 2 all 3/0@120, 2 sale 0/-1@120, lots gone, holds -1, 1 a 110>120 all 2=10, "
+       "2 b 110>120 all 2=20"},
     // The account's order has its turn between the two, or ahead of them. The host hears of all three behind the
     // last one. By then it can't send any of them anew. Behind `one` the account's close takes what is left.
     {"the account closes in the middle of the host's batch", each_day, steps, [](Host& h, int bar) {
@@ -466,6 +534,142 @@ const std::vector<Scene> scenes{
         h.names.insert("c");
         h.strategy_order("c", true, 2, none, 111);
     }, "1 c 0/2@111, 1 a 2/0@111, own cancelled, holds 0, 2 c 111>111 a 1=0"},
+    // Sent on the way, such a trail trades there at once, and the stop behind it gets no lot. It was the same in that
+    // version, but the trail bought at 110.5.
+    {"a trail without a distance, then a stop, both on the way", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3, 111);
+    }, "1 a 0/-3@111, 1 one 3/0@111, two nothing, holds 0, -3 a 111>111 one 1=0",
+     [](Host& h, const std::string& filled) {
+        if (filled != "a") return;
+        h.send("one", Host::flatten(Trail{0, std::nullopt}));
+        h.send("two", Host::reduce(1, Stop{125}));
+    }},
+    // This entry pays 107 where the way comes to 106. "The trail of a child counts the limit's own price first all the
+    // same" (docs/pages/native-engine.md, "Selected exposure and current execution"). A program of that version sold at
+    // 105, too, and one beside a script at 105.5.
+    {"a trail behind a limit that needs a tick more", a_tick_more, paths, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3, 107); h.send("own", h.after("a", Host::reduce(1, Trail{2, std::nullopt}))); }
+    }, "1 a 0/3@107, 1 own 1/0@105, holds 2, 1 a 107>105 own 1=-2"},
+    {"the same behind a limit of the host", a_tick_more, paths, [](Host& h, int bar) {
+        if (bar != 0) return;
+        h.send("in", Host::order(no::Transact{1}, Limit{107}));
+        h.send("own", h.after("in", Host::reduce(1, Trail{2, std::nullopt})));
+    }, "1 in 0/1@107, 1 own 1/0@105, holds 0, 1 in 107>105 own 1=-2"},
+    // "In a run fed by prints it starts with the print, also where that has jumped over the limit of its entry" (the guide,
+    // "Anchored legs as bracket children"). So it counts the 115 at which the limit trades, and not the 120 of the call.
+    {"the same where a trade jumps over that limit", trades, falls, [](Host& h, int bar) {
+        if (bar != 2) return;
+        h.send("in", Host::order(no::Transact{1}, Limit{116}));
+        h.send("own", h.after("in", Host::reduce(1, Trail{3, std::nullopt})));
+    }, "3 in 0/1@115, 3 own 1/0@90, holds 0, 1 in 115>90 own 3=-25"},
+    // On bars a price counts for the lots that are held when it is shown, as in a native program (the guide,
+    // "Cohorts"). A lot that comes and goes at one opening or corner leaves nothing with the trail, and one that comes
+    // exactly at the close counts the next opening, also while an exit of the script waits. One that was held before
+    // counts the opening at which it goes.
+    {"the trail of a cohort whose lot comes and goes at one opening", fifo, up_to_110, [](Host& h, int bar) {
+        cohort_with_a_trail(h, bar);
+        if (bar == 2) { h.buy_for_cohort("two"); h.send("out", h.of_cohort()); }
+        if (bar == 3) h.buy_for_cohort("three");
+    }, "1 one 0/1@100, 2 all 1/0@102, 3 two 0/1@110, 3 out 1/0@110, 4 three 0/1@107, holds 1, "
+       "1 one 100>102 all 2=2, 1 two 110>110 out 3=0"},
+    {"the trail of a cohort whose lot comes and goes at one corner", fifo, turns_at_110, [](Host& h, int bar) {
+        cohort_with_a_trail(h, bar);
+        if (bar == 2) { h.buy_for_cohort("two", Stop{110}); h.send("out", h.of_cohort(Limit{110})); }
+        if (bar == 3) h.buy_for_cohort("three");
+    }, "1 one 0/1@100, 2 all 1/0@102, 3 two 0/1@110, 3 out 1/0@110, 4 three 0/1@107, holds 1, "
+       "1 one 100>102 all 2=2, 1 two 110>110 out 3=0"},
+    // One that stays there counts the corner, and one that goes at the next halt of the way counts that halt.
+    {"the trail of a cohort whose lot comes at a corner and stays", fifo, turns_at_110, [](Host& h, int bar) {
+        cohort_with_a_trail(h, bar);
+        if (bar == 2) h.buy_for_cohort("two", Stop{110});
+    }, "1 one 0/1@100, 2 all 1/0@102, 3 two 0/1@110, 3 trail 1/0@106, holds 0, 1 one 100>102 all 2=2, "
+       "1 two 110>106 trail 3=-4"},
+    {"the trail of a cohort whose lot comes on the way and goes at a halt", fifo, down_to_103, [](Host& h, int bar) {
+        cohort_with_a_trail(h, bar);
+        if (bar == 2) { h.buy_for_cohort("two", Stop{104}); h.send("out", h.of_cohort(Limit{108})); }
+        if (bar == 3) h.buy_for_cohort("three");
+    }, "1 one 0/1@100, 2 all 1/0@102, 3 two 0/1@104, 3 out 1/0@108, 4 three 0/1@105, 5 trail 1/0@103, holds 0, "
+       "1 one 100>102 all 2=2, 1 two 104>108 out 3=4, 1 three 105>103 trail 5=-2"},
+    {"the trail of a cohort whose lot comes at a close", fifo, closes_at_110, [](Host& h, int bar) {
+        cohort_with_a_trail(h, bar);
+        if (bar == 0) h.enter("a", 1);
+        if (bar == 1) h.leave("x", "a", 500, none); // it only waits
+        if (bar == 2) h.buy_for_cohort("two", no::StopLimit{114, 110});
+    }, "1 one 0/1@100, 1 a 0/1@100, 2 all 1/0@102, 3 two 0/1@110, holds 2, 1 one 100>102 all 2=2"},
+    // The chart opens at 110 and its first smaller bar at 104. The next stretch begins at 104, so that is the first
+    // price that the lot of 110 counts, and it stays.
+    {"the trail of a cohort whose lot comes where the chart opens by itself", smaller_bars, down_from_an_opening_of_its_own,
+     [](Host& h, int bar) {
+        cohort_with_a_trail(h, bar);
+        if (bar == 2) h.buy_for_cohort("two");
+    }, "1 one 0/1@100, 2 all 1/0@102, 3 two 0/1@110, holds 1, 1 one 100>102 all 2=2", {}, {100, 100, 102, 110, 104}},
+    {"the trail of a cohort whose lot an older target takes at an opening", fifo, up_to_110, older_target, lot_sold_at_105},
+    {"the trail of a cohort whose lot an older target takes at a trade", trades, up_to_110, older_target, lot_sold_at_105},
+    // One sale turns the lot at the opening of 107, and the target takes the new one there. So 107 doesn't count for that
+    // one, and 110 is still the trail's best price.
+    {"the trail of a cohort whose lot one order turns", fifo, up_to_110, [](Host& h, int bar) {
+        if (bar == 0) { h.buy_for_cohort("one"); h.send("trail", h.of_cohort(Trail{4, std::nullopt})); }
+        if (bar == 3) {
+            h.for_cohort("down", Host::order(no::Transact{-2}));
+            h.send("out", h.of_cohort(Limit{120}));
+        }
+        if (bar == 4) h.buy_for_cohort("three");
+    }, "1 one 0/1@100, 4 down 1/-1@107, 4 out 1/0@107, 5 three 0/1@105, 5 trail 1/0@105, holds 0, "
+       "1 one 100>107 down 4=7, -1 down 107>107 out 4=0, 1 three 105>105 trail 5=0"},
+    // "It looks, too, where the way of a bar ... comes to the start of a trail for the first time" (the guide, "The rules of
+    // a run", `looks_after_each_lot`), and every running trail sees that price then. The second trail starts at 107, where
+    // the lot opens on the way down. So the first one, which had 102 for its best price, sells at 103.
+    {"the trail of a cohort whose lot comes where another trail starts", fifo, down_from_110, [](Host& h, int bar) {
+        cohort_with_a_trail(h, bar);
+        if (bar == 2) { h.send("far", h.of_cohort(Trail{20, 107.0})); h.buy_for_cohort("two", Limit{107}); }
+    }, "1 one 0/1@100, 2 all 1/0@102, 3 two 0/1@107, 3 trail 1/0@103, holds 0, 1 one 100>102 all 2=2, "
+       "1 two 107>103 trail 3=-4"},
+    // So it is with the start of one that runs already: this one has begun at the opening of 110, beyond its start.
+    {"the trail of a cohort and the start of one that runs already", fifo, down_from_110, [](Host& h, int bar) {
+        cohort_with_a_trail(h, bar);
+        if (bar != 2) return;
+        h.send("far", Host::order(no::Transact{-1}, Trail{20, 107.0}));
+        h.buy_for_cohort("two", Limit{108});
+    }, "1 one 0/1@100, 2 all 1/0@102, 3 two 0/1@108, 3 trail 1/0@103, holds 0, 1 one 100>102 all 2=2, "
+       "1 two 108>103 trail 3=-5"},
+    // "A turn that only starts a trail ... is a turn like any other" (the guide), and this one was sent before the target at
+    // that price. So it has started as the lot goes, and the lot of 105 goes at 107 - 4.
+    {"the trail of a cohort that starts where a younger target takes its lot", fifo, up_then_103, [](Host& h, int bar) {
+        if (bar == 0) {
+            h.buy_for_cohort("one");
+            h.send("trail", h.of_cohort(Trail{4, 107.0}));
+            h.send("out", h.of_cohort(Limit{107}));
+        }
+        if (bar == 2) h.buy_for_cohort("two");
+    }, "1 one 0/1@100, 2 out 1/0@107, 3 two 0/1@105, 4 trail 1/0@103, holds 0, 1 one 100>107 out 2=7, "
+       "1 two 105>103 trail 4=-2"},
+    // At 115 the 8,000 need 920,000 and have 880,000. What is missing is worth 347 units, and the account buys four times
+    // as many there. At 130 the 6,612 need 859,560 and have 780,820: four times 605.
+    {"the account looks where a trail of the host starts", fifo, up_to_130, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -8000);
+        if (bar == 1) h.send("far", Host::order(no::Transact{-1}, Trail{20, 115.0}));
+    }, "1 a 0/-8000@100, 2 close 1388/0@115, 2 close 2420/0@130, holds -4192, -1388 a 100>115 close 2=-20820, "
+       "-2420 a 100>130 close 2=-72600"},
+    // The stop at 108 is met at 90, and its limit waits. On the way up one sale turns the lot at 94. For the new one the
+    // limit is good right there, and it was sent before this way began.
+    {"the stop-limit of a cohort whose lot one order turns", fifo, turns_at_94, [](Host& h, int bar) {
+        if (bar == 0) h.send("out", h.of_cohort(no::StopLimit{108, 108}));
+        if (bar == 1) h.buy_for_cohort("up", Stop{90});
+        if (bar == 1) h.for_cohort("down", Host::order(no::Transact{-3}, Limit{94}));
+    }, "2 up 0/1@90, 2 down 1/-2@94, 2 out 2/0@94, holds 0, 1 up 90>94 down 2=4, -2 down 94>94 out 2=0"},
+    // "At the chart's own close every order has a turn ahead of the closing calculation" (the guide). The last smaller bar
+    // ends at 96 and the chart at 92.
+    {"a child at market whose entry trades at the chart's own close", smaller_bars, ends_at_96, [](Host& h, int bar) {
+        if (bar != 0) return;
+        h.send("own", Host::order(no::Transact{1}, Limit{93}));
+        h.send("child", h.after("own", Host::reduce(1)));
+    }, "1 own 0/1@92, 1 child 1/0@92, holds 0, 1 own 92>92 child 1=0", {}, {100, 94}, {100, 92}},
+    {"at market when it hears of a trade where the last smaller bar opens", smaller_bars, ends_at_96,
+     [](Host& h, int bar) {
+        if (bar == 0) h.send("own", Host::order(no::Transact{1}, Stop{96}));
+    }, "1 own 0/1@96, 1 out 1/0@92, holds 0, 1 own 96>92 out 1=-4",
+     [](Host& h, const std::string& filled) { if (filled == "own") h.send("out", Host::reduce(1)); },
+     {100, 94}, {100, 92}},
     // The way doesn't see a script's stop at exactly 0, so it trades at the end of the fall, as without the
     // host's order that waits (tests/test_order_zero_level.cpp). In that version it never traded.
     {"the script's stop at 0, while a limit of the host waits", fifo, past_zero, [](Host& h, int bar) {
@@ -545,6 +749,27 @@ const std::vector<Scene> scenes{
         h.cancel(z);
         h.enter("t", -2);
     }, "1 a 0/3@110, 2 close 3/0@120, 2 t 0/-5@120, holds -5, 3 a 110>120 close 2=30"},
+
+    // A call that is refused ends nothing, as in that version. The older order trades, and what waits for it, too. But
+    // it refused other calls. The account can pay for 9,000 at 108, where the script calls, and not at their own price
+    // of 115. So this entry is refused (docs/order-machine.md, rules 5 and 19). That version took it, and at its turn it
+    // got nothing.
+    {"the script calls the entry again for more than it can pay at 115", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", -3, 115); h.send("own", h.after("a", Host::reduce(2, Limit{110}))); }
+        if (bar == 1) { h.enter("a", -9000, 115); h.list(); }
+    }, "lists a own, 2 a 0/-3@120, 2 own 2/0@110, holds -1, -2 a 120>110 own 2=20"},
+    // A plain order is refused wherever it is too dear. That version sold the million.
+    {"the script calls a plain order again for more than it can pay", fifo, paths, [](Host& h, int bar) {
+        h.names.insert("a");
+        if (bar == 0) { h.strategy_order("a", false, 3, 115); h.send("own", h.after("a", Host::reduce(2, Limit{110}))); }
+        if (bar == 1) { h.strategy_order("a", false, 1000000, 115); h.list(); }
+    }, "lists a own, 2 a 0/-3@120, 2 own 2/0@110, holds -1, -2 a 120>110 own 2=20"},
+    // An entry that is too dear already where the script calls isn't refused: it leaves no order, and the older one goes.
+    // That version kept the older one.
+    {"the script calls the entry again for more than it can ever pay", fifo, paths, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", -3, 115); h.send("own", h.after("a", Host::reduce(2, Limit{110}))); }
+        if (bar == 1) { h.enter("a", -1000000, 115); h.list(); }
+    }, "lists nothing, own gone, holds 0"},
 };
 
 // Two calls of a script that meet at one price, and an order of the host that no price reaches. On every bar the host
@@ -620,6 +845,254 @@ int play_twice() {
     }
     return play(all);
 }
+
+// Under the rule "any" a close closes each lot by itself. On bar 1 orders of the host go to the queue ahead of the
+// script's calls. So the script trades as it does alone when it holds from the start what they leave: "measure the
+// script's calls that still wait again, as if it had come before them" (docs/order-machine.md, *Into the book*).
+struct Ahead {
+    const char* name;
+    double held; // by `a`, from bar 1 on
+    std::function<void(Host&)> host, script; // on bar 1
+    std::function<void(Host&)> left; // what the host's orders leave, as entries of a script
+    std::string does; // what those calls do then, and the position at the end
+    std::string opens, closed; // the log ahead of that and behind it
+    std::string opens_alone, closed_alone;
+};
+std::function<void(Host&)> trades_own(double units) {
+    return [units](Host& h) { h.send("own", Host::order(no::Transact{units})); };
+}
+std::function<void(Host&)> holds(const char* id, double units) {
+    return [id, units](Host& h) { h.enter(id, units); };
+}
+std::function<void(Host&)> close_then_enter(double units) {
+    return [units](Host& h) { h.strategy_close_all(); h.enter("b", units); };
+}
+std::function<void(Host&)> enter_then_close(double units) {
+    return [units](Host& h) { h.enter("b", units); h.strategy_close_all(); };
+}
+void close_all(Host& h) { h.strategy_close_all(); }
+
+const std::string turned = "1 a 0/3@110, 2 own 3/-2@120, ", two_short = "1 own 0/-2@110, ",
+                  cut = "1 a 0/-5@110, 2 own 1/0@120, ", four_short = "1 a 0/-4@110, ",
+                  one_sold = "1 a 0/3@110, 2 own 1/0@120, ";
+const std::vector<Ahead> ahead{
+    {"five short, one is bought, then a close and an entry", -5, trades_own(1), close_then_enter(5), holds("a", -4),
+     "2 close 4/0@120, 2 b 0/5@120, holds 5, ", cut, "-1 a 110>120 own 2=-10, -4 a 110>120 close 2=-40",
+     four_short, "-4 a 110>120 close 2=-40"},
+    {"the same, the close by name", -5, trades_own(1), [](Host& h) { h.strategy_close("a"); h.enter("b", 5); },
+     holds("a", -4), "2 close 4/0@120, 2 b 0/5@120, holds 5, ", cut,
+     "-1 a 110>120 own 2=-10, -4 a 110>120 close 2=-40", four_short, "-4 a 110>120 close 2=-40"},
+    {"the same, the entry first", -5, trades_own(1), enter_then_close(5), holds("a", -4),
+     "2 b 4/5@120, holds 5, ", cut, "-1 a 110>120 own 2=-10, -4 a 110>120 b 2=-40",
+     four_short, "-4 a 110>120 b 2=-40"},
+    {"three long, five are sold, then a close", 3, trades_own(-5), close_all, holds("own", -2),
+     "2 close 2/0@120, holds 0, ", turned, "3 a 110>120 own 2=30, -2 own 120>120 close 2=0",
+     two_short, "-2 own 110>120 close 2=-20"},
+    {"three long, one is bought, then a close", 3, trades_own(1), close_all,
+     [](Host& h) { h.enter("a", 3); h.enter("own", 1); }, "2 close 3/0@120, 2 close 1/0@120, holds 0, ",
+     "1 a 0/3@110, 2 own 0/1@120, ", "3 a 110>120 close 2=30, 1 own 120>120 close 2=0",
+     "1 a 0/3@110, 1 own 0/1@110, ", "3 a 110>120 close 2=30, 1 own 110>120 close 2=10"},
+    // The entry reverses what is there at its turn, so nothing is left for the close behind it.
+    {"three long, five are sold, then an entry of two and a close", 3, trades_own(-5), enter_then_close(2),
+     holds("own", -2), "2 b 2/2@120, holds 2, ", turned, "3 a 110>120 own 2=30, -2 own 120>120 b 2=0",
+     two_short, "-2 own 110>120 b 2=-20"},
+    {"the same, the close first", 3, trades_own(-5), close_then_enter(2), holds("own", -2),
+     "2 close 2/0@120, 2 b 0/2@120, holds 2, ", turned, "3 a 110>120 own 2=30, -2 own 120>120 close 2=0",
+     two_short, "-2 own 110>120 close 2=-20"},
+    {"the same with a sale behind the close", 3, trades_own(-5), close_then_enter(-2), holds("own", -2),
+     "2 close 2/0@120, 2 b 0/-2@120, holds -2, ", turned, "3 a 110>120 own 2=30, -2 own 120>120 close 2=0",
+     two_short, "-2 own 110>120 close 2=-20"},
+    {"three long, all is closed, two are sold, then a close", 3, [](Host& h) {
+        h.send("flat", Host::flatten());
+        h.send("own", Host::order(no::Transact{-2}));
+    }, close_all, holds("own", -2), "2 close 2/0@120, holds 0, ", "1 a 0/3@110, 2 flat 3/0@120, 2 own 0/-2@120, ",
+     "3 a 110>120 flat 2=30, -2 own 120>120 close 2=0", two_short, "-2 own 110>120 close 2=-20"},
+    // The exit at a price has its turn later, for what the close of a part leaves of its lot.
+    {"three long, one is sold, then an exit and a close of one", 3, trades_own(-1),
+     [](Host& h) { h.leave("x", "a", 130, none); h.strategy_close("a", "", 1); }, holds("a", 2),
+     "2 close 1/0@120, 3 x 1/0@130, holds 0, ", one_sold,
+     "1 a 110>120 own 2=10, 1 a 110>120 close 2=10, 1 a 110>130 x 3=20",
+     "1 a 0/2@110, ", "1 a 110>120 close 2=10, 1 a 110>130 x 3=20"},
+    {"the same, the close first", 3, trades_own(-1),
+     [](Host& h) { h.strategy_close("a", "", 1); h.leave("x", "a", 130, none); }, holds("a", 2),
+     "2 close 1/0@120, 3 x 1/0@130, holds 0, ", one_sold,
+     "1 a 110>120 own 2=10, 1 a 110>120 close 2=10, 1 a 110>130 x 3=20",
+     "1 a 0/2@110, ", "1 a 110>120 close 2=10, 1 a 110>130 x 3=20"},
+    // "A later close puts an older one on the same lots to sleep" (the same page, rule 7). The older one has all of `a`
+    // in the book, so neither trades there.
+    {"three long, one is bought, then a close of all and one by name", 3, trades_own(1),
+     [](Host& h) { h.strategy_close_all(); h.strategy_close("a"); },
+     [](Host& h) { h.enter("a", 3); h.enter("own", 1); }, "2 close 1/0@120, holds 3, ",
+     "1 a 0/3@110, 2 own 0/1@120, ", "1 own 120>120 close 2=0",
+     "1 a 0/3@110, 1 own 0/1@110, ", "1 own 110>120 close 2=10"},
+};
+
+// The same close where the host's orders trade at different times. It has its turn at the opening of bar 2.
+const std::vector<Scene> ahead_twice{
+    // One sells behind the calls at once, and one that is older has its turn at that opening, too.
+    {"a close and an entry, and two sales of the host", any, steps, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.send("two", Host::order(no::Transact{-1}, Limit{120})); }
+        if (bar != 1) return;
+        h.strategy_close_all();
+        h.enter("b", -2);
+        h.send("one", Host::order(no::Transact{-1}));
+        h.at_once("one");
+    }, "1 a 0/3@110, 1 one 1/0@110, 2 two 1/0@120, 2 close 1/0@120, 2 b 0/-2@120, holds -2, 1 a 110>110 one 1=0, "
+       "1 a 110>120 two 2=10, 1 a 110>120 close 2=10"},
+    {"all is closed at once, and two are sold where the close has its turn", any, steps, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.send("own", Host::order(no::Transact{-2}, Limit{120})); }
+        if (bar == 1) { h.strategy_close_all(); h.send("flat", Host::flatten()); h.at_once("flat"); }
+    }, "1 a 0/3@110, 1 flat 3/0@110, 2 own 0/-2@120, 2 close 2/0@120, holds 0, 3 a 110>110 flat 1=0, "
+       "-2 own 120>120 close 2=0"},
+    {"all is closed, and two are sold in the notice of that fill", any, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 3);
+        if (bar == 1) { h.send("flat", Host::flatten()); h.strategy_close_all(); }
+    }, "1 a 0/3@110, 2 flat 3/0@120, 2 own 0/-2@120, 2 close 2/0@120, holds 0, 3 a 110>120 flat 2=30, "
+       "-2 own 120>120 close 2=0", [](Host& h, const std::string& filled) {
+        if (filled != "flat") return;
+        h.send("own", Host::order(no::Transact{-2}));
+        h.at_once("own");
+    }},
+    // Its turn passes with nothing to close, and what is sold later stays.
+    {"all is closed at once, and two are sold one bar later", any, steps, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.send("own", Host::order(no::Transact{-2}, Limit{130})); }
+        if (bar == 1) { h.strategy_close_all(); h.send("flat", Host::flatten()); h.at_once("flat"); }
+    }, "1 a 0/3@110, 1 flat 3/0@110, 3 own 0/-2@130, holds -2, 3 a 110>110 flat 1=0"},
+};
+
+int play_ahead() {
+    std::vector<Scene> all = ahead_twice;
+    std::deque<std::string> names; // the scenes only point to them
+    for (const auto& row : ahead) {
+        all.push_back({row.name, any, steps, [&row](Host& h, int bar) {
+            if (bar == 0) h.enter("a", row.held);
+            if (bar == 1) { row.host(h); row.script(h); }
+        }, row.opens + row.does + row.closed});
+        all.push_back({names.emplace_back(row.name + std::string(", the script alone")).c_str(), any, steps,
+                       [&row](Host& h, int bar) {
+            if (bar == 0) row.left(h);
+            if (bar == 1) row.script(h);
+        }, row.opens_alone + row.does + row.closed_alone});
+    }
+    return play(all);
+}
+
+// An entry waits for its price. The host closes what another call of the script has opened meanwhile. "The entry still
+// opens its own units, also where that position was opened behind its call" (docs/order-machine.md, *Into the book*).
+void sells_later(Host& h, int bar, no::Request request) {
+    if (bar == 0) { h.enter("late", -1, 130); h.enter("a", 2); }
+    if (bar == 1) h.send("own", std::move(request));
+}
+const std::vector<Scene> units_kept{
+    {"an entry that was called while nothing was held", fifo, steps,
+     [](Host& h, int bar) { sells_later(h, bar, Host::flatten()); },
+     "1 a 0/2@110, 2 own 2/0@120, 3 late 0/-1@130, holds -1, 2 a 110>120 own 2=20"},
+    {"the same, and one is left for it to close", fifo, steps,
+     [](Host& h, int bar) { sells_later(h, bar, Host::reduce(1)); },
+     "1 a 0/2@110, 2 own 1/0@120, 3 late 1/0@130, holds 0, 1 a 110>120 own 2=10, 1 a 110>130 late 3=20"},
+    {"the same, and the host has turned the position", fifo, steps,
+     [](Host& h, int bar) { sells_later(h, bar, Host::order(no::Transact{-3})); },
+     "1 a 0/2@110, 2 own 2/-1@120, 3 late 0/-1@130, holds -2, 2 a 110>120 own 2=20"},
+    {"the same beside a close of the script, any", any, steps, [](Host& h, int bar) {
+        sells_later(h, bar, Host::order(no::Transact{-1}));
+        if (bar == 1) h.strategy_close("a");
+    }, "1 a 0/2@110, 2 own 1/0@120, 2 close 1/0@120, 3 late 0/-1@130, holds -1, 1 a 110>120 own 2=10, "
+       "1 a 110>120 close 2=10"},
+    // This one had two to close at its call. They are gone with the host's order.
+    {"an entry that was called against what the host closes", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 2);
+        if (bar == 1) { h.enter("late", -1, 130); h.send("own", Host::flatten()); }
+    }, "1 a 0/2@110, 2 own 2/0@120, 3 late 0/-1@130, holds -1, 2 a 110>120 own 2=20"},
+    {"the same with five units, of which the limit on the position leaves three", fifo, steps, [](Host& h, int bar) {
+        h.set_pine_risk_max_position_size(3);
+        if (bar == 0) h.enter("a", 2);
+        if (bar == 1) { h.enter("late", -5, 130); h.send("own", Host::flatten()); }
+    }, "1 a 0/2@110, 2 own 2/0@120, 3 late 0/-3@130, holds -3, 2 a 110>120 own 2=20"},
+    // The first call would have closed the two short, so the second one has its two units alone.
+    {"an entry that was called twice", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 1);
+        if (bar == 1) { h.send("own", Host::order(no::Transact{-3})); h.enter("b", 1); h.enter("b", 2); }
+    }, "1 a 0/1@110, 2 own 1/-2@120, 2 b 2/0@120, holds 0, 1 a 110>120 own 2=10, -2 own 120>120 b 2=0"},
+    {"the same, both times with two units", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", 1);
+        if (bar == 1) { h.send("own", Host::order(no::Transact{-3})); h.enter("b", 2); h.enter("b", 2); }
+    }, "1 a 0/1@110, 2 own 1/-2@120, 2 b 2/0@120, holds 0, 1 a 110>120 own 2=10, -2 own 120>120 b 2=0"},
+};
+
+// The host closes the lot for which the script has just called an exit. "Its call stands on if it could be made now"
+// (the same page): for a lot that the host's order opens, or for an order called before it.
+void takes_profit(Host& h, const char* entry) { // 20 above the price at which a long lot opens
+    h.names.insert("x");
+    h.strategy_exit("x", entry, none, none, none, none, none, none, {}, none, {}, 20);
+}
+const std::vector<Scene> calls_stand{
+    {"an exit of every lot, and the host turns the position", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar == 1) { h.send("own", Host::order(no::Transact{5})); takes_profit(h, ""); }
+    }, "1 a 0/-3@110, 2 own 3/2@120, 4 x 2/0@140, holds 0, -3 a 110>120 own 2=-30, 2 own 120>140 x 4=40"},
+    {"an entry, then an exit of every lot, and the host closes all", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar == 1) { h.send("own", Host::flatten()); h.enter("b", 2); takes_profit(h, ""); }
+    }, "1 a 0/-3@110, 2 own 3/0@120, 2 b 0/2@120, 4 x 2/0@140, holds 0, -3 a 110>120 own 2=-30, "
+       "2 b 120>140 x 4=40"},
+    {"the same by the entry's name", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar == 1) { h.send("own", Host::flatten()); h.enter("a", 2); takes_profit(h, "a"); }
+    }, "1 a 0/-3@110, 2 own 3/0@120, 2 a 0/2@120, 4 x 2/0@140, holds 0, -3 a 110>120 own 2=-30, "
+       "2 a 120>140 x 4=40"},
+    // The host takes one unit of the first lot. The exits trade in the order of the lots, as they were called.
+    {"an exit of every lot, and the host cuts the first one", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) { h.enter("a", 3); h.enter("b", 1); }
+        if (bar == 1) { h.send("own", Host::reduce(1)); h.leave("x", "", 130, none); }
+    }, "1 a 0/3@110, 1 b 0/1@110, 2 own 1/0@120, 3 x 2/0@130, 3 x 1/0@130, holds 0, 1 a 110>120 own 2=10, "
+       "2 a 110>130 x 3=40, 1 b 110>130 x 3=20"},
+    // Here nothing was there to carry the exit when it was called.
+    {"an exit of every lot, then an entry, and the host closes all", fifo, steps, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar == 1) { h.send("own", Host::flatten()); takes_profit(h, ""); h.enter("b", 2); }
+    }, "1 a 0/-3@110, 2 own 3/0@120, 2 b 0/2@120, holds 2, -3 a 110>120 own 2=-30"},
+};
+
+// The way halts where it first comes to the start of a trail, and what waits has one more turn there. The tick is 1, and
+// each of these starts lies between two ticks. "A native order keeps its level as it was sent, also between two ticks"
+// (docs/pages/native-engine.md). So in that turn it goes by the price where the way stands, as in a program by itself
+// and in version 1.16.0. Red before: the turn went by the tick, and each of these trails traded there, at 100 or at -1.
+const Prices down_to_a_half{{100, 100, 100, 100}, {100, 100, 100, 100}, {100, 101, 99.5, 101}};
+const Prices up_to_a_quarter{{100, 100, 100, 100}, {100, 100, 100, 100}, {100, 100.25, 99, 99}};
+const Prices opens_below{{100, 100, 100, 100}, {100, 100, 100, 100}, {98.75, 98.75, 98.75, 98.75},
+                         {98.75, 106, 98.75, 106}};
+const Prices opens_above{{100, 100, 100, 100}, {100, 100, 100, 100}, {101.25, 101.25, 101.25, 101.25},
+                         {101.25, 101.25, 95, 95}};
+const Prices up_through_zero{{4, 4, 4, 4}, {4, 4, -1, -1}, {-1, 0.5, -3, -3}};
+void one_and_its_trail(Host& h, int bar, double units, Trail trail) {
+    if (bar == 0) h.enter("a", units);
+    if (bar == 1) h.send("trail", Host::reduce(1, trail));
+}
+const std::vector<Scene> between_two_ticks{
+    {"the trail of a short that starts where the way turns", fifo, down_to_a_half,
+     [](Host& h, int bar) { one_and_its_trail(h, bar, -1, Trail{0, 99.5}); },
+     "1 a 0/-1@100, 2 trail 1/0@99.5, holds 0, -1 a 100>99.5 trail 2=0.5"},
+    {"the start of one that runs already, and its stop behind that", fifo, opens_below,
+     [](Host& h, int bar) { one_and_its_trail(h, bar, -1, Trail{1, 99.5}); },
+     "1 a 0/-1@100, 3 trail 1/0@99.75, holds 0, -1 a 100>99.75 trail 3=0.25"},
+    {"the trail of a long that starts where the way turns", fifo, up_to_a_quarter,
+     [](Host& h, int bar) { one_and_its_trail(h, bar, 1, Trail{0, 100.25}); },
+     "1 a 0/1@100, 2 trail 1/0@100.25, holds 0, 1 a 100>100.25 trail 2=0.25"},
+    {"the start of a long's that runs already, and its stop behind that", fifo, opens_above,
+     [](Host& h, int bar) { one_and_its_trail(h, bar, 1, Trail{1, 100.375}); },
+     "1 a 0/1@100, 3 trail 1/0@100.25, holds 0, 1 a 100>100.25 trail 3=0.25"},
+    {"a start below zero, and the way goes on up", fifo, up_through_zero,
+     [](Host& h, int bar) { one_and_its_trail(h, bar, 1, Trail{0, -0.75}); },
+     "1 a 0/1@4, 2 trail 1/0@0.5, holds 0, 1 a 4>0.5 trail 2=-3.5"},
+    // An order of the script counts in ticks. It has no turn at 99.5, and at 100 it comes behind the host's at 99.75.
+    {"a stop of the script on the tick behind such a start", fifo, opens_below, [](Host& h, int bar) {
+        if (bar == 0) h.enter("a", -3);
+        if (bar == 1) { h.send("far", Host::reduce(1, Trail{20, 99.5})); h.send("own", Host::reduce(1, Stop{99.75})); }
+        if (bar == 2) { h.names.insert("x"); h.strategy_exit("x", "a", none, 100, none, none, none, none, {}, 1); }
+    }, "1 a 0/-3@100, 3 own 1/0@99.75, 3 x 1/0@100, holds -1, -1 a 100>99.75 own 3=0.25, -1 a 100>100 x 3=0"},
+};
 }  // namespace
 
-int main() { return play(scenes) | play_twice(); }
+int main() {
+    return play(scenes) | play_twice() | play_ahead() | play(units_kept) | play(calls_stand) | play(between_two_ticks);
+}

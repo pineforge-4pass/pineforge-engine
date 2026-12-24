@@ -168,8 +168,11 @@ std::vector<Bar> read_rows(Clock& clock, const Bar* rows, std::size_t count) {
     }
     if (!clock.tolerant || clock.passthrough || clock.input_tf.is_fixed()) return {};
     const internal::TradingCalendarScope dates(nullptr, nullptr, clock.symbol);
-    auto dated = internal::dated_rows(rows, count, calendar_period_for(clock.input_tf.literal()),
-                                      clock.calendar.timezone(), clock.calendar.literal());
+    const auto unit = calendar_period_for(clock.input_tf.literal());
+    const auto &tz = clock.calendar.timezone(), &session = clock.calendar.literal();
+    auto dated = internal::dated_rows(rows, count, unit, tz, session,
+                                      clock.trading_days, internal::row_stamps(rows, count, unit, tz, session),
+                                      nc::counts_days(clock.script_tf));
     if (!dated.empty()) clock.read = dated.data();
     return dated;
 }
@@ -238,8 +241,9 @@ bool resolve_row(const Clock& clock, nc::SessionDayMemo& memo, std::int64_t time
     input = *held;
     if (clock.periods) {
         nc::PeriodBounds bar;
-        if (clock.input_tf.is_fixed() && clock.periods->period_bounds(timestamp, bar.open_ms, bar.next_open_ms)
-            && bar.open_ms <= timestamp)
+        if (!clock.input_tf.is_fixed())
+            input = nc::opened_with_row(input, timestamp, clock.trading_days);
+        else if (clock.periods->period_bounds(timestamp, bar.open_ms, bar.next_open_ms) && bar.open_ms <= timestamp)
             input = nc::opened_with_bar(input, bar.open_ms);
         held = counted_bar(clock, memo, input.open_ms);
     } else {

@@ -238,7 +238,7 @@ bool check(const Market& market, Stamp begins, Stamp last, const std::string& in
 // behind a day off, as recorded for one that nobody trades (test_chart_monday_opens_on_sunday.cpp).
 class LastBar final : public source::PineStrategyHost {
 public:
-    Times read;
+    std::vector<Times> ahead;  // by chart bar
 
 private:
     void on_source_bar(const Bar& bar) override {
@@ -246,20 +246,24 @@ private:
         const auto close = [&](const char* timeframe) {
             return pine_time_close(now, timeframe, "", "", script_tf_, syminfo_.timezone, syminfo_.session);
         };
-        read = {close("W"), close("M"), pine_time_offset(now, 0, "W", "", "", -1, false),
-                pine_time_offset(now, -1, "W", "", "", 0, false)};
+        ahead.push_back({close("W"), close("M"), pine_time_offset(now, 0, "W", "", "", -1, false),
+                         pine_time_offset(now, -1, "W", "", "", 0, false),
+                         pine_time_offset(now, -1, "W", "", "", 1, false)});
     }
 };
-constexpr const char* asked_last[]{"time_close(\"W\")", "time_close(\"M\")", "time(\"W\") one week ahead",
-                                   "time(\"W\") one bar ahead"};
+constexpr const char* asked_ahead[]{"time_close(\"W\")", "time_close(\"M\")", "time(\"W\") one week ahead",
+                                    "time(\"W\") one bar ahead", "time(\"W\") one bar ahead and one week back"};
+
+// The night of this date, with one more day off.
+Stamp night_beside(const Market& market, Stamp date, Stamp off) {
+    do --date;
+    while (!market.sunday && (weekday(date) > 5 || date == off));
+    return (date * 1440 + market.evening) * minute;
+}
 
 bool check_day_off(const Market& market, Stamp last, Stamp off) {
     const auto trades = [&](Stamp date) { return weekday(date) < 6 && date != off; };
-    const auto night = [&](Stamp date) {
-        do --date;
-        while (!market.sunday && !trades(date));
-        return (date * 1440 + market.evening) * minute;
-    };
+    const auto night = [&](Stamp date) { return night_beside(market, date, off); };
     // The next trading date, and the first one of another week or month.
     const auto behind = [&](const char* timeframe) {
         auto date = last;
@@ -267,9 +271,10 @@ bool check_day_off(const Market& market, Stamp last, Stamp off) {
         while (!trades(date) || (timeframe && first_of(timeframe, date) == first_of(timeframe, last)));
         return date;
     };
-    const auto week = night(behind("W"));
-    const bool same_week = first_of("W", behind(nullptr)) == first_of("W", last);
-    const Times want{week, night(behind("M")), week, same_week ? night(first_of("W", last)) : week};
+    const auto week = night(behind("W")), next = behind(nullptr);
+    const bool same_week = first_of("W", next) == first_of("W", last);
+    const Times ahead{week, night(behind("M")), week, same_week ? night(first_of("W", last)) : week,
+                      night(first_of("W", next) - 7)};
 
     const auto rows = tape_of(market, on(4, 8), last, "30", "30").rows;
     LastBar script;
@@ -281,17 +286,60 @@ bool check_day_off(const Market& market, Stamp last, Stamp off) {
     if (told) script.run(rows.data(), static_cast<int>(rows.size()), "30", "30");
     const auto name = std::string(market.hours) + ", a listed day off behind the data, which end at "
         + when(rows.back().timestamp);
-    if (!told || script.last_run_status() || !script.last_error().empty() || script.read.size() != want.size()) {
+    if (!told || script.last_run_status() || !script.last_error().empty() || script.ahead.size() != rows.size()) {
         std::cerr << "NOT COMPARED " << name << ": expected a run without an error, got '" << script.last_error()
                   << "'\n";
         return false;
     }
     bool ok = true;
-    for (std::size_t i = 0; i < want.size(); ++i) {
-        if (script.read[i] == want[i]) continue;
+    const auto& got = script.ahead.back();
+    for (std::size_t i = 0; i < ahead.size(); ++i) {
+        if (got[i] == ahead[i]) continue;
         ok = false;
-        std::cerr << "FAIL " << name << ", " << asked_last[i] << ": expected " << when(want[i]) << ", got "
-                  << when(script.read[i]) << '\n';
+        std::cerr << "FAIL " << name << ", " << asked_ahead[i] << ": expected " << when(ahead[i]) << ", got "
+                  << when(got[i]) << '\n';
+    }
+    return ok;
+}
+
+// The exchange's daily bars can go on behind the day off, for the next date that trades alone or for more, stamped
+// at midnight or where they open. Each "begins with it, too" (docs/pages/timeframes.md), so the last chart bar
+// answers as without them.
+bool check_files(const Market& market, Stamp last, Stamp off, int filed, bool at_opening) {
+    const auto rows = tape_of(market, on(4, 8), last, "30", "30").rows;
+    std::vector<Bar> daily;
+    for (auto date = on(4, 8); date <= last || filed > 0; ++date) {
+        if (weekday(date) > 5 || date == off) continue;
+        if (date > last) --filed;
+        daily.push_back({100, 100, 100, 100, 1,
+                         at_opening ? night_beside(market, date, off) : date * 1440 * minute});
+    }
+    const auto name = std::string(market.hours) + ", a listed day off behind the data, which end at "
+        + when(rows.back().timestamp) + ", beside daily bars up to " + when(daily.back().timestamp);
+    Times answers[2];
+    for (const bool beside : {false, true}) {
+        LastBar script;
+        script.set_syminfo_type("futures");
+        script.set_syminfo_timezone("UTC");
+        script.set_syminfo_session(market.hours);
+        const auto civil = native_calendar::native_civil_date(off);
+        const bool told = script.add_session_holiday(static_cast<int>(civil.year * 10000 + civil.month * 100
+                                                                      + civil.day))
+            && (!beside || script.set_native_security_feed("1D", daily.data(), static_cast<int>(daily.size())));
+        if (told) script.run(rows.data(), static_cast<int>(rows.size()), "30", "30");
+        if (!told || script.last_run_status() || !script.last_error().empty() || script.ahead.size() != rows.size()) {
+            std::cerr << "NOT COMPARED " << name << ": expected a run without an error, got '" << script.last_error()
+                      << "'\n";
+            return false;
+        }
+        answers[beside] = script.ahead.back();
+    }
+    bool ok = true;
+    for (std::size_t i = 0; i < answers[0].size(); ++i) {
+        if (answers[1][i] == answers[0][i]) continue;
+        ok = false;
+        std::cerr << "FAIL " << name << ", " << asked_ahead[i] << ": expected " << when(answers[0][i])
+                  << " as without them, got " << when(answers[1][i]) << '\n';
     }
     return ok;
 }
@@ -301,8 +349,14 @@ int main() {
     bool ok = true;
     for (const auto& market : markets) {
         // A Friday, a Monday and a month's last day are off.
-        for (const auto off : {on(4, 26), on(4, 29), on(4, 30)})
-            ok &= check_day_off(market, weekday(off) == 1 ? off - 3 : off - 1, off);
+        for (const auto off : {on(4, 26), on(4, 29), on(4, 30)}) {
+            const auto last = weekday(off) == 1 ? off - 3 : off - 1;
+            ok &= check_day_off(market, last, off);
+            // A night apart from its day. Joined by U the two are one session, which counts by another rule.
+            if (std::string(market.hours).find('U') != std::string::npos) continue;
+            for (const int filed : {1, 8})
+                for (const bool at_opening : {false, true}) ok &= check_files(market, last, off, filed, at_opening);
+        }
         for (const auto begins : {on(4, 8), on(4, 10)})  // a Monday, and a Wednesday with its Tuesday's evening
             for (const auto& [input, chart] : {std::pair("30", "30"), std::pair("30", "1D"), std::pair("1D", "1D")})
                 ok &= check(market, begins, on(4, 26), input, chart);

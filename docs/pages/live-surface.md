@@ -91,6 +91,9 @@ configuration**, not one-shot: it stays in effect until a caller passes
    a list. In a historical run a separate print at the scheduled close takes both
    flags from the bar before it in its session, unless the chart has early or late bars.
 
+   A requested day ends on schedule, too, as recorded on TradingView: one that stops trading
+   ahead of the end of its hours has neither flag, unless a list gives that end.
+
    A chart has early and late bars when the host sets its `session_kind` to `extended`, or
    once the run has shown one of them; a print at the close is neither. They run from the start
    to the end of `extended_hours`. Without them they take the run's own hours where these stand beside
@@ -136,11 +139,12 @@ For example, on a regular 15-minute chart with `0930-1600:23456` in UTC,
 both flags are false on a forming 12:45 bar on 2025-01-02 without an
 override. Both are true on the same bars if that day's supplied interval
 is 09:30 to 13:00 UTC. The override also applies to covered regular
-intraday bars in historical runs. It does not add dated intervals to
-`NativeRunSpec`, change the kernel's close or seal decisions or gap
-acceptance, or add missing bars. Nor does it move the bars of a chart that
-the run joins from shorter ones: a day that opens at another time needs its
-hours in `session_corrections` as well (@ref timeframes).
+intraday bars in historical runs. In a live run no bar is missing where the
+list has no day. It does not add dated intervals to `NativeRunSpec`, change
+the kernel's close or seal decisions, or add missing bars. Nor does it move
+the bars of a chart that the run joins from shorter ones: a day that opens
+at another time needs its hours in `session_corrections` as well
+(@ref timeframes).
 
 With the tail flag off (`on == 0`, the default), the run keeps the ordinary
 historical batch semantics.

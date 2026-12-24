@@ -180,12 +180,13 @@ int main() {
         {"5D", {4, 7, 8, 10, 11, 14, 15, 17, 18}, 0, five_listed_days},
     };
     bool ok = true;
-    for (const auto& scene : scenes) {
-        for (const bool live : {false, true}) ok &= check(scene, "0900-1600", regular_open, live);
-        // These hours open inside the chart bar of 09:00. It counts, and the next one shows them.
-        ok &= check(scene, "0930-1600", regular_open + 1, false);
-    }
-    // So it does in a live run that is told of each day off: the third Monday, and day 9.
+    for (const auto& scene : scenes)
+        for (const bool live : {false, true}) {
+            ok &= check(scene, "0900-1600", regular_open, live);
+            // These hours open inside the chart bar of 09:00. It counts, and the next one shows them.
+            ok &= check(scene, "0930-1600", regular_open + 1, live);
+        }
+    // So it does in a run that is told of each day off: the third Monday, and day 9.
     const Scene told[]{
         {"W", {4, 7, 8, 9, 10, 11, 15, 16, 17, 18, 21, 22, 23, 24, 25}, 20250120, week},
         {"5D", {4, 7, 8, 10, 11, 14, 15, 16, 17, 18}, 20250115, five_told_days},

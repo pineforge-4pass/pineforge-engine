@@ -4707,28 +4707,30 @@ class _PercentBases(NamedTuple):
     fx: float
     fx_series: tuple | None
 
-    def entry_values(self, trades):
-        """The converted entry value of each trade of a block, nan where nothing tells it."""
-        # closed_trade_return_percent divides by the converted entry value
-        # plus the entry fee. Only the former bought the position.
-        values = [
-            math.nan if not trade["entry_price"] or not trade["qty"]
-            else trade["pnl"] / trade["pnl_pct"] * 100
-            - (trade["entry_commission"] if "entry_commission" in trade else 0.0)
-            if trade["pnl_pct"]
-            else self.flat_entry_value(trade) if trade["pnl"] == 0 else math.nan
-            for trade in trades]
-        return [value if 0 < value < math.inf else -value if -math.inf < value < 0 else math.nan
-                for value in values]
+    def entry_costs(self, trades):
+        """The converted entry value of each trade of a block and its entry fee in one sum, which
+        then loses the sign of the size, nan where nothing tells it."""
+        fees = [trade["entry_commission"] if "entry_commission" in trade else 0.0 for trade in trades]
+        if self.fx_series is None:
+            # One rate for the whole run gives the value as it is. The return would not do for
+            # a trade that comes out even: only roundings are left of its profit and percentage.
+            costs = [((trade["entry_price"] * trade["qty"] * self.pointvalue * self.fx or math.nan) + fee)
+                     * (1 if trade["qty"] > 0 else -1) for trade, fee in zip(trades, fees)]
+        else:
+            # The return divides by the value without that sign, but by the fee as it was paid.
+            costs = [
+                math.nan if not trade["entry_price"] or not trade["qty"]
+                else trade["pnl"] / trade["pnl_pct"] * 100 - (2 * fee if trade["qty"] < 0 else 0.0)
+                if trade["pnl_pct"]
+                else self.flat_entry_cost(trade) if trade["pnl"] == 0 else math.nan
+                for trade, fee in zip(trades, fees)]
+        return [cost if cost and -math.inf < cost < math.inf else math.nan for cost in costs]
 
-    def flat_entry_value(self, trade):
+    def flat_entry_cost(self, trade):
         # At break-even the return tells us nothing about the rate.
-        rate = self.fx
-        if self.fx_series is not None:
-            times, rates = self.fx_series
-            i = bisect_right(times, trade["entry_time"])
-            rate = rates[i - 1] if i else 1.0
-        return trade["entry_price"] * trade["qty"] * self.pointvalue * rate
+        times, rates = self.fx_series
+        i = bisect_right(times, trade["entry_time"])
+        return self._replace(fx=rates[i - 1] if i else 1.0, fx_series=None).entry_costs([trade])[0]
 
 
 def _engine_trade_texts(numbered, bases):
@@ -4763,9 +4765,11 @@ def _engine_trade_texts(numbered, bases):
         for first, exit_price, cells, middle, entry_price, last in zip(
             before, exit_prices, map(",".join, zip(*others)), between, entry_prices, behind)])
         for exit_prices, entry_prices, *others in versions]
-    entries = bases.entry_values(trades)
-    favorable = _tv_numbers([t["max_runup"] / v * 100 for t, v in zip(trades, entries)], 32)
-    adverse = _tv_numbers([-t["max_drawdown"] / v * 100 for t, v in zip(trades, entries)], 32)
+    paid = list(zip(trades, bases.entry_costs(trades)))
+    # On a cost below zero a gain in money is a loss in percent: the two change places.
+    best = [(t["max_runup"] if c > 0 else -t["max_drawdown"]) / c * 100 for t, c in paid]
+    worst = [(-t["max_drawdown"] if c > 0 else t["max_runup"]) / c * 100 for t, c in paid]
+    favorable, adverse = _tv_numbers(best, 32), _tv_numbers(worst, 32)
     cumulative = (_tv_numbers([total / bases.initial_capital * 100 for total in totals], 32)
                   if math.isfinite(bases.initial_capital) else [""] * len(trades))
     texts.append("".join([f"{n},{up},{down},{net}\r\n"

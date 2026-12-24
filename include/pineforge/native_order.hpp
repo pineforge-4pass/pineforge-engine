@@ -2062,11 +2062,12 @@ public:
                                             uint64_t& next_timeline_ordinal);
     /// What the fill `applied` does to one other member of its group. The caller names each
     /// member once, as the order machine does, and says whether the fill takes its last unit,
-    /// or ends it however many units it has. It has no staged form.
+    /// or ends it however many units it has. With `stop_again` a member that goes on waits for its
+    /// stop once more. It has no staged form.
     Preparation<Installed> apply_group_effect(const EventId& applied,
                                               const RequestHandle& recipient,
                                               uint64_t& next_timeline_ordinal,
-                                              bool whole = false, bool ends = false);
+                                              bool whole = false, bool ends = false, bool stop_again = false);
     /// `fill` has opened what the waiting `child` closes. `units` is given where the
     /// child closes as many as the fill opened, `level` where its price is a distance
     /// from the fill. A level that its trigger cannot hold is refused.

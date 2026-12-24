@@ -19,6 +19,8 @@
 // price of Monday.
 // Every other Monday opens on Friday's evening and closes on its own date. So does the Saturday's bar where the
 // file ends with it: nothing tells of the date there, and the hours decide.
+// The Monday behind it can be off, and the next bar is Tuesday's. "If Monday is off, a stamp at midnight tells it
+// by its date" (the same page).
 // The dates and the prices are made up.
 
 namespace {
@@ -50,6 +52,7 @@ struct Seen {
     bool begins;                   // timeframe.change("D")
     Stamp ahead, over, day_ahead;  // of another symbol: an hour with lookahead and without, a day with it
     Stamp inside;                  // how many of its hours close inside the bar
+    Stamp date;                    // time_tradingday, in days
 };
 
 struct Tape {
@@ -57,20 +60,25 @@ struct Tape {
     std::vector<Seen> want;
 };
 
-Tape tape_of(const Market& market, Stamped stamped, Stamp until) {
+Tape tape_of(const Market& market, Stamped stamped, Stamp until, bool monday_off) {
     Tape tape;
     Stamp before = first - 3;  // the trading date before
     for (Stamp date = first; date <= until; ++date) {
         if (weekday(date) > 4 && date != saturday) continue;
+        if (monday_off && date == saturday + 2) {
+            before = date;  // nobody has told the run, so Tuesday opens as on every other one
+            continue;
+        }
         const Stamp opens = local(before, market.evening);
         const Stamp stamp = stamped == Stamped::at_the_opening ? opens
             : stamped == Stamped::at_midnight ? local(date, 0) : date * whole_day;
-        const Stamp closes = local(date == saturday && date == until ? date + 2 : date, market.closes);
+        const Stamp counts_for = date == saturday && date == until ? date + 2 : date;
+        const Stamp closes = local(counts_for, market.closes);
         const Stamp hours_over = closes / hour * hour;  // the last full hour of UTC by then
         const double price = 100 + static_cast<double>(tape.bars.size());
         tape.bars.push_back({price, price, price, price, 1, stamp});
         tape.want.push_back({stamp, closes, opens, closes, !tape.want.empty(), stamp, hours_over - hour,
-                             opens / whole_day * whole_day, (hours_over - stamp) / hour});
+                             opens / whole_day * whole_day, (hours_over - stamp) / hour, counts_for});
         before = date;
     }
     return tape;
@@ -128,7 +136,8 @@ private:
         seen.push_back({now, time_close(), pine_time(now, "D", "", "", script_tf_, zone, hours),
                         pine_time_close(now, "D", "", "", script_tf_, zone, hours),
                         !seen.empty() && tf_change(seen.back().time, now, "D", zone, hours),
-                        shown_[hour_ahead], shown_[hour_over], shown_[day_ahead], inside_});
+                        shown_[hour_ahead], shown_[hour_over], shown_[day_ahead], inside_,
+                        pine_time_tradingday_calendar(now) / whole_day});
     }
 
     Stamp shown_[3]{}, inside_ = 0;
@@ -144,15 +153,15 @@ std::string text(const Seen& bar) {
     return when(bar.time) + " to " + when(bar.time_close) + ", its day " + when(bar.opens) + " to "
         + when(bar.closes) + (bar.begins ? ", begins it" : ", goes on with it") + "; of another symbol the hour "
         + when(bar.ahead) + " with lookahead, " + when(bar.over) + " without, the day " + when(bar.day_ahead)
-        + ", " + std::to_string(bar.inside) + " hours inside";
+        + ", " + std::to_string(bar.inside) + " hours inside; trading date " + std::to_string(bar.date - april(0));
 }
 
-bool check(const Market& market, Stamped stamped, Stamp until) {
-    const auto tape = tape_of(market, stamped, until);
+bool check(const Market& market, Stamped stamped, Stamp until, bool monday_off = false) {
+    const auto tape = tape_of(market, stamped, until, monday_off);
     Script script(market.hours);
     if (script.taken) script.run(tape.bars.data(), static_cast<int>(tape.bars.size()), "1D", "1D");
     const auto name = std::string(market.hours) + ", " + stamp_names[static_cast<int>(stamped)]
-        + (until == saturday ? ", the Saturday last" : "");
+        + (until == saturday ? ", the Saturday last" : monday_off ? ", Monday off" : "");
     if (!script.taken || script.last_run_status() != 0 || !script.last_error().empty()
         || script.seen.size() != tape.want.size()) {
         std::cerr << "NOT COMPARED " << name << ": expected " << tape.want.size() << " bars and no error, got "
@@ -172,8 +181,11 @@ bool check(const Market& market, Stamped stamped, Stamp until) {
 
 int main() {
     bool ok = true;
-    for (const auto& market : markets)
+    for (const auto& market : markets) {
         for (const Stamped stamped : {Stamped::at_the_opening, Stamped::at_midnight, Stamped::at_midnight_utc})
             for (const Stamp until : {last, saturday}) ok = check(market, stamped, until) && ok;
+        for (const Stamped stamped : {Stamped::at_midnight, Stamped::at_midnight_utc})
+            ok = check(market, stamped, last, true) && ok;
+    }
     return ok ? 0 : 1;
 }

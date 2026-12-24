@@ -1544,6 +1544,25 @@ void a_start_at_a_trade() {
     // made or not" (docs/order-machine.md, rule 21; recorded).
     called(104, {{1, 100}, {1, 103}, {1, 105}}, "-8 1:100 1:105, -12 1:100", "-4 1:100 1:103, -16 1:100",
            "Margin call 1");
+    // Two trails, and the trade at 105 comes past the starts of both. The call from 102 is still to trade at 104, so the
+    // eight are counted for all twenty units there, too, and both calls have their turn at the trade. Red before: a
+    // program's look at 104 took back the call from 102.
+    const auto two_trails = [](Sender& to, int bar) {
+        if (bar != 0) return;
+        to.enter("in", -20, none, none);
+        to.exit({"one", "in", 10, none, none, 102, 20});
+        to.exit({"two", "in", 10, none, none, 104, 20});
+    };
+    compare_live(&Rules::account_closes_wait, setting, {{1, 100}, {1, 105}, {1, 106}}, two_trails,
+                 "-4 1:100 1:105, -8 1:100 1:105, -8 1:100", "-8 1:100 1:105, -12 1:100",
+                 "Margin call 0, Margin call 1");
+    // Now a day may lose 60, and at 104 it has lost 80. The close of that limit is made there "for everything held then, and
+    // it is never resized", and the call from 102 "still trades first" (the same page, rule 22). So the twenty close the
+    // other sixteen and open four.
+    auto both = setting;
+    both.risk = a_day_may_lose(60);
+    compare_live(&Rules::account_closes_wait, both, {{1, 100}, {1, 105}, {1, 106}}, two_trails,
+                 "-4 1:100 1:105, -16 1:100 1:105, +4 1:105", "-20 1:100 1:105");
     // A day may lose 50, and at 103 it has lost 60. The close of that limit trades at 104, ahead of the limit there.
     // "A limit's close is made once", and "what opens later stays" (the same page, rule 22).
     Setting limited;
@@ -2935,14 +2954,50 @@ struct ListingProgram final : Lister<NativeStrategyHost> {
     }
 };
 struct ListingScript final : Lister<source::PineStrategyHost> {
+    std::optional<NativeLossLimit> loss_of_a_day;
+
     explicit ListingScript(const Setting& setting) {
+        if (setting.risk) loss_of_a_day = setting.risk->max_intraday_loss;
         configure_pine_strategy(setting.config);
         set_syminfo_mintick(setting.tick);
         set_syminfo_metadata("qty_step", 1);
         if (!setting.own.empty()) CHECK(set_chart_bars(setting.own.data(), int(setting.own.size())));
     }
-    void on_source_bar(const Bar&) override { calls(*this, pine_bar_index()); }
+    void on_source_bar(const Bar&) override {
+        if (loss_of_a_day) set_pine_risk_max_intraday_loss(loss_of_a_day->value, loss_of_a_day->percent);
+        calls(*this, pine_bar_index());
+    }
 };
+
+// A program by itself, whenever it hears of its fills, and one beside a script. Each has every price walked, and then
+// it takes the short ways. All of them trade alike.
+void alone_and_beside(const Setting& setting, const std::vector<Bar>& bars,
+                      const std::function<void(NativeStrategyHost&, int bar)>& calls, const char* trades) {
+    const auto check = [trades](const NativeStrategyHost& host, std::string who, bool quick) {
+        who += quick ? ", with short ways" : "";
+        CHECK(host.last_error().empty());
+        expect(host, trades, who.c_str());
+    };
+    Script idle(setting, [](Sender&, int) {});
+    run_script(idle, setting, bars);
+    auto setup = taken_over(idle, setting, bars);
+    for (const bool quick : {false, true}) {
+        for (const bool later : {false, true}) {
+            setup.order_rules.fills_told_at_next_price = later;
+            ListingProgram program;
+            program.calls = calls;
+            NativeExecutionConsumer::bound(program).set_quiet_point_match(quick);
+            REQUIRE(program.configure_native(setup).status == NativeSetupStatus::Applied);
+            program.run(bars.data(), int(bars.size()));
+            check(program, later ? "the program" : "the program that hears at once", quick);
+        }
+        ListingScript script(setting);
+        script.calls = calls;
+        NativeExecutionConsumer::bound(script).set_quiet_point_match(quick);
+        script.run(bars.data(), int(bars.size()), "1", setting.chart, false);
+        check(script, "beside a script", quick);
+    }
+}
 
 // A trail over a list of entries runs five behind, and its best price is 100. The first of them has gone. The second
 // one goes to a limit where a bar opens at 110, or where the chart closes there behind minutes that stand at 100. The
@@ -3042,7 +3097,7 @@ void a_lot_that_goes_before_the_trail_looks() {
 // Or a limit behind a stop buys the second one at 110, exactly where the bar closes, and it stays (`at_the_close`).
 // "A lot bought at a corner counts the corner's price, for the next stretch begins there", but behind the close none
 // begins. So the first price that counts is the next opening, 106: the stop stands at 101, and the lot is held,
-// whenever the program hears of its fills. Beside a script the closing price counts, and the fall sells it at 105.
+// whenever the program hears of its fills, and beside a script as well.
 void a_lot_on_the_way(bool at_the_close) {
     const Setting setting;
     const auto bars = minutes({still(100), still(100), still(100),
@@ -3082,31 +3137,29 @@ void a_lot_on_the_way(bool at_the_close) {
         }
         if (bar == 4 && !at_the_close) trades(joins("third", no::Market{}));
     };
-    const auto check = [at_the_close](const NativeStrategyHost& host, std::string who, bool quick, bool script) {
-        who += quick ? ", with short ways" : "";
-        CHECK(host.last_error().empty());
-        expect(host, !at_the_close ? "+1 0:100 1:100, +1 3:108 3:110, +1 4:106 5:105"
-                     : script ? "+1 0:100 1:100, +1 3:110 5:105" : "+1 0:100 1:100, +1 3:110", who.c_str());
-    };
-    Script idle(setting, [](Sender&, int) {});
-    run_script(idle, setting, bars);
-    auto setup = taken_over(idle, setting, bars);
-    for (const bool quick : {false, true}) {
-        for (const bool later : {false, true}) {
-            setup.order_rules.fills_told_at_next_price = later;
-            ListingProgram program;
-            program.calls = calls;
-            NativeExecutionConsumer::bound(program).set_quiet_point_match(quick);
-            REQUIRE(program.configure_native(setup).status == NativeSetupStatus::Applied);
-            program.run(bars.data(), int(bars.size()));
-            check(program, later ? "the program" : "the program that hears at once", quick, /*script=*/false);
-        }
-        ListingScript script(setting);
-        script.calls = calls;
-        NativeExecutionConsumer::bound(script).set_quiet_point_match(quick);
-        script.run(bars.data(), int(bars.size()), "1", setting.chart, false);
-        check(script, "beside a script", quick, /*script=*/true);
-    }
+    alone_and_beside(setting, bars, calls,
+                     at_the_close ? "+1 0:100 1:100, +1 3:110" : "+1 0:100 1:100, +1 3:108 3:110, +1 4:106 5:105");
+}
+
+// The account looks "where the way of a bar ... comes to the start of a trail for the first time"
+// (docs/pages/native-engine.md, `looks_after_each_lot`). This trail starts at 99, and the opening at 102 has jumped
+// over that. Bar 4 is the first to come down there, and no limit is reached. The next day may lose 25. At 99 the ten
+// units have lost 30, but the way has been there before. So the account looks next at 97, where the way turns.
+//
+// Red before beside a script, with the short ways: all was quiet from 102 down to the trail's stop, as if no start lay
+// between. So bar 4 went by, and a day later the account looked at 99 and sold there. A script's levels are counts of
+// ticks, and the start came as a price. With a tick of 1 that is the same, and a program by itself compares prices.
+void a_start_behind_a_quiet_bar() {
+    Setting setting;
+    setting.tick = 0.25;
+    setting.risk = a_day_may_lose(25);
+    auto bars = minutes({still(100), ohlc(100, 100, 98, 98), still(102), ohlc(102, 102, 101, 102),
+                         ohlc(102, 102, 98, 102), ohlc(102, 102, 97, 98)});
+    bars[5].timestamp += day;
+    alone_and_beside(setting, bars, [](NativeStrategyHost& to, int bar) {
+        if (bar == 0) REQUIRE(to.submit(tx(10, "buy")).handle);
+        if (bar == 1) REQUIRE(to.submit(no::Request{no::Flatten{}, "trail", "", no::Trail{20, 99}}).handle);
+    }, "+10 1:100 5:97");
 }
 
 // A trail that names units is a close too: "a sale closes what is long" (docs/pages/native-engine.md). It goes along
@@ -3278,6 +3331,29 @@ void a_stop_that_rides_at_zero() {
               {&Rules::trail_meets_at_best}, "-1 1:2 1:3, -1 1:2 1:3");
 }
 
+// Two fills a day are allowed, and three units come behind them, so their closes sleep. On the next day the way goes
+// from -2 up to 4, and that is a better price for the trail beside them. "One look wakes all of the lot, and they get
+// their turns in the order in which they began" (docs/order-machine.md, rule 22). So the limit at 2 goes first. Red
+// before: for a program that hears of its fills at once the way across 0 counted as having run past that limit, though
+// it had slept on it, and the one at -3 went first.
+void two_closes_that_wake_beyond_zero() {
+    Setting setting;
+    setting.risk.emplace().max_fills_per_day = 2;
+    setting.risk->action = NativeRiskAction::FlattenAndBlock;
+    auto bars = minutes({still(-3), still(-3), still(-3), ohlc(-3, -1, -3, -2), ohlc(-2, 4, -2, 3)});
+    bars[4].timestamp += day;
+    both_ways(setting, bars,
+              [](Sender& to, int bar) {
+                  if (bar == 1) to.close_all();
+                  if (bar != 0) return;
+                  to.order("one", 1);
+                  to.order("late", 3, none, -2);
+                  to.exit({"first", "late", 1, 2, none, -5, 10});
+                  to.exit({"second", "late", 2, -3});
+              },
+              {&Rules::trail_meets_at_best}, "+1 1:-3 2:-3, +1 3:-2 4:4, +2 3:-2 4:4");
+}
+
 // Two fills a day are allowed, and the limit only keeps openings out. The close that is called behind them waits
 // without units for the next look at its lot. A better price of the trail brings that look at the high of the next day.
 // "An order at a price that answers the open, the high or the low trades first at the start of the next leg and names
@@ -3350,6 +3426,7 @@ void a_close_that_wakes_at_a_trade() {
         double high, start, limit; // of the first day, of the trail and of the other exit
         std::vector<double> next_day;
         const char* sold;
+        double ticks = 20;
     };
     const Case cases[]{
         {106, 110, 107, {104, 103, 112, 104}, "4:112"}, // red before
@@ -3359,6 +3436,12 @@ void a_close_that_wakes_at_a_trade() {
         {106, 110, 107, {104, 103, 110, 109}, "4:110"},
         {106, 110, 107, {112, 111}, "4:111"},
         {112, 108, 107, {104, 114, 113}, "4:113"},
+        // The trail sells here at its stop, 106. The limit is 106 as well, and it wakes at 108, beyond that price. "On a
+        // live leg the chart sees only the end" (docs/order-machine.md, rule 13), and 103 isn't at 106, so it waits.
+        // 1.16.0 says the same of two orders of a program that are sent at 105 ahead of a trade at 102: the trail
+        // sells, whose stop is 104, and the limit at 104 stays. Red before: the way halts at the trail's stop, and
+        // the script sold at the limit there, too. The program waited.
+        {105, 101, 106, {105, 108, 103}, "4:103", 2},
     };
     const auto setting = LateEntry({}, 3).setting;
     for (const auto& one : cases) {
@@ -3367,7 +3450,7 @@ void a_close_that_wakes_at_a_trade() {
         compare_live(&Rules::risk_limits_stop_calls, setting, prints,
                      LateEntry::calls(2, [&one](Sender& to, int bar) {
                          if (bar != 0) return;
-                         to.exit({"trail", "late", 1, none, none, one.start, 20});
+                         to.exit({"trail", "late", 1, none, none, one.start, one.ticks});
                          to.exit({"limit", "late", 1, one.limit});
                      }),
                      std::string("+1 1:100 2:100, +1 3:105 ") + one.sold + ", +1 3:105", "+1 1:100 2:100");
@@ -3616,6 +3699,7 @@ int main() {
     test("looks_after_each_lot, the start of a trail", the_first_visit_to_the_start_of_a_trail);
     test("looks_after_each_lot, another distance", a_start_that_goes_on_with_its_trail);
     test("looks_after_each_lot, a start behind an opening", a_start_that_an_opening_has_jumped_over);
+    test("looks_after_each_lot, a start behind a quiet bar", a_start_behind_a_quiet_bar);
     test("looks_after_each_lot, more than the whole worth", a_margin_above_the_whole_worth);
     test("looks_after_each_lot, the chart's own open", a_start_at_the_charts_own_open);
     test("looks_after_each_lot, on the close", a_start_on_the_close);
@@ -3673,6 +3757,7 @@ int main() {
     test("fills_told_at_next_price, a limit of the risk", a_limit_that_closes_on_the_way);
     test("fills_told_at_next_price, two limits behind one fill", a_second_limit_behind_the_same_fill);
     test("fills_told_at_next_price, a stop that rides at 0", a_stop_that_rides_at_zero);
+    test("fills_told_at_next_price, two closes that wake beyond 0", two_closes_that_wake_beyond_zero);
     test("fills_told_at_next_price, a close that wakes at a corner", a_close_that_wakes_at_a_corner);
     test("fills_told_at_next_price, a close that wakes at a start", a_close_that_wakes_at_a_start);
     test("risk_limits_stop_calls, a close that wakes at a single trade", a_close_that_wakes_at_a_trade);

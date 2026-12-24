@@ -64,7 +64,7 @@ PF_SAVED(Trade, entry_time, exit_time, entry_price, exit_price, qty, pnl, pnl_pc
          exit_intent, entry_commission, exit_commission, cumulative_pnl, closes_before_entry);
 PF_SAVED(StreamOrderAction, sequence, timestamp_ms, bar_index, is_entry, is_long, quantity, price, order_id, comment,
          entry_incarnation, closed_trade_index);
-PF_SAVED(metrics::FirstFill, price, point_value, fx, step);
+PF_SAVED(metrics::FirstFill, price, point_value, fx, step, tick, unit);
 
 PF_SAVED(metrics::EquityReturnSummary, count, sum);
 PF_SAVED(metrics::EquityFoldSnapshot, point_count, observation_count, bars_in_market, first, last, max_drawdown,
@@ -100,7 +100,8 @@ PF_SAVED_NOT(TimeframeAggregator, native_evenings_, "from the start: the days of
 PF_SAVED_NOT(TimeframeAggregator, native_late_opens_, "from the start: the days of an installed feed");
 PF_SAVED_NOT(TimeframeAggregator, early_close_completes_, "from the start; that of a request comes with the request");
 PF_SAVED_NOT(TimeframeAggregator, hours_end_bars_, "from the start");
-PF_SAVED_NOT(TimeframeAggregator, days_end_at_stamps_, "from the start");
+PF_SAVED_NOT(TimeframeAggregator, row_stamps_, "from the start");
+PF_SAVED_NOT(TimeframeAggregator, days_by_own_date_, "from the start");
 PF_SAVED_NOT(TimeframeAggregator, week_count_, "from the start");
 
 template<>
@@ -368,6 +369,7 @@ PF_SAVED_NOT(Driver, left_out_, "from the start");
 PF_SAVED_NOT(Driver, load_bars_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, load_n_, "nothing between two inputs");
 PF_SAVED_NOT(Driver, dated_unit_, "from the start");
+PF_SAVED_NOT(Driver, row_stamps_, "from the start, which reads the whole history of a load");
 PF_SAVED_NOT(Driver, dated_rows_, "the begin alone reads them, and a load dates its history anew");
 PF_SAVED_NOT(Driver, kept_rows_, "the begin alone reads them, and a load finds them anew");
 PF_SAVED_NOT(Driver, pump_bars_, "nothing between two inputs");

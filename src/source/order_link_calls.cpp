@@ -143,6 +143,19 @@ void OrderLink::Run::take_away(const ::pineforge::detail::Borrowed<void()>& ends
     }, [](const order_machine::Order&) { return false; }); // nothing has traded, so no close has more to take
 }
 
+order_machine::Steps OrderLink::Run::own_units(const order_machine::Order& entry) const {
+    // Its call has named them. The money can have left none of them, and the limit on the position no more than the
+    // room beside what was held on that side.
+    const auto call = machine.placement(entry).origin;
+    if (call.close_only) return 0;
+    const auto count = [&](double units) { return order_machine::whole_step_size(units, market.step).steps; };
+    const auto own = count(call.requested_units).value_or(0);
+    const auto limit = count(pine::orders::position_limit(settings).units);
+    const auto side = entry.side == order_machine::Side::Buy ? PositionSide::LONG : PositionSide::SHORT;
+    const auto held = call.position_side == static_cast<std::int32_t>(side) ? count(call.carry).value_or(0) : 0;
+    return limit ? std::min(own, order_machine::difference(*limit, held)) : own;
+}
+
 void OrderLink::Run::end_older(const std::string& id) {
     // A close takes no other one away. Both stand, and together they close no more than is held.
     const auto older = [&](const order_machine::Order& order) {
@@ -183,11 +196,12 @@ void OrderLink::Run::call_order(const std::string& id, Command send) {
     const auto before = machine.waiting_place(id);
     const bool grouped = before && ends_its_group(machine.order_at(before));
     const auto left = machine.departed();
-    send();
+    const bool refused = send();
     const auto after = machine.waiting_place(id);
     if (after == before) {
-        // Each call is an order of its own for what waits behind it, also with the same words.
-        if (before) requests.let_go(machine.incarnation(before));
+        // Each call is an order of its own for what waits behind it, also with the same words. A call that is refused
+        // is none, and the older order keeps those that wait for it.
+        if (before && !refused) requests.let_go(machine.incarnation(before));
         return;
     }
     if (before) withdrawn(before, native_order::CancelReason::User);
@@ -332,6 +346,7 @@ void OrderLink::entry(const std::string& id, bool is_long, double limit, double 
         const auto why = submit_entry(run.machine, settings, point.moment, call, label);
         check_direction(why, call, "strategy.entry");
         if (why == order_machine::Outcome::Why::UnrepresentableQuantity) run.warn_uncounted("strategy.entry", id);
+        return why != order_machine::Outcome::Why::None;
     });
 }
 
@@ -353,6 +368,7 @@ void OrderLink::order(const std::string& id, bool is_long, double limit, double 
         const auto why = pine::orders::order(run.machine, run.settings, point.moment, call, label);
         check_direction(why, call, "strategy.order");
         if (why == order_machine::Outcome::Why::UnrepresentableQuantity) run.warn_uncounted("strategy.order", id);
+        return why != order_machine::Outcome::Why::None;
     });
 }
 
@@ -386,7 +402,10 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::Close, entry_id, comment);
     if (run.machine.in_round()) run.machine.count_here(event.key);
-    run.call_order(event.key, [&] { pine::orders::send_close(run.machine, run.settings, call, event); });
+    run.call_order(event.key, [&] {
+        pine::orders::send_close(run.machine, run.settings, call, event);
+        return false;
+    });
 }
 
 void OrderLink::close_all(const std::string& comment, bool immediately) {
@@ -400,7 +419,10 @@ void OrderLink::close_all(const std::string& comment, bool immediately) {
     event.text = run.text(comment);
     event.ref = run.note(Run::Note::CloseAll, "", comment);
     if (run.machine.in_round()) run.machine.count_here(event.key);
-    run.call_order(event.key, [&] { pine::orders::send_close(run.machine, run.settings, call, event); });
+    run.call_order(event.key, [&] {
+        pine::orders::send_close(run.machine, run.settings, call, event);
+        return false;
+    });
 }
 
 void admit_exit_leg_comments(const std::optional<std::string>& profit,

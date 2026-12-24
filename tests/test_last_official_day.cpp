@@ -56,6 +56,7 @@ constexpr Hours regular{new_york, "0930-1600", 300, 0, 0, false, 570, 960};
 constexpr Hours overnight{new_york, "1800-1700", 300, 1080, 6, false, 0, 1020};
 constexpr Hours night{"UTC", "1700-0100,0900-1500", 0, 1020, 8, true, 540, 900};
 constexpr Hours night_weekdays{"UTC", "1700-0100,0900-1500:23456", 0, 1020, 8, true, 540, 900};
+constexpr Hours sunday_night{"UTC", "1700-0100U0900-1500:23456", 0, 1020, 8, false, 540, 900};
 constexpr Hours tokyo{"Asia/Tokyo", "0900-1500", -540, 0, 0, false, 540, 900};
 
 // Midnight of the date, twice, the day's opening and an hour before that.
@@ -185,6 +186,11 @@ std::vector<Row> rows() {
     for (const Hours* hours : {&night, &night_weekdays})
         add(*hours, "the chart ends on Thursday and the file on Tuesday, Friday is off", date(2027, 3, 9),
             date(2027, 3, 4)).off = date(2027, 3, 5);
+    // Named days put the night of a Monday on Friday's evening, and this market trades it on Sunday's. Behind the
+    // chart no bar shows that. The file's stamps at midnight carry their dates, and Monday's bar is in the next week.
+    for (const Stamp stamp : {Stamp::Utc, Stamp::Opening})
+        add(sunday_night, std::string("the chart ends on Friday and the file on Tuesday, stamped at ")
+            + (stamp == Stamp::Utc ? "midnight" : "the opening"), date(2027, 3, 9), date(2027, 3, 5)).stamp = stamp;
     return table;
 }
 

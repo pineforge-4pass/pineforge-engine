@@ -99,13 +99,19 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
 
         // The host supplies the trade-list owners at the start of calculate().
         void start() override { start_book(); }
+        using Desk::bind_trails;
         using Desk::book_revision;
+        using Desk::comes_to_start;
         using Desk::count_here;
+        using Desk::counts_every_lot;
+        using Desk::due_at;
         using Desk::each_collected;
+        using Desk::each_trail;
         using Desk::end_collected;
         using Desk::end_moved_exits;
         using Desk::first_place;
         using Desk::follows;
+        using Desk::halts_at_starts;
         using Desk::in_round;
         using Desk::legs_left;
         using Desk::match_pool;
@@ -115,8 +121,11 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         using Desk::release_lot;
         using Desk::retire;
         using Desk::sees_opening;
+        using Desk::show_new;
         using Desk::slot_of;
+        using Desk::start_of;
         using Desk::start_trail;
+        using Desk::stops_to_back;
         using Desk::take_sides;
         using Desk::tick_or_price;
         using Desk::trade_first;
@@ -216,9 +225,11 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         // it hears of each fill where it happens.
         bool whole_batch = false;
         bool wait_in(std::uint64_t batch) const; // for their turns
-        // The last ticket given before the round of the present opening or print, or before the one
-        // behind the closing calculation. An order at market that comes later waits for the next one,
-        // and a limit that comes later has not waited through that print (OrderLink::live_prices).
+        const order_machine::Fill* told = nullptr; // the fill of the script that is being told
+        // The last ticket given before the round of the present opening, print or close of the chart's own,
+        // or before the one behind the closing calculation. An order at market that comes later waits for
+        // the next one, and a limit that comes later has not waited through that print
+        // (OrderLink::live_prices).
         order_machine::Ticket before_round = 0;
         // The last ticket given before the present way of the path. It begins with the round behind the
         // calculation at the last point. An order at a price that comes later was sent on the way, and
@@ -237,15 +248,27 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         // Where the script calculates at each price of a bar, the end of each way is one for an order at
         // market.
         bool at_corner() const;
-        // Does an order at market trade where the walk stands? It does there, at an opening, at a print
-        // and in the round behind the closing calculation.
+        // Does an order at market trade where the walk stands? It does there, at an opening, at a print,
+        // at a close of the chart's own and in the round behind the closing calculation.
         bool market_trades() const;
         // Can this order trade where the walk stands?
         bool takes(const order_machine::Order&) const;
-        // Where on the way to this price does one that was sent there meet its own again?
+        // Where on the way to this price does one that was sent there meet its own again, or the way come to the start
+        // of a trail for the first time?
         std::optional<double> halts_at(double to);
         // The closes that were sent since the way's last halt get the lots held here. Without any they end.
-        void meet_lots();
+        // `onward`: the way goes on to this price.
+        void meet_lots(std::optional<double> onward = {});
+        // A running trail counts a price for the lots that are held when it is shown, as in a program by itself, and at
+        // a single trade for those that come there, too.
+        void counts_lots();
+        // On a bar one that waits for a lot of its roster has met it with this, whoever has a turn here before it.
+        void bind_trails();
+        // A stretch begins: those that have met their lots since the last price was shown see the one it leaves.
+        void show_trails();
+        // The same at the first turn of a halt, ahead of what the turn does.
+        void shows(double price);
+        bool first_turn = false; // the way has halted, and nobody has had a turn there yet
         // A call or a fill can have ended an order of the script. What waits for it ends too, also
         // what waits for this one, which has just been called anew.
         void let_go(order_machine::Ticket called = 0);
@@ -281,6 +304,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         void opened(std::size_t row) override;
         void traded_at_once() override;
         double rate(double) const override { return run.rate; }
+        double traded_at(double raw) const override;
         bool stands(order_machine::Ticket) const override;
         void list(std::vector<NativeWorkingRequest>&) const override;
         std::size_t withdraw(const Wanted&) override;
@@ -289,6 +313,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         void catch_up();
         bool stands_at(double level) const;
         bool sent_on_way(const order_machine::Order&) const;
+        std::optional<double> met_at(const order_machine::Order&) const;
         order_machine::Steps held(const order_machine::Scope&) const; // in the list of the trades
         bool names(const order_machine::Scope&, const order_machine::Lot&) const;
         const order_machine::Scope* naming_ = nullptr;
@@ -303,7 +328,16 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
         return !requested(order.terms) || requests.takes(order);
     }
     bool met_print(const order_machine::Order& order) override { return trades_here(order); }
-    std::optional<double> halts_at(double to) override { return requests.halts_at(to); }
+    std::optional<double> halts_at(double to) override {
+        requests.bind_trails();
+        return requests.halts_at(to);
+    }
+    bool halted(double) override; // has the way come to the start of a trail of the host for the first time?
+    void begins() override { requests.show_trails(); }
+    bool arrives(double, bool walks, bool ends) override {
+        requests.first_turn = requests.in_turn && walks && !ends;
+        return true;
+    }
     void closed_nothing(const order_machine::Instruction&, order_machine::Ticket, double at, bool turn) override;
     void lost_lots(const order_machine::Instruction& terms) override {
         if (requested(terms)) requests.hears->lost_lots(terms);
@@ -431,7 +465,7 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     int source_index = 0;
     // The point where the script stands: the prices reached so far, and the volume with them.
     Piece so_far{};
-    double quarter = 0; // of the smaller bar's volume: each of its four prices brings one
+    double quarter = 0; // of the volume of the bar being walked: each of its four prices brings one
     const Calculate* script = nullptr;
     // A calculation borrows its caller's bar. Drop it before returning
     // from this step, also when the calculation throws.
@@ -489,6 +523,8 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void calls_come();
     // Is this close for all that it finds, without units or a share of its own?
     bool for_all(const order_machine::Order& close) const;
+    // The units that this entry opens for itself, whatever stood against it at its call.
+    order_machine::Steps own_units(const order_machine::Order& entry) const;
     // The book can't count this order, so it is gone. The run names the first one.
     void warn_uncounted(const char* function, const std::string& id) const noexcept;
     void withdrawn(order_machine::Ticket place, native_order::CancelReason reason);
@@ -560,6 +596,9 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     void name_action();
     std::uint64_t last_opening = 0;
     std::size_t closed = 0; // rows written to the trade list so far
+    // TradingView's report shows no profit for a trade that closed at a price of exactly 0. Whoever reads
+    // the file of a replay adds the rows up to the money of the account, so beside it they show it.
+    bool even_at_zero() const { return !host.report_replay_state(); }
     native_order::ExecutionAppliedEvent settle(const order_machine::Fill& fill,
                                                pine::orders::Sender sender);
     // What the rows of a fill say beside its prices and units.

@@ -761,7 +761,7 @@ void BacktestEngine::fill_trades_section(ReportC* out) const {
             out->total_trades = static_cast<int>(closed);
         } else {
             for (std::size_t i = 0; i < closed; ++i) {
-                const Trade trade = trades_.numeric_at(i);
+                const Trade trade = trades_.shown_at(i);
                 append(trade);
                 if (report_sink_state_.trade_totals_fd >= 0 && count)
                     write_trade_total(i, trade, trade.pnl);
@@ -856,7 +856,7 @@ void BacktestEngine::compute_report_sink_trade_metrics(
         shorts.fold(row);
     };
     for (std::size_t index = trades_.base(); index < trades_.size(); ++index)
-        fold(report_trade_row(trades_.numeric_at(index)));
+        fold(report_trade_row(trades_.shown_at(index)));
     if (open_rows != nullptr || report_mode_ == ReportMode::FULL) {
         // FULL still folds the caller's presented rows (a selected capture
         // may deliberately publish none of them).
@@ -2033,7 +2033,7 @@ pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(
             "report summary count differs from the sealed trade base");
     for (std::size_t index = engine.trades_.base();
          index < engine.trades_.size(); ++index)
-        summary.fold(report_trade_row(engine.trades_.numeric_at(index)));
+        summary.fold(report_trade_row(engine.trades_.shown_at(index)));
     engine.range_end_trades_.visit_marks([&](const Trade& row) {
         summary.fold(report_trade_row(row), engine.range_end_trades_.counted());
     });

@@ -793,7 +793,7 @@ static void test_percentile() {
     CHECK(near(pl.recompute(45.0, 50.0), 40.0));
 
     // Fractional rank → linear interpolation between adjacent sorted values,
-    // at TradingView's rank pct/100 * n - 0.5 (tests/fixtures/percentile_window).
+    // at TradingView's rank pct * n/100 - 0.5 (tests/fixtures/percentile_window).
     ta::PercentileLinearInterpolation pl2(4);
     for (double v : {10.0, 20.0, 30.0, 40.0}) pl2.compute(v, 50.0);
     // Window {20,30,40,50}; 25% rank = 0.5 → halfway between 20 and 30 → 25.
@@ -813,7 +813,7 @@ static void test_percentile() {
 // held element greater than it (na is greater than nothing and nothing is
 // greater than na, so na enters last). The array is na until `length` values
 // are held; nearest rank reads element ceil(pct/100 * n) - 1, linear
-// interpolation the two around pct/100 * n - 0.5. ta.percentrank is na until
+// interpolation the two around pct * n/100 - 0.5. ta.percentrank is na until
 // `length` values precede the bar, then counts the preceding `length` values
 // at most the current one: 0 for an na current value or an all-na lookback.
 // ============================================================================

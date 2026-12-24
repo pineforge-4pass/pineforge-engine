@@ -15,8 +15,9 @@
 // before. It can also come a while ahead of the opening or behind it. The row belongs to the day
 // of its stamp's date all the same. time() shows where that day opens, or the two or three days
 // that hold it, time_close() where they close, timeframe.change() is true where another opening
-// shows, and time_tradingday has that date. So it is over history and live, with the usual hours
-// alone, with a day off and a short day told by their dates, and with a list of all trading days.
+// shows, and time_tradingday has that date, or on a weekly row the last one of its week. So it is
+// over history and live, with the usual hours alone, with a day off and a short day told by their
+// dates, and with a list of all trading days.
 // A day off can trade all the same, and that belongs to the trading day behind it
 // (docs/pages/upgrading-2.0.md). A week that begins so opens there, also if its row is stamped ahead
 // of the opening.
@@ -197,8 +198,11 @@ bool check(const File& file) {
             want.periods[i] = {opening(file, held[0]), ending(file, held[1]), changed};
         }
         want.week = opening(file, date);
-        want.close = ending(file, file.weekly ? date - weekday(date) + 4 : date);
-        want.date = date * 1440 * minute;
+        const Stamp last = file.weekly ? date - weekday(date) + 4 : date;
+        want.close = ending(file, last);
+        // Expectation corrected: a weekly bar had the first trading day of its week -> the last one, because every
+        // bar of a weekly chart recorded on TradingView has the date of its close.
+        want.date = last * 1440 * minute;
         const double price = 100 + static_cast<double>(bars.size());
         bars.push_back({price, price, price, price, 1, stamp(file, date)});
         dates.push_back(date);

@@ -609,22 +609,35 @@ inline double after_fees(double gross, double entry, double exit,
     return how == Arithmetic::Plain ? gross - (entry + exit) : gross - entry - exit;
 }
 
+// What some units of a trade return, in percent of what they cost with their
+// opening fee. Of what they have won the fee of the exit goes first, then that
+// of the entry. Units below zero cost what as many above it do (recorded).
+inline double trade_return_percent(double entry, double exit, double units, bool is_long,
+                                   double entry_fee, double exit_fee, double point_value,
+                                   double fx, double missing) noexcept {
+    const double opened = entry * units * point_value * fx;
+    const double closed = exit * units * point_value * fx;
+    const double won = is_long ? closed - opened : opened - closed;
+    const double cost = (units < 0 ? -opened : opened) + entry_fee;
+    return cost == 0.0 ? missing : (won - exit_fee - entry_fee) / cost * 100.0 + 0.0;
+}
+
 struct Reduce { double units; };
 
-// Excursions are nonnegative magnitudes. The opening fee was paid before
-// either extreme; the closing fee belongs only to the realized result.
-// `gain` and `loss` are those of one unit. The result is worked out for `each`
-// units, which bear `fee`, and taken as many `times` as the trade holds them. The
+// Excursions are never below zero, except for units below zero, which turn the sign
+// (recorded). The opening fee was paid before either extreme; the closing fee belongs only
+// to the realized result. `gain` and `loss` are those of one unit. The result is worked out
+// for `each` units, which bear `fee`, and taken as many `times` as the trade holds them. The
 // size of `each` decides on which side of a half the last digit falls. Adding zero clears the
 // minus sign that units below zero leave on a zero.
 inline double runup_after_fee(double gain, double fee, double times,
                               Arithmetic how = Arithmetic::TenDigits, double each = 1) noexcept {
-    return std::max(rounded_by((gain * each - fee) * times, how), 0.0) + 0.0;
+    return rounded_by(std::max(gain * each - fee, 0.0) * times, how) + 0.0;
 }
 
 inline double drawdown_after_fee(double loss, double fee, double times,
                                  Arithmetic how = Arithmetic::TenDigits, double each = 1) noexcept {
-    return std::max(rounded_by((loss * each + fee) * times, how), 0.0) + 0.0;
+    return rounded_by(std::max(loss * each + fee, 0.0) * times, how) + 0.0;
 }
 
 // One signed amount. Keep the rounding error of an addition so that closing

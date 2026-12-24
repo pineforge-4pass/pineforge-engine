@@ -658,7 +658,7 @@ convention.
 | Members in `metrics.equity` | JSON type | Presence |
 | --- | --- | --- |
 | `max_equity_drawdown`, `max_equity_drawdown_pct`, `max_equity_runup`, `max_equity_runup_pct` | number or null | Present. |
-| `buy_hold_return`, `buy_hold_return_pct`, `time_in_market_pct`, `open_pl` | number or null | Buy and hold uses the price change from the first open to the last close on the full capital, in account currency and as a percentage of starting capital. A converted script with a fill uses whole size steps bought at the first fill and held to the last close. |
+| `buy_hold_return`, `buy_hold_return_pct`, `time_in_market_pct`, `open_pl` | number or null | Buy and hold uses the price change from the first open to the last close on the full capital, in account currency and as a percentage of starting capital. A converted script with a fill uses whole size steps bought at the entry of its first listed trade and held to the last close. |
 | `sharpe_tv`, `sortino_tv`, `sharpe_bar`, `sortino_bar`, `cagr`, `calmar`, `recovery_factor` | number or null | Present. |
 
 With `--outputs`, its retained members occur in the following order, matching
@@ -687,7 +687,7 @@ remain in the sink's single `K` record when outputs are enabled.
 | `total_trades` | `int` | Logical row total, including range-end rows. Equals `trades_len` only on the owning-array route; remains T when SUMMARY_ONLY, STREAMED or a legacy sink returns no resident rows. |
 | `trades` | `pf_trade_t*` | Owning array in report order: script-driven closed rows, then report-only range-end rows. NULL in SUMMARY_ONLY/STREAMED. |
 | `trades_len` | `int` | Resident array length, independent of the logical total. |
-| `net_profit` | `double` | Sum of all trade PnL in account currency, range-end rows included. A converted script's is closed PnL less the entry fees paid on open lots. |
+| `net_profit` | `double` | Sum of all trade PnL in account currency, range-end rows included. A converted script's is closed PnL less the entry fees paid on open lots, with what a trade made that closed at a price of exactly 0. |
 
 ### pf_trade_t
 
@@ -697,9 +697,10 @@ typedef struct pf_trade_s {
     int64_t exit_time;      /* Unix ms */
     double  entry_price;    /* incl. slippage */
     double  exit_price;
-    double  pnl;            /* net of commission, in account ccy */
-    double  pnl_pct;        /* net return-on-cost: pnl / (entry_price*qty*pointvalue*fx
-                               + entry fee) * 100 */
+    double  pnl;            /* net of commission, in account ccy; a converted script's trade
+                               that closed at a price of exactly 0 shows 0, in percent too */
+    double  pnl_pct;        /* net return-on-cost: pnl / (entry_price*abs(qty)*pointvalue*fx
+                               + entry fee) * 100; in ten-digit money from the values at both prices */
     int     is_long;        /* 1 = long, 0 = short */
     double  max_runup;      /* peak favorable whole-trade excursion,
                                account ccy, net of entry fees */
@@ -718,7 +719,7 @@ typedef struct pf_trade_s {
 
 `max_runup` and `max_drawdown` are the trade's whole-position Maximum
 Favorable Excursion (MFE) and Maximum Adverse Excursion (MAE) in account
-currency, net of entry fees — already scaled by `qty` and the point value. Beside a bar's high and low they count its open, the price of every fill and the price at which the trade itself opened.
+currency, net of entry fees — already scaled by `qty` and the point value. Beside a bar's high and low they count its open, the price of every fill and the price at which the trade itself opened. By TradingView's list of trades both have the sign of `qty`, so for a quantity below zero they are zero or below, and `pnl_pct` keeps the sign of the profit. A script reads the same numbers. In a Pine run a trade counts what is seen after its own fill: one that opens and ends at the same price before the account has looked again has neither a run-up nor a drawdown, and the fee doesn't count as one (recorded).
 
 In JSON reports, each trade's `entry_price`, `exit_price`, `pnl`,
 `pnl_pct`, `max_runup`, `max_drawdown` and `commission`, and the summary's
@@ -777,12 +778,16 @@ point after a whole number, and an empty cell for a missing number. Profits are
 added with all their digits and only the printed sum is rounded: profits that
 were rounded first can add up to another number.
 
-The two excursions are percentages of the entry value in account currency
-(price times quantity times point value, converted without the entry fee).
-The adverse percentage is negative or zero. Without an entry value both
-cells are empty. Cumulative profit uses the initial capital and is rounded
-only after adding the profits and taking the percentage. Without the capital
-that cell is empty.
+The two excursions are percentages of what the entry cost in account currency:
+price times quantity times point value and the entry fee in one sum, which then
+loses the quantity's sign. A trade's return has the same base, except for a
+quantity below zero: there only the value loses its sign, not the fee. At an
+entry price below zero the cost is below zero, and there the two change places:
+what gains money counts as a loss in percent. The adverse percentage is negative
+or zero; for a quantity below zero the favorable one is instead. Without an
+entry value both cells are empty. Cumulative profit uses the initial capital and
+is rounded only after adding the profits and taking the percentage. Without the
+capital that cell is empty.
 
 The largest losing trade in percent is the most negative return among the
 closed trades, also where that trade earned money because its entry price was
@@ -901,7 +906,7 @@ and `metrics.all` counts each lot's entry fee once, even while the lot is open, 
 Its gross profit sums winning rows and its gross loss is gross profit minus net profit.
 The long and short blocks use rounded row shares, so their totals can differ from `metrics.all` after partial exits.
 Open P&L carries no fee.
-`avg_loss` and `largest_loss` use the **positive magnitudes** of individual losing rows. `_pct`
+`avg_loss` and `largest_loss` are **positive magnitudes**; `avg_loss` is `gross_loss / num_losses`. `_pct`
 fields use the same percent scale as the trade rows. Among all closed trades
 in the block, `largest_win_pct` takes the largest positive `pnl_pct` and
 `largest_loss_pct` gives the magnitude of the most negative `pnl_pct`.

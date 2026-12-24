@@ -43,6 +43,7 @@
 #include <iostream>
 #include <iterator>
 #include <locale>
+#include <map>
 #include <optional>
 #include <poll.h>
 #include <set>
@@ -154,7 +155,8 @@ struct Config {
     std::optional<pineforge::native_calendar::SessionCalendar> input_calendar;
     mutable pineforge::native_calendar::SessionDayMemo input_calendar_memo;
     pineforge::SymInfo input_symbol;  // the hours of that calendar, and the dates that the run lists
-    bool closing_prints = false;      // the feed sends one more bar, or trades, stamped at the close itself
+    pineforge::SessionDates trading_days;  // the run's list of all of them, or none
+    bool closing_prints = false;     // the feed sends one more bar, or trades, stamped at the close itself
     std::uint64_t from_input = 0, max_events = 0, max_attempts = 8;
     std::uint64_t checkpoint_interval = kDefaultReportCheckpointInterval;
     std::uint64_t status_interval = 1, max_ledger_bytes = 0, feed_idle_timeout = 15, feed_message_timeout = 15;
@@ -1318,16 +1320,17 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         const bool in_none = over && pineforge::native_calendar::trades_beside_own_hours(
             *c.input_calendar, b.timestamp, c.input_calendar_memo);
         const bool handed = over && !in_none;
+        const auto* const days = c.trading_days.empty() ? nullptr : &c.trading_days;
         const bool follows = !handed &&
             pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
-                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until);
+                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
         const bool print = !follows && b.timestamp >= cursor.quiet_until &&
             pineforge::native_calendar::closing_print_follows(*c.input_calendar, c.input_symbol, *c.input_clock,
-                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until);
+                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
         if (!follows && (handed || !print || !c.closing_prints)) {
             std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
             const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
-                *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until);
+                *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
             if (!missing) {  // It came before the next bar is due.
                 const auto at = "timestamp " + std::to_string(b.timestamp);
                 words += pineforge::native_calendar::in_session(*c.input_calendar, b.timestamp, c.input_calendar_memo)
@@ -1709,6 +1712,22 @@ pineforge::SymInfo listed_dates(const Config& config) {
     }
     return symbol;
 }
+// The list of all trading days that --syminfo gives the strategy (symbol_calendar_days). Without all of its days the
+// strategy refuses the run.
+pineforge::SessionDates listed_trading_days(const Config& config) {
+    std::map<std::string, std::int64_t> numbers;
+    for (const auto& [key, value] : config.syminfo)
+        if (key.rfind("symbol_calendar_", 0) == 0) numbers[key] = std::llround(parse_json(value).real());
+    pineforge::SessionDates::Values days;
+    const auto count = numbers.find("symbol_calendar_days");
+    for (std::int64_t i = 0; count != numbers.end() && i < count->second; ++i) {
+        const auto open = numbers.find("symbol_calendar_open:" + std::to_string(i));
+        const auto close = numbers.find("symbol_calendar_close:" + std::to_string(i));
+        if (open == numbers.end() || close == numbers.end()) return {};
+        days.emplace_back(open->second, close->second);
+    }
+    return days;
+}
 // The currency that --syminfo names, else the one that the engine gives a symbol.
 std::string symbol_currency(const Config& config) {
     for (const auto& [key, value] : config.syminfo)
@@ -1810,6 +1829,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     if (!c.native.present) c.input_calendar = c.input_calendar->restarting_periods_each_year();
     if (!counted) strategy.configure(c);
     c.input_symbol = listed_dates(c);
+    c.trading_days = listed_trading_days(c);
     c.input_calendar_memo.own_hours(*c.input_calendar, c.input_symbol.session_corrections);
     c.closing_prints = (c.native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
     for (const auto& [key, value] : c.syminfo)

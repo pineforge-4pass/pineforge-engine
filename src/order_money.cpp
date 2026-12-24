@@ -468,15 +468,25 @@ Allowed Account::asked(const Asked& call) const {
     return carried ? Allowed{units, false, price} : Allowed{0, true};
 }
 
-void Account::count_percent(Lot& lot, double value) const {
+void Account::count_percent(Lot& lot, double price, double value) const {
     // Both amounts use this look's rate. Spread the booked fee over the
     // original units so selling part of the lot cannot change the quotient.
-    const double units = lot.fee.count / order_action::scaled_quantity_count(1);
-    const double fee = units ? lot.fee.amount / units : 0;
     // The cost keeps its sign: on a negative one a loss is a rise.
-    const double cost = lot.price * terms_.point_value * rate_ + fee;
-    if (cost == 0) return;
-    const double percent = (value - fee) / cost * 100;
+    double percent;
+    if (terms_.arithmetic == order_action::Arithmetic::TenDigits) {
+        // Every look comes by here, so the count of these units is not worked out anew, and
+        // nothing is divided for a lot of just as many.
+        const double fee = lot.fee.amount == 0 || lot.fee.count == terms_.extreme_count
+            ? lot.fee.amount : lot.fee.share_for_count(terms_.extreme_count);
+        percent = order_action::trade_return_percent(lot.price, price, terms_.extreme_units,
+                                                     lot.side() == Side::Buy, fee, 0, terms_.point_value, rate_, 0);
+    } else {
+        const double units = lot.fee.count / order_action::scaled_quantity_count(1);
+        const double fee = units ? lot.fee.amount / units : 0;
+        const double cost = lot.price * terms_.point_value * rate_ + fee;
+        if (cost == 0) return;
+        percent = (value - fee) / cost * 100;
+    }
     lot.run_up_percent = std::max(lot.run_up_percent, percent);
     lot.drawdown_percent = std::max(lot.drawdown_percent, -percent);
 }
@@ -487,7 +497,7 @@ void Account::count(Lot& lot, double price) {
     const double value = move * terms_.point_value * rate_;
     lot.best = std::max(lot.best, value);
     lot.worst = std::min(lot.worst, value);
-    count_percent(lot, value);
+    count_percent(lot, price, value);
     see(price);
     // Where nobody reads, the mark stays at the first lot.
     if (unread_) unread_ = std::min(unread_, static_cast<std::size_t>(&lot - state_.lots.data()));

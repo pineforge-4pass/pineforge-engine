@@ -293,12 +293,16 @@ def nondyadic_source(qty, entry, exit_price):
     pnl = (sold * 0.1 - bought * 0.1) * qty * pointvalue * fx - entry_commission - exit_commission
     # The flat bars move by whole tenths; both money extrema include the entry ticket.
     move_cents = (sold - bought) * 10
-    entry_cost = entry * qty * pointvalue * fx + entry_commission
+    # expectation corrected: the profit over the cost -> the two values apart, less the exit fee
+    # and then the entry fee, over the cost, because TradingView's recorded percentages of a
+    # trade have those last digits.
+    opened, closed = bought * 0.1 * qty * pointvalue * fx, sold * 0.1 * qty * pointvalue * fx
+    won = closed - opened - exit_commission - entry_commission
     return {"qty": qty, "entry_price": entry, "exit_price": exit_price,
             "pnl": pnl, "commission": entry_commission + exit_commission,
             "max_runup": max(0, move_cents - 7) * qty / 100,
             "max_drawdown": (max(0, -move_cents) + 7) * qty / 100,
-            "pnl_pct": (pnl / entry_cost) * 100.0}
+            "pnl_pct": won / (opened + entry_commission) * 100.0}
 
 
 def sources(shape):

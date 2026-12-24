@@ -1304,7 +1304,9 @@ A native configuration has both lists in `instrument`, as
 `"session_holidays":[20261225]` and `"session_corrections":[[20261224,"0930-1300"]]`.
 The checks of the warmup and of the feed go by the list. A day that it leaves out
 stops the run at the next bar, because it can't be told from lost bars, and the
-refusal names the first missing bar. The list can grow while a deployment runs: add
+refusal names the first missing bar. They go by the list of all trading days as well, if
+`--syminfo symbol_calendar_days` and its times give the strategy one: no bar is due
+where it has no day. The list can grow while a deployment runs: add
 the day and start the runner again with the same ledger. A list that names another
 day before the last recorded bar's is refused, and so is one that ends a requested
 period at an earlier bar than the run did. So a script with a request needs a short

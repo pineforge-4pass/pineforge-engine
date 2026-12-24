@@ -288,6 +288,12 @@ public:
     std::pair<const Bar*, int> date_rows(const SymInfo& symbol, const SessionDates& trading_days,
                                          const std::string& input_tf, const std::string& script_tf,
                                          bool closing_prints);
+    // Where the bars of a day or longer that the run reads are stamped, as date_rows has found it once. A run that
+    // joins them reads each at its opening. Empty where nobody has asked.
+    std::optional<internal::RowStamps> read_row_stamps() const noexcept {
+        if (dated_unit_ != CalendarPeriod::NONE) return internal::RowStamps::plain;
+        return row_stamps_;
+    }
     // The rows that the begin has so far, or the whole history of a run that is loaded.
     std::pair<const Bar*, std::size_t> rows_so_far() const noexcept;
     // How many rows of its history the run has left out there, because they lie outside the hours.
@@ -857,6 +863,8 @@ public:
         }
         // The opening on the calendar of the chart bar that shows `stamp`. Nearly always it is the stamp.
         std::int64_t calendar_open_for(std::int64_t stamp) const { return run_.calendar_open_for(stamp); }
+        // The rows have shown it when the run began.
+        std::optional<internal::RowStamps> read_row_stamps() const noexcept { return run_.read_row_stamps(); }
         // The chart bars that end with a date which the hours leave out are listed ahead of the quiet bars.
         std::optional<std::int64_t> left_out_close(std::int64_t stamp) const { return run_.left_out_close(stamp); }
         const NativeCurrentPointView* current_point() const noexcept { return run_.current_point(); }
@@ -3384,8 +3392,10 @@ private:
     const Bar* begin_bars_ = nullptr;
     int begin_n_ = 0;
     bool begin_is_stream_ = false, run_is_stream_ = false;  // run_is_stream_ lasts the whole run
-    // From date_rows: the timeframe of the rows that it reads, and these where a stamp has moved.
+    // From date_rows: the timeframe of the rows that it reads, where they are stamped, as at the close of their
+    // own day (internal::row_stamps), and these rows where a stamp has moved.
     CalendarPeriod dated_unit_ = CalendarPeriod::NONE;
+    std::optional<internal::RowStamps> row_stamps_;
     std::vector<Bar> dated_rows_;
     // And the rows that the hours hold, where others are left out, or have joined the row before them.
     detail::ScratchArray<Bar> kept_rows_;

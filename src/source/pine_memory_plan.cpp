@@ -74,7 +74,7 @@ using ::pineforge::detail::turn_bytes;
 
 // Request places of a module that does not name them all.
 constexpr std::uint64_t kMostPlaces = 64;
-// The most that a PeriodsInHand holds.
+// The most that a PeriodsInHand holds, but for the few of the exchange's bars in which a chart has none.
 constexpr std::uint64_t kMostPeriods = 3;
 // A usual session text is no longer than this.
 constexpr std::size_t kSessionChars = 64;

@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace pineforge;
@@ -46,9 +47,12 @@ bool give(source::PineStrategyHost& host, const char* kind, List list, int missi
 struct Hours {
     const char* text;
     int last_quarter;
-    bool close;  // whether they leave one between two days
+    bool close;          // whether they leave one between two days
+    bool night = false;  // whether a day opens with one apart, on the evening of the trading date before
 };
 constexpr Hours without_close{"1700-1700", 1425, false}, with_close{"1700-1600", 1365, true};
+constexpr Hours with_nights[]{{"1700-0100,0900-1500:23456", 1305, true, true},
+                              {"1700-0100,0900-1500", 1305, true, true}};
 
 // Whether Thursday's bar ends a period whose Friday has no bar.
 bool ends_on_thursday(const std::string& kind, List list, const Hours& hours) {
@@ -253,22 +257,29 @@ bool early_close_daily(bool finer_feed) {
 
 // The same July without its last session: no bar of Friday the 30th. Its week and its
 // month show on the first bar of August, a Monday, or on Thursday's bar where that one
-// ends them. Derived from the week above, not measured.
+// ends them. Derived from the week above, not measured. A night that opens a day "opens on
+// the trading date before its own" (docs/pages/timeframes.md): Monday's on Friday's evening,
+// and behind the Friday off on Thursday's. The finer rows show for which day it counts.
 bool month_without_last_session(const char* kind, List list, const Hours& hours, bool finer_feed) {
     const auto name = std::string(list_names[static_cast<int>(list)]) + ", " + hours.text;
     const char* const given = name.c_str();
     const auto eve = first - 4 * day;
     std::vector<Bar> chart, quarters;
-    std::size_t monday = 0;
+    std::vector<int> weekdays;  // of the trading date of each bar
+    std::size_t monday = 0, whole = 0;  // the first bar of August, and that of the first whole week
+    auto evening = eve;         // of the trading date before
     for (int k = 0; k < 34; ++k) {
-        const auto stamp = eve + k * day;
-        const int weekday = static_cast<int>((stamp / day + 1 + 4) % 7);  // its trading date
+        const auto usual = eve + k * day;
+        const int weekday = static_cast<int>((usual / day + 1 + 4) % 7);
         if (weekday == 0 || weekday == 6 || k == 29) continue;
+        if (k == 4) whole = chart.size();
         if (k == 32) monday = chart.size();
+        const auto stamp = hours.night ? std::exchange(evening, usual + day) : usual;
         const double close = 41 + k;
         chart.push_back({close, close, close, close, 2, stamp});
-        for (const int offset : {60, hours.last_quarter})
-            quarters.push_back({close, close, close, close, 1, stamp + offset * minute});
+        weekdays.push_back(weekday);
+        for (const auto at : {stamp + 60 * minute, usual + hours.last_quarter * minute})
+            quarters.push_back({close, close, close, close, 1, at});
     }
 
     Periods host(hours);
@@ -277,7 +288,7 @@ bool month_without_last_session(const char* kind, List list, const Hours& hours,
             || host.set_aux_security_feed(quarters.data(), static_cast<int>(quarters.size()), "15"));
     if (ok) host.run(chart.data(), static_cast<int>(chart.size()), "1D", "1D");
     if (!ok || !host.last_error().empty() || host.reads.size() != chart.size()
-        || host.reads[monday].stamp != eve + 32 * day) {
+        || host.reads[monday].stamp != chart[monday].timestamp) {
         std::fprintf(stderr, "NOT COMPARED month, '%s', %s: expected %zu reads and no error, got %zu, error '%s'\n",
                      kind, given, chart.size(), host.reads.size(), host.last_error().c_str());
         return false;
@@ -287,6 +298,15 @@ bool month_without_last_session(const char* kind, List list, const Hours& hours,
     const auto& own = host.reads[monday - 1];
     const auto& next = host.reads[monday];
     const double price = chart[monday - 1].close;
+    // Each whole week before ends with its Friday's bar.
+    for (auto i = whole + 1; i < monday; ++i) {
+        const int ended = host.reads[i].completions[1] - host.reads[i - 1].completions[1];
+        if (i + 1 == monday || ended == (weekdays[i] == 5)) continue;
+        std::fprintf(stderr, "FAIL '%s', %s, week%s: on weekday %d, bar %zu, expected %d completions, got %d\n",
+                     kind, given, finer_feed ? ", finer feed" : "", weekdays[i], i, weekdays[i] == 5, ended);
+        ok = false;
+        break;
+    }
     for (int p = 1; p < 3; ++p) {
         const bool waits = !ends_on_thursday(kind, list, hours);
         const int on_thursday = own.completions[p] - before.completions[p];
@@ -312,6 +332,9 @@ int main() {
                 for (const bool finer_feed : {true, false})
                     ok = month_without_last_session(kind, list, *hours, finer_feed) && ok;
             }
+    for (const char* kind : kinds)
+        for (const List list : {List::other_date, List::missing_day, List::none})
+            for (const auto& hours : with_nights) ok = month_without_last_session(kind, list, hours, true) && ok;
     ok = early_close_daily(true) && ok;
     ok = early_close_daily(false) && ok;
     return ok ? 0 : 1;

@@ -18,6 +18,8 @@
 // goes for time(), time_close(), timeframe.change() and time_tradingday, and for the price of a requested
 // week, month and pair, with lookahead and without, also where the script makes the request during the run.
 // A run that is told of the date reads the same on every bar.
+// The Monday behind it can be off, and the next bar is Tuesday's. "If Monday is off, a stamp at midnight tells it
+// by its date" (the same page).
 //
 // Several days are counted from the first trading date of the year. The bars end the days here, so a weekday
 // without one doesn't count among them. Such a Saturday tells nothing of the other dates, and that stays so.
@@ -39,7 +41,7 @@ constexpr Stamp local(Stamp date, int minutes) { return ((date * 24 - 8) * 60 + 
 // before the first date read only lead up to it.
 constexpr Stamp first_date = on(7, 1), first_read = on(7, 8), last_date = on(9, 13);
 constexpr Stamp saturdays[]{on(7, 13), on(8, 31)};
-constexpr Stamp a_wednesday = on(7, 24);
+constexpr Stamp a_wednesday = on(7, 24), monday_behind = on(7, 15);
 
 struct Market {
     const char* hours;
@@ -379,6 +381,8 @@ int main() {
             // The first live bar is that of the 17th of July.
             if (stamped == Stamped::at_the_opening)
                 ok &= by_the_dates(market, stamped, {", live", Told::nothing, on(7, 26), 0, 13});
+            else
+                ok &= by_the_dates(market, stamped, {", Monday off", Told::nothing, last_date, monday_behind});
         }
         ok &= as_told(joined_market, stamped);
     }

@@ -802,14 +802,14 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
 // The order link supplies the same margin ceiling and fee schedule for a quote.
 double PineExecutionAdapter::default_sizing_quotient(
         const PineSizingSnapshot& sizing, const pine::orders::Settings& settings) const {
-    const double price = std::abs(sizing.price);
-    const ::pine::orders::Moment moment{price, sizing.equity, sizing.fx};
-    if (::pine::orders::negative_share(settings, moment, ::pine::orders::none,
-                                       "strategy.default_entry_qty", [price] { return price; }))
-        return 0.0;
     // The price keeps its sign here. The sign of the size follows from it.
-    return ::pine::orders::declared_quotient(
+    const double units = ::pine::orders::declared_quotient(
         settings, sizing.price * settings.point_value * sizing.fx, sizing.equity, ::pine::orders::purchase);
+    // Without margin a share of an equity below zero counts where it comes out above zero (recorded).
+    if (units > 0 && !(settings.margin_long > 0 || settings.margin_short > 0)) return units;
+    const ::pine::orders::Moment moment{sizing.price, sizing.equity, sizing.fx};
+    return ::pine::orders::negative_share(settings, moment, ::pine::orders::none, "strategy.default_entry_qty",
+                                          [&] { return sizing.price; }) ? 0.0 : units;
 }
 
 double PineExecutionAdapter::default_sizing_units(const PineSizingSnapshot& sizing) const {
@@ -1193,13 +1193,13 @@ double PineStrategyHost::default_entry_qty(double fill_price) const {
     }
     if (!std::isfinite(fill_price)) return 0.0;
     const double tick = adapter_.staged_.syminfo.mintick, unit = link_.sizing_settings().unit;
-    // The count of a price in its steps has 64 bits with a sign. A price past them buys
-    // nothing (recorded).
+    // The count of a price in its steps has 64 bits with a sign and stops at their end. A price
+    // past them counts as that one (recorded).
     const double step = unit > 0 ? std::min(unit, tick) : tick;
-    if (step > 0 && std::abs(fill_price) >= 0x1p63 * step) return 0.0;
+    const double most = step > 0 ? 0x1p63 * step : std::abs(fill_price);
     // A price below zero keeps its sign and counts like a price of the chart. With ticks of 0.01
     // -1204.395 becomes -1204.40 where the symbol names its price unit and -1204.39 where not.
-    sizing.price = nearest_tick(fill_price, tick, unit);
+    sizing.price = nearest_tick(std::clamp(fill_price, -most, most), tick, unit);
     return adapter_.default_sizing_units(sizing);
 }
 

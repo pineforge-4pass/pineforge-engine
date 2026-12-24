@@ -104,12 +104,17 @@ std::string money_text(double open_profit, double equity, const std::vector<doub
         + ", each" + list_text(each);
 }
 
+// A trade's percent, its run-up and its drawdown.
+std::string measure_text(double percent, double run_up, double drawdown) {
+    return number_text(percent) + " %, " + number_text(run_up) + ", " + number_text(drawdown) + "; ";
+}
+
 struct Script final : source::PineStrategyHost {
     using Calls = std::function<void(Script&, int bar)>;
     const bool buy;
     const Calls calls;                          // at each bar's close
     const double most = 10;                     // the limit on the position
-    std::vector<std::string> seen, held, money; // just before them
+    std::vector<std::string> seen, held, money, measured; // just before them
 
     Script(bool by_id, bool buy, Calls calls, CommissionType fee = CommissionType::PERCENT,
            double fee_value = 0)
@@ -143,6 +148,16 @@ struct Script final : source::PineStrategyHost {
         seen.push_back(reading_text(now));
         held.push_back(held_text(now.position, now.open));
         money.push_back(money_text(together, now.equity, each));
+        std::string trades;
+        for (int i = 0; i < trade_count(); ++i)
+            trades += measure_text(closed_trade_profit_percent(i), closed_trade_max_runup(i), closed_trade_max_drawdown(i))
+                + number_text(closed_trade_max_runup_percent(i)) + " %, "
+                + number_text(closed_trade_max_drawdown_percent(i)) + " %; ";
+        for (int i = 0; i < position_entry_count_; ++i)
+            trades += measure_text(open_trade_profit_percent(i), open_trade_max_runup(i), open_trade_max_drawdown(i))
+                + number_text(open_trade_max_runup_percent(i)) + " %, "
+                + number_text(open_trade_max_drawdown_percent(i)) + " %; ";
+        measured.push_back(trades);
         // A sum of zero has no average, even with lots still open.
         if (std::isnan(position_avg_price()) != (now.position == 0))
             for (auto* texts : {&seen, &held, &money}) texts->back() += ", wrong average";
@@ -203,6 +218,19 @@ struct Script final : source::PineStrategyHost {
             for (const auto& [name, value] : numbers)
                 if (report_sink::f64(value) == "-0.0")
                     text += "trade " + std::to_string(i + 1) + ": " + name + "; ";
+        }
+        free_report(&report);
+        return text;
+    }
+
+    // The same in the list of trades, by name.
+    std::string listed() const {
+        ReportC report{};
+        fill_report(&report);
+        std::string text;
+        for (int i = 0; i < report.trades_len; ++i) {
+            const TradeC& row = report.trades[i];
+            text += get_report_trade(i).entry_id + ' ' + measure_text(row.pnl_pct, row.max_runup, row.max_drawdown);
         }
         free_report(&report);
         return text;
@@ -302,6 +330,27 @@ void open_result(bool buy) {
     expect(where + ", 12 and -2", money_text(6, 6, {12, -6}), at_bar(script.money, 2));
     expect(where + ", 2 and -2", money_text(0, 30, {8, -12}), at_bar(script.money, 3));
     expect(where + ", 2 and -2 a bar later", money_text(0, 30, {-8, 4}), at_bar(script.money, 4));
+}
+
+// 12 of B and -2 of A open at 100. The price goes 10 up and 5 down and ends 4 up, and each unit
+// pays 1 at its entry and 1 at its exit. So a unit gains 9 at best and loses 6 at worst, on a cost
+// of 101, and a trade takes both with the sign of its units. The percent goes by the value of the
+// entry without that sign and by the fee: B has won 24 on 1212, A has lost 4 on 200 - 2. Recorded in
+// the list of trades. The script reads the same (derived), and an open trade shows what it would
+// close with.
+// Red before: A had 1.9802 % with 12 and 18, and the script read 8.91089 % and 5.94059 %.
+void measures(bool buy, bool closed) {
+    Script script(true, buy, [closed](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
+        if (bar == 3 && closed) s.strategy_close_all();
+    }, CommissionType::CASH_PER_CONTRACT, 1);
+    const std::string where = std::string(closed ? "closed" : "open") + " trades" + side_text(buy);
+    play(script, {{100, 100, 100}, {100, 100, 100}, {100, 110, 100}, {100, 95, 100}, {104, 104, 104}}, {}, where);
+    const std::string b = "1.9802 %, 108, 72; ", a = "-2.0202 %, -18, -12; ";
+    const std::string of_b = b + "8.91089 %, 5.94059 %; ", of_a = a + "-8.91089 %, -5.94059 %; ";
+    expect(where + ", listed", closed ? "A " + a + "B " + b : "B " + b + "A " + a, script.listed());
+    expect(where + ", as the script reads them", closed ? of_a + of_b : of_b + of_a, at_bar(script.measured, 4));
 }
 
 // A fill lowers the others of its reduce group by its units, with their sign. 12 of B are held.
@@ -755,6 +804,7 @@ int main() {
         for (const Ending& row : endings) ending(row, buy);
         for (const Fee& row : fee_rows) fees(row, buy);
         open_result(buy);
+        for (const bool closed : {true, false}) measures(buy, closed);
         reduce_group(buy);
         for (const bool by_id : {false, true}) {
             for (const Kind kind : {Kind::market, Kind::limit, Kind::stop})

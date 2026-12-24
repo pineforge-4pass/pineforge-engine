@@ -273,6 +273,40 @@ bool evening_days_without_named_days() {
     return ok;
 }
 
+// Whether these bars are in the market, all but those from `from` up to `until`.
+bool in_market_but(const char* row, const char* hours, const std::vector<Bar>& bars, std::int64_t from,
+                   std::int64_t until) {
+    FlagScript script(hours);
+    if (!run_aligned(row, script, bars)) return false;
+    for (const Seen& got : script.seen) {
+        const bool market = got.timestamp < from || got.timestamp >= until;
+        if (got.market == market) continue;
+        std::fprintf(stderr, "ROW %s FAIL: timestamp=%lld expected market=%d, actual=%d\n", row,
+                     static_cast<long long>(got.timestamp), market, got.market);
+        return false;
+    }
+    std::printf("ROW %s PASS\n", row);
+    return true;
+}
+
+// A market that trades Monday's night on Friday's evening can have such hours, too. By them that evening is a
+// Saturday's, on which nothing trades, and the bars don't show whose it is. So it is out of the market.
+bool friday_evening_joined_by_u() {
+    std::vector<Bar> bars;
+    append_overnight_break_day(bars, 3);
+    append_slots(bars, stamp(4, 1900), stamp(5, 745));
+    append_slots(bars, stamp(7, 830), stamp(7, 1320));
+    return in_market_but("friday_evening_joined_by_u", kJoinedNightNoDays, bars, stamp(4, 1900), stamp(7, 830));
+}
+
+// With a comma a Saturday with bars is in the market, and so is its evening up to Sunday morning. A Sunday isn't.
+bool weekend_with_a_comma() {
+    std::vector<Bar> bars;
+    for (const int day : {3, 4, 5}) append_overnight_break_day(bars, day);
+    append_slots(bars, stamp(7, 830), stamp(7, 1320));
+    return in_market_but("weekend_with_a_comma", kSplitNightNoDays, bars, stamp(6, 830), stamp(7, 830));
+}
+
 class DailyScript final : public source::PineStrategyHost {
 public:
     DailyScript() {
@@ -364,6 +398,9 @@ int main() {
     // split by a comma both evenings are Monday's.
     if (!sunday_evening_opens_monday()) ++failed;
     if (!evening_days_without_named_days()) ++failed;
+    // Stated in our pages: such hours are out of the market on a date that they leave out (docs/pages/mtf.md).
+    if (!friday_evening_joined_by_u()) ++failed;
+    if (!weekend_with_a_comma()) ++failed;
     if (!daily_request_holds_sunday_evening()) ++failed;
     // Control, no TradingView side: the leg shapes the earlier #1391 test pins.
     if (!legacy_short_and_full_legs_unchanged()) ++failed;

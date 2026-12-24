@@ -1010,7 +1010,8 @@ What to know when both send orders:
 - On the way through a bar the order whose price comes first trades first. At one
   price it is the order that was sent first, and a replaced order counts from the
   replace. One that waits for an order of the script comes behind all that the
-  script trades together with that order.
+  script trades together with that order. It ends when the script cancels that order
+  or calls it again, also with the same words. A call that is refused ends nothing.
 - A native order keeps its level as it was sent, also between two ticks, and the
   price it trades at isn't rounded to a tick. The script's prices are on ticks.
   With a tick of 1 and a rising price a sell limit of the program at 120.6 is met
@@ -1027,13 +1028,9 @@ What to know when both send orders:
   it. A stop whose level the price has passed unseen trades at the price where the
   bar's path stops next, also when it stops there for an order of the other one.
 - A native market order that you send inside a bar waits for the next opening, also
-  for that of a smaller bar. In a backtest that calculates at every history tick it
-  trades at the next of the bar's four prices.
-- The trail of a cohort counts the price at which a lot of it opens at a bar's opening,
-  at a corner or at the close, also if the lot goes again right there. If you buy a lot
-  with `execute_current` and an order that you sent before the trail closes it at the
-  next opening, the trail doesn't count that opening. In a program by itself a price
-  counts for the lots held when it is shown (*Cohorts*).
+  for that of a smaller bar, or for the chart's own close where the smaller bars end at
+  another price. In a backtest that calculates at every history tick it trades at the
+  next of the bar's four prices.
 - The program hears of each fill where it happens, also on the way through a bar.
   It hears of the fills of one batch (`Request::batch`) after the last of them.
   An order that it executes there with `execute_current` trades before the script's
@@ -1588,6 +1585,9 @@ but never coarser than one unit of the currency. The setting decides:
   counts from the fee and the size of the whole order, for a later cut from those of the
   opening, and is rounded by itself, and no lot takes what is left over;
 - a trade's profit: less the sum of its two fees, or less one fee after the other;
+- a closed trade's return in percent: its profit over its cost, or in ten digits the
+  difference of its values at the two prices less the exit fee and then the entry fee,
+  over the same cost. The two can end in another last digit;
 - the net profit, the account's and the report's in `all`, `longs` and `shorts`: the
   profits added up trade by trade, or the gains and the losses each for themselves
   and then both. The two can end in another last digit;

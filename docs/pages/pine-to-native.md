@@ -555,6 +555,10 @@ where the program's account takes each fee off its own lot, as it does unless
 the gross open profit, add the open lots' `entry_commission` once, at the same
 mark. The Pine host has the sum of these fees ready after every fill, so a script
 that reads its equity or its gross loss on every bar reads no open lot for it.
+At a close of exactly 0 a script reads nothing of what is open:
+`strategy.openprofit` is 0, and `strategy.equity` has only the entry fees off that
+the open lots have paid. The native values and the report keep the full gain or
+loss there.
 
 The report's trade statistics (`pf_trade_stats_t` in the all, long and short
 blocks) count **report-only range-end rows** when
@@ -587,12 +591,12 @@ positions still open at the end of the run do not enter these averages.
 | `strategy.max_drawdown` | `max_drawdown_` engine.hpp:1985 | `max_equity_drawdown` pineforge.h:259 | `native_open_lots_strategy.cpp` | Folded under **every** report policy, see the rule above. The scalar is the run's own; the `pf_equity_stats_t` figure derived from the recorded curve still needs `KernelRecorded`. A converted script measures at every account look, and an open gain never raises its peak. |
 | `strategy.max_drawdown_percent` | `max_drawdown_percent` pine_strategy_host.hpp:2406 | `max_equity_drawdown_pct` pineforge.h:261 | `native_sized_report_strategy.cpp` | Same rule. C++ divides the largest drop by the initial capital, C by the peak it fell from. A converted script keeps the largest percentage drop so far in both, measuring each drop against its peak; a nonpositive peak contributes 0% at that look. |
 | `strategy.max_runup` | `max_runup_` engine.hpp:1986 | `max_equity_runup` pineforge.h:263 | `native_open_lots_strategy.cpp` | Same rule. A converted script measures at every account look, and an open loss never lowers its low. |
-| `strategy.max_runup_percent` | `max_runup_percent` pine_strategy_host.hpp:2405 | `max_equity_runup_pct` pineforge.h:265 | `native_sized_report_strategy.cpp` | Same rule. C++ divides the largest rise by the initial capital, C by the low it rose from. A converted script keeps the largest percentage rise so far in both, measuring each rise against its ending high. If the percentage is not finite, the previous maximum stands (`best_runup_percent` metrics_fold.hpp:253-260). |
+| `strategy.max_runup_percent` | `max_runup_percent` pine_strategy_host.hpp:2405 | `max_equity_runup_pct` pineforge.h:265 | `native_sized_report_strategy.cpp` | Same rule. C++ divides the largest rise by the initial capital, C by the low it rose from. A converted script keeps the largest percentage rise so far in both, measuring each rise against its ending high; below zero it counts each lower low a trade books as well, as a part of the low before it. If the percentage is not finite, the previous maximum stands (`best_runup_percent` metrics_fold.hpp:253-258). |
 | `strategy.avg_trade` | `avg_trade` engine.hpp:1789-1792 | `pf_trade_stats_t::avg_trade` pineforge.h:225 | `native_open_lots_strategy.cpp` | C divides report net profit by the number of trades it counts, the C++ average uses closed trades alone. In a converted script the two can differ by the effect of entry fees on open lots. |
 | `strategy.avg_trade_percent` | `avg_trade_percent` engine.hpp:1794 | `pf_trade_stats_t::avg_trade_pct` pineforge.h:226 | `native_sized_report_strategy.cpp` | |
 | `strategy.avg_winning_trade` | `avg_winning_trade` engine.hpp:1801 | `pf_trade_stats_t::avg_win` pineforge.h:228 | `native_sized_report_strategy.cpp` | |
 | `strategy.avg_winning_trade_percent` | `avg_winning_trade_percent` engine.hpp:1807 | `pf_trade_stats_t::avg_win_pct` pineforge.h:229 | `native_sized_report_strategy.cpp` | |
-| `strategy.avg_losing_trade` | `avg_losing_trade` engine.hpp:1804 | `pf_trade_stats_t::avg_loss` pineforge.h:231 | `native_sized_report_strategy.cpp` | The same signs as `gross_loss`. |
+| `strategy.avg_losing_trade` | `avg_losing_trade` engine.hpp:1804 | `pf_trade_stats_t::avg_loss` pineforge.h:231 | `native_sized_report_strategy.cpp` | The same signs as `gross_loss`. In a converted script the two can differ by the effect of entry fees on open lots. |
 | `strategy.avg_losing_trade_percent` | `avg_losing_trade_percent` engine.hpp:1816-1824 | `pf_trade_stats_t::avg_loss_pct` pineforge.h:233 | `native_sized_report_strategy.cpp` | C++ keeps the sign of the mean return on losing trades. The C report negates that mean. |
 | `strategy.wintrades` | `count_wintrades` engine.hpp:1825 | `pf_trade_stats_t::num_wins` pineforge.h:208 | `native_open_lots_strategy.cpp` | |
 | `strategy.losstrades` | `count_losstrades` engine.hpp:1826 | `pf_trade_stats_t::num_losses` pineforge.h:209 | `native_open_lots_strategy.cpp` | |
@@ -650,6 +654,14 @@ asserts this at every calculation. A host that owns lot excursions
 (`owns_lot_excursions` native_host.hpp:939) keeps its own sampler, so for that
 run the two excursion fields fold `mark` alone.
 
+In Pine, the profit of an open trade in percent starts from the difference
+between its value at the mark and at the entry, and takes off the fee of
+closing before that of the entry. The largest run-up in percent is the return
+of the symbol's smallest quantity, or of one unit where none is declared, at
+the best price, less that quantity's share of the entry fee. The largest
+drawdown in percent is the same at the worst price with its sign turned. These
+two hold for closed trades as well.
+
 ## Closed trades {#pine_to_native_map_closed_trades}
 
 `closed_trade_count` engine.hpp:1650 and `closed_trade` engine.hpp:1651 answer
@@ -667,7 +679,7 @@ rows of that array.
 | Pine | C++ | C | Runs in | Notes |
 | --- | --- | --- | --- | --- |
 | `strategy.closedtrades` | `closed_trade_count` engine.hpp:1650 | `total_trades` pineforge.h:358 | `native_open_lots_strategy.cpp` | `closed_trade_count` counts booked closed rows. The C report's `total_trades` also includes range-end rows when `report_open_position_at_end` is enabled; filter `pf_trade_t::open_at_end == 0` to match Pine `strategy.closedtrades`. The JSON report's `summary.total_trades` and `metrics.all.num_trades` count closed trades only, also while a lot is open. |
-| `strategy.closedtrades.first_index` | none — the kernel keeps every row | — | `native_open_lots_strategy.cpp` | The kernel keeps every closed trade, so the first index is always 0, and the converter writes that number. TradingView can drop the oldest ones of a long list and then counts from a higher number. |
+| `strategy.closedtrades.first_index` | none — the kernel keeps every row | — | `native_open_lots_strategy.cpp` | The kernel keeps every closed trade, as TradingView does in a run over a chosen range, so the first index is always 0, and the converter writes that number. On the chart itself TradingView keeps the newest 9,000 trades and counts from there. |
 | `strategy.closedtrades.entry_id()` | `entry_id` engine.hpp:345 | `strategy_closed_trade_entry_id` pineforge.h:1607 | `native_open_lots_strategy.cpp` | The same string the lot carried as `entry_label` native_host.hpp:306. |
 | `strategy.closedtrades.entry_comment()` | `entry_comment` engine.hpp:346 | `strategy_closed_trade_entry_comment` pineforge.h:1610 | `native_open_lots_strategy.cpp` | Use the same report row index as for the entry ID. |
 | `strategy.closedtrades.entry_bar_index()` | `entry_bar_index` engine.hpp:343 | `pf_trade_t` pineforge.h:200 | `native_open_lots_strategy.cpp` | Copied from the lot. |
@@ -698,6 +710,10 @@ native host's take-profit, stop or trail leg reads `2`; an unowned resting
 close, or one bound to an opening already live, reads `1`. The Pine adapter
 classifies its own rows by order family instead. Which leg closed a row is its
 `exit_id`, the leg's own `label`.
+
+Where money is counted in ten digits, as in Pine, the profit of a closed trade
+in percent starts from the difference between its two values and takes off the
+fee of the exit before that of the entry.
 
 ## Series, indicators, higher timeframes {#pine_to_native_map_series}
 

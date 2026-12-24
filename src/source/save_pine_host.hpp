@@ -131,7 +131,8 @@ PF_SAVED_NOT(PineStrategyHost, array_elements_limit_, "a setting");
 PF_SAVED(SessionPeriod, open, close);
 using source::detail::TimeframeChangeState;
 PF_SAVED(TimeframeChangeState::TextPeriod, series, chart, timeframe, session, zone, period, shown);
-PF_SAVED(internal::EarlyOpenings, holidays, unit, width_ms, evenings, weekends, last_weekend, bars_of);
+PF_SAVED(internal::EarlyOpenings, holidays, unit, width_ms, evenings, weekends, last_weekend, bars_of, own_periods,
+         count, last_row, last_period);
 PF_SAVED_NOT(internal::EarlyOpenings, dated, "worked out from the settings and bars_of");
 PF_SAVED_NOT(internal::EarlyOpenings, hours, "from the settings");
 PF_SAVED_NOT(internal::EarlyOpenings, days, "from the settings");

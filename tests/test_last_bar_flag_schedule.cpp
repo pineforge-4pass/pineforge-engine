@@ -22,10 +22,12 @@ struct OrderLinkTest {
 
 // Which bar is the first of its session and which is the last: one row for each
 // kind of bar, with the source of its value. The chart answers, and a request of
-// another symbol over the same bars and lists. A live run answers while the bar
-// forms and at its end. A day of the daily limits begins with the first bar of the
-// run and with each first bar of the chart, and with no other one. The hours, dates
-// and prices are made up.
+// another symbol over the same bars and lists. The chart learns from its next bar
+// where a day ends that no list names. A request doesn't: recorded on TradingView, a
+// requested bar that was the only one of its day and ended ahead of the hours isn't
+// the last one. A live run answers while the bar forms and at its end. A day of the
+// daily limits begins with the first bar of the run and with each first bar of the
+// chart, and with no other one. The hours, dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -358,7 +360,9 @@ bool one_window() {
         // 19:00 + 0:15 = 19:15, and this night ends at 16:00 of the next date.
         {"the final bar, inside a night", Recorded, {"1700-1600"}, {},
          {{1, 1700, 3945}, {2, 1700, 1900}}, {{2, 1900, "0000"}}},
-        {"an early end", Recorded, one, {}, short_2nd, {{2, 945, "0101"}}},
+        // Expectation corrected for the request, here and in the rows below that name it: 0101 -> 0000, because a
+        // requested day ends on schedule (docs/pages/live-surface.md). 09:45 + 0:15 = 10:00 isn't the end.
+        {"an early end", Recorded, one, {}, short_2nd, {{2, 945, "0101", Chart}, {2, 945, "0000", Request}}},
         {"an early end, listed", Recorded, one, short_day, short_2nd, {{2, 945, "0101"}}},
         // 09:30 + 0:15 = 09:45, a bar short of the listed end.
         {"the bar before a missing last one, listed", Recorded, one, short_day,
@@ -367,15 +371,16 @@ bool one_window() {
         // 11:00 + 1:00 = 12:00, cut at 11:30.
         {"a last bar that the close cuts", Recorded, {"0800-1130"}, {},
          {{2, 800, 1100}, {3, 800, 1100}}, {{2, 1100, "0101"}}, {Batch}, plain, "60"},
+        // Expectation corrected for the request: 1111 -> 1010, for the same reason. This is the recorded one.
         {"the only bar of a day", Rule, one, {},
-         {{1, 800, 1145}, {2, 800, 800}, {3, 800, 1145}}, {{2, 800, "1111"}}},
+         {{1, 800, 1145}, {2, 800, 800}, {3, 800, 1145}}, {{2, 800, "1111", Chart}, {2, 800, "1010", Request}}},
         // Hours that name no days hold for a Saturday with bars as well.
         {"a Saturday", Rule, one, {none, other_hours, other_holiday, other_calendar},
          {{4, 800, 1145}, {5, 800, 1145}, {7, 800, 1145}}, {{5, 800, "1010"}, {5, 1145, "0101"}}},
         {"a Saturday that ends early", Rule, one, {},
-         {{4, 800, 1145}, {5, 800, 945}, {7, 800, 1145}}, {{5, 945, "0101"}}},
+         {{4, 800, 1145}, {5, 800, 945}, {7, 800, 1145}}, {{5, 945, "0101", Chart}, {5, 945, "0000", Request}}},
         {"a Saturday that ends early, not in the list", Rule, one, another,
-         {{4, 800, 1145}, {5, 800, 945}, {7, 800, 1145}}, {{5, 945, "0101"}}},
+         {{4, 800, 1145}, {5, 800, 945}, {7, 800, 1145}}, {{5, 945, "0101", Chart}, {5, 945, "0000", Request}}},
         {"the bar before a missing last one, a Saturday in the calendar", Rule, one,
          {{"a calendar with a short 5th", {}, {}, {{4, 800, 1200}, {5, 800, 1000}, {7, 800, 1200}}, {}}},
          {{4, 800, 1145}, {5, 800, 930}, {7, 800, 1145}}, {{5, 930, "0000"}}},
@@ -422,9 +427,10 @@ bool early_and_late_bars() {
         // 17:45 + 0:15 = 18:00 lies inside the late trading.
         {"late trading that ends early", Recorded, one, none_or_another, ends_at_18,
          {{2, 1745, "0000"}, {3, 1745, "0000", Chart}}, bar_runs, either},
-        // Nothing says that the day is short: 09:45 is the last bar before 12:00.
-        {"a gap up to the late trading", Rule, one, {},
-         {{2, 800, 945}, {2, 1200, 1745}, {3, 800, 1145}}, {{2, 945, "0001"}}, {Batch}, either},
+        // Nothing says that the day is short: 09:45 is the last bar before 12:00. Expectation corrected for the
+        // request: 0001 -> 0000, because its day ends on schedule.
+        {"a gap up to the late trading", Rule, one, {}, {{2, 800, 945}, {2, 1200, 1745}, {3, 800, 1145}},
+         {{2, 945, "0001", Chart}, {2, 945, "0000", Request}}, {Batch}, either},
         {"a day of early bars", Rule, one,
          {none, other_hours, other_holiday, other_calendar, short_hours, short_calendar},
          {{1, 800, 1145}, {2, 400, 645}, {3, 800, 1145}}, {{2, 400, "1000"}, {2, 645, "0000"}}, {Batch}, either},
@@ -432,9 +438,11 @@ bool early_and_late_bars() {
          {{1, 800, 1145}, {2, 1300, 1500}, {3, 800, 1145}}, {{2, 1300, "1000"}, {2, 1500, "0000"}}, {Batch}, either},
         // Nobody says here where the regular hours end. On the 3rd the data stop at
         // 12:00: the plain flag waits for 20:00, the regular one learns from the data.
+        // Expectation corrected for the request: 0001 -> 0000, because its day ends on schedule.
         {"hours that hold the early and the late trading", Rule, {"0400-2000"}, {},
          {{2, 400, 1945}, {3, 400, 1145}, {4, 400, 1945}},
-         {{3, 400, "1010"}, {2, 1945, "0101"}, {3, 1145, "0001"}, {4, 1945, "0101"}}, {Batch}, named},
+         {{3, 400, "1010"}, {2, 1945, "0101"}, {3, 1145, "0001", Chart}, {3, 1145, "0000", Request},
+          {4, 1945, "0101"}}, {Batch}, named},
         // 16:45 + 0:15 = 17:00.
         {"the same with a day that the list ends at 17:00", Rule, {"0400-2000"},
          {{"hours of the 2nd", {{2, "0400-1700"}}, {}, {}, {}},
@@ -458,9 +466,11 @@ bool short_days_with_late_bars() {
          {{2, 945, "0001"}, {3, 945, "0001"}, {3, 1000, "0000"}}, {Batch}, named},
         {"the same, learned from the bars", Recorded, one, listed, thin,
          {{2, 945, "0001", Chart}, {3, 945, "0001", Chart}, {3, 1000, "0000", Chart}}},
-        // Without a list the late bar at 10:00 looks like a regular one.
+        // Without a list the late bar at 10:00 looks like a regular one. Expectation corrected for the request:
+        // 0001 -> 0000 twice, because its day ends on schedule, at 12:00.
         {"the same without a list", Rule, one, {}, thin,
-         {{2, 945, "0001"}, {3, 945, "0000"}, {3, 1000, "0001"}}, {Batch}, named},
+         {{2, 945, "0001", Chart}, {2, 945, "0000", Request}, {3, 945, "0000"}, {3, 1000, "0001", Chart},
+          {3, 1000, "0000", Request}}, {Batch}, named},
         {"the bar at the listed end as the final one", Rule, one, short_day,
          {{1, 400, 1945}, {2, 400, 945}}, {{2, 945, "0001", Chart}}, bar_runs, either},
         // 11:45 + 0:15 = 12:00, the usual end.
@@ -511,6 +521,11 @@ bool hours_with_a_break() {
     const std::vector<Piece> full{{2, 800, 845}, {2, 1000, 1145}, {3, 800, 845}};
     const std::vector<Piece> one_part{{2, 800, 845}, {3, 800, 845}};
     const std::vector<Piece> inside{{2, 800, 845}, {2, 1000, 1015}, {3, 800, 845}};
+    const std::vector<Piece> over_5th{{4, 800, 845}, {4, 1000, 1145}, {5, 800, 845}, {5, 1000, 1145},
+                                      {7, 800, 845}};
+    auto with_or_without_5th = none_or_another;
+    with_or_without_5th.push_back({"a calendar with the 5th", {}, {}, {{4, 800, 1200}, {5, 800, 1200}, {7, 800, 1200}},
+                                   {}});
     return check_all({
         {"the first and the last bar", Recorded, joined, {}, full, {{3, 800, "1010"}, {2, 1145, "0101"}}},
         {"the bars beside the break", Recorded, joined, {}, full, {{2, 845, "0000"}, {2, 1000, "0000"}}},
@@ -520,8 +535,11 @@ bool hours_with_a_break() {
         {"a stray bar in the break", Rule, joined, {},
          {{2, 800, 845}, {2, 915, 915}, {2, 1000, 1145}, {3, 800, 845}},
          {{2, 845, "0000"}, {2, 915, "0000"}, {2, 1000, "0000"}}},
-        {"the data stop at the break", Rule, joined, {}, one_part, {{2, 845, "0101"}}},
-        {"the data stop inside a window", Recorded, joined, {}, inside, {{2, 1015, "0101"}}},
+        // Expectation corrected for the request in these two: 0101 -> 0000, because its day ends on schedule.
+        {"the data stop at the break", Rule, joined, {}, one_part,
+         {{2, 845, "0101", Chart}, {2, 845, "0000", Request}}},
+        {"the data stop inside a window", Recorded, joined, {}, inside,
+         {{2, 1015, "0101", Chart}, {2, 1015, "0000", Request}}},
         {"the data stop at the break, not in the list", Rule, joined, another, one_part, {{2, 845, "0000"}}},
         {"the data stop inside a window, not in the list", Rule, joined, another, inside, {{2, 1015, "0000"}}},
         {"the final bar, before the break", Rule, joined, {}, full, {{3, 845, "0000"}}, every_run},
@@ -545,6 +563,11 @@ bool hours_with_a_break() {
          {{2, 800, 845}, {2, 1200, 1200}, {3, 800, 845}}, {{2, 845, "0101"}, {2, 1200, "1111"}}},
         {"a comma, only a late bar after the first session", Rule, comma, {},
          {{2, 800, 845}, {2, 1300, 1300}, {3, 800, 845}}, {{2, 845, "0101"}}, {Batch}, either},
+        // Hours that name no days hold for a Saturday with bars as well, in both parts.
+        {"a break, a Saturday", Rule, joined, with_or_without_5th, over_5th,
+         {{5, 800, "1010"}, {5, 845, "0000"}, {5, 1000, "0000"}, {5, 1145, "0101"}, {7, 800, "1010"}}},
+        {"a comma, a Saturday", Rule, comma, with_or_without_5th, over_5th,
+         {{5, 800, "1010"}, {5, 845, "0101"}, {5, 1000, "1010"}, {5, 1145, "0101"}, {7, 800, "1010"}}},
     });
 }
 
@@ -558,7 +581,10 @@ bool nights_and_whole_days() {
     return check_all({
         {"a night, the first and the last bar", Recorded, night, {}, full, {{2, 1700, "1010"}, {1, 3945, "0101"}}},
         {"a night, the bars at midnight", Recorded, night, {}, full, {{1, 2345, "0000"}, {1, 2400, "0000"}}},
-        {"a night that ends early", Rule, night, {}, short_night, {{1, 3045, "0101"}}, {Batch}, either},
+        // Expectation corrected for the request, here, for the short night and day and around the clock:
+        // 0101 -> 0000, because its day ends on schedule.
+        {"a night that ends early", Rule, night, {}, short_night,
+         {{1, 3045, "0101", Chart}, {1, 3045, "0000", Request}}, {Batch}, either},
         {"a night that ends early, not in the list", Rule, night, another, short_night, {{1, 3045, "0000"}}},
         // 16:45 + 0:15 = 17:00, where the next session opens.
         {"from 17:00 to 17:00", Recorded, {"1700-1700"}, {},
@@ -570,18 +596,27 @@ bool nights_and_whole_days() {
         {"a day without its night", Recorded, night_and_day, {},
          {{1, 1800, 2545}, {2, 900, 1045}, {3, 900, 1045}}, {{3, 900, "1010"}}, {Batch}, either},
         // The session of the 2nd ends at 10:05, inside the bar of 10:00.
-        {"a night and a day that end early", Recorded, night_and_day,
-         {none, {"hours of the 2nd", {{2, "1800F-0200U0900-1005"}}, {}, {}, {}},
+        {"a night and a day that end early", Recorded, night_and_day, {},
+         {{1, 1800, 2545}, {2, 900, 1000}, {2, 1800, 2545}},
+         {{2, 1000, "0101", Chart}, {2, 1000, "0000", Request}}, {Batch}, either},
+        {"a night and a day that end early, listed", Recorded, night_and_day,
+         {{"hours of the 2nd", {{2, "1800F-0200U0900-1005"}}, {}, {}, {}},
           {"a calendar with a short 2nd", {}, {}, {{1, 1800, 3405}, {2, 1800, 3500}}, {}}},
          {{1, 1800, 2545}, {2, 900, 1000}, {2, 1800, 2545}}, {{2, 1000, "0101"}}, {Batch}, either},
         {"Friday's night goes on with Monday", Rule, {"1800-0200U0900-1100:23456"}, {},
          {{4, 900, 1045}, {4, 1800, 2545}, {7, 900, 1045}, {7, 1800, 1800}},
          {{4, 1800, "1010"}, {4, 2545, "0000"}, {7, 900, "0000"}, {7, 1045, "0101"}}},
+        // A comma makes a session of each part. A Saturday with bars has both, and so has its evening.
+        {"a night and a day apart, a Saturday", Rule, {"1800-0200,0900-1100"},
+         {none, {"a calendar with the 5th", {}, {}, {{3, 1800, 3500}, {4, 1800, 3500}, {5, 1800, 5900}}, {}}},
+         {{3, 1800, 2545}, {4, 900, 1045}, {4, 1800, 2545}, {5, 900, 1045}, {5, 1800, 2545}, {7, 900, 1045}},
+         {{4, 1800, "1010"}, {4, 2545, "0101"}, {5, 900, "1010"}, {5, 1045, "0101"}, {5, 1800, "1010"},
+          {5, 2545, "0101"}, {7, 900, "1010"}}},
         // 23:45 + 0:15 = 24:00.
         {"around the clock", Recorded, {"24x7"}, {},
          {{2, 0, 2345}, {3, 0, 2345}}, {{3, 0, "1010"}, {2, 2345, "0101"}, {3, 2345, "0101"}}, {Batch}, either},
         {"around the clock, an early end", Rule, {"24x7"}, {},
-         {{2, 0, 1145}, {3, 0, 2345}}, {{2, 1145, "0101"}}, {Batch}, either},
+         {{2, 0, 1145}, {3, 0, 2345}}, {{2, 1145, "0101", Chart}, {2, 1145, "0000", Request}}, {Batch}, either},
         // Friday ends at 10:00: 09:45 + 0:15 = 10:00.
         {"a weekday with hours of its own", Rule, {"0800-1200:2345|0800-1000:6"}, {},
          {{3, 800, 1145}, {4, 800, 945}}, {{3, 1145, "0101"}, {4, 945, "0101"}}},
@@ -612,9 +647,10 @@ bool traded_holidays() {
     return check_all({
         {"the first bar of the holiday", Rule, night, {holiday}, nights, {{2, 1700, "1010"}}},
         {"the holiday's bar at the usual end", Rule, night, {holiday}, nights, {{2, 3945, "0101"}}},
-        // The list has no end for a holiday, so the next bar tells.
-        {"a holiday that ends early", Rule, night, {holiday},
-         {{1, 1700, 3945}, {2, 1700, 3045}, {3, 1700, 3945}}, {{2, 3045, "0101"}}},
+        // The list has no end for a holiday, so the next bar tells the chart. Expectation corrected for the
+        // request: 0101 -> 0000, because its day ends on schedule.
+        {"a holiday that ends early", Rule, night, {holiday}, {{1, 1700, 3945}, {2, 1700, 3045}, {3, 1700, 3945}},
+         {{2, 3045, "0101", Chart}, {2, 3045, "0000", Request}}},
         {"the first bar after the holiday", Recorded, night, {holiday}, nights, {{3, 1700, "1010"}}},
         {"the first bar after the holiday, both in one day", Recorded, night,
          {with_calendar, with_daily, only_calendar, only_daily}, nights, {{3, 1700, "1010"}}},
@@ -671,19 +707,24 @@ bool hours_of_single_dates() {
 // The chart and a request each go by the bars, the list and the kind of their
 // own symbol.
 bool who_asks() {
-    const std::vector<Piece> short_2nd{{2, 800, 945}, {3, 800, 1145}};
+    const std::vector<Piece> full{{2, 800, 1145}, {3, 800, 1145}};
     const Lists daily{"a daily feed with a short 3rd", {}, {}, {}, {{2, 800, 1200}, {3, 800, 1000}}};
+    // Rows corrected: a request without a list doesn't learn from its next bar any more, so the day that a list
+    // ends early tells here which list each of them goes by.
     return check_all({
-        {"only the chart's symbol has a list", Rule, one, another, short_2nd,
-         {{2, 945, "0000", Chart}, {2, 945, "0101", Request}}, {Batch}, plain, "15", &none},
-        {"only the requested symbol has a list", Rule, one, {}, short_2nd,
-         {{2, 945, "0101", Chart}, {2, 945, "0000", Request}}, {Batch}, plain, "15", &other_hours},
+        {"only the chart's symbol has a list", Rule, one, short_day, full,
+         {{2, 945, "0101", Chart}, {2, 945, "0000", Request}, {2, 1145, "0000", Chart}, {2, 1145, "0101", Request}},
+         {Batch}, plain, "15", &none},
+        {"only the requested symbol has a list", Rule, one, {}, full,
+         {{2, 945, "0000", Chart}, {2, 945, "0101", Request}, {2, 1145, "0101", Chart}, {2, 1145, "0000", Request}},
+         {Batch}, plain, "15", &short_hours},
         {"only the requested symbol has late trading", Rule, one, {},
          {{2, 800, 1145}, {3, 800, 1145}}, {{3, 1145, "0101", Chart}, {3, 1145, "0001", Request}},
          {Batch}, plain, "15", nullptr, "extended"},
-        // The daily bar of a requested symbol ends at 10:00: 09:45 + 0:15 = 10:00.
+        // The daily bar of a requested symbol ends at 10:00: 09:45 + 0:15 = 10:00. Expectation corrected for the 2nd:
+        // 0101 -> 0000, because its day ends on schedule, and its daily bar ends at 12:00.
         {"a daily feed of the requested symbol", Rule, one, {}, {{2, 800, 945}, {3, 800, 945}},
-         {{2, 945, "0101", Request}, {3, 945, "0101", Request}}, {Batch}, plain, "15", &daily},
+         {{2, 945, "0000", Request}, {3, 945, "0101", Request}}, {Batch}, plain, "15", &daily},
     });
 }
 
@@ -773,7 +814,9 @@ bool read_late() {
              // Expectation corrected for the 4th at 08:00: 0101 -> 1010. A request reads the
              // flags of its own bar (docs/pages/mtf.md), and this one opens its day. The flags
              // of the 3rd's last bar, 0101, belong to that bar alone.
-             Case{"in a request alone", Reader::None, Batch, 1, {{3, 945, "0101"}, {4, 800, "1010"}}},
+             // Expectation corrected for the 3rd at 09:45: 0101 -> 0000, because a requested day ends
+             // on schedule, at 12:00.
+             Case{"in a request alone", Reader::None, Batch, 1, {{3, 945, "0000"}, {4, 800, "1010"}}},
              Case{"in a request alone", Reader::None, Live, 1, {{3, 1145, "0101"}, {4, 800, "1010"}}},
              // The script buys at the open and sells at once. The bar has a calculation
              // after each of the two fills and one at its close.

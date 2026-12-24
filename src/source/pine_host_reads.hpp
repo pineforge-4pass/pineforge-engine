@@ -205,14 +205,15 @@ struct TimeframeChangeState : NativeHostState {
     };
     std::array<CountedAnswer, 8> answers;
     std::size_t next_answer = 0;
-    // The same for openings that the rows of the history move (PineStrategyHost::read_opening), and for those
-    // of the chart's bars (opening_behind_stamp).
+    // The same for openings that the rows of the history move (PineStrategyHost::opening_by_mondays), for those
+    // of the chart's bars (opening_behind_stamp) and for the night in front of days off (night_ahead_of_days_off).
+    enum class OpeningOf : std::uint8_t { period, chart_bar, days_off };
     struct ReadOpening {
         std::int64_t open = 0, shown = 0;  // by the hours, and by these rows
         std::size_t rows = 0;
-        bool of_chart = false;  // `open` is the stamp of a chart bar
+        OpeningOf of = OpeningOf::period;
     };
-    std::array<ReadOpening, 16> read_openings;
+    std::array<ReadOpening, 32> read_openings;
     std::size_t next_read_opening = 0;
     // The outer bars whose end a request inside of them asked for last, each with the first row behind it
     // (PineStrategyHost::row_behind_calling_bar).

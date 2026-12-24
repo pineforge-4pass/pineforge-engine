@@ -102,7 +102,8 @@ PF_SAVED_NOT(source::OrderLink::Run::Requests, whole_batch, "nothing between two
 PF_SAVED(source::OrderLink::Run::Requests, before_round, before_way);
 PF_SAVED_NOT(source::OrderLink::Run::Requests, in_turn, "no: a run whose host has sent such an order is refused");
 PF_SAVED_NONE(source::OrderLink::Run::Requests, "from the start: the driver's link", link, hears);
-PF_SAVED_NONE(source::OrderLink::Run::Requests, "nothing between two inputs", naming_, traded_, before_calculation);
+PF_SAVED_NONE(source::OrderLink::Run::Requests, "nothing between two inputs", told, naming_, traded_,
+              before_calculation, first_turn);
 
 PF_SAVED_BY_HAND(source::OrderLink::Run::Notes::Record, kind, id, comment, wish, partition, reason, requested,
                  previous);

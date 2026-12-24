@@ -259,11 +259,48 @@ void callback_trail_has_seen_the_price_of_a_fill() {
     CHECK(close->best_price == 110 && close->current_level == 90);
 }
 
+// The program sells a part at an opening and reads its trail in that notice. "With `order_rules.trail_meets_at_best` an
+// opening and a print move them behind the orders there" (docs/pages/native-engine.md). So the best price is still the
+// 100 from before, and without the word it is the 110 of this opening. `fills_told_at_next_price` speaks of "the fills
+// on the way of a bar" (native_run_spec.hpp), so it changes nothing at an opening.
+void a_notice_at_an_opening() {
+    for (const bool behind : {true, false}) for (const bool later : {true, false}) {
+        Host host;
+        no::RequestHandle trail;
+        std::optional<NativeTrailState> heard, closed;
+        host.calculation = [&](Host& h) {
+            if (h.calculations == 1) put(h, tx(3, "entry"));
+            if (h.calculations == 2) {
+                auto follows = reduce(2, "trail");
+                follows.trigger = no::Trail{5};
+                trail = put(h, follows);
+            }
+            if (h.calculations == 3) put(h, reduce(1, "part"));
+            if (h.calculations == 4) closed = h.trail_state(trail);
+        };
+        host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
+            if (fill.request().label == "part") heard = h.trail_state(trail);
+        };
+        auto setup = spec("a notice at an opening");
+        setup.price_tick = 1;
+        setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+        setup.order_rules.trail_meets_at_best = behind;
+        setup.order_rules.fills_told_at_next_price = later;
+        run(host, setup, {100, 100, 100, 110});
+        completed(host);
+        REQUIRE(heard && closed);
+        CHECK(heard->activated && heard->best_price == (behind ? 100 : 110));
+        CHECK(heard->current_level == heard->best_price - 5);
+        CHECK(closed->best_price == 110);
+    }
+}
+
 }  // namespace
 
 int main() {
     test("absolute zero arm", absolute_zero_arm);
     test("callback trail has seen the price of a fill", callback_trail_has_seen_the_price_of_a_fill);
+    test("a notice at an opening", a_notice_at_an_opening);
     test("trail state at open and after retrace",
          observes_activation_best_level_and_ordinal);
     test("grouped children of one opening trail independently", grouped_opening_trails);

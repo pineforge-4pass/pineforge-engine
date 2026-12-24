@@ -365,6 +365,33 @@ void keep_defined_zero_equity() {
     completed(result);
     CHECK(result.trades.empty());
 }
+// Recorded on TradingView with other amounts: without margin the question for a share of an equity
+// below zero goes by the price as it is. With a fee of 4 for each unit one costs -2 at a price of
+// -6, and -900 / -2 is a size above zero. At -3 it costs 1, the size is below zero, and the script
+// stops. With margin such a share is no units at any price.
+void share_of_an_equity_below_zero_at_a_price_below_zero() {
+    for (const double margin : {0.0, 100.0}) {
+        for (const double price : {-6.0, -3.0}) {
+            row = "share_of_an_equity_below_zero_at_a_price_below_zero";
+            const bool stops = margin == 0.0 && price == -3.0;
+            Probe probe(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_CONTRACT, 4.0, margin);
+            probe.script = [margin, price](Probe& p, int index) {
+                if (index) return;
+                auto sizing = snapshot();
+                sizing.equity = -900.0;
+                sizing.price = price;
+                CHECK(p.fixture_units(sizing) == (margin == 0.0 ? 450.0 : 0.0));
+            };
+            const auto result = run(probe);
+            if (!stops) {
+                completed(result);
+                continue;
+            }
+            CHECK(result.rc == -1 && result.status == 1 && result.code == "pine_invalid_argument");
+            CHECK(result.args.find("\"argument\":\"RE10141\"") != std::string::npos);
+        }
+    }
+}
 // The highest price of an opening is the money divided by the margin. A margin of zero sets
 // none. With one below zero it comes out below zero, and "Where this comes out below zero
 // there is no limit, and every price passes" (docs/order-machine.md).
@@ -611,6 +638,7 @@ int main() {
     row7_placement_requirement_overflow();
     keep_finite_explicit_placement_overflow();
     keep_defined_zero_equity();
+    share_of_an_equity_below_zero_at_a_price_below_zero();
     nonpositive_margin_price_test();
     finite_boundary_sized_vs_explicit();
     finite_cash_fee_boundary_uses_the_rounded_share();

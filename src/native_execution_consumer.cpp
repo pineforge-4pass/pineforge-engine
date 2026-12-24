@@ -3582,6 +3582,7 @@ bool NativeExecutionConsumer::prepare_public_begin(
     batch_script_tail_ = false;
     batch_inputs_ = -1;
     dated_unit_ = CalendarPeriod::NONE;
+    row_stamps_.reset();
     dated_rows_.clear();
     kept_rows_.clear();
     hours_alone_ = false;
@@ -3622,9 +3623,9 @@ std::pair<const Bar*, int> NativeExecutionConsumer::date_rows(
     const auto input = native_calendar::parse_timeframe(input_tf);
     const auto script = native_calendar::parse_timeframe(script_tf);
     if (input && input->is_fixed()) join_rows_behind_close(symbol, *input);
-    if (!input || !script
-        || !native_calendar::pairing_aggregates(native_calendar::compatibility(*input, *script)))
-        return rows();
+    if (!input || !script) return rows();
+    const bool joins = native_calendar::pairing_aggregates(native_calendar::compatibility(*input, *script));
+    if (!joins && input->is_fixed()) return rows();
     const std::string timezone = symbol.timezone.empty() ? "UTC" : symbol.timezone;
     const std::string session = symbol.session.empty() ? "24x7" : symbol.session;
     // A run that can't read them is refused with its settings.
@@ -3635,11 +3636,15 @@ std::pair<const Bar*, int> NativeExecutionConsumer::date_rows(
             keep_rows_in_hours(symbol, trading_days, *hours, internal::tf_to_clock_seconds(input_tf), closing_prints);
         return rows();
     }
-    dated_unit_ = calendar_period_for(input_tf);  // for the rows of a live run too
+    const auto unit = calendar_period_for(input_tf);
+    const auto known = rows_so_far();
+    row_stamps_ = internal::row_stamps(known.first, known.second, unit, timezone, session);
+    if (!joins) return rows();
+    dated_unit_ = unit;  // for the rows of a live run too
     if (!begin_bars_ || begin_n_ <= 0) return rows();
     const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
     dated_rows_ = internal::dated_rows(begin_bars_, static_cast<std::size_t>(begin_n_), dated_unit_, timezone,
-                                       session);
+                                       session, &trading_days, *row_stamps_, native_calendar::counts_days(*script));
     if (!dated_rows_.empty()) begin_bars_ = dated_rows_.data();
     return rows();
 }
@@ -5056,7 +5061,12 @@ NativeExecutionConsumer::input_interval_resolved(std::int64_t timestamp) const {
         answer = single_answer(timestamp, timestamp_partition(timestamp));
     if (!answer) return std::nullopt;
     if (open_input_slot(timestamp, answer->interval)) return answer->interval;
-    if (open_with_chart_bar(timestamp, answer->interval)) {
+    // A chart that counts its days has each row of a day where date_rows has put it. A trade opens no cell: all
+    // trades of a day make one input, which has the opening of the hours.
+    if (script_period_.source && input_tf_.is_calendar() && input_mode_ != InputMode::ObservedTicks) {
+        answer = single_answer(timestamp, native_calendar::opened_with_row(
+            answer->interval, timestamp, active_bar_views_.trading_days));
+    } else if (open_with_chart_bar(timestamp, answer->interval)) {
         answer = single_answer(timestamp, answer->interval);
     } else if (const auto bar = counted_chart_bar(timestamp)) {
         // The cells in which this bar and the next one open aren't among those of a stretch.
@@ -7331,7 +7341,8 @@ void NativeExecutionConsumer::queue_group_member(std::uint64_t incarnation, nati
                                                  order_machine::Group::Cut cut) {
     const native_order::RequestHandle handle{requests_.identity(), incarnation};
     const auto* live = requests_.find_live(handle);
-    if (!live || (cut != order_machine::Group::Ends && requests_.nothing_to_lower(*live, effect))) return;
+    if (!live || (cut != order_machine::Group::Ends && !orders_->two_groups()
+                  && requests_.nothing_to_lower(*live, effect))) return;
     // A fill notifies each member once in queue order. A replacement
     // may keep its handle while moving behind its peers.
     const auto priority = live->priority();
@@ -7356,7 +7367,8 @@ void NativeExecutionConsumer::reaches_group_member(std::uint64_t source, std::ui
                                                    order_machine::Group::Cut cut) {
     const auto origin = requests_.hold_live({requests_.identity(), source});
     const auto* member = origin ? origin->request().group_member() : nullptr;
-    assert(member && source != incarnation && requests_.find_live({requests_.identity(), incarnation}));
+    // The other one can have ended by now: an earlier turn of this round has taken all the lots that it was for.
+    assert(member && source != incarnation);
     if (member) queue_group_member(incarnation, member->effect, cut);
 }
 
@@ -7373,7 +7385,7 @@ void NativeExecutionConsumer::drain_group(NativeStrategyHost& engine, const nati
             ? requests_.end_child(recipient, native_order::CancelReason::Group, cause, next_timeline_ordinal_,
                                   refused->first, refused->second)
             : requests_.apply_group_effect(cause, recipient, next_timeline_ordinal_,
-                                           cut == Group::LastUnit, cut == Group::Ends);
+                                           cut == Group::LastUnit, cut == Group::Ends, orders_->two_groups());
         if (const auto* err = std::get_if<native_order::PreparationError>(&step)) {
             fail_preparation(engine, *err, operation);
             return;
@@ -7468,7 +7480,7 @@ void NativeExecutionConsumer::drain_after_applied(
             // Nobody has traded at the level of a limit that a print has jumped over. So the trail of
             // a child counts the print itself.
             const bool printed = fill->cursor.point.provenance == NativePriceProvenance::ObservedPrint;
-            const double traded_at = printed ? orders_->state().here : fill->raw_price;
+            const double traded_at = printed ? orders_->queue().machine.state().here : fill->raw_price;
             const double booked_at = fill->resolved_price;
             auto arm = NativeOrderLink::arm(waiting->request(), *fill, spec_ptr()->price_tick);
             // Beside units below zero the position can lie on the other side than the lot that has
@@ -7800,7 +7812,18 @@ auto NativeExecutionConsumer::meet_level(
     const bool crosses = (late && !trail_best(*order)) || (fill.raw_price == due.level
         && (turns.continuous ? !row.begins : row.at != turns.point->raw_price));
     const double place = crosses ? fill.raw_price : row.at;
-    return {level, place, met_at(place, level, counts_from, limit == buy, crosses, late)};
+    auto met = met_at(place, level, counts_from, limit == buy, crosses, late);
+    // The way of the limit behind a stop begins at the price at which that stop is met. Where the stop counts from this
+    // place and the price of the place has not reached it, that is the stop's own level. Only a limit that takes the
+    // price of the place is asked: one that meets its own level has its price already.
+    const auto* pair = met.other && limit && order
+        ? std::get_if<native_order::StopLimit>(&order->request().trigger) : nullptr;
+    if (pair) {
+        const double stop = orders_->machine_.level_counts().wrapped(pair->stop, buy);
+        const double from = native_matching::grid_region_threshold(stop, /*le=*/!buy, grid);
+        if (place == from && !native_matching::in_region(met.price, from, /*le=*/!buy)) met.price = stop;
+    }
+    return {level, place, met};
 }
 
 double NativeExecutionConsumer::pays_at_level(
@@ -7859,9 +7882,9 @@ bool NativeExecutionConsumer::start_stop(
     turns.shows(here);
     if (!evaluate_turn(engine, handle, eval, order)) return;
     // Where the running trails stand when the program hears of this fill. In a round for
-    // market orders alone no trail sees the price.
+    // market orders alone no trail sees the price, and at an opening they can look at it behind the orders.
     if (NativeOrderLink::printed(*turns.point))
-        requests_.instance_->windows->turn = detail::NativeTurn{here, !orders_->queue().machine.only_markets()};
+        requests_.instance_->windows->turn = detail::NativeTurn{here, orders_->queue().machine.trails_saw()};
     const auto& state = order->trigger_state;
     if ((std::holds_alternative<StopIdle>(state) || std::holds_alternative<TrailTrack>(state))
         && !start_stop(turns, handle, eval, row, order, met.price)) return;
@@ -9290,6 +9313,7 @@ std::size_t NativeExecutionConsumer::consume_matched_request(
             return settle_stage(engine, *stage, words, ctx);
         };
         const auto written = orders_->queue().write(words, ctx.interval_index);
+        orders_->complete(traded);
         const bool keeps_lots = !written;
         // Settled where the journal reads it.
         native_order::CommittedExecutionFacts committed{
@@ -14329,14 +14353,42 @@ static constexpr char kEndedBar[] =
     "native confirmed bar timestamp is out of order or off the input grid: by the run's hours and "
     "listed dates the trading of the chart's bar that holds it was over";
 
+// The run's list of all trading days for the questions about a missing bar, or null.
+static const SessionDates* listed_days(const SessionDates& days) { return days.empty() ? nullptr : &days; }
+
+// Whether a stamp at midnight by UTC lies in the evening of the date before, while that trades, as in New York
+// in winter beside 0400-2000. So Monday's lies on the Sunday, at the time at which Friday's evening trades.
+static bool in_the_evening_before(std::int64_t stamp, const native_calendar::SessionCalendar& calendar,
+                                  native_calendar::SessionDayMemo& memo) {
+    constexpr std::int64_t day = 86'400'000;
+    if (stamp % day != 0) return false;
+    const auto any_day = native_calendar::hours_on_any_day(calendar, memo);
+    const auto date = native_calendar::session_day_ordinal(any_day.calendar, stamp, any_day.memo);
+    return date && *date < stamp / day && native_calendar::in_session(any_day.calendar, stamp, any_day.memo);
+}
+
 // Whether no bar is due at the label `missing`, behind the bar at `previous` and before the one at
 // `next`. A bar of a day can be stamped beside its opening, as at midnight. On hours with a night that
 // midnight lies in the trading of the next day, before a weekend in that of the Monday: there the bar
 // that came is the one that is due.
 static bool none_due_at(std::int64_t missing, std::int64_t previous, std::int64_t next,
                         const native_calendar::SessionCalendar& calendar, const SymInfo& symbol,
-                        const native_calendar::Timeframe& tf, native_calendar::SessionDayMemo& memo) {
-    if (native_calendar::closed_until(calendar, symbol, missing, previous, next, memo)) return true;
+                        const native_calendar::Timeframe& tf, native_calendar::SessionDayMemo& memo,
+                        const SessionDates* trading_days) {
+    // In the evening before, such a stamp carries only a date. It stands for the session of that date, and a
+    // Saturday has none.
+    if (tf.unit() == native_calendar::TimeframeUnit::Day && tf.count() == 1
+        && in_the_evening_before(missing, calendar, memo)) {
+        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+        const auto session_of = [&](std::int64_t stamp) {
+            return internal::TradingPeriod::labelled(stamp, CalendarPeriod::DAY, calendar.timezone(),
+                                                     calendar.literal());
+        };
+        missing = session_of(missing);
+        next = session_of(next);
+    }
+    if (native_calendar::closed_until(calendar, symbol, missing, previous, next, memo)
+        || native_calendar::left_out_until(calendar, tf, trading_days, missing, memo)) return true;
     if (tf.is_fixed()) return false;
     const auto due = native_calendar::labelled_period(calendar, tf, missing, memo);
     const auto came = native_calendar::labelled_period(calendar, tf, next, memo);
@@ -14348,12 +14400,13 @@ bool NativeExecutionConsumer::admit_stream_label(
     const bool tolerant_realtime = legacy_tolerant_slot_labels();
     // Both looks for a missing bar begin here.
     const auto quiet = quiet_until();
+    const auto* const days = listed_days(engine.daily_stamp_calendar_);
     // The calendar says where the next bar opens, for every period and count.
     // A raw partition does not retain it, so ask from the accepted label. A week or a
     // month knows the dates that the calendar leaves out.
     if (last_accepted_input_ && (native_calendar::follows_without_gap(
             calendar_, engine.syminfo_, input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_,
-            quiet)
+            quiet, days)
             || (native_calendar::weeks_or_months(script_tf_) && native_calendar::follows_beside_left_out(
                 calendar_, engine.syminfo_, input_tf_, early_days_, active_bar_views_.trading_days,
                 *last_accepted_input_, bar.timestamp, calendar_memo_, quiet)))) {
@@ -14370,7 +14423,7 @@ bool NativeExecutionConsumer::admit_stream_label(
             processing_input_ = false;
             present_refusal(engine, native_calendar::gap_text("native confirmed bar timestamp is out of order "
                 "or off the input grid", calendar_, input_tf_, native_calendar::missing_bar(calendar_,
-                    engine.syminfo_, input_tf_, before, bar.timestamp, calendar_memo_, quiet), calendar_memo_)
+                    engine.syminfo_, input_tf_, before, bar.timestamp, calendar_memo_, quiet, days), calendar_memo_)
                 .c_str(), RunFailureCode::stream_input_rejected);
             return false;
         }
@@ -14415,7 +14468,7 @@ bool NativeExecutionConsumer::admit_stream_label(
         }
         for (std::int64_t missing = expected; missing < bar.timestamp;) {
             if (missing >= quiet && !none_due_at(missing, previous, bar.timestamp, calendar_, engine.syminfo_,
-                                                 input_tf_, calendar_memo_)) {
+                                                 input_tf_, calendar_memo_, days)) {
                 processing_input_ = false;
                 present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_,
                     input_tf_, missing, calendar_memo_).c_str(), RunFailureCode::stream_input_rejected);
@@ -14436,6 +14489,7 @@ bool NativeExecutionConsumer::admit_stream_label(
 bool NativeExecutionConsumer::admit_stream_interval(
         NativeStrategyHost& engine, const Bar& bar, std::optional<std::int64_t> calendar_successor) {
     const auto quiet = quiet_until();
+    const auto* const days = listed_days(engine.daily_stamp_calendar_);
     int64_t expected_label = calendar_successor.value_or(
         last_accepted_input_->next_input_open_ms);
     if (expected_label <= last_accepted_input_->open_ms) {
@@ -14467,7 +14521,7 @@ bool NativeExecutionConsumer::admit_stream_interval(
         while (expected_label < bar.timestamp
                && (expected_label < quiet
                    || none_due_at(expected_label, last_accepted_input_->open_ms, bar.timestamp, calendar_,
-                                  engine.syminfo_, input_tf_, calendar_memo_))) {
+                                  engine.syminfo_, input_tf_, calendar_memo_, days))) {
             if (expected_label > std::numeric_limits<int64_t>::max() - step) {
                 processing_input_ = false;
                 present_refusal(engine, "native confirmed bar timestamp overflows",
@@ -14478,10 +14532,10 @@ bool NativeExecutionConsumer::admit_stream_interval(
         }
     }
     expected_label = native_calendar::next_open_with_bars(calendar_, engine.syminfo_, input_tf_,
-        expected_label, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
+        expected_label, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet, days);
     if (bar.timestamp != expected_label) {
         const auto missing = native_calendar::missing_bar(calendar_, engine.syminfo_, input_tf_,
-            last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet);
+            last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet, days);
         const bool print = !missing && native_calendar::trading_ends_at(
             calendar_, engine.syminfo_, bar.timestamp, calendar_memo_);
         if (print && spec_ptr()->closing_prints) return true;
@@ -16781,8 +16835,10 @@ bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const 
             const auto& symbol = engine.syminfo_;
             const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
             dated = bar;
-            dated->timestamp = internal::TradingPeriod::row_opening(bar.timestamp, dated_unit_, symbol.timezone,
-                                                                    symbol.session);
+            dated->timestamp = internal::dated_opening(bar.timestamp, dated_unit_, symbol.timezone, symbol.session,
+                                                       active_bar_views_.trading_days,
+                                                       row_stamps_.value_or(internal::RowStamps::plain),
+                                                       native_calendar::counts_days(script_tf_));
             // The rows keep their order, as over history: no day opens before the one ahead of it is over.
             if (last_accepted_input_ && dated->timestamp < last_accepted_input_->last_traded_close_ms)
                 dated->timestamp = bar.timestamp;
@@ -20123,7 +20179,7 @@ void NativeExecutionConsumer::publish_closed_rows(NativeStrategyHost& engine,
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "trade publication is outside the final resident prefix");
     for (std::size_t index = written; index < global_end; ++index)
-        write_streamed_trade(engine, index, internal::report_trade_row(engine.trades_.numeric_at(index)));
+        write_streamed_trade(engine, index, internal::report_trade_row(engine.trades_.shown_at(index)));
 }
 
 void NativeExecutionConsumer::seal_closed_rows(NativeStrategyHost& engine, std::size_t global_end) {
@@ -20151,7 +20207,7 @@ void NativeExecutionConsumer::seal_closed_rows(NativeStrategyHost& engine, std::
                               closed_trade_prefix_.pnl, engine.arithmetic()};
     for (std::size_t index = base; index < global_end; ++index) {
         const Trade row = engine.trades_.numeric_at(index);
-        const auto record = internal::report_trade_row(row);
+        const auto record = internal::report_trade_row(engine.trades_.shown(row));
         closed_trade_report_->all.fold(record);
         closed_trade_report_->longs.fold(record);
         closed_trade_report_->shorts.fold(record);
@@ -20194,7 +20250,7 @@ void NativeExecutionConsumer::finish_streamed_trade_metrics(
         shorts.fold(row);
     };
     for (auto i = engine.trades_.base(); i < engine.trades_.size(); ++i)
-        fold(internal::report_trade_row(engine.trades_.numeric_at(i)));
+        fold(internal::report_trade_row(engine.trades_.shown_at(i)));
     if (open_rows != nullptr || engine.report_mode_ == ReportMode::FULL) {
         // FULL folds exactly the presented rows; a selected capture may
         // deliberately publish none of them even when lots are open.
@@ -20254,7 +20310,7 @@ pf_report_sink_summary_v1 NativeExecutionConsumer::finish_report_sink_summary(
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
             "report summary count differs from the sealed trade base");
     for (auto i = engine.trades_.base(); i < engine.trades_.size(); ++i)
-        summary.fold(internal::report_trade_row(engine.trades_.numeric_at(i)));
+        summary.fold(internal::report_trade_row(engine.trades_.shown_at(i)));
     internal::ReportTradeRows::visit(open_rows, count, trade_window,
         [&](const TradeC& row) { summary.fold(row, engine.range_end_trades_.counted()); });
     if (!summary.has_trade)
