@@ -265,7 +265,10 @@ follows the same rule as every other chart: bars of the closed market are refuse
   night apart from the day that name their days, such as
   `1900-0745,0830-1320:23456`, put Monday's night on Friday's evening. If the
   market trades it on Sunday's evening, leave the day numbers out: otherwise a
-  run on bars of minutes stops at the first bar behind the weekend. A
+  run on bars of minutes stops at the first bar behind the weekend. Write corn,
+  wheat and soybeans as `1900-0745U0830-1320`. `U` counts the bars on from the
+  night's opening: those of an hour open at 7:00, 8:00 and 9:00, while behind a
+  comma the day begins with a bar of its own at 8:30. A
   bar of days, weeks or months carries the opening of its first day with trading
   by session and lists. A feed can also stamp every bar of weeks or months with
   another time, such as midnight: the bar is then the one of the first trading

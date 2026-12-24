@@ -459,8 +459,9 @@ how to hand finer bars in), all strings, and `sec_id` (integer).
 
 `currency_conversion_rate_unavailable` also warns when a `request.currency_rate`
 call using `ignore_invalid_currency` returns `na` because it could not read a
-rate, and when a request with `currency =` gives `na` for a bar that opened
-before the first rate of its pair. A run reports this once, for the first such request. The 1.14.0
+rate. It warns, too, when that call inside `request.security()`, or a request with
+`currency =`, gives `na` for a bar that opened before the first rate of its pair.
+A run reports this once, for the first such request. The 1.14.0
 `strategy_convert_identity_or_warn` helper uses the same
 code once per generated `strategy.convert_to_account` or
 `strategy.convert_to_symbol` call site when no rate is available: it returns
@@ -718,8 +719,9 @@ next one. `args` holds `timeframe` (string), that of the feed, as well then.
 bars (#strategy_set_native_security_feed) are stamped where a session closes, beside a run of
 bars whose prices don't tell whether they end there. Beside shorter ones fewer than five of them
 have such bars at both places then, or no other bar has their closes nor their opening prices; of
-five weeks or months or fewer one is enough. Beside days, weeks or months, where the highs and the
-lows can tell it of weeks and months, too, both readings of the stamps hold them. The run reads
+five weeks or months or fewer one is enough. Beside days, weeks or months it comes for weeks and
+months alone, where the highs and the lows can tell it, too: both readings of the stamps hold them
+then. The run reads
 each as the bar that opens next (@ref mtf). If they end there, stamp them at their opening. `args`
 holds `hint` (string), what became of them and what to do; `session` (string), the hours that the
 run used; and `timeframe` (string), that of the first such bars.

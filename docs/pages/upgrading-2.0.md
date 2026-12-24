@@ -489,7 +489,7 @@ Behind a limit for the risk, a close that names several lots gets its units back
 
 | You wrote | Write now | Why |
 |---|---|---|
-| A C++ file that converter 1.16.0 wrote | Convert the Pine script anew | The old file still compiles, unless it calls `math.random`, but it keeps what that converter got wrong: its closes have no numbers of their own, a `strategy.risk` limit with a fixed value does not hold from the first bar, and most of the strategy's figures read 0 in their history. |
+| A C++ file that converter 1.16.0 wrote | Convert the Pine script anew | The old file still compiles, unless it calls `math.random`, but it keeps what that converter got wrong: its closes show other numbers than TradingView's, a `strategy.risk` limit with a fixed value does not hold from the first bar, and most of the strategy's figures read 0 in their history. |
 | A comparison of the text of a refusal | A comparison of its code | The text can say more than in 1.16.0. The codes are the same, but for a few that the change log names. |
 | A versioned namespace for the strategy host or run settings | Names without the version, such as `NativeStrategyHost` or `NativeRunSpec` | The inner names change with a version. Rebuild and relink all C++ objects. |
 | An old module or live layout | `PF_ABI_VERSION` and `PF_STREAM_ENGINE_LAYOUT_VERSION` from the release headers | Rebuild the library before loading it. |

@@ -234,7 +234,8 @@ with the hours `1700-1700` begins at 17:00, for `time("D")`, `time_tradingday`,
 
 Hours with a night in front of the day, such as `1900-0745,0830-1320:23456`, put the
 night of a Monday on Friday's evening. So write the hours as TradingView has them for the
-symbol, not as the exchange prints them: without the break, `1900-1320:23456` puts that night
+symbol, not as the exchange prints them: `1900-0745U0830-1320` for corn, wheat and soybeans,
+whose bars count on from the night into the day. Without the break, `1900-1320:23456` puts that night
 on Sunday's evening. If a market with such a break trades it on Sunday's evening
 instead, the bars show it: those shorter than a day by where they lie, the exchange's own
 daily bars by their stamps. The list of all trading days (`symbol_calendar_days`) says it,

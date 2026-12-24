@@ -1188,14 +1188,14 @@ with the row count. Allow for temporary transfer blocks, mapped pages
 touched by readers and the operating system's file cache separately.
 
 On the default sink route, the engine releases the resident vector and installs
-a scratch writer (`equity_curve_` src/engine_report.cpp:2005-2008), keeping an editable
+a scratch writer (`equity_curve_` src/engine_report.cpp:2006-2009), keeping an editable
 tail for reporting (`fill_report_sink_metrics_section`
-src/engine_report.cpp:2299-2317).
+src/engine_report.cpp:2300-2318).
 The writer batches **2,730 points of 24 B**, within a **64 KiB** window
 (`kScratchWindowPoints` src/report_scratch.hpp:20-22;
 `ScratchCurveWriter::State` src/report_scratch.cpp:158-166).
 Metrics re-read scratch through 24-byte point-cache lines plus one fixed 65,520-byte block workspace, included in `cache_control_bytes()`
-(`compute_report_sink_metrics` src/engine_report.cpp:2274-2297;
+(`compute_report_sink_metrics` src/engine_report.cpp:2275-2298;
 `ScratchCurveWindow::State` src/report_scratch.cpp:276-349); backing misses adjacent to the previous lookup fill aligned blocks of up to 2,730 points; other backing misses and bypasses read one point.
 This bounds resident equity-report buffers; the scratch backing and output
 still grow with the run. The replay needs no descriptor of its own in a jailed run (the arena's inherited descriptor serves it) and exactly one transient anonymous file otherwise; a run leaves the process's descriptor count as it found it.
@@ -1231,7 +1231,7 @@ incomplete and the writer tries to truncate the file to its last data record
 
 The default **unjailed** `run_json` route, with a sink-capable module,
 installs a temporary path sink (`_new_report_sink`
-docker/run_json.py:5712; `_ReportSink` docker/run_json.py:6430).
+docker/run_json.py:5713; `_ReportSink` docker/run_json.py:6431).
 The full equity curve is **not resident**: with disk scratch and no arena
 attached, its resident equity-curve buffers are **O(1) in bars**.
 Binary curve scratch on **disk** still costs **24 B per script bar**
@@ -1239,16 +1239,16 @@ Binary curve scratch on **disk** still costs **24 B per script bar**
 **6 MiB at 262,144 bars** and **48 MiB at 2,097,152 bars**, calculated payload
 sizes excluding other scratch and output.
 The sink's `E` output and the default route's JSON artifact also grow with
-the bar count: `_build_sink_report` docker/run_json.py:8103 supplies lazy
-record arrays, and `_prepare_stream_report` docker/run_json.py:7885
+the bar count: `_build_sink_report` docker/run_json.py:8104 supplies lazy
+record arrays, and `_prepare_stream_report` docker/run_json.py:7886
 serializes them to a temporary artifact. The final artifact's aligned I/O
-window is fixed at **1 MiB** (`report_window` docker/run_json.py:7457;
-`_json_temporary` docker/run_json.py:7889-7890).
+window is fixed at **1 MiB** (`report_window` docker/run_json.py:7458;
+`_json_temporary` docker/run_json.py:7890-7891).
 Columns and spools select **1 MiB** or **64 KiB** windows from the per-run
 budget below; the sink reader keeps its **64 KiB** window
-(`_BoundedJSONFile.window` docker/run_json.py:7163;
-`_UncachedSinkFile` docker/run_json.py:7372-7374;
-`_JSONColumn` docker/run_json.py:7484).
+(`_BoundedJSONFile.window` docker/run_json.py:7164;
+`_UncachedSinkFile` docker/run_json.py:7373-7375;
+`_JSONColumn` docker/run_json.py:7485).
 Lazy serialization bounds buffers, not output bytes.
 Python artifact windows share the per-run default budget
 `_ARTIFACT_WINDOW_BUDGET_BYTES = 6 * 1024 * 1024` (**6 MiB**).
@@ -1280,10 +1280,10 @@ Whenever a scratch arena is attached (a **jailed run with `--report-sink-fd`**
 always, and any other run that inherits one), curve scratch instead consumes
 the **RAM-backed arena**, so those same **24 B per script bar are memory**.
 The fd setter attaches the arena (`attach_from_environment`
-src/engine_report.cpp:1866), and `ScratchFile::open`
+src/engine_report.cpp:1867), and `ScratchFile::open`
 include/pineforge/detail/scratch_file.hpp:749-758 selects it.
 Linux jailed admission requires sealed memfd backing
-(`strategy_require_report_scratch_arena_v1` src/c_abi.cpp:1676).
+(`strategy_require_report_scratch_arena_v1` src/c_abi.cpp:1677).
 The hosting wrapper supplies `PF_SCRATCH_ARENA_BYTES`
 src/scratch_arena.cpp:412-413.
 The engine never resizes that backing (the sizing comment above `ScratchArena`
@@ -1299,7 +1299,7 @@ There is no RAM fallback (the comment on `ScratchFile`
 include/pineforge/detail/scratch_file.hpp:512-518).
 
 A **jailed run without `--report-sink-fd` has no sink at all**:
-`_new_report_sink` docker/run_json.py:5712 returns `None`, so it retains
+`_new_report_sink` docker/run_json.py:5713 returns `None`, so it retains
 the native curve and owning FULL report copy described above. It does not keep
 the report text. It serializes the document once without keeping the text, so
 that everything that can still refuse the run does so before the first byte.
@@ -1327,9 +1327,9 @@ stamp, every mode (the default stream included, and a run without JSONL
 output) holds the scalar members of the cumulative JSON document and the rows
 of the newest input. Rows that a later input can no longer change are
 serialized once and appended to anonymous files beside the ledger
-(`SpooledReportArray` runner/report_spool.hpp:299), and a `--report-jsonl` line
+(`SpooledReportArray` runner/report_spool.hpp:304), and a `--report-jsonl` line
 is written to stdout from those files (`write_cumulative_line`
-runner/main.cpp:1435) instead of being rebuilt from a retained document. The
+runner/main.cpp:1436) instead of being rebuilt from a retained document. The
 first report carries every trade the warm-up closed, every point of the equity
 curve and every state hash a module recorded: these rows go to those files one
 at a time (`begin` runner/report.hpp:347), and the ledger compares, hashes and
@@ -1456,11 +1456,11 @@ bytes.
 
 The sink-off jailed route serializes the report twice: first without keeping the
 text, so a serialization error publishes no partial report
-(`_prepare_report_json`, `docker/run_json.py:7976`), then straight to stdout in
+(`_prepare_report_json`, `docker/run_json.py:7977`), then straight to stdout in
 pieces of at most 1 MiB (`_write_report`, `docker/run_json.py:4403`). The text
 takes no memory that grows with the output. The run's state and arrays stay until
 the last byte is out. Passing `--report-sink-fd` selects the fd sink before the
-jailed no-sink fallback (`_new_report_sink`, `docker/run_json.py:5712`); stdout
+jailed no-sink fallback (`_new_report_sink`, `docker/run_json.py:5713`); stdout
 then buffers only the bounded summary.
 
 ## The report-sink descriptor: what a caller passes and what it gets {#memory_sink_fd}
@@ -1470,7 +1470,7 @@ report from an inherited descriptor instead of a file. It states what the engine
 statement the tree does not settle says so.
 
 **Which image has it.** The environment variable `PINEFORGE_REPORT_SINK_FD` is read by the release
-entrypoint only from engine 1.8.0 on (`docker/entrypoint.sh:1023`).
+entrypoint only from engine 1.8.0 on (`docker/entrypoint.sh:1042`).
 On a 1.7.0 image the entrypoint forwards no sink descriptor (the v1.7.0 `docker/entrypoint.sh` has no
 such line): the variable is ignored without an error and the run produces its report as it does without
 the variable. The flag
@@ -1486,14 +1486,14 @@ report-sink key, so it is not a probe.
 
 The historical grep counts above do not identify newer builds: the build manifest also
 mentions the variable (`docker/entrypoint.sh:267`). On those builds, check that the
-entrypoint actually passes `--report-sink-fd` (`docker/entrypoint.sh:1023`), or compare
+entrypoint actually passes `--report-sink-fd` (`docker/entrypoint.sh:1042`), or compare
 the installed file with the release checksum.
 
 **What the caller passes.** A descriptor number N, open for writing in the process that executes the
 entrypoint: a FIFO or an `AF_UNIX` stream socket. N is from 3 through `INT_MAX` and is not 5. A request
 that breaks any rule below fails at argument validation, before any bar is read, as one failure line on
 stdout with code `run_request_invalid` and exit status 2 (`_validate_sink_options` at
-`docker/run_json.py:5651`):
+`docker/run_json.py:5652`):
 
 | Refused | Why |
 | --- | --- |
@@ -1520,7 +1520,7 @@ number: in particular 6 is not reserved. A host that gives 6 to its own sink and
 it.
 
 **Route.** The descriptor sink is chosen before the jailed check, so a jailed run that is given the
-descriptor uses it (`_new_report_sink` at `docker/run_json.py:5712-5734`). A strategy library without the five descriptor-sink
+descriptor uses it (`_new_report_sink` at `docker/run_json.py:5713-5735`). A strategy library without the five descriptor-sink
 symbols fails with the typed `symbol_missing` reason (same lines).
 
 **What is written to the descriptor.** The `pf-report-sink/v1` stream described in [Report
@@ -1530,7 +1530,7 @@ the `O`, `V`, `K`, `X` and `H` records, then one trailer line
 `{"trailer":"pf-report-sink","version":1,"counts":{...},"sha256":"..."}`. The sha256 covers the header
 and every data line with its LF, not the trailer. The writer and the header are byte-identical in v1.7.0
 and at main. `run_json.py` closes the descriptor after the run through the `close` method of `_InheritedSinkFd`
-(`docker/run_json.py:5778-5792`), so a reader sees EOF.
+(`docker/run_json.py:5779-5793`), so a reader sees EOF.
 
 **What stdout carries.** Only the bounded summary document: about 9 KB in the measured runs (9,274 bytes
 at 2 M bars), with no trade or equity array. Do not use it to verify the stream: the stdout summary of a
@@ -1538,8 +1538,8 @@ measured jailed descriptor run carried no sha256 of the stream, so a caller has 
 the trailer against.
 
 The process entry reserves the caller's original stdout as a private report descriptor before argument parsing or
-strategy loading (`_ReportOutput` at `docker/run_json.py:8460`; `_host_main` at
-`docker/run_json.py:8665`). It redirects native fd 1 to fd 2, and writes the summary and every typed
+strategy loading (`_ReportOutput` at `docker/run_json.py:8461`; `_host_main` at
+`docker/run_json.py:8666`). It redirects native fd 1 to fd 2, and writes the summary and every typed
 failure through the saved descriptor. The native stream N stays on the descriptor supplied by the caller.
 Isolation holds only when the harness keeps stdout and stderr separate. If they name the same file
 (for example, with `2>&1`), the host writes one stderr line,
@@ -1547,15 +1547,15 @@ Isolation holds only when the harness keeps stdout and stderr separate. If they 
 publication through the saved descriptor.
 The host refuses a report descriptor that shares a number or open file with N, the phase descriptor, or
 arena fd 5, using `run_request_invalid` (`_validate_report_fd_separation` at
-`docker/run_json.py:8627`). The library can write the saved descriptor because it runs in this process.
+`docker/run_json.py:8628`). The library can write the saved descriptor because it runs in this process.
 The descriptor is non-inheritable, so exec'd children do not get it. Code that deliberately writes
 through that file description can still affect the report. This transport arrangement isolates
 ordinary native fd 1 output when the streams stay separate; it is not a security boundary.
 
 Imported library calls write reports and failures to the current Python stdout without reserving or
-redirecting descriptors (`_report_output` at `docker/run_json.py:8582`). Each call to the library entry
+redirecting descriptors (`_report_output` at `docker/run_json.py:8583`). Each call to the library entry
 gets its own publication guard, so repeated runs remain independent (`_LibraryReportRun` at
-`docker/run_json.py:8439`).
+`docker/run_json.py:8440`).
 
 **When the report is complete.** The verified trailer is the completion marker, and EOF alone is not.
 Read every record as provisional until the trailer's counts and sha256 equal what the reader counted and
@@ -1589,9 +1589,9 @@ from the closed list of the catalog (`report_sink_failed` at `docker/run_failure
 `arena_bytes`, `claimed_bytes`, `store` and `needed_bytes_lower_bound`, `sink_exhausted` carries
 `sink_bytes` and `cap_bytes`, and every other reason carries `reason` alone, a closed reader included.
 A write error while `run_json.py` prepares the report in scratch is raised as `RunFailure` with
-`scratch_io` (`docker/run_json.py:7901-7902`); it is not a write to the descriptor. `sink_peer_closed` is also raised when the descriptor setup itself
+`scratch_io` (`docker/run_json.py:7902-7903`); it is not a write to the descriptor. `sink_peer_closed` is also raised when the descriptor setup itself
 finds a closed peer (`EPIPE`, `ECONNRESET` or `ENOTCONN`, with the message "report sink fd setup
-failed"; `RunFailure` at `docker/run_json.py:5820-5823`). The descriptor then holds records without a
+failed"; `RunFailure` at `docker/run_json.py:5821-5824`). The descriptor then holds records without a
 verified trailer, and a caller treats it as absent. The engine writer loops a short write to completion,
 retries `EINTR` and fails on a zero-byte write with `EIO`. On a nonblocking descriptor it waits with
 `poll` on `EAGAIN`, and a closed peer shows as `POLLERR` or `POLLHUP` (`wait_writable` at
@@ -1625,12 +1625,12 @@ to EOF got exit status 0 and a complete verified trailer.
 | `PF_SCRATCH_WINDOW_BYTES` | environment | 32 MiB | Total cap on the arena bytes mapped at one time, rounded down to whole pages. Mapped pages count toward the resident size while mapped |
 | `pf_scratch_tables_v1` through `strategy_set_scratch_tables_v1` | descriptor of eleven maxima | disk tables; with `bounded_memory`, the policy values of [Scratch tables](@ref scratch_tables) | Sizes the fixed slab. A run uses `R` only. The other ten maxima belong to tables that are removed: leave them at zero. Exceeding `R` fails the run with `scratch_capacity_exceeded` |
 | `strategy_set_scratch_live_order_ids_limit_v1` | active IDs, `uint64_t` | 0 (no separate limit) | Optional maximum on live cohort IDs in bounded scratch. The jailed runner accepts `--limit-live-order-ids` (`docker/run_json.py:5092`). The limit does not resize the slab |
-| `--limit-ta-lookback N` or `PINEFORGE_LIMIT_TA_LOOKBACK` | maximum bars back for series-length TA; captured at strategy creation (`pf_ta_lookback_limit_set_checked`, `include/pineforge/pineforge.h:2650`) | unlimited | History grows with observations. A positive N allows a window of N + 1; a longer request fails with `pine_runtime_limit`. The flag overrides the environment, including when set to zero for unlimited history (`add_argument` at `docker/run_json.py:9583-9588`). This bounds the lookback, not process memory |
+| `--limit-ta-lookback N` or `PINEFORGE_LIMIT_TA_LOOKBACK` | maximum bars back for series-length TA; captured at strategy creation (`pf_ta_lookback_limit_set_checked`, `include/pineforge/pineforge.h:2652`) | unlimited | History grows with observations. A positive N allows a window of N + 1; a longer request fails with `pine_runtime_limit`. The flag overrides the environment, including when set to zero for unlimited history (`add_argument` at `docker/run_json.py:9584-9589`). This bounds the lookback, not process memory |
 | `--limit-array-elements N`, `--limit-matrix-elements N`, `--limit-map-pairs N`, or their variables | flags of `pineforge-run`, `run_json.py` and `pineforge-live`, or environment (not for `pineforge-live`) | the ends that TradingView has | Where [each array, matrix and map of the script ends](#memory_script_ends) |
 | A report sink (`strategy_set_report_sink_v1`, `strategy_set_report_sink_fd_v1`) | setter | none | Streams the trades and the equity curve to the sink instead of keeping them in the report. See [Report schema](@ref report_schema) |
 | `--spill-dir DIR` | `docker/run_json.py` flag (`docker/run_json.py:5050`), available only when `run_json.py` is invoked directly: the release entrypoint forwards no command-line flags | the system temporary directory, then `/var/tmp` if disk backing is required | The writable directory for engine scratch and unlinked report temporaries when no arena is attached. The jailed profile refuses it |
 | `--profile jailed` or `PINEFORGE_RUN_JSON_PROFILE=jailed` | `docker/run_json.py` flag (`docker/run_json.py:5086`) or environment (`environment_profile` at `docker/run_json.py:4960`); the release entrypoint forwards the environment form only | `unjailed` | Selects the bounded-memory table backend and the inherited arena for the Python host. It is the scratch profile of the engine run, not a read-only container: the entrypoint itself still compiles in `${TMPDIR:-/tmp}`. Every executed success report carries `diagnostics.run_profile` (`"jailed"` or `"unjailed"`) and `diagnostics.scratch_arena_jailed` (true only when the jailed profile ran and the arena admission succeeded; `_add_scratch_arena_diagnostics` at `docker/run_json.py:5538-5543`); the marker records the checked profile and the admission, not an independent check of operating-system confinement |
-| `PINEFORGE_REPORT_SINK_FD` | environment, read by the release entrypoint (`PINEFORGE_REPORT_SINK_FD` at `docker/entrypoint.sh:1023`) | unset | When set, the entrypoint passes `--report-sink-fd <value>` to `run_json.py`, so the report records stream to that inherited descriptor. `run_json.py` validates the value: a descriptor number from 3 through `INT_MAX`, not 5, not combined with `--report-sink`, not in a benchmark run (`PINEFORGE_BENCH`), not in a validate-only run and not the same number as `--run-phase-fd` (`_validate_sink_options` at `docker/run_json.py:5651`); a refusal is a `run_request_invalid` failure with exit status 2. Unset, nothing changes |
+| `PINEFORGE_REPORT_SINK_FD` | environment, read by the release entrypoint (`PINEFORGE_REPORT_SINK_FD` at `docker/entrypoint.sh:1042`) | unset | When set, the entrypoint passes `--report-sink-fd <value>` to `run_json.py`, so the report records stream to that inherited descriptor. `run_json.py` validates the value: a descriptor number from 3 through `INT_MAX`, not 5, not combined with `--report-sink`, not in a benchmark run (`PINEFORGE_BENCH`), not in a validate-only run and not the same number as `--run-phase-fd` (`_validate_sink_options` at `docker/run_json.py:5652`); a refusal is a `run_request_invalid` failure with exit status 2. Unset, nothing changes |
 | `pf_cache_policy_v1` through `strategy_set_cache_policy_v1` | optional bytes per supported cache kind, per handle | [default budgets](#memory_defaults) | Omitted kinds use defaults; explicit zero bypasses caching. Nonzero ledger bytes must convert to 1–1,048,576 decoded entries; other kinds bypass below one line. A cold read uses backing. Settings freeze at run admission; an idle replacement affects the next run. A standalone C++ ledger also accepts an optional row budget through its constructor or `TradeLedger::set_cache_rows`, including zero to bypass. |
 | Calendar projection and recorded-tape pages | C++ overloads | 256 KiB per calendar column and per recorded tape | Selects optional resident payload and complete shared read-through-cache metadata, allocated lazily; zero, sub-page sizes and optional allocation failures read from the provider through bypass. Production projections up to one transfer page stay in memory; larger projections use the report-sink scratch directory or its default. Each active read has a separate fixed transfer page. Logical rows and raw-array ownership are unchanged; see [Feed projection readers](../feed-projections.md) |
 | Resident event and row limits of the command journal and order book | implementation constants | fixed constants (next section) | The optional cache policy does not resize these fixed workspaces or cap retained history. The journal's resident-event threshold and the book's resident-row limit remain fixed |
@@ -2569,10 +2569,10 @@ the JSON artifact of the default path route grow with the run too.
 **A Pine host** (`PineStrategyHost`) cannot select `STREAMED` or `SUMMARY_ONLY`.
 With a sink and the default report mode its equity buffers and ledger cache are
 bounded as in the table: the curve through the scratch writer
-(`ScratchCurveWriter` at `src/engine_report.cpp:2008`), selected by the host's
+(`ScratchCurveWriter` at `src/engine_report.cpp:2009`), selected by the host's
 report policy (`KernelRecordedAtHostMarks` at
-`src/source/pine_adapter.cpp:782`) and the install condition (`report_policy`
-at `src/engine_report.cpp:2002`), and the ledger through its fixed descriptor
+`src/source/pine_adapter.cpp:783`) and the install condition (`report_policy`
+at `src/engine_report.cpp:2003`), and the ledger through its fixed descriptor
 window and lazy read cache.
 
 **Time, not memory.** With `R` live and pending orders, a size or a late indexed

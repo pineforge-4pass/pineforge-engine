@@ -535,7 +535,7 @@ is absent. TradingView's cap is 15,000. A value
 of `0` selects unlimited. Older strategy libraries keep their built-in
 lookback policy and must be rebuilt to accept a supplied limit.
 A caller embedding a strategy library can use
-`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2650`)
+`pf_ta_lookback_limit_set_checked` (`include/pineforge/pineforge.h:2652`)
 before creating the strategy.
 
 The arrays, matrices and maps of a converted script end where TradingView's

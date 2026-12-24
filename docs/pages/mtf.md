@@ -252,7 +252,8 @@ With either stamp the week or the month opens by the usual hours, unless the
 run's bars show another first day, such as the night in front of a day off that nobody told, or a
 Saturday that trades. Where neither its stamps nor its prices tell it, a file that stamps each bar
 at its own close is read one session late: stamp its bars at their opening. The run warns of it then
-(`exchange_bars_stamped_at_a_close`). On hours without a close between two days, such as `1700-1700`
+(`exchange_bars_stamped_at_a_close`), of days only where its own bars are shorter than a day. On
+hours without a close between two days, such as `1700-1700`
 and `24x7`, the run leaves the days of such a file out. It shows days of its own bars then, at the
 right time, but not with the prices on file. On `24x7` no warning comes.
 
@@ -1155,8 +1156,9 @@ the file by the market's own hours and warns of it once (`days_cut_elsewhere`). 
 days, seven weeks or four months on file too few bars can be clear, and there it doesn't warn each
 time. If such a file isn't cut where the market's hours open, leave it out.
 
-A file of months, each stamped at the close of its first day, can show a month up to a month too
-early beside days that are cut elsewhere, mostly without a warning. Stamp each month at its opening.
+A file of months, each stamped at the close of its first day, can show a month's close weeks too
+early beside days that are cut elsewhere, mostly without a warning. Hand in days that begin where
+the hours open.
 
 On hours with a night apart from the day a midnight inside or beside the night can cut the file. If
 its openings and closes aren't those of the rows, the run may not see it, and a price can show too
@@ -1205,6 +1207,11 @@ with the day before then, so without lookahead a chart of days shows its close 4
 early. Beside `1700-1600` in Chicago and days cut there at 23:00 it is a month that begins in the
 middle of a week, and 17 hours. If the prices show it, the run warns (`days_cut_elsewhere`). Hand in
 days, weeks and months that begin where the hours open.
+
+On a chart of several days, weeks or months the exchange's own days can be cut like that, too, as at
+00:00 UTC beside `1700-1700`. The last of them in a chart bar goes on into the next one. So on nearly
+every bar a request for days shows a price from the first hours of the next chart bar, also without
+lookahead, and nothing warns. Hand in days that begin where the hours open.
 
 ## The script_tf / input_tf model
 

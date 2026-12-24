@@ -121,6 +121,7 @@ COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_verify_corpus_reading_rules.py', 'runs as the CTest row test_verify_corpus_reading_rules'),
     ('scripts/test_verify_corpus_same_bar.py', 'runs as the CTest row test_verify_corpus_same_bar'),
     ('scripts/test_verify_corpus_trail_profile.py', 'unnamed before this change'),
+    ('scripts/test_verify_corpus_units.py', 'runs as the CTest row test_verify_corpus_units'),
 )
 NON_LINUX_COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_build_prebuilt_bookworm.py', 'existing command row requires Linux'),

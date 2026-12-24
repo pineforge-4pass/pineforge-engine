@@ -546,9 +546,9 @@ byte-identical** to the spec. Conflicting values are a preflight refusal:
 spec fields.
 
 The rich `run(bars, n, input_tf, script_tf, inputs, syminfo, overrides, …)`
-overload (`native_host.hpp:2256-2268`) is **not** refused as a source mutation: it
+overload (`native_host.hpp:2287-2299`) is **not** refused as a source mutation: it
 reaches `NativeExecutionConsumer::run_rich`
-(`src/native_execution_consumer.hpp:433`), which admits the begin, checks the
+(`src/native_execution_consumer.hpp:524`), which admits the begin, checks the
 timeframe arguments against the spec, preflights and pumps the batch exactly
 like the plain overload. `inputs` / `syminfo` / `overrides` are carried only as
 `NativeBeginArgs` fields to `prepare_native_begin` — the overrides as the
@@ -733,7 +733,7 @@ pump's operation (`Input` or `Stream`) and ordinal 0; until then the run goes on
 with the configuration it wrote, fills and notifications included.
 
 Generated Pine code runs on this same consumer: `source::PineStrategyHost`
-derives from `NativeStrategyHost` (`pine_strategy_host.hpp:503`). Its `strategy_`
+derives from `NativeStrategyHost` (`pine_strategy_host.hpp:504`). Its `strategy_`
 calls trade on the same order machine. A C++ program built on `PineStrategyHost`
 can send native orders of its own beside them. Both stand in one queue, trade by
 the script's rules and move one position, and a native order can open a position
@@ -833,7 +833,7 @@ the `ordinal` of its `PF_NATIVE_EVENT_ACCEPTED` event. With one number in every
 order, for example 1, all orders of the run are one batch.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:11530`). A market order sent from it takes
+pass (`native_execution_consumer.cpp:11807`). A market order sent from it takes
 part in that pass. An order at a price has its first turn behind it, where the
 bar's way begins, at the same price. In a run fed by prints both take part in the
 pass of the print that opens the bar: a limit or a stop that the print has reached
@@ -841,7 +841,7 @@ trades there, and a close at a price comes behind all market orders of that prin
 With sub-bars it is the first sub-bar's open, also if the chart
 gives another one (see *Sub-bars* below). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11521-11522`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11798-11799`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -2652,13 +2652,13 @@ sets both, and the point holds the equity right after the bar's last fill.
 The per-bar **broker-state hash** is a row of that same report, so
 `KernelRecorded` records it too. It stays behind the recording switch it
 always had — `set_broker_state_hash_recording(true)`
-(`native_host.hpp:2550`; C: `strategy_set_broker_state_hash_recording`), off by
+(`native_host.hpp:2581`; C: `strategy_set_broker_state_hash_recording`), off by
 default, set while no run is active — because each row is a full
 `broker_state_hash()` over the lots and the closed rows (since v19 a row costs
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:12604-12632`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:12881-12909`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2792,7 +2792,7 @@ bare host's own rows get theirs: the margin model's liquidation books
 under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
-`closed_trade_close_cause(i)` (`native_host.hpp:2290`) is the C++ read and
+`closed_trade_close_cause(i)` (`native_host.hpp:2321`) is the C++ read and
 `strategy_closed_trade_close_cause` (`pineforge.h:1691`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
@@ -3869,7 +3869,7 @@ runs only". A stream refuses the feed beside them (`strategy_set_aux_security_fe
 
 A host that wants only the running aggregate — no series instance, no
 `gaps`/`lookahead` rule, nothing folded into the continuation identity —
-aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:727`) is
+aggregates the input itself. `TimeframeAggregator` (`timeframe.hpp:746`) is
 public and engine-free; feed it from `on_native_input`, which runs once per
 accepted confirmed input bar before that bar is aggregated or matched
 (`on_native_input` `native_host.hpp:818`). Include
@@ -3899,7 +3899,7 @@ over, so this recipe has no lookahead. In `on_native_bar_open` or in
 `on_native_applied`, `last_daily_` can already hold the close of the bar that is
 being walked. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one that the Pine scheduler walks its input span with
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20525-20568`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20827-20870`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -3915,13 +3915,13 @@ shows a comma that joins as `U`. For hours in which every comma starts a new
 grid, as in a script, give `native_calendar::as_written` as the last argument to
 any of the three.
 
-`set_native_security_feed` (`native_host.hpp:2174`) is the host ingress for
+`set_native_security_feed` (`native_host.hpp:2205`) is the host ingress for
 `authoritative_bars` installed before a run — see *Authoritative bars* above —
 and not a way to register a series: registration is
 `NativeRunSpec::subscriptions` or `declare_timeframe_subscriptions`. In-run the
 setter is a source mutation and **throws**, latching `Failed`
 (`UnsupportedSource`) through `guard_native_mutation`
-(`engine_aux_security.cpp:97`, `guard_native_mutation` `engine_consumer.cpp:196`).
+(`engine_aux_security.cpp:103`, `guard_native_mutation` `engine_consumer.cpp:197`).
 
 ## Batch OHLCV vs ticks vs quiet
 
@@ -4063,7 +4063,7 @@ These are existing refusals, not implied future features:
   `Canonical` labels
 - Source `calc_on_order_fills` enabled (the runner refuses it, declared or as an
   override, and the Pine host refuses a stream begin with it,
-  `pine_strategy_host.cpp:544-548`). This is a
+  `pine_strategy_host.cpp:614-618`). This is a
   **source-route** refusal, not a limit on the native hooks: `on_native_tick`
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EachPoint`
@@ -4639,10 +4639,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:2205-2242`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:2296-2348`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:2206-2243`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:2297-2349`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:2096-2137`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:2097-2138`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
@@ -5512,7 +5512,7 @@ Nor is there a build-level one. The two source sets are disjoint:
 `PINEFORGE_SOURCE_LAYER_SOURCES` (`CMakeLists.txt:93`) lists the
 `src/source/` units. Only
 `PINEFORGE_KERNEL_SOURCES` (`CMakeLists.txt:119`) goes into the archive that
-`add_library` (`CMakeLists.txt:198`) builds as
+`add_library` (`CMakeLists.txt:200`) builds as
 `pineforge_kernel`. `libpineforge.a` still carries both sets when
 `PINEFORGE_BUILD_SOURCE_LAYER` is ON, which is the default; the kernel archive
 exists either way. The installed-header closure is clean too, which the
