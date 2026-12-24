@@ -117,6 +117,7 @@ INPUT                  = groups.dox \
                          pages/index.md \
                          pages/getting-started.md \
                          pages/install.md \
+                         pages/mac-without-docker.md \
                          pages/integration-cmake.md \
                          pages/lifecycle.md \
                          pages/fill-model.md \

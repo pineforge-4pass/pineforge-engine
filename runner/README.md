@@ -14,10 +14,10 @@ same native strategy instance alive, and sends simulated fill actions to a
 broker-neutral webhook. Normalized-feed transport, aggregation, strategy
 execution, SQLite journaling, recovery and HTTP delivery run in C++.
 
-The commands on this page call the program `pineforge-live`. The [build](#build) puts it at
-`build-live/bin/pineforge-live`. The file after `--ledger` belongs to one deployment: the same
-run goes on with it, and a run with another strategy, warmup, symbol or setting is refused and
-needs a file of its own.
+The commands on this page call the program `pineforge-live`. The [ready programs](#ready-programs)
+have it in `bin`, and the [build](#build) puts it at `build-live/bin/pineforge-live`. The file
+after `--ledger` belongs to one deployment: the same run goes on with it, and a run with another
+strategy, warmup, symbol or setting is refused and needs a file of its own.
 
 Both hand-written C++ strategies and `pineforge-codegen-oss` output can expose
 the same strategy C ABI. The new additive native stream API is version 1;
@@ -855,7 +855,39 @@ This is a one-way runner upgrade: back up the ledger before upgrading; earlier
 runner versions cannot open the migrated database. Strategy/deployment identity
 and historical action payload bytes remain unchanged.
 
+## Ready programs
+
+From 2.0.0 a release carries this runner ready built for Linux on x86_64 and arm64,
+together with [`pineforge-feed`](https://github.com/pineforge-4pass/pineforge-data/tree/main/native/feed),
+which fetches an exchange's public prices and writes them in the [feed format](#feed-format).
+You need no compiler:
+
+```sh
+V=2.0.0           # the release you want
+P=linux-x86_64    # or linux-aarch64
+A=pineforge-live-v$V-$P
+curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/$A.tar.gz
+curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/$A.tar.gz.sha256
+sha256sum -c $A.tar.gz.sha256
+tar -xzf $A.tar.gz
+$A/bin/pineforge-live --help
+$A/bin/pineforge-feed --help
+```
+
+The `README.md` in the archive has the three commands that lead from the first price to
+the orders. Your strategy is compiled by [the ready image](../docker/README.md#two-phase-run).
+[Live prices with play money](#live-prices-with-play-money) explains such commands one by one:
+`build-feed/pineforge-feed` and `build-live/bin/pineforge-live` are these two programs there, and
+your own strategy stands in for the example.
+
+The programs need glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and later) and the
+certificates in `/etc/ssl/certs/ca-certificates.crt` (package `ca-certificates`); curl,
+OpenSSL and SQLite are inside. A strategy that the image compiled can need a system as new
+as the image, which is Debian 13. When a release lacks these files, its notes say so.
+
 ## Build
+
+To build the runner yourself instead of taking the [ready programs](#ready-programs):
 
 ```sh
 sudo apt-get update
