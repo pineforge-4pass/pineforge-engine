@@ -4478,6 +4478,7 @@ private:
     std::size_t position_ = 0;
     Flags last_{};
     bool several_ = false;  // a chart of several weeks or months
+    int seconds_ = 0;       // how long a bar of a chart within the day lasts, else 0
     // The dates with hours of their own and, on a chart of whole days, the days off and the list
     // of all trading days, null where the run has none. Every walk counts them alike, whichever
     // dates its caller has in force. A day off that trades is noted as the walk comes to it.

@@ -11,11 +11,13 @@
 #include <utility>
 #include <vector>
 
-// A chart of days gives a script each bar of a shorter request, and the run asks for each of them, or for each of its
-// rows, whether the request has the chart's own length. The last letters of the two timeframes say that it hasn't. So
-// days with twice as many minutes read no more timeframes from their texts, for a request that is written in the script
-// and for one that is made while it runs, on a chart made of the minutes and on one that has them beside it. Two texts
-// name one timeframe all the same if they differ only in how they write it, as "D" and "1D" do. The dates and the
+// A chart gives a script each bar of a request, and the run asks for each of them, or for each of its rows, whether the
+// request has the chart's own length. On a chart of days the last letters of the two timeframes say that a shorter
+// request hasn't, and on one of minutes the digits do. Where the run makes the chart's bars of five minutes itself, it
+// also asks at the end of each whether the minute at hand opens another one, and it knows their length from the start.
+// So days with twice as many minutes read no more timeframes from their texts, for a request that is written in the
+// script and for one that is made while it runs, on a chart made of the minutes and on one that has them beside it. Two
+// texts name one timeframe all the same if they differ only in how they write it, as "D" and "1D" do. The dates and the
 // prices are made up.
 
 namespace {
@@ -30,6 +32,7 @@ struct Way {
     const char* name;
     bool during, ahead;  // whether the request is made while the script runs, and whether it looks ahead
     bool beside;         // the chart's days were handed in with the minutes beside them, else the run makes them
+    const char* chart = "1D";  // of a chart that the run makes
 };
 
 struct Script final : source::PineStrategyHost {
@@ -90,7 +93,7 @@ Work play(int minutes, const char* hours, const Way& way) {
     const bool taken = !way.beside || script.set_aux_security_feed(rows.data(), count, "1");
     const auto before = Scope::timeframes_read_for_test;
     if (way.beside) script.run(days.data(), static_cast<int>(days.size()), "1D", "1D");
-    else script.run(rows.data(), count, "1", "1D");
+    else script.run(rows.data(), count, "1", way.chart);
     return {Scope::timeframes_read_for_test - before, script.shown,
             taken ? script.last_error() : "the minutes were refused"};
 }
@@ -124,7 +127,8 @@ int main() {
         {"D", "1D", true}, {"W", "1W", true}, {"M", "1M", true}, {"S", "1S", true}, {"60S", "1", true},
         {"15", "15", true}, {"3M", "3M", true}, {"", "", true},
         {"15", "1D", false}, {"1440", "1D", false}, {"30S", "D", false}, {"D", "W", false}, {"W", "1M", false},
-        {"2D", "1D", false}, {"90S", "1", false}, {"5", "15", false}, {"", "1D", false}, {"", "15", false},
+        {"2D", "1D", false}, {"90S", "1", false}, {"5", "15", false}, {"60", "240", false}, {"060", "60", false},
+        {"300S", "5", true}, {"", "1D", false}, {"", "15", false},
         {"x", "1D", false}, {"x", "15", false}, {"1d", "1D", false}, {"D1", "1D", false}, {"0D", "D", false}};
     bool ok = true;
     for (const Way& way : {Way{"written in the script", false, false, false},
@@ -132,7 +136,9 @@ int main() {
                            Way{"made while the script runs", true, false, false},
                            Way{"written in the script, the minutes beside the days", false, false, true},
                            Way{"written in the script, with lookahead, the minutes beside the days", false, true, true},
-                           Way{"made while the script runs, the minutes beside the days", true, false, true}})
+                           Way{"made while the script runs, the minutes beside the days", true, false, true},
+                           Way{"written in the script, a chart of five minutes", false, false, false, "5"},
+                           Way{"made while the script runs, a chart of five minutes", true, false, false, "5"}})
         ok &= reads_no_more(way);
     for (const auto& pair : pairs) ok &= names_one(pair.one, pair.other, pair.same);
     return ok ? 0 : 1;

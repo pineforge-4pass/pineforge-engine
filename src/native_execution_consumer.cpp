@@ -20856,7 +20856,9 @@ ScriptBucketCursor::ScriptBucketCursor(const NativeRunSpec& spec,
       session_(spec.session),
       aggregator_(script_tf_, input_tf_, timezone_, session_, native_calendar::as_written),
       source_(std::move(source)), first_ms_(first_ms), last_ms_(last_ms), after_(after),
-      several_(calendar_period_for(script_tf_) >= CalendarPeriod::WEEK && tf_multiplier(script_tf_) > 1) {
+      several_(calendar_period_for(script_tf_) >= CalendarPeriod::WEEK && tf_multiplier(script_tf_) > 1),
+      seconds_(calendar_period_for(script_tf_) == CalendarPeriod::NONE
+                   ? internal::tf_to_clock_seconds(script_tf_) : 0) {
     if (spec.restart_periods_each_year) aggregator_.set_week_count(internal::WeekCount::each_year);
     if (source_) aggregator_.set_native_period_source(source_);
     const auto input = native_calendar::parse_timeframe(input_tf_);
@@ -20917,8 +20919,10 @@ ScriptBucketCursor::Flags ScriptBucketCursor::next(const Bar& bar) {
     last_.boundary = complete
         && (several_ ? aggregate.bar.timestamp != aggregator_.current().timestamp
             : source_ ? aggregator_.period_changes(aggregate.bar.timestamp, bar.timestamp)
-                      : internal::timeframe_changes(aggregate.bar.timestamp, bar.timestamp,
-                                                    script_tf_, timezone_, session_))
+            : seconds_ > 0 ? internal::intraday_bucket_changes(aggregate.bar.timestamp, bar.timestamp,
+                                                               seconds_, timezone_, session_)
+                           : internal::timeframe_changes(aggregate.bar.timestamp, bar.timestamp,
+                                                         script_tf_, timezone_, session_))
             ? 1U : 0U;
     ++position_;
     return last_;
