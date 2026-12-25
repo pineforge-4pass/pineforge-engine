@@ -8,7 +8,7 @@ This directory contains the tools, scripts, and instructions to reproduce the hi
 
 ### Throughput Distribution (N=201)
 
-Below is the boxplot chart showing the distribution of backtest throughput across the 201 bench slots (the 100 public corpus probes and the maintainers' 101 closed scripts). The individual data points (jittered orange circles) correspond to the throughput of each compiled C++ strategy running on the 53,929-bar ETHUSDT 15m feed.
+Below is the boxplot chart showing the distribution of backtest throughput across the 201 bench slots (the 100 corpus probes and the maintainers' 101 closed scripts). The individual data points (jittered orange circles) correspond to the throughput of each compiled C++ strategy running on the 53,929-bar ETHUSDT 15m feed.
 
 ![PineForge Throughput Quartiles](throughput_quartiles.png)
 
@@ -24,7 +24,7 @@ Below is the boxplot chart showing the distribution of backtest throughput acros
 
 *Note: the metric is GBench's `<slug>/throughput/no_magnifier` hot loop. Each strategy's shared library is `dlopen`ed once, outside the timed region. Each of the 20 timed iterations runs `strategy_create`, applies the slot's `inputs.json` `strategy_overrides` pins, and runs `run_backtest` over the whole feed with the bar magnifier off; the table reports the mean.*
 
-*Last measured 2026-09-29 on a dedicated AWS c7a.8xlarge (AMD EPYC 9R14, 32 cores, SMT off) running Ubuntu 24.04, pinned to one core, with engine `main` `35db01c8`. This is the median of five quiet runs: the five run medians were 0.782, 0.786, 0.778, 0.779 and 0.777 M/s, and the table and chart come from the run with the median result (run 4). Every run started at a 1-minute load below 6 with no build or test process running; the loads are in [`../results/speed.md`](../results/speed.md). A public checkout only has the 100 public slots, whose median in the same run is 1.050 M/s. The five runs' Google Benchmark files and load traces are in [`../results/raw/2026-09-29-35db01c8/throughput/`](../results/raw/2026-09-29-35db01c8/throughput/); run 4 is byte-identical to `benchmark_results.json`.*
+*Last measured 2026-09-29 on a dedicated AWS c7a.8xlarge (AMD EPYC 9R14, 32 cores, SMT off) running Ubuntu 24.04, pinned to one core, with engine `main` `35db01c8`. This is the median of five quiet runs: the five run medians were 0.782, 0.786, 0.778, 0.779 and 0.777 M/s, and the table and chart come from the run with the median result (run 4). Every run started at a 1-minute load below 6 with no build or test process running; the loads are in [`../results/speed.md`](../results/speed.md). The median of the 100 corpus slots alone, in the same run, is 1.050 M/s. The five runs' Google Benchmark files and load traces are in [`../results/raw/2026-09-29-35db01c8/throughput/`](../results/raw/2026-09-29-35db01c8/throughput/); run 4 is byte-identical to `benchmark_results.json`.*
 
 *Earlier figures were measured on an Apple M4 Max and are not compared with these: 0.638 M/s on 2026-09-22 (engine `063e4460`), and 17.05 M/s on 2026-05-29 (100 strategies, a 41,307-bar feed). On this host, in one window, engine `35db01c8` takes 0.35× the time of `063e4460` per strategy at the median with the magnifier on, and the engine of the 2026-06-11 speed table runs the three probes both populations share 4–8× faster than `35db01c8` (see [`../results/speed.md`](../results/speed.md), Provenance).*
 
@@ -68,7 +68,7 @@ chmod +x reproduce.sh
 ```
 
 This script will:
-1. Recompile the backtest engine and every bench strategy in **Release mode**: the 100 public slots, plus the 101 closed slots when the maintainers' `benchmarks/assets-closed/` root is present.
+1. Recompile the backtest engine and every bench strategy in **Release mode**: the 100 corpus slots, plus the 101 closed slots when the maintainers' `benchmarks/assets-closed/` root is present.
 2. Run Google Benchmark suites across all strategies for dynamic throughput measurement, exporting results to `benchmark_results.json`.
 3. Compute the exact distribution quartiles (Min, Q1, Median, Q3, Max) and print them.
 4. Render the distribution boxplot chart to `throughput_quartiles.png`.

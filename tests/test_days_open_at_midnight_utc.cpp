@@ -31,8 +31,8 @@
 // of these days: one "whose history has none of" those Mondays "takes the first one that comes". The week inside which
 // the data begin has none ahead of it, so both runs open it where the hours do (docs/pages/timeframes.md).
 //
-// Another market does trade the night of a Monday on Friday's evening. Recorded on TradingView
-// (tests/fixtures/time_tradingday_tv): the day of Monday, 5 October 2026, opened on Friday, the 2nd, at 15:00. Weeks
+// Another market does trade the night of a Monday on Friday's evening, as on
+// TradingView, where the day of such a Monday opens on the Friday before, at 15:00. Weeks
 // and months open there, too, whether the daily bars are stamped at their openings or carry only their dates.
 //
 // The other way round a chart that trades around the clock shows such a day with lookahead from its opening on, and

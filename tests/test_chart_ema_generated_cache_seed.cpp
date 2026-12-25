@@ -8,7 +8,7 @@
 // prepare_script_run() that resets all three and calls precalculate() when the
 // engine allows it, and a per-bar statement that reads the vector while the
 // flag is set and computes otherwise. LiteralLengthStrategy below is that
-// shape, statement for statement as the public corpus's generated.cpp files
+// shape, statement for statement as the corpus's generated.cpp files
 // carry it. InputLengthStrategy is the same script with the length read from
 // an input: its member is rebuilt from the input on the first bar and its
 // per-bar statement always computes, so its cache is filled and never read.

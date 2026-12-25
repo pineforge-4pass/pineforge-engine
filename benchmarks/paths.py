@@ -2,7 +2,7 @@
 
 The fixtures lie in ``benchmarks/assets/``, a **private** git submodule
 (pineforge-benchmarks-assets, Apache-2.0) whose tree is ``data/`` (pinned OHLCV)
-and ``strategies/`` (the 100 public slots: ``.pine`` sources, ``tv_trades.csv``,
+and ``strategies/`` (the 100 corpus slots: ``.pine`` sources, ``tv_trades.csv``,
 engine trade lists, cloud-compiled Pyne, ``_indicators/``). The 101 closed slots
 are held-out private strategies, available to maintainers in
 ``benchmarks/assets-closed/`` (gitignored).
@@ -25,7 +25,7 @@ else:
 STRATEGIES = ASSETS / "strategies"
 DATA = ASSETS / "data"
 # Maintainer-local closed slots (held-out private strategies, never public); absent in
-# public checkouts, where STRATEGY_ROOTS is the public root alone.
+# other checkouts, where STRATEGY_ROOTS is the corpus root alone.
 CLOSED_STRATEGIES = BENCH / "assets-closed" / "strategies"
 STRATEGY_ROOTS = [STRATEGIES] + ([CLOSED_STRATEGIES] if CLOSED_STRATEGIES.is_dir() else [])
 
@@ -33,7 +33,7 @@ STRATEGY_ROOTS = [STRATEGIES] + ([CLOSED_STRATEGIES] if CLOSED_STRATEGIES.is_dir
 def public_name(slot_dir: Path) -> str:
     """The name a committed report prints for a slot.
 
-    A public slot keeps its directory name. A closed slot's directory name,
+    A corpus slot keeps its directory name. A closed slot's directory name,
     ``NNN-<author>-<title>``, carries the TradingView author's handle, so every
     report prints it as ``NNN-closed``: the slot number is the only key the
     public results need, and the closed root maps it back to its script.

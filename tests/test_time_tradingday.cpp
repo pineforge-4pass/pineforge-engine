@@ -162,7 +162,7 @@ static void test_empty_session_fallback() {
 
 // TradingView's time_tradingday on TAIFEX 15-minute bars (Asia/Taipei, UTC+8;
 // day session 08:45-13:45, night session 15:00-05:00), from
-// tests/fixtures/time_tradingday_tv/tv_trades.csv: each entry's Signal is
+// a list of trades there: each entry's Signal is
 // "R|<chart bar open>|<1440 open>|<1440 close>|<D open>|<time_tradingday>|<n>",
 // times in Asia/Taipei, and every time_tradingday is 08:00 Asia/Taipei, 00:00
 // UTC of a date. The night session belongs to the day it ends on, and a session

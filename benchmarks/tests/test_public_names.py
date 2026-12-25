@@ -71,10 +71,20 @@ class PublicName(unittest.TestCase):
                                               "replaces": "150-closed"})
         self.assertIn("author", json.dumps(full))  # the input is not mutated
 
+    def test_public_manifest_has_no_fact_of_a_list(self) -> None:
+        facts = dict.fromkeys(select_population.LIST_FACTS, "x")
+        slots = [{"slot": "001-probe", "source": "corpus", "bin": 1, **facts},
+                 {"slot": "101-author-title", "source": "closed", "bin": 2, **facts}]
+        self.assertEqual(select_population.public_manifest({"slots": slots})["slots"],
+                         [{"slot": "001-probe", "source": "corpus", "bin": 1},
+                          {"slot": "101-closed", "source": "closed", "bin": 2}])
+
 
 class CommittedResults(unittest.TestCase):
     def test_selection_names_closed_slots_by_number(self) -> None:
         selection = json.loads((RESULTS / "selection.json").read_text(encoding="utf-8"))
+        for s in selection["slots"]:
+            self.assertFalse(set(s) & set(select_population.LIST_FACTS), s["slot"])
         closed = [s for s in selection["slots"] if s["source"] == "closed"]
         self.assertTrue(closed)
         for s in closed:
@@ -114,9 +124,9 @@ class GateColumn(unittest.TestCase):
         extra = compare.verify_corpus.TradeDifference(
             "a trade that only ours has", ours=compare.verify_corpus.TradePair("long", 60, 10.0, 120, 12.0, 1.0, 2.0, 1))
         r = self.result(every_trade=compare.verify_corpus.TradeComparison(
-            tv_rows=871, equal_rows=871, differences=[extra]), coverage_ok=False, coverage=0.982)
+            tv_rows=12, equal_rows=12, differences=[extra]), coverage_ok=False, coverage=0.982)
         self.assertEqual(compare.failing_gates(r),
-                         "all 871 trades of TradingView's list are in ours, but 1 is only in ours; coverage 98.2%")
+                         "all 12 trades of TradingView's list are in ours, but 1 is only in ours; coverage 98.2%")
 
     def test_a_result_without_a_list_of_trades_has_no_comparison(self) -> None:
         r = compare.verify_corpus.analyze_strategy(Path("no-such-folder"))

@@ -14,7 +14,7 @@ outside TradingView's own list are left out, and a list that doesn't say which
 entry a trade belongs to is not marked down for that.
 
 Inputs per slot (every ``<NNN-slug>/`` under ``paths.STRATEGY_ROOTS``: the
-public assets and, when present, the maintainer-local closed root):
+corpus assets and, when present, the maintainer-local closed root):
 
     tv_trades.csv          TradingView ground truth
     pineforge_trades.csv   scripts/run_strategy.py output (run_all.sh)
@@ -313,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--strategies", type=Path,
-                    help="Grade the slot folders in this folder (default: the public ones, and the closed ones if present)")
+                    help="Grade the slot folders in this folder (default: the corpus ones, and the closed ones if present)")
     ap.add_argument("--strategy", help="Limit to one slot folder (e.g. 001-analyzer-anvil-percent-costs-01)")
     ap.add_argument("--quiet", action="store_true", help="Only print summary")
     ap.add_argument("--no-write", action="store_true",
