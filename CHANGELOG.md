@@ -37,6 +37,7 @@ over the surfaces the [public contract](docs/pages/public-contract.md) lists.
 - Changed: a strategy is graded `excellent` only if its list of trades is TradingView's list: every trade with the same side, the same bars, the same prices and the same size, none missing and none extra, and each profit to half a cent. Until now the prices and profits of nine trades in ten were enough. All 11,080 comparisons recorded for 2.0.0 are excellent by the new rule, too. `scripts/verify_corpus.py` says how many trades differ and names the first with both values, `--show-diffs N` the first N. The engine's trades are unchanged by this.
 - Changed: `scripts/verify_corpus.py` no longer reads `expected_tier` nor `validation_overrides.expect_tv_match` in a strategy's `inputs.json`. Until now a list that failed was `anomaly` or `engine_only` with them, and both counted as passed. The two words stay in the line of counts, as zeros.
 - Changed: an order that a script sends again at another price no longer moves the rows of all orders that wait behind it. A script that sends many orders anew on every bar, such as a grid that follows the price, takes less time. Results are unchanged.
+- Changed: a price that reaches many waiting limits at once takes less time. The work for each fill no longer grows with the number of limits that still wait there. Results are unchanged.
 
 ## 2.0.2 — 2026-12-25
 

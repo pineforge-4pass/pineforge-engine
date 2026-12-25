@@ -38591,6 +38591,31 @@
   },
   {
    "file": "src/order_machine.cpp",
+   "symbol": "rest",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "std :: size_t Machine :: trade_batches ( Round & round , Fills & fills , const AtTurn & receive , const Eligible & eligible , const std :: optional < std :: uint64_t > & traded ) #1",
+    "struct #3"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < Rank , detail :: Live < Rank > >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
+   "symbol": "rest",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "std :: size_t Machine :: trade_batches ( Round & round , Fills & fills , const AtTurn & receive , const Eligible & eligible , const std :: optional < std :: uint64_t > & traded ) #1",
+    "const auto join_crowd = [ & ] ( std :: size_t slot ) #1",
+    "slot = due_from ( slot + 1 , round . price ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rest . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/order_machine.cpp",
    "symbol": "met",
    "scope": [
     "namespace pineforge :: order_machine #1",
