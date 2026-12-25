@@ -253,7 +253,9 @@ struct source::PineStrategyHost::RequestedSession {
     explicit RequestedSession(const SymInfo& symbol)
         : calendar(native_calendar::parse_session(symbol.session, symbol.timezone,
                                                   native_calendar::as_written)) {
-        if (calendar) memo.own_hours(*calendar, symbol.session_corrections);
+        if (!calendar) return;
+        memo.own_hours(*calendar, symbol.session_corrections);
+        days_meet.meet = native_calendar::fills_the_day(*calendar);
     }
     void read_in(const std::string& tf) {
         if (frame.literal() == tf) return;
@@ -262,6 +264,7 @@ struct source::PineStrategyHost::RequestedSession {
         at.reset();
     }
     std::optional<native_calendar::SessionCalendar> calendar;
+    internal::DaysMeet days_meet;      // of these hours
     native_calendar::Timeframe frame;  // not valid in a run of one bar that names no timeframe
     int seconds = 0;
     native_calendar::SessionDayMemo memo;
@@ -988,6 +991,8 @@ void source::PineStrategyHost::on_native_run_begin() {
         // previous run's calendar before the first session flag is read.
         session_flag_calendar_ = native_calendar::parse_session(
             syminfo_.session, syminfo_.timezone, native_calendar::as_written);
+        chart_clock_.days_meet.emplace().meet
+            = session_flag_calendar_ && native_calendar::fills_the_day(*session_flag_calendar_);
         install_symbol_calendar_metadata();
         scheduler_.run_begin(*this);
     } catch (const checked_settings::LatchedSettingsFailure& error) {
@@ -9610,10 +9615,12 @@ internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days(boo
     const bool of_days = script_tf_seconds_ < 0 || script_tf_seconds_ >= kSecPerDay;
     if (foreign_context_)
         return {nullptr, foreign_context_->dates.get(), &dated_symbol(openings), openings, nullptr, &print_at, this,
-                nullptr, &PineScheduler::row_before, of_days};
+                nullptr, &PineScheduler::row_before, of_days, nullptr, &requested_session().days_meet};
     const bool daily = !native_security_feeds_.empty() && has_native_daily_feed();
+    auto& meet = chart_clock_.days_meet;  // empty until the run has read its hours
     return {daily ? &chart_day_partition_ : nullptr, &symbol_calendar_, &dated_symbol(openings), openings, nullptr,
-            &print_at, this, &stands_for, &PineScheduler::row_before, of_days, days_of_weeks()};
+            &print_at, this, &stands_for, &PineScheduler::row_before, of_days, days_of_weeks(),
+            meet ? &*meet : nullptr};
 }
 
 std::int64_t source::PineStrategyHost::stands_for(const void* host, std::int64_t stamp) {

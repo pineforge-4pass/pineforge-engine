@@ -2591,9 +2591,9 @@ protected:
         // (internal::ends_of_joined_days).
         std::shared_ptr<const SessionDates> late_ends;
         // Beside neither `own_periods` nor `cut_days`: single bars that go on over their end by the list of all trading
-        // days (internal::periods_over_listed), or without it those on both sides of a night alone. On a chart within
-        // the day else the days that share one by the list or by an entry (internal::periods_in_joined_days). Null for
-        // none.
+        // days (internal::periods_over_listed), or without it those on both sides of a night alone and those that open
+        // in the week or the month of the bar in front. On a chart within the day else the days that share one by the
+        // list or by an entry (internal::periods_in_joined_days). Null for none.
         std::shared_ptr<const SessionDates> over_listed;
         // The bar that holds `ms`, from its opening to its last price, if the hours and the list don't end it.
         const SessionDates::value_type* lasting(int64_t ms) const {
