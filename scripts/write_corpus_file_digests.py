@@ -14,8 +14,9 @@ import sys
 
 sys.dont_write_bytecode = True
 from validate_corpus_sha import (  # noqa: E402
-    FILE_DIGESTS, FILE_DIGEST_SCHEMA, _Parser, _git, _local_file, _mode_problem,
-    _normalized_file_path, _require_materialized, _sha256, _tracked_entries,
+    FEED, FILE_DIGESTS, FILE_DIGEST_SCHEMA, RUN_MANIFEST, _Parser, _git, _local_file,
+    _mode_problem, _normalized_file_path, _require_materialized, _sha256, _tracked_entries,
+    missing_feed,
 )
 
 
@@ -74,8 +75,15 @@ def write_file_digests(corpus: Path, output: Path | None = None) -> Path:
         outputs.add(name)
     _check_clean(root, outputs)
 
+    names = tracked - {FILE_DIGESTS}
+    # The run was made over the price file. The corpus can leave it out of Git; then the one that was
+    # fetched to its place is recorded.
+    if RUN_MANIFEST in tracked:
+        if problem := missing_feed(root, tracked):
+            raise ValueError(problem)
+        names.add(FEED)
     files = {}
-    for name in sorted(tracked - {FILE_DIGESTS}):
+    for name in sorted(names):
         path = root / name
         try:
             _local_file(root, path)
@@ -96,7 +104,7 @@ def write_file_digests(corpus: Path, output: Path | None = None) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = _Parser(description=__doc__)
     parser.add_argument("--corpus", required=True, type=Path, metavar="DIR",
-                        help="Clean corpus Git checkout with materialized Git-LFS files.")
+                        help="Clean corpus Git checkout with its price file in data/.")
     parser.add_argument("--output", type=Path, metavar="FILE",
                         help=f"Output file (default: DIR/{FILE_DIGESTS}).")
     try:
