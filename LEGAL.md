@@ -10,7 +10,7 @@ The PineForge **runtime** (C/C++ sources under `src/`, `include/`, `tests/`, `cm
 
 See [LICENSE](LICENSE) for the full Apache License 2.0 text.
 
-The `corpus/` and `benchmarks/assets/` git submodules are **private** companion repositories, also under **Apache-2.0** for the PineForge-authored material they contain. Each carries its own `LEGAL.md` (the corpus also a `LICENSE` and `NOTICE`); the per-file scope notes there control (in particular, the TradingView trade-list exports described below are *not* PineForge-licensed works — see "TradingView trade-list exports"). Some test inputs are not distributed in any public repository; see "Data not distributed" below.
+The `corpus/` and `benchmarks/assets/` git submodules are private repositories of the maintainers and aren't part of this distribution. Some test inputs are not distributed in any public repository; see "Data not distributed" below.
 
 ## The transpiler is a separate, source-available repository
 
@@ -43,18 +43,9 @@ If you run `bash benchmarks/run_all.sh`, `npm install`, or install the Python de
 
 **AGPL-3.0** can impose copyleft obligations when you modify AGPL-covered software and distribute or provide network access to it. PineTS runs as an **optional, separately-installed comparison engine** and is **not** linked into `libpineforge`; we publish numerical results, not PineTS source. The PineForge runtime itself is **not** AGPL.
 
-## TradingView trade-list exports (`tv_trades.csv`)
-
-The `corpus/` and `benchmarks/assets/` trees include TradingView **"List of Trades"** CSVs. These are produced by running our **own clean-room `strategy.pine`** files in a TradingView account and exporting the strategy report. They are included as **factual parity reference records**.
-
-- **Our position:** the trade records are factual outcomes of our **own** strategies executed against public market data — factual data the author is free to keep and publish (facts are not copyrightable).
-- We do **not** Apache-relicense TradingView's export *format/columns* (those are TradingView's, not ours to license), so these files sit in-tree as **factual reference**, not as an Apache-2.0 work of ours.
-- The one open item is **contractual**: whether public redistribution of the exports is permitted under TradingView's **Terms of Service** (separate from copyright). This is being confirmed by **US + Taiwan counsel** (opinion targeted Q3 2026).
-- Either way, parity does **not depend on shipping them**: `strategy.pine` + `generated.cpp` + public OHLCV regenerate `engine_trades.csv`, which you can diff against a TradingView export you produce yourself. If the reference CSVs are ever removed, the result stays reproducible.
-
 ## Data not distributed
 
-Some test inputs are not part of the public corpus and are not distributed in this repository or in its submodules: price series, strategy scripts and the sources generated from them, and some test programs. The maintainers keep them in a private repository. Tests that need them report themselves as skipped, naming the missing file, when it is absent. The engine itself does not depend on them: it builds without them, and the public corpus and the kernel suites run without them.
+Some test inputs are not distributed in this repository: price series, strategy scripts and the sources generated from them, and some test programs. The maintainers keep them in a private repository. Tests that need them report themselves as skipped, naming the missing file, when it is absent. The engine itself does not depend on them: it builds without them, and the kernel suites run without them.
 
 ## Trademarks and affiliation
 

@@ -12,7 +12,7 @@ Please allow reasonable time for a fix before discussing the issue in public.
 
 This repository is the **PineForge engine**: the C/C++ backtest runtime and native kernel, plus the optional native live runner under `runner/`, which reads network feeds and sends webhooks. Reports about the separate `pineforge-codegen` transpiler, TradingView’s platform, or third-party strategy code are out of scope for this tracker unless they concern this runtime’s build or execution of untrusted native code.
 
-TradingView-linked CSV exports live in the **private** `corpus/` and `benchmarks/assets/` submodules and under `tests/fixtures/` as factual parity references (see [LEGAL.md](LEGAL.md)). If you find genuinely sensitive data (secrets, credentials, private keys) committed by mistake, report it as a data-handling concern privately.
+If you find genuinely sensitive data (secrets, credentials, private keys) committed by mistake, report it as a data-handling concern privately.
 
 ## Supported versions
 
