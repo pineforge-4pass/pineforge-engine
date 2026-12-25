@@ -1,3 +1,8 @@
+> [!IMPORTANT]
+> **The public test corpus is closed. Reason: TradingView's Terms of Use.**
+>
+> **Check PineForge with your own strategy instead:** run it in your TradingView account, export the list of trades, run the same strategy in PineForge, and compare the two, trade by trade.
+
 # PineForge
 
 PineForge is an open source C++17 engine for deterministic backtests and forward
