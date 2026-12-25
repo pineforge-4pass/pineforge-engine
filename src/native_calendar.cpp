@@ -5462,6 +5462,10 @@ bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol,
     return evening && (next == evening->open_ms || next == evening->eligible_open_ms);
 }
 
+bool in_moved_night(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
+    return night_in_front(calendar, ms, memo).has_value();
+}
+
 // The slot that is due behind the bar at `previous`, if that lies in such a night, in it or behind it. None on a listed
 // day off, or beside the hours that the date has of its own: there bars are taken as they come.
 static std::optional<NativeInterval> slot_in_night(const SessionCalendar& calendar, const SymInfo& symbol,
@@ -5470,6 +5474,12 @@ static std::optional<NativeInterval> slot_in_night(const SessionCalendar& calend
     const auto night = tf.is_fixed() ? night_in_front(calendar, previous, memo) : std::nullopt;
     const auto due = night ? due_on_any_day(calendar, tf, previous, previous, memo, quiet, true) : std::nullopt;
     return due && !taken_as_they_come(calendar, symbol, due->eligible_open_ms, night->second) ? due : std::nullopt;
+}
+
+std::optional<int64_t> due_in_night(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
+                                    int64_t previous, SessionDayMemo& memo, int64_t quiet) {
+    const auto due = slot_in_night(calendar, symbol, tf, previous, memo, quiet);
+    return due ? std::optional(due->eligible_open_ms) : std::nullopt;
 }
 
 std::optional<int64_t> missing_in_night(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,

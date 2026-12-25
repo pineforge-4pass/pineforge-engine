@@ -914,6 +914,12 @@ std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInf
                                    int64_t previous, int64_t next, SessionDayMemo& memo,
                                    int64_t quiet = kNothingSaid, const SessionDates* trading_days = nullptr);
 // The hours can put a Monday's night on Friday's evening, and the market has it on Sunday's, where they are closed.
+// Whether `ms` lies in such a night.
+bool in_moved_night(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);
+// When the next bar is due behind the one at `previous`, if that lies in such a night, in it or behind it. None on a
+// listed day off, or beside the hours that the date has of its own: there bars are taken as they come.
+std::optional<int64_t> due_in_night(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
+                                    int64_t previous, SessionDayMemo& memo, int64_t quiet = kNothingSaid);
 // The first bar that is missing in such a night between those at `previous`, which lies in it, and `next`.
 std::optional<int64_t> missing_in_night(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                                         int64_t previous, int64_t next, SessionDayMemo& memo,

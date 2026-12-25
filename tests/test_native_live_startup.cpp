@@ -389,6 +389,26 @@ void warmup_refusal_reasons() {
         "missing bar. If trading ends at 13:45, write this window as 0845-1345E0845-1346."));
     n.session = "0845-1345E0845-1346:23456";
     CHECK(reason(at(13, 30), monday).empty());
+
+    // These hours put Monday's night on Friday's evening, and the market trades it on Sunday's. Its bars follow
+    // Friday's last one, and one that is missing there is named as on Monday's evening. A C++ program and a script
+    // have it alike.
+    n.timezone = "America/Chicago";
+    n.session = "1900-0745,0830-1320:23456";
+    const auto local = [](int day, int hour, int minute) {  // of January 2025, at UTC-6
+        return utc(2025, 1, day) + ((hour + 6) * 60 + minute) * 60000;
+    };
+    const auto lacks = [](const std::string& text, const char* missing) {
+        return text.rfind(std::string("native warmup has an in-session gap: the first missing bar opens at ") + missing
+                          + " (America/Chicago). If the market was closed, ", 0) == 0;
+    };
+    for (const bool native : {true, false}) {
+        n.present = native;
+        CHECK(reason(local(10, 13, 15), local(12, 19, 0)).empty());
+        CHECK(lacks(reason(local(12, 19, 0), local(12, 19, 30)), "2025-01-12 19:15"));
+        CHECK(lacks(reason(local(12, 21, 45), local(13, 8, 30)), "2025-01-12 22:00"));
+        CHECK(lacks(reason(local(13, 21, 45), local(14, 8, 30)), "2025-01-13 22:00"));
+    }
 }
 
 // True when startup admits the chart; the refusal is printed when it does not.

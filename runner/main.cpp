@@ -1159,15 +1159,20 @@ std::int64_t chart_label(const Config& config, std::int64_t timestamp) {
     if (const auto early = early_bar(config, timestamp)) return early->open_ms;
     using Days = pineforge::internal::TradingCalendarScope;
     const auto slot = interval_at(config, *config.chart_clock, timestamp);
-    if (config.chart_clock->is_fixed()) return slot.eligible_open_ms;
+    // Hours that name their days can put a Monday's night on Friday's evening. This bar can show it on Sunday's.
+    const bool moved = pineforge::native_calendar::in_moved_night(*config.input_calendar, timestamp,
+                                                                  config.input_calendar_memo);
+    if (config.chart_clock->is_fixed()) return moved ? slot.open_ms : slot.eligible_open_ms;
     const auto& symbol = config.input_symbol;
     pineforge::internal::EarlyOpenings openings;
     openings.unit = pineforge::calendar_period_for(config.input_clock->literal());
     openings.width_ms = pineforge::native_calendar::fixed_bucket_ms(*config.input_clock);
     Days::note_early_opening(timestamp, symbol, openings);
     const Days days(nullptr, nullptr, &symbol, &openings);
-    return Days::first_traded_open(slot.eligible_open_ms, slot.next_period_open_ms, symbol.timezone,
-                                   symbol.session);
+    const auto opens = Days::first_traded_open(slot.eligible_open_ms, slot.next_period_open_ms, symbol.timezone,
+                                               symbol.session);
+    return moved ? pineforge::native_calendar::evening_by_row(*config.input_calendar, *config.input_clock, opens,
+                                                              timestamp, config.input_calendar_memo) : opens;
 }
 // Whether another input bar can come in the chart bar of the one at `timestamp`, by the usual hours,
 // the `listed` days and, if it was said, the time before which nothing traded. Where trading on a
@@ -1191,6 +1196,10 @@ bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, s
                                  : slot.next_period_open_ms;
         if (quiet <= close && ends(close) && chart_open(config, close) == opens) return true;
     }
+    // Monday's night on Sunday's evening goes on as every other one, though the hours are closed there.
+    if (const auto due = early ? std::nullopt : calendar::due_in_night(*config.input_calendar, listed,
+            *config.input_clock, timestamp, config.input_calendar_memo, quiet))
+        return chart_open(config, *due) == opens;
     if (!early && calendar::closed_until(*config.input_calendar, listed, slot.eligible_open_ms, timestamp, timestamp,
                                          config.input_calendar_memo)) {
         const auto last = quiet == calendar::kNothingSaid ? std::nullopt : calendar::interval_containing(

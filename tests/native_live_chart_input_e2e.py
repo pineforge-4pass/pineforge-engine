@@ -1,5 +1,6 @@
 """Chart-clock warmup, confirmed bars and minute/chart tick-boundary proofs."""
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -488,6 +489,109 @@ def quiet_time(root, runner, library):
     print("quiet time in bars mode: taken, replayed after a restart, an earlier bar refused PASS", flush=True)
 
 
+def monday_opens_on_sunday(root, runner, oracle, library):
+    """These hours name their days and have a night apart from the day. So they put a Monday's on Friday's evening, and
+    this market trades it on Sunday's. The run goes on over the weekend in its warmup and live, also behind a Friday
+    that it lists as a day off, on the chart's own bars and on finer ones, and its report is that of the run over
+    history. The strategy gets each chart bar of that night with its last finer bar, and a missing bar is refused as
+    on the evening behind it (docs/pages/streaming.md)."""
+    zone, quarter = ZoneInfo("America/Chicago"), 15 * 60000
+    monday, faults = datetime(2025, 1, 6, tzinfo=zone), []
+
+    @contextmanager
+    def gathered():
+        """The faults are told at the end, so that none hides the ones behind it."""
+        try:
+            yield
+        except AssertionError as fault:
+            faults.append(str(fault)[:400])
+
+    def stamp(days, hours):
+        return int((monday + timedelta(days=days, hours=hours)).timestamp() * 1000)
+
+    # Four weeks of quarters of an hour, a night from 19:00 to 7:45 and a day from 8:30 to 13:20 for each date.
+    dates, quarters, off = [], [], 18  # the third Friday, 24 January
+    for day in (week + weekday for week in (0, 7, 14, 21) for weekday in range(5)):
+        if day == off:
+            continue
+        dates.append([])
+        for first, count in ((stamp(day - 1, 19), 51), (stamp(day, 8.5), 20)):
+            for index in range(count):
+                opening, close = (round(100 + 15 * math.sin((len(quarters) + step) / 40), 2) for step in (0, 1))
+                quarters.append(dict(ts_open=first + index * quarter, o=opening, h=max(opening, close) + 2,
+                                     l=min(opening, close) - 2, c=close, v=4))
+            dates[-1].append(quarters[-count:])
+
+    def chart_bars(hours, timeframe):
+        """A U counts the bars on from the night, a comma begins anew. A day has both."""
+        bars, width = [], 86400000 if timeframe == "D" else int(timeframe) * 60000
+        for night, by_day in dates:
+            for part in ([night + by_day] if "U" in hours or timeframe == "D" else [night, by_day]):
+                held = {}
+                for bar in part:
+                    held.setdefault((bar["ts_open"] - part[0]["ts_open"]) // width, []).append(bar)
+                bars += [dict(ts_open=some[0]["ts_open"], o=some[0]["o"], h=max(bar["h"] for bar in some),
+                              l=min(bar["l"] for bar in some), c=some[-1]["c"], v=sum(bar["v"] for bar in some))
+                         for some in held.values()]
+        return bars
+
+    begin, sunday = stamp(8, 19), stamp(13, 19)  # The feed begins on a Tuesday evening.
+    full, warmup, feed = (root / f"monday{name}" for name in (".csv", "-warmup.csv", ".jsonl"))
+    for joined, hours in (("comma", "1900-0745,0830-1320:23456"), ("U", "1900-0745U0830-1320:23456")):
+        def config(timeframe):
+            usual = config_for(timeframe)
+            return dict(usual, timezone="America/Chicago", session=hours,
+                        syminfo=[*usual["syminfo"], ["session_holidays", "20250124"]])
+
+        def run(name, timeframe, input_tf, bars, *options):
+            write_csv(warmup, [bar for bar in bars if bar["ts_open"] < begin])
+            write_events(feed, [dict(type="bar", bar=bar) for bar in bars if bar["ts_open"] >= begin])
+            ledger = root / f"monday-{joined}-{name}-{timeframe}-{input_tf}.sqlite"
+            command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
+                       "--mode", "bars", "--input-tf", input_tf, *config_args(config(timeframe)), *options]
+            return ledger, subprocess.run(list(map(str, command)), text=True, capture_output=True)
+
+        def reported(ledger, result):
+            assert result.returncode == 0, (ledger.name, result.stderr)
+            return checked([runner, "report", "--ledger", ledger])["report"]
+
+        for timeframe in ("15", "60", "240", "D"):
+            bars = chart_bars(hours, timeframe)
+            config_path = root / f"monday-{joined}-{timeframe}.json"
+            config_path.write_text(json.dumps(config(timeframe)))
+            write_csv(full, bars)
+            batch = checked(oracle_command(oracle, library, full, config_path, root / "monday-actions.jsonl",
+                                           timeframe)[:-1])
+            assert timeframe == "D" or batch["trades_len"] > 0, (timeframe, "vacuous batch")
+            for input_tf in {"15", timeframe} - {"D"}:
+                with gathered():
+                    equal(batch, reported(*run("whole", timeframe, input_tf, quarters if input_tf == "15" else bars)),
+                          f"Monday's night on Sunday, {joined}, chart {timeframe}, bars of {input_tf}")
+
+        # The first and the last hour of Sunday's night, each with its last quarter.
+        for last in (sunday + 3 * quarter, sunday + 50 * quarter):
+            events = sum(begin <= bar["ts_open"] <= last for bar in quarters)
+            wanted = sum(bar["ts_open"] <= last for bar in chart_bars(hours, "60"))
+            with gathered():
+                report = reported(*run(f"hour-{last}", "60", "15", quarters, "--max-events", events))
+                assert report["input_bars_processed"] == wanted, (
+                    "a late chart bar", joined, last, wanted, report["input_bars_processed"])
+
+        for timeframe in ("15", "60"):
+            for evening in (sunday, stamp(14, 19)):
+                lost = range(evening + 12 * quarter, evening + 51 * quarter)  # from 22:00 to 7:45
+                _, result = run(f"gap-{evening}", timeframe, "15",
+                                [bar for bar in quarters if bar["ts_open"] not in lost])
+                missing = datetime.fromtimestamp(lost.start / 1000, zone).strftime("%Y-%m-%d %H:%M")
+                with gathered():
+                    require_refusal(
+                        result, "pineforge-live: input bar cadence must follow the configured input timeframe "
+                                f"and session calendar: the first missing bar opens at {missing} "
+                                "(America/Chicago). If the market was closed, call stream_advance_time with ")
+    assert not faults, "\n".join(faults)
+    print("Monday's night on Sunday's evening: live as over history, a missing bar refused PASS", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("runner")
@@ -513,6 +617,7 @@ def main():
             minute_refusals(root, args.runner, args.library)
             prove_prices_and_volumes(root, args.runner, args.oracle, args.library)
             quiet_time(root, args.runner, args.library)
+            monday_opens_on_sunday(root, args.runner, args.oracle, args.library)
     print("chart-input contract PASS", flush=True)
 
 

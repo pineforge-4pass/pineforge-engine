@@ -617,10 +617,12 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         };
         const bool prints = (spec.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
         // No interval of the calendar holds an unaligned bar. A gap can point
-        // to an interval with no trading, even if earlier bars are missing.
+        // to an interval with no trading, even if earlier bars are missing. In
+        // Monday's night on Sunday's evening the market trades beside the hours.
         if (result.error == pineforge::NativeInputPreflightError::InSessionGap
             && (!calendar || trades(timestamp) || (prints && trades(timestamp - 1))
-                || pineforge::native_calendar::trades_beside_own_hours(*calendar, timestamp, memo)))
+                || pineforge::native_calendar::trades_beside_own_hours(*calendar, timestamp, memo)
+                || pineforge::native_calendar::in_moved_night(*calendar, timestamp, memo)))
             throw std::runtime_error(pineforge::warmup_gap_text(
                 "native warmup has an in-session gap", "native warmup has a bar outside the trading hours", times,
                 bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
