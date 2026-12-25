@@ -8,7 +8,10 @@ common match window, fragment consolidation, range-end mark pairing, the
 exact-count and coverage gates, one rule of limits in steps of the market and the
 ``inputs.json`` overrides). The rubric reads ``<dir>/engine_trades.csv``, so
 each engine's CSV is graded in a scratch directory that links the slot's
-``strategy.pine``, ``inputs.json`` and tape next to that CSV.
+``strategy.pine``, ``inputs.json`` and tape next to that CSV. Every engine's CSV
+is laid there by the same two rules (``comparable_list``): trades entered
+outside TradingView's own list are left out, and a list that doesn't say which
+entry a trade belongs to is not marked down for that.
 
 Inputs per slot (every ``<NNN-slug>/`` under ``paths.STRATEGY_ROOTS``: the
 public assets and, when present, the maintainer-local closed root):
@@ -75,6 +78,9 @@ _LABEL_EMOJI = {
 }
 COMPILE_LEDGER = BENCH_DIR / "_workdir" / "pynesys_requests.jsonl"
 COMPILE_LOG = BENCH_DIR / "results" / "pynesys-compile-log.md"
+# The column in which PineForge's lists name the entry that a trade belongs to (verify_corpus.parse_trades reads it).
+ENTRY_IDENTITY = "Engine entry incarnation"
+BAR_SECONDS = 15 * 60  # the chart of every slot
 
 
 @dataclass
@@ -117,6 +123,32 @@ def vectorbt_as_tv_schema(src: Path, dst: Path) -> int:
         w.writerow(["Trade #", "Type", "Date and time", "Price", "Qty", "Net PnL"])
         w.writerows(rows)
     return len(rows) // 2
+
+
+def comparable_list(src: Path, dst: Path, tape: Path, meta: dict) -> None:
+    """Write the part of an engine's list that can be held against TradingView's, by one rule for every engine.
+
+    The trades entered from one bar ahead of TradingView's first entry to its last entry: some of TradingView's lists
+    end up to a month ahead of the price file, and a run goes on to the end of the file. run_strategy.py writes
+    PineForge's lists so already.
+
+    Where TradingView shows two entries at one time and price, the check wants to know which of them a trade belongs
+    to. PineForge's lists name it in a column of their own. In a list without that column every trade is taken as an
+    entry of its own."""
+    entered = [t.entry_time for t in verify_corpus.parse_trades(tape, tz=verify_corpus.tv_tzinfo(meta))]
+    inside = {t.trade_num for t in verify_corpus.parse_trades(src, tz=timezone.utc)
+              if not entered or min(entered) - BAR_SECONDS <= t.entry_time <= max(entered)}
+    with src.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        columns, rows = list(reader.fieldnames or []), list(reader)
+    number = "Trade #" if "Trade #" in columns else "Trade number"
+    named = ENTRY_IDENTITY in columns
+    with dst.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, columns if named else [*columns, ENTRY_IDENTITY])
+        w.writeheader()
+        for row in rows:
+            if int(row[number]) in inside:
+                w.writerow(row if named else {**row, ENTRY_IDENTITY: row[number]})
 
 
 def compile_errors() -> dict[int, str]:
@@ -185,15 +217,17 @@ def grade(slot: Path, engine: str, csv_name: str, scratch: Path, errors: dict[in
     d = scratch / engine / slot.name
     d.mkdir(parents=True, exist_ok=True)
     meta = verify_corpus.load_strategy_metadata(slot)
-    for name in ("strategy.pine", str(meta.get("tv_trades_csv", "tv_trades.csv"))):
+    tape = str(meta.get("tv_trades_csv", "tv_trades.csv"))
+    for name in ("strategy.pine", tape):
         if (slot / name).exists():
             (d / name).symlink_to((slot / name).resolve())
     (d / "inputs.json").write_text(json.dumps({**MARKET_UNITS, **meta}), encoding="utf-8")
     if engine == "vectorbt":
-        emitted = vectorbt_as_tv_schema(src, d / "engine_trades.csv")
+        emitted = vectorbt_as_tv_schema(src, d / "vectorbt_as_tv.csv")
+        src = d / "vectorbt_as_tv.csv"
     else:
-        (d / "engine_trades.csv").symlink_to(src.resolve())
         emitted = closed_trades(src)
+    comparable_list(src, d / "engine_trades.csv", slot / tape, meta)
     return Grade(engine, "", emitted=emitted, result=verify_corpus.analyze_strategy(d))
 
 
@@ -289,6 +323,7 @@ def main() -> int:
     ap.add_argument("--out-dir", type=Path, default=BENCH_DIR / "results")
     ap.add_argument("--summary-name", default="summary.md")
     ap.add_argument("--detail-name", default="trade_comparison.md")
+    ap.add_argument("--note", default="", help="A paragraph for the top of both reports, such as the terms of the runs")
     args = ap.parse_args()
     graded_engines = {e.strip() for e in args.engines.split(",") if e.strip()}
     pending = {e: "not graded" for e, _ in ENGINES}
@@ -325,6 +360,8 @@ def main() -> int:
                   f"**Staged:** graded here: {', '.join(e for e, _ in ENGINES if e in graded_engines)}; "
                   + "; ".join(f"{e}: ⏳ *{pending[e]}*" for e, _ in ENGINES if e not in graded_engines)
                   + ".\n")
+    if args.note:
+        scope_note = f"{args.note}\n\n{scope_note}"
     sections = [
         "# Trade comparison\n",
         scope_note,

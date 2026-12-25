@@ -121,12 +121,11 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **strong**  (emitted 3120; in window engine 2240 / TV 2240; matched 2240; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 3120; in window engine 2240 / TV 2240; matched 2240; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-    - gates: distinct-entry multiplicity Δ 90
 - **vectorbt** 🟢 **strong**  (emitted 2989; in window engine 2150 / TV 2240; matched 2150; coverage 96.0%)
     - count delta: `4.0179%` (abs 90)
     - entry p90:   `0.0000%`
@@ -634,12 +633,11 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **strong**  (emitted 13475; in window engine 8780 / TV 8779; matched 8779; coverage 100.0%)
-    - count delta: `0.0114%` (abs 1)
+- **PyneCore** 🟢 **excellent**  (emitted 13475; in window engine 8779 / TV 8779; matched 8779; coverage 100.0%)
+    - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-    - gates: count Δ 0.01%
 - **vectorbt** ⚪ n/a — no strategy_vbt.py port
 
 ### 040-mtf-htf-weekly-sma-cross-01  *(corpus, profile: strict)*
