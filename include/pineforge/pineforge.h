@@ -2489,7 +2489,8 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
 /* Layout 35 takes unused members out of BacktestEngine and NativeExecutionConsumer. */
 /* Layout 36 makes NativeStrategyHost of a StrategyHandle and nine parts with fields of their own; there is no class below it. */
 /* Layout 37 keeps in the consumer the rows that a joined chart reads where others lie outside the hours. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 37u
+/* Layout 38 also keeps in the engine whether somebody has set the session's kind, regular or extended. */
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 38u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a NativeStrategyHost with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

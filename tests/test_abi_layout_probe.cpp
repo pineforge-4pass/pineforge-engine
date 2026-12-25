@@ -85,8 +85,10 @@ void print_offset(const char* name, const Object& object, Pointer member) {
 // and has no class below it (tests/stream_engine_layout_pins.inc).
 // expectation corrected: 36 -> 37, because the consumer keeps the rows that a joined chart reads where
 // others lie outside the hours (tests/stream_engine_layout_pins.inc).
-static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 37u,
-              "the 2.0.0 engine and consumer layouts require layout stamp 37");
+// expectation corrected: 37 -> 38, because the engine also keeps whether somebody has set the session's
+// kind (tests/stream_engine_layout_pins.inc).
+static_assert(PF_STREAM_ENGINE_LAYOUT_VERSION == 38u,
+              "the engine and consumer layouts require layout stamp 38");
 
 bool pin(const char* name, std::size_t actual, std::size_t expected) {
     if (actual == expected)

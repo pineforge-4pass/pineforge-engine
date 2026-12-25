@@ -721,6 +721,12 @@ No release has this layout; 1.16.0 has 20. The C structures
 and setter signatures are unchanged.
 2.0.0 uses ABI 10 and stream layout 37, which keeps in `NativeExecutionConsumer` the rows that a joined chart reads where other rows lie outside the hours. In layout 36 `NativeStrategyHost` is made of a `StrategyHandle` and nine parts with fields of their own and has no class below it. Layout 35 takes unused members out of `BacktestEngine` and `NativeExecutionConsumer` and adds `margin_call_covers_cost` to `NativeMarginModel`. Layout 34 keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar. Layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
 
+Stream layout 38 comes behind 2.0.0. The engine also keeps whether somebody has set `session_kind`:
+the chart's bars tell whether it has early and late trading only where nobody did.
+`bar_magnifier_enabled_` moves by one byte. No size and no other measured offset moves, and the C
+structures and setter signatures are unchanged. Rebuild native hosts and the live runner's modules
+against the headers of the version that runs them.
+
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after
 `exact_waypoint_execution`, so the consumer's `state_` grows from 1320 to 1328
