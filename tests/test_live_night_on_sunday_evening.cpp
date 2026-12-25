@@ -52,7 +52,7 @@ struct Market {
     int night, night_ends, opens, closes;  // in minutes from 0:00 UTC of the day on which each of the two trades
     const char* listed = "";               // what the run lists for 14 October: "off", or the hours of that date
     bool twice = false;                    // 14 October has a night on both evenings
-    bool prints = false;                   // the feed sends a print at each close
+    int prints = 0;                        // its closing_prints: at 2 the feed sends a print at each close
     bool friday_off = false;               // 11 October is off, and the run lists it
 };
 // 19:00 on a Sunday in Chicago is 0:00 UTC on Monday, in summer.
@@ -61,11 +61,10 @@ constexpr Market joined{"1900-0745U0830-1320:23456", "America/Chicago", false, 0
 constexpr Market several{"1900-0745,0830-1100,1100-1320:23456", "America/Chicago", false, 0, 765, 810, 1100};
 constexpr Market on_friday{"1500-0500,0845-1345:23456", "Etc/GMT-8", true, 420, 1260, 45, 345};
 // Both closes lie on rows of 15 minutes, so the prints there are rows of their own.
-constexpr Market prints{"1900-0745,0830-1315:23456", "America/Chicago", false, 0, 765, 810, 1095, "", false, true};
-constexpr Market joined_prints{
-    "1900-0745U0830-1315:23456", "America/Chicago", false, 0, 765, 810, 1095, "", false, true};
+constexpr Market prints{"1900-0745,0830-1315:23456", "America/Chicago", false, 0, 765, 810, 1095, "", false, 2};
+constexpr Market joined_prints{"1900-0745U0830-1315:23456", "America/Chicago", false, 0, 765, 810, 1095, "", false, 2};
 // Each date trades from 17:00 on the evening before it to 17:00. Only a Friday has a print (ends_with_fridays_print).
-constexpr Market round_the_clock{"1700-1700", "UTC", false, -420, 0, 0, 1020, "", false, true};
+constexpr Market round_the_clock{"1700-1700", "UTC", false, -420, 0, 0, 1020, "", false, 1};
 
 struct Rows {
     std::vector<pf_bar_t> all;
@@ -114,7 +113,7 @@ public:
         : days_(days ? days : std::string(chart) == "2D" ? "2D" : "1D") {
         set_syminfo_timezone(market.timezone);
         set_syminfo_session(market.hours);
-        if (market.prints) set_syminfo_metadata("closing_prints", 1);
+        if (market.prints) set_syminfo_metadata("closing_prints", market.prints);
         const std::string listed = market.listed;
         told = listed.empty() || (listed == "off" ? add_session_holiday(20241014)
                                                   : add_session_correction(20241014, market.listed));
@@ -313,9 +312,9 @@ int main() {
     twice.twice = long_weekend.friday_off = true;
     ok &= check(twice, "60", at(monday - 1, 420), at(monday - 1, 420), "2024-10-13 15:00");
     ok &= check(long_weekend, "60");
-    // The print at the end of the night lies in front of a break, and closing_prints = 1 promises none there. A longer
-    // chart bar has ended by then, so the chart is the one of the feed's own bars.
-    for (const Market& market : {prints, joined_prints}) ok &= check(market, "15");
+    ok &= check(prints, "60");
+    // Here the last chart bar of the night lasts longer than the print at its close.
+    ok &= check(joined_prints, "90");
     for (const char* const days : {"2D", "3D"}) ok &= ends_with_fridays_print(days);
     return ok ? 0 : 1;
 }

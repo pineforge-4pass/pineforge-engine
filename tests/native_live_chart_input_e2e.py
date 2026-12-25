@@ -323,9 +323,10 @@ def minute_refusals(root, runner, library):
     cadence = "input bar cadence must follow the configured input timeframe and session calendar: "
     # expectation corrected: the text as before -> with this behind it, because that minute begins at the
     # close itself, where a closing print stands, and such a refusal names the setting (the same place).
-    # Behind the setting stands which prints not to send (docs/pages/streaming.md).
-    setting = (". If the feed sends closing prints, set --syminfo closing_prints=1; leave a print in front of a "
-               "break inside the trading day, such as noon or the end of a night, out of the feed")
+    # The setting has a word for each kind of such a feed (runner/README.md, the same place).
+    setting = (". If the feed sends closing prints, set --syminfo closing_prints=1 for one at the last close of each "
+               "trading day, closing_prints=all if it sends one in front of each break inside that day as well, such "
+               "as noon or the end of a night")
     warmup, feed = root / "minute.csv", root / "minute.jsonl"
 
     def run(name, session, warm, live, *options):
@@ -593,10 +594,10 @@ def monday_opens_on_sunday(root, runner, oracle, library):
 
 
 def chart_bars_that_hours_cut(root, runner, library):
-    """closing_prints=1 says that the feed sends one more bar at the last close of each trading day
+    """closing_prints=1, or true, says that the feed sends one more bar at the last close of each trading day
     (docs/pages/streaming.md). The chart bar that this close cuts short waits for it. The one that noon cuts short comes
     with its own last finer bar. A print at noon all the same comes behind it: it is in no chart bar, and the runner
-    names it."""
+    names it. closing_prints=all, or 2, says that the feed sends one at noon as well: that chart bar waits, too."""
     monday, known = 1736121600000, 16  # 6 January 2025, and the chart bars of the two days in the warmup
 
     def rows(day, first, last):
@@ -612,21 +613,24 @@ def chart_bars_that_hours_cut(root, runner, library):
     warmup, feed = root / "cut.csv", root / "cut.jsonl"
     write_csv(warmup, [bar for day in (0, 1) for bar in (*rows(day, 570, 705), *rows(day, 780, 945))])
     morning, print_at_noon = rows(2, 570, 705), rows(2, 720, 720)
-    for name, live, wanted, named in (
-            ("noon", morning, 4, False), ("print-at-noon", [*morning, *print_at_noon, *rows(2, 780, 810)], 5, True),
-            ("close", [*morning, *rows(2, 780, 930)], 7, False),
-            ("print-at-the-close", [*morning, *rows(2, 780, 945)], 8, False)):
+    for word, name, live, wanted, named in (
+            ("1", "noon", morning, 4, False),
+            ("1", "print-at-noon", [*morning, *print_at_noon, *rows(2, 780, 810)], 5, True),
+            ("true", "close", [*morning, *rows(2, 780, 930)], 7, False),
+            ("1", "print-at-the-close", [*morning, *rows(2, 780, 945)], 8, False),
+            ("all", "noon", morning, 3, False), ("all", "print-at-noon", [*morning, *print_at_noon], 4, False),
+            ("2", "print-at-noon", [*morning, *print_at_noon], 4, False)):
         write_events(feed, [dict(type="bar", bar=bar) for bar in live])
-        ledger = root / f"cut-{name}.sqlite"
+        ledger = root / f"cut-{word}-{name}.sqlite"
         command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
-                   "--mode", "bars", "--input-tf", "15", *config_args(config), "--syminfo", "closing_prints=1"]
+                   "--mode", "bars", "--input-tf", "15", *config_args(config), "--syminfo", f"closing_prints={word}"]
         result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
-        assert result.returncode == 0, (name, result.stderr)
-        report = checked([runner, "report", "--ledger", ledger])["report"]
-        assert report["input_bars_processed"] == known + wanted, (name, known + wanted, report["input_bars_processed"])
-        assert ("in front of a break inside the trading day" in result.stderr) == named, (name, result.stderr)
-    print("chart bars that noon and the day's close cut short: closing_prints=1 waits at the close alone PASS",
-          flush=True)
+        assert result.returncode == 0, (word, name, result.stderr)
+        got = checked([runner, "report", "--ledger", ledger])["report"]["input_bars_processed"]
+        assert got == known + wanted, (word, name, known + wanted, got)
+        assert ("in front of a break inside the trading day" in result.stderr) == named, (word, name, result.stderr)
+    print("chart bars that noon and the day's close cut short: closing_prints=1 waits at the close alone, all at both "
+          "PASS", flush=True)
 
 
 def main():

@@ -19,15 +19,14 @@
 // never with the first one behind it. The hours have one part, a night apart from the day (written in front of it,
 // where it belongs to the next day, or behind it), an evening in front of the day, a break at noon, or they go round
 // the clock until the weekend. The feed sends closing prints (one trade stamped at the close of each trading day, or
-// at the weekend alone where the hours go round the clock, and the run is told of them) or none. The live run begins
-// behind a close or in the middle of a day. The requests are plain, or they look ahead and read close[1].
+// at the weekend alone where the hours go round the clock, and the run is told of them), one at the end of every part
+// of the hours (told with 2, the word `all`), or none. The live run begins behind a close or in the middle of a day.
+// The requests are plain, or they look ahead and read close[1].
 // The third week has a day off, and a day that closes early. The rows are of 15 minutes and the dates are made up.
 // The prices jump, so that a wrong bar shows in the trades.
 // NOT ASKED YET:
 // - a day off where the night comes behind the day. The night before it runs into the day off, and a live chart bar
 //   of a day ends without that night.
-// - a closing print inside a trading day: at a break at noon, or between a night and the day that belong together.
-//   There a live request within the day comes a bar too early, and a finished bar of a day leaves the print out.
 // - a closing print on a day that closes early. A finished chart bar in front of it already has the print's price.
 // - lookahead with close[1] in a run that begins behind a close. A request within the day whose last bar the close
 //   cuts short shows the bar before it until its first bar behind the start is over.
@@ -72,8 +71,10 @@ std::vector<std::string> requests_on(const std::string& chart) {
     return {shortest, std::end(asked)};
 }
 
+enum Prints { none, last_close, every_part };  // told as 1 and as 2, the word `all`
 struct Play {
-    bool prints, ahead, from_the_middle;
+    Prints prints;
+    bool ahead, from_the_middle;
 };
 
 pf_strategy_t handle(BacktestEngine& engine) { return static_cast<pf_strategy_t>(&engine); }
@@ -88,7 +89,7 @@ struct Script final : source::PineStrategyHost {
         : requests_(std::move(requests)), now_(requests_.size()), whole_(requests_.size()), ahead_(play.ahead) {
         set_syminfo_timezone("UTC");
         set_syminfo_session(market.hours);
-        if (play.prints) set_syminfo_metadata("closing_prints", 1);
+        if (play.prints) set_syminfo_metadata("closing_prints", play.prints);
         if (market.has_day_off) taken = strategy_add_syminfo_session_holiday(handle(*this), written(day_off)) == 0;
         if (const char* const hours = play.prints ? nullptr : market.short_hours)
             taken &= strategy_add_syminfo_session_correction(handle(*this), written(short_day), hours) == 0;
@@ -156,7 +157,8 @@ Rows rows_of(const Market& market, const Play& play) {
                 const double p = price();
                 rows.all.push_back({p, p + 1, p - 1, p + 0.5, 1.0 + k % 7, monday + day * whole_day + time * minute});
             }
-            if (!play.prints || i != std::min(market.ends_with, parts.size() - 1)) continue;
+            if (!play.prints) continue;
+            if (play.prints == last_close && i != std::min(market.ends_with, parts.size() - 1)) continue;
             if (market.prints_at_the_weekend_alone && day % 7 != 4) continue;
             const double p = price();
             rows.all.push_back({p, p, p, p, 1, monday + day * whole_day + parts[i].closes * minute});
@@ -180,7 +182,8 @@ std::string told(const Bar& bar) { return told(bar.timestamp) + " with close " +
 
 bool check(const Market& market, const Play& play, const char* chart) {
     const auto say = [&](const std::string& what) {
-        std::cerr << market.name << (play.prints ? ", closing prints" : "")
+        std::cerr << market.name
+                  << (play.prints == every_part ? ", a print at every part's end" : play.prints ? ", closing prints" : "")
                   << (play.ahead ? ", lookahead with close[1]" : "")
                   << (play.from_the_middle ? ", from the middle of a day" : ", from behind a close") << ", chart "
                   << chart << ": " << what << '\n';
@@ -234,7 +237,7 @@ bool check(const Market& market, const Play& play, const char* chart) {
 int main() {
     int plays = 0, unlike = 0;
     for (const Market& market : markets)
-        for (const bool prints : {false, true})
+        for (const Prints prints : {none, last_close, every_part})
             for (const bool ahead : {false, true})
                 for (const bool from_the_middle : {false, true})
                     for (const char* chart : charts) {
