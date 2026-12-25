@@ -775,7 +775,6 @@ for both runners to agree.
   that step. `mincontract` is the instrument's lot size (TradingView's
   `syminfo.mincontract`) and is also supplied as its own metadata key, so a
   script's `syminfo.mincontract` reads retain the declared minimum.
-  [This list](../share/pineforge/lot-sizes/README.md) has it for the symbols of Binance.
 - An explicit `qty_step` takes precedence over `mincontract`, regardless of
   JSON member order. When both are declared, the grid uses the explicit step
   while minimum readback keeps its own value. With `qty_step` absent or
