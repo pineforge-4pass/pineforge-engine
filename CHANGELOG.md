@@ -39,6 +39,7 @@ over the surfaces the [public contract](docs/pages/public-contract.md) lists.
 - Changed: an order that a script sends again at another price no longer moves the rows of all orders that wait behind it. A script that sends many orders anew on every bar, such as a grid that follows the price, takes less time. Results are unchanged.
 - Changed: a price that reaches many waiting limits at once takes less time. The work for each fill no longer grows with the number of limits that still wait there. Results are unchanged.
 - Changed: a strategy with `calc_on_order_fills` takes less time over history. Until now the run copied all that the script keeps at the opening of every bar and put it back ahead of every calculation, also on a bar where nothing filled. Now it makes the copy ahead of a bar's first calculation behind a fill, and none on all other bars. Trades and values are unchanged. Build your strategies again with this version to gain. In a C++ program that writes these steps itself, `snapshot_script_state` comes only on such a bar, and `restore_script_state` only behind a calculation ahead of the close. What such a program writes into the copied state between two calculations, as in `on_native_applied_event`, is there in the next one now; until now it was put back first.
+- Changed: `ta.wma`, `ta.hma`, `ta.mfi` and `ta.cmo` with a length above 1,024 take far less time. `ta.wma(close, 5000)` over 416,792 one-minute bars takes 3.3 seconds in place of 16.3. Values are unchanged.
 
 ## 2.0.2 — 2026-12-25
 
