@@ -957,10 +957,10 @@ struct Machine::Round {
     Ticket last_named = 0;
     std::size_t walks = 0; // those over all orders
     enum class Names { None, Listed, InVain } names = Names::None;
-    // A ticket no longer says where its order stands.
-    void tickets_moved() {
-        if (names == Names::Listed) names = Names::InVain;
-    }
+    // A ticket no longer says where its order stands, or the order has other words in its row. Whoever goes by a list
+    // of turns makes that anew.
+    bool astray = false;
+    void tickets_moved() { astray = true; names = names == Names::Listed ? Names::InVain : names; }
     const PriceLeg* leg = nullptr;
     std::optional<double> paused; // the last tick where a start halted the walk
     std::optional<double> halted; // where the way has halted last on this leg, or where the leg begins
@@ -3602,9 +3602,9 @@ Outcomes Machine::submit(Quote&& quote, Address target, Ticket continuing) {
         old->lowered = 0;
         old->spare = next.spare;
         old->sent = next.sent;
+        tickets_moved(); // its own says no more which turn it has
         if (round_ && correction) round_->corrected.push_back(before);
-        return {{correction ? What::Corrected : What::Kept, old->terms.key,
-                 before, before, Why::None, state_.here}};
+        return {{correction ? What::Corrected : What::Kept, old->terms.key, before, before, Why::None, state_.here}};
     }
     if (next.steps && next.price.kind == Price::Market) {
         // A correction changes the magnitude already played, irrespective
@@ -7469,7 +7469,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         // that found none of its stops and markets due and asked for its limits.
         std::optional<std::pair<std::uint64_t, std::uint64_t>> walked;
     } limits;
-    const auto behind = [](const Due& a, const Due& b) { return b < a; };
+    const auto behind = [](const auto& a, const auto& b) { return b < a; };
     // Where the lots begin that have come since then.
     const auto newer_lots = [&] {
         auto place = lots().size();
@@ -7540,6 +7540,96 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         return first ? expected && first->turn == expected->turn && first->exit == expected->exit
                      : !expected;
     };
+    // The limits of the queue that this batch can still trade here, in a heap by their turns. Each fill asks for the
+    // next one, and a walk over all that wait costs as much as this heap. So once a walk has found many of them due,
+    // the next one makes it. A fill leaves the others as they stand. From there on only the one on top is asked, and
+    // what has come to the back of the queue since. Where an order has changed in its row, the heap is made anew
+    // (Round::astray). Nothing but limits may stand here for the batch then: a stop, a trail or a close comes to its
+    // turn in other ways, and beside one of these every fill walks until the batch has ended. Builds with assertions
+    // make it wherever two are due, and walk beside it.
+#ifdef NDEBUG
+    constexpr std::size_t many = 16;
+#else
+    constexpr std::size_t many = 2;
+#endif
+    enum class Heap { None, Wanted, Made, InVain };
+    using Rank = decltype(Due::turn);
+    struct {
+        Heap state = Heap::None;
+        std::vector<Rank, detail::Live<Rank>> rest;
+        Ticket last = 0; // no order has come since that one
+        std::optional<bool> ascend; // do the tickets, from the front of the queue on? Asked when one isn't found
+    } crowd;
+    // Asks the orders that stand here from this slot on. False: something else has or can get a turn.
+    const auto join_crowd = [&](std::size_t slot) {
+        if (closes_ || !trails_.empty()) return false;
+        for (; slot < orders().size(); slot = due_from(slot + 1, round.price)) {
+            count_work(&order_action::TradeWork::queue_rows);
+            const auto& o = orders()[slot];
+            if (!has_turn(o.terms) || o.margin) continue;
+            if (o.close || o.price.kind == Price::Trail) return false;
+            if (!reaches(o)) continue;
+            if (o.working_price().kind != Price::Limit) return false;
+            crowd.rest.push_back(turn_of(o));
+            std::push_heap(crowd.rest.begin(), crowd.rest.end(), behind);
+        }
+        return true;
+    };
+    // Does the heap know all that can have a turn here? Then no order has a start or a stop to meet.
+    const auto crowd_stands = [&] {
+        if (crowd.state != Heap::Made) return false;
+        if (round.astray) {
+            crowd.state = Heap::Wanted;
+            return false;
+        }
+        auto newer = orders().size();
+        while (newer && orders()[newer - 1].place > crowd.last) --newer;
+        if (newer < orders().size()) crowd.last = orders().back().place;
+        if (!join_crowd(due_from(newer, round.price))) crowd.state = Heap::InVain;
+        return crowd.state == Heap::Made;
+    };
+    // Where the order with this ticket stands. The number of orders: it has left.
+    const auto slot_with = [&](Ticket place) {
+        std::size_t first = 0;
+        for (auto end = orders().size(); first < end;) {
+            count_work(&order_action::TradeWork::queued);
+            const auto middle = first + (end - first) / 2;
+            if (orders()[middle].place < place) first = middle + 1;
+            else end = middle;
+        }
+        if (first < orders().size() && orders()[first].place == place) return first;
+        if (!crowd.ascend) {
+            count_work(&order_action::TradeWork::queued, orders().size());
+            crowd.ascend = std::is_sorted(orders().begin(), orders().end(),
+                                          [](const Order& a, const Order& b) { return a.place < b.place; });
+        }
+        return *crowd.ascend ? orders().size() : row_of(place);
+    };
+    // The slot of the limit on top, which is asked again. The number of orders: the heap is empty, or it can't say.
+    const auto next_of_crowd = [&]() -> std::size_t {
+        if (!crowd_stands() && crowd.state == Heap::Wanted) {
+            crowd.rest.clear();
+            crowd.last = state_.tail;
+            crowd.ascend.reset();
+            round.astray = false;
+            crowd.state = join_crowd(first_due(round.price)) ? Heap::Made : Heap::InVain;
+        }
+        for (; crowd.state == Heap::Made && !crowd.rest.empty(); crowd.rest.pop_back()) {
+            const auto slot = slot_with(std::get<4>(crowd.rest.front())); // its ticket, the last word of priority()
+            if (slot != orders().size()) {
+                if (is_due(orders()[slot])) return slot;
+                crowd.state = Heap::InVain; // it has no turn yet, and only a walk sees when that comes
+            }
+            std::pop_heap(crowd.rest.begin(), crowd.rest.end(), behind);
+        }
+        return orders().size();
+    };
+    // Builds with assertions ask every order all the same, and find none that comes before this one.
+    [[maybe_unused]] const auto goes_first = [&](std::size_t slot) {
+        return std::none_of(orders().begin(), orders().end(), [&](const Order& o) {
+            return has_turn(o.terms) && !to_start(o) && is_due(o) && turn_of(o) < turn_of(orders()[slot]);
+        });
+    };
     // The price comes first: a stop beyond it is not asked for its birth.
     const auto meets_stop = [&](const Order& o) {
         return has_turn(o.terms) && o.price.kind == Price::StopLimit && !o.armed && o.has_side()
@@ -7554,6 +7644,12 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
     };
     bool last = false; // such a trail stands here
     const auto arm = [&] {
+        if (crowd_stands()) {
+            assert(std::none_of(orders().begin(), orders().end(), [&](const Order& o) {
+                return has_turn(o.terms) && ((to_start(o) && is_due(o)) || meets_stop(o));
+            }));
+            return;
+        }
         for (auto slot = first_due(round.price); slot < orders().size(); slot = due_from(slot + 1, round.price)) {
             count_work(&order_action::TradeWork::queue_rows);
             auto& o = state_.orders[slot];
@@ -7764,6 +7860,7 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
         }
         const auto next = others || !round.calls.empty() ? next_turn() : std::nullopt;
         if (next) batch = *next;
+        crowd.state = Heap::None; // it has nobody of the next one
         return fresh = next.has_value();
     };
     for (;;) {
@@ -7819,12 +7916,20 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
             // Limits go one at a time. The orders among them keep their places
             // until it is known which one is the first.
             auto& queue = state_.orders;
-            auto least = queue.size();
-            for (auto i = first_due(round.price); i < queue.size(); i = due_from(i + 1, round.price)) {
-                count_work(&order_action::TradeWork::queue_rows);
-                if (!has_turn(queue[i].terms)) others = true;
-                else if (!to_start(queue[i]) && is_due(queue[i])
-                         && (least == queue.size() || turn_of(queue[i]) < turn_of(queue[least]))) least = i;
+            auto least = next_of_crowd();
+            assert(least == queue.size() || goes_first(least));
+            // That there is none for this batch, and whether another one waits, only a walk says.
+            if (least == queue.size()) {
+                std::size_t waiting = 0;
+                for (auto i = first_due(round.price); i < queue.size(); i = due_from(i + 1, round.price)) {
+                    count_work(&order_action::TradeWork::queue_rows);
+                    if (!has_turn(queue[i].terms)) others = true;
+                    else if (!to_start(queue[i]) && is_due(queue[i])) {
+                        ++waiting;
+                        if (least == queue.size() || turn_of(queue[i]) < turn_of(queue[least])) least = i;
+                    }
+                }
+                if (waiting >= many && crowd.state == Heap::None) crowd.state = Heap::Wanted;
             }
             if (book_revision_ != revision) {
                 first_exit = 0;
@@ -7852,6 +7957,10 @@ std::size_t Machine::trade_batches(Round& round, Fills& fills, const AtTurn& rec
                 limits.next.reset();
             } else {
                 later.clear();
+                if (crowd.state == Heap::Made && !crowd.rest.empty()) { // it is the one on top
+                    std::pop_heap(crowd.rest.begin(), crowd.rest.end(), behind);
+                    crowd.rest.pop_back();
+                }
                 collect_one(least);
             }
             turn.swap(later);

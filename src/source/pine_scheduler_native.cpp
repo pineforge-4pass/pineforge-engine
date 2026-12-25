@@ -125,7 +125,10 @@ void PineScheduler::restore_coof_script_state(PineStrategyHost& host) {
 }
 
 void PineScheduler::commit_coof_script_state(PineStrategyHost& host) {
-    if (language_._src_series_active_) {
+    // The bar is over, and nobody goes back to its opening. The digest takes the series in the
+    // place of their copies then (hash_state). A live run goes on without a commit, and its
+    // digest goes on with the copies that the warmup leaves.
+    if (retained_.is_stream && language_._src_series_active_) {
         language_.coof_checkpoint_src_open_ = language_._src_open_;
         language_.coof_checkpoint_src_high_ = language_._src_high_;
         language_.coof_checkpoint_src_low_ = language_._src_low_;
@@ -875,19 +878,14 @@ void PineScheduler::tick(const Bar& bar, const NativeTickContext& context,
 }
 
 void PineScheduler::bar_open(const Bar& value, const NativeDecisionContext& context,
-                             PineStrategyHost& host) {
-    const bool evaluate_chart = evaluates_chart_at(context.script_bar_open_ms);
-    if (history_mode_ && evaluate_chart
+                             PineStrategyHost&) {
+    if (history_mode_ && evaluates_chart_at(context.script_bar_open_ms)
         && (!history_checkpoint_valid_ || current_script_open_ms_ != context.script_bar_open_ms)) {
-        snapshot_coof_script_state(host);
         history_checkpoint_valid_ = true;
         history_bodies_ = 0;
         history_point_ordinal_ = 0;
     }
-    if (context.script_bar_open_ms != current_script_open_ms_ || !current_script_bar_valid_) {
-        current_script_open_ms_ = context.script_bar_open_ms;
-        if (evaluate_chart && host.scheduler_coof_enabled()) snapshot_coof_script_state(host);
-    }
+    current_script_open_ms_ = context.script_bar_open_ms;
     if (!retained_.is_stream) {
         current_script_bar_ = value;
         current_script_bar_.timestamp = context.script_bar_open_ms;
@@ -937,10 +935,7 @@ void PineScheduler::begin_history_calculation(const Bar& working, bool first, bo
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "history body and input coverage identify different chart bars");
     }
-    // The link starts on the opening snapshot. Between points put back
-    // only the script; the book keeps the fills since the open.
-    if (!first) restore_coof_script_state(host);
-    language_.history_slot_is_new_ = true; // restored series ends at the preceding chart bar
+    language_.history_slot_is_new_ = true; // the series ends at the preceding chart bar
     language_.is_first_tick_ = first;
     language_.is_last_tick_ = closing;
     publish_series(working, host);
@@ -1078,8 +1073,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
     const bool last_row_came = awaiting_legacy_script_open_ms_ == context.script_bar_open_ms;
     const bool row_came = prior_input_script_open_ms_ == context.script_bar_open_ms;
     const auto publish_requests = [&] {
-        host.scheduler_feed_chart_security(host.request_chart_index(context), evaluate_chart, !last_row_came,
-                                           !row_came);
+        host.scheduler_feed_chart_security(host.request_chart_index(context), !last_row_came, !row_came);
     };
     const auto next_source_index = [&] {
         // The count includes bars before the script starts. The high bit of
@@ -1153,7 +1147,15 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
         }
         host.adapter_.last_bar_dual_entry_path_ = path;
     }
+    // Each calculation of a bar starts from the script as the bar before left it, with what
+    // requests have brought in since. So one before the close puts back what it has written,
+    // but for a varip, and the orders sent and their fills stay. The one at the close is the
+    // last of its bar and needs no way back: a bar without any other copies nothing. A live
+    // price comes here by itself and takes a copy of its own, for the requests can have gone
+    // on since the price before.
+    bool kept = false;
     const auto calculate = [&](const OrderLink::Piece& so_far, bool closing) {
+        if (!closing && !std::exchange(kept, true)) snapshot_coof_script_state(host);
         // A fill calculation still sees the complete chart bar. History
         // ticks see only the prices and the volume that the walk has
         // reached, and the closing one sees the chart bar's own.
@@ -1166,20 +1168,10 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
             begin_history_calculation(working, first, closing, host);
         } else {
             if (realtime) {
-                // Each calculation of a running bar starts from the script as the bar before
-                // left it. One before the close puts back what it has written. Requested values
-                // that trades bring in between stay, and so do a varip and the orders sent.
-                if (!closing) snapshot_coof_script_state(host);
                 language_.is_first_tick_ = first;
                 language_.is_last_tick_ = closing;
                 language_.history_slot_is_new_ = true;
                 if (!closing) coof_callback_script_open_ = chart.timestamp;
-            }
-            if (coof) {
-                restore_coof_script_state(host);
-                language_.is_first_tick_ = true;
-                language_.is_last_tick_ = true;
-                language_.history_slot_is_new_ = !language_.coof_checkpoint_contains_current_bar_;
             }
             publish_series(working, host);
             if (realtime ? closing : first)
@@ -1206,7 +1198,7 @@ void PineScheduler::play_chart_bar(const Bar& bar, const NativeDecisionContext& 
                 coof_callback_script_open_ = std::numeric_limits<std::int64_t>::min();
         }
         first = false;
-        if ((coof || realtime) && !closing) restore_coof_script_state(host);
+        if (!closing) restore_coof_script_state(host);
     };
     // A calculation reads the chart as it stands. The link owns the
     // preceding snapshot and the feed owns the current one.
@@ -1316,6 +1308,8 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         host.link_.end();
         // A read after the run gives the last bar's flags. They can need the input.
         (void)host.chart_session_flags();
+        if (retained_.is_stream) host.refuse_untold_late_end();
+        host.warn_of_days_without_last_bar();
     }
     if (at_or_after_source_end() && evaluate_chart && !history_mode_)
         host.scheduler_record_range_end(current_script_bar_);

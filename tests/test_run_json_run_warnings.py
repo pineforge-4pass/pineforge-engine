@@ -484,11 +484,24 @@ def test_native_engine_reports_bars_outside_named_hours(tmp_path):
     # `hint` beside the session: what to do (docs/pages/report-schema.md)
     # expectation corrected: `hint` has one more sentence, because the owner of one longer date must not call the
     # whole chart an extended one (docs/pages/report-schema.md)
+    # expectation corrected: `hint` names the way for odd bars, too, because a chart that is told as a regular one
+    # now stays one (docs/pages/live-surface.md)
+    # expectation corrected: `hint` names `extended_hours`, because the run no longer knows the hours of a share in
+    # New York by itself, and what a run does without them, because there a live run parts from its backtest
+    # (docs/pages/live-surface.md)
+    # expectation corrected: `hint` names the market profile with the facts of such a chart, too
+    # (docs/pages/configuration.md)
     assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
         {"args": {"hint": "some of the chart's bars open outside these hours. If every day has a bar at the close and "
                           "none at the opening, the file stamps each bar at its end: stamp it at its opening. A single "
-                          "date with other hours goes into session_corrections. For early and late bars give session "
-                          "the hours that they cover and set session_kind to extended",
+                          "date with other hours goes into session_corrections. For early and late bars name the hours "
+                          "of the whole day in extended_hours, such as 0400-2000 for a share in New York, or choose "
+                          "--market-profile us-shares-extended there: without them "
+                          "a live run ends each day at the regular close, a backtest with its last late bar, and "
+                          "TradingView at the end of the late trading. If each "
+                          "day is to begin with the first early bar, give session the same hours, set regular_hours to "
+                          "the regular ones and session_kind to extended. If the chart has the regular hours and these "
+                          "are odd bars, set session_kind to regular",
                   "session": hours}, "code": "bars_outside_named_hours"},
         DEFAULT_PRICES_AND_CURRENCY]
 

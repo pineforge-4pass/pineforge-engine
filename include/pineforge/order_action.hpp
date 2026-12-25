@@ -54,7 +54,7 @@ struct TradeWork {
     std::uint64_t group_names = 0; // times the name of a group was looked for in their table
     std::uint64_t ranked = 0; // lots put in the order of the table of names
     std::uint64_t leg_looks = 0; // accepted orders of exits looked up again in the book
-    std::uint64_t moved_rows = 0; // rows of a list of lots or calls that moved when others left it
+    std::uint64_t moved_rows = 0, queue_moves = 0; // rows of lots or calls, and of the queue, that moved as others left
     std::uint64_t stages = 0; // times lots were read into rows for the settlement of a fill
     std::uint64_t scopes = 0; // times it was read which lots an order can take
     std::uint64_t scope_looks = 0; // lots held against what a close names

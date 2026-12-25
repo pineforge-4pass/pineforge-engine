@@ -1,0 +1,18 @@
+{
+  "profile": {
+    "name": "TSMC single-stock futures (CDF), Taiwan Futures Exchange",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Read on 26 December 2026 in the exchange's trading rules for single-stock futures, Articles 7, 12 and 13 (as of 13 November 2026; selaw.com.tw, LW10850689). No days off and no short days are listed in this file."
+  },
+  "syminfo": {
+    "type": "futures",
+    "timezone": "Asia/Taipei",
+    "session": "1725-0500,0845-1345:23456",
+    "mintick": 1,
+    "variable_tick_size": "0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5",
+    "pointvalue": 2000,
+    "mincontract": 1,
+    "currency": "TWD"
+  }
+}

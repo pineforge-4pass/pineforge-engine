@@ -960,6 +960,13 @@ maximum is the only bound.
 The summary records discovered and selected row counts, executed rows,
 skipped or not-run rows, and stage timings, including when a test fails.
 
+A test keeps to the same rule. A step that has to end before a deadline gets
+at least five times the time that it needs on a quiet machine. With less, a
+machine that is busy with other work can turn the row red without a fault.
+Two runs whose times are compared go beside each other on one processor, and
+the row compares their processor time (`tests/kept_pages.py`,
+`beside_each_other`).
+
 Every trusted post and PR proof job is a cold proof by construction. Manual
 runs select the full main-equivalent row set; there is no cache warm-up
 exception. A cold proof must inspect each profile's verdict and retained
@@ -1133,11 +1140,11 @@ tapes, because those cannot go stale: every probe the corpus commits must
 produce a file, and its header must be the tape's header, optionally plus a
 column declared in `ALLOWED_EXTRA_COLUMNS`. An undeclared column is drift.
 
-The two gates are not redundant. A price one tick off in one trade of twenty
-moves a probe's baseline hash while `verify_corpus.py` still reports
-`excellent=312, strong=0`: the tier verifier grades prices and profits against the
-TradingView tape at each strategy's 90th percentile, so it cannot see a regression
-in fewer trades than one in ten. The baseline can.
+The two gates ask different things. The tiers hold every trade against the TradingView
+tape: one price a tick off in one trade takes `excellent` from its probe, and the verifier
+names the trade. What it doesn't compare it cannot see: the excursions, the cumulative
+profit, a profit that moves by less than half a cent, the engine's own columns, the order
+of the rows, and how a number is printed. Each of these moves a probe's baseline hash.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -2315,6 +2322,14 @@ corpus OLD once no open branch lacks the job.
 `scripts/check_weak_strategy_names.py` is the preflight stage `weak-strategy-names`; its tests are the stage `weak-strategy-names-tests`. Both run in the `fast` and default `all` tiers.
 
 The library asks a strategy for optional functions, such as `strategy_declares_bar_magnifier`, through a weak reference. On Linux that reference is a null pointer when the strategy leaves the function out. The linker of macOS refuses it, and no Linux build shows that. `PF_LINKED` in `src/strategy_module_symbol.hpp` leaves the reference out on macOS. The stage reads `include/` and `src/` and exits 1 for a weak declaration without `PF_WEAK_STRATEGY_EXPORT` (a weak function that has its body there is a definition and passes), for a use of such a function outside `PF_LINKED(...)`, and when it finds no such function at all.
+
+## Guard for code that knows a market
+
+`scripts/check_market_names.py` is the preflight stage `market-names`; its tests are the stage `market-names-tests`. Both run in the `fast` and default `all` tiers.
+
+The settings of a run tell the time zone and the trading hours of its market. A rule in the code that asks for one market by its name or its hours gives every other market other answers. The stage reads `include/` and `src/` and exits 1 for a string that is the time zone of a place, such as `America/New_York`, outside the table of their names (`src/timezone_names.hpp`), for a string that is trading hours, such as `0930-1600`, for an hour of the day in minutes, such as `4 * 60`, and for a comparison with `570` or `960`. Comments pass, and so do messages that give one of these as an example. The few places that still know a market stand in the script's list `KNOWN` with their number: one more fails, and one less, too, until it is off the list. A plain number that got a name first is not seen.
+
+The script reads any folder of C and C++, Python, JavaScript and TypeScript: `python3 scripts/check_market_names.py --root <checkout> <directory>...`. In the last three a product such as `5 * 60` is mostly a wait, so there it counts only where something is compared with it.
 
 ## Guard for tests that the kernel-only build cannot link
 

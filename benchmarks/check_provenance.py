@@ -331,7 +331,7 @@ def population(tree, m):
             "slots": len(slots), "seed": tree.json(SELECTION)["seed"]}
 
 
-@claim(r"\*\*(?P<n>\d+) corpus probes\*\* \(slots `(?P<lo>\d+)`–`(?P<hi>\d+)`\) are public\. "
+@claim(r"\*\*(?P<n>\d+) corpus probes\*\* \(slots `(?P<lo>\d+)`–`(?P<hi>\d+)`\) are PineForge's own\. "
        r"They come from `corpus/validation/` at gitlink `(?P<gitlink>\w+)`: at least "
        r"(?P<least>\w+) per each of (?P<families>\d+) mechanism families")
 def corpus_half(tree, m):

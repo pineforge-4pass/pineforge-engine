@@ -146,9 +146,12 @@ finding to report, not a step to take.
 ```bash
 git worktree add ../pineforge-engine-wt/<lane> -b <branch> <base>
 cd ../pineforge-engine-wt/<lane>
-git submodule update --init corpus
+git submodule update --init --checkout corpus
 git submodule status          # the corpus gitlink must be the one your brief names
 ```
+
+The corpus is a private repository. Without the right to read it leave the last two
+lines out: the tests that read it are left out then, too.
 
 Work only on the files your brief lists as yours. A need in another file is
 reported to whoever wrote the brief; it is never edited quietly. In the
@@ -305,8 +308,8 @@ together with `scripts/corpus_parity_baseline.txt`. The pair is the byte
 oracle.
 
 **sweep** — a full run of the parity population before and after a change, used
-to decide a merge. The public corpus is 312 probes; the closed TradingView test
-set is larger and is not redistributed.
+to decide a merge. The corpus is 312 probes; the closed TradingView test
+set is larger. Both are private.
 
 **parity gate** — the `pineforge/parity` commit status. It passes when the
 change causes no parity regression against the fixed population, or moves no

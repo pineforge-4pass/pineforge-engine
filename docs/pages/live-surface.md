@@ -96,26 +96,46 @@ configuration**, not one-shot: it stays in effect until a caller passes
    A requested day ends on schedule, too, as recorded on TradingView: one that stops trading
    ahead of the end of its hours has neither flag, unless a list gives that end.
 
-   A chart has early and late bars when the host sets its `session_kind` to `extended`. Otherwise its
-   bars can show them where the hours of such trading are known; then it stays such a chart. For a
-   share in New York, hours of `0930-1600` in `America/New_York`, any bar from 04:00 to 20:00 shows
-   them. Where the host names `extended_hours`, it takes a bar that opens these, a date whose last bar
-   ends with them, bars on both sides of the hours on one date, or bars that stand further from the
-   hours than they reach themselves, such as a single one at 07:00 with nothing up to 08:00. A print
-   at the close shows nothing. Any other bar beside the hours only makes its date longer. Where nobody
-   names the hours of such trading each one does, since a single odd bar looks no different. Over
-   history that date ends with its last bar. So does a date that the trading calendar opens earlier or
-   ends later than the hours.
+   A chart has early and late bars when the host sets its `session_kind` to `extended`, and none when
+   it sets `regular`, whatever bars the file holds. If it sets `extended` and no bar of twenty days or
+   more opens outside the regular hours, the run says so: `no_bars_outside_regular_hours`
+   (@ref report_schema). Where nobody sets it, the bars can show it if the host names the hours of
+   such trading in `extended_hours`, such as `0400-2000` for a share in New York. At the first bar
+   beside the regular hours the run looks through its history. If at
+   least one date in twenty has such a bar, the chart is one with early and late bars from there on.
+   A live run looks through its warmup, and that answer stays. A history of fewer than twenty dates
+   can't tell an odd bar from such trading, so set `session_kind` there. A print at the close shows nothing. Any
+   other bar beside the hours only makes its date longer. Where nobody names the hours of such trading
+   each one does, since a single odd bar looks no different, and the run warns of it
+   (`bars_outside_named_hours`). Over history that date ends with its last
+   bar. So does a date that the trading calendar opens earlier or ends later than the hours.
    In a live run nothing marks the last bar of such a date, or of an evening alone on a day
    off: `session.islastbar` stays false there, and the dates behind it have their flags. List
    the day off in `session_holidays`: without it the run stops at the missing hours.
-   If a market has late trading and nobody said so, a live run gives the flag to the bar that reaches
-   the usual close as well, for no later bar is there yet, and history to the last bar of the day
-   alone. Name `extended_hours`, and both agree once a day has reached their end.
+   If a market has late trading and nobody named its hours, the list of all trading days tells the end of
+   each day that goes on into it. Without such a list history gives the flag to the last late bar of a day,
+   and a live run, which knows no later bar yet, to the one that reaches the usual close. TradingView goes
+   by the end of the late trading, so a day without its last late bar has no last bar there, as recorded.
+   Name `extended_hours`, and all three agree. If a day then has no last bar, the run says so once
+   (`days_without_last_bar`, @ref report_schema): where the exchange closed early, the day needs its own
+   hours. The `session_kind` `extended` alone changes little: a day without late bars then ends at the usual
+   close, if a bar gets there.
+   A script that closes its trades with `session.islastbar` would close them hours apart then, live and in
+   its backtest. So a live run doesn't begin if at least one date in twenty of its history has a late bar,
+   neither the settings nor a list tell when such trading ends, and the script has read the flag there. The
+   refusal, `symbol_metadata_rejected`, says what to set. If the script reads the flag only later, or if the
+   first late bar comes with the feed, the run goes on. It says so once, with the next bar that gets the
+   flag at the regular close (`day_ended_at_regular_close`, @ref report_schema).
+   `pineforge-live` refuses a chart with bars beside the `session`. One with early and late bars has its whole
+   day there: in New York `session` is `0400-2000`, `regular_hours` `0930-1600` and `session_kind`
+   `extended`, as with `--market-profile us-shares-extended`.
    Early and late bars run from the start to the end of `extended_hours`. Without them they take the
-   run's own hours where these stand beside
-   `regular_hours`, else 04:00 to 20:00 local time. A request reads
-   the facts of its own symbol. Hours past midnight or around the clock have no such bars.
+   run's own hours where these stand beside `regular_hours`, else the whole date: each bar ahead of the
+   regular hours is an early one, and each bar behind them a late one. The day of a daily limit, such as
+   `strategy.risk.max_intraday_loss`, begins with the first early bar as well.
+   In a request the late bars of a symbol whose hours nobody named end its days in the same way; only the
+   final bar of its data has no flag, unless that list says so.
+   A request reads the facts of its own symbol. Hours past midnight or around the clock have no such bars.
 3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
    With a positive horizon, `last_bar_time` is exact when the horizon bar is in the
    script-bar array, one script-TF step per missing bar past the array's last bar

@@ -655,12 +655,22 @@ void session_days_live() {
 
 // expectation corrected: args had only the session; now the run also says what to do, in `hint`
 // (docs/pages/report-schema.md). Corrected once more: it names the way for a single date, because the owner of one
-// longer date must not call the whole chart an extended one (the same page).
+// longer date must not call the whole chart an extended one (the same page). And a third time: it names the way for
+// odd bars, because a chart that is told as a regular one now stays one (docs/pages/live-surface.md). And a fourth
+// time: it names `extended_hours`, because the run no longer knows the hours of a share in New York by itself (the
+// same page), and what a run does without them, because there a live run parts from its backtest. And a fifth time: it
+// names the market profile with the facts of such a chart, too (docs/pages/configuration.md).
 std::string outside_hours_warning(const std::string& hours) {
     return R"([{"args":{"hint":"some of the chart's bars open outside these hours. If every day has a bar at the )"
            R"(close and none at the opening, the file stamps each bar at its end: stamp it at its opening. A single )"
-           R"(date with other hours goes into session_corrections. For early and late bars give session the hours )"
-           R"(that they cover and set session_kind to extended",)"
+           R"(date with other hours goes into session_corrections. For early and late bars name the hours of the )"
+           R"(whole day in extended_hours, such as 0400-2000 for a share in New York, or choose --market-profile )"
+           R"(us-shares-extended there: without them a live run ends )"
+           R"(each day at the regular close, a backtest with its last late bar, and TradingView at the end of the )"
+           R"(late trading. If each day is to begin with )"
+           R"(the first early bar, give session the same hours, set regular_hours to the regular ones and )"
+           R"(session_kind to extended. If the chart has the regular hours and these are odd bars, set session_kind )"
+           R"(to regular",)"
            R"("session":")" + hours + R"("},"code":"bars_outside_named_hours"}])";
 }
 const std::string outside_warning = outside_hours_warning("0930-1600");
@@ -678,12 +688,18 @@ std::vector<Bar> five_minute_bars(int first, int last) {
     return bars;
 }
 
+// Where nobody tells these hours the run names them, too (test_symbol_facts_by_default).
+void give_early_and_late_hours(BacktestEngine& host) {
+    require(host.set_syminfo_string("extended_hours", "0400-2000"), "could not set extended hours");
+}
+
 void chart_hours(const char* session, const std::vector<Bar>& bars, const std::string& expected,
                  const char* timeframe = "5") {
     SecurityHost host;
     host.requests.clear();
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session(session);
+    give_early_and_late_hours(host);
     run_success(host, bars, timeframe, timeframe);
     const auto observed = warnings(host);
     require(observed.text == expected, "expected " + std::string(expected) + ", got " + observed.text);
@@ -702,6 +718,7 @@ void bars_inside_a_listed_day() {
         host.requests.clear();
         host.set_syminfo_timezone("America/New_York");
         host.set_syminfo_session("0930-1600");
+        give_early_and_late_hours(host);
         require(host.set_symbol_calendar(list), "the list was refused");
         run_success(host, bars, "5", "5");
         expect_count(warnings(host), static_cast<std::size_t>(count));
@@ -714,7 +731,7 @@ void outside_hours_each_run() {
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session("0930-1600");
     // These hours describe the early and late bars but do not set the day's opening.
-    require(host.set_syminfo_string("extended_hours", "0400-2000"), "could not set extended hours");
+    give_early_and_late_hours(host);
     const auto bars = five_minute_bars(8 * 60, 17 * 60);
     for (const char* run : {"first", "second"}) {
         run_success(host, bars, "5", "5");
@@ -728,6 +745,7 @@ void outside_hours_live() {
     host.requests.clear();
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session("0930-1600");
+    give_early_and_late_hours(host);
     const auto bars = five_minute_bars(15 * 60 + 45, 16 * 60 + 5);
     require(host.stream_begin(bars.data(), 3, "5", "5"), "stream begin failed: " + host.last_error());
     expect_count(warnings(host), 0);
@@ -748,10 +766,15 @@ void outside_hours_live() {
 
 // A chart of days that the run joins from shorter bars leaves out those outside the hours, and the run
 // says how many and how to count them.
+// expectation corrected: `hint` ended with "set session_kind to extended" -> it names the way for a closing auction,
+// too, because an auction some minutes behind the close belongs to its day, and early or late bars are something else
+// (docs/pages/mtf.md, "In some markets an auction gives the last price").
 std::string left_out_warning(int bars, const std::string& hours) {
     return R"([{"args":{"bars":)" + std::to_string(bars)
         + R"(,"hint":"a chart of days, weeks or months takes only the bars that open inside the hours; to count the )"
-          R"(others, too, give session the hours that they cover and set session_kind to extended","session":")"
+          R"(others, too, give session the hours that they cover and set session_kind to extended. If they are those )"
+          R"(of a closing auction some minutes behind the close, write the hours with an ending that holds them )"
+          R"(instead, such as 1300-1600E1300-1611","session":")"
         + hours + R"("},"code":"bars_outside_named_hours"}])";
 }
 // With the word "extended" it takes them all.
@@ -1826,8 +1849,9 @@ void days_that_only_the_list_opens_late() {
 // The bars begin on Monday, 1 January 2024, and the list of all trading days on that Thursday. Bars of several days
 // "count on with them from that day, and up to the first listed day they count with the usual hours"
 // (docs/pages/timeframes.md). So a day off in front of it that nobody told shifts them. The run says once where the two
-// begin, if its chart or a request has bars of several days, weeks or months. With a day off that is named in front of
-// the list it says nothing.
+// begin, if its chart or a request has bars of several days, weeks or months.
+// expectation corrected: with a day off that is named in front of the list the run says it, too. That day no longer
+// shifts anything, but the first week or month can come out wrong all the same (docs/pages/report-schema.md).
 void a_list_that_begins_behind_the_first_bar() {
     const struct {
         const char *name, *chart, *request;
@@ -1844,7 +1868,7 @@ void a_list_that_begins_behind_the_first_bar() {
         {"no request", "60", "", "", 3, false, false},
         {"a list from the first bar on", "60", "2D", "", 0, false, false},
         {"no list", "60", "2D", "", -1, false, false},
-        {"a day off that is named", "60", "2D", "", 3, true, false},
+        {"a day off that is named", "60", "2D", "", 3, true, true},
     };
     std::string wrong;
     for (const auto& row : rows)
@@ -1886,6 +1910,268 @@ void a_list_that_begins_behind_the_first_bar() {
             if (live) require(host.stream_end(), "the stream did not end: " + host.last_error());
         }
     require(wrong.empty(), "a list that begins behind the first bar is not told right:" + wrong);
+}
+
+// A file of weeks or months can be the chart, and the list can begin inside its first bar. The run says so where
+// something shows that the market traded ahead of the list: the exchange's days, or the stamps of the file, if it puts
+// every bar on a trading day. A file that stamps a day off anywhere tells nothing, and a list that begins with the
+// market's first day is whole. The year is 2024. 1 January, 15 January, 19 February and 27 May are days off here.
+void a_list_that_begins_inside_the_first_bar() {
+    enum class Stamped { first_day, monday, first_of_month };
+    enum class Days { none, of_the_data, of_years };
+    const struct {
+        const char *name, *chart;
+        Stamped stamped;     // where the file has its bars: at the opening of the first day, or on that date
+        Days days;           // the exchange's own: from the first bar on, or from the year before
+        int from;            // the list begins with this trading day, counted from 0
+        bool monday_trades;  // 1 January is a trading day after all
+        int named;           // the date of January that is told as a day off, if any
+        const char* told;    // where the prices begin and the list
+    } rows[] = {
+        {"weeks, the second day", "W", Stamped::first_day, Days::none, 1, true, 0, "2024-01-01 2024-01-02"},
+        {"weeks, the fourth day", "W", Stamped::first_day, Days::none, 3, true, 0, "2024-01-01 2024-01-04"},
+        {"weeks, a day off by name between", "W", Stamped::first_day, Days::none, 1, true, 2, "2024-01-01 2024-01-03"},
+        {"weeks behind a day off, the second day", "W", Stamped::first_day, Days::none, 1, false, 0,
+         "2024-01-02 2024-01-03"},
+        {"weeks behind a day off, the first day", "W", Stamped::first_day, Days::none, 0, false, 0, ""},
+        {"weeks stamped on Mondays, the first day", "W", Stamped::monday, Days::none, 0, false, 0, ""},
+        {"weeks stamped on Mondays, days, the first day", "W", Stamped::monday, Days::of_the_data, 0, false, 0, ""},
+        {"weeks stamped on Mondays, days, the second day", "W", Stamped::monday, Days::of_the_data, 1, false, 0,
+         "2024-01-02 2024-01-03"},
+        {"months, the second day", "M", Stamped::first_day, Days::none, 1, false, 0, "2024-01-02 2024-01-03"},
+        {"months, the first day", "M", Stamped::first_day, Days::none, 0, false, 0, ""},
+        {"months stamped on the 1st, the first day", "M", Stamped::first_of_month, Days::none, 0, false, 0, ""},
+        {"months stamped on the 1st, a day off by name", "M", Stamped::first_of_month, Days::none, 0, false, 1, ""},
+        {"months stamped on the 1st, days, the first day", "M", Stamped::first_of_month, Days::of_the_data, 0, false,
+         0, ""},
+        {"months stamped on the 1st, days of years, the first day", "M", Stamped::first_of_month, Days::of_years, 0,
+         false, 0, ""},
+        {"months stamped on the 1st, days, the second day", "M", Stamped::first_of_month, Days::of_the_data, 1, false,
+         0, "2024-01-02 2024-01-03"},
+        {"months stamped on the 1st, days of years, the second day", "M", Stamped::first_of_month, Days::of_years, 1,
+         false, 0, "2024-01-02 2024-01-03"},
+    };
+    std::string wrong;
+    for (const auto& row : rows) {
+        const bool weeks = *row.chart == 'W';
+        SecurityHost host({{0, weeks ? "M" : "3M"}});
+        set_hours(host, "stock", "0900-1500");
+        std::vector<Bar> bars, days;
+        std::vector<std::pair<std::int64_t, std::int64_t>> list;
+        int bar = -1, trading_day = 0;
+        for (int day = row.days == Days::of_years ? -364 : 0; day < 182; ++day) {  // to the end of June
+            const bool off = (day == 0 && !row.monday_trades) || day == 14 || day == 49 || day == 147
+                || day + 1 == row.named;
+            if ((day + 364) % 7 > 4 || off) continue;
+            const auto midnight = start_ms + day * 24 * hour_ms, opens = midnight + 9 * hour_ms;
+            const double price = 500 + day;
+            days.push_back({price, price, price, price, 1, opens});
+            if (day < 0) continue;
+            const auto civil = native_calendar::native_civil_date(midnight / (24 * hour_ms));
+            const int its = weeks ? day / 7 : civil.month;
+            if (its != bar) {
+                bar = its;
+                const auto stamp = row.stamped == Stamped::first_day ? opens
+                    : row.stamped == Stamped::monday ? start_ms + (day / 7 * 7) * 24 * hour_ms
+                                                     : midnight - (civil.day - 1) * 24 * hour_ms;
+                bars.push_back({price, price, price, price, 1, stamp});
+            }
+            bars.back().high = bars.back().close = price;
+            if (trading_day++ >= row.from) list.emplace_back(opens, midnight + 15 * hour_ms);
+        }
+        bool taken = host.set_symbol_calendar(list);
+        if (row.named) taken = taken && host.add_session_holiday(20240100 + row.named);
+        if (row.days != Days::none)
+            taken = taken && host.set_native_security_feed("D", days.data(), static_cast<int>(days.size()));
+        require(taken, "the trading days were refused");
+        run_success(host, bars, row.chart, row.chart);
+        std::string told;
+        for (const auto& note : warnings(host).elements)
+            if (note.at("code").text() == "listed_days_begin_late")
+                told += note.at("args").at("first_bar").text() + ' ' + note.at("args").at("first_day").text();
+        if (told != row.told)
+            wrong += std::string("\n  ") + row.name + ": expected '" + row.told + "', got '" + told + "'";
+    }
+    require(wrong.empty(), "a list that begins inside the first bar is not told right:" + wrong);
+}
+
+// The list of all trading days leaves out Wednesday, 10 January 2024. It "counts as a day off, and the report says so
+// where the bars show it" (docs/pages/timeframes.md): the bars within the day, the bars of days, or the exchange's days
+// beside weeks. The run says nothing where that Wednesday has no bar or is named, and where a bar can hold the evening
+// of the Thursday alone. One bar at the close before it is no day either.
+void a_day_that_the_list_leaves_out() {
+    struct Hours {
+        const char* text;
+        int opens, closes;  // from midnight of the date on
+    };
+    static constexpr Hours by_day{"0900-1500", 9, 15}, evening{"1800-1700", -6, 17}, no_break{"1700-1700", -7, 17};
+    enum class Bars { hours, days, days_by_date, weeks, weeks_beside_days };
+    enum class Wednesday { trades, shut, shut_behind_a_print, named_off, with_own_hours, listed };
+    const struct {
+        const char* name;
+        const Hours& hours;
+        Bars bars;
+        const char *request, *made;  // in the text, or made while the script runs
+        Wednesday day;
+        bool told;
+    } rows[] = {
+        {"hours, a week", by_day, Bars::hours, "W", "", Wednesday::trades, true},
+        {"hours, a day", by_day, Bars::hours, "D", "", Wednesday::trades, true},
+        {"hours, a month made while it runs", by_day, Bars::hours, "", "M", Wednesday::trades, true},
+        {"hours, no days asked for", by_day, Bars::hours, "240", "", Wednesday::trades, false},
+        {"hours, evenings", evening, Bars::hours, "W", "", Wednesday::trades, true},
+        {"hours, no break between two days", no_break, Bars::hours, "W", "", Wednesday::trades, true},
+        {"days", by_day, Bars::days, "W", "", Wednesday::trades, true},
+        {"days, nothing asked for", by_day, Bars::days, "", "", Wednesday::trades, false},
+        {"days, evenings", evening, Bars::days, "W", "", Wednesday::trades, true},
+        {"days by date", by_day, Bars::days_by_date, "W", "", Wednesday::trades, true},
+        {"days by date, evenings", evening, Bars::days_by_date, "W", "", Wednesday::trades, false},
+        {"weeks beside the exchange's days", by_day, Bars::weeks_beside_days, "M", "", Wednesday::trades, true},
+        {"weeks alone", by_day, Bars::weeks, "M", "", Wednesday::trades, false},
+        {"a day without bars", by_day, Bars::hours, "W", "", Wednesday::shut, false},
+        {"a print at the close ahead of such a day", no_break, Bars::hours, "W", "", Wednesday::shut_behind_a_print,
+         false},
+        {"named as a day off", by_day, Bars::hours, "W", "", Wednesday::named_off, false},
+        {"named with its hours", by_day, Bars::hours, "W", "", Wednesday::with_own_hours, false},
+        {"on the list", by_day, Bars::hours, "W", "", Wednesday::listed, false},
+    };
+    std::string wrong;
+    for (const auto& row : rows) {
+        SecurityHost host;
+        host.requests.clear();
+        if (*row.request) host.requests.emplace_back(0, row.request);
+        host.chosen = row.made;
+        set_hours(host, "futures", row.hours.text);
+        std::vector<Bar> hours, days, by_date, weeks;
+        std::vector<std::pair<std::int64_t, std::int64_t>> list;
+        for (int day = 0; day < 47; ++day) {  // from Monday, 1 January 2024, on
+            if (day % 7 > 4) continue;
+            const auto midnight = start_ms + day * 24 * hour_ms;
+            const auto opens = midnight + row.hours.opens * hour_ms, closes = midnight + row.hours.closes * hour_ms;
+            const bool wednesday = day == 9;
+            const auto price = [](std::int64_t stamp) { return Bar{100, 100, 100, 100, 1, stamp}; };
+            if (wednesday && row.day == Wednesday::shut_behind_a_print) hours.push_back(price(opens));
+            if (wednesday && (row.day == Wednesday::shut || row.day == Wednesday::shut_behind_a_print)) continue;
+            for (auto at = opens; at < closes; at += hour_ms) hours.push_back(price(at));
+            days.push_back(price(opens));
+            by_date.push_back(price(midnight));
+            if (day % 7 == 0) weeks.push_back(price(opens));
+            if (!wednesday || row.day == Wednesday::listed) list.emplace_back(opens, closes);
+        }
+        bool taken = host.set_symbol_calendar(list);
+        if (row.day == Wednesday::named_off) taken = taken && host.add_session_holiday(20240110);
+        if (row.day == Wednesday::with_own_hours)
+            taken = taken && host.add_session_correction(20240110, row.hours.text);
+        if (row.bars == Bars::weeks_beside_days)
+            taken = taken && host.set_native_security_feed("D", days.data(), static_cast<int>(days.size()));
+        require(taken, "the trading days were refused");
+        const bool within = row.bars == Bars::hours, in_days = row.bars == Bars::days || row.bars == Bars::days_by_date;
+        const std::string timeframe = within ? "60" : in_days ? "D" : "W";
+        run_success(host, within ? hours : row.bars == Bars::days ? days : in_days ? by_date : weeks, timeframe,
+                    timeframe);
+        std::string told;
+        for (const auto& note : warnings(host).elements)
+            if (note.at("code").text() == "bars_on_unlisted_day")
+                told += note.at("args").at("days").dump() + ' ' + note.at("args").at("first_day").text();
+        const std::string want = row.told ? "1 2024-01-10" : "";
+        if (told != want)
+            wrong += std::string("\n  ") + row.name + ": expected '" + want + "', got '" + told + "'";
+    }
+    require(wrong.empty(), "a day that the list leaves out is not told right:" + wrong);
+}
+
+// A chart is told as one with early and late trading, and its file has the regular hours alone: on twenty days or more
+// no bar "opens outside the regular hours" (docs/pages/report-schema.md). The run says nothing where one bar does, on
+// fewer days, of a chart that is told as a regular one or by nobody, and where nobody told both the regular hours and
+// those of the whole day, in New York as elsewhere. A print at the close "counts as no late bar".
+void an_extended_chart_in_name_alone() {
+    const char* const york = "America/New_York";
+    enum class More { none, early, late, prints };  // one bar on the last day, or a print at the close of every day
+    const struct {
+        const char *name, *timezone, *session, *regular, *kind, *chart;
+        int days;
+        More more;
+        const char* told;
+        const char* early_and_late = "";  // extended_hours, where the host tells them
+    } rows[] = {
+        {"the whole day as its session", york, "0400-2000", "0930-1600", "extended", "30", 24, More::none,
+         "24 0930-1600 0400-2000"},
+        // expectation corrected: "24 0930-1600 0400-2000" -> "", because the run no longer knows the regular hours of a
+        // share in New York by itself (docs/pages/report-schema.md).
+        {"its regular hours untold", york, "0400-2000", "", "extended", "30", 24, More::none, ""},
+        // expectation corrected: "24 0930-1600 0930-1600" -> "", because it no longer knows those of early and late
+        // trading either. Told, they are enough: the session has the regular ones then.
+        {"the regular hours as its session", york, "0930-1600", "", "extended", "30", 24, More::none, ""},
+        {"the same, its early and late hours told", york, "0930-1600", "", "extended", "30", 24, More::none,
+         "24 0930-1600 0930-1600", "0400-2000"},
+        {"the same, all its hours told", york, "0930-1600", "0930-1600", "extended", "30", 24, More::none,
+         "24 0930-1600 0930-1600", "0400-2000"},
+        {"no session told beside them", york, "24x7", "", "extended", "30", 24, More::none, "", "0400-2000"},
+        // expectation corrected: "0930-1600" -> "0930-1600:23456", because the warning gives `regular_hours` as told
+        // (the same page).
+        {"its days named", york, "0400-2000:23456", "0930-1600:23456", "extended", "30", 24, More::none,
+         "24 0930-1600:23456 0400-2000:23456"},
+        {"a chart of days made of these bars", york, "0400-2000", "0930-1600", "extended", "D", 24, More::none,
+         "24 0930-1600 0400-2000"},
+        {"prints at the close", york, "0400-2000", "0930-1600", "extended", "30", 24, More::prints,
+         "24 0930-1600 0400-2000"},
+        {"twenty days", york, "0400-2000", "0930-1600", "extended", "30", 20, More::none, "20 0930-1600 0400-2000"},
+        {"nineteen days", york, "0400-2000", "0930-1600", "extended", "30", 19, More::none, ""},
+        {"one early bar", york, "0400-2000", "0930-1600", "extended", "30", 24, More::early, ""},
+        {"one late bar", york, "0400-2000", "0930-1600", "extended", "30", 24, More::late, ""},
+        {"told as a regular chart", york, "0400-2000", "0930-1600", "regular", "30", 24, More::none, ""},
+        {"told by nobody", york, "0400-2000", "0930-1600", "", "30", 24, More::none, ""},
+        {"another exchange", "UTC", "0800-2200", "0900-1730", "extended", "30", 24, More::none,
+         "24 0900-1730 0800-2200"},
+        {"another exchange, its regular hours untold", "UTC", "0800-2200", "", "extended", "30", 24, More::none, ""},
+        {"another exchange, the same hours for both", "UTC", "0900-1730", "0900-1730", "extended", "30", 24, More::none,
+         ""},
+    };
+    std::string wrong;
+    for (const auto& row : rows) {
+        const bool share = row.timezone == york;
+        const int opens = share ? 9 * 60 + 30 : 9 * 60, closes = share ? 16 * 60 : 17 * 60 + 30;
+        std::vector<Bar> bars;
+        const auto add = [&](int day, int minute) {
+            const auto midnight = start_ms + (day * 24 + (share ? 5 : 0)) * hour_ms;
+            bars.push_back({100, 100, 100, 100, 1, midnight + minute * (hour_ms / 60)});
+        };
+        for (int day = 0, left = row.days; left > 0; ++day) {  // from Monday, 1 January 2024, on
+            if (day % 7 > 4) continue;
+            const bool last = --left == 0;
+            if (last && row.more == More::early) add(day, opens - 90);
+            for (int minute = opens; minute < closes; minute += 30) add(day, minute);
+            if (row.more == More::prints) add(day, closes);
+            if (last && row.more == More::late) add(day, closes + 30);
+        }
+        for (const bool live : {false, true}) {
+            SecurityHost host;
+            host.requests.clear();
+            host.set_syminfo_timezone(row.timezone);
+            host.set_syminfo_session(row.session);
+            require((!*row.regular || host.set_syminfo_string("regular_hours", row.regular))
+                        && (!*row.early_and_late || host.set_syminfo_string("extended_hours", row.early_and_late))
+                        && (!*row.kind || host.set_syminfo_string("session_kind", row.kind)),
+                    "the hours of the chart were refused");
+            if (live)
+                require(host.stream_begin(bars.data(), static_cast<int>(bars.size()), "30", row.chart),
+                        "stream begin failed: " + host.last_error());
+            else
+                run_success(host, bars, "30", row.chart);
+            std::string told;
+            for (const auto& note : warnings(host).elements) {
+                if (note.at("code").text() != "no_bars_outside_regular_hours") continue;
+                const auto& args = note.at("args");
+                told += args.at("days").dump() + ' ' + args.at("regular_hours").text() + ' '
+                    + args.at("session").text();
+            }
+            if (told != row.told)
+                wrong += std::string("\n  ") + row.name + (live ? ", live" : "") + ": expected '" + row.told
+                    + "', got '" + told + "'";
+            if (live) require(host.stream_end(), "stream did not end");
+        }
+    }
+    require(wrong.empty(), "an extended chart with the regular hours alone is not told right:" + wrong);
 }
 
 class UnboundQueryHost final : public NativeStrategyHost {
@@ -2016,6 +2302,9 @@ int main(int argc, char** argv) {
         {"a_date_beside_named_days", a_date_beside_named_days},
         {"days_that_only_the_list_opens_late", days_that_only_the_list_opens_late},
         {"a_list_that_begins_behind_the_first_bar", a_list_that_begins_behind_the_first_bar},
+        {"a_list_that_begins_inside_the_first_bar", a_list_that_begins_inside_the_first_bar},
+        {"a_day_that_the_list_leaves_out", a_day_that_the_list_leaves_out},
+        {"an_extended_chart_in_name_alone", an_extended_chart_in_name_alone},
         {"c_contract", c_contract},
     };
     int failures = 0;

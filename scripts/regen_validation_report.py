@@ -96,7 +96,7 @@ def _fmt_policy(row: dict) -> str:
         return "not recorded"
     fields = [
         f"{key}={policy.get(key, 'not recorded')}"
-        for key in ("profile", "aggregation", "scope", "count_rule", "comparison")
+        for key in ("excellent", "profile", "aggregation", "scope", "count_rule", "comparison")
     ]
     percentile = policy.get("percentile")
     if (
@@ -221,6 +221,8 @@ def _emit(rows: list[dict], engine_sha: str, corpus_sha: str,
     lines.append("`not reported` means a field is absent from a legacy row.")
     lines.append("Applied grading policy is the recorded per-probe configuration; an absent")
     lines.append("policy is `not recorded`. Profile reflects the resolved configuration.")
+    lines.append("`excellent=every_trade`: the best grade needs every trade to be the same in both")
+    lines.append("lists; no percentile and no limit decides it. The limits mark the percentiles.")
     lines.append("A limit with `<=` is in steps of the market: half a price step for the entry and")
     lines.append("the exit, and for the PnL what half a step is worth for the size of the trade. One")
     lines.append("in percent judges them where the step isn't known. Both profiles have the same.")

@@ -74,7 +74,7 @@ Two consequences that are easy to miss:
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
-git submodule update --init corpus benchmarks/assets
+# corpus/ and benchmarks/assets/ stay empty: both are private repositories
 
 cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build -j 4
@@ -84,9 +84,9 @@ ctest --test-dir build -j 4 --output-on-failure
 You need CMake ≥ 3.16 (3.20 for `ctest --test-dir`), a C++17 compiler whose standard
 library has floating-point `std::to_chars` (libstdc++ from GCC 11 or later, or libc++ 14
 or later),
-Python 3 and Eigen 3.3+ (fetched automatically if absent). The corpus's 1m
-feed is a Git LFS object, so install Git LFS (`git lfs install`) before the
-submodule update; `ci_preflight.py` needs actionlint 1.7.12 and ShellCheck;
+Python 3 and Eigen 3.3+ (fetched automatically if absent). The tests
+that read one of the two private repositories are left out where its folder is
+empty; `ci_preflight.py` needs actionlint 1.7.12 and ShellCheck;
 the `kernel` profile of `ci_verify.py` also builds the native live runner,
 which needs SQLite3, libcurl 8.14.1 or later and OpenSSL. On Debian/Ubuntu also
 install `ninja-build`, `python3-pytest`, `jq`, `strace` and `tzdata-legacy`
@@ -346,9 +346,7 @@ License 2.0 (the same license as the rest of the project). See
 ## Maintainer: release checklist
 
 1. **Submodule pins** — bump `corpus/` and `benchmarks/assets` to the intended
-   commits and verify both commits are published on the public upstream
-   repositories (`pineforge-benchmarks-assets` has no tags; its `LEGAL.md`
-   states Apache-2.0). [LEGAL.md](LEGAL.md) describes the submodule split.
+   commits.
 2. **Secrets** — no API keys, `.env`, or machine-specific paths in tracked
    files; keep `benchmarks/_workdir`, `.venv` and `node_modules` untracked.
 3. **Notices** — keep [NOTICE](NOTICE) aligned with anything linked into

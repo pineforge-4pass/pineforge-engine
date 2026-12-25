@@ -93,14 +93,17 @@ static void test_ismarket_premarket_is_false() {
 
 static void test_ispremarket_true() {
     std::printf("test_ispremarket_true\n");
-    // 06:00 ET is between 04:00 and 09:30 => premarket
+    // 06:00 ET is ahead of 09:30 => premarket
     CHECK(pine_session_ispremarket(NYSE_SESSION, NYSE_TZ, T_PREMARKET) == true);
 }
 
 static void test_ispremarket_before_0400_false() {
     std::printf("test_ispremarket_before_0400_false\n");
-    // 03:30 ET is before 04:00 => NOT premarket
-    CHECK(pine_session_ispremarket(NYSE_SESSION, NYSE_TZ, T_BEFORE_PRE) == false);
+    // 03:30 ET is before the named 04:00 => NOT premarket
+    CHECK(session_in_premarket(NYSE_SESSION, NYSE_TZ, T_BEFORE_PRE, "", "0400-2000") == false);
+    // expectation corrected: false -> true, because without extended hours all of the date
+    // ahead of the first open is pre-market (session_time.hpp).
+    CHECK(pine_session_ispremarket(NYSE_SESSION, NYSE_TZ, T_BEFORE_PRE) == true);
 }
 
 static void test_ispremarket_inside_rth_false() {
@@ -111,8 +114,12 @@ static void test_ispremarket_inside_rth_false() {
 
 static void test_ispostmarket_true() {
     std::printf("test_ispostmarket_true\n");
-    // 17:00 ET is between 16:00 and 20:00 => postmarket
+    // 17:00 ET is behind 16:00 => postmarket
     CHECK(pine_session_ispostmarket(NYSE_SESSION, NYSE_TZ, T_POSTMARKET) == true);
+    // 21:00 ET is behind the named 20:00 => NOT postmarket. Without extended hours it is.
+    const int64_t at_2100 = T_POSTMARKET + 4 * 3600000LL;
+    CHECK(session_in_postmarket(NYSE_SESSION, NYSE_TZ, at_2100, "", "0400-2000") == false);
+    CHECK(pine_session_ispostmarket(NYSE_SESSION, NYSE_TZ, at_2100) == true);
 }
 
 static void test_ispostmarket_inside_rth_false() {

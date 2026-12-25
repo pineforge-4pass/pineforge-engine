@@ -649,14 +649,18 @@ def test_a_count_in_the_wrong_place_is_refused(tmp_path, monkeypatch, options, e
     assert library.rows == []
 
 
-def test_a_line_longer_than_the_room_for_reading_is_refused(tmp_path, monkeypatch):
-    chart = bars.csv_file(tmp_path)
-    with chart.open("a", encoding="utf-8") as file:
-        file.write("1" * 128 * 1024 + "\n")
-    status, failure, _, _ = bars.invoke(
+@pytest.mark.parametrize("before", [0, 1_000], ids=["behind the header", "far inside a piece of the file"])
+@pytest.mark.parametrize("length,more", [(65_536, 0), (65_537, 8), (200_000, 8 * 134_464)])
+@pytest.mark.parametrize("end", [b"\n", b"\r\n", b""], ids=["line feed", "both ends", "no end"])
+def test_a_line_of_any_length_has_its_room(tmp_path, monkeypatch, before, length, more, end):
+    # expectation corrected: a line of more than 64 KiB is refused -> each byte above that counts with
+    # eight bytes, because docs/pages/memory-management.md now says that a line can have any length.
+    chart = bars.csv_file(tmp_path, count=before)
+    with chart.open("ab") as file:
+        file.write(b"1" * length + end)
+    status, plan, _, _ = bars.invoke(
         monkeypatch, "--ohlcv", chart, "--memory-plan", library=planned(bars.Library()))
-    assert (status, failure["code"], failure["args"]) == (1, *ARGUMENTS)
-    assert str(chart) in failure["error"] and "65536" in failure["error"]
+    assert (status, plan["reading"], plan["bars"]) == (0, MIB + more, (before + 1) * 48)
 
 
 def test_a_symbol_with_more_session_days_than_counted_is_refused(tmp_path, monkeypatch):
@@ -683,6 +687,27 @@ def test_the_minimum_is_enough_and_leaves_the_report_as_it_is(tmp_path, monkeypa
     assert limited[3].stores == [SMALLEST]
     assert host.changes == [(resource.RLIMIT_DATA, (private(minimum), NO_LIMIT)),
                             (resource.RLIMIT_DATA, (NO_LIMIT, NO_LIMIT))]
+
+
+@pytest.mark.parametrize("why", ["a disk", "an older library", "nothing can go", "files are memory",
+                                 "a limit for the files"])
+def test_the_stores_have_a_least_room_where_memory_can_go_to_files(tmp_path, monkeypatch, why):
+    """At the smallest limit 4 MiB above their smallest sizes, so that a run doesn't read and write every row
+    by itself. Elsewhere a run that just fits could end for it. No other number of the plan changes."""
+    usual = plan_of(tmp_path, monkeypatch)[0]
+    limit = ["--process-memory-limit", str(usual["minimum_bytes"])]
+    monkeypatch.setattr(run_json, "_files_in_memory", lambda folder: why == "files are memory")
+    if why == "an older library":
+        monkeypatch.delattr(Moving, "pf_heap_files_v1")
+    elif why == "nothing can go":
+        monkeypatch.setattr(Moving, "possible", False)
+    elif why == "a limit for the files":
+        limit += ["--work-file-limit", str(1 << 30)]
+    stores = SMALLEST + 4 * MIB if why == "a disk" else SMALLEST
+    plan, _ = plan_of(tmp_path, monkeypatch, *limit, library=with_stores(planned(MovingLibrary())))
+    assert plan == {**usual, "process_memory_limit": usual["minimum_bytes"], "stores": stores}
+    limited = run_of(tmp_path, monkeypatch, *limit, library=with_stores(planned(MovingLibrary())))
+    assert limited[0] == 0 and limited[3].stores == [stores]
 
 
 @pytest.mark.parametrize("by_flag", [True, False], ids=["flag", "environment"])
@@ -1408,15 +1433,27 @@ def test_a_run_with_more_in_its_files_than_their_plan_goes_on_and_names_the_opti
     assert (status, text) == plain[:2] and large_files(stderr)[1] == named
 
 
-def test_a_run_that_nobody_can_count_ahead_goes_on_without_a_plan(tmp_path, monkeypatch):
-    """Bars from a pipe, and a library that is older than the plan."""
-    auto, chart, pipe = ("--work-file-limit", "auto"), bars.csv_file(tmp_path, count=5), tmp_path / "pipe.csv"
-    said = "run_json: the files of this run can't be compared with a plan, because a memory plan "
+def pipe_of(path):
+    """A new pipe with a name, which gives the bytes of this file to whoever reads it."""
+    pipe = path.with_name(f"pipe{len(list(path.parent.iterdir()))}.csv")
     os.mkfifo(pipe)
-    threading.Thread(target=pipe.write_bytes, args=(chart.read_bytes(),), daemon=True).start()
-    status, document, stderr, _ = bars.invoke(
-        monkeypatch, "--ohlcv", pipe, *auto, library=planned(bars.Library()))
-    assert (status, stderr) == (0, f"{said}needs regular bar files, got {pipe}\n"), document
+    threading.Thread(target=pipe.write_bytes, args=(path.read_bytes(),), daemon=True).start()
+    return pipe
+
+
+def test_a_run_that_nobody_can_count_ahead_goes_on_without_a_plan(tmp_path, monkeypatch):
+    """Bars from a pipe where the files of the run are memory, and a library that is older than the plan."""
+    auto, chart = ("--work-file-limit", "auto"), bars.csv_file(tmp_path, count=5)
+    said = "run_json: the files of this run can't be compared with a plan, because a memory plan "
+    for in_memory in (True, False):
+        # expectation corrected: a line for the bars of every pipe -> only without a disk, because
+        # docs/pages/memory-management.md now says that they go into a file first.
+        pipe = pipe_of(chart)
+        monkeypatch.setattr(run_json, "_files_in_memory", lambda folder, known=in_memory: known)
+        status, document, stderr, library = bars.invoke(
+            monkeypatch, "--ohlcv", pipe, *auto, library=planned(bars.Library()))
+        line = f"{said}needs regular bar files, got {pipe}\n" if in_memory else ""
+        assert (status, stderr, len(library.rows[-1])) == (0, line, 5 * 48), document
     status, document, stderr, _ = bars.invoke(monkeypatch, "--ohlcv", chart, *auto, library=bars.Library())
     assert (status, stderr) == (0, f"{said}requires strategy_memory_plan_v1; rebuild the strategy library\n"), \
         document
@@ -1683,6 +1720,15 @@ def test_the_engine_is_held_inside_its_container_while_it_runs(tmp_path, monkeyp
         assert run_of(tmp_path, monkeypatch, "--memory-record", str(record),
                       library=planned(MovingLibrary()))[:3] == plain[:3]
         assert json.loads(record.read_text())["limit_bytes"] == private_bytes + READ_ONLY + STACK
+
+
+def test_bars_from_a_pipe_leave_the_engine_inside_its_container(tmp_path, monkeypatch, container):
+    """Nobody has asked for this limit, so nobody counts the bars and no file is made of them."""
+    library, pipe = with_stores(planned(MovingLibrary())), pipe_of(bars.csv_file(tmp_path))
+    monkeypatch.setattr(run_json, "_keep_pipe", lambda *given: pytest.fail("a file for the pipe"), raising=False)
+    container(512 * MIB)
+    assert bars.invoke(monkeypatch, "--ohlcv", pipe, library=library)[0] == 0
+    assert library.during == [500 * MIB - READ_ONLY - STACK] and library.stores == []
 
 
 def test_of_two_limits_the_smaller_one_holds_the_engine(tmp_path, monkeypatch, host, container):

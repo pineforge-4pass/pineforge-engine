@@ -94,6 +94,20 @@ class CorpusFileDigestWriterTests(unittest.TestCase):
         self.assert_written(self.invoke())
         self.assertNotIn(path.name, json.loads(self.output.read_bytes())["files"])
 
+    def test_the_price_file_of_a_recorded_run_is_listed_also_outside_git(self):
+        feed = self.root / writer.FEED
+        (self.root / writer.RUN_MANIFEST).write_text("{}\n")
+        (self.root / ".gitignore").write_text(f"untracked-*\n/{writer.FEED}\n")
+        self.commit("Record a run and leave its price file out")
+        output = self.assert_refused("the prices are missing", feed)
+        self.assertIn("python3 scripts/fetch_prices.py data ohlcv_ETH-USDT-USDT_1m.csv", output)
+        feed.parent.mkdir()
+        feed.write_bytes(b"timestamp,open,high,low,close,volume\n0,1,1,1,1,1\n")
+        self.assert_written(self.invoke())
+        files = json.loads(self.output.read_bytes())["files"]
+        self.assertEqual(files[writer.FEED], hashlib.sha256(feed.read_bytes()).hexdigest())
+        self.assertEqual(set(files), {".gitignore", "alpha.txt", "nested/second.bin", writer.RUN_MANIFEST, writer.FEED})
+
     def test_dirty_tracked_bytes_are_refused(self):
         path = self.root / "alpha.txt"
         path.write_bytes(path.read_bytes() + b"dirty\n")

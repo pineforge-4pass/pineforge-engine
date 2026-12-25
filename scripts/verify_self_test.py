@@ -3,18 +3,16 @@
 
 A skeptic's objection to "231/232 trade-for-trade": *does the scorer actually
 catch a wrong trade, or does it silently drop mismatches and still say
-"excellent"?* This self-test injects KNOWN-BAD trade lists into a copy of a
-real probe and asserts that `verify_corpus.py` flips from excellent to a
-failing verdict.
+"excellent"?* This self-test takes a real probe with thousands of trades,
+spoils a copy of our list and asks `verify_corpus.py` for its grade again.
 
-It also DISCLOSES the scorer's deliberate tolerance: a single dropped trade
-inside a large probe stays under the 1% count gate, so it is NOT flagged. That
-is by design (edge-trim + count tolerance), and naming it honestly is part of
-the production-readiness story — see the p100/worst-case disclosure in
-verify_corpus.py / the validation report.
+One trade is enough: with one trade missing, one that stands twice, one price
+one step off, one other size or one other side the list is no longer excellent.
+Excellent means that our list is TradingView's list. A list that is wrong as a
+whole gets a grade that fails.
 
-Exit 0 iff every gross corruption is caught (and the baseline passes). Without
-the corpus there is nothing to corrupt, and the test fails.
+Exit 0 iff the untouched list is excellent and every spoiled one falls. Without
+the corpus there is nothing to spoil, and the test fails.
 """
 from __future__ import annotations
 
@@ -30,13 +28,15 @@ VERIFY = REPO / "scripts" / "verify_corpus.py"
 PROBE = REPO / "corpus" / "validation" / "ta-macd-12-26-9-line-signal-cross-01"
 
 
-def run_verify(strategy_dir: Path) -> int:
-    """Return verify_corpus.py's exit code (0 == excellent/strong/anomaly)."""
+def grade(strategy_dir: Path) -> tuple[str, bool]:
+    """The grade that verify_corpus.py prints, and whether its exit code is a pass."""
     proc = subprocess.run(
         [sys.executable, str(VERIFY), str(strategy_dir)],
         capture_output=True, text=True,
     )
-    return proc.returncode
+    said = [line.split("->", 1)[1].split()[0] for line in proc.stdout.splitlines()
+            if line.startswith("  -> ")]
+    return (said[-1] if said else "no grade"), proc.returncode == 0
 
 
 def read_rows(path: Path) -> tuple[list[str], list[list[str]]]:
@@ -54,7 +54,7 @@ def write_rows(path: Path, header: list[str], rows: list[list[str]]) -> None:
 
 def main() -> int:
     if not PROBE.is_dir():
-        print(f"NOT COMPARED: {PROBE} is missing; run: git submodule update --init corpus")
+        print(f"NOT COMPARED: {PROBE} is missing; run: git submodule update --init --checkout corpus")
         return 1
 
     passed = 0
@@ -88,11 +88,38 @@ def main() -> int:
         def flatten(ps):
             return [r for p in ps for r in p]
 
-        # 0. Baseline must verify as a pass (excellent/strong).
-        check("baseline is a pass", run_verify(work) == 0)
+        def excellent() -> bool:
+            return grade(work)[0] == "excellent"
 
-        # 1. Gross entry-price corruption on every entry row -> entry delta huge
-        #    / no match -> must FAIL.
+        def passes() -> bool:
+            return grade(work)[1]
+
+        # 0. The list as it is.
+        check(f"the list of {n_trades} trades is excellent", excellent())
+
+        # 1. One trade of all of them: the list isn't TradingView's any more.
+        middle = n_trades // 2
+
+        def spoil_one(column: int, change) -> None:
+            pair = [r[:] for r in pairs[middle]]
+            for r in pair:
+                r[column] = change(r[column])
+            write_rows(eng, header, flatten(pairs[:middle] + [pair] + pairs[middle + 1:]))
+
+        for name, rest in (("the first trade missing", pairs[1:]),
+                           ("one trade in the middle missing", pairs[:middle] + pairs[middle + 1:]),
+                           ("the last trade missing", pairs[:-1]),
+                           ("one trade standing twice", pairs[:middle] + pairs[middle:middle + 1] + pairs[middle:])):
+            write_rows(eng, header, flatten(rest))
+            check(f"{name} is caught", not excellent())
+        spoil_one(price_col, lambda text: f"{float(text) + 0.01:.6f}")
+        check("one trade's prices one step off are caught", not excellent())
+        spoil_one(header.index("Qty"), lambda text: f"{float(text) * 1.001:.6f}")
+        check("one other size is caught", not excellent())
+        spoil_one(type_col, lambda text: text.replace("long", "#").replace("short", "long").replace("#", "short"))
+        check("one other side is caught", not excellent())
+
+        # 2. A list that is wrong as a whole must FAIL. First every entry price by +100.
         rows = [r[:] for r in base_rows]
         for r in rows:
             if len(r) > price_col and r[type_col].lower().startswith("entry"):
@@ -101,16 +128,14 @@ def main() -> int:
                 except ValueError:
                     pass
         write_rows(eng, header, rows)
-        check("gross entry-price shift (+100) is caught", run_verify(work) != 0)
+        check("gross entry-price shift (+100) fails", not passes())
 
-        # 2. Drop ~30% of trades from the INTERIOR -> count mismatch the common-
-        #    window trim cannot hide -> must FAIL.
+        # 3. About 30% of the trades gone from the interior.
         lo, hi = int(n_trades * 0.35), int(n_trades * 0.65)
-        interior_dropped = pairs[:lo] + pairs[hi:]
-        write_rows(eng, header, flatten(interior_dropped))
-        check("dropping ~30% of interior trades is caught", run_verify(work) != 0)
+        write_rows(eng, header, flatten(pairs[:lo] + pairs[hi:]))
+        check("dropping ~30% of interior trades fails", not passes())
 
-        # 3. Flip every direction -> directions mismatch -> no matches -> FAIL.
+        # 4. Every direction flipped.
         rows = [r[:] for r in base_rows]
         for r in rows:
             t = r[type_col]
@@ -119,28 +144,11 @@ def main() -> int:
             elif "short" in t.lower():
                 r[type_col] = t.lower().replace("short", "long")
         write_rows(eng, header, rows)
-        check("flipping every direction is caught", run_verify(work) != 0)
+        check("flipping every direction fails", not passes())
 
-        # DISCLOSURE (not gating): two known, by-design tolerances of the scorer.
-        # (a) A single dropped trade stays under the 1% count gate.
-        write_rows(eng, header, flatten(pairs[1:]))   # drop earliest trade
-        single_caught = run_verify(work) != 0
-        print(
-            f"  NOTE single-trade drop (1/{n_trades} = {100.0/max(n_trades,1):.2f}%) "
-            f"{'IS' if single_caught else 'is NOT'} caught "
-            f"(sub-1% count tolerance is by design)"
-        )
-        # (b) A trailing contiguous block is trimmed away by the common-window
-        #     alignment, so it is NOT counted as dropped — the deeper masking a
-        #     p100/unmatched-count disclosure addresses.
-        write_rows(eng, header, flatten(pairs[: n_trades // 2]))  # keep older half
-        block_caught = run_verify(work) != 0
-        print(
-            f"  NOTE trailing-block drop (50%) "
-            f"{'IS' if block_caught else 'is NOT'} caught "
-            f"(align-then-trim masks end blocks; motivates the p100/unmatched "
-            f"roll-up in the validation report)"
-        )
+        # 5. The newer half gone: a run that ends before TradingView's did.
+        write_rows(eng, header, flatten(pairs[:middle]))
+        check("a list that ends halfway is caught", not excellent())
 
     print(f"\n{passed} passed, {failed} failed")
     return 0 if failed == 0 else 1

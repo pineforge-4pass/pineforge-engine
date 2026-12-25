@@ -88,6 +88,7 @@ def tell():
         held, files, _, highest = program._program_bytes()
         used["held"] = max(held, highest - files - program._STACK_BYTES)
         used["counted"] = program._PROGRAM_START_BYTES
+    used["seconds"] = sum(os.times()[:2])  # of the processor
     print(json.dumps(used), file=sys.stderr)
 
 atexit.register(tell)
@@ -301,7 +302,7 @@ def limited(files, name, options, *above_minimum, closed=False):
     return plan, runs[0][1]
 
 
-def size_of_work_files(process, folder, left_out):
+def size_of_work_files(process, folder, left_out=()):
     """The files of the work folder that the program has open, removed ones too, and those that
     stand there by name, each of them once. Names that begin like these are left out."""
     sizes = {}
@@ -319,8 +320,44 @@ def size_of_work_files(process, folder, left_out):
 
 OWN_FILES = ("#", "tmp")  # what Linux and Python call a temporary file that never had a name
 
+# The program, which waits for a line of its input when its report is whole in its own file.
+WAITING = '''
+import sys
+sys.path.insert(0, {folder!r})
+import run_json
 
-def watched(files, options, left_out=()):
+prepare = run_json._prepare_stream_report
+
+def and_wait(*given, **more):
+    report = prepare(*given, **more)
+    print("whole", file=sys.stderr, flush=True)
+    sys.stdin.readline()
+    return report
+
+run_json._prepare_stream_report = and_wait
+sys.exit(run_json._host_main())
+'''
+
+
+def sizes_at_the_end(files, options):
+    """The size of a run's work files when they take the most, of all and of those that the library
+    writes. The program waits there until both are read. A look at them again and again could miss that
+    moment on a machine with much other work, and it can meet a file of 8 MiB that is none of them: the
+    library has it for a moment to find out whether the folder lies on a disk."""
+    folder, program = files.folder / "work", files.folder / "waiting.py"
+    folder.mkdir(exist_ok=True)
+    program.write_text(WAITING.format(folder=str(RUNNER.parent)))
+    settings = {"PYTHONPATH": str(files.folder), "TMPDIR": str(folder)}
+    with subprocess.Popen([sys.executable, "-B", str(program), *options], env=with_settings(settings),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as run:
+        said = run.stderr.readline()
+        sizes = [size_of_work_files(run.pid, str(folder), left_out) for left_out in ((), OWN_FILES)]
+        report, _ = run.communicate(b"\n")
+    assert said == b"whole\n" and run.returncode == 0, (said, report[-4000:])
+    return sizes
+
+
+def watched(files, options):
     """A run whose report goes into a file: its status, the highest size of its work files at one
     time, the highest of these and the report's file together, and the report."""
     folder, report, highest, together = files.folder / "work", files.folder / "report.json", 0, 0
@@ -330,16 +367,15 @@ def watched(files, options, left_out=()):
             [sys.executable, "-B", str(RUNNER), *options], env=with_settings(settings),
             stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL) as run:
         while run.poll() is None:
-            size = size_of_work_files(run.pid, str(folder), left_out)
+            size = size_of_work_files(run.pid, str(folder))
             highest = max(highest, size)
             together = max(together, size + os.fstat(out.fileno()).st_blocks * 512)
     return run.returncode, highest, together, report.read_bytes()
 
 
-def left_in_files(files, options, left_out=()):
-    """The highest size of a run's work files at one time, and the size of its report. Without the
-    program's own files that is the share of the library."""
-    status, highest, _, report = watched(files, options, left_out)
+def left_in_files(files, options):
+    """The highest size of a run's work files at one time, and the size of its report."""
+    status, highest, _, report = watched(files, options)
     assert status == 0, report[-4000:]
     return highest, len(report)
 
@@ -545,8 +581,9 @@ def test_the_limit_of_the_work_files_counts_the_program_s_own_too(files, monkeyp
     """The library sums only the files that it writes. A limit with room for those, but not for all
     files of the run, ends the run while the program puts the report together."""
     options = files.run(chart=10_010, minutes=1, kind="binary", trades=10_000)
-    everything, _ = left_in_files(files, [*options, LIMIT, "auto"])
-    library, _ = left_in_files(files, [*options, LIMIT, "auto"], OWN_FILES)
+    # The runs below have a number for their files, and by that the engine gets another size for its stores.
+    # So this one has a number too, one that no run here reaches.
+    everything, library = sizes_at_the_end(files, [*options, LIMIT, "auto", "--work-file-limit", str(1 << 30)])
     between, enough = (library + everything) // 2, everything + 2 * MIB
     monkeypatch.setenv("TMPDIR", str(files.folder / "work"))  # the same disk as above
     plain, stopped, whole = (start(files, [*options, *limit], limit="auto") for limit in (
@@ -554,7 +591,10 @@ def test_the_limit_of_the_work_files_counts_the_program_s_own_too(files, monkeyp
     line = json.loads(stopped.text)
     print(f"10,000 closed trades: the library's files {library}, all files {everything}; with a limit "
           f"of {between}: {line.get('code')} {line.get('args')}", flush=True)
-    assert everything - library > 2 * MIB  # so that a sum is taken above the limit
+    # The program sums the files again before more than 1 MiB could have been added to them. The limit lies
+    # further than that below all files, so that a sum is taken above it, and as far above the library's
+    # files, so that they alone don't end the run.
+    assert everything - library > 2 * MIB
     assert (stopped.status, line.get("code")) == (1, "run_resource_quota_exceeded"), stopped.text[-4000:]
     assert stopped.record["code"] == line["code"]
     assert line["error"] == (f"the run's work files need more than their limit of {between} bytes; "

@@ -126,6 +126,17 @@
 // in Storm12 (magnifier off and on) R1-CONSOLIDATE R1 supersedes W3B's ledger
 // booking. tests/test_publication_witness_pinned.inc lists each. The same
 // harvest against main 962960b3 reproduces every old row.
+// Re-harvested once more for the copy of a script's state that a bar
+// calculated only at its close no longer makes: the 56 runs that calculate
+// behind fills (calc_on_order_fills) pin a new digest. In the middle of such
+// a bar the source layer's fold takes the series in the place of their
+// copies, and coof_checkpoint_contains_current_bar_ still speaks of the bar
+// before. Nobody reads either there: the way back to a bar's opening runs
+// only behind a copy made on that bar. Of the three hash inputs the
+// host-extension fold alone moved, at 2,548 of 10,452 callbacks. All 3,216
+// closed trades, the 9,944 recorded broker-state hash rows and the 220 final
+// hashes are those of 2.0.2 to the byte, and so is the digest without the
+// three.
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>

@@ -92,8 +92,9 @@ struct WindowCacheStats {
     std::uint64_t backing_bytes = 0, logical_payload_bytes = 0;
     bool storage_complete = true;
     bool scratch_backed = false;
-    // Reads and writes that went through the page table: none while a window
-    // lies flat. Values copied so that two windows each have their own.
+    // Reads and writes that went through the page table, a walk through a page in
+    // memory as one: none while a window lies flat. Values copied so that two
+    // windows each have their own.
     std::uint64_t page_looks = 0, copied_values = 0;
 };
 
@@ -340,6 +341,7 @@ private:
                           std::memory_order_relaxed);
     }
     [[gnu::noinline]] T read_page(std::size_t index) const;
+    [[gnu::noinline]] const T* page_of(std::size_t page) const noexcept;
     [[gnu::noinline]] void write_page(std::size_t index, T value);
 #ifdef PINEFORGE_READ_COUNTERS
     void report_resident() const {
@@ -365,6 +367,14 @@ public:
         if (read_counters::observer) return nullptr;
 #endif
         return flat_;
+    }
+    // The block of memory in which a place lies, all places or a page, and its number there:
+    // for a loop that goes down and asks once for each block. The values stay where they are
+    // until the next write. Null when they lie on the work file, when nothing is written
+    // there yet or when each read has to be told to an observer.
+    std::pair<const T*, std::size_t> block_of(std::size_t index) const noexcept {
+        if (const T* const all = flat()) return {all, index};
+        return {page_of(index / kChunk), index % kChunk};
     }
     WindowCacheCapacity cache_capacity() const { return capacity_; }
     ReadThroughCachePolicy read_cache_policy() const noexcept {
@@ -1005,6 +1015,22 @@ T WindowValues<T, Graph>::read_page(std::size_t index) const {
 }
 
 template<class T, bool Graph>
+const T* WindowValues<T, Graph>::page_of(std::size_t page) const noexcept {
+#ifdef PINEFORGE_READ_COUNTERS
+    if (read_counters::observer) return nullptr;
+#endif
+    // A page of `bool` packs its values into bits.
+    if constexpr (can_spill && !std::is_same_v<T, bool>) {
+        const auto slot = resident_slot(page);
+        if (slot < pages_.size() && pages_[slot]) {
+            look_at_page();
+            return pages_[slot]->values.data();
+        }
+    }
+    return nullptr;
+}
+
+template<class T, bool Graph>
 void WindowValues<T, Graph>::write_page(std::size_t index, T value) {
     look_at_page();
     const std::size_t page = index / kChunk, offset = index % kChunk;
@@ -1291,6 +1317,12 @@ class DynamicRingBuffer {
     std::size_t size_ = 0;
     std::size_t capacity_ = 0;
 
+    // Where the value at an offset lies in memory, see WindowValues::block_of().
+    std::pair<const T*, std::size_t> block_at(std::size_t offset) const noexcept {
+        const std::size_t slot = head_ + offset;
+        return buffer_.block_of(slot < capacity_ ? slot : slot - capacity_);
+    }
+
 public:
     explicit DynamicRingBuffer(std::size_t capacity,
                                WindowCacheCapacity cache = WindowCacheScope::current())
@@ -1346,22 +1378,23 @@ public:
         return buffer_.read(idx);
     }
 
-    // Oldest first. Where the values lie is asked once, not at each of them.
+    // Oldest first. Where the values lie is asked once for each block, not at each of them.
     class Oldest {
         const DynamicRingBuffer* ring_;
         const T* values_;
-        std::size_t slots_, left_, slot_;
+        std::size_t left_, place_;
 
     public:
         explicit Oldest(const DynamicRingBuffer& ring)
-            : ring_(&ring), values_(ring.buffer_.flat()), slots_(ring.capacity_),
-              left_(ring.size_), slot_(ring.head_ + left_ - 1) {
-            if (slot_ >= slots_) slot_ -= slots_;
+            : ring_(&ring), values_(nullptr), left_(ring.size_), place_(0) {
+            if (left_) std::tie(values_, place_) = ring.block_at(left_ - 1);
         }
-        T operator*() const { return values_ ? values_[slot_] : (*ring_)[left_ - 1]; }
+        T operator*() const { return values_ ? values_[place_] : (*ring_)[left_ - 1]; }
         Oldest& operator++() {
             --left_;
-            slot_ = slot_ ? slot_ - 1 : slots_ - 1;
+            // Down to the first place of a block, then on at the end of the next one.
+            if (place_) --place_;
+            else if (left_) std::tie(values_, place_) = ring_->block_at(left_ - 1);
             return *this;
         }
     };

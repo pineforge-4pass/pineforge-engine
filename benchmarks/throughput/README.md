@@ -50,7 +50,7 @@ Below is the boxplot chart showing the distribution of backtest throughput acros
 
 ### 1. Prerequisites
 
-Initialise the assets submodule (`git submodule update --init benchmarks/assets`), and have Python 3, CMake ≥ 3.20 (the build fetches Google Benchmark), a C++17 compiler (e.g. clang or gcc), and the Python plotting dependencies installed:
+Initialise the assets submodule, which is private (`git submodule update --init --checkout benchmarks/assets`), and have Python 3, CMake ≥ 3.20 (the build fetches Google Benchmark), a C++17 compiler (e.g. clang or gcc), and the Python plotting dependencies installed:
 
 ```bash
 python3 -m venv ~/pineforge-plots      # Debian and Ubuntu: needs the package python3-venv

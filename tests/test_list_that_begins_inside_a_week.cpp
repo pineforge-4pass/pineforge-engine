@@ -1,4 +1,5 @@
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -21,7 +22,7 @@
 //
 // So it is on a chart of days and of hours, from the exchange's file and from the run's own rows, whether the script's
 // text names the request or the script makes it while it runs, and for a chart that the run joins from days. Without a
-// list every scene shows the same.
+// list every scene shows the same, and with one limit for all stores, where the run copies the list into its share.
 //
 // The dates and the prices are made up: the days count from 1 on, and each trades at its number.
 
@@ -156,12 +157,24 @@ Data data(const Market& market, const std::string& rows_tf, const std::string& a
     return all;
 }
 
-bool requests(const Market& market, const std::string& rows_tf, const std::string& asked, bool on_file, bool listed) {
+enum class List { none, told, told_under_a_limit };
+constexpr const char* words[]{"", ", the list from a Thursday on", ", the list from a Thursday on, under a limit"};
+
+bool tell(Script& script, const Data& all, List list) {
+    if (list == List::told_under_a_limit) {
+        const pf_cache_policy_entry_v1 entry{PF_CACHE_KIND_TOTAL_MEMORY, 0, 64 << 20};
+        const pf_cache_policy_v1 policy{sizeof policy, 1, 1, &entry, {}};
+        if (strategy_set_cache_policy_v1(static_cast<BacktestEngine*>(&script), &policy)) return false;
+    }
+    return list == List::none || script.set_symbol_calendar(all.list);
+}
+
+bool requests(const Market& market, const std::string& rows_tf, const std::string& asked, bool on_file, List list) {
     const auto all = data(market, rows_tf, asked);
     const auto name = std::string("[") + market.hours + ", a chart of \"" + rows_tf + "\", \"" + asked
-        + (on_file ? "\" on file" : "\" from the rows") + (listed ? ", the list from a Thursday on" : "") + "] ";
+        + (on_file ? "\" on file" : "\" from the rows") + words[static_cast<int>(list)] + "] ";
     Script script(market, asked);
-    if ((!listed || script.set_symbol_calendar(all.list))
+    if (tell(script, all, list)
         && (!on_file || script.set_native_security_feed(asked, all.file.data(), static_cast<int>(all.file.size()))))
         script.run(all.rows.data(), static_cast<int>(all.rows.size()), rows_tf, rows_tf);
     if (!script.last_error().empty() || script.looks.size() != all.rows.size()) {
@@ -190,10 +203,10 @@ bool requests(const Market& market, const std::string& rows_tf, const std::strin
     return ok;
 }
 
-bool joined_chart(const Market& market, const std::string& timeframe, bool listed) {
+bool joined_chart(const Market& market, const std::string& timeframe, List list) {
     const auto all = data(market, "1D", timeframe);
     const auto name = std::string("[") + market.hours + ", a chart of \"" + timeframe + "\" from days"
-        + (listed ? ", the list from a Thursday on" : "") + "] ";
+        + words[static_cast<int>(list)] + "] ";
     std::vector<Look> right;
     for (std::size_t day = 0; day < all.dates.size(); ++day)
         if (day == 0 || bar_of(timeframe, all.dates[day - 1]) != bar_of(timeframe, all.dates[day]))
@@ -202,8 +215,7 @@ bool joined_chart(const Market& market, const std::string& timeframe, bool liste
     // last three days come behind the data.
     if (bar_of(timeframe, last_date + 3) == bar_of(timeframe, last_date)) right.pop_back();
     Script script(market, "");
-    if (!listed || script.set_symbol_calendar(all.list))
-        script.run(all.rows.data(), static_cast<int>(all.rows.size()), "1D", timeframe);
+    if (tell(script, all, list)) script.run(all.rows.data(), static_cast<int>(all.rows.size()), "1D", timeframe);
     if (script.last_error().empty() && script.bars == right) return true;
     std::cerr << "FAIL " << name << "expected " << right.size() << " chart bars, got " << script.bars.size() << " and '"
               << script.last_error() << "'";
@@ -221,11 +233,11 @@ bool joined_chart(const Market& market, const std::string& timeframe, bool liste
 int main() {
     bool ok = true;
     for (const Market& market : markets)
-        for (const bool listed : {false, true})
+        for (const List list : {List::none, List::told, List::told_under_a_limit})
             for (const char* const timeframe : {"1W", "2W", "1M"}) {
                 for (const char* const rows : {"1D", "60"})
-                    for (const bool on_file : {false, true}) ok &= requests(market, rows, timeframe, on_file, listed);
-                ok &= joined_chart(market, timeframe, listed);
+                    for (const bool on_file : {false, true}) ok &= requests(market, rows, timeframe, on_file, list);
+                ok &= joined_chart(market, timeframe, list);
             }
     return ok ? 0 : 1;
 }

@@ -3314,7 +3314,8 @@ class GkeRunnerPolicy(unittest.TestCase):
                      for path in sorted((ROOT / '.github/workflows').iterdir())
                      if path.suffix in ('.yml', '.yaml')}
         self.assertEqual(ci_preflight.runner_findings(workflows), [])
-        post = workflows['ci-post.yml']
+        # The one key that its call may hand on has a test of its own.
+        post = ci_preflight.without_corpus_key('ci-post.yml', workflows['ci-post.yml'])
         # Every CI round fits 15 minutes: the native-live and full parity calls left
         # ci-post (the lab's verify runs those profiles), so its one real reusable
         # caller is the subset parity call.
@@ -5326,6 +5327,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'doc-pine-coverage-tests', 'duplicate-test-names-tests', 'duplicate-test-names',
             'weak-strategy-names-tests', 'weak-strategy-names',
             'kernel-registrations-tests', 'kernel-registrations',
+            'market-names-tests', 'market-names',
         ]
         self.assertEqual(
             {entry[0]: entry[1] for entry in check_commands(ROOT, env={})}[
@@ -5363,8 +5365,10 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # the check of the cancellation receipt went with that receipt.
             # expectation corrected: 85 -> 83, 78 -> 77, 6 -> 5 and 76 -> 75,
             # because the guard for retired test files went with those files.
-            self.assertEqual(len(expected) + 1, 83)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 77)
+            # expectation corrected: 83 -> 85, 77 -> 79 and 75 -> 77, because
+            # both market name stages run in the full and fast tiers.
+            self.assertEqual(len(expected) + 1, 85)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 79)
             self.assertEqual(len(check_commands(ROOT, tier='slow')), 5)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
@@ -5373,7 +5377,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 75)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 77)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -7513,6 +7517,53 @@ exit "$lookup_exit"
         sources = self.ci_sources()
         self.assertEqual(ci_preflight.corpus_parity_trigger_findings(sources[4]), [])
         self.assertEqual(ci_workflow_findings(*sources, others=self.other_sources()), [])
+
+    def test_the_corpus_key_stands_in_its_one_step_alone(self):
+        workflow = (Path(ci_preflight.__file__).resolve().parents[1]
+                    / '.github/workflows/gke-pr.yml').read_text(encoding='utf-8')
+        refused = 'gke-pr.yml: secrets, id-token and environment are refused'
+        step = ci_preflight.CORPUS_CHECKOUT_STEP
+        if step not in workflow:
+            workflow = in_job(workflow, 'corpus-parity-subset', '    steps:\n', '    steps:\n' + step)
+        self.assertEqual(workflow.count(step), 1)
+        self.assertEqual(ci_preflight.gke_admit_workflow_findings(workflow), [])
+        for title, changed in {
+                'another name': workflow.replace('PINEFORGE_CORPUS_READ_KEY', 'PINEFORGE_APP_PRIVATE_KEY'),
+                'the environment of a step that runs code': workflow.replace(
+                    '          BUILD_DIR: build-corpus-parity-subset\n',
+                    '          BUILD_DIR: build-corpus-parity-subset\n'
+                    '          KEY: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}\n'),
+                'another checkout': workflow.replace(step, re.sub('@[0-9a-f]{40}', '@' + '0' * 40, step)),
+                'a key that stays behind': workflow.replace(
+                    step, step.replace('persist-credentials: false', 'persist-credentials: true')),
+                'another repository': workflow.replace(step, step.replace('/pineforge-corpus', '/pineforge-engine')),
+                'twice': workflow.replace(step, step + step),
+                'another job': in_job(workflow, 'build', '    steps:\n', '    steps:\n' + step)}.items():
+            with self.subTest(title=title):
+                self.assertNotEqual(changed, workflow)
+                self.assertIn(refused, ci_preflight.gke_admit_workflow_findings(changed))
+
+    def test_main_hands_the_corpus_key_on_by_its_name_alone(self):
+        sources = self.ci_sources()
+        post, call = sources[6], ci_preflight.CORPUS_KEY_CALL
+        if call not in post:
+            post = in_job(post, 'corpus-parity-subset', '      mode: subset\n', '      mode: subset\n' + call)
+        step = ci_preflight.CORPUS_CHECKOUT_STEP
+        for job in ('corpus-parity', 'corpus-parity-subset'):
+            if step not in _jobs(sources[4])[job]:
+                sources[4] = in_job(sources[4], job, '    steps:\n', '    steps:\n' + step)
+        sources[6] = post
+        self.assertEqual(post.count(call), 1)
+        self.assertEqual(sources[4].count(step), 2)
+        self.assertEqual(ci_workflow_findings(*sources, others=self.other_sources()), [])
+        for title, changed in {
+                'all secrets': post.replace(call, '    secrets: inherit\n'),
+                'one more': post.replace(
+                    call, call + '      PINEFORGE_APP_PRIVATE_KEY: ${{ secrets.PINEFORGE_APP_PRIVATE_KEY }}\n')}.items():
+            with self.subTest(title=title):
+                sources[6] = changed
+                self.assertIn('ci-post.yml job corpus-parity-subset must carry no secrets, tokens or environment',
+                              ci_workflow_findings(*sources, others=self.other_sources()))
 
     def test_corpus_parity_rejects_readded_pull_request_trigger(self):
         sources = self.ci_sources()
@@ -9908,6 +9959,7 @@ finally:
             'kernel-seam-rows', 'kernel-seam-rows-tests', 'rerun-preempted-tests',
             'weak-strategy-names', 'weak-strategy-names-tests',
             'kernel-registrations', 'kernel-registrations-tests',
+            'market-names', 'market-names-tests',
         }
         for platform in ('linux', 'darwin', 'win32'):
             with mock.patch.object(ci_preflight.sys, 'platform', platform):
@@ -13667,9 +13719,8 @@ class GkeAdmissionRuleTests(unittest.TestCase):
              '      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n'
              '      - name: Require an independently consistent successful result\n',
              'gke-pr.yml: admission legs must not use Actions cache'),
-            ('          name: gke-pr-corpus-parity-subset-diagnostics\n',
-             '          name: gke-pr-corpus-parity-subset-diagnostics\n'
-             '      - uses: ./.github/workflows/ci.yml\n',
+            ('\n  legs:\n',
+             '      - uses: ./.github/workflows/ci.yml\n\n  legs:\n',
              'gke-pr.yml: reusable workflow calls are refused'),
         )
         for before, after, finding in mutations:

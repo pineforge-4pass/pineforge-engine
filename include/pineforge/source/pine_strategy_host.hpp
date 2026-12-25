@@ -578,9 +578,9 @@ public:
                         const std::string& comment = {},
                         const std::string& oca_name = {}, int oca_type = 0,
                         int qty_type = -1);
-    // callsite_token counts written closes from one in script order.
-    // For a single written close, zero or the short form selects number zero
-    // even when the entry id changes. Give each of several closes its place.
+    // callsite_token counts written closes from one in script order: one number for all closes of one line.
+    // With zero, or in the short form, each entry has a close of its own, and a second one of the same entry
+    // takes the place of the first as long as that one waits. Number all closes of a program or none.
     void strategy_close(const std::string& id, const std::string& comment = {},
                         double qty = std::numeric_limits<double>::quiet_NaN(),
                         double qty_percent = std::numeric_limits<double>::quiet_NaN(),
@@ -865,15 +865,18 @@ protected:
     // current run's static TA cache. Config/inputs/feeds belong to the engine
     // and survive. Streaming ticks and fill recalculations never call this.
     virtual void prepare_script_run(const Bar*, int, bool) {}
-    // Generated-state transaction hooks for calc_on_order_fills. Snapshot is
-    // called once before the broker walks a historical bar; restore precedes
-    // every fill recalc and the ordinary close execution. The completed
-    // ordinary-close execution becomes the committed checkpoint. Historical
-    // post-C fill recalculations start from it, recompute its current-bar
-    // history slot, and are rolled back after their broker effects persist.
-    // On a live bar each calculation before the close stands between a
-    // snapshot and a restore. A script without these hooks keeps what such a
-    // calculation has written.
+    // What a script keeps from bar to bar, set aside and put back where a bar
+    // is calculated more than once: behind a fill, at every tick of the
+    // history or at a live trade. Snapshot comes ahead of the first
+    // calculation of a bar before its close, with the requested values of
+    // that bar in place already, and on a live bar ahead of each such one.
+    // Restore comes behind every calculation before the close; its orders and
+    // their fills stay. The calculation at the close is the last of its bar.
+    // Neither call comes for it, so a bar without any other copies nothing.
+    // Commit comes at the end of each historical bar of a run that calculates
+    // behind fills or at every tick: nobody goes back to that bar's opening
+    // any more, and the copy can go. A script without these hooks keeps what
+    // a calculation before the close has written.
     virtual void snapshot_script_state() {}
     virtual void restore_script_state() {}
     virtual void commit_script_state() {}
@@ -1280,7 +1283,8 @@ private:
     internal::RowStamps row_stamps() const;
     internal::RowStamps own_row_stamps() const;
     // The instant at which the week and the month of a bar are read. A bar that came as a day,
-    // or as a longer one, has the ones of the session that its label stands for. `asked`: which of them.
+    // or as a longer one, has the ones of the session that its label stands for. Round the clock a closing print
+    // has those of the day that ended (TradingCalendarScope::within_ended_day). `asked`: which of them.
     std::int64_t dated_instant(std::int64_t bar_ms, const std::string& tz, const std::string& session,
                                CalendarPeriod asked = CalendarPeriod::NONE) const;
     // The same for the day of a bar. The day that a daily bar stands for can open behind the bar's stamp, but not
@@ -1730,6 +1734,8 @@ private:
     void open_foreign_security_site(int sec_id, ForeignSecuritySite& site, SymbolDates& dates) const;
     // Says once a run where the chart's own bars can show such a site prices from behind their end.
     void warn_beside_other_symbol(const ForeignSecuritySite& site) const noexcept;
+    // Whether daily bars that end at midnight, because nobody gave the chart's hours, show it so.
+    bool midnight_is_late(const ForeignSecuritySite& site) const;
     // One line for bars that carry the time of their end, whatever has shown it: the `first` row of a day beside
     // the hours, or null for the prices of a finer feed. The last one that is told stands.
     void warn_of_ended_bars(const internal::EndedRow* first) const noexcept;
@@ -1996,8 +2002,7 @@ private:
                                        std::optional<std::int64_t> next_input_ms,
                                        bool calling_bar_complete);
     // `last_row_missing`: the last row of the chart bar never came. `no_row`: none came.
-    void scheduler_feed_chart_security(int chart_index, bool evaluates_chart, bool last_row_missing,
-                                       bool no_row);
+    void scheduler_feed_chart_security(int chart_index, bool last_row_missing, bool no_row);
     // The chart bar's step of the requests that take the chart's bars as they are
     // (RequestInputs::by_chart_bars). One that the run left out comes before it.
     void feed_chart_bar_rows();
@@ -2141,9 +2146,11 @@ private:
     std::optional<std::int64_t> end_by_usual_opening(std::int64_t ms, std::int64_t close) const;
     // Over history a request of the chart's own length has the chart's bars (takes_chart_bar). A live run joins it
     // from the rows. On such a date of the list this takes a row into the bar that the chart has then, which is over
-    // if the rows are known up to its end. Nothing on any other date.
+    // if the rows are known up to its end. On any date of the list it does so within the day for a row in front of the
+    // close whose `next` one lies behind it in the same chart bar, such as the print there. Nothing for any other row.
     std::optional<AggregatedBar> feed_by_usual_opening(
-        TimeframeAggregator&, const Bar& row, const std::string& timeframe, std::int64_t until) const;
+        TimeframeAggregator&, const Bar& row, const std::string& timeframe, std::int64_t until,
+        std::optional<std::int64_t> next) const;
     // The end of a bar within a day that opens at `open`, where the hours say `close`. An
     // early or a late bar has no later close there: it lasts as long as its timeframe says,
     // but not beyond the next opening of the hours.
@@ -2762,9 +2769,39 @@ private:
     // Warns once where the list of all trading days begins behind the first bar and the chart or a request has several
     // days, weeks or months. The dates ahead of it count by the hours, also one that was off, unless somebody named it.
     void warn_of_late_list(const std::string& timeframe) const noexcept;
+    // Warns once where that list leaves out a trading day between two others, and the run's bars show it, or the
+    // exchange's days beside bars of several days, weeks or months. Where nothing asks for days it isn't called.
+    void warn_of_unlisted_days() const noexcept;
+    // Warns once where the run was told that the chart has early and late trading and its file shows none: on twenty
+    // days or more no bar opens outside the regular hours. Where nobody knows these hours it says nothing.
+    void warn_of_regular_bars_alone() const noexcept;
+    // Whether a bar at `ms` lies in late trading whose end nobody told. The settings can tell it, or that the chart has
+    // no such trading, and so can a list of all trading days or the hours of the date. A print at the close shows none.
+    bool in_untold_late_trading(std::int64_t ms) const;
+    // Behind the last bar of a live run's history, ahead of its first order. At the regular close such a run knows no
+    // later bar yet, so it ends each day there, and its backtest ends it with the last late bar. Where one date in
+    // twenty has late bars of that kind and the script has read session.islastbar, the run doesn't begin.
+    void refuse_untold_late_end() const;
+    // On such a chart a run goes on if the script reads the word later, or if the first late bar comes with the feed.
+    // It says so once, at the bar that has the flag at the regular close.
+    void warn_of_early_day_end() const noexcept;
+    // Warns once where the script reads session.islastbar on a chart with early and late trading and a day has no bar
+    // with it: its bars stop ahead of the end that the run was told, and nothing names the date. Behind the last bar of
+    // a batch or of a live run's history it looks through all dates that are over. `live`: at the one before the bar at
+    // work, if that begins another date.
+    void warn_of_days_without_last_bar(bool live = false) const noexcept;
+    // The script has read session.islastbar, of the chart or in a request of its symbol.
+    void note_last_bar(const SessionFlags& flags) const {
+        if (foreign_context_) return;
+        chart_clock_.read_last_bar = true;
+        if (chart_clock_.late_end_untold.value_or(false) && flags.last && flags.last_regular) warn_of_early_day_end();
+    }
     // Warns once of dates on which the chart can have shown another symbol from after its own market had closed, since
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;
+    // Whether a bar beside the hours can tell the kind of the chart, regular or extended: the host has told the hours
+    // of early and late trading, but no kind, and no bar has told it so far.
+    bool bars_tell_kind() const;
     const SessionFlags& chart_session_flags() const;
     // The number of the day that the three daily limits count for this bar: one more where the bar has
     // session.isfirstbar, or begins a session on a date that the hours leave out. Ask once a bar.
@@ -3207,7 +3244,9 @@ protected:
         const PineStrategyHost& host;
         operator bool() const {
             const auto* bar = host.running_request();
-            return (bar ? host.requested_session_flags(*bar) : host.chart_session_flags()).*Value;
+            const auto& flags = bar ? host.requested_session_flags(*bar) : host.chart_session_flags();
+            if constexpr (Value == &SessionFlags::last) host.note_last_bar(flags);
+            return flags.*Value;
         }
     };
     SessionFlag<&SessionFlags::market> session_ismarket_{*this};
@@ -3235,11 +3274,14 @@ protected:
         compat::pine::IntradayCap::DayCursor none_first;
         std::optional<native_calendar::Timeframe> frame;
         std::optional<CalendarPeriod> period;
-        // The bars of this run have shown early and late trading.
-        bool extended = false;
+        // Whether the bars of a chart whose kind nobody told show early and late trading. The first bar beside the
+        // hours asks the history, in a live run the warmup, and that answer stays (bars_tell_kind).
+        std::optional<bool> extended;
         bool warned_outside_hours = false;
-        // Until then: where the last bars ahead of the hours of a date, or behind them, begin.
-        std::optional<std::int64_t> beside_from;
+        // Set in a live run whose chart has late bars, if nobody told when such trading ends (in_untold_late_trading).
+        // False once the run has said that it ended a day ahead of them.
+        std::optional<bool> late_end_untold;
+        bool read_last_bar = false;  // by the script (note_last_bar)
         // The script picked a timeframe while it ran that hears of the date below
         // (hears_of_unnamed_day).
         bool picked_days = false;
@@ -3247,6 +3289,8 @@ protected:
         enum class LateRows : std::uint8_t { not_asked, none, some } late_rows = LateRows::not_asked;
         // The chart's hours and dates have no use for early_openings().
         bool no_openings = false;
+        // Whether the rows show a market that is shut at night, where nobody gave its hours (midnight_is_late).
+        std::optional<bool> shut_at_night;
         // Where no early close is passed: around the row of the history that asked last (passed_early_close).
         internal::KeptAnswers::Stretch no_early_close;
         // The first date with bars in the hours that these don't name, as yyyymmdd.
@@ -3715,10 +3759,16 @@ private:
     void note_live_close(std::int64_t ms) const;
     // Whether the print at `close` has come to a live run, or can still come, and has a chart bar
     // of its own or, inside another request, lies behind the bar of that one. A requested day, week
-    // or month goes on until that print is over.
-    bool print_follows(std::int64_t close) const;
-    // That close behind the live row at `at`, if it is the last one before it.
-    std::optional<std::int64_t> print_behind(std::int64_t at) const;
+    // or month goes on until that print is over. A `request` for the chart's own days doesn't, if
+    // these leave the print apart (TimeframeAggregator::leave_prints_apart).
+    bool print_follows(std::int64_t close, const TimeframeAggregator* request = nullptr) const;
+    // That close behind the live row at `at`, if it is the last one before it. It is that of the day, or the end of
+    // a part in front of a break if the feed sends one there as well.
+    std::optional<std::int64_t> print_behind(std::int64_t at, const TimeframeAggregator* request = nullptr) const;
+    // Whether an announced print at `close` ends the requested bars within the day that this close cuts short: at the
+    // usual last close of a trading day, and in front of a break if the feed sends one there as well. Such a break is
+    // also the weekend behind Friday's night, where Monday's day begins with it.
+    bool ends_with_print(std::int64_t close) const;
     // Whether a clock word has to put the hours and lists of the chart's symbol in
     // force itself: some of its requests run outside a calculation, where nobody has.
     bool lacks_own_days() const {

@@ -36,7 +36,7 @@ def main() -> int:
     missing = sorted(name for name in DRIFT_FIXTURES if not (root / name).is_dir())
     if missing:
         print(f"NOT COMPARED: missing in {root}: {', '.join(missing)}; "
-              "run: git submodule update --init corpus")
+              "run: git submodule update --init --checkout corpus")
         return 1
 
     probes = sorted(

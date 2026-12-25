@@ -121,7 +121,12 @@ a day then begins with the first early bar. A requested day, week or month and
 `session.ismarket` go by the `regular_hours`, as do `session.ispremarket`,
 `session.ispostmarket`, `session.isfirstbar_regular` and
 `session.islastbar_regular`. Without them every bar counts as a regular one.
-Setting `extended_hours` alone does not do this.
+Setting `extended_hours` alone, such as `0400-2000` for a share in New York, does not do this.
+With it the bars can show that the chart has early and late trading, so that
+`session.islastbar` waits for the last late bar.
+If the chart has the regular hours and these are odd bars of the file, set `session_kind`
+to `regular`: then they never make it a chart with late trading, where
+`session.islastbar` waits for the last late bar.
 A chart of days, weeks or months that is joined from shorter bars leaves out the bars
 outside the session. The warning then also has `args.bars`, how many of them there were,
 and `args.hint`. With `session_kind` `extended` the chart holds every bar, and so it does
@@ -151,8 +156,12 @@ Name days off in `session_holidays` and short days with their hours in
 `session_corrections` ([below](#instrument-metadata-pineforge_syminfo)). Once a day
 is named the warning is gone, so name all of them. `args.session` gives the hours the
 run used, `args.symbol` the first other symbol, and `args.hint` also says if an order of
-the script can fill in that same bar. The warning doesn't appear in hours without a
-close, or if both symbols have the same hours in the same time zone.
+the script can fill in that same bar. The warning doesn't appear if you gave hours without
+a close, such as `24x7`, or if both symbols have the same hours in the same time zone. If
+you never gave the chart's hours, it can appear with other words on a chart of single
+days: each daily bar goes on to midnight then, in UTC if you gave no time zone, and shows
+the other symbol up to there, hours behind the close of your market. Give `session` and
+`timezone` in that case.
 
 `other_symbol_stamped_late` appears once if the script reads another symbol's days, weeks or
 months with lookahead and their stamps lie inside its trading day, such as at midnight beside
@@ -186,13 +195,15 @@ that and the exchange's own week or month ends inside one of them: it shows a da
 then. Hand in days, weeks and months that begin where the hours open.
 
 When a run has ended well, its warnings of a wrong or untold day
-(`bars_on_unnamed_day`, `bars_outside_named_hours`, `bars_stamped_at_their_end`,
-`chart_bars_stamped_ahead`, `days_cut_elsewhere`, `days_stamped_at_a_close`,
-`exchange_bars_stamped_at_a_close`, `other_symbol_beside_daily_bars`,
+(`bars_on_unlisted_day`, `bars_on_unnamed_day`, `bars_outside_named_hours`,
+`bars_stamped_at_their_end`, `chart_bars_stamped_ahead`, `days_cut_elsewhere`,
+`days_stamped_at_a_close`, `days_without_last_bar`, `exchange_bars_stamped_at_a_close`,
+`listed_days_begin_late`,
+`no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
 `other_symbol_stamped_late`, `weekday_without_bars_counted` and
-`whole_session_on_day_off`) also
-stand on the screen (stderr), one line each with the words of `args.hint`;
+`whole_session_on_day_off`), and those of a C++ program's closes without a number (`closes_count_as_one` and
+`entry_served_by_earlier_close`), stand on the screen (stderr), too, one line each with the words of `args.hint`;
 `--diagnostic-max-bytes` counts them like every other message.
 
 For direct `run_json.py --report-sink-fd N` execution, these diagnostics stay
@@ -234,8 +245,8 @@ digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
 The container compiles the strategy first, whatever limit is set for the run. The largest of 29 public
-strategies took 512 MiB and 7 seconds for that. In a container of less than 1 GiB the compiler clears up its
-memory earlier, and there the same strategy took 384 MiB and 13 seconds. A longer script needs more.
+strategies took 512 MiB and 7 seconds for that. [With a disk](../docs/pages/memory-management.md#memory_compile)
+256 MiB are enough and take a minute, without one 384 MiB. A longer script needs more.
 `PINEFORGE_MEMORY_PLAN=1` prints how much memory the run itself needs, in the place of the run.
 `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` then keeps the run and its files inside the container. See
 [the size of a container](../docs/pages/memory-management.md#memory_container).
@@ -306,6 +317,7 @@ is authoritative.
 | `--trade-start-ms`, `--chart-tz` | Nonempty `PINEFORGE_TRADE_START_MS`, `PINEFORGE_CHART_TZ`, in that order |
 | `--magnifier-volume-weighted` | `PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED` is `1`, `true`, `yes` or `on` |
 | `--syminfo` | Nonempty `PINEFORGE_SYMINFO` |
+| `--market-profile` | Nonempty `PINEFORGE_MARKET_PROFILE` |
 | `--aux-security-feed`, `--aux-security-input-tf` | Nonempty `PINEFORGE_AUX_SECURITY_FEED`, `PINEFORGE_AUX_SECURITY_INPUT_TF`, in that order; both or neither |
 | `--symbol-feeds` | Nonempty `PINEFORGE_SYMBOL_FEEDS` |
 | `--max-symbol-feeds` | `PINEFORGE_MAX_SYMBOL_FEEDS` is set, including empty or `0` |
@@ -533,13 +545,12 @@ channel (`--report-channel supervised/v1 --terminal-status-fd M ...`, or the
 environment names listed in its module docstring). It is OFF by default: with
 no channel option or variable set, `run_json.py` behaves exactly as before. It
 is **not yet host-attested**: every invocation refuses with
-`run_isolation_unavailable{reason:"policy"}` before starting a producer. In the
-image of 2.0.0 it ends with a Python error instead, because the image doesn't
-have `run_failure_codes.json`. What follows holds once a host can attest its
-isolation; until then only the tests of this repository run it. The full report needs an
-external sink descriptor; the internal snapshot handoff is pending. It does not
-forward the host run-quota marker, so it refuses to start when any variable
-whose name starts with `PF_RUN_QUOTA_` is set.
+`run_isolation_unavailable{reason:"policy"}` before starting a producer. What
+follows holds once a host can attest its isolation; until then only the tests of
+this repository run it. The full report needs an external sink descriptor; the
+internal snapshot handoff is pending. It does not forward the host run-quota
+marker, so it refuses to start when any variable whose name starts with
+`PF_RUN_QUOTA_` is set.
 
 Limits. Report, diagnostic, wall and stall limits are unlimited when unset or
 `0`; a positive value is exact and a positive host grant can only constrain it
@@ -664,9 +675,18 @@ with those it knows. The harness prepares
 the setter arguments before applying them. The fields with a rule of their own are lot
 metadata, `series_origin_ms`, `mintick`, `variable_tick_size`, `pointvalue`,
 `timezone`, `session`, `session_kind`, `regular_hours`, `extended_hours`,
-`session_holidays`, `session_corrections`, `currency_rates`, `country`, `tickerid`
-and `pro_name`; under any other name `null`, `true`, `false`, an empty text, a list
+`session_holidays`, `session_corrections`, `currency_rates`, `country`, `tickerid`,
+`pro_name` and `closing_prints`; under any other name `null`, `true`, `false`, an empty text, a list
 and an object set nothing.
+
+`PINEFORGE_MARKET_PROFILE` (the harness's `--market-profile`) names a market profile of the
+image. It has the hours, the price step and the other facts of a kind of market, for all that
+your own file leaves open. The file counts first, name by name:
+[The facts of a market](../docs/pages/configuration.md#market_facts). Where the profile has no
+days off, the report says so: name them in your file, in `session_holidays`.
+`docker run --rm --entrypoint /opt/pineforge/bin/pineforge-run IMAGE --list-market-profiles`
+prints the names.
+
 On the chart `session` gives the local trading hours. Hours without days mean Monday to Friday; a market that trades at the weekend names its days, `1700-1600:1234567`, or uses `24x7`.
 `session_kind` sets `syminfo.session` to `regular` (default) or `extended`
 through `strategy_set_syminfo_string`.
@@ -691,6 +711,11 @@ with other hours. For a US share over November and December 2025:
  "session_holidays": [20251127, 20251225],
  "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]}
 ```
+
+A date in `session_holidays` names the trading day whose last part ends on it. On hours that
+begin with the day session and have the night behind it, such as `0845-1345,1500-0500`, that
+is the next date, and Monday's for a Friday. With the night first, as in `1500-0500,0845-1345`,
+it is the date of the day session.
 
 The word `DAYOFF` in the place of a date's hours, such as `[20250109, "DAYOFF"]`, makes it a day
 off, too. Give both lists for all of the run, or neither. Without a list a day ends with
@@ -721,7 +746,10 @@ The image passes each convertible value to `strategy_set_syminfo_metadata`
 in object order, like ctypes. The example supplies a scalar FX rate, then
 declares an origin. The same transport works
 for fundamental fields and indexed calendar days. An omitted object adds no
-settings. Null and nonnumeric values are skipped; zero is a setting.
+settings, nor does a null in it; zero is a setting. A value that is no number sets nothing
+there either, such as a list of days off. Nor do `mintick`, `pointvalue`, `qty_step` and
+`mincontract`, which belong in the record itself. The screen (stderr) and
+`/diagnostics/syminfo_metadata_ignored` name them.
 A setting of an earlier version that is no longer one stops the run with
 `setting_rejected`, `reason` `removed`; the message says what to give instead.
 `pricescale` and `minmove` can stand here or in the record itself. A script reads them as
@@ -1043,7 +1071,8 @@ For requests on the chart's own instrument, add `own_feeds` to the
 `--symbol-feeds` index, for example
 `{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv", "1W": "chart-1W.csv"}}`.
 `symbols` is required but may be empty. The same timeframe, CSV or `.bin`
-file and total feed limit rules apply. A completed period uses the matching
+file and total feed limit rules apply; a column `time_close` isn't read here.
+A completed period uses the matching
 bar's open, high, low, close and volume. Weekly and monthly requests without
 their own feed can use the supplied daily bars. Without a matching daily bar,
 a completed day uses the aggregate of the chart's bars, which can differ from

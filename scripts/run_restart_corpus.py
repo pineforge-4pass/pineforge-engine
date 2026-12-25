@@ -176,7 +176,7 @@ def main():
     probes = ([validation / name for name in names] if names else
               sorted(script.parent for script in validation.glob("*/strategy.pine")))
     if not probes:
-        parser.error(f"no scripts in {validation}: git submodule update --init corpus")
+        parser.error(f"no scripts in {validation}: git submodule update --init --checkout corpus")
     ensure_derived()  # Before the runs begin: two of them must not write the charts at once.
 
     print(f"{len(probes)} scripts, {arguments.warmup} bars of history and {arguments.live} live as "

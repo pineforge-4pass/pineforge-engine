@@ -30,7 +30,7 @@ cmake --build build -j$(nproc 2>/dev/null || echo 4)
 python3 scripts/check_abi_receipt_skips.py --build-dir build --prepare   # once per build dir; needed only by the receipt-gated rows
 ```
 
-Clean: `rm -rf build`. There are no CMake presets. Submodules: `git submodule update --init corpus benchmarks/assets` (`git lfs install` first: the corpus feed is Git LFS). Needs CMake ≥ 3.16 (3.20 for `ctest --test-dir`), a C++17 compiler with floating-point `std::to_chars`, Python 3, Eigen 3.3+, `tzdata-legacy` on Debian/Ubuntu (`CONTRIBUTING.md`, "Development setup").
+Clean: `rm -rf build`. There are no CMake presets. Submodules, both private: `git submodule update --init --checkout corpus benchmarks/assets` (`git lfs install` first: the corpus feed is Git LFS). Needs CMake ≥ 3.16 (3.20 for `ctest --test-dir`), a C++17 compiler with floating-point `std::to_chars`, Python 3, Eigen 3.3+, `tzdata-legacy` on Debian/Ubuntu (`CONTRIBUTING.md`, "Development setup").
 
 ## Layout
 
@@ -43,7 +43,7 @@ Clean: `rm -rf build`. There are no CMake presets. Submodules: `git submodule up
 | `tests/` | C++ unit, replay and pure-C tests and Python drivers; ctest registration in `tests/CMakeLists.txt` and `tests/lanes.d/*.cmake` |
 | `examples/native/`, `runner/` | Pine-free native hosts (ctest rows only with `-DPINEFORGE_BUILD_EXAMPLES=ON`, which `ci_verify.py` sets for `release` and `kernel`); the optional `pineforge-live` executable |
 | `scripts/` | CI drivers `ci_preflight.py` and `ci_verify.py`, checkers, corpus drivers, and their self-tests `test_*.py` |
-| `corpus/` (submodule) | public TradingView parity corpus; `scripts/corpus_parity_baseline.txt` is its byte oracle |
+| `corpus/` (submodule) | private TradingView parity corpus; `scripts/corpus_parity_baseline.txt` is its byte oracle |
 | `.github/workflows/` | the CI workflows listed under Testing |
 | `docs/` | `ci.md` (full CI reference), `pages/`, `design/`, `adr/`, `reference/` (text moved out of this file) |
 | `benchmarks/`, `tutorial/`, `docker/` | benchmark harnesses, worked end-to-end paths, the `run_json` harness |

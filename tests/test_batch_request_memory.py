@@ -5,20 +5,36 @@ same report and is fast with its number.
 The chart and ten other symbols have one-minute bars in binary files. In the case "even" every
 symbol has every bar. In the case "uneven" one symbol lacks every seventh bar, one starts late
 and one ends early.
+
+A run is slow because it needs the processor for longer or because it waits for its files. The
+system counts both for each run: the processor time, and the calls that read or write.
 """
+from functools import partial
 import json
 from pathlib import Path
 import sys
 import tempfile
-import time
 
-from kept_pages import compares_memory
+from kept_pages import beside_each_other, compares_memory
 from test_batch_aux_security import HEADER, MINUTE, START, bar
-from test_batch_memory_limit import launch
-from test_batch_process_memory import LIMIT, all_in_memory, feeds, measured, plan
+from test_batch_memory_limit import FIXED_CLOCK, launch
+from test_batch_process_memory import LIMIT, all_in_memory, feeds, plan
 
 BARS = 200_000
 SYMBOLS = 10
+# The peak of a child begins with the size of the process that starts it, so a small one starts the
+# run. Its own limit protects the machine from a run that keeps no limit.
+STARTER = """
+import os, resource, sys
+resource.setrlimit(resource.RLIMIT_DATA, (4 << 30, 4 << 30))
+child = os.posix_spawn(sys.argv[2], sys.argv[2:], os.environ)
+_, status, usage = os.wait4(child, 0)
+with open("/proc/self/io") as told:
+    calls = sum(int(line.split()[1]) for line in told if line.startswith(("syscr", "syscw")))
+with open(sys.argv[1], "w") as end:
+    print(usage.ru_maxrss * 1024, usage.ru_utime + usage.ru_stime, calls, file=end)
+sys.exit(status != 0)
+"""
 
 
 def binary(runner, work, name, price, rows):
@@ -41,6 +57,16 @@ def rows_of(number, uneven):
     return rows
 
 
+def counted(command, work, size):
+    """The report of a run with this limit, the most memory that the system saw it use, its processor
+    time, and how often it read or wrote."""
+    end = work / f"end-{size}"
+    report = launch([sys.executable, "-I", "-S", "-c", STARTER, end, *command,
+                     *([LIMIT, str(size)] if size else [])], 0, extra=FIXED_CLOCK)
+    peak, seconds, calls = end.read_text(encoding="utf-8").split()
+    return report, int(peak), float(seconds), int(calls)
+
+
 def run(case, runner, module, work):
     chart = binary(runner, work, "chart", 100, range(BARS))
     index = feeds(work, {"symbols": {
@@ -54,27 +80,27 @@ def run(case, runner, module, work):
     smallest, usual = all_in_memory(document), document["total_bytes"]
     sizes = (None, smallest, usual)
 
-    seconds, peaks, reports = ({size: kind() for size in sizes} for kind in (list, list, set))
-    for _ in range(2):  # the faster of two runs counts
-        for size, taken in seconds.items():
-            begin = time.monotonic()
-            output, code, peak = measured([*command, *([LIMIT, str(size)] if size else [])], work)
-            taken.append(time.monotonic() - begin)
-            assert code == 0, output[:2000]
-            peaks[size].append(peak)
-            reports[size].add(output)
-    free, slowest, limited = (min(seconds[size]) for size in sizes)
-    print(f"{case}: without a limit {free:.2f} s, highest use {max(peaks[None])} bytes; "
-          f"with {smallest} bytes {slowest:.2f} s, {max(peaks[smallest])}; "
-          f"with {usual} bytes {limited:.2f} s, {max(peaks[usual])}", flush=True)
-    trades = json.loads(next(iter(reports[None])))["trades"]
+    reports, peaks, seconds, calls = ({size: [] for size in sizes} for _ in range(4))
+    for together in ((None, usual), (smallest,)) * 3:  # the fastest of three runs counts
+        runs = beside_each_other(*(partial(counted, command, work, size) for size in together))
+        for size, figures in zip(together, runs):
+            for kept, figure in zip((reports, peaks, seconds, calls), figures):
+                kept[size].append(figure)
+    for size in sizes:
+        print(f"{case}, {f'limit {size} bytes' if size else 'no limit'}: processor time "
+              f"{', '.join(f'{one:.2f}' for one in seconds[size])} s, calls that read or write {calls[size]}, "
+              f"highest use {max(peaks[size])} bytes", flush=True)
+    trades = json.loads(reports[None][0])["trades"]
     assert len(trades) == BARS // 1000 and {trade["side"] for trade in trades} == {"long", "short"}, \
         f"NOT COMPARED: {len(trades)} trades"
-    assert len(reports[None]) == 1 and reports[smallest] == reports[usual] == reports[None], "another report"
+    assert len({report for size in sizes for report in reports[size]}) == 1, "another report"
     for size in sizes[1:]:
         if compares_memory(f"highest use {max(peaks[size])} bytes, limit {size} bytes"):
             assert max(peaks[size]) <= size, (max(peaks[size]), size)
-    assert limited <= 1.3 * free, (limited, free)
+    more = max(calls[usual]) - min(calls[None])
+    assert more < BARS, f"with its number the run reads or writes {more} times more, for {BARS} bars"
+    free, limited = min(seconds[None]), min(seconds[usual])
+    assert limited <= 1.3 * free, f"with its number {limited} s of the processor, without a limit {free} s"
 
 
 if __name__ == "__main__":

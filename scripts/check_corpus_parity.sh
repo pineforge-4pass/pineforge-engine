@@ -149,7 +149,7 @@ log "recorded corpus gitlink: $GITLINK"
 
 if [[ ! -f corpus/CMakeLists.txt ]] || [[ "$(git -C corpus rev-parse HEAD)" != "$GITLINK" ]]; then
     log "checking the corpus out at the gitlink"
-    git submodule update --init corpus
+    git submodule update --init --checkout corpus
 fi
 HAVE="$(git -C corpus rev-parse HEAD)"
 if [[ "$HAVE" != "$GITLINK" ]]; then
