@@ -395,12 +395,12 @@ the sub-bar sections of `tests/test_native_calc_timing.cpp`.
 
 ### Validating a spec
 
-`validate_native_run_spec(spec)` (`native_run_spec.hpp:1193`) answers a
-`NativeRunSpecValidation` (`native_run_spec.hpp:1176`): a
-`NativeRunSpecError` (`native_run_spec.hpp:1043`) and the
-`NativeRunSpecField` (`native_run_spec.hpp:1007`) it first failed on, with
+`validate_native_run_spec(spec)` (`native_run_spec.hpp:1197`) answers a
+`NativeRunSpecValidation` (`native_run_spec.hpp:1180`): a
+`NativeRunSpecError` (`native_run_spec.hpp:1047`) and the
+`NativeRunSpecField` (`native_run_spec.hpp:1011`) it first failed on, with
 `ok()` and an explicit `operator bool`. `normalize_native_run_spec(spec)`
-(`native_run_spec.hpp:1199`) validates and rewrites two things — a numeric `-0`
+(`native_run_spec.hpp:1203`) validates and rewrites two things — a numeric `-0`
 of the fee or of the capital becomes `+0`, and joined calculation events the one value
 of their set — leaving every other literal alone. Neither
 allocates on the failure path, neither changes a spec it rejects, and the
@@ -419,7 +419,7 @@ field order is deterministic, so a host can report "which field" rather than
 valid and clear the curve. `validate_native_fx_curve`
 (`native_fx_curve.hpp:47`) is the same judgement as a pure query.
 
-`native_run_spec_digest(spec)` (`native_run_spec.hpp:1301`) is the portable
+`native_run_spec_digest(spec)` (`native_run_spec.hpp:1305`) is the portable
 constant described under *Lifecycle and run identity*: exactly the fields the
 consumer folds into a run's continuation identity, and nothing else. Each
 feature suite pins the refusals of the fields it owns — the
@@ -553,7 +553,7 @@ spec fields.
 The rich `run(bars, n, input_tf, script_tf, inputs, syminfo, overrides, …)`
 overload (`native_host.hpp:2287-2299`) is **not** refused as a source mutation: it
 reaches `NativeExecutionConsumer::run_rich`
-(`src/native_execution_consumer.hpp:524`), which admits the begin, checks the
+(`src/native_execution_consumer.hpp:526`), which admits the begin, checks the
 timeframe arguments against the spec, preflights and pumps the batch exactly
 like the plain overload. `inputs` / `syminfo` / `overrides` are carried only as
 `NativeBeginArgs` fields to `prepare_native_begin` — the overrides as the
@@ -838,7 +838,7 @@ the `ordinal` of its `PF_NATIVE_EVENT_ACCEPTED` event. With one number in every
 order, for example 1, all orders of the run are one batch.
 
 `on_native_bar_open` fires at the modeled opening, before that point's matching
-pass (`native_execution_consumer.cpp:11808`). A market order sent from it takes
+pass (`native_execution_consumer.cpp:11809`). A market order sent from it takes
 part in that pass. An order at a price has its first turn behind it, where the
 bar's way begins, at the same price. In a run fed by prints both take part in the
 pass of the print that opens the bar: a limit or a stop that the print has reached
@@ -846,7 +846,7 @@ trades there, and a close at a price comes behind all market orders of that prin
 With sub-bars it is the first sub-bar's open, also if the chart
 gives another one (see *Sub-bars* below). **Lookahead warning:** the
 `Bar` it receives is the *complete* script bar — the consumer has already set
-`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11799-11800`), the
+`engine.current_bar_ = open_view` (`native_execution_consumer.cpp:11800-11801`), the
 complete bar unless the spec asks for `NativeOpenBarView::OpenOnly` — so its
 high, low and close are the finished bar's, not what is known at the open. A
 host that must decide on open-only information reads
@@ -2666,7 +2666,7 @@ default, set while no run is active — because each row is a full
 the live state, not the run's length: the closed rows enter through a running
 digest). With the switch on,
 one row follows each point, after the extremes that point just folded
-(`record_script_report_point`, `native_execution_consumer.cpp:12882-12910`), so
+(`record_script_report_point`, `native_execution_consumer.cpp:12883-12911`), so
 
 ```text
 broker_state_hash_len == equity_curve_len == script_bars_processed
@@ -2801,13 +2801,13 @@ under the ticket the model or the run named. A host running its own forced
 close states the cause on the row it produced.
 
 `closed_trade_close_cause(i)` (`native_host.hpp:2321`) is the C++ read and
-`strategy_closed_trade_close_cause` (`pineforge.h:1691`) the C one, with the
+`strategy_closed_trade_close_cause` (`pineforge.h:1696`) the C one, with the
 same numbering: `-1` for a bad index or a NULL handle, `0` UNKNOWN, `1`
 SCRIPT, `2` BRACKET, `3` MARGIN_CALL, `4` INTRADAY_LOSS_CAP, `5`
 INTRADAY_FILL_CAP, `6` RANGE_END. A row closed at the end of the run
 (`open_at_end`) always answers `6`, ahead of every other cause. The ticket a
 row was booked under is `strategy_closed_trade_entry_id` /
-`_exit_id` / `_exit_comment` (`pineforge.h:1610-1624`), which index exactly the
+`_exit_id` / `_exit_comment` (`pineforge.h:1615-1629`), which index exactly the
 rows of `fill_report`'s trade array and take any handle this engine produces
 — including a `pf_strategy_t` from `strategy_native_host_create_v1`, which is
 how a C host reads back the machine's numbered margin call.
@@ -2836,7 +2836,7 @@ struct RegimeHost : pineforge::NativeStrategyHost {
   exactly once per hash, last, after the kernel's
   fold. What it writes is part of the scalar `broker_state_hash()`, of every
   per-bar row a `KernelRecorded` run records, and of `stream_state_hash()`.
-- `BrokerStateHashSink` (`engine.hpp:1015`) is a complete public type: FNV-1a
+- `BrokerStateHashSink` (`engine.hpp:1016`) is a complete public type: FNV-1a
   over a canonical byte spelling — `d` (a double; `-0.0` folds as `0.0`, every
   NaN as one quiet NaN), `i`, `u`, `b`, `s` (length, then bytes), `bytes`.
 - An override **replaces** the default. A host that overrides nothing folds
@@ -3914,7 +3914,7 @@ over, so this recipe has no lookahead. In `on_native_bar_open` or in
 `on_native_applied`, `last_daily_` can already hold the close of the bar that is
 being walked. It is the same class the kernel's own subscription evaluator
 aggregates with, and the one that the Pine scheduler walks its input span with
-(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20882-20925`). What it does
+(`ScriptBucketCursor::next` `native_execution_consumer.cpp:20930-20975`). What it does
 **not** give you is what a
 declared subscription does: an `authoritative_bars` feed, the `gaps` and
 `lookahead` delivery rules, the lazy-seal chronology, a C spelling, and the
@@ -4078,7 +4078,7 @@ These are existing refusals, not implied future features:
   `Canonical` labels
 - Source `calc_on_order_fills` enabled (the runner refuses it, declared or as an
   override, and the Pine host refuses a stream begin with it,
-  `pine_strategy_host.cpp:614-618`). This is a
+  `pine_strategy_host.cpp:615-619`). This is a
   **source-route** refusal, not a limit on the native hooks: `on_native_tick`
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EachPoint`
@@ -4101,7 +4101,7 @@ These are existing refusals, not implied future features:
   recorded request series
 
 A C host has the same stream and the same commands. Streaming needs no new
-symbol — `strategy_stream_begin` and its family (`pineforge.h:862`) take
+symbol — `strategy_stream_begin` and its family (`pineforge.h:867`) take
 a `pf_strategy_t` from `strategy_native_host_create_v1` unchanged — and
 `strategy_native_submit_v1` (`native_c_api.h:2920`) obeys the one legality
 rule its C++ spelling does.
@@ -4654,10 +4654,10 @@ A native C++ host can submit or replace a `BindOpenings` close with either an
 inline list or an external reader. The order core freezes the accepted handles
 in canonical order. The continuation hash includes the same count and handles
 in either form, both for the request owner (`hash_owner`,
-`src/native_execution_consumer.cpp:2206-2243`) and for its authority (`hash_authority`,
-`src/native_execution_consumer.cpp:2297-2349`). Two such closes share a sibling claim
+`src/native_execution_consumer.cpp:2207-2244`) and for its authority (`hash_authority`,
+`src/native_execution_consumer.cpp:2298-2350`). Two such closes share a sibling claim
 only when their cycles and canonical lists match (`same_reduction_scope`,
-`src/native_execution_consumer.cpp:2097-2138`). If a required handle cannot be read,
+`src/native_execution_consumer.cpp:2098-2139`). If a required handle cannot be read,
 the hash or sizing call reports the failure without returning a partial result.
 The host builds its opening observations from the supplied handles. C callers
 pass them as an array of opening incarnation numbers in `owner_incarnations`
