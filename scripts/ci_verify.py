@@ -2129,7 +2129,8 @@ def profile_min_tests(profile: Profile, source: Path) -> int | None:
 
 def runner_e2e_test_names(source: Path) -> set[str]:
     # Require every driver, including corpus equivalence: native-live.yml
-    # supplies git-lfs and ensure_corpus_submodule fetches the corpus/feed.
+    # supplies git-lfs and ensure_corpus_submodule fetches the corpus/feed,
+    # for whoever has the right to read that private repository.
     # Missing prerequisites may skip in direct CTest, but fail CI (docs/ci.md).
     return set(expand_equivalence_test_names(
         {path.stem for path in (source / 'tests').glob('native_live*_e2e.py')}, source))
@@ -3539,9 +3540,12 @@ class Driver:
         return not failed
 
     def ensure_corpus_submodule(self) -> bool:
-        """Materialize the exact public corpus gitlink before sweep-adjacent CI."""
+        """Materialize the exact corpus gitlink before sweep-adjacent CI.
+
+        The corpus is a private repository: this needs a right to read it, or a
+        checkout at that commit that is there already and stays as it is."""
         update = [
-            'git', '-C', str(self.cfg.source), 'submodule', 'update', '--init',
+            'git', '-C', str(self.cfg.source), 'submodule', 'update', '--init', '--checkout',
             '--depth', '1', '--', 'corpus',
         ]
         if self.invoke('corpus-submodule-init', update).returncode != 0:

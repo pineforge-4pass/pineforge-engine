@@ -2128,9 +2128,47 @@ GKE_COMPARE_STOP = '''          if len(rows) >= 300:
 '''
 
 
+# The corpus is a private repository. Its read key may stand in this one step, which hands it
+# to the pinned checkout alone: no step that runs code of a pull request sees it, and the
+# checkout takes it away again at its end.
+CORPUS_CHECKOUT_STEP = r'''      - name: Check out the private corpus
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-corpus
+          ref: ${{ steps.corpus.outputs.commit }}
+          path: corpus
+          ssh-key: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}
+          persist-credentials: false
+          lfs: true
+'''
+# On main the caller of corpus-parity.yml hands the key on, by its name.
+CORPUS_KEY_CALL = r'''    secrets:
+      PINEFORGE_CORPUS_READ_KEY: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}
+'''
+CORPUS_KEY_PLACES = {
+    'gke-pr.yml': (CORPUS_CHECKOUT_STEP, ('corpus-parity-subset',)),
+    'corpus-parity.yml': (CORPUS_CHECKOUT_STEP, ('corpus-parity', 'corpus-parity-subset')),
+    'ci-post.yml': (CORPUS_KEY_CALL, ('corpus-parity-subset',)),
+}
+
+
+def without_corpus_key(name: str, workflow: str) -> str:
+    """The workflow without the one place in each job that may name the corpus's read key.
+
+    The rules on secrets judge all the rest as before. The same key in another job, step or
+    spelling, or twice in a job, stays in the text and is refused."""
+    allowed, jobs = CORPUS_KEY_PLACES.get(name, ('', ()))
+    for job in jobs:
+        body = _jobs(workflow).get(job, '')
+        if body.count(allowed) == 1:
+            workflow = workflow.replace(body, body.replace(allowed, ''), 1)
+    return workflow
+
+
 def gke_admit_workflow_findings(workflow: str, name: str = 'gke-pr.yml') -> list[str]:
     """Rules that bind the hosted admission workflow to the reviewed shape."""
     findings = []
+    workflow = without_corpus_key(name, workflow)
     if not workflow:
         return [f'{name}: admission workflow is missing']
     if _events(workflow) != {'pull_request_target'}:
@@ -3349,6 +3387,7 @@ def mac_parity_workflow_findings(workflow: str) -> list[str]:
 
 def runner_findings(workflows: dict[str, str]) -> list[str]:
     """Enforce event-derived fleets, release forms and command/core pins."""
+    workflows = {name: without_corpus_key(name, workflow) for name, workflow in workflows.items()}
     findings = workflow_fleet_findings(workflows) + _gke_cap_findings(workflows)
     routes = workflow_event_routes(workflows)
     for name, workflow in workflows.items():
@@ -5744,6 +5783,7 @@ def _needs(body: str) -> list[str]:
 
 def authz_workflow_findings(workflow: str, name: str, aggregate: str) -> list[str]:
     """Bind scoped workflows to the frozen canon before any repository code."""
+    workflow = without_corpus_key(name, workflow)
     findings = []
     jobs = _jobs(workflow)
     authz = jobs.get('authz', '')
@@ -6137,6 +6177,7 @@ def native_x86_job_findings(job: str, name: str, *, pr: bool) -> list[str]:
 
 def pipeline_workflow_findings(workflow: str, name: str, *, pr: bool) -> list[str]:
     """Pin each pipeline's actual jobs, dependencies, commands and aggregate."""
+    workflow = without_corpus_key(name, workflow)
     findings = authz_workflow_findings(workflow, name, 'build-gate')
     events = CI_EVENTS if pr else POST_CI_EVENTS
     if _job_block(workflow, 'on') != _code(events):

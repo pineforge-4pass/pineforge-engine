@@ -7517,6 +7517,42 @@ exit "$lookup_exit"
         self.assertEqual(ci_preflight.corpus_parity_trigger_findings(sources[4]), [])
         self.assertEqual(ci_workflow_findings(*sources, others=self.other_sources()), [])
 
+    def test_the_corpus_key_stands_in_its_one_step_alone(self):
+        workflow = (Path(ci_preflight.__file__).resolve().parents[1]
+                    / '.github/workflows/gke-pr.yml').read_text(encoding='utf-8')
+        refused = 'gke-pr.yml: secrets, id-token and environment are refused'
+        step = ci_preflight.CORPUS_CHECKOUT_STEP
+        self.assertEqual(workflow.count(step), 1)
+        self.assertNotIn(refused, ci_preflight.gke_admit_workflow_findings(workflow))
+        for title, changed in {
+                'another name': workflow.replace('PINEFORGE_CORPUS_READ_KEY', 'PINEFORGE_APP_PRIVATE_KEY'),
+                'the environment of a step that runs code': workflow.replace(
+                    '          BUILD_DIR: build-corpus-parity-subset\n',
+                    '          BUILD_DIR: build-corpus-parity-subset\n'
+                    '          KEY: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}\n'),
+                'another checkout': workflow.replace(step, re.sub('@[0-9a-f]{40}', '@' + '0' * 40, step)),
+                'a key that stays behind': workflow.replace(
+                    step, step.replace('persist-credentials: false', 'persist-credentials: true')),
+                'another repository': workflow.replace(step, step.replace('/pineforge-corpus', '/pineforge-engine')),
+                'twice': workflow.replace(step, step + step),
+                'another job': in_job(workflow, 'build', '    steps:\n', '    steps:\n' + step)}.items():
+            with self.subTest(title=title):
+                self.assertNotEqual(changed, workflow)
+                self.assertIn(refused, ci_preflight.gke_admit_workflow_findings(changed))
+
+    def test_main_hands_the_corpus_key_on_by_its_name_alone(self):
+        sources = self.ci_sources()
+        post, call = sources[6], ci_preflight.CORPUS_KEY_CALL
+        self.assertEqual(post.count(call), 1)
+        for title, changed in {
+                'all secrets': post.replace(call, '    secrets: inherit\n'),
+                'one more': post.replace(
+                    call, call + '      PINEFORGE_APP_PRIVATE_KEY: ${{ secrets.PINEFORGE_APP_PRIVATE_KEY }}\n')}.items():
+            with self.subTest(title=title):
+                sources[6] = changed
+                self.assertIn('ci-post.yml job corpus-parity-subset must carry no secrets, tokens or environment',
+                              ci_workflow_findings(*sources, others=self.other_sources()))
+
     def test_corpus_parity_rejects_readded_pull_request_trigger(self):
         sources = self.ci_sources()
         original = sources[4]
