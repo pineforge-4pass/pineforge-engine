@@ -2206,98 +2206,98 @@ class OrderQueue {
     static_assert(std::is_nothrow_move_constructible_v<Row>);
     template<class T> using Table = std::vector<T, detail::Live<T>>;
     Table<Row> rows_;
-    Table<std::uint32_t> list_; // the rows in the order of the queue, then the free ones
-    std::size_t size_ = 0;
+    // The rows in the order of the queue, then the free ones, in a ring. So the first order goes behind the
+    // others without a move.
+    detail::RowRing<std::uint32_t, detail::Live<std::uint32_t>> list_;
 
-    template<class Value, class Held>
+    // The order in this slot.
+    Order& row(std::size_t slot) { return *rows_[list_[slot]]; }
+    const Order& row(std::size_t slot) const { return *rows_[list_[slot]]; }
+
+    // It goes by the slot, and the queue alone knows where the order of that slot lies. When one
+    // ahead of it leaves, it comes to the next order.
+    template<class Value, class Owner>
     class Walk {
         friend OrderQueue;
-        const std::uint32_t* at_;
-        Held* rows_;
-        Walk(const std::uint32_t* at, Held* rows) : at_(at), rows_(rows) {}
+        Owner* owner_;
+        std::size_t slot_;
+        Walk(Owner* owner, std::size_t slot) : owner_(owner), slot_(slot) {}
     public:
         using iterator_category = std::bidirectional_iterator_tag;
         using value_type = Order;
         using difference_type = std::ptrdiff_t;
         using pointer = Value*;
         using reference = Value&;
-        Value& operator*() const { return *rows_[*at_]; }
+        Value& operator*() const { return owner_->row(slot_); }
         Value* operator->() const { return &**this; }
-        Walk& operator++() { ++at_; return *this; }
-        Walk& operator--() { --at_; return *this; }
-        Walk operator++(int) { auto old = *this; ++at_; return old; }
-        Walk operator--(int) { auto old = *this; --at_; return old; }
-        friend Walk operator+(Walk from, std::ptrdiff_t rows) { return {from.at_ + rows, from.rows_}; }
-        friend Walk operator-(Walk from, std::ptrdiff_t rows) { return {from.at_ - rows, from.rows_}; }
-        friend std::ptrdiff_t operator-(Walk a, Walk b) { return a.at_ - b.at_; }
-        friend bool operator==(Walk a, Walk b) { return a.at_ == b.at_; }
-        friend bool operator!=(Walk a, Walk b) { return a.at_ != b.at_; }
+        Walk& operator++() { ++slot_; return *this; }
+        Walk& operator--() { --slot_; return *this; }
+        Walk operator++(int) { auto old = *this; ++slot_; return old; }
+        Walk operator--(int) { auto old = *this; --slot_; return old; }
+        friend Walk operator+(Walk from, std::ptrdiff_t rows) { return {from.owner_, from.slot_ + rows}; }
+        friend Walk operator-(Walk from, std::ptrdiff_t rows) { return {from.owner_, from.slot_ - rows}; }
+        friend std::ptrdiff_t operator-(Walk a, Walk b) { return static_cast<std::ptrdiff_t>(a.slot_ - b.slot_); }
+        friend bool operator==(Walk a, Walk b) { return a.slot_ == b.slot_; }
+        friend bool operator!=(Walk a, Walk b) { return a.slot_ != b.slot_; }
     };
 
 public:
-    using iterator = Walk<Order, Row>;
-    using const_iterator = Walk<const Order, const Row>;
+    using iterator = Walk<Order, OrderQueue>;
+    using const_iterator = Walk<const Order, const OrderQueue>;
     static constexpr std::size_t row_bytes = sizeof(Row) + sizeof(std::uint32_t);
 
     OrderQueue() = default;
     OrderQueue(const OrderQueue&) = default; // each order has the row it had
     OrderQueue(OrderQueue&& other) noexcept
-        : rows_(std::move(other.rows_)), list_(std::move(other.list_)), size_(std::exchange(other.size_, 0)) {}
+        : rows_(std::move(other.rows_)), list_(std::move(other.list_)) {}
     OrderQueue& operator=(OrderQueue other) noexcept {
         rows_.swap(other.rows_);
-        list_.swap(other.list_);
-        size_ = other.size_;
+        std::swap(list_, other.list_);
         return *this;
     }
 
-    std::size_t size() const { return size_; }
-    bool empty() const { return !size_; }
-    iterator begin() { return {list_.data(), rows_.data()}; }
-    iterator end() { return begin() + size_; }
-    const_iterator begin() const { return {list_.data(), rows_.data()}; }
-    const_iterator end() const { return begin() + size_; }
-    Order& operator[](std::size_t slot) { return *rows_[list_[slot]]; }
-    const Order& operator[](std::size_t slot) const { return *rows_[list_[slot]]; }
+    std::size_t size() const { return list_.size(); }
+    bool empty() const { return list_.empty(); }
+    iterator begin() { return {this, 0}; }
+    iterator end() { return {this, size()}; }
+    const_iterator begin() const { return {this, 0}; }
+    const_iterator end() const { return {this, size()}; }
+    Order& operator[](std::size_t slot) { return row(slot); }
+    const Order& operator[](std::size_t slot) const { return row(slot); }
     const Order& at(std::size_t slot) const {
-        if (slot >= size_) throw std::out_of_range("order queue");
-        return (*this)[slot];
+        if (slot >= size()) throw std::out_of_range("order queue");
+        return row(slot);
     }
-    const Order& front() const { return (*this)[0]; }
-    Order& back() { return (*this)[size_ - 1]; }
-    const Order& back() const { return (*this)[size_ - 1]; }
+    const Order& front() const { return row(0); }
+    Order& back() { return row(size() - 1); }
+    const Order& back() const { return row(size() - 1); }
 
     // The order is made where it stays.
     template<class... Args>
     Order& emplace_back(Args&&... args) {
-        if (size_ == list_.size()) {
+        if (size() == list_.places()) {
             rows_.emplace_back();
-            list_.push_back(static_cast<std::uint32_t>(rows_.size() - 1));
+            list_.widen(static_cast<std::uint32_t>(rows_.size() - 1));
         }
-        auto& order = rows_[list_[size_]].emplace(std::forward<Args>(args)...);
-        ++size_;
+        auto& order = rows_[list_[size()]].emplace(std::forward<Args>(args)...);
+        list_.extend();
         return order;
     }
-    void to_back(std::size_t slot) noexcept {
-        const auto at = list_.begin() + slot, end = list_.begin() + size_;
-        const auto row = *at;
-        std::copy(at + 1, end, at);
-        end[-1] = row;
-    }
+    void to_back(std::size_t slot) noexcept { list_.to_back(slot); }
     void erase(iterator order) noexcept {
-        rows_[*order.at_].reset();
-        to_back(order - begin());
-        --size_;
+        rows_[list_[order.slot_]].reset();
+        list_.erase(order.slot_);
     }
     // Asks once about each from this slot on, in their order. Until the last answer they are
     // all still here.
     template<class Remove>
     bool erase_if(std::size_t slot, Remove remove) {
         auto kept = slot;
-        for (; slot < size_; ++slot)
-            if (!remove(*rows_[list_[slot]], slot)) std::swap(list_[kept++], list_[slot]);
-        if (kept == size_) return false;
-        for (auto at = kept; at != size_; ++at) rows_[list_[at]].reset();
-        size_ = kept;
+        for (; slot < size(); ++slot)
+            if (!remove(row(slot), slot)) std::swap(list_[kept++], list_[slot]);
+        if (kept == size()) return false;
+        for (auto at = kept; at != size(); ++at) rows_[list_[at]].reset();
+        list_.resize(kept);
         return true;
     }
 
@@ -2307,7 +2307,7 @@ public:
     // As for any other living table, see detail::make_room.
     friend void make_room(OrderQueue& queue) {
         detail::make_room(queue.rows_);
-        detail::make_room(queue.list_);
+        make_room(queue.list_);
     }
 };
 
@@ -4295,7 +4295,7 @@ private:
         // Beside each order counted, the ticks that leave it alone: those short of its level.
         // The edges are no numbers where every tick may reach the order, at market or without
         // a side yet. Such a band holds nothing and moves no bound.
-        detail::RowList<Band, detail::Live<Band>> levels;
+        detail::RowRing<Band, detail::Live<Band>> levels;
         static constexpr Band reachable{std::numeric_limits<double>::quiet_NaN(),
                                         std::numeric_limits<double>::quiet_NaN()};
         std::size_t counted() const noexcept { return levels.size(); }
@@ -4356,20 +4356,20 @@ private:
         void lose(std::size_t slot) noexcept {
             priced -= slot < priced;
             rested -= slot < rested;
-            if (slot < levels.size()) levels.erase(levels.begin() + slot);
+            if (slot < levels.size()) levels.erase(slot);
         }
         // It has gone behind the others, all of them counted.
         void to_back(std::size_t slot, const Band& own, bool level) noexcept {
             priced -= slot < priced;
             rested -= slot < rested;
-            std::copy(levels.begin() + slot + 1, levels.end(), levels.begin() + slot);
+            levels.to_back(slot);
             levels.back() = own;
             priced += level && priced + 1 == levels.size();
         }
         // The bounds without the levels of the orders that have left or moved.
         void widen() noexcept {
             ticks = {};
-            for (const auto& own : levels) ticks.edge(own);
+            for (std::size_t i = 0; i < levels.size(); ++i) ticks.edge(levels[i]);
             narrow = false;
             band.reset();
         }

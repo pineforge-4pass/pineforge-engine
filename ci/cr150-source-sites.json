@@ -2830,6 +2830,29 @@
    "ordinal": 1
   },
   {
+   "file": "include/pineforge/detail/row_list.hpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T , class Allocator = std :: allocator < T > > class RowRing #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < T , Allocator >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/detail/row_list.hpp",
+   "symbol": "rows_",
+   "scope": [
+    "namespace pineforge :: detail #1",
+    "template < class T , class Allocator = std :: allocator < T > > class RowRing #1",
+    "void widen ( T value ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "rows_ . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
    "file": "include/pineforge/detail/scratch_arena.hpp",
    "symbol": "chunks",
    "scope": [
@@ -11095,39 +11118,15 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
-   "symbol": "list_",
-   "scope": [
-    "namespace pineforge :: order_machine #1",
-    "class OrderQueue #1"
-   ],
-   "cls": "decl",
-   "spelling": "Table < std :: uint32_t >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/order_machine.hpp",
    "symbol": "rows_",
    "scope": [
     "namespace pineforge :: order_machine #1",
     "class OrderQueue #1",
     "template < class . . . Args > Order & emplace_back ( Args && . . . args ) #1",
-    "if ( size_ = = list_ . size ( ) ) #1"
+    "if ( size ( ) = = list_ . places ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "rows_ . emplace_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/order_machine.hpp",
-   "symbol": "list_",
-   "scope": [
-    "namespace pineforge :: order_machine #1",
-    "class OrderQueue #1",
-    "template < class . . . Args > Order & emplace_back ( Args && . . . args ) #1",
-    "if ( size_ = = list_ . size ( ) ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "list_ . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -11140,18 +11139,6 @@
    ],
    "cls": "grow",
    "spelling": "rows_ . emplace ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/order_machine.hpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge :: order_machine #1",
-    "class OrderQueue #1",
-    "void to_back ( std :: size_t slot ) noexcept #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
    "ordinal": 1
   },
   {
