@@ -840,12 +840,13 @@ void stream_refusal_rows(const std::vector<pineforge::Bar>& minute) {
                 "native confirmed bar timestamp is out of order or off the input grid: a bar with this time has come "
                 "already, 2026-01-05 00:09 (UTC)", 1, -1});
 
-    // Hours can go on for a while behind their close, as for an auction. The text says where a row there belongs.
+    // Hours can go on for a while behind their close, as for an auction. On a chart that the run joins from shorter
+    // bars the text says where a row there belongs. A chart of the rows themselves takes it as one more bar.
     Handle behind(rfc::kForged);
     behind.input("Case", "0");
     strategy_set_syminfo_timezone(behind.s, "UTC");
     strategy_set_syminfo_session(behind.s, "0000-0010E0000-0015");
-    CHECK_EQ("third stream begin", std::to_string(strategy_stream_begin(behind.s, warmup, 10, "1", "1")), "0");
+    CHECK_EQ("third stream begin", std::to_string(strategy_stream_begin(behind.s, warmup, 10, "1", "5")), "0");
     CHECK_EQ("stream push behind a close", std::to_string(strategy_stream_push_bar(behind.s, warmup + 12)), "-1");
     got = observe(behind.s);
     got.trades = -1;
