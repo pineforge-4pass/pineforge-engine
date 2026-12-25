@@ -26,10 +26,15 @@
 // bar of a request short, and what the history has finished there is finished when the live rows begin.
 // The third week has a day off, and a day that closes early. The rows are of 15 minutes and the dates are made up.
 // The prices jump, so that a wrong bar shows in the trades.
+// By itself the program plays 25 live runs on the second and the third week (`scenes`). With the word `all` behind its
+// name it plays each market with every kind of prints, of requests and of charts from every beginning, on four weeks:
+// 589 live runs, which take half a minute in Release. Play them when you change how a live run reads its rows.
 // LEFT OUT:
-// - requests that the script makes while it runs, but for those that a start behind a close or a break could make
-//   wrong: with lookahead, on a chart within the day.
+// - requests that the script makes while it runs, but for those that a start behind a close or a break, or a print,
+//   could make wrong: with lookahead, on a chart within the day.
 // - lookahead beside a print at every part's end where the hours have one part. It is the print at the last close.
+// - rows that end with a print in front of a break inside the trading day. A live run gives the chart bar that has
+//   this print alone at once, a finished run only when a later row shows that the bar is over.
 // NOT ASKED YET:
 // - a day off where the night comes behind the day. The night before it runs into the day off, and a live chart bar
 //   of a day ends without that night.
@@ -67,6 +72,7 @@ const Market markets[]{
     {"an evening in front of the day", "1900-0745,0830-1315", nullptr, {{-300, 465}, {510, 795}}, {}, false, false, 1,
      false, true, 18},  // the Friday that ends a bar of two days
     {"round the clock until the weekend", "1700-1700", nullptr, {{-420, 1020}}, {}, false, false, 0, true}};
+enum Which { one_part, night_before, night_behind, noon, night_with_u, evening, weekend };  // these, in their order
 
 constexpr const char* charts[]{"15", "45", "60", "1D", "2D"};
 constexpr const char* asked[]{"30", "45", "60", "120", "240", "1D", "2D", "1W"};
@@ -79,11 +85,44 @@ enum Prints { none, last_close, every_part };  // told as 1 and as 2, the word `
 struct Play {
     Prints prints;
     bool ahead, made;  // `made`: the script makes its requests while it runs
+    int first_day = 0, last_day = 25;  // of the rows
 };
 // The first live row: the first one of a day, or of its second part, or one inside a part.
 enum Begin { first_part, second_part, inside };
 constexpr const char* begin_names[]{", from the first row of a day", ", from the second part of a day",
                                     ", from the middle of a day"};
+
+enum Asks { plain, looking_ahead, made_while_it_runs };  // the last ones look ahead, too
+struct Scene {
+    Which market;
+    Prints prints;
+    Asks asks;
+    const char* chart;
+    std::vector<Begin> begins;
+};
+const Scene scenes[]{
+    {one_part, last_close, plain, "15", {first_part}},
+    {one_part, last_close, made_while_it_runs, "45", {first_part}},
+    {one_part, none, looking_ahead, "60", {first_part, inside}},
+    {night_before, every_part, plain, "60", {first_part}},
+    {night_before, last_close, looking_ahead, "60", {second_part}},
+    {night_before, every_part, made_while_it_runs, "45", {second_part}},
+    {night_behind, none, plain, "2D", {first_part, inside}},
+    {night_behind, last_close, plain, "60", {second_part}},
+    {night_behind, every_part, looking_ahead, "45", {first_part}},
+    {night_behind, none, made_while_it_runs, "60", {first_part, second_part}},
+    {noon, last_close, plain, "60", {inside}},
+    {noon, every_part, plain, "15", {first_part}},
+    {noon, none, looking_ahead, "45", {second_part}},
+    {noon, every_part, made_while_it_runs, "15", {first_part, second_part}},
+    {night_with_u, every_part, plain, "45", {second_part}},
+    {night_with_u, last_close, plain, "1D", {inside}},
+    {evening, none, plain, "2D", {first_part}},
+    {evening, every_part, looking_ahead, "15", {first_part}},
+    {evening, last_close, made_while_it_runs, "60", {second_part}},
+    {weekend, last_close, plain, "45", {first_part}},
+    {weekend, last_close, made_while_it_runs, "60", {first_part}},
+};
 
 pf_strategy_t handle(BacktestEngine& engine) { return static_cast<pf_strategy_t>(&engine); }
 
@@ -180,13 +219,15 @@ Rows rows_of(const Market& market, const Play& play) {
         ++k;
         return 1000.0 + (k * 7919LL + k / 7 * 131) % 997;
     };
-    for (int day = 0; day <= market.last_day; ++day) {
+    const int last = std::min(market.last_day, play.last_day);
+    for (int day = play.first_day; day <= last; ++day) {
         if (day % 7 > 4 || (day == day_off && market.has_day_off)) continue;
         const bool closes_early = day == short_day && market.short_hours && !play.prints;
         const auto& parts = closes_early ? market.short_parts : market.parts;
         for (std::size_t i = 0; i < parts.size(); ++i) {
             if (day == live_from) rows.known[i] = rows.all.size();
-            if (market.night_of_the_next_day && i && day + 1 == day_off) continue;
+            // Such a night goes into no day off, and on a Friday alone the rows can end with it (LEFT OUT).
+            if (market.night_of_the_next_day && i && (day + 1 == day_off || (day == last && day % 7 != 4))) continue;
             for (int time = parts[i].opens; time < parts[i].closes; time += step) {
                 const double p = price();
                 rows.all.push_back({p, p + 1, p - 1, p + 0.5, 1.0 + k % 7, monday + day * whole_day + time * minute});
@@ -263,8 +304,9 @@ bool check(const Market& market, const Play& play, const char* chart, Begin begi
     return finished.own_trades(before) == live.own_trades(before) || say("other trades");
 }
 
-// The live runs of a play beside its one finished run: how many, and how many are unlike.
-std::pair<int, int> compare(const Market& market, const Play& play, const char* chart) {
+// The live runs of a play that begin so, beside its one finished run: how many, and how many are unlike.
+std::pair<int, int> compare(const Market& market, const Play& play, const char* chart,
+                            const std::vector<Begin>& begins) {
     const auto rows = rows_of(market, play);
     const auto requests = requests_on(chart);
     std::vector<Bar> bars;
@@ -273,7 +315,7 @@ std::pair<int, int> compare(const Market& market, const Play& play, const char* 
     Script finished(market, play, requests);
     finished.run(bars.data(), static_cast<int>(bars.size()), std::to_string(step), chart);
     std::pair<int, int> found{0, 0};
-    for (const Begin begin : {first_part, second_part, inside}) {
+    for (const Begin begin : begins) {
         if ((begin == second_part && market.parts.size() < 2) || (begin == inside && play.made)) continue;
         ++found.first;
         found.second += !check(market, play, chart, begin, rows, requests, finished);
@@ -282,19 +324,29 @@ std::pair<int, int> compare(const Market& market, const Play& play, const char* 
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     int plays = 0, unlike = 0;
-    for (const Market& market : markets)
-        for (const Prints prints : {none, last_close, every_part})
-            for (const bool ahead : {false, true})
-                for (const bool made : {false, true})
-                    for (const char* chart : charts) {
-                        if (ahead && (!market.careful || (prints == every_part && market.parts.size() < 2))) continue;
-                        if (made && (!ahead || std::string(chart).back() == 'D')) continue;
-                        const auto [some, others] = compare(market, {prints, ahead, made}, chart);
-                        plays += some;
-                        unlike += others;
-                    }
+    const auto play = [&](const Market& market, const Play& what, const char* chart, const std::vector<Begin>& begins) {
+        const auto [some, others] = compare(market, what, chart, begins);
+        plays += some;
+        unlike += others;
+    };
+    if (argc < 2 || std::string(argv[1]) != "all") {
+        for (const Scene& one : scenes)
+            play(markets[one.market], {one.prints, one.asks != plain, one.asks == made_while_it_runs, 7, 21}, one.chart,
+                 one.begins);
+    } else {
+        for (const Market& market : markets)
+            for (const Prints prints : {none, last_close, every_part})
+                for (const bool ahead : {false, true})
+                    for (const bool made : {false, true})
+                        for (const char* chart : charts) {
+                            const bool one_close = prints == every_part && market.parts.size() < 2;
+                            if (ahead && (!market.careful || one_close)) continue;
+                            if (made && (!ahead || std::string(chart).back() == 'D')) continue;
+                            play(market, {prints, ahead, made}, chart, {first_part, second_part, inside});
+                        }
+    }
     std::cout << plays << " live runs beside their finished runs, " << unlike << " unlike\n";
     return unlike != 0;
 }
