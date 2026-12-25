@@ -4253,6 +4253,11 @@ std::optional<int64_t> closed_until(const SessionCalendar& calendar, const SymIn
     const auto& hours = schedule_at(calendar, ms);
     const SessionDay* day = splits_overnight(hours)
         ? memo_session_day_containing(calendar, ms, memo.state(calendar)) : nullptr;
+    // Where the night comes last, a whole session has one date, that of its last close (SymInfo::session_holidays), and
+    // none of its parts is an evening beside another date. While nobody knows the next bar (`at` is the end of time),
+    // nothing comes of a session whose date is off, as long as nothing has, and any other session comes.
+    if (day && at == kInt64Max && !calendar.dated() && !first_day_part(hours))
+        return off && previous < day->origin_ms ? std::optional(day->last_traded_ms) : std::nullopt;
     if (const auto evening = day ? evening_at(hours, day->open_date, ms) : std::nullopt) {
         // The default week leaves out Saturday and Sunday, a list its days off.
         const bool default_week = opens_both_evenings(calendar);
