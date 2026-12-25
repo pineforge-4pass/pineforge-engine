@@ -625,7 +625,10 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
                 || pineforge::native_calendar::in_moved_night(*calendar, timestamp, memo)))
             throw std::runtime_error(pineforge::warmup_gap_text(
                 "native warmup has an in-session gap", "native warmup has a bar outside the trading hours", times,
-                bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
+                bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp)
+                + (!spec.present && pineforge::native_calendar::counts_days(*input)
+                    ? " A chart of several days needs finer bars where the market closes: --mode bars --input-tf 1D."
+                    : ""));
         std::string words = std::string(alignment) + ". The market is closed at timestamp " +
                             std::to_string(timestamp) +
                             ". A ledger begun with such a bar cannot go on: begin a new one";

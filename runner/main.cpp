@@ -146,6 +146,7 @@ struct Config {
     std::string status_file, control_dir, trade_text_path;
     // The timeframe of closed input bars that are finer than a Pine chart's, else empty. The runner
     // cuts chart bars out of them, and `input_tf`, which the strategy is told, is the chart's.
+    // Empty on a chart of several days, too: there the strategy joins the finer bars itself.
     std::string finer_tf;
     RoutingConfig routing;
     std::vector<std::pair<std::string, std::string>> inputs, overrides, syminfo;
@@ -491,8 +492,12 @@ Config args(int argc, char **argv) {
         if (pairing.pairing != calendar::TimeframePairing::Passthrough && !finer_bars)
             throw std::runtime_error("chart delivery refuses --input-tf " + c.input_tf + " with --script-tf " + c.script_tf +
                                      "; omit --input-tf or set it to " + c.script_tf + "; existing input-1 ledgers must redeploy with a new ledger");
-        if (finer_bars) c.finer_tf = c.input_tf;
-        c.input_tf = c.script_tf;
+        // A chart of several days counts the dates that trade, and the engine alone counts them. So its
+        // strategy gets the finer bars themselves and joins them, as in a backtest.
+        if (!finer_bars || !calendar::counts_days(*script)) {
+            if (finer_bars) c.finer_tf = c.input_tf;
+            c.input_tf = c.script_tf;
+        }
         if (c.chart_timezone.empty())
             c.chart_timezone = "UTC";
     }
@@ -1979,9 +1984,10 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         return pineforge::session_grid_policy::opens_in_break(c.session, c.timezone, seconds * 1000);
     };
     if (!capabilities_receipt.empty()) {
+        // A script is worked out once on each whole chart bar, also where it joins the bar itself.
         require_close_only_capabilities(capabilities_receipt,
                                        confirmed_bar_receipt,
-                                       c.mode, c.input_tf, c.script_tf,
+                                       c.mode, c.native.present ? c.input_tf : c.script_tf, c.script_tf,
                                        c.overrides,
                                        strategy.tells_requested_periods(), ends_early);
         // A native configuration states its rate. Elsewhere the engine knows whether it was given one.
@@ -2258,8 +2264,13 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         const auto state_hash = strategy.state_hash();
         taken_hash = state_hash;
         if (row->state_hash != std::to_string(state_hash) ||
-            events.size() != row->events.size())
-            throw std::runtime_error("native replay state/action count mismatch");
+            events.size() != row->events.size()) {
+            const auto& listed = c.input_symbol;
+            const bool lists_days = !listed.session_holidays.empty() || !listed.session_corrections.empty();
+            throw std::runtime_error(std::string("native replay state/action count mismatch") + (lists_days
+                ? ". If session_holidays or session_corrections has a new day since the last start, it came too late "
+                  "for this ledger: begin a new one" : ""));
+        }
         for (std::size_t k = 0; k < events.size(); ++k)
             if (events[k].id != row->events[k].id || events[k].payload != row->events[k].payload ||
                 events[k].target_id != row->events[k].target_id || events[k].delivery_id != row->events[k].delivery_id)

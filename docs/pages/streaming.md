@@ -311,7 +311,8 @@ an error in the calculations, the trades before it stay applied.
 For `pineforge-live`, Pine warmup and confirmed-bar feeds use the script
 timeframe in both modes; omitted input defaults to that chart clock.
 Closed bars can also be of a [finer timeframe](../../runner/README.md#finer-bars),
-and the runner cuts the chart bars out of them. A ledger that a runner before 1.4.0
+and the runner cuts the chart bars out of them. On a chart of several days, such as `3D`,
+the strategy joins them itself, as in batch. A ledger that a runner before 1.4.0
 made of one-minute input with a coarser script must be replaced by a new
 deployment. Feeds must contain actual bars of the input timeframe, labelled at
 session-aware opening times. The market's calendar, its session and timezone, says

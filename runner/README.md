@@ -612,8 +612,9 @@ settings and symbol units. Tick tapes need the same ticks for replay equality;
 tick-versus-OHLC fill paths are not interchangeable. On closed bars a Pine
 strategy gets whole chart bars only, so no report holds a part of one. With
 [finer bars](#finer-bars) an input that doesn't end a chart bar leaves the
-report's figures as they were. No report field is silently excluded from the
-confirmed-bar E2E comparison.
+report's figures as they were, but for a chart of several days: there an open
+position is valued at every finer bar. No report field is silently excluded from
+the confirmed-bar E2E comparison.
 
 ## Service operation
 
@@ -1274,7 +1275,8 @@ build-live/bin/pineforge-live run \
 ```
 
 The runner cuts the chart bars out of them. The strategy gets whole chart bars only,
-so its trades, its requests and its report are those of a run on chart bars.
+so its trades, its requests and its report are those of a run on chart bars. A chart
+of several days, such as `3D`, is made in another way: see below the list.
 **A request that isn't a multiple of the chart's timeframe,** such as an hour on a chart of
 45 minutes, 45 minutes on one of 30 or 90 on one of 60, with a feed of finer bars:
 `pineforge-live` makes it from the chart's bars, a backtest over the finer bars from those,
@@ -1317,6 +1319,27 @@ trade is the same; or request a multiple.
   least one chart bar.
 - A chart bar that is unfinished when the feed ends doesn't reach the strategy.
 - Each finer bar is an input of its own in the ledger and for `--max-events`.
+
+A chart of several days, such as `2D`, `3D` or `5D`, counts the dates that trade. There
+the strategy gets the finer bars themselves and joins them, so its chart bars, trades and
+requests are those of a backtest over the same finer bars. On a market that closes on some
+dates, as at a weekend, only finer bars make such a chart, `--mode bars --input-tf 1D` for
+example. With single trades (`--mode ticks`) or ready-made bars of `2D` the run stops at its
+start there and names a gap in the history. What differs from the list:
+
+- A chart bar ends with the last finer bar of its last date, a Friday's too when the
+  hours name no days. A weekend day of which the feed has bars counts as a date.
+- A chart bar that opened before the first bar of the warmup is left out. The script
+  begins with the next one.
+- The report values an open position at every finer bar, not only where a chart bar ends.
+- A day off that you add to the run's list only after it has stopped the run can come too
+  late: when a chart bar has ended right in front of it. So can a short day with which a
+  chart bar ends. The next start is refused then with `native replay state/action count
+  mismatch`, and the run needs a new ledger. Inside a chart bar the run goes on. So name
+  the days of the whole year when you begin.
+- A weekday without bars stops the run, as on every chart. If a `time` event goes past it
+  instead, the run goes on and counts the day as a date. A backtest leaves it out if it was
+  told no day off at all. So name such a day, too.
 
 ### Upgrading from 1-minute input
 
@@ -1393,15 +1416,19 @@ is the next date, and Monday's for a Friday. A market that was shut on Thursday,
 2024, needs `20241011` there, and `20241010` with the night first, as in `1500-0500,0845-1345`.
 The checks of the warmup and of the feed go by the list. A day that it leaves out
 stops the run at the next bar, because it can't be told from lost bars, and the
-refusal names the first missing bar. They go by the list of all trading days as well, if
-`--syminfo symbol_calendar_days` and its times give the strategy one: no bar is due
-where it has no day. The list can grow while a deployment runs: add
+refusal names the first missing bar. The check of the feed goes by the list of all trading
+days as well, if `--syminfo symbol_calendar_days` and its times give the strategy one: no
+bar is due where it has no day. The check of the warmup doesn't: name the days off that lie
+in the warmup in `session_holidays` in any case. The list of days off and short days can
+grow while a deployment runs: add
 the day and start the runner again with the same ledger. A list that names another
 day before the last recorded bar's is refused, and so is one that ends a requested
 period at an earlier bar than the run did. So a script with a request needs a short
 day in the list before that day's last bar comes, and a day off before the last bar
 ahead of it. A chart of days, weeks or months made from [finer bars](#finer-bars) needs
-a day off that trades in the list before that day's own last bar comes.
+a day off that trades in the list before that day's own last bar comes. One of several
+days, such as `3D`, needs both kinds of days as a script with a request does, if one of its
+bars ends there. If a day comes too late, begin a new ledger.
 
 Some markets state hours that close a little behind the end of their last bar, such as
 `0845-1346` with bars of 15 minutes that end at 13:45. The minute that is left counts as
