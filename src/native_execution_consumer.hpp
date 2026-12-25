@@ -2458,6 +2458,9 @@ private:
     // said that the feed sends closing prints, or where the trading day goes on behind that close. The run takes it
     // like any other one, and one over history reads it otherwise in its requests.
     void name_input_at_a_close(const NativeStrategyHost& engine, std::int64_t at);
+    // Ahead of the next live bar, trade or time, at `now`: whether a closing print that the feed has announced didn't
+    // come behind the newest one. It names the first of these.
+    void name_missing_print(const NativeStrategyHost& engine, std::int64_t now);
     void name_live_input(const char* code, const char* hint, std::int64_t at) noexcept;
     // Whether trades are making such an input.
     bool forms_late() const noexcept {

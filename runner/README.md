@@ -1145,10 +1145,14 @@ strategy requests is a multiple of the chart's.
 **Set `closing_prints` only if your feed sends these prints every day.** If it is set and a
 print doesn't come, on one day or ever, the run waits for it: what ends with that close comes
 one bar late, and the strategy can make other trades than its backtest, also if it requests an
-hour on a 15-minute chart. If the print is missing on a day, add one yourself: one more bar
-stamped at that close, with the last price and volume 0. `pineforge-live` then goes on in time
-and makes the trades of a backtest over the same rows. If the real one still comes behind it,
-leave it out: a second bar at the same close stops the run.
+hour on a 15-minute chart. While a live feed is silent the screen says that the print hasn't
+come yet, two minutes behind the time at which it is due. A closing auction can take ten minutes
+and more, so wait as long as the feed can still send it. If it sends none that day, add one
+yourself before the next input comes: one more bar stamped at that close, with the last price
+and volume 0. `pineforge-live` then goes on in time and makes the trades of a backtest over the
+same rows. If the real one still comes behind it, leave it out: a second bar at the same close
+stops the run. With the next input it is certain that the print didn't come, and the screen names
+the first such close in the warning `closing_print_missing`.
 
 Engine 2.0.0, which is in the images 2.0.0 and 2.0.1, needs a feed without any of these
 prints: a strategy that requests larger timeframes can trade differently with them there than

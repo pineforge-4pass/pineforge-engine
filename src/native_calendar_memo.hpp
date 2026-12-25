@@ -776,6 +776,20 @@ bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, i
 // date, by hours of its own or by the list of all `trading_days`. A day with rows has one, also on a date that the run
 // was told to be off. A feed that has announced closing prints sends one there.
 bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days, int64_t ms);
+// The close at which a feed that has announced closing prints owes the next one behind its newest input: the last one
+// of that trading day, or with `at_breaks` the end of the part of the hours that holds the input. `last` is the time of
+// this trade or the opening of this bar, which lasts `until` then. None where the feed owes none, such as behind the
+// print itself or a night that goes on into Monday, and none where a longer bar can hold the print.
+std::optional<int64_t> print_owed(const SessionCalendar& calendar, const SymInfo& symbol,
+                                  const SessionDates& trading_days, int64_t last, int64_t until, bool at_breaks,
+                                  SessionDayMemo& memo);
+// What a run says once of the first one that didn't come.
+inline constexpr char kMissingPrint[] = "closing_print_missing";
+inline constexpr char kMissingPrintHint[] =
+    "closing_prints is set, but no print came at this close. What ends there comes one bar late, and the strategy can"
+    " make other trades than its backtest. If the feed sends none there, say so with closing_prints: 0 if it sends no"
+    " prints, 1 if it sends one at the last close of each trading day alone. If one is missing, hand it in: one more"
+    " bar, stamped at the close, with the last price and volume 0, in the feed and in the history file.";
 // Whether `ms` lies behind a close that the hours extend, as in 0845-1345E0845-1346. The last minute
 // trades on there.
 bool in_extension(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);

@@ -5264,6 +5264,24 @@ bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days,
     return (listed && listed->second == ms) || closes_by_clock(symbol, ms);
 }
 
+std::optional<int64_t> print_owed(const SessionCalendar& calendar, const SymInfo& symbol,
+                                  const SessionDates& trading_days, int64_t last, int64_t until, bool at_breaks,
+                                  SessionDayMemo& memo) {
+    const internal::TradingCalendarScope lists(nullptr, &trading_days, &symbol);
+    const auto day = lists.closing_day(last, symbol.timezone, symbol.session);
+    if (!day) return std::nullopt;
+    auto close = day->close;
+    if (const auto hours = at_breaks ? session_day_at(calendar, last, memo) : std::nullopt)
+        for (const auto& part : hours->spans)
+            if (last < part.second) {
+                close = std::min(close, part.second);
+                break;
+            }
+    const bool owed = last < close && until <= close && trading_ends_at(calendar, symbol, close, memo)
+        && !in_extension(calendar, close, memo) && (at_breaks || closes_trading_day(symbol, trading_days, close));
+    return owed ? std::optional(close) : std::nullopt;
+}
+
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
                   int64_t told, SessionDayMemo& memo) {
     if (told >= bar.next_period_open_ms) return true;

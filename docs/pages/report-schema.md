@@ -925,6 +925,19 @@ close that the run was told. With 2 none does. In both cases `args` holds `first
 `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the first such time by the clock of the exchange,
 and `hint` (string), what to do.
 
+`closing_print_missing` appears once in a live run that was told with `closing_prints` at which
+closes its feed sends a print (@ref streaming). If one doesn't come there, the run names the first
+such close, with the next bar or trade, or with a time behind it. What ends at that close comes only
+then, one bar late, and the strategy can make other trades than its backtest. If the feed sends none
+there, set `closing_prints` to what it sends. If one is missing, hand it in before the next input: one
+more bar, stamped at the close, with the last price and volume 0, in the history file as well. Where
+`pineforge-live` joins the chart from finer bars, the warning is on its screen alone. While a live
+feed is silent, the screen also says by the computer's clock that a print hasn't come yet. That is no
+warning of this list, for a closing auction can take ten minutes and more. A run whose prints all come
+never has the warning, and it changes no value. `args` holds `first_day` (string, `yyyy-mm-dd`) and
+`first_time` (string, `hh:mm`), that close by the clock of the exchange, and `hint` (string), what to
+do.
+
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are
 preserved; extra element keys are ignored and malformed elements are dropped.

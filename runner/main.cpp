@@ -1362,6 +1362,87 @@ void name_late_bar(const Config& config, std::int64_t opens, bool at_break) {
                   << ", else leave this one out of the feed";
     std::cerr << '\n';
 }
+// The first announced closing print that didn't come is named once: by the engine with its next input, or by the runner
+// where it joins the chart from finer bars and the engine doesn't see it. Whether nobody has named one yet.
+bool first_missing_print() {
+    static bool named = false;
+    return !std::exchange(named, true);
+}
+// Follows a live feed that has announced closing prints.
+class AnnouncedPrints {
+    const Config& config_;
+    // The newest bar or trade, the end of that bar, when it came, and whether that was near its own time.
+    std::int64_t at_ = 0, until_ = 0;
+    std::chrono::steady_clock::time_point came_, looked_;
+    bool live_ = false;
+    // How late by the computer's clock a print may be before the screen says so. Its own bar comes when that is over.
+    // The print of a closing auction can take minutes more, and one that did shows it. `late_`: the last close named.
+    std::int64_t patience_, late_ = 0;
+
+    // The close at which the feed owes its next print.
+    std::optional<std::int64_t> owed() const {
+        if (!until_) return std::nullopt;
+        return pineforge::native_calendar::print_owed(*config_.input_calendar, config_.input_symbol,
+                                                      config_.trading_days, at_, until_, config_.prints_at_breaks,
+                                                      config_.input_calendar_memo);
+    }
+    std::tm clock_of(std::int64_t ms) const {
+        std::tm local{};
+        pineforge::decompose_ms_local(ms, config_.input_symbol.timezone, local);
+        return local;
+    }
+
+  public:
+    explicit AnnouncedPrints(const Config& config) : config_(config) {
+        const bool bars = config.mode == "bars";
+        patience_ = (bars ? pineforge::native_calendar::fixed_bucket_ms(*config.input_clock) : 60'000) + 120'000;
+    }
+    // Behind each new message of the feed.
+    void follow(const Json& record) {
+        const auto type = record.at("type").text();
+        if (type == "batch") {
+            for (const auto& event : record.at("events").items) follow(event);
+            return;
+        }
+        const bool bar = type == "bar", trade = type == "tick";
+        const auto time = (bar ? record.at("bar").at("ts_open") : record.at("ts")).integer<std::int64_t>();
+        const auto now = static_cast<std::int64_t>(wall_time_ms());
+        if (const auto close = owed()) {
+            // The trade of an auction can be stamped later in the minute of the close.
+            const auto minute = trade ? time - time % 60'000 : time;
+            if (minute > *close && first_missing_print()) {
+                const auto local = clock_of(*close);
+                std::cerr << "pineforge-live: warning: " << pineforge::native_calendar::kMissingPrint << ": "
+                          << pineforge::native_calendar::kMissingPrintHint
+                          << std::put_time(&local, " (first_day: %Y-%m-%d, first_time: %H:%M)") << '\n';
+            } else if (minute == *close && (bar || trade) && live_ && now - *close < 3'600'000) {
+                patience_ = std::max(patience_, now - *close);
+            }
+        }
+        if (!bar && !trade) return;
+        at_ = time;
+        until_ = bar ? interval_at(config_, *config_.input_clock, time).next_period_open_ms : time;
+        live_ = std::abs(now - until_) < 600'000;
+        came_ = std::chrono::steady_clock::now();
+    }
+    // While the feed is silent. Behind a burst of older inputs the next one can be the print.
+    void look() {
+        const auto clock = std::chrono::steady_clock::now();
+        if (!live_ || clock - came_ < std::chrono::seconds(5) || clock - looked_ < std::chrono::seconds(1)) return;
+        looked_ = clock;
+        const auto now = static_cast<std::int64_t>(wall_time_ms());
+        const auto close = owed();
+        if (!close || now <= *close + patience_ || std::exchange(late_, *close) == *close) return;
+        const auto local = clock_of(*close);
+        std::cerr << "pineforge-live: notice: the closing print of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " ("
+                  << config_.input_symbol.timezone << ") hasn't come yet, " << (now - *close) / 60'000
+                  << " minutes behind that close. What ends there waits for it. A closing auction can take ten minutes "
+                     "and more, so don't hand in a print of your own while the feed can still send it: a second bar at "
+                     "the same close stops the run. If the feed sends none, hand one in before the next input comes: "
+                     "one more bar, or trade, stamped at the close, with the last price and volume 0, in the history "
+                     "file as well\n";
+    }
+};
 // Says each warning of the engine once on the screen, as soon as the run has it. A backtest has them in its report.
 class EngineWarnings {
     // The engine's text without the lists in it: one can have a row for each bar of the history.
@@ -1433,7 +1514,8 @@ class EngineWarnings {
                 const auto* const hint = args.find("hint");
                 const auto line = code + (hint ? ": " + hint->text() : "") + (facts.empty() ? "" : " (" + facts + ")");
                 args.members.erase("days");  // the engine goes on counting them
-                if (said_.insert(code + args.dump()).second)
+                if (said_.insert(code + args.dump()).second
+                    && (code != pineforge::native_calendar::kMissingPrint || first_missing_print()))
                     std::cerr << "pineforge-live: warning: " << line << '\n';
             }
         } catch (const std::runtime_error&) {}  // a text that nobody can read does not end the run
@@ -2421,12 +2503,14 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     // Arrival age includes processing; it is independent of the stdin deadline clock.
     std::optional<std::chrono::steady_clock::time_point> feed_last_input;
     const auto note_feed_input = [&] { feed_last_input = std::chrono::steady_clock::now(); };
+    AnnouncedPrints announced_prints(c);
     LedgerObservability ledger_observability(c.ledger, c.ledger_warn_fraction);
     auto last_pulse = std::chrono::steady_clock::time_point{};
     std::string last_state;
     std::string last_storage_state;
     bool last_ready = false;
     const auto pulse = [&](bool force = false) {
+        announced_prints.look();
         const bool checkpoint_changed = note_checkpoint_diagnostic(ledger.checkpoint_diagnostic());
         if (!service.enabled() && !c.max_ledger_bytes) return;
         service.heartbeat();
@@ -2523,6 +2607,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 if (!std::cout) throw std::runtime_error("report-jsonl stdout write failed; committed input remains durable");
             }
             engine_warnings.say(strategy);
+            if (c.closing_prints) announced_prints.follow(frame);
             saved.behind_input(live, index + 1, whole_report, calculation);
         }
         ++index;

@@ -429,6 +429,11 @@ told when late trading ends. A run over history ends that day with its last late
 of that bar by the clock of the exchange, and `hint`. A live run whose history has such bars doesn't
 begin if the script has read the flag there (`symbol_metadata_rejected`).
 
+`closing_print_missing` appears once per live run, at site -1, when a closing print that the feed has
+announced with `closing_prints` didn't come (#strategy_set_syminfo_metadata). The next bar or trade
+shows it, or a time behind that close (@ref streaming). Its arguments are `first_day` (`yyyy-mm-dd`)
+and `first_time` (`hh:mm`), the first such close by the clock of the exchange, and `hint`.
+
 `live_input_at_a_close` appears once per live run, at site -1, when a bar of the chart's own
 timeframe is stamped where trading ends, or a trade comes in the minute that begins there, and
 `closing_prints` is not set (#strategy_set_syminfo_metadata). The run takes it like any other one,

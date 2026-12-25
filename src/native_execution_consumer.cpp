@@ -13581,6 +13581,20 @@ void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& en
                     " and with them trades, can differ from those of a run over history.", at);
 }
 
+void NativeExecutionConsumer::name_missing_print(const NativeStrategyHost& engine, std::int64_t now) {
+    const auto* const spec = spec_ptr();
+    const bool trades = last_print_time_ms_ != 0;
+    // The history is as it is. The feed owes the prints behind its own inputs.
+    const bool bars = input_mode_ == InputMode::ConfirmedBars && last_accepted_input_ && input_tf_.is_fixed();
+    if (!spec->closing_prints || !(trades || bars)) return;
+    const auto last = trades ? last_print_time_ms_ : last_accepted_input_->open_ms;
+    const auto close = native_calendar::print_owed(
+        calendar_, engine.syminfo_, engine.daily_stamp_calendar_, last,
+        trades ? last : last_accepted_input_->next_period_open_ms, spec->prints_at_breaks, calendar_memo_);
+    if (close && now > *close)
+        name_live_input(native_calendar::kMissingPrint, native_calendar::kMissingPrintHint, *close);
+}
+
 // ---- declared higher-timeframe series ---------------------------------------
 //
 // Aggregation determines the final prices. Lookahead changes when a
@@ -15043,6 +15057,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         processing_input_ = false;
         return false;
     }
+    if (realtime_labels) name_missing_print(engine, bar.timestamp);
     last_accepted_input_ = interval;
     last_price_ = bar.close;
     has_last_price_ = true;
@@ -17923,7 +17938,10 @@ bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const Tra
     }
     // The trade of a closing auction comes a moment behind the close, so each one counts for its full minute.
     const auto full_minute = tick.timestamp - tick.timestamp % 60'000;
-    if (!late && last_print_time_ms_ < full_minute) name_input_at_a_close(engine, full_minute);
+    if (last_print_time_ms_ < full_minute) {
+        name_missing_print(engine, full_minute);
+        if (!late) name_input_at_a_close(engine, full_minute);
+    }
     last_price_ = tick.price;
     has_last_price_ = true;
     last_print_time_ms_ = tick.timestamp;
@@ -18063,6 +18081,7 @@ bool NativeExecutionConsumer::stream_advance_time(NativeStrategyHost& engine, in
             return false;
         }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Stream)) return false;
+        name_missing_print(engine, timestamp_ms);
         // Behind a pushed bar the time says that nothing traded up to it, and makes no input.
         const bool by_bars = input_mode_ == InputMode::ConfirmedBars;
         {
