@@ -430,7 +430,15 @@ if(PINEFORGE_BUILD_TESTS)
             $<TARGET_FILE:native_live_service_example>)
         target_sources(native_live_example PRIVATE $<TARGET_OBJECTS:native_live_equivalence_observer>)
         set(_pf_report_strategies $<TARGET_FILE:native_live_example>)
-        foreach(probe ta-rsi14-cross-50-01 order-entry-implicit-reversal-exit-01 order-tranche-partial-market-close-01 bracket-atr-trailing-stop-state-01)
+        # The corpus is private. Without it native_live_report_e2e asks its example alone.
+        set(_pf_report_probes)
+        if(EXISTS "${PROJECT_SOURCE_DIR}/corpus/CMakeLists.txt")
+            set(_pf_report_probes ta-rsi14-cross-50-01 order-entry-implicit-reversal-exit-01
+                order-tranche-partial-market-close-01 bracket-atr-trailing-stop-state-01)
+        else()
+            message(STATUS "native_live_report_e2e asks its example alone: the private corpus isn't here")
+        endif()
+        foreach(probe IN LISTS _pf_report_probes)
             add_library(live_report_${probe} MODULE
                 ${PROJECT_SOURCE_DIR}/corpus/validation/${probe}/generated.cpp
                 $<TARGET_OBJECTS:native_live_equivalence_observer>)
