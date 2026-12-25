@@ -1188,10 +1188,11 @@ bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, s
     const bool early = early_bar(config, timestamp).has_value();
     if (early && quiet <= opens) return true;
     if (config.closing_prints) {
-        // A closing print ends its chart bar. Until it comes, or a time behind the close is said,
-        // the bar waits for it.
+        // A closing print ends its chart bar. The feed sends one at the last close of each trading day. Until it
+        // comes, or a time behind that close is said, the bar waits for it.
         const auto ends = [&](std::int64_t at) {
-            return calendar::trading_ends_at(*config.input_calendar, listed, at, config.input_calendar_memo);
+            return calendar::trading_ends_at(*config.input_calendar, listed, at, config.input_calendar_memo)
+                && calendar::closes_trading_day(listed, config.trading_days, at);
         };
         if (!early && ends(timestamp)) return false;
         const auto close = early ? interval_at(config, *config.chart_clock, opens).last_traded_close_ms
@@ -1265,19 +1266,22 @@ double volume_of(const Json &event, const char *field) {
                                                       : std::numeric_limits<double>::quiet_NaN();
 }
 // The strategy doesn't see an input bar that came too late for its chart bar, and a backtest has it in
-// that one. So the runner names the first.
-void name_late_bar(const Config& config, std::int64_t opens) {
-    static bool named = false;
-    if (named) return;
-    named = true;
+// that one. So the runner names the first, and the first print in front of a break.
+void name_late_bar(const Config& config, std::int64_t opens, bool at_break) {
+    static std::set<bool> named;
+    if (!named.insert(at_break).second) return;
     std::tm local{};
     pineforge::decompose_ms_local(opens, config.input_symbol.timezone, local);
     const char* const setting = config.native.present ? "closing_prints in the native config"
                                                      : "--syminfo closing_prints=1";
     std::cerr << "pineforge-live: notice: the bar of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " ("
-              << config.input_symbol.timezone << ") came when its chart bar had gone to the strategy, at the end of "
-                 "the hours that session_corrections gives this date, so it is in none. If it is the closing print, "
-                 "set " << setting << '\n';
+              << config.input_symbol.timezone << ") came when its chart bar had gone to the strategy, at the ";
+    if (at_break)
+        std::cerr << "end of the hours in front of a break inside the trading day, so it is in none. Leave such "
+                     "prints out of the feed\n";
+    else
+        std::cerr << "end of the hours that session_corrections gives this date, so it is in none. If it is the "
+                     "closing print, set " << setting << '\n';
 }
 // Says each warning of the engine once on the screen, as soon as the run has it. A backtest has them in its report.
 class EngineWarnings {
@@ -1406,11 +1410,16 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.volume = volume_of(j, "v");
         // The engine's calendar answers here as it did for the warmup.
         // A chart bar already handed to the strategy cannot take another input. One that comes beside
-        // the hours that a single date has of its own is in no chart bar.
+        // the hours that a single date has of its own is in no chart bar, nor is a print in front of a
+        // break inside the trading day.
         const bool over = c.chart_clock && !cursor.chart_bar &&
             chart_open(c, cursor.bar_timestamp) == chart_open(c, b.timestamp);
-        const bool in_none = over && pineforge::native_calendar::trades_beside_own_hours(
-            *c.input_calendar, b.timestamp, c.input_calendar_memo);
+        const bool at_break = over && c.closing_prints
+            && pineforge::native_calendar::trading_ends_at(*c.input_calendar, c.input_symbol, b.timestamp,
+                                                           c.input_calendar_memo)
+            && !pineforge::native_calendar::closes_trading_day(c.input_symbol, c.trading_days, b.timestamp);
+        const bool in_none = at_break || (over && pineforge::native_calendar::trades_beside_own_hours(
+            *c.input_calendar, b.timestamp, c.input_calendar_memo));
         const bool handed = over && !in_none;
         const auto* const days = c.trading_days.empty() ? nullptr : &c.trading_days;
         const bool follows = !handed &&
@@ -1444,7 +1453,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
             // The strategy can't refuse a bar that it doesn't see.
             if (b.high < std::max(b.open, b.close) || b.low > std::min(b.open, b.close) || b.volume < 0)
                 throw std::runtime_error("native confirmed bar has invalid OHLCV");
-            if (in_none) name_late_bar(c, b.timestamp);
+            if (in_none) name_late_bar(c, b.timestamp, at_break);
             else gather(c, c.input_symbol, cursor.chart_bar, cursor.bar_timestamp, b, waits, give);
         }
         cursor.bar_timestamp = b.timestamp;

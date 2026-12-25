@@ -197,9 +197,9 @@ public:
           by_chart_(by_chart && period_ >= CalendarPeriod::WEEK && !buckets.has_native_periods()) {}
 
     // The instant at which several days, a week or a month read a row, as aggregate_request_input
-    // does. All the questions below take the stamps of rows.
+    // does, and where the days meet a single day as well. All the questions below take the stamps of rows.
     std::int64_t instant(std::int64_t stamp) const {
-        return dated_ ? buckets_.input_instant_ms(stamp, rows_) : stamp;
+        return dated_ || buckets_.days_meet() ? buckets_.input_instant_ms(stamp, rows_) : stamp;
     }
 
     // The instant that tells the week or the month of a row. On hours that name their days, with a night
@@ -405,12 +405,13 @@ public:
     // ends. In a live run the chart bar that reaches the close can still get a closing print.
     bool closes(PineScheduler::InputView rows, std::size_t place, std::int64_t end) const {
         const auto last = counted(instant(rows[place].timestamp));
-        const auto newest = instant(newest_row(rows, place));
+        const auto stamp = newest_row(rows, place), newest = instant(stamp);
         if (newest != last && changes(last, newest)) return true;
         // A day that is stamped at its close ends there, and the next one tells whether the period goes on.
         if (const auto due = newest == last ? buckets_.next_due(last, rows_) : std::nullopt) return changes(last, *due);
-        if (end < newest || ((regular_ || place + 1 == rows.size()) && run_.closing_print_due(host_, newest)))
-            return false;
+        // Behind the print itself, by its own stamp, none is due.
+        if (end < newest || ((regular_ || place + 1 == rows.size())
+                             && run_.closing_print_due(host_, dated_ ? newest : stamp))) return false;
         if (const auto bounds = scheduled(last)) return end >= bounds->close;
         // Several days are the next ones that trade, and the aggregator counts them.
         if (buckets_.counts_days()) return !buckets_.close_ahead(last, end);
@@ -2056,7 +2057,7 @@ void PineStrategyHost::feed_inner_request(PineRuntimeSecurityCursor& cursor,
             if (following) next = following->timestamp;
             if (cursor.period_ != CalendarPeriod::NONE)
                 next = next ? next_request_row(cursor.aggregator, cursor.timeframe, row->timestamp, next)
-                            : print_behind(row->timestamp);
+                            : print_behind(row->timestamp, &cursor.aggregator);
             take(cursor.aggregator, *row, next, true);
         }
         row = following;
@@ -2095,7 +2096,7 @@ void PineStrategyHost::feed_inner_request(PineRuntimeSecurityCursor& cursor,
         if (by_chart) close = before_extra_dates(close, tz, session);
         // The last bar of the hours can go on behind their close, and what ends there is over with it.
         over = !is_na(close) && close <= inputs_end_at_usual_close(*calling, calling_bar_end(), &rows_tf)
-            && (cursor.period_ == CalendarPeriod::NONE || !print_follows(close));
+            && (cursor.period_ == CalendarPeriod::NONE || !print_follows(close, &cursor.aggregator));
     }
     if (over) deliver(cursor.aggregator.complete_pending_bucket().bar, true, at);
     else if (ahead) deliver(bar, false);

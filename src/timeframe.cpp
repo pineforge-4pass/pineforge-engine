@@ -2398,6 +2398,13 @@ TimeframeAggregator::TimeframeAggregator(const std::string& target_tf,
         native_calendar::kept_calendar(anchor_session_, anchor_tz_);
 }
 
+bool TimeframeAggregator::hours_meet() const {
+    const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
+    const auto* const hours = native_calendar::kept_calendar(anchor_session_, anchor_tz_);
+    days_meet_ = hours && native_calendar::fills_the_day(*hours);
+    return *days_meet_;
+}
+
 void TimeframeAggregator::reset_current(const Bar& bar, int64_t label) {
     current_bar_ = bar;
     current_bar_.timestamp = label;
@@ -3534,15 +3541,18 @@ AggregatedBar TimeframeAggregator::feed(const Bar& input_bar,
 }
 
 int64_t TimeframeAggregator::input_instant_ms(int64_t ms) const {
-    if (!dates_inputs() || !periods_->input || periods_->input->is_fixed()) return ms;
+    if (!periods_ || !periods_->input || !(periods_->input->is_fixed() ? days_meet() : dates_inputs())) return ms;
     return input_instant_ms(ms, periods_->input->literal());
 }
 
 int64_t TimeframeAggregator::input_instant_ms(int64_t ms, const std::string& input_tf) const {
-    if (!dates_inputs()) return ms;
+    if (!dates_inputs() && !days_meet()) return ms;
     const auto input = calendar_period_for(input_tf);
     // A bar on file that lasts up to the next stamp has its inputs as they are stamped.
-    if (input == CalendarPeriod::NONE || own_period(ms)) return ms;
+    if (input == CalendarPeriod::NONE)
+        return days_meet() && !own_period(ms)
+            ? internal::TradingCalendarScope::instant_in_day(ms, anchor_tz_, anchor_session_) : ms;
+    if (!dates_inputs() || own_period(ms)) return ms;
     const native_calendar::CalendarUse use(calendar_, anchor_session_, anchor_tz_);
     const bool longer = cal_period_ >= CalendarPeriod::WEEK;
     const auto instant = internal::TradingPeriod::row_instant(ms, input, anchor_tz_, anchor_session_,

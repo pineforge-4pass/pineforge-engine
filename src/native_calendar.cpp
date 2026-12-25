@@ -4538,6 +4538,13 @@ std::optional<int64_t> close_on_any_day(const SessionCalendar& calendar, int64_t
     return close;
 }
 
+bool closes_into_left_out(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
+    const auto day = session_day_at(calendar, ms, memo);
+    if (!day || !day->spans.empty()) return false;
+    const auto before = session_day_at(calendar, ms - 1, memo);
+    return before && !before->spans.empty() && before->spans.back().second == ms;
+}
+
 // The bar of one day that holds `ms`. A Monday's begins on Friday's evening where the hours put its night there.
 static std::optional<NativeInterval> bar_of_one_day(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
     static const auto one_day = *parse_timeframe("1D");
@@ -5232,16 +5239,29 @@ bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int
         && !taken_as_they_come(calendar, symbol, ms - 1, night->second);
 }
 
-bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, int64_t ms) {
-    const internal::TradingCalendarScope lists(nullptr, trading_days, &symbol);
-    const auto filed = lists.corrected_day(ms - 1, symbol.timezone, symbol.session);
-    const auto* const calendar = filed && filed->carried ? nullptr : kept_calendar(symbol.session, symbol.timezone);
+// Whether the last part of a day's usual hours ends at `ms`, by the clock alone and whatever the run lists.
+static bool closes_by_clock(const SymInfo& symbol, int64_t ms) {
+    const auto* const calendar = kept_calendar(symbol.session, symbol.timezone);
     if (!calendar) return false;
     // Each of several entries has the hours of its own dates.
     auto& memo = window_calendar_memo(*calendar);
     const auto hours = calendar->dated() ? AnyDayHours{*calendar, memo} : hours_on_any_day(*calendar, memo);
     const auto* const day = memo_session_day_containing(hours.calendar, ms - 1, hours.memo.state(hours.calendar));
     return day && day->last_traded_ms == ms;
+}
+
+bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, int64_t ms) {
+    const internal::TradingCalendarScope lists(nullptr, trading_days, &symbol);
+    const auto filed = lists.corrected_day(ms - 1, symbol.timezone, symbol.session);
+    return !(filed && filed->carried) && closes_by_clock(symbol, ms);
+}
+
+bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days, int64_t ms) {
+    const internal::TradingCalendarScope lists(nullptr, &trading_days, &symbol);
+    const auto own = lists.corrected_day(ms - 1, symbol.timezone, symbol.session);
+    if (own && !own->carried) return own->bounds.close == ms;
+    const auto* const listed = dated_session(trading_days, ms - 1);
+    return (listed && listed->second == ms) || closes_by_clock(symbol, ms);
 }
 
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,

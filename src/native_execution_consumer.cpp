@@ -13563,13 +13563,7 @@ void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& en
     if (!native_calendar::trading_ends_at(calendar_, symbol, at, calendar_memo_)
         || native_calendar::in_extension(calendar_, at, calendar_memo_)) return;
     if (spec_ptr()->closing_prints) {
-        // The print at the last close of a trading day belongs there: at the usual one, or at the one that the run was
-        // told for this date, by hours of its own or by the list of all trading days.
-        const internal::TradingCalendarScope lists(nullptr, &days, &symbol);
-        const auto own = lists.corrected_day(at - 1, symbol.timezone, symbol.session);
-        const auto* const listed = dated_session(days, at - 1);
-        if (own && !own->carried ? own->bounds.close == at
-            : (listed && listed->second == at) || native_calendar::closes_usual_day(symbol, &days, at)) return;
+        if (native_calendar::closes_trading_day(symbol, days, at)) return;
         name_live_input("live_input_at_a_close",
                         "This print lies in front of a break inside the trading day. Leave such prints out of the feed:"
                         " requested bars, and with them trades, can differ from those of a run over history.", at);
@@ -14955,18 +14949,23 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     const int64_t script_open = script_slot.open_ms;
     // A chart's bar that has ended with its trading takes nothing more, and no other gets its time.
     // Beside the hours that a single date has of its own a bar is taken all the same (pass_input).
+    // So is a print in front of a break, if the feed has said that it sends closing prints.
     // On all other days such bars come every day, and the feed doesn't fit the hours.
-    bool in_none = false;
+    bool in_none = false, at_break = false;
     if (realtime_labels && aggregates_input() && !script_.has_data && last_accepted_input_) {
         const auto ended = script_interval_at(last_accepted_input_->open_ms);
         in_none = ended && ended->open_ms == script_open;
         if (in_none && !native_calendar::trades_beside_own_hours(calendar_, bar.timestamp, calendar_memo_)) {
-            const bool print = !spec_ptr()->closing_prints && native_calendar::trading_ends_at(
+            const bool told = spec_ptr()->closing_prints, print = native_calendar::trading_ends_at(
                 calendar_, engine.syminfo_, bar.timestamp, calendar_memo_);
-            processing_input_ = false;
-            present_refusal(engine, print ? kUnannouncedPrint : kEndedBar,
-                            RunFailureCode::stream_input_rejected);
-            return false;
+            at_break = told && print && !native_calendar::closes_trading_day(
+                engine.syminfo_, engine.daily_stamp_calendar_, bar.timestamp);
+            if (!at_break) {
+                processing_input_ = false;
+                present_refusal(engine, print && !told ? kUnannouncedPrint : kEndedBar,
+                                RunFailureCode::stream_input_rejected);
+                return false;
+            }
         }
     }
     NativeInputContext input_context{interval, script_slot, index,
@@ -15044,7 +15043,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     last_accepted_input_ = interval;
     last_price_ = bar.close;
     has_last_price_ = true;
-    if (in_none) name_passed_input(interval.open_ms);
+    if (in_none && !at_break) name_passed_input(interval.open_ms);
     else if (realtime_labels && input_tf_.is_fixed()
              && (spec_ptr()->closing_prints || pairing_.pairing == native_calendar::TimeframePairing::Passthrough))
         name_input_at_a_close(engine, bar.timestamp);
@@ -17588,7 +17587,8 @@ bool NativeExecutionConsumer::finalize_elapsed_input(NativeStrategyHost& engine,
 bool NativeExecutionConsumer::print_due(const NativeStrategyHost& engine, int64_t bar_open, int64_t end) const {
     const auto* spec = spec_ptr();
     if (!run_is_stream_ || !spec || !spec->closing_prints) return false;
-    const bool ends = native_calendar::trading_ends_at(calendar_, engine.syminfo_, end, calendar_memo_);
+    const bool ends = native_calendar::trading_ends_at(calendar_, engine.syminfo_, end, calendar_memo_)
+        && native_calendar::closes_trading_day(engine.syminfo_, engine.daily_stamp_calendar_, end);
     if (!ends && early_days_.empty() && !active_bar_views_.trading_days) return false;
     const auto holder = script_calendar_interval(end);
     return holder && holder->open_ms == bar_open && (ends || left_out_close(*holder) == end);
@@ -17638,10 +17638,13 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
         bar = native_calendar::without_shut_evening(calendar_, script_tf_, input_tf_, *bar, calendar_memo_);
     // On a date that the hours leave out, such as a Saturday that trades all the same, trading is over
     // where they close on any other date. What opens behind that close goes on until the next date.
+    // Such a date can open at Friday's close, as in 1700-1700, and an announced print there is none of its trading.
     const auto last = slot ? last_print_time_ms_ : last_accepted_input_ ? last_accepted_input_->open_ms : bar->open_ms;
     if (last >= bar->last_traded_close_ms && told < bar->next_period_open_ms) {
-        const auto close = native_calendar::close_on_any_day(calendar_, last, bar->open_ms, bar->next_period_open_ms,
-                                                             calendar_memo_);
+        const bool print = spec_ptr()->closing_prints && native_calendar::trading_ends_at(
+            calendar_, engine.syminfo_, slot ? slot->open_ms : last, calendar_memo_);
+        const auto close = print ? std::nullopt : native_calendar::close_on_any_day(
+            calendar_, last, bar->open_ms, bar->next_period_open_ms, calendar_memo_);
         if (close && last < *close) {
             if (told < *close) return true;
             bar->last_traded_close_ms = *close;
@@ -17649,7 +17652,7 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
                                                                       calendar_memo_)) {
             // Monday's night on Sunday's evening ends as every other one, though the hours are closed there.
             bar->last_traded_close_ms = *night;
-        } else if (last > bar->last_traded_close_ms) {
+        } else if (last > bar->last_traded_close_ms && !print) {
             const auto date = native_calendar::session_day_at(calendar_, last, calendar_memo_);
             if (date && date->spans.empty() && told < date->next_origin_ms) return true;
         }

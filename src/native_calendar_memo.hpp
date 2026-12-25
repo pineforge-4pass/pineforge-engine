@@ -480,6 +480,8 @@ std::optional<int64_t> close_on_any_day(const SessionCalendar& calendar, int64_t
 // can go on in the day behind it. None for any other bar.
 std::optional<int64_t> close_in_night(const SessionCalendar& calendar, int64_t open, int64_t next_open,
                                       SessionDayMemo& memo);
+// Whether a day closes at `ms`, and one that the hours leave out opens there, as a Saturday does with 1700-1700.
+bool closes_into_left_out(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);
 
 // Whether trading in a chart bar ends with `input`, the last one it gets.
 // `print` is the time of an input that is the bar's only one.
@@ -491,6 +493,9 @@ inline bool trading_ends_with(const SessionCalendar& calendar, const NativeInter
     // last-traded close; a feed that merely stops mid-interval does not.
     if (script.last_traded_close_ms > script.eligible_open_ms)
         return input.last_traded_close_ms >= script.last_traded_close_ms;
+
+    // Behind Friday's close round the clock the closing print can be all that a bar gets.
+    if (print == script.open_ms && closes_into_left_out(calendar, script.open_ms, memo)) return true;
 
     // On a date that the hours leave out they give no input a close. It ends with its own slot there.
     if (const auto close = close_on_any_day(calendar, input.open_ms, script.open_ms, script.next_period_open_ms, memo))
@@ -767,6 +772,10 @@ bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int
 // early close. What trades on a day off counts for the next date, so no day ends there. The run lists the days off,
 // or all of its `trading_days`.
 bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, int64_t ms);
+// Whether the last close of a day that has rows lies at `ms`: the usual one, or the one that the run was told for this
+// date, by hours of its own or by the list of all `trading_days`. A day with rows has one, also on a date that the run
+// was told to be off. A feed that has announced closing prints sends one there.
+bool closes_trading_day(const SymInfo& symbol, const SessionDates& trading_days, int64_t ms);
 // Whether `ms` lies behind a close that the hours extend, as in 0845-1345E0845-1346. The last minute
 // trades on there.
 bool in_extension(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);

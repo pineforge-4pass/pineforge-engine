@@ -1683,7 +1683,7 @@ bool source::PineStrategyHost::request_ends_without_row(
     if (!known || (late ? *known < late->close : requested_close_ahead(aggregator, state.tf, opening, *known)))
         return false;
     // The print at the close belongs to its day, and to a bar within the day that goes on there. It can still come.
-    if (print_follows(*known) && (aggregator.calendar_period() != CalendarPeriod::NONE
+    if (print_follows(*known, &aggregator) && (aggregator.calendar_period() != CalendarPeriod::NONE
             || (native_calendar::closes_usual_day(syminfo_, &symbol_calendar_, *known)
                 && counts_for_request(aggregator, *known)
                 && aggregator.bucket_open_ms(*known) == opening))) return false;
@@ -1735,10 +1735,11 @@ bool source::PineStrategyHost::behind_days_close(
     const auto behind = [&](std::int64_t at) {
         using Days = internal::TradingCalendarScope;
         const bool counts = Days::holds_chart_open(at, tz, session);
-        if (counts && !Days::closing_print(at, tz, session)) return false;
+        const auto print = counts ? Days::ended_by_print(at, tz, session) : std::nullopt;
+        if (counts && (!print || print->in_day)) return false;
         const auto own = Days::corrected_day(at, tz, session);
-        // The print at the close makes no element of its own. What trades on a day off goes on with the
-        // next date, also behind that print.
+        // The print at the close makes no element of its own, but one in front of a break does. What trades on a
+        // day off goes on with the next date, also behind that print.
         if (counts) return !(own && own->carried);
         // Only a close ahead of the usual one keeps what trades on behind it out of the array.
         const auto close = Days::passed_close(at, tz, session);
@@ -4295,7 +4296,7 @@ void source::PineStrategyHost::pine_feed_security_eval_state(
     if (pine.no_loaded_bars || pine.uses_native_intrabar_feed() || pine.takes_chart_bar()) return;
     // The day of a live run can still wait for the print at its close. That one comes next then.
     if (in_days) {
-        if (const auto print = print_behind(input_bar.timestamp)) next_ms = print;
+        if (const auto print = print_behind(input_bar.timestamp, &state.aggregator)) next_ms = print;
     }
     using Rest = RequestInputs::Rest;
     request.site = &pine;

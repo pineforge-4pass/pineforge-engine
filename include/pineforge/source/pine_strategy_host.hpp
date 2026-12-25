@@ -1283,7 +1283,8 @@ private:
     internal::RowStamps row_stamps() const;
     internal::RowStamps own_row_stamps() const;
     // The instant at which the week and the month of a bar are read. A bar that came as a day,
-    // or as a longer one, has the ones of the session that its label stands for. `asked`: which of them.
+    // or as a longer one, has the ones of the session that its label stands for. Round the clock a closing print
+    // has those of the day that ended (TradingCalendarScope::within_ended_day). `asked`: which of them.
     std::int64_t dated_instant(std::int64_t bar_ms, const std::string& tz, const std::string& session,
                                CalendarPeriod asked = CalendarPeriod::NONE) const;
     // The same for the day of a bar. The day that a daily bar stands for can open behind the bar's stamp, but not
@@ -3730,10 +3731,11 @@ private:
     void note_live_close(std::int64_t ms) const;
     // Whether the print at `close` has come to a live run, or can still come, and has a chart bar
     // of its own or, inside another request, lies behind the bar of that one. A requested day, week
-    // or month goes on until that print is over.
-    bool print_follows(std::int64_t close) const;
+    // or month goes on until that print is over. A `request` for the chart's own days doesn't, if
+    // these leave the print apart (TimeframeAggregator::leave_prints_apart).
+    bool print_follows(std::int64_t close, const TimeframeAggregator* request = nullptr) const;
     // That close behind the live row at `at`, if it is the last one before it.
-    std::optional<std::int64_t> print_behind(std::int64_t at) const;
+    std::optional<std::int64_t> print_behind(std::int64_t at, const TimeframeAggregator* request = nullptr) const;
     // Whether a clock word has to put the hours and lists of the chart's symbol in
     // force itself: some of its requests run outside a calculation, where nobody has.
     bool lacks_own_days() const {

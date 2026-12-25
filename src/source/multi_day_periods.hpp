@@ -393,8 +393,13 @@ public:
               const std::string& zone, const std::string& hours, HeldDay& out, bool session_opens = false,
               std::optional<std::int64_t> several_from = std::nullopt, bool by_daily_bars = false) {
         using Scope = internal::TradingCalendarScope;
-        const auto ts = own_open && session_opens ? daily_instant(stamp, zone, calendar) : stamp;
+        auto ts = own_open && session_opens ? daily_instant(stamp, zone, calendar) : stamp;
         if (!own_open && origin_ <= ts && ts < next_origin_) return false;
+        if (!own_open) {
+            // Round the clock a closing print lies in the next day, and it is of the one that ended.
+            ts = Scope::within_ended_day(ts, zone, calendar.literal());
+            if (origin_ <= ts && ts < next_origin_) return false;
+        }
         if (!own_open && !Scope::holds_chart_open(ts, zone, calendar.literal())) return false;
         const auto filed = Scope::corrected_day(ts, zone, calendar.literal());
         if (calendar.dated()) {
