@@ -105,7 +105,7 @@ libdir=${prefix}/lib
 
 Name: pineforge
 Description: Deterministic PineScript v6 backtest runtime
-Version: 2.0.0
+Version: 2.0.2
 Cflags: -I${includedir} -ffp-contract=off
 Libs: -L${libdir} -lpineforge -lstdc++ -lm
 ```

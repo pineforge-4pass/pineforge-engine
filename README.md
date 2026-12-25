@@ -40,9 +40,8 @@ from there.
 
 ## Validation scoreboard
 
-**Measured <!-- pf:scoreboard.date -->2026-12-10<!-- /pf -->** on engine <!-- pf:scoreboard.engineCommit|short-code -->`3c492b11`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`b6561907`<!-- /pf -->: <!-- pf:scoreboard.excellent|int -->10,927<!-- /pf --> of <!-- pf:scoreboard.graded|int -->10,938<!-- /pf --> comparisons with TradingView are graded excellent and <!-- pf:scoreboard.strong|int -->7<!-- /pf --> strong; <!-- pf:scoreboard.belowStrong|int -->4<!-- /pf --> are below that. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more are held out as anomalies on TradingView's side.
-This line is renewed when a release's baseline is recorded; the numbers of 2.0.0
-are in its [release notes](https://github.com/pineforge-4pass/pineforge-engine/releases).
+**Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf -->** on engine <!-- pf:scoreboard.engineCommit|short-code -->`442bd760`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`a58dc623`<!-- /pf -->, the release 2.0.0: <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> of <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> comparisons with TradingView are graded excellent. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more had been set aside before this release and are not counted. Run again on 2.0.0, 11 of them agree with TradingView in every trade and 7 do not.
+This line is renewed when a release's baseline is recorded.
 
 One comparison is one strategy on one market and timeframe: the list of trades that
 TradingView exports, against the trades of the same script here on the same prices.
