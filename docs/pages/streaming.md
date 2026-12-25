@@ -149,9 +149,6 @@ This is left; every case that we know stands in
   that closes on some days.
 - On `1900-0745U0830-1320:23456` the bar of 8:00 on a chart of an hour has the time 8:30 in a
   live run. Its prices and the trades are the backtest's.
-- With a feed of single trades, where a bar of the chart spans a break in the day, on
-  hours with a `U` or for shares in Hong Kong, trades can have other times than in the
-  backtest.
 - In a program of your own on the library a request with `lookahead = barmerge.lookahead_on`
   can come early on hours that have a `U`: write the comma. `pineforge-live` refuses such
   scripts at their start.
