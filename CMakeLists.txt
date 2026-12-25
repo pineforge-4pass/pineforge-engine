@@ -527,7 +527,7 @@ endif()
 #   git submodule update --init benchmarks/assets
 # Build with:
 #   cmake -B build -DPINEFORGE_BUILD_BENCH_STRATEGIES=ON
-#   cmake --build build --target bench_strategies -j
+#   cmake --build build --target bench_strategies -j 4
 option(PINEFORGE_BUILD_BENCH_STRATEGIES
     "Build benchmarks bench strategies (.dylib/.so per strategy)" OFF)
 if(PINEFORGE_BUILD_BENCH_STRATEGIES AND NOT PINEFORGE_BUILD_SOURCE_LAYER)

@@ -106,7 +106,7 @@ if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
     cmake -B build \
         -DPINEFORGE_BUILD_TESTS=ON \
         -DPINEFORGE_BUILD_BENCH_STRATEGIES=ON >/dev/null
-    cmake --build build --target pineforge bench_strategies -j >/dev/null
+    cmake --build build --target pineforge bench_strategies -j 4 >/dev/null
 fi
 
 # --- 2) ensure benchmark deps ----------------------------------------
@@ -399,7 +399,7 @@ if [[ "${SKIP_SPEED:-0}" != "1" ]]; then
             log "configuring with -DPINEFORGE_BUILD_SPEED_BENCH=ON"
             cmake -B "${ROOT_DIR}/build" -DPINEFORGE_BUILD_SPEED_BENCH=ON -DPINEFORGE_BUILD_TESTS=ON >/dev/null
         fi
-        cmake --build "${ROOT_DIR}/build" --target pineforge_bench -j >/dev/null \
+        cmake --build "${ROOT_DIR}/build" --target pineforge_bench -j 4 >/dev/null \
             || fail "speed harness build failed (configure with -DPINEFORGE_BUILD_SPEED_BENCH=ON)"
         quiet_gate pineforge
         "${ROOT_DIR}/build/bin/pineforge_bench" \
