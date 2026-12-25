@@ -514,8 +514,8 @@ MarketDays market_days(const Value& si) {
         for (const auto* type : {&runner.get("type"), &runner.get("strings").get("type")})
             if (present(*type)) days.type = as_text(*type);
     const auto& table = si.get("syminfo_metadata");
-    for (const auto& key : table.keys) {
-        try { numbers[key] = as_number(table.at(key)); }
+    for (std::size_t i = 0; i < table.keys.size(); ++i) {
+        try { numbers[table.keys[i]] = as_number(table.items[i]); }
         catch (const std::runtime_error&) {}
     }
     const auto number = [&](const string& key) {
@@ -654,10 +654,11 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     }
     const auto& numbers = si.get("syminfo_metadata");
     Value submitted = array();
-    if (meta) for (const auto& key : numbers.keys) {
+    if (meta) for (std::size_t i = 0; i < numbers.keys.size(); ++i) {
+        const auto& key = numbers.keys[i];
         if (key == "qty_step" || key == "mincontract") continue;
         double d;
-        try { d = as_number(numbers.at(key)); }
+        try { d = as_number(numbers.items[i]); }
         catch (const std::runtime_error&) { continue; }
         calls.emplace_back([=] { meta(state,key.c_str(),d); });
         Value echo = std::isfinite(d) ? Value(d) : Value(std::isnan(d) ? "nan" : d < 0 ? "-inf" : "inf");

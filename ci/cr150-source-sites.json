@@ -58529,6 +58529,21 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "fields",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: install_metadata ( const std :: string & key , double value ) #1",
+    "if ( key . compare ( 0 , 16 , ) = = 0 ) #1",
+    ") #1",
+    "&& parsed . ptr = = end && index < = std :: numeric_limits < long long > :: max ( ) ) #1",
+    "if ( fields . empty ( ) || fields [ fields . size ( ) - 1 ] < row ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "fields . push_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "row",
    "scope": [
     "namespace pineforge #1",

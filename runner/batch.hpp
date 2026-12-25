@@ -83,6 +83,10 @@ struct Value {
     static Value string(std::string s) { return s; }
     static Value number(std::string token);
     bool insert(std::string key, Value item, bool unique);
+    // The same for whoever puts in key after key, as the parser does. `places` begins empty and goes from call to call:
+    // it tells where the keys of a large object stand, so that none is looked for from the first one on.
+    using Places = vector<std::uint32_t>;
+    bool insert(std::string key, Value item, bool unique, Places& places);
     Value& operator[](const std::string& key);
     const Value& get(const std::string& key) const;
     const Value& at(const std::string& key) const;

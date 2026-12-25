@@ -132,7 +132,7 @@ void configure(BacktestEngine& host, bool capped) {
 
 Bar price(std::int64_t time) { return {100, 101, 99, 100, 1, time}; }
 
-struct Calendar final : source::PineStrategyHost {
+struct Calendar : source::PineStrategyHost {
     Input which;
     int count;
     Sample sample;
@@ -450,11 +450,27 @@ bool growth(const char* name, Input which, int n, Store store) try {
     std::cerr << "FAIL " << name << ": " << error.what() << '\n';
     return false;
 }
+
+// pineforge-live names the days first and sets the limit on the same strategy. Both lists of them are in memory whole
+// then, and the run has to bring them into their share.
+struct DaysBeforeLimit final : Calendar {
+    DaysBeforeLimit(Input input, int n, bool capped) : Calendar(input, n, false) { configure(*this, capped); }
+};
+bool days_before_limit() try {
+    const auto reading = run_pair<DaysBeforeLimit>(Input::days, 4096, Store::days);
+    require(reading.peak, "NOT COMPARED store peak=0");
+    return true;
+} catch (const std::exception& error) {
+    heap::recording = false;
+    std::cerr << "FAIL days before the limit: " << error.what() << '\n';
+    return false;
+}
 } // namespace
 
 int main() {
     bool ok = growth<Calendar>("feeds", Input::feeds, 4096, Store::calendar);
     ok &= growth<Calendar>("days", Input::days, 4096, Store::days);
+    ok &= days_before_limit();
     // No sub-bar store: the driver log is the existing consumer of this walk.
     ok &= growth<Native>("subbars", Input::subbars, 8192, Store::events);
     ok &= growth<Native>("definition", Input::definition, 131072, Store::events);
