@@ -148,6 +148,7 @@ void load_info(const Options& o, Inputs& in) {
     for (std::size_t i = 0; i < profile.facts.keys.size(); ++i)
         in.info.insert(profile.facts.keys[i], std::move(profile.facts.items[i]), false, places);
     in.market = std::move(profile.told);
+    in.sister = std::move(profile.sister);
 }
 
 static void load_feed(const Options& o, const Inputs& in, const string& frame, const fs::path& file,

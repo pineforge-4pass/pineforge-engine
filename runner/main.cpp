@@ -156,6 +156,7 @@ struct Config {
     std::vector<std::string> told;            // what the start says of them
     std::string profile_note;                 // for the ledger
     std::string days_off, days_off_until;     // whose days off count, and the last day that the profile's cover
+    pineforge::runner::SisterProfile sister;  // the market's other profile
     std::set<std::string> explicit_flags;
     NativeConfigValues native;
     std::uint32_t native_limit_fill_penetration_ticks = 0;
@@ -319,6 +320,7 @@ void take_market_facts(Config& c) {
     c.profile_note = found.noted;
     c.days_off = found.days_off;
     c.days_off_until = found.days_off_until;
+    c.sister = found.sister;
 }
 std::uint64_t memory_bytes(std::string_view value,
                            const char* refusal = "expected a whole number of bytes for --memory-limit") {
@@ -2764,9 +2766,26 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     return storage_stop ? 3 : 0;
 }
 
+// Whether a refusal says that the data don't fit the hours: with a bar off their grid and with one in the closed market
+// or, where `missing` is asked for, with one that is missing.
+bool about_hours(std::string_view refusal, bool missing) {
+    const auto has = [&](std::string_view words) { return refusal.find(words) != refusal.npos; };
+    const bool closed = has("market is closed at");
+    if (missing) return has("missing bar opens at") || (has("warmup bar is not aligned") && !closed);
+    return closed || has("is not aligned");
+}
+
 int run(int argc, char** argv) {
     auto c = args(argc, argv);
     for (const auto& text : c.told) std::cerr << "pineforge-live: notice: " << text << '\n';
+    const auto chart = pineforge::native_calendar::parse_timeframe(c.script_tf);
+    const bool days = chart && chart->is_calendar();
+    const auto sister = c.sister;
+    const auto name_sister = [&](bool shown) {
+        const auto words = pineforge::runner::sister_fits(sister, days, shown);
+        if (!words.empty()) std::cerr << "pineforge-live: warning: " << words << '\n';
+    };
+    name_sister(false);
     if (c.counts_memory()) {
         pineforge::runner::steady_allocator();
         steady_threads();
@@ -2783,8 +2802,10 @@ int run(int argc, char** argv) {
             // At the limit the engine goes first: what is left to do needs memory.
             if (saved.on_trial) strategy.free_engine();
             if (saved.turn_down(error.what())) continue;
-            if (!ran_out_of_memory()) throw;
-            throw std::runtime_error(memory->failure(error.what()));
+            if (ran_out_of_memory()) throw std::runtime_error(memory->failure(error.what()));
+            // The data can be those of the market's other profile.
+            if (!days) name_sister(about_hours(error.what(), sister.extended));
+            throw;
         }
     }
 }

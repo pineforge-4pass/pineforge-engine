@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "strategy_library.hpp"
+#include "market_facts.hpp"
 #include "sha256.hpp"
 #include <pineforge/pineforge.h>
 #include <pineforge/report_sink.h>
@@ -260,6 +261,7 @@ struct Inputs {
     Bars aux_security;
     Value info, feed_record, own_feed_record, index;
     Value market; // for the report: the market profile and what the user has set over it, else null
+    runner::SisterProfile sister; // of that profile
     vector<Instrument> instruments;
     vector<Feed> own_feeds;
     Value window;

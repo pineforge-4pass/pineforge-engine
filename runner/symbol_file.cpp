@@ -217,6 +217,9 @@ MarketProfile market_profile(const string& name, const Value& said) {
         {"days_off_until",head.get("days_off_until")},{"source",head.get("source")},{"sha256",sha(text)},
         {"set_over_it",over},{"days_off",days}});
     profile.noted = object({{"name",name},{"sha256",sha(text)},{"profile",head},{"facts",facts},{"syminfo",facts}});
+    const bool own_hours = own(said,"session") || own(said,"session_kind") || own(said,"regular_hours");
+    profile.sister = {name,own_hours ? string() : head.get("sister").value,
+                      facts.get("session_kind").value == "extended"};
     return profile;
 }
 } // namespace pineforge::batch
@@ -322,6 +325,7 @@ void tell(const MarketProfile& profile, MarketFacts& result) {
     result.days_off = days;
     result.days_off_until = until;
     result.noted = profile.noted.dump();
+    result.sister = profile.sister;
     result.told = "market profile " + word("name") + ", checked on " + word("checked")
         + (days == "own" ? ", days off of your own" : days == "none" ? ", no days off"
            : until.empty() ? ", with days off" : ", days off up to " + until);
@@ -356,6 +360,19 @@ MarketFacts market_facts(const string& file, const string& profile, const vector
             result.unused.push_back(name);
     }
     return result;
+}
+
+string sister_fits(const SisterProfile& profiles, bool days, bool shown) {
+    const auto& [chosen, other, extended] = profiles;
+    // A chart of days has the regular hours alone with the first of the two, also over bars that have others.
+    if (other.empty() || !(days ? extended : shown)) return {};
+    const auto is_for = "the market profile " + chosen + " is for ", take = " take " + other + ".";
+    if (days)
+        return is_for + "a chart of minutes or hours. The days that the run joins from shorter bars have the early and "
+               "late ones in them, too, and those that a script requests on TradingView don't. For a chart of days or "
+               "longer" + take;
+    return extended ? is_for + "data with early and late bars. If yours have the regular hours alone," + take
+                    : is_for + "the regular hours alone. If your data have early or late bars," + take;
 }
 
 string days_off_missing(const string& profile, const string& days_off, const string& until, const string& session,

@@ -31,6 +31,12 @@ choose with `--market-profile NAME`. How it counts beside your own values stands
   but no table `syminfo_metadata`: each value stands under its own name.
   Only what holds for every symbol of the market belongs there: no `tickerid`, nothing about
   a feed, such as `closing_prints`, and nothing about an account.
+- A market with early and late trading can have two profiles, one for its regular hours alone
+  and one with all of them. Each names the other in its head, as `"sister": "NAME"`. The
+  `name` of each says for which file it is, because the list of the profiles shows it. The
+  second one has `session_kind` `extended`, the `regular_hours`, and the hours of the whole day
+  in `session`. A run whose bars fit the other one names it, and so does a run with the second
+  one on a chart of days or longer. No other profile has a `sister`.
 - `mintick` is the number that a script reads as `syminfo.mintick` on TradingView. Beside a
   `variable_tick_size` it is a number of its own, not the first step of that table.
 - Days off stand in `session_holidays`, never as `DAYOFF` in `session_corrections`: a user's own

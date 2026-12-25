@@ -313,16 +313,24 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
         d["notes"] = array({"the chart's file has no volume; volume is na on every bar. "
                             "TradingView writes it only when the volume is shown on the chart."});
     if (chart.count && !inputs.market.null()) {
-        const auto missing = runner::days_off_missing(o.market, inputs.market.at("days_off").value,
-            inputs.market.at("days_off_until").value, inputs.info.get("session").value,
-            chart.data()[chart.count - 1].timestamp);
-        if (!missing.empty()) {
+        // The screen has these, too.
+        const auto note = [&](const string& words) {
+            if (words.empty()) return;
             if (!d.has("notes")) d["notes"] = array();
-            d["notes"].items.emplace_back(missing);
+            d["notes"].items.emplace_back(words);
             try {
-                write_all(2, "warning: " + missing + "\n");
+                write_all(2, "warning: " + words + "\n");
             } catch (const std::runtime_error&) {} // a closed screen does not end the run
-        }
+        };
+        note(runner::days_off_missing(o.market, inputs.market.at("days_off").value,
+            inputs.market.at("days_off_until").value, inputs.info.get("session").value,
+            chart.data()[chart.count - 1].timestamp));
+        // The engine warns where the bars are those of the market's other profile.
+        const string code = inputs.sister.extended ? "no_bars_outside_regular_hours" : "bars_outside_named_hours";
+        const auto& warnings = d.get("warnings").items;
+        const bool shown = std::any_of(warnings.begin(), warnings.end(),
+                                       [&](const Value& warning) { return warning.at("code").value == code; });
+        note(runner::sister_fits(inputs.sister, r.script_tf_seconds >= 86'400, shown));
     }
     if (o.bench) {
         auto mag = object({{"enabled",*o.magnify},{"samples",o.samples},{"dist",o.distribution},

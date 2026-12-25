@@ -2615,6 +2615,27 @@ def _take_market_profile(args):
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "set_over_it": [key for key, value in facts.items() if left.get(key) != value],
         "days_off": days_off}
+    # A market can have two profiles: one for its regular hours alone, and one with the early and late bars, too.
+    # Each names the other one in its head. Beside hours of the user's own neither is named.
+    own_hours = any(_given(own.get(key)) for key in ("session", "session_kind", "regular_hours"))
+    args._sister = None if own_hours else head.get("sister")
+
+
+def _sister_fits(args, days, warnings):
+    """One sentence where the chart calls for the market's other profile, else None. A chart of days or longer shows
+    it by itself, any other one by a warning of the engine's. runner/symbol_file.cpp has the same words."""
+    other, extended = args._sister, args.syminfo.get("session_kind") == "extended"
+    calls = "no_bars_outside_regular_hours" if extended else "bars_outside_named_hours"
+    # A chart of days has the regular hours alone with the first of the two, also over bars that have others.
+    if not other or not (extended if days else any(warning["code"] == calls for warning in warnings)):
+        return None
+    is_for, take = f"the market profile {args._market['name']} is for", f"take {other}."
+    if days:
+        return (f"{is_for} a chart of minutes or hours. The days that the run joins from shorter bars have the early "
+                "and late ones in them, too, and those that a script requests on TradingView don't. For a chart of "
+                f"days or longer {take}")
+    return (f"{is_for} data with early and late bars. If yours have the regular hours alone, {take}" if extended
+            else f"{is_for} the regular hours alone. If your data have early or late bars, {take}")
 
 
 def _days_off_missing(market, session, last_bar_ms):
@@ -4986,7 +5007,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
-        _add_notes(out["diagnostics"], chart["bars"], fed_count, args)
+        _add_notes(out["diagnostics"], chart["bars"], fed_count, args, applied_runtime["script_tf_seconds"] >= 86400)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
             equity_points, sink.counts["T"] if sink is not None else len(out["trades"]))
@@ -5605,7 +5626,7 @@ def _main(argv, binary_inputs) -> int:
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
-        _add_notes(out["diagnostics"], chart["bars"], n, args)
+        _add_notes(out["diagnostics"], chart["bars"], n, args, applied_runtime["script_tf_seconds"] >= 86400)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
             out["diagnostics"]["throughput"] = _throughput_block(
@@ -5838,21 +5859,22 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
         _say_day_warnings(warnings)
 
 
-def _add_notes(diagnostics, bars, count, args):
+def _add_notes(diagnostics, bars, count, args, days):
     """What the reader of a report has to know about its chart, in plain words. A bar with a
     volume ends the look, so a chart that has one costs nothing. The screen says it, too, when
-    the run's market profile lacks days off."""
+    the run's market profile lacks days off or the market's other profile fits the chart.
+    `days`: it is one of days or longer."""
     notes = []
     if count and all(math.isnan(bars[i].volume) for i in range(count)):
         notes.append("the chart's file has no volume; volume is na on every bar. "
                      "TradingView writes it only when the volume is shown on the chart.")
     market = getattr(args, "_market", None)
-    missing = (_days_off_missing(market, args.syminfo.get("session"), bars[count - 1].timestamp)
-               if count and market else None)
-    if missing:
-        notes.append(missing)
+    of_profile = (_days_off_missing(market, args.syminfo.get("session"), bars[count - 1].timestamp),
+                  _sister_fits(args, days, diagnostics.get("warnings", ()))) if count and market else ()
+    for note in filter(None, of_profile):
+        notes.append(note)
         with suppress(OSError, ValueError):  # a closed screen does not end the run
-            sys.stderr.write(f"warning: {missing}\n")
+            sys.stderr.write(f"warning: {note}\n")
             sys.stderr.flush()
     if notes:
         diagnostics["notes"] = notes
