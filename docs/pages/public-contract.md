@@ -414,6 +414,13 @@ bar of the chart that has been calculated at the end of its date's own hours
 while a run over history has it in that one. Its arguments are `first_day` (`yyyy-mm-dd`) and
 `first_time` (`hh:mm`), the first of them by the clock of the exchange, and `hint`.
 
+`live_input_at_a_close` appears once per live run, at site -1, when a bar of the chart's own
+timeframe is stamped where trading ends, or a trade comes in the minute that begins there, and
+`closing_prints` is not set (#strategy_set_syminfo_metadata). The run takes it like any other one,
+while a run over history reads a closing print otherwise in its requests (@ref streaming). Its
+arguments are `first_day` (`yyyy-mm-dd`) and `first_time` (`hh:mm`), the first such time by the
+clock of the exchange, and `hint`.
+
 The accessor returns
 `[]` before a run and after a later
 attempt refused before admission, while live-stream warnings remain readable.

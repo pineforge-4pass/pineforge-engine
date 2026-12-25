@@ -785,6 +785,21 @@ chart (@ref streaming). A run over history has it in that bar and doesn't give t
 of the first such bar or the time of the first such trade by the clock of the exchange, and
 `hint` (string), what became of it and what to do.
 
+`live_input_at_a_close` appears once in a live run when a trade, or a bar of the chart's own
+timeframe, is stamped where trading ends, by the hours and by the dates that the run lists, and
+nobody said that the feed sends closing prints: at 16:00 on `0930-1600`, for example, or at noon
+ahead of a break. A trade in the minute behind the close counts, too, for that of an auction comes
+a moment later. The run takes the bar or the trade like any other one. A run over history reads a
+closing print otherwise in its requests, so these, and with them trades, can differ
+(@ref streaming). If the feed sends closing prints, say so before the run with
+`strategy_set_syminfo_metadata(s, "closing_prints", 1)`, or in `pineforge-live` with
+`--syminfo closing_prints=1`. If it stamps each bar at its end, stamp the bars at their openings.
+If it goes on behind the close, leave out what comes then or give the run the longer hours. A
+chart of a larger timeframe refuses such a bar, and so does `pineforge-live` on every chart. Hours
+that go on for a moment behind their close, such as `0845-1345E0845-1346`, don't raise the
+warning. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the
+first such time by the clock of the exchange, and `hint` (string), what to do.
+
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are
 preserved; extra element keys are ignored and malformed elements are dropped.

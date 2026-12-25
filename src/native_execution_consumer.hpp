@@ -2450,6 +2450,11 @@ private:
     // A run over all bars at once has such an input in its script bar. So a warning names the first
     // one, or the first print of that kind, by its time `at`. The list of warnings keeps no second one.
     void name_passed_input(std::int64_t at) noexcept;
+    // The same for the first bar that is stamped where trading ends, or the first trade in that minute, if nobody has
+    // said that the feed sends closing prints. The run takes it like any other one, and one over history reads it
+    // otherwise in its requests.
+    void name_input_at_a_close(const NativeStrategyHost& engine, std::int64_t at);
+    void name_live_input(const char* code, const char* hint, std::int64_t at) noexcept;
     // Whether trades are making such an input.
     bool forms_late() const noexcept {
         if (!has_forming_ || !calendar_memo_.has_own_hours()) return false;

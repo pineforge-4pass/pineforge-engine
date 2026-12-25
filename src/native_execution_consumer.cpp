@@ -13528,22 +13528,42 @@ bool NativeExecutionConsumer::pass_input(
     return !failed();
 }
 
-void NativeExecutionConsumer::name_passed_input(std::int64_t at) noexcept {
+void NativeExecutionConsumer::name_live_input(const char* code, const char* hint, std::int64_t at) noexcept {
     try {
-        record_live_run_warning(-1, "bars_in_no_chart_bar", [&](const auto& write) {
+        record_live_run_warning(-1, code, [&](const auto& write) {
             std::tm local{};
             decompose_ms_local(at, calendar_.timezone(), local);
             char first[96];
             std::snprintf(first, sizeof first, "{\"first_day\":\"%04d-%02d-%02d\",\"first_time\":\"%02d:%02d\"",
                           local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
             write(first);
-            write(",\"hint\":\"its chart bar had been calculated at the end of the hours that session_corrections"
-                  " gives this date, so it is in none; a run over history has it in that bar; if it is the closing"
-                  " print, announce such prints before the run with closing_prints\"}");
+            write(",\"hint\":\"");
+            write(hint);
+            write("\"}");
         });
     } catch (...) {
         run_warnings_unavailable_ = true;
     }
+}
+
+void NativeExecutionConsumer::name_passed_input(std::int64_t at) noexcept {
+    name_live_input("bars_in_no_chart_bar",
+                    "its chart bar had been calculated at the end of the hours that session_corrections"
+                    " gives this date, so it is in none; a run over history has it in that bar; if it is the closing"
+                    " print, announce such prints before the run with closing_prints", at);
+}
+
+void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& engine, std::int64_t at) {
+    // Hours can go on for a moment behind their close, and a day on the list of all trading days can go on there, too.
+    if (spec_ptr()->closing_prints
+        || !native_calendar::trading_ends_at(calendar_, engine.syminfo_, at, calendar_memo_)
+        || native_calendar::in_extension(calendar_, at, calendar_memo_)
+        || dated_session(engine.daily_stamp_calendar_, at)) return;
+    name_live_input("live_input_at_a_close",
+                    "If this is a closing print, set closing_prints in the run's settings. If the feed stamps each bar"
+                    " at its end, stamp it at its opening. If trading goes on behind this close, leave out what comes"
+                    " then or give the run the longer hours. Otherwise requested bars, and with them trades, can differ"
+                    " from those of a run over history.", at);
 }
 
 // ---- declared higher-timeframe series ---------------------------------------
@@ -14997,6 +15017,9 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     last_price_ = bar.close;
     has_last_price_ = true;
     if (in_none) name_passed_input(interval.open_ms);
+    else if (realtime_labels && input_tf_.is_fixed()
+             && pairing_.pairing == native_calendar::TimeframePairing::Passthrough)
+        name_input_at_a_close(engine, bar.timestamp);
     const bool taken = in_none ? pass_input(engine, bar, accepted.interval, index)
         : contribute_input(engine, bar, accepted.interval, index, InputContribution::ConfirmedBar,
                            &script_slot);
@@ -17868,6 +17891,9 @@ bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const Tra
         processing_input_ = false;
         return false;
     }
+    // The trade of a closing auction comes a moment behind the close, so each one counts for its full minute.
+    const auto full_minute = tick.timestamp - tick.timestamp % 60'000;
+    if (!late && last_print_time_ms_ < full_minute) name_input_at_a_close(engine, full_minute);
     last_price_ = tick.price;
     has_last_price_ = true;
     last_print_time_ms_ = tick.timestamp;

@@ -336,6 +336,13 @@ follows the same rule as every other chart: bars of the closed market are refuse
   refusal names the setting. A feed that trades on behind an early close must not set
   it: a live run would take the bar at that close for the print, and the day's value
   would differ by that bar from a run over history.
+- Without that setting a live run goes on with a trade that is stamped at a close, and with
+  such a bar of the chart's own timeframe. It names the first one in the warning
+  `live_input_at_a_close` (@ref report_schema). A run over history reads a closing print
+  otherwise in its requests, so these, and with them trades, can differ. If the feed sends
+  closing prints, set `closing_prints`. If it stamps each bar at its end, stamp the bars at
+  their openings. If it goes on behind the close, leave out what comes then or give the run
+  the longer hours.
 
 ## One tick versus a contiguous replay
 
