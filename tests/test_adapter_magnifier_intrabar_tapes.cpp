@@ -17,8 +17,8 @@
 //    bracket that often resolves inside one chart bar. Replayed through the
 //    adapter on the 1-minute feed with the magnifier on, every exit is
 //    TradingView's: bar and price. Walking the feed's own minutes (the
-//    adapter before the lane) parts on 5 of 23 (ETH 15m), 5 of 11 (ETH 30m)
-//    and 4 of 11 (NIFTY 15m) of these.
+//    adapter before the lane) parts on some of these on each of the three
+//    charts (ETH 15m, ETH 30m, NIFTY 15m).
 // 3. calc_on_order_fills cascades under the magnifier (15m ETH): at a signal
 //    bar one market long, then every fill's recalculation adds one while
 //    fewer than six are open, so each lot books the next fill point of
@@ -27,12 +27,12 @@
 //    first and second extreme, then the next intrabar's open (its close is
 //    not a fill point); on the :00 bars of the same tape and the :30 bars of
 //    mi-coof-refill-30 the first intrabar's open twice, and so on. Every lot
-//    of the 72 cascades is TradingView's. Walking the feed's own minutes with
+//    of every cascade is TradingView's. Walking the feed's own minutes with
 //    the chart bar's waypoint rule (the adapter before the lane) books none
-//    of the 72.
+//    of them.
 // 4. The declaration's twin (lane RUN-HARNESS): w9mag-fx-eth-15-off is
 //    mi-fx-eth-15's script declared use_bar_magnifier=false. TradingView
-//    enters on the same bars and parts on 7 of the 23 exits; replayed on the
+//    enters on the same bars and parts on some of the exits; replayed on the
 //    15m chart bars, as run_strategy.py runs a script that does not declare
 //    the magnifier, the adapter books every exit of the twin -- and section 2
 //    books mi-fx-eth-15's magnified -- so the declaration picks the run.
@@ -468,7 +468,7 @@ void declaration_twin_on_tapes() {
     for (const TapeRow& row : tape("w9mag-fx-eth-15-off"))
         (row.entry ? off_entries : off_exits)[row.trade] = row;
     REQUIRE(!off_entries.empty() && off_entries.size() == on_entries.size());
-    // TradingView: the same entries, 7 of the replayed exits apart.
+    // TradingView: the same entries, some of the replayed exits apart.
     const std::int64_t range_end = std::prev(off_exits.end())->second.time;
     int apart = 0;
     for (const auto& [n, entry] : off_entries) {

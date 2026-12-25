@@ -169,7 +169,7 @@
     },
     "2026-09-22-063e4460/ab/new1.json": {
       "sha256": "79767a6cef0b5acd7a2b7b45ba3c1b631b8982c3ecc1d55a9bdcd23890e5c203",
-      "what": "paired A/B, pass 1: engine 063e4460 over 26 public slots (every fourth from 001 to 097, plus 004), <slug>/throughput/with_magnifier",
+      "what": "paired A/B, pass 1: engine 063e4460 over 26 corpus slots (every fourth from 001 to 097, plus 004), <slug>/throughput/with_magnifier",
       "engine": "063e4460",
       "origin": "/tmp/bench3/ab/new1.json",
       "origin_sha256": "d457dc1934e242a3a3b2e060382de7a0bb45e20ba8d2f23a54e41bfb0b7dcd8b",
@@ -177,7 +177,7 @@
     },
     "2026-09-22-063e4460/ab/old1.json": {
       "sha256": "43e154bfc828c890e3038856639fdafb8566f232ea05834f2b8acc9a6441ca02",
-      "what": "paired A/B, pass 1: engine e9ad37dd over 26 public slots (every fourth from 001 to 097, plus 004), <slug>/throughput/with_magnifier",
+      "what": "paired A/B, pass 1: engine e9ad37dd over 26 corpus slots (every fourth from 001 to 097, plus 004), <slug>/throughput/with_magnifier",
       "engine": "e9ad37dd",
       "origin": "/tmp/bench3/ab/old1.json",
       "origin_sha256": "c735e597ec183a71f6af94478eb915bbbddc5fa9d68be477ae8476132f992c79",
@@ -193,7 +193,7 @@
     },
     "2026-09-22-063e4460/ab/old2.json": {
       "sha256": "4df1b333d10ec573965ab90b3f08db5797ce8ca2e8694c0e5a911a2087c7d224",
-      "what": "paired A/B, pass 2: engine e9ad37dd over 26 public slots (every fourth from 001 to 097, plus 004), <slug>/throughput/with_magnifier",
+      "what": "paired A/B, pass 2: engine e9ad37dd over 26 corpus slots (every fourth from 001 to 097, plus 004), <slug>/throughput/with_magnifier",
       "engine": "e9ad37dd",
       "origin": "/tmp/bench3/ab/old2.json",
       "origin_sha256": "d0b401c05f2ed91c70ff8f6d71874dd0e0f76ab43e3ff4aab3b12bda2e3a75a4",
@@ -201,7 +201,7 @@
     },
     "2026-09-22-063e4460/ab/new2.json": {
       "sha256": "f61143e7520cbfd962d49d0e00301a4622f7d59f89eef7537670cbf3fbe89a10",
-      "what": "paired A/B, pass 2: engine 063e4460 over 26 public slots (every fourth from 001 to 097, plus 004), <slug>/throughput/with_magnifier",
+      "what": "paired A/B, pass 2: engine 063e4460 over 26 corpus slots (every fourth from 001 to 097, plus 004), <slug>/throughput/with_magnifier",
       "engine": "063e4460",
       "origin": "/tmp/bench3/ab/new2.json",
       "origin_sha256": "b2d801aa4d71d6462865e0b755580ccd751d91967999f15abce975b57657bc74",
@@ -286,7 +286,7 @@
     },
     "2026-09-29-35db01c8/ab/recheck.json": {
       "sha256": "49fad67fb62244e4177aa4abd17fe314073465458fd462c5edcde4e3aed048df",
-      "what": "the 26 public A/B slots timed once more on the tree the throughput runs use, after its rebuild (see speed.md's provenance), <slug>/throughput/with_magnifier, pinned to core 2",
+      "what": "the 26 corpus A/B slots timed once more on the tree the throughput runs use, after its rebuild (see speed.md's provenance), <slug>/throughput/with_magnifier, pinned to core 2",
       "engine": "35db01c8",
       "origin": "the timing host's benchmarks/_workdir/timing/ab/recheck.json",
       "origin_sha256": "21e9e8feda62d0f2b500c51d4ee4d7cf5c9be00bc75b272eaf9e6bf8b3b9e8db",
@@ -350,25 +350,25 @@
     },
     "2026-09-29-35db01c8/pc_ab/pc-ab-v6103-1.json": {
       "sha256": "68ce171ceb2b0d41f68291496da10cc08563414067e7e8039bc4cfc1e68f1c70",
-      "what": "PyneCore version A/B pass: PyneCore 6.10.3, the 26 public A/B slots, median / p95 of 10 runs, 8 concurrent on cores 8-15",
+      "what": "PyneCore version A/B pass: PyneCore 6.10.3, the 26 corpus A/B slots, median / p95 of 10 runs, 8 concurrent on cores 8-15",
       "pynecore": "6.10.3",
       "origin": "the timing host's benchmarks/_workdir/timing/pc_ab/pc-ab-v6103-1.json"
     },
     "2026-09-29-35db01c8/pc_ab/pc-ab-v6102-1.json": {
       "sha256": "488f205682d17cea59940082e13d1aa78d5973538d26ca7eb845aae1a5e4252a",
-      "what": "PyneCore version A/B pass: PyneCore 6.10.2, the 26 public A/B slots, median / p95 of 10 runs, 8 concurrent on cores 8-15",
+      "what": "PyneCore version A/B pass: PyneCore 6.10.2, the 26 corpus A/B slots, median / p95 of 10 runs, 8 concurrent on cores 8-15",
       "pynecore": "6.10.2",
       "origin": "the timing host's benchmarks/_workdir/timing/pc_ab/pc-ab-v6102-1.json"
     },
     "2026-09-29-35db01c8/pc_ab/pc-ab-v6102-2.json": {
       "sha256": "be3d5771aa75995c5cc940b109ce607dfd9b3d182a0637f8ca424179900365e3",
-      "what": "PyneCore version A/B pass: PyneCore 6.10.2, the 26 public A/B slots, median / p95 of 10 runs, 8 concurrent on cores 8-15",
+      "what": "PyneCore version A/B pass: PyneCore 6.10.2, the 26 corpus A/B slots, median / p95 of 10 runs, 8 concurrent on cores 8-15",
       "pynecore": "6.10.2",
       "origin": "the timing host's benchmarks/_workdir/timing/pc_ab/pc-ab-v6102-2.json"
     },
     "2026-09-29-35db01c8/pc_ab/pc-ab-v6103-2.json": {
       "sha256": "2c015f3a050daf575b7ec918d01d236252c3462f64988b1adce665f5fa1c18c1",
-      "what": "PyneCore version A/B pass: PyneCore 6.10.3, the 26 public A/B slots, median / p95 of 10 runs, 8 concurrent on cores 8-15",
+      "what": "PyneCore version A/B pass: PyneCore 6.10.3, the 26 corpus A/B slots, median / p95 of 10 runs, 8 concurrent on cores 8-15",
       "pynecore": "6.10.3",
       "origin": "the timing host's benchmarks/_workdir/timing/pc_ab/pc-ab-v6103-2.json"
     },

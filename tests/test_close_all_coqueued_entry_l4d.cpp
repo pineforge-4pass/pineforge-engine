@@ -20,10 +20,10 @@
  *
  * Ground truth:
  *   - corpus/validation/pyramid-deferred-flip-close-all-01 (pyramiding=4):
- *     9 TV-only entries 0-30min after a 21:45 close_all, all UNDER cap
+ *     TV-only entries 0-30min after a 21:45 close_all, all UNDER cap
  *     (event replay: max same-dir open = 2 < 4) → must survive (R-KEEP).
  *   - corpus/validation/order-same-id-entry-close-same-bar-01 (pyramiding=1):
- *     over-cap same-id add + close(id) co-queued → dropped 366/366 (G-DROP).
+ *     over-cap same-id add + close(id) co-queued → always dropped (G-DROP).
  *   - corpus/validation/composite-bracket-cap-range-pending-stop-01
  *     (pyramiding=1): over-cap strategy.entry(stop) re-armed on the bar a full
  *     strategy.order exit flattens → dropped (G-DROP).
@@ -240,7 +240,7 @@ static void test_R_KEEP_stop_undercap_survives() {
 // ─────────────────────────────────────────────────────────────────────
 // G-DROP-mkt (probe65, pyramiding=1). An OVER-cap same-id market add co-queued
 // with a deferred close(id) on the close's own call bar is REMOVED — TradingView
-// never admits it (add-drop 366/366). Passes pre- AND post-fix (this is the pin
+// never admits it. Passes pre- AND post-fix (this is the pin
 // the reverted M1 regressed).
 //
 //   bar0: entry("L", mkt)

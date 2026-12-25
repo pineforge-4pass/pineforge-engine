@@ -4,7 +4,7 @@
  * awareness.
  *
  * PIN (data/progress/probe-matrix-adjudication-20260711.md, probe
- * data/probes/pf-probe-ki65-dual-entry-precedence, 7,429 TV trades):
+ * data/probes/pf-probe-ki65-dual-entry-precedence):
  * from flat, pyramiding=0, POOC=false, explicit fixed qty — TV runs NO
  * arbitration on two opposite same-bar strategy.entry calls; BOTH execute.
  * Sizing freezes at PLACEMENT with pending-market awareness: the SECOND call
@@ -28,11 +28,11 @@
  * priority, and transaction-net execution for an admitted pair.
  *
  * Cell map (probe hours, TRUE combo under the probe's v6 float-div coverage):
- *   MS-LF-A (hh=04, 391 ev): E1 long MARKET, E2 short STOP → TV: long dur0,
+ *   MS-LF-A (hh=04):         E1 long MARKET, E2 short STOP → TV: long dur0,
  *                            short HELD.  Engine HEAD: close-only-flat.  [R1]
- *   MS-SF-A (hh=06/10, 782): E1 short MARKET, E2 long STOP → TV: net +1 long
+ *   MS-SF-A (hh=06/10):      E1 short MARKET, E2 long STOP → TV: net +1 long
  *                            HELD.  Engine HEAD: close-only-flat.        [R2]
- *   SS-LF-A (hh=08, 391 ev): E1 long STOP, E2 short STOP → single close,
+ *   SS-LF-A (hh=08):         E1 long STOP, E2 short STOP → single close,
  *                            net FLAT (BOTH match — must stay).          [G1]
  *   MM-*-A  (hh=00/02):      both MARKET, net can match through wrong rows. [G2]
  *   -U cells / placement-reject: E1 over-notional → dropped, contributes 0. [G3]

@@ -20,8 +20,8 @@
  * recorded reference run, BINANCE:ETHUSDT.P 15, 2025-04-01 .. 2025-05-01; cells on
  * 2025-04-14 .. 04-16, each a market entry at t0 and orders at t0 + 15m,
  * fixed 1, slippage 3, commission 0.05 %). The row replays the tape through
- * the Pine adapter over the corpus 15m chart feed (bars.inc) and requires all
- * 23 trades -- entry and exit time, side, price and quantity -- to be the
+ * the Pine adapter over the corpus 15m chart feed (bars.inc) and requires
+ * every trade -- entry and exit time, side, price and quantity -- to be the
  * engine's.
  */
 

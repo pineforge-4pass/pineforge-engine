@@ -9,7 +9,7 @@
  * strategy.exit(from_entry=<its id>) bracket. When both blocks fire on the
  * SAME bar, both market calls are due at the next bar's open.
  *
- * Earlier record — 26/26 against every in-window race in the
+ * Earlier record — right in every in-window race in the
  * multi-entry breakout probe's tv_trades.csv export (qty arithmetic to 1e-4, operative
  * bracket prices to the cent; audit artifacts scorecard.py / qtytest.py /
  * reversals.py, 2026-07-02 tv-ceiling audit):

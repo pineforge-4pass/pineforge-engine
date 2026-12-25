@@ -2266,7 +2266,7 @@ void harder_stop_first(Reaches how, int way, bool harder_sent_first, bool group)
 }
 
 // "When none remain, fill one reached limit with its current units, buys first, then the harder
-// level, then the queue." (docs/order-machine.md) Recorded on TradingView, 428 of 428 groups: of the
+// level, then the queue." (docs/order-machine.md) Recorded on TradingView, in every group: of the
 // stop-limits that one opening sets off and fills, the harder limit goes first, and at one limit the
 // harder stop. Stops and limits are in ticks from the last close, 52. The price comes to 300 ticks.
 void harder_limit_first(Reaches how, int way) {
@@ -2989,8 +2989,8 @@ struct MarginStrategy final : Strategy {
 // expectation corrected: 4 units at the next trade and 1 behind a calculation at every tick -> 4 at
 // the next state and 1 at the end of the bar, because the account sees no trade between two states.
 // expectation corrected: the closing calculation sees 16 units -> 15, because the end of the bar is
-// a state too. Recorded on TradingView where the price stood still up to the end of the bar: 28 of
-// 28 waiting calls traded before the closing calculation.
+// a state too. Recorded on TradingView where the price stood still up to the end of the bar: every
+// waiting call traded before the closing calculation.
 void first_shortage() {
     MarginStrategy s;
     s.begin();

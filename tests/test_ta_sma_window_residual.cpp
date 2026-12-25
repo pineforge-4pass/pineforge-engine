@@ -80,7 +80,7 @@ struct Obs { int bar; long long qty; };
 // TradingView's sliding-window sum changed between two captures of this series and the
 // newest capture wins. This correction changes no other cell of this table.
 //   OLD    the round-7 pulse tapes of 2026-09-05 (no digest recorded)
-//   TODAY  the pulse capture of 2026-11-16, 44 closed trades whose entry comments
+//   TODAY  the pulse capture of 2026-11-16, closed trades whose entry comments
 //          carry the codes of bars 2..45 (the capture evidence is kept privately)
 // expectation corrected: 49999999 -> 50000000 (bar 3), because the window (0.3, 0, 0) reads
 //   its reference 0.3 / 3 today; in September it carried the fold of a zero addend.

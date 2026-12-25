@@ -307,7 +307,7 @@ int main() {
     // "L" (over the 1551.95 fill it would be 0.535096, a call of 2.1400), and
     // SL, which holds what the call leaves, exits 2.3111 (lane TAIL-I; INT30
     // recorded the fill-sized call here). Every exit PK re-reserves after a
-    // call, in this cell and in the other 45 called cells of the two tapes,
+    // call, in this cell and in the other called cells of the two tapes,
     // is TradingView's for that call.
     const Case cases[] = {
         {"int30-c4-grid-pk-mkt", config(false, 0.1, 2), 351, 111, {}},

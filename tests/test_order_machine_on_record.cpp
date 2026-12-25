@@ -603,7 +603,7 @@ void repeat_after_second_zero() {
             call_x(m, again);
             const auto fills = m.point(shared_limit(m));
             // expectation corrected: M 3, X 26 -> M 3 alone for the call for 26, because the
-            // recording leaves X at zero: M trades and X does not in 13 of 13 blocks.
+            // recording leaves X at zero: M trades and X does not, in every block.
             require(!fills.empty() && fills[0].terms.key == "M" && fills[0].steps == 3,
                     "expected M to sell three first");
             if (again == 24)

@@ -17,8 +17,8 @@
  *
  * The reference pf-probe-concord-frangestate (CME_MINI:NQ1! 15) closes its
  * position and re-enters on the same side in one pass: TradingView drops
- * the entry on 15 of those 22 bars, where (held + qty) x close x 20 exceeds
- * the equity, and the engine re-entered on all 22.
+ * the entry on the bars where (held + qty) x close x 20 exceeds
+ * the equity, and the engine re-entered there, too.
  *
  * One recorded reference run (tests/fixtures/pooc_same_pass_close/
  * w8a-pooc-sameside-closeall, BINANCE:ETHUSDT.P 15) replayed through the

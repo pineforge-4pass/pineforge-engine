@@ -17,8 +17,8 @@
  * m1d-coof-ctx2-btc (BINANCE:BTCUSDT 1D 2025-10-01..12-31, tv_trades sha256
  * f2e8418e…) and m1d-coof-ctx2-f (NYSE:US_EQ_B 1D, gaps): four encoded orders fire
  * in the first calc with position_size == 1 — inside the recalc after a market
- * fill at O, or after an intrabar limit fill at close*0.995 — and 103/103
- * firings decode as finals/k/k/prev/confirmed. The earlier m1d-coof-ctx sensor
+ * fill at O, or after an intrabar limit fill at close*0.995 — and every
+ * firing decodes as finals/k/k/prev/confirmed. The earlier m1d-coof-ctx sensor
  * placed its order at an ordinary close calc (its L close fills in the recalc at
  * the same open, so no fill ever happens at the ≡2 bar's open) and therefore
  * never tested the context at all.

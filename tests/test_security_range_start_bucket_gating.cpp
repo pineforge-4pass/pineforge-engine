@@ -8,7 +8,7 @@
 //      opened Sun Mar 30 17:00 EDT straddles the range start and is dropped);
 //   M  first bar = April (opens Mon Mar 31 17:00 EDT); the March remainder is
 //      dropped.
-// The weekly EMA probe's EMA26 re-simulation reproduces TV 29/29
+// The weekly EMA probe's EMA26 re-simulation reproduces TV in full
 // only under exactly that weekly series (SMA-seeded from the Apr-6 week).
 //
 // When Monday is a holiday, Tuesday's first session opens the week.

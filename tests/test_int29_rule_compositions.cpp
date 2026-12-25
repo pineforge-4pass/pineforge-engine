@@ -318,8 +318,8 @@ int main() {
                                             std::min(first + 6, engine.trades.size()))));
     }
 
-    // What each kind proves, read off TradingView's own rows: every one of
-    // the 120 cells (24 of each kind) books the same shape.
+    // What each kind proves, read off TradingView's own rows: every cell
+    // of a kind books the same shape.
     std::printf("-- the composition, on the tape\n");
     CHECK(tape.trades.size() == 432);
     std::map<std::int64_t, std::vector<std::size_t>> by_cell;

@@ -1260,11 +1260,11 @@ void test_lazy_seal_precedes_the_pump() {
     CHECK(bare.log == bare_log);
 }
 
-// Retained chart-clock facts are replayed through the actual subscription
-// callback and pull accessor. All TV assertions below cite:
-// Retained TradingView capture: decoded.json
-// SHA256 9dd2b5b17e428532d1280c0151330d715949610304a74e849bbefd22f86ba12c
-// A.bars[0..95] and B.bars[0..47]; the data header records the member mapping.
+// Chart-clock facts are replayed through the actual subscription
+// callback and pull accessor. Which requested bar a chart bar shows, and
+// where it shows none, is as on TradingView: the maps of
+// tv_fixed_period_75_fact.hpp, for 96 chart bars of 30 minutes and 48 of
+// 60. The closes are made up.
 void test_fixed_period_native_subscription_replays() {
     namespace fact = tv_fixed_period_75_fact;
     for (int chart : {30, 60}) {
@@ -1323,7 +1323,7 @@ void test_fixed_period_native_subscription_replays() {
                 for (const auto& delivery : host.deliveries) {
                     CHECK(delivery.accessor_matches);
                     // Callback interval is independently checked against the
-                    // capture's requested close, not derived from the engine.
+                    // header's requested close, not derived from the engine.
                     for (const auto& row : fact::kBars) {
                         if (delivery.bar.timestamp != fact::kOriginMs +
                             row.open_minute * fact::kMinuteMs) continue;
@@ -1406,9 +1406,9 @@ void test_fixed_period_first_feed_contributor() {
 }
 
 void test_fixed_period_fine_primary_retained_carry() {
-    // All TV value/NA/timestamp assertions use A.control and B.control in:
-    // Retained TradingView capture: decoded.json
-    // SHA256 9dd2b5b17e428532d1280c0151330d715949610304a74e849bbefd22f86ba12c
+    // Which requested bar each chart bar shows is as on TradingView: the maps
+    // kChart30GapsOff and kChart60LookaheadOff of tv_fixed_period_75_fact.hpp.
+    // The closes are made up.
     namespace fact = tv_fixed_period_75_fact;
     scenario = "fixed period fine primary retained carry";
     for (int chart : {30, 60}) {

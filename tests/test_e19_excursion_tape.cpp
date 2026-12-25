@@ -5,9 +5,9 @@
 //
 // The tape: TradingView export hm-e19-stop-reversal-grouping
 // (the full range covered) of corpus probe order-stop-entry-reversal-grouping-01
-// ("PF probe 57", BINANCE:ETHUSDT.P 15m, 2025-04-01..2026-05-01, 1580
-// trades); its excursion cells equal the corpus tape's on all 1460 trades the
-// two share. Three of its days are replayed here on the corpus 15m feed
+// ("PF probe 57", BINANCE:ETHUSDT.P 15m); its excursion cells equal the
+// corpus tape's on every trade that the two share.
+// Three of its days are replayed here on the corpus 15m feed
 // (fixtures/e19_excursion_tape/bars.inc), each through
 //   - the Pine adapter: a PineStrategyHost running the probe's script, and
 //   - the kernel: a bare NativeStrategyHost submitting the same requests

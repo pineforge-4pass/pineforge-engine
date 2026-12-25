@@ -47,16 +47,16 @@
  * to orHigh=1426.00 and fire later). Pine runs the block; the
  * broker emulator refused only the entry. Tape-wide rescan of
  * the original window confirms a single day on which TV skipped a
- * gate-satisfied OR entry, 15 entries occurred at streak=2 (all admitted) and
- * ZERO at streak=3.
+ * gate-satisfied OR entry; the entries at streak=2 were all admitted, and
+ * none came at streak=3.
  *
  * Ground truth (clause 3 — close-path retirement RELEASES the slot) —
- * the grid-bot probe, pyramiding=200: 1021 entry fills over
- * only 64 REUSED entry ids, 776 entries accumulated between two flats, and
- * never more than 50 CONCURRENT open entries. Every exit is
+ * the grid-bot probe, pyramiding=200: many entry fills over
+ * few REUSED entry ids, far more than 200 entries between two flats, and
+ * always far fewer than 200 CONCURRENT open entries. Every exit is
  * strategy.close("L"+i) — zero strategy.exit calls in the script. TV admits
- * all 1021. A counter that never released would refuse 576 of them. The same
- * shape holds for the xau grid (pyramiding=50, 48 levels, 839 units traded).
+ * all. A counter that never released would refuse more than half. The same
+ * shape holds for the xau grid (pyramiding=50, 48 levels).
  *
  * Fix: settle_position_after_partial_exit() takes the reduction cause. Only
  * PositionReductionCause::BRACKET_EXIT keeps the counter monotone
@@ -315,11 +315,11 @@ namespace {
 
 // ── D: scenario A's shape, with strategy.close doing the draining ─────────
 //
-// The grid-bot clause. The grid-bot probe reuses 64 entry ids for 1021 fills and
+// The grid-bot clause. The grid-bot probe reuses its entry ids for many fills and
 // retires every one with strategy.close(); TV never refuses an entry even
-// though 776 accumulate between flats under a cap of 200, because occupancy
-// peaks at 50. A rule that pinned the slot on ANY reduction would refuse 576
-// TV-admitted entries.
+// though far more than 200 accumulate between flats under a cap of 200, because
+// occupancy stays far below it. A rule that pinned the slot on ANY reduction
+// would refuse more than half of the TV-admitted entries.
 //
 //  bar 0  signal entry A (2u)
 //  bar 1  A fills @100                      pos 2u   [A:2]        count 1

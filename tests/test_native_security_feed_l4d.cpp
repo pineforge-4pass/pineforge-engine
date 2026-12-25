@@ -548,10 +548,10 @@ void check_fixed_source_tape(int chart_minutes, int input_minutes,
     FIXED_CHECK(host.last_error().empty());
     const int count = chart_minutes == 30 ? kChart30Bars : kChart60Bars;
     FIXED_CHECK(host.reads.size() == static_cast<std::size_t>(count));
-    // Every value, NA and timestamp below cites decoded.json:
-    // Retained TradingView capture: decoded.json
-    // SHA256 9dd2b5b17e428532d1280c0151330d715949610304a74e849bbefd22f86ba12c
-    // A.bars[i].changed/control; B.bars[i].changed/control.
+    // Which requested bar each chart bar shows, and where it shows none, is as
+    // on TradingView: the maps of tv_fixed_period_75_fact.hpp. The closes are
+    // made up: a value below says that the supplied bar came through whole, and
+    // which one.
     const int* expected = chart_minutes == 30
         ? (gaps ? kChart30GapsOn : kChart30GapsOff)
         : (ahead ? kChart60LookaheadOn : kChart60LookaheadOff);
@@ -599,7 +599,7 @@ void check_fixed_source_tape(int chart_minutes, int input_minutes,
             if (i % 7 != 3) continue;
             FIXED_CHECK(trade < host.trade_count());
             if (trade >= host.trade_count()) break;
-            // Reporter quantity, derived solely from B's retained value.
+            // Reporter quantity, derived solely from the supplied close.
             FIXED_CHECK(host.get_trade(trade).qty ==
                         1 + static_cast<int>(kBars[expected[i]].value) % 5);
             ++trade;
@@ -1608,12 +1608,12 @@ void test_inputs_after_a_chart_bar_calculated_ahead_reach_every_site() {
 // reads the latest requested bar that has closed by the chart bar's own
 // close, which the retained chart-60 mapping must confirm.
 //
-// The same chart twice. With the retained 75-minute bars supplied, every
-// booked entry carries the quantity of the retained requested close. With
+// The same chart twice. With the header's 75-minute bars supplied, every
+// booked entry carries the quantity of the header's requested close. With
 // the 60-minute feed alone -- the report's own condition -- the requested bars
 // are put together from whole 60-minute bars, by their openings, so every
 // booked entry carries the quantity of the last 60-minute close in the
-// requested bar, which the retained expectation tells apart on each one.
+// requested bar, which the header's close tells apart on each one.
 #define REPORTED_QUANTITY_CHECK(condition) do { if (!(condition)) { \
     ++fixed_failures; std::fprintf(stderr, \
         "reported-quantity line %d: %s [%s entry %d bar %d]\n", __LINE__, #condition, \

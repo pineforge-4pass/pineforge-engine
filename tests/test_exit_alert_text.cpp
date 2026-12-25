@@ -174,7 +174,7 @@ void when_text_is_made() {
     expect("out of reach", "sales are", host.sales("out of reach"), "");
 }
 
-// Recorded on TradingView, each row in 75 of 75 cycles. Its last row there,
+// Recorded on TradingView, each row in every cycle. Its last row there,
 // disable_alert, reaches no engine call, so it is the first row here.
 void recorded_table(bool buy) {
     const struct {

@@ -5,8 +5,8 @@
 // all 2,188 bars, empty input/script timeframe (auto-detected 240), syminfo
 // mintick 0.01, pointvalue 1, timezone UTC, session 24x7, and with the grid
 // the metadata keys qty_step and mincontract = 1e-05. Every recorded row must
-// come back field for field with exact double equality: 22 rows with the
-// grid, 27 without.
+// come back field for field with exact double equality, with the
+// grid and without it.
 #include <pineforge/pineforge.h>
 
 #include <algorithm>

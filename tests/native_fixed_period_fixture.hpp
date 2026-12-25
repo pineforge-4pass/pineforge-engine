@@ -26,7 +26,7 @@ inline std::vector<Bar> native() {
     std::vector<Bar> bars;
     for (int i = 0; i < kBarCount; ++i) {
         const auto& row = kBars[i];
-        // Only close/time are TV facts. O/H/L/V are synthetic payload sentinels.
+        // The closes are made up. O/H/L/V are synthetic payload sentinels.
         bars.push_back({row.value - 2, row.value + 4, row.value - 5, row.value,
                        1000.5 + i, kOriginMs + row.open_minute * kMinuteMs});
     }

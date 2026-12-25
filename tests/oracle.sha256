@@ -10,22 +10,22 @@
     "test_oracle_magnifier_barstate.cpp": "fbcee8e3395d361745ca5585900af7fdc45f30257b29ba43b7f90e4858af1f61",
     "test_oracle_magnifier_distribution.cpp": "9e9abd374d661d84cb5fc98fd764441ece2886042221dc8d77d940a22a8fd941",
     "test_oracle_more_than_64_fills.cpp": "012e00718e59f1c0750adfe973a33ed534c7a7b553c0cc810283b10d77817d0a",
-    "test_oracle_pooc_freeze.cpp": "65f4fb11be801715fc6b45ee340cf69611dac100f0252029a3ab54ab82a9f685",
+    "test_oracle_pooc_freeze.cpp": "9c089f40574349820aa7ce2e332f6371803699318faa25a756cd89a5af016ce5",
     "test_oracle_pooc_immediate.cpp": "fb3ac00970cdd71f6a37a7065e0c39835d2ad1c82732aaeefdda3b496fe48faf",
     "test_oracle_relative_exit.cpp": "67c28772bfd2b422bef440689b26b08df08a39d1d9a54bfd45f5331f8cbef3a6",
     "test_oracle_reversal_close_only.cpp": "2a051039a81b6a382f5a326518b85d82c2c02fb4e34e59ac0303892a57785dc5",
     "test_oracle_reversal_replaced_percent.cpp": "4d9f92dd5c6567b54e18c0abd883ef86053a17746b465bb129c0788bb1aed58b",
     "test_oracle_reversal_same_bar_tx.cpp": "775150f02e5a3ad7fd3c46cc7786a4d03857a2a66aaf3a627743a08831d3161b",
     "test_oracle_short_seed.cpp": "a8dc3a8c6caba6cd17aeca79f189227b020331e1f47f4b7a60f92a91510dda84",
-    "test_oracle_short_seed_percent.cpp": "8f9103ad5e1a5f38c09dc2cb4cc02c6fe5d04263b5f67d842c4080eeeb72ee0a",
+    "test_oracle_short_seed_percent.cpp": "2ab123c71dee62c54f26aeb748116d19ee7a6df095f68745c233d0e5b92dca86",
     "test_oracle_stop_snapshot.cpp": "27b0f27bd4ec032c0040a08a81acdaa9cc1577e528c94603755d5d3c0d171f52"
   },
   "schema": "pineforge-r4-d-oracle-tree/v2",
-  "treeSha256": "a7bc4e79ee3ed03cd4060b63955dde1ccc94d52ab6010d2ac38e0327653ac291",
+  "treeSha256": "1777390c418887b18cc14994ba601ca81452b97aaea280a86589c9d613ca8537",
   "privateFixtureAbsent": [
     "test_oracle_day_key.cpp",
     "test_oracle_reversal_same_bar_tx.cpp",
     "test_oracle_stop_snapshot.cpp"
   ],
-  "treeSha256WithoutPrivate": "6b06f218415b902473f0ec17dd918daf04ffc048bec786fadc02088235bf5840"
+  "treeSha256WithoutPrivate": "d683607cd451da4d1caba1eb597a11319efd32ce0b9ef326b10be364033a98bd"
 }

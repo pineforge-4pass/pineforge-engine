@@ -23,8 +23,8 @@
 // session is 1800-1700 America/New_York and its daily bars are stamped at
 // the 17:00 ET break (minute 1020, outside the wrapped window [1080, 1020)),
 // so the time-of-day test never held, every signal ANDed with
-// session.ismarket stayed false, and the engine took 0 trades against
-// TradingView's 57.
+// session.ismarket stayed false, and the engine took no trade where
+// TradingView traded.
 //
 // Codegen lowers the three predicates to the UNQUALIFIED call
 //   pine_session_ismarket(syminfo_.session, syminfo_.timezone, current_bar_.timestamp)

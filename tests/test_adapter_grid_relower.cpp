@@ -46,8 +46,8 @@
 //   G1 the HalfUp threshold was the product (index +/- 0.5) * tick, which is
 //      not the binary64 boundary of grid_round_half_up: a tie print rounds
 //      away from zero and lies OUTSIDE a `<=` region, and a decimal half tick
-//      lands ULPs to either side of that product — 12 of the 26 verdicts on
-//      13 real-world sub-tick prints (finding-446 / round-6 tapes) went
+//      lands ULPs to either side of that product — many of the verdicts on
+//      real-world sub-tick prints (finding-446 / round-6 tapes) went
 //      against the kernel's own rounding;
 //   G2 grid_index_up/down applied the 1e-9 nanotick guard to a level that IS a
 //      ladder price, which misindexes from k = 16,782,232 on (a 5-decimal

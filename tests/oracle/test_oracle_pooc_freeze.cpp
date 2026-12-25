@@ -15,9 +15,9 @@
  * strategy.close/close_all ordered earlier in bar i fills at bar i's close per
  * POOC, but the script sees the result only in its next calculation.
  *
- * Ground truth: data/probes/pf-probe-ki64-daypivot-crossover — TV places 0
- * entries on the 1,278 exit bars (a flat-gated strategy.entry on a close_all
- * bar is never placed); the pre-fix engine re-enters on 399/1,381 exit bars
+ * Ground truth: data/probes/pf-probe-ki64-daypivot-crossover — TV places no
+ * entry on an exit bar (a flat-gated strategy.entry on a close_all
+ * bar is never placed); the pre-fix engine re-enters on many exit bars
  * because close_all flips position_size to 0 mid-on_bar.
  *
  * R rows are RED vs worktree HEAD 8b5932f (engine flips visibility). G rows

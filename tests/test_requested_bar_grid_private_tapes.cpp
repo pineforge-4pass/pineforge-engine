@@ -12,7 +12,7 @@
  *
  * Tape reference sha256 prefixes: orig aff81207ebf08f09, trace f78a73f0fdad92e7.
  * These references are documentation only, never assertions or row selectors.
- * Each tape has 40 entries. Every expected quantity is its ENTRY's literal
+ * Every expected quantity is its ENTRY's literal
  * Size (qty) decimal; every expected exit is the paired EXIT's Date and time.
  * Tape labels have the measured +8 hour offset: UTC = label minus 8 hours.
  * Join by entry fill time UTC and Signal before the first '|', never position.

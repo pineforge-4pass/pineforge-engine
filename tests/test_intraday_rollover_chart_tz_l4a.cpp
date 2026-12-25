@@ -8,7 +8,7 @@
 // session clock.
 //
 // Surfaced by the validation probe
-// ``corpus/validation/97-tp-sl-gap-reversal-oca`` (UTC+8 chart): 234
+// ``corpus/validation/97-tp-sl-gap-reversal-oca`` (UTC+8 chart): many
 // TV entries were missing in the engine because the cap reset at chart
 // 08:00 instead of chart 00:00, so the engine locked itself out of
 // chart-afternoon entries every day.
