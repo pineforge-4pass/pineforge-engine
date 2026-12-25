@@ -2785,6 +2785,11 @@ private:
     // On such a chart a run goes on if the script reads the word later, or if the first late bar comes with the feed.
     // It says so once, at the bar that has the flag at the regular close.
     void warn_of_early_day_end() const noexcept;
+    // Warns once where the script reads session.islastbar on a chart with early and late trading and a day has no bar
+    // with it: its bars stop ahead of the end that the run was told, and nothing names the date. Behind the last bar of
+    // a batch or of a live run's history it looks through all dates that are over. `live`: at the one before the bar at
+    // work, if that begins another date.
+    void warn_of_days_without_last_bar(bool live = false) const noexcept;
     // The script has read session.islastbar, of the chart or in a request of its symbol.
     void note_last_bar(const SessionFlags& flags) const {
         if (foreign_context_) return;

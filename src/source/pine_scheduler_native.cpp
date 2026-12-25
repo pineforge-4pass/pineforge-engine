@@ -1309,6 +1309,7 @@ void PineScheduler::bar(const Bar& value, const NativeDecisionContext& context, 
         // A read after the run gives the last bar's flags. They can need the input.
         (void)host.chart_session_flags();
         if (retained_.is_stream) host.refuse_untold_late_end();
+        host.warn_of_days_without_last_bar();
     }
     if (at_or_after_source_end() && evaluate_chart && !history_mode_)
         host.scheduler_record_range_end(current_script_bar_);

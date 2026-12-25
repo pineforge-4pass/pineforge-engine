@@ -5936,6 +5936,68 @@ void source::PineStrategyHost::warn_of_early_day_end() const noexcept {
     }
 }
 
+void source::PineStrategyHost::warn_of_days_without_last_bar(bool live) const noexcept {
+    // On hours over midnight the data tell the last bar of each day, also on such a chart.
+    if (!chart_clock_.read_last_bar || script_tf_seconds_ <= 0 || script_tf_seconds_ >= kSecPerDay
+        || (syminfo_.session_kind != "extended" && !chart_clock_.extended.value_or(false))
+        || !session_flag_calendar_ || !session_flag_calendar_->every_schedule(native_calendar::within_one_date))
+        return;
+    try {
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session, &extended = syminfo_.extended_hours;
+        const auto trading_days = scoped_trading_days();
+        const auto date_of = [&](std::int64_t ms) { return session_close_date(ms + 1, tz); };
+        const auto trades = [&](std::int64_t ms) {
+            return pineforge::session_in_market(session, tz, ms)
+                || (!extended.empty() && (session_in_premarket(session, tz, ms, script_tf_, extended)
+                                          || session_in_postmarket(session, tz, ms, script_tf_, extended)));
+        };
+        int days = 0, of_days = 0;
+        std::int64_t first = 0;
+        // The last chart bar of a date opens at `open`. No bar of the date has the flag if trading goes on behind this
+        // one, as the run was told. A date that somebody named doesn't count.
+        const auto look = [&](std::int64_t open) {
+            ++of_days;
+            const auto end = open + std::int64_t{script_tf_seconds_} * 1000;
+            if (date_of(end) != date_of(open) || !trades(end)) return;
+            const auto day = internal::TradingCalendarScope::corrected_day(open, tz, session);
+            if (day ? day->carried || day->trades_at(open, tz) : symbol_calendar_day(open) != nullptr) return;
+            if (!days++) first = open;
+        };
+        if (live) {
+            const auto before = chart_flags_.before;
+            if (before && date_of(*before) != date_of(chart_flags_.bar.script_bar_open_ms)) look(*before);
+        } else {
+            const auto& run = NativeExecutionConsumer::bound(*this);
+            const auto rows = scheduler_.retained_input();
+            for (const auto* row = rows.begin(); row != rows.end();) {
+                row = behind_date(row, rows.end(), date_of(row->timestamp), tz);
+                if (row == rows.end()) break;  // the data can end inside their last date
+                const auto stamp = row[-1].timestamp;
+                const auto chart = run.joins_input() ? run.script_calendar_interval(stamp) : std::nullopt;
+                look(chart ? chart->open_ms : stamp);
+            }
+        }
+        if (!days) return;
+        std::tm local{};
+        decompose_ms_local(first, tz, local);
+        char clock[64];
+        std::snprintf(clock, sizeof clock, "\",\"first_time\":\"%02d:%02d\",\"hint\":\"", local.tm_hour, local.tm_min);
+        std::string args = "{";
+        // The feed's rows aren't kept, so a live run doesn't count.
+        if (!live) args += "\"days\":" + std::to_string(days) + ',';
+        args += "\"first_day\":\"" + date_text(date_of(first)) + clock;
+        args += "a day whose bars stop ahead of its end has none with session.islastbar, so what a script closes there"
+                " stays open. TradingView gives such a day no last bar either, unless the exchange closed early. If it"
+                " did, the bars behind the early close count as regular trading here, too: name the day with its hours"
+                " in session_corrections, such as 20251128=0400-1700 for a share in New York whose session is"
+                " 0400-2000, and your days off in session_holidays\"";
+        if (!live) args += ",\"of_days\":" + std::to_string(of_days);
+        NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "days_without_last_bar", args + '}');
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
 void source::PineStrategyHost::scheduler_update_session_state() {
     const NativeCurrentPointView* point = detail::callback_point(*this);
     if (!point) return;
@@ -5947,6 +6009,8 @@ void source::PineStrategyHost::scheduler_update_session_state() {
     chart_flags_.before = scheduler_.last_published_script_open();
     chart_flags_.unread = true;
     chart_flags_.flags = {};
+    // With the first live bar of a date the one before it is over.
+    if (chart_clock_.read_last_bar && stream_is_realtime()) warn_of_days_without_last_bar(true);
     // Behind another bar in a window of a date that the hours leave out, which limits_day has met before,
     // a bar is no early or late one, and the windows hold it.
     const auto& alike = chart_clock_.none_first;

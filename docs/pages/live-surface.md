@@ -116,8 +116,10 @@ configuration**, not one-shot: it stays in effect until a caller passes
    each day that goes on into it. Without such a list history gives the flag to the last late bar of a day,
    and a live run, which knows no later bar yet, to the one that reaches the usual close. TradingView goes
    by the end of the late trading, so a day without its last late bar has no last bar there, as recorded.
-   Name `extended_hours`, and all three agree. The `session_kind` `extended` alone changes little: a day
-   without late bars then ends at the usual close, if a bar gets there.
+   Name `extended_hours`, and all three agree. If a day then has no last bar, the run says so once
+   (`days_without_last_bar`, @ref report_schema): where the exchange closed early, the day needs its own
+   hours. The `session_kind` `extended` alone changes little: a day without late bars then ends at the usual
+   close, if a bar gets there.
    A script that closes its trades with `session.islastbar` would close them hours apart then, live and in
    its backtest. So a live run doesn't begin if at least one date in twenty of its history has a late bar,
    neither the settings nor a list tell when such trading ends, and the script has read the flag there. The
