@@ -54545,7 +54545,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_open_ = . . .",
@@ -54557,7 +54557,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_high_ = . . .",
@@ -54569,7 +54569,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_low_ = . . .",
@@ -54581,7 +54581,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_close_ = . . .",
@@ -54593,7 +54593,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_volume_ = . . .",
@@ -54605,7 +54605,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_hl2_ = . . .",
@@ -54617,7 +54617,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_hlc3_ = . . .",
@@ -54629,7 +54629,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_ohlc4_ = . . .",
@@ -54641,7 +54641,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( language_ . _src_series_active_ ) #1"
+    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_hlcc4_ = . . .",

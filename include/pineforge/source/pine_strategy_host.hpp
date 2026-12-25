@@ -865,15 +865,18 @@ protected:
     // current run's static TA cache. Config/inputs/feeds belong to the engine
     // and survive. Streaming ticks and fill recalculations never call this.
     virtual void prepare_script_run(const Bar*, int, bool) {}
-    // Generated-state transaction hooks for calc_on_order_fills. Snapshot is
-    // called once before the broker walks a historical bar; restore precedes
-    // every fill recalc and the ordinary close execution. The completed
-    // ordinary-close execution becomes the committed checkpoint. Historical
-    // post-C fill recalculations start from it, recompute its current-bar
-    // history slot, and are rolled back after their broker effects persist.
-    // On a live bar each calculation before the close stands between a
-    // snapshot and a restore. A script without these hooks keeps what such a
-    // calculation has written.
+    // What a script keeps from bar to bar, set aside and put back where a bar
+    // is calculated more than once: behind a fill, at every tick of the
+    // history or at a live trade. Snapshot comes ahead of the first
+    // calculation of a bar before its close, with the requested values of
+    // that bar in place already, and on a live bar ahead of each such one.
+    // Restore comes behind every calculation before the close; its orders and
+    // their fills stay. The calculation at the close is the last of its bar.
+    // Neither call comes for it, so a bar without any other copies nothing.
+    // Commit comes at the end of each historical bar of a run that calculates
+    // behind fills or at every tick: nobody goes back to that bar's opening
+    // any more, and the copy can go. A script without these hooks keeps what
+    // a calculation before the close has written.
     virtual void snapshot_script_state() {}
     virtual void restore_script_state() {}
     virtual void commit_script_state() {}
@@ -1998,8 +2001,7 @@ private:
                                        std::optional<std::int64_t> next_input_ms,
                                        bool calling_bar_complete);
     // `last_row_missing`: the last row of the chart bar never came. `no_row`: none came.
-    void scheduler_feed_chart_security(int chart_index, bool evaluates_chart, bool last_row_missing,
-                                       bool no_row);
+    void scheduler_feed_chart_security(int chart_index, bool last_row_missing, bool no_row);
     // The chart bar's step of the requests that take the chart's bars as they are
     // (RequestInputs::by_chart_bars). One that the run left out comes before it.
     void feed_chart_bar_rows();

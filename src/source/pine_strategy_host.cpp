@@ -1317,9 +1317,9 @@ void source::PineStrategyHost::on_native_tick(
 void source::PineStrategyHost::on_native_bar_open(
         const Bar& bar, const NativeDecisionContext& context) {
     if (source_prepare_failed_) return;
-    // Foreign sites, before the bar's calc_on_order_fills checkpoint
-    // (PineScheduler::bar_open), so every calculation of the bar reads the
-    // same values. The chart bar's own time counts: `bar` carries the time of
+    // Foreign sites, before the bar's first calculation can copy the script's
+    // state (PineScheduler::play_chart_bar), so every calculation of the bar reads
+    // the same values. The chart bar's own time counts: `bar` carries the time of
     // its first input, which lies later where the chart bar begins to trade late. A chart bar of a day or longer
     // that came in takes the bars from the opening of its trading on.
     if (!foreign_security_sites_.empty()) {
@@ -5386,7 +5386,7 @@ void source::PineStrategyHost::scheduler_feed_security_input(
 }
 
 void source::PineStrategyHost::scheduler_feed_chart_security(
-        int chart_index, bool evaluates_chart, bool last_row_missing, bool no_row) {
+        int chart_index, bool last_row_missing, bool no_row) {
     const detail::RequestTimes times(*this, true);
     // Only a chart bar that the run joins from finer rows can lack one, and only one that was
     // handed in all of them. The run is asked only then: the question ends a row of quiet bars,
@@ -5415,11 +5415,6 @@ void source::PineStrategyHost::scheduler_feed_chart_security(
                 return request_inputs(state).by_chart_bars
                     || pine_security_state(state.sec_id).lower_tf_use_input || ended(state);
             })) return;
-    // Rebase the opening checkpoint once so every calculation of this
-    // chart bar sees the same requested values, starting with the first.
-    const bool checkpoint = evaluates_chart &&
-        (config_.calc_on_order_fills || config_.calc_on_every_history_tick);
-    if (checkpoint) restore_script_state();
     publish_native_intrabar_requests(*chart_bar_at_opening());
 #ifdef PINEFORGE_HAS_AUX_SECURITY_FEED_V1
     if (aux_security_feed_enabled()) {
@@ -5441,7 +5436,6 @@ void source::PineStrategyHost::scheduler_feed_chart_security(
         finish_pending_request_bar(state, true);
     }
     if (!scheduler_uses_aux_security_feed()) publish_lower_tf_arrays();
-    if (checkpoint) snapshot_script_state();
 }
 
 void source::PineStrategyHost::scheduler_release_held_requests(bool body_has_run) {

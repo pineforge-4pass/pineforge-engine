@@ -96,8 +96,12 @@ public:
     }
 
     void verify(std::size_t chart_bars) {
-        require(bodies_ > chart_bars && restores_ > chart_bars && trade_count() > 0,
+        require(bodies_ > chart_bars && trade_count() > 0,
                 "fixture never reached a real fill recalculation");
+        // Each bar has one calculation at its close. Only the others are taken back
+        // (snapshot_script_state in pine_strategy_host.hpp).
+        require(restores_ == bodies_ - chart_bars,
+                "a calculation before the close was not taken back exactly once");
         // The run's final committed snapshot must restore through the alias
         // even when explicitly re-read after all broker callbacks finish.
         restore_script_state();
