@@ -145,8 +145,7 @@ void live() {
 // them, and says so only where a bar goes by them. On every market session.ispremarket and session.ispostmarket are
 // true by them (docs/pages/mtf.md), an early or a late bar can be the first or the last one of its day, and on an
 // extended chart that is the one that reaches 20:00. The word is for a script that reads one of these: the run works
-// them out for itself, too. Of a share in New York the bars beside the regular hours also show by them that the chart
-// has such trading, if one date in twenty has one (docs/pages/live-surface.md).
+// them out for itself, too. No bar tells the kind of a chart by them, in New York as elsewhere.
 void hours_of_early_and_late_trading() {
     struct Row {
         const char *name, *zone, *hours;
@@ -164,7 +163,9 @@ void hours_of_early_and_late_trading() {
     std::string wrong;
     // In winter 09:30 to 16:00 in New York is 14:30 to 21:00 UTC.
     for (const Row& row : std::vector<Row>{
-             {"a share in New York with an early bar", york, "0930-1600", 870, 1260, 840, 3, true, "", "", none, alone},
+             // expectation corrected: the warning -> none, because without told hours no bar shows any more that the
+             // chart has early and late trading (docs/pages/live-surface.md).
+             {"a share in New York with an early bar", york, "0930-1600", 870, 1260, 840, 3, true, "", "", none, ""},
              {"the same, its early and late hours told", york, "0930-1600", 870, 1260, 840, 3, true, "0400-2000", "",
               word, ""},
              {"the same, told as a regular chart", york, "0930-1600", 870, 1260, 840, 3, true, "", "regular", none, ""},

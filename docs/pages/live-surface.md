@@ -99,15 +99,15 @@ configuration**, not one-shot: it stays in effect until a caller passes
    A chart has early and late bars when the host sets its `session_kind` to `extended`, and none when
    it sets `regular`, whatever bars the file holds. If it sets `extended` and no bar of twenty days or
    more opens outside the regular hours, the run says so: `no_bars_outside_regular_hours`
-   (@ref report_schema). Where nobody sets it, the bars can show it if the
-   hours of such trading are known: for a share in New York, hours of `0930-1600` in
-   `America/New_York`, they last from 04:00 to 20:00, and for any other symbol the host names
-   `extended_hours`. At the first bar beside the regular hours the run looks through its history. If at
+   (@ref report_schema). Where nobody sets it, the bars can show it if the host names the hours of
+   such trading in `extended_hours`, such as `0400-2000` for a share in New York. At the first bar
+   beside the regular hours the run looks through its history. If at
    least one date in twenty has such a bar, the chart is one with early and late bars from there on.
    A live run looks through its warmup, and that answer stays. A history of fewer than twenty dates
    can't tell an odd bar from such trading, so set `session_kind` there. A print at the close shows nothing. Any
    other bar beside the hours only makes its date longer. Where nobody names the hours of such trading
-   each one does, since a single odd bar looks no different. Over history that date ends with its last
+   each one does, since a single odd bar looks no different, and the run warns of it
+   (`bars_outside_named_hours`). Over history that date ends with its last
    bar. So does a date that the trading calendar opens earlier or ends later than the hours.
    In a live run nothing marks the last bar of such a date, or of an evening alone on a day
    off: `session.islastbar` stays false there, and the dates behind it have their flags. List

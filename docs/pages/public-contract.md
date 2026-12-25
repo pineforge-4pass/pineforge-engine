@@ -246,8 +246,7 @@ That is `extended_hours` (`"0400-2000"`), the hours of early and late trading. T
 these where nobody told them, and it names them, behind the other facts or alone, only if a
 script has a word from them on the chart's bars: `session.ispremarket` or `session.ispostmarket`
 is true, an early bar has `session.isfirstbar` or a late one `session.islastbar`, or the last
-regular bar of an extended chart hasn't it. It names them, too, once bars of a share in New York
-show by them that the chart has such trading (@ref live_surface). `hint` says so then, and to set
+regular bar of an extended chart hasn't it (@ref live_surface). `hint` says so then, and to set
 `extended_hours`. The warning comes with the first such bar; if the run has given it for other
 facts, it changes there. A chart whose `session` itself goes on to 20:00 or later has its last bar
 from that and doesn't wait.

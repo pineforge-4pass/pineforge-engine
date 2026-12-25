@@ -5700,18 +5700,6 @@ std::optional<std::int64_t> close_by_the_list(const SymInfo& symbol, const std::
     return closes;
 }
 
-// A share in New York has early trading from 04:00 and late trading up to 20:00. Of another symbol the run knows these
-// hours only if the host names them.
-bool share_in_new_york(const SymInfo& symbol) {
-    const auto& session = symbol.session;
-    return symbol.timezone == "America/New_York" && session.substr(0, session.find(':')) == "0930-1600";
-}
-
-// Whether bars beside the hours can show that a chart has early and late trading.
-bool knows_extended_hours(const SymInfo& symbol) {
-    return !symbol.extended_hours.empty() || share_in_new_york(symbol);
-}
-
 // The first row behind the date of `row`.
 const Bar* behind_date(const Bar* row, const Bar* end, std::int64_t date, const std::string& tz) {
     return std::lower_bound(row + 1, end, wall_minute_ms((date + 1) * 1440, tz),
@@ -5838,11 +5826,12 @@ void source::PineStrategyHost::warn_of_regular_bars_alone() const noexcept {
         if (syminfo_.session_kind != "extended") return;
         const auto &tz = syminfo_.timezone, &session = syminfo_.session;
         const auto clocks = [](const std::string& hours) { return hours.substr(0, hours.find(':')); };
-        // The regular hours of a share in New York are known, also where the session holds its whole day.
-        const bool share = share_in_new_york(syminfo_)
-            || (tz == "America/New_York" && clocks(session) == "0400-2000");
-        const auto regular = share ? std::string("0930-1600") : syminfo_.regular_hours;
-        if (tz.empty() || regular.empty() || (!share && clocks(regular) == clocks(session))) return;
+        // The session holds the whole day, or else it holds the regular hours and `extended_hours` the whole day. Where
+        // these are the same nobody told both, and outside hours round the clock no bar can open.
+        const auto& regular = syminfo_.regular_hours.empty() ? session : syminfo_.regular_hours;
+        const auto& whole = clocks(session) == clocks(regular) ? syminfo_.extended_hours : session;
+        if (tz.empty() || regular.empty() || whole.empty() || clocks(whole) == clocks(regular)
+            || continuous_symbol_session(regular)) return;
         // A print at the close shows no late trading.
         const auto beside = [&](std::int64_t ms) {
             return !passes_session_filter(regular, tz, ms) && !passes_session_filter(regular, tz, ms - 1);
@@ -5918,7 +5907,9 @@ void source::PineStrategyHost::scheduler_update_session_state() {
         std::string args = "{\"hint\":\"some of the chart's bars open outside these hours. If every day has a bar"
             " at the close and none at the opening, the file stamps each bar at its end: stamp it at its opening."
             " A single date with other hours goes into session_corrections."
-            " For early and late bars give session the hours that they cover and set session_kind to extended."
+            " For early and late bars name the hours of the whole day in extended_hours, such as 0400-2000 for a"
+            " share in New York. If each day is to begin with the first early bar, give session the same hours,"
+            " set regular_hours to the regular ones and session_kind to extended."
             " If the chart has the regular hours and these are odd bars, set session_kind to regular\","
             "\"session\":";
         internal::canonical_json::append_json_string(args, syminfo_.session);
@@ -6078,7 +6069,7 @@ void source::PineStrategyHost::warn_of_open_end(const std::string& timeframe, bo
 
 bool source::PineStrategyHost::bars_tell_kind() const {
     return !chart_clock_.extended && !supplied_symbol_facts_.session_kind && syminfo_.session_kind != "extended"
-        && knows_extended_hours(syminfo_);
+        && !syminfo_.extended_hours.empty();
 }
 
 const source::PineStrategyHost::SessionFlags& source::PineStrategyHost::chart_session_flags() const {
@@ -6430,8 +6421,8 @@ void source::PineStrategyHost::SessionFlags::update(
         if (clock.flag_day.holds(stamp)) *alike = std::min(ms, clock.flag_day.until);
     };
 
-    // Early and late trading is a setting of the chart, and the host can name it. Where nobody did, and the hours of
-    // such trading are known, the bars tell it: at least one date in twenty has a bar beside the regular hours. The
+    // Early and late trading is a setting of the chart, and the host can name it. Where it names only the hours of such
+    // trading, the bars tell it: at least one date in twenty has a bar beside the regular hours. The
     // chart of a thin share has none on many dates, and the file of any other chart can hold an odd one. That makes its
     // own date longer and takes the last bar from no other date. A print exactly at the close shows nothing, and
     // neither does trading that the run was told of, by the hours of a date or by a list.
@@ -6441,10 +6432,8 @@ void source::PineStrategyHost::SessionFlags::update(
         return !(day && !day->carried && day->trades_at(ms, tz))
             && !close_by_the_list(symbol, host.session_timeframe(), ms, listed_day(ms));
     };
-    if (chart && !alike && !regular && host.bars_tell_kind() && beside(stamp)) {
+    if (chart && !alike && !regular && host.bars_tell_kind() && beside(stamp))
         clock.extended = on_one_date_in_twenty(host.calendar_input(), stamp, tz, beside);
-        if (*clock.extended) host.name_usual_hours();
-    }
 
     if (!regular) {
         const bool early = pre(stamp);

@@ -486,12 +486,16 @@ def test_native_engine_reports_bars_outside_named_hours(tmp_path):
     # whole chart an extended one (docs/pages/report-schema.md)
     # expectation corrected: `hint` names the way for odd bars, too, because a chart that is told as a regular one
     # now stays one (docs/pages/live-surface.md)
+    # expectation corrected: `hint` names `extended_hours`, because the run no longer knows the hours of a share in
+    # New York by itself (docs/pages/live-surface.md)
     assert json.loads(stdout.getvalue())["diagnostics"].get("warnings") == [
         {"args": {"hint": "some of the chart's bars open outside these hours. If every day has a bar at the close and "
                           "none at the opening, the file stamps each bar at its end: stamp it at its opening. A single "
-                          "date with other hours goes into session_corrections. For early and late bars give session "
-                          "the hours that they cover and set session_kind to extended. If the chart has the regular "
-                          "hours and these are odd bars, set session_kind to regular",
+                          "date with other hours goes into session_corrections. For early and late bars name the hours "
+                          "of the whole day in extended_hours, such as 0400-2000 for a share in New York. If each day "
+                          "is to begin with the first early bar, give session the same hours, set regular_hours to the "
+                          "regular ones and session_kind to extended. If the chart has the regular hours and these are "
+                          "odd bars, set session_kind to regular",
                   "session": hours}, "code": "bars_outside_named_hours"},
         DEFAULT_PRICES_AND_CURRENCY]
 

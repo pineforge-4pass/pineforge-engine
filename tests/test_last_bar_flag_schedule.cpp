@@ -400,9 +400,9 @@ constexpr const char* new_york = "America/New_York";
 
 // The same hours with early bars from 04:00 on and late ones up to 20:00.
 // 11:45 + 0:15 = 12:00 ends the regular day, 19:45 + 0:15 = 20:00 the whole one.
-// A chart whose host names no kind learns it from its first early or late bar where the hours of such trading are
-// known, as of a share in New York, if one date in twenty of its file has such bars. A request does not look at other
-// days, so there the host has to name it.
+// A chart whose host names no kind learns it from its first early or late bar where the host has named the hours of
+// such trading, if one date in twenty of its file has such bars. A request does not look at other days, so there the
+// host has to name the kind.
 bool early_and_late_bars() {
     const std::vector<Piece> full{{2, 400, 1945}, {3, 400, 1945}};
     const std::vector<Piece> ends_at_18{{2, 400, 1745}, {3, 400, 1745}};
@@ -432,13 +432,13 @@ bool early_and_late_bars() {
         {"the same of a share in New York, learned from the bars", Recorded, share_hours, none_or_another,
          {{1, 1430, 2045}, {2, 1330, 1330}, {2, 1430, 2045}, {3, 1430, 2100}, {4, 1430, 2045}, {7, 1430, 2045}},
          {{2, 2045, "0001", Chart}, {3, 2045, "0001", Chart}, {3, 2100, "0000", Chart}, {4, 2045, "0001", Chart}},
-         batch_and_live, plain, "15", nullptr, nullptr, new_york},
+         batch_and_live, plain, "15", nullptr, nullptr, new_york, "0400-2000"},
         {"a day before the first early or late bar", Rule, one, none_or_another, thin,
          {{1, 1145, "0101"}}, batch_and_live},
         {"the last regular bar as the final one", Rule, one, {},
          {{2, 400, 1945}, {3, 400, 1145}}, {{3, 1145, "0001", Chart}}, bar_runs, named},
         {"the same of a share in New York", Rule, share_hours, {}, {{2, 900, 2445}, {3, 900, 2045}},
-         {{3, 2045, "0001", Chart}}, bar_runs, plain, "15", nullptr, nullptr, new_york},
+         {{3, 2045, "0001", Chart}}, bar_runs, plain, "15", nullptr, nullptr, new_york, "0400-2000"},
         // Where nobody told the hours of such trading each date ends with its last bar, as on release 1.16.0.
         {"the same where nobody told the hours", Release, one, {},
          {{2, 400, 1945}, {3, 400, 1145}}, {{3, 1145, "0101", Chart}}, bar_runs},
@@ -446,7 +446,10 @@ bool early_and_late_bars() {
         {"late trading that ends early", Recorded, one, none_or_another, ends_at_18,
          {{2, 1745, "0000"}, {3, 1745, "0000", Chart}}, bar_runs, named},
         {"the same of a share in New York", Recorded, share_hours, none_or_another, {{2, 900, 2245}, {3, 900, 2245}},
-         {{2, 2245, "0000"}, {3, 2245, "0000", Chart}}, bar_runs, plain, "15", nullptr, nullptr, new_york},
+         {{2, 2245, "0000"}, {3, 2245, "0000", Chart}}, bar_runs, plain, "15", nullptr, nullptr, new_york, "0400-2000"},
+        // New York is no exception: there, too, the run knows these hours only if the host names them.
+        {"the same share, its hours untold", Rule, share_hours, none_or_another, {{2, 900, 2245}, {3, 900, 2245}},
+         {{2, 2245, "0100", Chart}}, {Batch}, plain, "15", nullptr, nullptr, new_york},
         {"the same where nobody told the hours", Release, one, none_or_another, ends_at_18,
          {{2, 1745, "0100", Chart}, {2, 1745, "0000", Request}}},
         // Nothing says that the day is short: 09:45 is the last bar before 12:00. Expectation corrected for the
@@ -501,7 +504,7 @@ bool short_days_with_late_bars() {
         {"the same of a share in New York, learned from the bars", Recorded, share_hours, listed_there,
          {{1, 1330, 1330}, {1, 1430, 2045}, {2, 1430, 1745}, {3, 1430, 1800}, {4, 1430, 2045}},
          {{2, 1745, "0001", Chart}, {3, 1745, "0001", Chart}, {3, 1800, "0000", Chart}},
-         {Batch}, plain, "15", nullptr, nullptr, new_york},
+         {Batch}, plain, "15", nullptr, nullptr, new_york, "0400-2000"},
         // Without a list the late bar at 10:00 looks like a regular one. Expectation corrected for the request:
         // 0001 -> 0000 twice, because its day ends on schedule, at 12:00.
         {"the same without a list", Rule, one, {}, thin,
@@ -703,12 +706,16 @@ bool dates_that_nobody_told() {
         {"two early bars apart from the hours", Release, one, {},
          {{1, 800, 1145}, {2, 500, 500}, {2, 600, 600}, {2, 800, 1145}, {3, 800, 1145}},
          {{1, 1145, "0101"}, {2, 1145, "0101"}, {3, 1145, "0101"}}, batch_and_live},
-        // In winter 09:30 to 16:00 in New York is 14:30 to 21:00 UTC. The early and late hours of a share there are
-        // known: on one date of four a bar at 09:15, right ahead of the opening, shows them for good. In Toronto it
-        // only makes its date longer.
+        // In winter 09:30 to 16:00 in New York is 14:30 to 21:00 UTC. Where the host names the hours of early and late
+        // trading, a bar at 09:15 on one date of four, right ahead of the opening, shows it for good. Where nobody
+        // does, it only makes its date longer, in New York as in Toronto.
         {"one early bar of a share in New York", Recorded, share, {}, thin_share,
          {{7, 1415, "1000", Chart}, {7, 1430, "0010", Chart}, {7, 2045, "0001", Chart}, {8, 2045, "0001", Chart},
           {9, 2045, "0001", Chart}, {10, 2045, "0001", Chart}},
+         batch_and_live, plain, "15", nullptr, nullptr, "America/New_York", "0400-2000"},
+        {"the same bars where nobody told these hours", Rule, share, {}, thin_share,
+         {{7, 1415, "1000", Chart}, {7, 1430, "0010", Chart}, {7, 2045, "0101", Chart}, {8, 2045, "0101", Chart},
+          {9, 2045, "0101", Chart}, {10, 2045, "0101", Chart}},
          batch_and_live, plain, "15", nullptr, nullptr, "America/New_York"},
         {"the same bars in Toronto", Rule, share, {}, thin_share,
          {{7, 1415, "1000", Chart}, {7, 1430, "0010", Chart}, {7, 2045, "0101", Chart}, {8, 2045, "0101", Chart},
@@ -811,6 +818,7 @@ bool odd_bars_beside_the_hours() {
 // date behind the odd bar has a last one, so a strategy that closes its trades there keeps one to the end of the data.
 // Two such dates make the chart one with early and late trading, as the chart of a thin share can be on TradingView:
 // there only a bar that reaches 20:00 ends a date. A kind that the host names holds, whatever bars the file has.
+// The host names the hours of early and late trading: without them no bar can show it.
 bool odd_dates_in_new_york() {
     // In winter 09:30 to 16:00 there is 14:30 to 21:00 UTC. The first of the month is a Tuesday.
     const auto month = [](int to, std::vector<Piece> pieces) {
@@ -829,20 +837,20 @@ bool odd_dates_in_new_york() {
     return check_all({
         {"a late bar on one date of 23", Release, share_hours, none_or_the_month, one_late,
          {{8, 2055, "0101", Chart}, {9, 2055, "0001", Chart}, {9, 2105, "0100", Chart}, {10, 2055, "0101", Chart},
-          {31, 2055, "0101", Chart}}, {Batch}, untold_or_regular, "5", nullptr, nullptr, new_york},
+          {31, 2055, "0101", Chart}}, {Batch}, untold_or_regular, "5", nullptr, nullptr, new_york, "0400-2000"},
         // No bar has come behind the close yet when a live run has to tell.
         {"the same while it comes in", Release, share_hours, none_or_the_month, one_late,
          {{8, 2055, "0101"}, {9, 2055, "0101"}, {9, 2105, "0000"}, {10, 2055, "0101"}, {31, 2055, "0101"}},
-         {Live}, regular, "5", nullptr, nullptr, new_york},
+         {Live}, regular, "5", nullptr, nullptr, new_york, "0400-2000"},
         {"an early bar on one date of 23", Release, share_hours, none_or_the_month, one_early,
          {{9, 1415, "1000", Chart}, {9, 1430, "0010", Chart}, {9, 2045, "0101", Chart}, {10, 2045, "0101", Chart},
-          {31, 2045, "0101", Chart}}, {Batch}, untold_or_regular, "15", nullptr, nullptr, new_york},
+          {31, 2045, "0101", Chart}}, {Batch}, untold_or_regular, "15", nullptr, nullptr, new_york, "0400-2000"},
         {"an early bar on two dates of 23", Rule, share_hours, none_or_the_month, two_early,
          {{8, 2045, "0101", Chart}, {9, 2045, "0001", Chart}, {10, 2045, "0001", Chart}, {31, 2045, "0001", Chart}},
-         {Batch}, plain, "15", nullptr, nullptr, new_york},
+         {Batch}, plain, "15", nullptr, nullptr, new_york, "0400-2000"},
         {"the same where the host calls the chart a regular one", Rule, share_hours, none_or_the_month, two_early,
          {{9, 2045, "0101", Chart}, {10, 2045, "0101", Chart}, {24, 2045, "0101", Chart}, {31, 2045, "0101", Chart}},
-         {Batch, Live}, regular, "15", nullptr, nullptr, new_york},
+         {Batch, Live}, regular, "15", nullptr, nullptr, new_york, "0400-2000"},
     });
 }
 

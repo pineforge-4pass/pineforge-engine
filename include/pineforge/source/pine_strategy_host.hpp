@@ -2787,11 +2787,12 @@ private:
     // Warns once of dates on which the chart can have shown another symbol from after its own market had closed, since
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;
-    // Whether nobody told the kind of the chart, regular or extended, and no bar beside its hours has told it so far.
+    // Whether a bar beside the hours can tell the kind of the chart, regular or extended: the host has told the hours
+    // of early and late trading, but no kind, and no bar has told it so far.
     bool bars_tell_kind() const;
-    // Says once that the run goes by 04:00 to 20:00 for early and late trading, because nobody told the hours of it: a
-    // bar has got its word from these, or the chart its kind. The facts of another symbol that a request reads are
-    // none of the chart's, so nothing is said of them.
+    // Says once that the run goes by 04:00 to 20:00 for early and late trading, because nobody told the hours of it and
+    // a bar has got its word from these. The facts of another symbol that a request reads are none of the chart's, so
+    // nothing is said of them.
     void name_usual_hours() const noexcept;
     const SessionFlags& chart_session_flags() const;
     // The number of the day that the three daily limits count for this bar: one more where the bar has

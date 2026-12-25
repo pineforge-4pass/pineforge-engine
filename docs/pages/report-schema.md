@@ -563,11 +563,9 @@ or a `pricescale` and `minmove` pair also supplies the price step.
 nobody told them and a script has a word from them: `session.ispremarket` or
 `session.ispostmarket` is true, an early bar has `session.isfirstbar` or a late one
 `session.islastbar`, or the last regular bar of an extended chart hasn't it, because late trading
-goes on. They stand there, too, where bars beside the regular hours of a share in New York show
-that the chart has such trading (@ref live_surface). Many markets have other hours: set
-`extended_hours` to those of yours. A script that asks for none of these words never hears of
-them, but for that chart in New York. The hours of another symbol that a request reads are not
-among these facts.
+goes on (@ref live_surface). Many markets have other hours: set `extended_hours` to those of
+yours. A script that asks for none of these words never hears of them. The hours of another
+symbol that a request reads are not among these facts.
 
 `request_ended_next_day` says that on some days the chart's bars stopped before the
 end of a requested bar, so that its value came with the first bar of the next day. A
@@ -771,7 +769,9 @@ inside those hours. A chart with bars from 04:00 to 20:00 sets the run's
 `session` to `0400-2000` and `session_kind` to `extended`: the day then
 begins with the first early bar, and early and late bars count in a
 requested day, week or month if the run has no `regular_hours`. Setting
-`extended_hours` alone does not move the start of the day. A single date that opens
+`extended_hours` alone, such as `0400-2000` for a share in New York, does not move the start of
+the day. With it the bars can show that the chart has early and late trading (@ref live_surface).
+A single date that opens
 earlier or ends later than the others goes into `session_corrections` with its hours.
 A chart of days, weeks or months that the run joins from shorter bars leaves these
 bars out. It goes by the clock on every date, so a Saturday beside `1700-1630:23456`
@@ -785,9 +785,10 @@ shorter than a day, trade on twenty days or more without one that opens outside 
 The file then holds the regular hours alone, or its early and late bars are missing. On a chart with
 early and late trading `session.islastbar` waits for the last late bar, so it is true on no regular
 one, and every day begins and ends with the hours in `session`. If the file holds the regular hours
-alone, set `session_kind` to `regular` and give `session` these hours. The regular hours are those of
-a share in New York (`0930-1600`, where `session` holds these or `0400-2000`), for any other symbol
-the `regular_hours` of its facts; without them it does not appear. A print at the close counts as no
+alone, set `session_kind` to `regular` and give `session` these hours. The regular hours are the
+`regular_hours` of the symbol's facts; without them they are those of `session`, if `extended_hours`
+names other ones. Where nobody told both the regular hours and the whole day it does not appear.
+A print at the close counts as no
 late bar. A live run looks through its warmup. `args` holds `days` (integer), on how many days the
 bars trade, `hint` (string), what to do, `regular_hours` (string) and `session` (string).
 
