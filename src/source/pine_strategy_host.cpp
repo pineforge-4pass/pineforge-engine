@@ -3525,7 +3525,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
             // A row that still trades ends no bar.
             auto until = row.timestamp + (completed_only ? aggregator.input_seconds() * 1000 : 0);
             if (next && *next > row.timestamp) until = std::min(until, *next);
-            if (const auto bar = owner->feed_by_usual_opening(aggregator, row, timeframe, until)) return *bar;
+            if (const auto bar = owner->feed_by_usual_opening(aggregator, row, timeframe, until, next)) return *bar;
         }
         std::optional<NativeDayPartitionScope> by_hours;
         if (owner && owner->leaves_out_chart_days(aggregator, event.bar.timestamp)) by_hours.emplace(nullptr);

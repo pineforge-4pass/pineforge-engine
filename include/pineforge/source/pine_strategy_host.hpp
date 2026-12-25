@@ -2143,9 +2143,11 @@ private:
     std::optional<std::int64_t> end_by_usual_opening(std::int64_t ms, std::int64_t close) const;
     // Over history a request of the chart's own length has the chart's bars (takes_chart_bar). A live run joins it
     // from the rows. On such a date of the list this takes a row into the bar that the chart has then, which is over
-    // if the rows are known up to its end. Nothing on any other date.
+    // if the rows are known up to its end. On any date of the list it does so for a row in front of the close whose
+    // `next` one lies behind it in the same chart bar, such as the print there. Nothing for any other row.
     std::optional<AggregatedBar> feed_by_usual_opening(
-        TimeframeAggregator&, const Bar& row, const std::string& timeframe, std::int64_t until) const;
+        TimeframeAggregator&, const Bar& row, const std::string& timeframe, std::int64_t until,
+        std::optional<std::int64_t> next) const;
     // The end of a bar within a day that opens at `open`, where the hours say `close`. An
     // early or a late bar has no later close there: it lasts as long as its timeframe says,
     // but not beyond the next opening of the hours.

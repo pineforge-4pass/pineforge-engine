@@ -898,11 +898,21 @@ std::optional<std::int64_t> source::PineStrategyHost::end_by_usual_opening(
 }
 
 std::optional<AggregatedBar> source::PineStrategyHost::feed_by_usual_opening(
-        TimeframeAggregator& aggregator, const Bar& row, const std::string& timeframe, std::int64_t until) const {
+        TimeframeAggregator& aggregator, const Bar& row, const std::string& timeframe, std::int64_t until,
+        std::optional<std::int64_t> next) const {
     if (!scheduler_.retains_stream() || foreign_context_ || symbol_calendar_.empty() || calling_request()
         || !is_chart_timeframe(timeframe)) return std::nullopt;
+    const auto& run = NativeExecutionConsumer::bound(*this);
+    // The list ends a bar with its day. The chart's goes on if its next input lies behind that, such as the print.
+    const auto* const day = next && aggregator.calendar_period() == CalendarPeriod::NONE
+        ? dated_session(symbol_calendar_, row.timestamp) : nullptr;
+    if (day && day->second <= *next) {
+        const auto held = run.script_inputs(row.timestamp);
+        if (held && *next < held->next_period_open_ms)
+            return aggregator.feed(row, SessionPeriod{held->open_ms, held->next_period_open_ms}, row.timestamp);
+    }
     const auto end = end_by_usual_opening(row.timestamp, na<std::int64_t>());
-    const auto chart = end ? NativeExecutionConsumer::bound(*this).script_inputs(row.timestamp) : std::nullopt;
+    const auto chart = end ? run.script_inputs(row.timestamp) : std::nullopt;
     return chart ? std::optional(aggregator.feed(row, SessionPeriod{chart->open_ms, *end}, until)) : std::nullopt;
 }
 
@@ -1547,7 +1557,7 @@ AggregatedBar source::PineStrategyHost::take_request_input(
     if (!calling && scheduler_.retains_stream()) {
         auto until = std::max(row.timestamp + aggregator.input_seconds() * 1000, caller_close.value_or(row.timestamp));
         if (next && *next > row.timestamp) until = std::min(until, *next);
-        if (const auto bar = feed_by_usual_opening(aggregator, row, target, until)) return *bar;
+        if (const auto bar = feed_by_usual_opening(aggregator, row, target, until, next)) return *bar;
     }
     std::optional<NativeDayPartitionScope> by_hours;
     if (leaves_out_chart_days(aggregator, row.timestamp)) by_hours.emplace(nullptr);
