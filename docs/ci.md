@@ -2323,6 +2323,14 @@ corpus OLD once no open branch lacks the job.
 
 The library asks a strategy for optional functions, such as `strategy_declares_bar_magnifier`, through a weak reference. On Linux that reference is a null pointer when the strategy leaves the function out. The linker of macOS refuses it, and no Linux build shows that. `PF_LINKED` in `src/strategy_module_symbol.hpp` leaves the reference out on macOS. The stage reads `include/` and `src/` and exits 1 for a weak declaration without `PF_WEAK_STRATEGY_EXPORT` (a weak function that has its body there is a definition and passes), for a use of such a function outside `PF_LINKED(...)`, and when it finds no such function at all.
 
+## Guard for code that knows a market
+
+`scripts/check_market_names.py` is the preflight stage `market-names`; its tests are the stage `market-names-tests`. Both run in the `fast` and default `all` tiers.
+
+The settings of a run tell the time zone and the trading hours of its market. A rule in the code that asks for one market by its name or its hours gives every other market other answers. The stage reads `include/` and `src/` and exits 1 for a string that is the time zone of a place, such as `America/New_York`, outside the table of their names (`src/timezone_names.hpp`), for a string that is trading hours, such as `0930-1600`, for an hour of the day in minutes, such as `4 * 60`, and for a comparison with `570` or `960`. Comments pass, and so do messages that give one of these as an example. The few places that still know a market stand in the script's list `KNOWN` with their number: one more fails, and one less, too, until it is off the list. A plain number that got a name first is not seen.
+
+The script reads any folder of C and C++, Python, JavaScript and TypeScript: `python3 scripts/check_market_names.py --root <checkout> <directory>...`. In the last three a product such as `5 * 60` is mostly a wait, so there it counts only where something is compared with it.
+
 ## Guard for tests that the kernel-only build cannot link
 
 `scripts/check_kernel_registrations.py` is the preflight stage `kernel-registrations`; its tests are the stage `kernel-registrations-tests`. Both run in the `fast` and default `all` tiers.

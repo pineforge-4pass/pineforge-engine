@@ -7124,6 +7124,14 @@ def check_commands(source: Path, output: Path | None = None,
         CheckCommand('kernel-registrations',
                      [sys.executable, str(source / 'scripts/check_kernel_registrations.py')],
                      parallel=True),
+        # The settings of a run tell the time zone and the hours of its market.
+        # A rule that knows one market gives every other one other answers.
+        CheckCommand('market-names-tests',
+                     [sys.executable, str(source / 'scripts/test_check_market_names.py')],
+                     parallel=True),
+        CheckCommand('market-names',
+                     [sys.executable, str(source / 'scripts/check_market_names.py')],
+                     parallel=True),
     ]
     if tier == 'github-only':
         return [entry for entry in commands if entry[0] in GITHUB_ONLY_PREFLIGHT_STAGES]
