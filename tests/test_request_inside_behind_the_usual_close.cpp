@@ -24,9 +24,9 @@
 //
 // "Only a requested bar whose time is not over yet waits: the one in progress where the data end, or in a live run"
 // (docs/pages/mtf.md, "Length of the array"). The "30" with the print lasts until 16:30. An hour from 15:30 on ends
-// with it, but a day is over before that. And "a live run can't know yet what follows" (the same page): at the end of
-// the "30" of 15:30 its bars within the day are over with the hours, while history goes on with the print. The day
-// itself waits for a print that the feed has announced.
+// with it, but a day is over before that. The day waits for a print that the feed of a live run has announced, and on a
+// chart of 30 minutes an hour does so, too. But "a live run can't know yet what follows" (the same page): inside the
+// "30" of 15:30 on a longer chart the bars within the day are over with the hours, while history has the print, too.
 //
 // The rows are of 15 minutes, and a day has 26 of them from 09:30 to 16:00. They make up the chart's bars, or lie as a
 // second feed beside bars of an hour. The dates and the prices are made up.
@@ -282,9 +282,12 @@ int main() {
     bool ok = true;
     for (const Rows& rows : data) {
         // The bars beside a second feed are handed in, here only those of an hour.
-        for (const Line& line : rows.lines)
+        // expectation corrected: on a live chart of 30 minutes the "30" of 15:30 showed "60" 1530/2, "120" 1530/2 and
+        // "240" 1330/10 -> 1430/4, 1330/8 and 930/16, because these bars go on with the print that the feed has
+        // announced. A live run shows what the run over history shows: the same line of "a print" above.
+        for (const Line& line : rows.run == Run::live ? with_print(Run::live) : rows.lines)
             if (!rows.beside) ok &= check(rows, {line}, line.outer, Script::Way::alone);
-        // On a live chart of 15 minutes the print has a chart bar of its own, and an hour is over before it comes.
+        // Live inside another request on the chart of an hour alone.
         std::vector<std::string> charts{"60"};
         if (rows.run != Run::live && !rows.beside) charts.push_back("15");
         // A request that the script makes asks when the chart bar is over, and the print has come by then.
