@@ -1382,7 +1382,15 @@ deployment can be resolved by restoring its original configuration. The
 input-1/coarser-clock upgrade specifically requires the reconciliation and new
 ledger above.
 
-Keep symbol metadata consistent with the corresponding backtest. `--syminfo NAME=VALUE`
+Keep symbol metadata consistent with the corresponding backtest. `--syminfo FILE` reads the
+JSON file that a backtest takes, with the hours, the time zone and the `tickerid` in it.
+What follows is a file if it has no `=` or a `/` ahead of its first one, such as
+`./symbol.json`; one file at most. `--market-profile NAME` chooses the facts of a market that
+come with PineForge, and `pineforge-live --list-market-profiles` prints their names. What you
+say yourself counts first, name by name, and the profile last:
+[The facts of a market](../docs/pages/configuration.md#market_facts).
+
+A single field counts before both. `--syminfo NAME=VALUE`
 takes every field that a backtest's `PINEFORGE_SYMINFO` file takes, for example `type`,
 `currency`, `session_kind`, `regular_hours`, `mintick`, `qty_step`, `pricescale`, `margin_long`,
 `currency_rates` or `series_origin_ms`. The market's id, hours and time zone have options of
@@ -1438,7 +1446,20 @@ day in the list before that day's last bar comes, and a day off before the last 
 ahead of it. A chart of days, weeks or months made from [finer bars](#finer-bars) needs
 a day off that trades in the list before that day's own last bar comes. One of several
 days, such as `3D`, needs both kinds of days as a script with a request does, if one of its
-bars ends there. If a day comes too late, begin a new ledger.
+bars ends there. If a day comes too late, begin a new ledger. A script
+that orders by the end of a week or a month, such as `time_close("W")`, needs a day off in
+the list before that week or month begins.
+
+A market profile can change with the version of PineForge. A new day off that lies ahead joins
+the list, and the same ledger goes on. If the profile has other hours now, another price step
+or another day behind the last recorded bar, the start is refused. Then begin a new ledger, or
+go on with the facts as they were: the ledger keeps the profile that it ran with last.
+
+```sh
+sqlite3 orders.sqlite3 'SELECT market_profile FROM metadata' > facts.json
+```
+
+Give `--syminfo facts.json` in the place of `--market-profile`.
 
 Some markets state hours that close a little behind the end of their last bar, such as
 `0845-1346` with bars of 15 minutes that end at 13:45. The minute that is left counts as

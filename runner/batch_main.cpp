@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include "market_facts.hpp"
 #include <pineforge/detail/waiting_pages.hpp>
 #include <pineforge/detail/work_files.hpp>
 #include <pineforge/timeframe.hpp>
@@ -487,6 +488,7 @@ Options options(int argc, char** argv, int output, bool supervised,
         else if (key == "--generated-cpp") o.cpp = arg();
         else if (key == "--transpiled") o.transpiled = truth(arg());
         else if (key == "--syminfo") o.info = arg();
+        else if (key == "--market-profile") o.market = filled("error: --market-profile requires a name");
         else if (key == "--symbol-feeds") o.index = arg();
         else if (key == "--aux-security-feed" || key == "--aux-security-input-tf") {
             if (equals == token.npos && i+1 == argc) invalid_request(aux_pair, 2);
@@ -798,6 +800,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    if (const auto printed = pineforge::runner::print_market_profiles(argc,argv,"pineforge-run")) return *printed;
     int output = -1;
     std::shared_ptr<SinkWriter> private_writer;
     if (supervised) {

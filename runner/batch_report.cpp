@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
+#include "market_facts.hpp"
 #include <ctime>
 #include <new>
 #include <sys/resource.h>
@@ -64,6 +65,7 @@ Value runtime(const Options& o, const Inputs& in, const Run& run) {
         {"chart_tz",o.zone}});
     if (auto limits = list_limits(o, run); !limits.null()) result["list_limits"] = std::move(limits);
     if (!run.info.keys.empty()) result["syminfo"] = run.info;
+    if (!in.market.null()) result["market_profile"] = in.market;
     if (!in.feed_record.null()) result["symbol_feeds"] = in.feed_record;
     if (!in.own_feeds.empty()) result["own_feeds"] = in.own_feed_record;
     if (!in.recorded.empty()) {
@@ -310,6 +312,17 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
                                    [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))
         d["notes"] = array({"the chart's file has no volume; volume is na on every bar. "
                             "TradingView writes it only when the volume is shown on the chart."});
+    if (chart.count && !inputs.market.null() && inputs.market.at("days_off").value == "profile") {
+        const auto end = runner::days_off_end(o.market, inputs.market.at("days_off_until").value,
+                                              chart.data()[chart.count - 1].timestamp);
+        if (!end.empty()) {
+            if (!d.has("notes")) d["notes"] = array();
+            d["notes"].items.emplace_back(end);
+            try {
+                write_all(2, "warning: " + end + "\n");
+            } catch (const std::runtime_error&) {} // a closed screen does not end the run
+        }
+    }
     if (o.bench) {
         auto mag = object({{"enabled",*o.magnify},{"samples",o.samples},{"dist",o.distribution},
                            {"volume_weighted",o.weighted}});

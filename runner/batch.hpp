@@ -125,6 +125,7 @@ struct SinkWriter {
 };
 struct Options {
     string so, chart, cpp, info, index, input_tf, script_tf, zone, distribution = "endpoints";
+    string market; // the name of a market profile
     string aux_feed, aux_input_tf;
     string sink, replay_path, identity, directory;
     string trade_text;            // a file of its own for the names and comments of the trades
@@ -258,6 +259,7 @@ struct Inputs {
     Bars chart;
     Bars aux_security;
     Value info, feed_record, own_feed_record, index;
+    Value market; // for the report: the market profile and what the user has set over it, else null
     vector<Instrument> instruments;
     vector<Feed> own_feeds;
     Value window;

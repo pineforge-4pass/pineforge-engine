@@ -1970,6 +1970,23 @@ void Ledger::bind_routing(const std::string& document) {
     transaction.commit();
 }
 
+void Ledger::note_market_profile(const std::string& document) {
+    std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    validate_bytes(document, "market profile");
+    // Not a table: an older runner opens a ledger only with the tables that it knows.
+    const bool placed = has_column(impl_->db, "metadata", "market_profile");
+    if (placed) {
+        Statement old(impl_->db, "SELECT market_profile FROM metadata WHERE singleton=1");
+        if (old.row() && old.text(0) == document) return;
+    }
+    Transaction transaction(impl_->db, impl_->reserve());
+    if (!placed) exec(impl_->db, "ALTER TABLE metadata ADD COLUMN market_profile TEXT NOT NULL DEFAULT ''");
+    Statement query(impl_->db, "UPDATE metadata SET market_profile=? WHERE singleton=1");
+    query.bind(1, document);
+    query.done();
+    transaction.commit();
+}
+
 std::vector<StoredEvent> Ledger::unsent_events(std::uint64_t after, std::size_t limit) const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
     Statement query(impl_->db, "SELECT e.ordinal,e.event_id,e.payload,e.attempts,r.target_id,r.delivery_id "

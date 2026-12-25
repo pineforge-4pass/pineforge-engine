@@ -83,6 +83,10 @@ object. The latter is recorded as [name, value] pairs in setter order, including
 zeros; nonfinite doubles use their text spelling. An origin enables both warmup
 contexts; later raw settings win. Without these declarations the key is absent.
 
+applied_runtime also holds "market_profile" for a run with --market-profile: the head of
+the profile, the sum of its file, the facts that the --syminfo file has set over it, and
+whose days off count (see _take_market_profile).
+
 applied_runtime also holds "list_limits" (see _list_limits) and, when --symbol-feeds
 installed other symbols' bars for request.security, "symbol_feeds" (see load_symbol_feeds):
     {"canonicalization": "pf-symbol-feed-barc-close-le-v1",
@@ -2450,6 +2454,124 @@ def _ticker_of(tickerid):
     return symbol[symbol.find(":") + 1:]
 
 
+def _syminfo_unreadable(text, reason):
+    return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
+
+
+def _read_record(path, source):
+    """The document in the JSON file at `path`, and the symbol's record in it. A refusal begins with
+    `source`. closing_prints comes as the number that the engine takes, also from true and false.
+    Any other word is refused by name there, because it would set nothing."""
+    try:
+        with open(path) as f:
+            text = f.read()
+    except OSError as e:
+        raise _syminfo_unreadable(f"{source}: {e.strerror or e}", "io") from None
+    except ValueError as e:  # not text in the file's encoding
+        raise _syminfo_unreadable(f"{source} is not JSON: {e}", "not_json") from None
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise _syminfo_unreadable(f"{source} is not JSON: {e}", "not_json") from None
+    record = doc.get("syminfo", doc) if isinstance(doc, dict) else None
+    if not isinstance(record, dict):
+        raise _syminfo_unreadable(f"{source}: the syminfo is not a JSON object", "not_object")
+    for place in (record, record.get("syminfo_metadata")):
+        said = place.get("closing_prints") if isinstance(place, dict) else None
+        if said is None or said == "" or type(said) in (int, float):
+            continue
+        try:
+            number = float(said)
+        except (TypeError, ValueError):
+            number = math.nan
+        if not math.isfinite(number):
+            raise _syminfo_unreadable("syminfo.closing_prints must be true or false, got "
+                                      + json.dumps(said)[:80], "value_type")
+        place["closing_prints"] = number
+    return doc, record
+
+
+def _symbol_record(syminfo):
+    """The symbol's record that --syminfo names: in its file, or a dict, which is the record itself
+    with the facts of a market profile in it (_take_market_profile)."""
+    return syminfo if isinstance(syminfo, dict) else _read_record(syminfo, f"--syminfo: {syminfo}")[1]
+
+
+_DAY_LISTS = ("session_holidays", "session_corrections")
+
+
+def _under(lower, upper):
+    """What of the record `lower` still counts beside `upper`, whose word goes first, name by name.
+    runner/symbol_file.cpp has the same rules."""
+    def date(row):
+        return str(row[0] if isinstance(row, list) and row else row)
+
+    gone = {key for key, value in upper.items() if value is not None}
+    says = frozenset(gone)
+    # These names state one fact together. With the lower ones left beside it, a run would count by them.
+    if "mintick" in says:
+        gone |= {"pricescale", "minmove", "variable_tick_size"}
+    if "variable_tick_size" in says:
+        gone |= {"pricescale", "minmove"}
+    if {"pricescale", "minmove"} <= says:
+        gone |= {"mintick", "variable_tick_size"}
+    if "mincontract" in says:
+        gone.add("qty_step")
+    # A ticker belongs to its ID.
+    if "tickerid" in says and lower.get("tickerid") not in (None, upper["tickerid"]):
+        gone.add("ticker")
+    left = {key: value for key, value in lower.items() if key not in gone}
+    # A date stands in one of the two lists, and what the upper one says of it counts.
+    said = {date(row) for key in _DAY_LISTS if isinstance(upper.get(key), list) for row in upper[key]}
+    for key in _DAY_LISTS:
+        if isinstance(left.get(key), list):
+            left[key] = [row for row in left[key] if date(row) not in said]
+    return left
+
+
+def _take_market_profile(args):
+    """Lays the facts of --market-profile under those of the --syminfo file. From here on args.syminfo
+    is the record with both, and args._market is what the report says of the profile. A run without a
+    profile ends in the first line."""
+    if args.market_profile is None:
+        return
+    name = args.market_profile
+    if not name:
+        raise _request_invalid("error: --market-profile requires a name", "arguments", exit_status=2)
+    # The profiles of this installation: <prefix>/share, beside the bin that this program is in.
+    folder = Path(__file__).resolve().parent.parent / "share/pineforge/market-profiles"
+    names = sorted(path.stem for path in folder.glob("*.json"))
+    if name not in names:  # so a name can be no path
+        raise _request_invalid(
+            f'--market-profile: there is no market profile "{name}"; '
+            + (f"there are {', '.join(names)}" if names else f"none is installed in {folder}"),
+            "arguments", exit_status=2)
+    path = folder / f"{name}.json"
+    doc, facts = _read_record(path, f"--market-profile: {name}")
+    head = doc.get("profile")
+    head = head if isinstance(head, dict) else {}
+    own = _symbol_record(args.syminfo) if args.syminfo else {}
+    left = _under(facts, own)
+    args.syminfo = {**own, **left}
+    args._market = {
+        "name": name, "words": head.get("name"), "checked": head.get("checked"),
+        "days_off_until": head.get("days_off_until"), "source": head.get("source"),
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "set_over_it": [key for key, value in facts.items() if left.get(key) != value],
+        "days_off": ("own" if own.get("session_holidays") is not None
+                     else "profile" if left.get("session_holidays") else "none")}
+
+
+def _days_off_end(market, last_bar_ms):
+    """One sentence where the profile's days off end ahead of the last bar, else None."""
+    until = market["days_off_until"] if market["days_off"] == "profile" else None
+    day = time.strftime("%Y-%m-%d", time.gmtime(last_bar_ms // 1000))
+    if not until or until >= day:
+        return None
+    return (f"the days off of the market profile {market['name']} end with {until}, and the last bar is of {day}. "
+            "Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays.")
+
+
 # This file is vendored: pineforge-release copies it from the pineforge-engine
 # tag at every release. Keep the lot-grid handling (qty_step/mincontract) identical in
 # both repos, or a sync drops it.
@@ -2492,8 +2614,7 @@ def apply_syminfo(lib, strat, syminfo_path):
     the record. PINEFORGE_STRICT_METADATA makes missing optional exports errors instead
     of warnings.
     Return the applied_runtime["syminfo"] record, or {} if nothing was set."""
-    def unreadable(text, reason):
-        return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
+    unreadable = _syminfo_unreadable
 
     def setter(name, key):
         if not hasattr(lib, name):
@@ -2502,21 +2623,7 @@ def apply_syminfo(lib, strat, syminfo_path):
                 "strategy_library_incompatible", {"reason": "setter_missing", "missing": name})
         return getattr(lib, name)
 
-    try:
-        with open(syminfo_path) as f:
-            text = f.read()
-    except OSError as e:
-        raise unreadable(f"--syminfo: {syminfo_path}: {e.strerror or e}", "io") from None
-    except ValueError as e:  # not text in the file's encoding
-        raise unreadable(f"--syminfo: {syminfo_path} is not JSON: {e}", "not_json") from None
-    try:
-        doc = json.loads(text)
-    except (ValueError, RecursionError) as e:
-        raise unreadable(f"--syminfo: {syminfo_path} is not JSON: {e}", "not_json") from None
-    si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
-    if not isinstance(si, dict):
-        raise unreadable(f"--syminfo: {syminfo_path}: the syminfo is not a JSON object",
-                         "not_object")
+    si = _symbol_record(syminfo_path)
     applied = _SyminfoRecord()
     applied.names_price_step = ("mintick" in si or si.get("variable_tick_size") is not None
                                 or {"pricescale", "minmove"} <= si.keys())
@@ -2771,8 +2878,7 @@ def _ignored_names_note(args):
     records = []
     with suppress(OSError, ValueError, RecursionError):  # the run has read both files before
         if args.syminfo:
-            with open(args.syminfo) as f:
-                records.append(("", json.load(f)))
+            records.append(("", _symbol_record(args.syminfo)))
         if args.symbol_feeds:
             index = json.loads(Path(args.symbol_feeds).read_text(encoding="utf-8"))
             records += [(symbol, entry.get("syminfo")) for symbol, entry in index["symbols"].items()]
@@ -4376,24 +4482,7 @@ def _syminfo_clock(syminfo_path) -> tuple:
     wrapped under "syminfo"; a member that is present is str()-ed, as apply_syminfo sends it).
     The planner treats "" as UTC and 24x7. A file apply_syminfo would refuse has the same
     refusal here."""
-    def unreadable(text, reason):
-        return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
-
-    try:
-        with open(syminfo_path) as f:
-            text = f.read()
-    except OSError as e:
-        raise unreadable(f"--syminfo: {syminfo_path}: {e.strerror or e}", "io") from None
-    except ValueError as e:
-        raise unreadable(f"--syminfo: {syminfo_path} is not JSON: {e}", "not_json") from None
-    try:
-        doc = json.loads(text)
-    except (ValueError, RecursionError) as e:
-        raise unreadable(f"--syminfo: {syminfo_path} is not JSON: {e}", "not_json") from None
-    si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
-    if not isinstance(si, dict):
-        raise unreadable(f"--syminfo: {syminfo_path}: the syminfo is not a JSON object",
-                         "not_object")
+    si = _symbol_record(syminfo_path)
     clock = []
     for key in ("timezone", "session"):
         value = si.get(key)
@@ -4401,7 +4490,7 @@ def _syminfo_clock(syminfo_path) -> tuple:
         try:
             value.encode("utf-8")
         except UnicodeEncodeError:
-            raise unreadable(f"syminfo.{key} must be UTF-8 text", "value_type") from None
+            raise _syminfo_unreadable(f"syminfo.{key} must be UTF-8 text", "value_type") from None
         clock.append(value)
     return clock[0], clock[1], si
 
@@ -4799,6 +4888,9 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
+        market = getattr(args, "_market", None)
+        if market is not None:
+            applied_runtime["market_profile"] = market
         _record_feeds(applied_runtime, symbol_feeds)
         if aux_feed:
             applied_runtime["aux_security_feed"] = aux_feed.record
@@ -4835,7 +4927,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
-        _add_notes(out["diagnostics"], chart["bars"], fed_count)
+        _add_notes(out["diagnostics"], chart["bars"], fed_count, market)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
             equity_points, sink.counts["T"] if sink is not None else len(out["trades"]))
@@ -5056,6 +5148,9 @@ def _main(argv, binary_inputs) -> int:
                          "fingerprint as codegen.transpiled_from_pine.")
     ap.add_argument("--syminfo", type=Path, default=None,
                     help="syminfo.json to apply via strategy_set_syminfo_*")
+    ap.add_argument("--market-profile", default=None, metavar="NAME",
+                    help="A market profile of this installation: it has the facts of a market "
+                         "that the --syminfo file leaves open.")
     ap.add_argument("--trade-start-ms", type=_trade_start_ms, default=None,
                     help="Suppress order execution before this unix-ms timestamp "
                          "(strategy_set_trade_start_time). Mirrors the validation "
@@ -5220,6 +5315,7 @@ def _main(argv, binary_inputs) -> int:
     bar_magnifier = int(parse_bool(args.bar_magnifier)) if args.bar_magnifier.strip() else None
     magnifier_samples = max(2, int(args.magnifier_samples))
     magnifier_dist = parse_magnifier_dist(args.magnifier_dist)
+    _take_market_profile(args)
 
     if selected:
         return _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
@@ -5410,6 +5506,9 @@ def _main(argv, binary_inputs) -> int:
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
+        market = getattr(args, "_market", None)
+        if market is not None:
+            applied_runtime["market_profile"] = market
         _record_feeds(applied_runtime, symbol_feeds)
         if aux_feed:
             applied_runtime["aux_security_feed"] = aux_feed.record
@@ -5447,7 +5546,7 @@ def _main(argv, binary_inputs) -> int:
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
-        _add_notes(out["diagnostics"], chart["bars"], n)
+        _add_notes(out["diagnostics"], chart["bars"], n, market)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
             out["diagnostics"]["throughput"] = _throughput_block(
@@ -5680,13 +5779,22 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
         _say_day_warnings(warnings)
 
 
-def _add_notes(diagnostics, bars, count):
+def _add_notes(diagnostics, bars, count, market=None):
     """What the reader of a report has to know about its chart, in plain words. A bar with a
-    volume ends the look, so a chart that has one costs nothing."""
+    volume ends the look, so a chart that has one costs nothing. `market` is the profile that
+    the run was given: the screen says it, too, when its days off end ahead of the chart."""
+    notes = []
     if count and all(math.isnan(bars[i].volume) for i in range(count)):
-        diagnostics["notes"] = [
-            "the chart's file has no volume; volume is na on every bar. "
-            "TradingView writes it only when the volume is shown on the chart."]
+        notes.append("the chart's file has no volume; volume is na on every bar. "
+                     "TradingView writes it only when the volume is shown on the chart.")
+    end = _days_off_end(market, bars[count - 1].timestamp) if count and market else None
+    if end:
+        notes.append(end)
+        with suppress(OSError, ValueError):  # a closed screen does not end the run
+            sys.stderr.write(f"warning: {end}\n")
+            sys.stderr.flush()
+    if notes:
+        diagnostics["notes"] = notes
 
 
 def _refuse_jailed_path_sink(args):

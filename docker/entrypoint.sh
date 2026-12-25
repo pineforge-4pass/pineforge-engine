@@ -68,6 +68,8 @@
 #                        ignored. mincontract absent or null: no lot grid. Any other
 #                        mincontract that is not a positive finite number fails the run
 #                        (exit 4, one {"engine":"pineforge","error":...} line on stdout).
+#   PINEFORGE_MARKET_PROFILE  Name of a market profile of this image. It has the facts of a
+#                        market that the file above leaves open.
 #   PINEFORGE_AUX_SECURITY_FEED      Auxiliary OHLCV CSV for request.security on the
 #                                    chart symbol (/in/aux_security.csv).
 #   PINEFORGE_AUX_SECURITY_INPUT_TF  Timeframe of that CSV. Supply both or neither.
@@ -1036,6 +1038,7 @@ fi
 #   PINEFORGE_CHART_TZ                  IANA tz for date builtins
 #   PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED 1/true → vw magnifier (when the magnifier runs)
 #   PINEFORGE_SYMINFO                   path to a syminfo.json (see the header)
+#   PINEFORGE_MARKET_PROFILE            name of a market profile (see the header)
 #   PINEFORGE_AUX_SECURITY_FEED         auxiliary OHLCV CSV for the chart symbol
 #   PINEFORGE_AUX_SECURITY_INPUT_TF     timeframe of the auxiliary bars
 #   PINEFORGE_SYMBOL_FEEDS              path to other symbols' feed index (see the header)
@@ -1045,6 +1048,7 @@ extra=()
 [[ -n "${PINEFORGE_CHART_TZ:-}" ]]       && extra+=(--chart-tz "${PINEFORGE_CHART_TZ}")
 [[ "${PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED:-}" =~ ^(1|true|yes|on)$ ]] && extra+=(--magnifier-volume-weighted)
 [[ -n "${PINEFORGE_SYMINFO:-}" ]]        && extra+=(--syminfo "${PINEFORGE_SYMINFO}")
+[[ -n "${PINEFORGE_MARKET_PROFILE:-}" ]] && extra+=(--market-profile "${PINEFORGE_MARKET_PROFILE}")
 [[ -n "${PINEFORGE_AUX_SECURITY_FEED:-}" ]] && extra+=(--aux-security-feed "${PINEFORGE_AUX_SECURITY_FEED}")
 [[ -n "${PINEFORGE_AUX_SECURITY_INPUT_TF:-}" ]] && extra+=(--aux-security-input-tf "${PINEFORGE_AUX_SECURITY_INPUT_TF}")
 [[ -n "${PINEFORGE_SYMBOL_FEEDS:-}" ]]   && extra+=(--symbol-feeds "${PINEFORGE_SYMBOL_FEEDS}")

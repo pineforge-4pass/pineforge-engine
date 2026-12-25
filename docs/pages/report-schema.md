@@ -444,6 +444,18 @@ of its bar, an integer. The screen (stderr) says the same once. The object is no
 part of the fingerprint. A native module (`PINEFORGE_EXPORT_NATIVE_STRATEGY`)
 sets its own step and never has it.
 
+`/applied_runtime/market_profile` is an object. It is present only for a run with
+`--market-profile` ([The facts of a market](@ref market_facts)), and it is also in
+`fingerprint.provenance.runtime`:
+
+| Member | JSON type | Meaning |
+| --- | --- | --- |
+| `name` | string | The name of the profile. |
+| `words`, `checked`, `days_off_until`, `source` | string or null | What the profile says of itself: which market it is, the day on which it was checked, the last day that its days off cover, and where its facts come from. |
+| `sha256` | string | The check sum of the profile's file. |
+| `set_over_it` | array of strings | The profile's names that your own values have taken away, whole or in part. |
+| `days_off` | string | Whose list of days off the run had: `"profile"`, `"own"` for one of your own, or `"none"`. |
+
 The host queries optional per-run diagnostics after report assembly and before
 strategy release for ordinary and selected runs. Cache counters require
 `pf_report_cache_stats`; warnings require `strategy_get_run_warnings`:
@@ -454,7 +466,7 @@ strategy release for ordinary and selected runs. Cache counters require
 | `/diagnostics/cache_bypass_reason` | string | Present only with a positive bypass count; exactly `"alloc_failed"`. |
 | `/diagnostics/allocation_bypass_count` | integer | Present only when greater than zero: the admitted run's total optional command-slab and ledger-directory/page allocation bypasses, including released command owners. Repeated reads of a sticky bypass do not add events. |
 | `/diagnostics/warnings` | array of objects | Present only when the getter returns a nonempty valid warning list. Each element has `code` (string) and `args` (object), in engine order. For `request_timeframe_not_multiple`, `args` holds `input_tf` (feed timeframe string), `requested_tf` (requested timeframe string) and `sec_id` (integer site identity). |
-| `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. |
+| `/diagnostics/notes` | array of strings | Present only when there is something to say about the chart, in plain words. Today it has one sentence for a chart without a volume on any bar: volume is na there, and TradingView writes it only when the volume is shown on the chart. Another one comes when the days off of a market profile end ahead of the last bar; the screen (stderr) says it, too. |
 
 The timeframe warning covers same-symbol `request.security` sites only;
 other-symbol sites have their own exact-timeframe rules. A site whose requested

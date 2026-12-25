@@ -186,6 +186,8 @@ public:
     void acknowledge(const std::string& event_id);
 #endif
     void bind_routing(const std::string& document);
+    // Keeps the market profile that the run goes on with, as a column of its own beside the identity.
+    void note_market_profile(const std::string& document);
     std::vector<StoredEvent> unsent_events(std::uint64_t after, std::size_t limit = 256) const;
     std::optional<DeliveryScan> next_delivery_event(std::uint64_t after,
                                                    std::uint64_t* steps = nullptr) const;

@@ -319,6 +319,7 @@ is authoritative.
 | `--trade-start-ms`, `--chart-tz` | Nonempty `PINEFORGE_TRADE_START_MS`, `PINEFORGE_CHART_TZ`, in that order |
 | `--magnifier-volume-weighted` | `PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED` is `1`, `true`, `yes` or `on` |
 | `--syminfo` | Nonempty `PINEFORGE_SYMINFO` |
+| `--market-profile` | Nonempty `PINEFORGE_MARKET_PROFILE` |
 | `--aux-security-feed`, `--aux-security-input-tf` | Nonempty `PINEFORGE_AUX_SECURITY_FEED`, `PINEFORGE_AUX_SECURITY_INPUT_TF`, in that order; both or neither |
 | `--symbol-feeds` | Nonempty `PINEFORGE_SYMBOL_FEEDS` |
 | `--max-symbol-feeds` | `PINEFORGE_MAX_SYMBOL_FEEDS` is set, including empty or `0` |
@@ -676,9 +677,17 @@ with those it knows. The harness prepares
 the setter arguments before applying them. The fields with a rule of their own are lot
 metadata, `series_origin_ms`, `mintick`, `variable_tick_size`, `pointvalue`,
 `timezone`, `session`, `session_kind`, `regular_hours`, `extended_hours`,
-`session_holidays`, `session_corrections`, `currency_rates`, `country`, `tickerid`
-and `pro_name`; under any other name `null`, `true`, `false`, an empty text, a list
+`session_holidays`, `session_corrections`, `currency_rates`, `country`, `tickerid`,
+`pro_name` and `closing_prints`; under any other name `null`, `true`, `false`, an empty text, a list
 and an object set nothing.
+
+`PINEFORGE_MARKET_PROFILE` (the harness's `--market-profile`) names a market profile of the
+image. It has the hours, the days off, the price step and the other facts of a kind of
+market, for all that your own file leaves open. The file counts first, name by name:
+[The facts of a market](../docs/pages/configuration.md#market_facts).
+`docker run --rm --entrypoint /opt/pineforge/bin/pineforge-run IMAGE --list-market-profiles`
+prints the names.
+
 On the chart `session` gives the local trading hours. Hours without days mean Monday to Friday; a market that trades at the weekend names its days, `1700-1600:1234567`, or uses `24x7`.
 `session_kind` sets `syminfo.session` to `regular` (default) or `extended`
 through `strategy_set_syminfo_string`.

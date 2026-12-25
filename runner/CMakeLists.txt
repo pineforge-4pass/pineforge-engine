@@ -7,11 +7,20 @@ if(PINEFORGE_LIVE_TSAN)
     add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
     add_link_options(-fsanitize=thread)
 endif()
+# Both programs look for the market profiles from their own place, <prefix>/bin, so the build tree
+# has them where an installation has them.
+set(_pf_market_profiles share/pineforge/market-profiles)
+file(GLOB _pf_market_profile_files CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/${_pf_market_profiles}/*.json")
+foreach(_pf_market_profile IN LISTS _pf_market_profile_files)
+    get_filename_component(_pf_market_profile_name "${_pf_market_profile}" NAME)
+    configure_file("${_pf_market_profile}"
+        "${CMAKE_BINARY_DIR}/${_pf_market_profiles}/${_pf_market_profile_name}" COPYONLY)
+endforeach()
 if(PINEFORGE_BUILD_BATCH_RUNNER)
     add_executable(pineforge-run
         batch_main.cpp batch_json.cpp batch_run.cpp batch_bars.cpp batch_feeds.cpp
         batch_sink.cpp batch_scan.cpp batch_report.cpp batch_replay.cpp batch_provenance.cpp batch_window.cpp
-        batch_memory.cpp)
+        batch_memory.cpp symbol_file.cpp)
     target_compile_features(pineforge-run PRIVATE cxx_std_17)
     target_compile_options(pineforge-run PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
     target_include_directories(pineforge-run PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -288,6 +297,9 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         ${PROJECT_SOURCE_DIR}/docker/pineforge_result_file.py
         ${PROJECT_SOURCE_DIR}/docker/run_failure_codes.json
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT batch)
+    # The market profiles, and what stands beside them.
+    install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge
+        DESTINATION share COMPONENT batch FILES_MATCHING PATTERN "*.json")
     # The image stages the batch host once, before per-request strategy compilation.
     add_custom_target(pineforge-run-image
         COMMAND ${CMAKE_COMMAND} --install "${PROJECT_BINARY_DIR}" --component batch
@@ -318,10 +330,13 @@ else()
 endif()
 target_link_libraries(pineforge_live_support PUBLIC PineForge::pineforge ${_pf_sqlite_target} CURL::libcurl OpenSSL::Crypto Threads::Threads)
 target_compile_options(pineforge_live_support PRIVATE -Wall -Wextra -Wpedantic)
-add_library(pineforge_live_startup STATIC native_startup.cpp live_heap.cpp live_memory.cpp process_memory.cpp saved_run.cpp)
+# symbol_file.cpp reads a file of facts and a market profile as pineforge-run does, with its JSON.
+add_library(pineforge_live_startup STATIC native_startup.cpp live_heap.cpp live_memory.cpp process_memory.cpp
+    saved_run.cpp symbol_file.cpp batch_json.cpp)
 target_compile_features(pineforge_live_startup PUBLIC cxx_std_17)
 target_include_directories(pineforge_live_startup PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
+    ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include
+    PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(pineforge_live_startup PUBLIC pineforge_live_support PineForge::pineforge)
 target_compile_options(pineforge_live_startup PRIVATE -Wall -Wextra -Wpedantic -ffp-contract=off)
 add_executable(pineforge-live main.cpp)
@@ -330,6 +345,7 @@ target_include_directories(pineforge-live PRIVATE
 target_link_libraries(pineforge-live PRIVATE pineforge_live_startup ${CMAKE_DL_LIBS})
 target_compile_options(pineforge-live PRIVATE -Wall -Wextra -Wpedantic -Werror=switch -ffp-contract=off)
 install(TARGETS pineforge-live RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/share/pineforge DESTINATION share FILES_MATCHING PATTERN "*.json")
 # examples/strategy.cpp derives from pineforge::source::PineStrategyHost, so
 # it is the one example that a kernel-only build cannot compile.
 if(PINEFORGE_BUILD_SOURCE_LAYER)

@@ -76,6 +76,7 @@ ${prefix}/
 │       ├── PineForgeConfig.cmake
 │       ├── PineForgeConfigVersion.cmake
 │       └── PineForgeTargets*.cmake
+├── share/pineforge/market-profiles/  # what --market-profile chooses from
 └── include/pineforge/
     ├── pineforge.h        # public C ABI
     ├── native_c_api.h     # C native-host API (included by pineforge.h)

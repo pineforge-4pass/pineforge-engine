@@ -6,6 +6,7 @@
 #include "native_startup.hpp"
 #include "live_heap.hpp"
 #include "live_memory.hpp"
+#include "market_facts.hpp"
 #include "out_of_memory.hpp"
 #include "strategy_library.hpp"
 #include "store.hpp"
@@ -150,6 +151,10 @@ struct Config {
     std::string finer_tf;
     RoutingConfig routing;
     std::vector<std::pair<std::string, std::string>> inputs, overrides, syminfo;
+    std::string symbol_file, market_profile;  // --syminfo FILE and --market-profile NAME; their facts go into `syminfo`
+    std::map<std::string, bool> as_in_file;   // those that the strategy gets as a number (true) or as a text alone
+    std::vector<std::string> told;            // what the start says of them
+    std::string profile_note, days_off_until; // for the ledger, and the end of the profile's days off
     std::set<std::string> explicit_flags;
     NativeConfigValues native;
     std::uint32_t native_limit_fill_penetration_ticks = 0;
@@ -191,7 +196,8 @@ void help() {
                  "Options: --input-tf SCRIPT_TF (default; in bars mode also a finer one that divides it)\n"
                  "         --name NAME --session 24x7 --timezone UTC\n"
                  "         --input TITLE=VALUE --override KEY=VALUE (repeatable)\n"
-                 "         --syminfo KEY=VALUE --chart-timezone UTC\n"
+                 "         --syminfo KEY=VALUE|FILE (a pair goes before the JSON file) --chart-timezone UTC\n"
+                 "         --market-profile NAME (the facts of a market, for all that --syminfo leaves open)\n"
                  "         --limit-output-series N (N >= 0; 0 or absent = unlimited)\n"
                  "         --limit-array-elements N --limit-matrix-elements N --limit-map-pairs N\n"
                  "           (the strategy's own lists; N >= 0; 0 = no end; absent = the script's defaults)\n"
@@ -239,6 +245,7 @@ void help() {
                  "       pineforge-live report --ledger L [--deployment D] [--at-input N] [--verify-full] [--delta-base]\n"
                  "       pineforge-live probe --status-file PATH --max-age S [--ready]\n"
                  "       pineforge-live redeliver --ledger L --deployment D --target T [--from N] [--failed-only]\n"
+                 "       pineforge-live --list-market-profiles | --show-market-profile NAME\n"
                  "Add --control-dir PATH to redeliver to request resending from a running runner.\n"
                  "Offline redeliver requires the ledger lock and accepts --max-ledger-bytes N (default 0, unlimited).\n";
 }
@@ -274,6 +281,42 @@ std::optional<SymbolNumber> symbol_number(std::string_view name) {
     if (name == "closing_prints") return SymbolNumber::Switch;
     if (name == "bar_index_offset" || name.rfind("symbol_calendar_", 0) == 0) return SymbolNumber::Any;
     return std::nullopt;
+}
+// The names that --syminfo gives as a text or as a list.
+bool symbol_words(std::string_view name) {
+    for (const char* list : {"session_corrections", "session_holidays", "currency_rates", "variable_tick_size"})
+        if (name == list) return true;
+    return pineforge::detail::symbol_text(name).first != nullptr;
+}
+// Takes what a file of facts and a market profile say of all that the line leaves open. A run without both ends in the
+// first line.
+void take_market_facts(Config& c) {
+    if (c.symbol_file.empty() && c.market_profile.empty()) return;
+    auto line = c.syminfo;
+    if (c.explicit_flags.count("--session")) line.emplace_back("session", c.session);
+    if (c.explicit_flags.count("--timezone")) line.emplace_back("timezone", c.timezone);
+    if (!c.symbol.empty()) line.emplace_back("tickerid", c.symbol);
+    auto found = pineforge::runner::market_facts(c.symbol_file, c.market_profile, line);
+    for (const auto& [name, value, number] : found.facts) {
+        if (name == "session" || name == "timezone") {
+            (name == "session" ? c.session : c.timezone) = value;
+            c.explicit_flags.insert("--" + name);
+        } else if (name == "tickerid") {
+            c.symbol = value;
+        } else {
+            // A pair has no kind of its own, a value in a file has one.
+            const bool counts = symbol_number(name).has_value(), words = symbol_words(name);
+            if (number ? !counts : !words) c.as_in_file[name] = number;
+            if (number ? words : counts) found.unused.push_back(name);
+            c.syminfo.emplace_back(name, value);
+        }
+    }
+    if (!found.told.empty()) c.told.push_back(found.told);
+    std::string unused;
+    for (const auto& name : found.unused) unused += (unused.empty() ? "" : ", ") + name;
+    if (!unused.empty()) c.told.push_back("in the --syminfo file these names set nothing: " + unused);
+    c.profile_note = found.noted;
+    c.days_off_until = found.days_off_until;
 }
 std::uint64_t memory_bytes(std::string_view value,
                            const char* refusal = "expected a whole number of bytes for --memory-limit") {
@@ -390,6 +433,17 @@ Config args(int argc, char **argv) {
             c.secret_env = v;
         else if (a == "--chart-timezone")
             c.chart_timezone = v;
+        else if (a == "--market-profile") {
+            if (v.empty()) throw std::runtime_error("--market-profile requires a name");
+            c.market_profile = v;
+        }
+        else if (a == "--syminfo" && pineforge::runner::names_a_file(v)) {
+            if (!c.symbol_file.empty())
+                throw std::runtime_error("--syminfo takes one file: " + c.symbol_file + " or " + v);
+            if (v.find('/') == std::string::npos && !fs::exists(v))
+                throw std::runtime_error("--syminfo " + v + " is neither KEY=VALUE nor a file");
+            c.symbol_file = v;
+        }
         else if (a == "--syminfo") {
             c.syminfo.push_back(pair_arg(v));
             for (const auto& [field, option] : {std::pair<const char*, const char*>{"session", "--session"},
@@ -471,11 +525,13 @@ Config args(int argc, char **argv) {
     if (c.mode != "bars" && c.mode != "ticks")
         throw std::runtime_error("mode must be bars or ticks");
     if (!c.native_config.empty()) {
-        if (!c.inputs.empty() || !c.overrides.empty() || !c.syminfo.empty())
+        if (!c.inputs.empty() || !c.overrides.empty() || !c.syminfo.empty() || !c.symbol_file.empty())
             throw std::runtime_error("native-config refuses --input, --override and --syminfo");
+        if (!c.market_profile.empty()) throw std::runtime_error("native-config refuses --market-profile");
     } else {
         if (c.explicit_flags.count("--native-event-retention"))
             throw std::runtime_error("native-event-retention requires --native-config");
+        take_market_facts(c);
         if (c.symbol.empty() || c.script_tf.empty())
             throw std::runtime_error("symbol and script-tf are required");
         validate_script_tf(c.script_tf);
@@ -545,12 +601,12 @@ Config args(int argc, char **argv) {
         const auto status = fs::weakly_canonical(fs::absolute(c.status_file));
         for (const auto& protected_path : {c.ledger, c.ledger + "-wal", c.ledger + "-shm", c.ledger + ".lock",
                 c.ledger + ".state", c.strategy, c.warmup, c.feed == "-" ? std::string{} : c.feed, c.subscribe_path, c.routes_path,
-                c.native_config, c.trade_text_path})
+                c.native_config, c.symbol_file, c.trade_text_path})
             if (!protected_path.empty() && status == fs::weakly_canonical(fs::absolute(protected_path)))
                 throw std::runtime_error("status-file must not replace a ledger or input artifact");
     }
     for (const auto &src : {c.strategy, c.warmup, c.feed == "-" ? std::string{} : c.feed,
-                            c.subscribe_path, c.routes_path, c.native_config})
+                            c.subscribe_path, c.routes_path, c.native_config, c.symbol_file})
         if (!src.empty()) {
             auto path = fs::weakly_canonical(fs::absolute(src));
             for (const auto &suffix : {"", "-wal", "-shm", ".lock", ".state"})
@@ -562,7 +618,7 @@ Config args(int argc, char **argv) {
         const auto target = fs::weakly_canonical(fs::absolute(c.trade_text_path));
         for (const auto& protected_path : {c.ledger, c.ledger + "-wal", c.ledger + "-shm", c.ledger + ".lock",
                 c.ledger + ".state", c.strategy, c.warmup, c.feed == "-" ? std::string{} : c.feed, c.subscribe_path, c.routes_path,
-                c.native_config, c.status_file})
+                c.native_config, c.symbol_file, c.status_file})
             if (!protected_path.empty() && target == fs::weakly_canonical(fs::absolute(protected_path)))
                 throw std::runtime_error("trade-text must not replace a ledger or input artifact");
         if (fs::exists(fs::symlink_status(fs::absolute(c.trade_text_path))))
@@ -1023,7 +1079,11 @@ class Strategy {
                 state, key.c_str(), value);
         };
         for (const auto &[key, value] : c.syminfo) {
-            if (pineforge::detail::symbol_text(key).first) {
+            if (const auto kind = c.as_in_file.find(key); kind != c.as_in_file.end()) {
+                // As a backtest gives the strategy the same file, which takes no answer for these.
+                if (kind->second) set_number(key, parse_json(value).real());
+                else (void)set_string(state, key.c_str(), value.c_str());
+            } else if (pineforge::detail::symbol_text(key).first) {
                 if (set_string(state, key.c_str(), value.c_str()) != 0)
                     throw std::runtime_error("strategy rejected --syminfo " + key);
             } else if (key == "session_corrections") {
@@ -1038,7 +1098,8 @@ class Strategy {
                 if (add(state, pineforge::parse_session_date(value)))
                     throw std::runtime_error("session_holidays requires yyyymmdd");
             } else if (key == "currency_rates") {
-                const auto pairs = pineforge::runner::currency_pairs(parse_json(value));
+                // Out of a file they can be longer than a line of input.
+                const auto pairs = pineforge::runner::currency_pairs(JsonParser(value, true, value.size()).run());
                 auto set = symbol<decltype(&strategy_set_currency_rate_series)>(
                     "strategy_set_currency_rate_series");
                 for (const auto& pair : pairs)
@@ -2293,6 +2354,12 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     EngineWarnings engine_warnings;
     engine_warnings.say(strategy);
     saved.go_on(live, recorded);
+    if (!c.market_profile.empty()) {
+        ledger.note_market_profile(c.profile_note);
+        const auto end = pineforge::runner::days_off_end(c.market_profile, c.days_off_until,
+                                                         std::max(warmup_end, cursor.bar_timestamp));
+        if (!end.empty()) std::cerr << "pineforge-live: warning: " << end << '\n';
+    }
     if (memory) memory->forget_history(); // from here on no start begins again
     // A run that has ended can't go on, so its state is of no use.
     if (!ledger_final) saved.save_now(live, recorded, whole_report);
@@ -2697,6 +2764,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
 
 int run(int argc, char** argv) {
     auto c = args(argc, argv);
+    for (const auto& text : c.told) std::cerr << "pineforge-live: notice: " << text << '\n';
     if (c.counts_memory()) {
         pineforge::runner::steady_allocator();
         steady_threads();
@@ -2863,6 +2931,7 @@ int main(int argc, char **argv) {
             help();
             return 0;
         }
+        if (const auto code = pineforge::runner::print_market_profiles(argc, argv, "pineforge-live")) return *code;
         const std::string command = argv[1];
         if (command == "probe") return probe_command(argc, argv);
         if (command == "actions" || command == "status" || command == "redeliver" || command == "report")

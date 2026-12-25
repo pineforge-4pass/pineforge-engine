@@ -197,8 +197,8 @@ times in Unix milliseconds:
 ```
 
 For the batch runner and the Docker image it stands among the symbol's other facts,
-in the file that `--syminfo` or `PINEFORGE_SYMINFO` names. The live runner takes the
-list itself, `--syminfo currency_rates='[...]'`.
+in the file that `--syminfo` or `PINEFORGE_SYMINFO` names. The live runner reads the same
+file, or takes the list itself, `--syminfo currency_rates='[...]'`.
 
 If a pair was handed in the other way round only, the engine divides by its rate.
 On TradingView the two directions are two pairs, whose rates differ in the last
@@ -207,6 +207,50 @@ own name. The engine never works a rate out over a third currency, as TradingVie
 doesn't: without the pair the script stops with
 `currency_conversion_rate_unavailable`, or gets na where it passes
 `ignore_invalid_currency = true`.
+
+## The facts of a market {#market_facts}
+
+The engine doesn't guess a market's hours, price step or days off from the name of a
+symbol. You say them: in a JSON file, by choosing a market profile, or with both.
+
+`--syminfo FILE` names the file, in `pineforge-run`, in `pineforge-live` and in
+`docker/run_json.py`; for the container it is `PINEFORGE_SYMINFO`. One file means the
+same to all of them. [Its names](../../docker/README.md#instrument-metadata-pineforge_syminfo)
+stand in the guide of the container.
+
+A market profile is such a file that comes with PineForge. It holds the facts of one
+kind of market and says on which day they were checked and how far its days off reach.
+
+| You want to | Write |
+| --- | --- |
+| run with a profile | `--market-profile NAME`, in the three programs; `PINEFORGE_MARKET_PROFILE` for the container |
+| see which there are | `--list-market-profiles`, in `pineforge-run` and in `pineforge-live` |
+| see what one says | `--show-market-profile NAME`, in the same two |
+
+What the last one prints is a whole file for `--syminfo`: save it and change what you like. A
+profile can come without days off. The list of names says so, and so does the report.
+
+What you say yourself counts first, name by name. Then comes the profile, and last the
+engine's own value.
+
+- With `pineforge-live` a pair `--syminfo NAME=VALUE` counts before the file, on either
+  side of it. `--session`, `--timezone` and `--symbol` count before the file's `session`,
+  `timezone` and `tickerid`.
+- Your own list of days off, `session_holidays`, takes the place of the profile's list; the
+  two are not joined. The same goes for `session_corrections`. A date that you name in one of
+  the lists leaves the profile's other one, too.
+- Some names say one fact together. Your `mintick` also takes away the profile's
+  `pricescale`, `minmove` and `variable_tick_size`, and your `mincontract` its `qty_step`.
+- `null` says nothing.
+
+The report names the profile, its day and the sum of its file, the names that you have
+set over it, and whose days off counted (`applied_runtime.market_profile`).
+`pineforge-live` says the same in one line at its start and keeps the profile in its
+ledger. When a profile's days off end ahead of the last bar, both say so: behind their end
+each weekday counts as a trading day.
+
+A profile knows neither your symbol nor your feed. Say `tickerid`, `closing_prints` and the
+rates between currencies yourself.
 
 ## Configuration is per-handle
 
