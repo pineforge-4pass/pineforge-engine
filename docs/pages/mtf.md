@@ -509,7 +509,9 @@ morning. Give such a date hours of its own in `session_corrections`, with a long
 
 A live run takes no bar of its own in an ending, however long it is. Leave that bar out of the
 feed, and with `pineforge-live` out of the history file, too. If the day is to close at its price,
-join it to the last bar in front of the close and send the two as one.
+join it to the last bar in front of the close and send the two as one. If your own program hands
+the library the chart's own bars, the library still takes such a bar as one more chart bar, as
+before: leave it out.
 
 Windows joined by `U` share one grid, and the break between them counts. So a
 requested bar can open in the break and trade only behind it. With an extended
