@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import itertools
 import json
 import sys
 import tempfile
@@ -22,7 +23,6 @@ from test_verify_corpus_trail_profile import TRADE_COLUMNS
 from verify_corpus import (
     STRICT_ENTRY_DELTA,
     TradePair,
-    _apply_declared_tier_override,
     _print_verification,
     analyze_strategy,
     consolidate_fragments,
@@ -986,7 +986,22 @@ class FragmentedFifoEligibilityTests(unittest.TestCase):
         self.assertEqual(pnl_deltas, [0.0])
 
 
-class DeclaredTierOverrideTests(unittest.TestCase):
+class DeclaredGradeTests(unittest.TestCase):
+    """No word in a strategy's own inputs.json changes its grade.
+
+    Up to 2.0.2 two of them did: ``expected_tier`` and
+    ``validation_overrides.expect_tv_match`` turned a list that failed into
+    "anomaly" or "engine_only", and both counted as passed.
+    """
+
+    MARKS = (
+        ("anomaly", {"expected_tier": "anomaly"}),
+        ("expected-engine", {"expected_tier": "engine_only"}),
+        ("override-engine", {"validation_overrides": {"expect_tv_match": False}}),
+        ("both", {"expected_tier": "anomaly", "validation_overrides": {"expect_tv_match": False}}),
+        ("malformed", {"validation_overrides": "oops"}),
+    )
+
     CSV_HEADER = (
         "Trade #,Type,Date and time,Price,Position size (qty),Net P&L USD\n"
     )
@@ -1036,30 +1051,14 @@ class DeclaredTierOverrideTests(unittest.TestCase):
         (strategy / "engine_trades.csv").write_text(engine, encoding="utf-8")
         return strategy
 
-    def test_zero_alignment_honors_declared_tiers_and_precedence(self) -> None:
-        cases = (
-            ("ordinary", {}, "minimal"),
-            ("anomaly", {"expected_tier": "anomaly"}, "anomaly"),
-            ("expected-engine", {"expected_tier": "engine_only"}, "engine_only"),
-            (
-                "override-engine",
-                {"validation_overrides": {"expect_tv_match": False}},
-                "engine_only",
-            ),
-            (
-                "override-precedence",
-                {
-                    "expected_tier": "anomaly",
-                    "validation_overrides": {"expect_tv_match": False},
-                },
-                "engine_only",
-            ),
-        )
-        for name, meta, expected in cases:
+    def test_zero_alignment_is_minimal_whatever_the_inputs_declare(self) -> None:
+        for name, meta in (("ordinary", {}), *self.MARKS):
             with self.subTest(name=name):
                 result = analyze_strategy(self.strategy(name, meta))
                 self.assertTrue(result.no_aligned_trades)
-                self.assertEqual(result.label, expected)
+                # expectation corrected: anomaly, engine_only -> minimal,
+                # because a strategy's own inputs no longer excuse it.
+                self.assertEqual(result.label, "minimal")
                 self.assertEqual((result.tv_count, result.eng_count), (1, 1))
                 self.assertEqual(result.count_abs_delta, 2)
                 self.assertEqual(result.net_count_abs_delta, 0)
@@ -1073,136 +1072,78 @@ class DeclaredTierOverrideTests(unittest.TestCase):
                 output = StringIO()
                 with redirect_stdout(output):
                     _print_verification(result)
-                self.assertIn(f"-> {expected}", output.getvalue())
+                self.assertIn("-> minimal", output.getvalue())
                 self.assertRegex(
                     output.getvalue(),
                     r"Count delta:\s+200\.0000%\s+\(X; abs=2; net=0\)",
                 )
                 self.assertIn("abs=2; net=0", output.getvalue())
 
-    def test_both_empty_honors_declaration_precedence(self) -> None:
-        strategy = self.strategy(
-            "both-empty",
-            {
-                "expected_tier": "anomaly",
-                "validation_overrides": {"expect_tv_match": False},
-            },
-            tv_empty=True,
-            engine_empty=True,
-        )
-
-        result = analyze_strategy(strategy)
-
-        self.assertTrue(result.no_aligned_trades)
-        # expectation corrected: excellent -> engine_only, because explicit false overrides a declared anomaly without matches.
-        self.assertEqual(result.label, "engine_only")
-        self.assertEqual(result.count_abs_delta, 0)
-        self.assertEqual(result.count_delta, 0.0)
-        self.assertTrue(result.count_ok)
-
-    def test_single_sided_empty_results_honor_valid_declarations(self) -> None:
-        anomaly = analyze_strategy(self.strategy(
-            "tv-empty",
-            {"expected_tier": "anomaly"},
-            tv_empty=True,
-        ))
-        engine_only = analyze_strategy(self.strategy(
-            "engine-empty",
-            {"validation_overrides": {"expect_tv_match": False}},
-            engine_empty=True,
-        ))
-
-        self.assertEqual((anomaly.tv_raw_count, anomaly.eng_raw_count), (0, 1))
-        self.assertEqual(anomaly.label, "anomaly")
-        self.assertEqual(
-            (engine_only.tv_raw_count, engine_only.eng_raw_count), (1, 0)
-        )
-        self.assertEqual(engine_only.label, "engine_only")
-        for result in (anomaly, engine_only):
-            self.assertEqual(result.count_abs_delta, 1)
-            self.assertEqual(result.net_count_abs_delta, 1)
-            self.assertEqual(result.count_delta, 1.0)
-            self.assertFalse(result.count_ok)
-
-    def test_single_sided_empty_without_declaration_is_minimal(self) -> None:
-        for name, kwargs in (
-            ("tv-empty-plain", {"tv_empty": True}),
-            ("engine-empty-plain", {"engine_empty": True}),
-        ):
+    def test_both_empty_is_minimal_whatever_the_inputs_declare(self) -> None:
+        for name, meta in (("ordinary", {}), *self.MARKS):
             with self.subTest(name=name):
-                result = analyze_strategy(self.strategy(name, {}, **kwargs))
+                result = analyze_strategy(self.strategy(
+                    f"both-empty-{name}", meta, tv_empty=True, engine_empty=True))
+                self.assertTrue(result.no_aligned_trades)
+                # expectation corrected: engine_only -> minimal, as above.
+                self.assertEqual(result.label, "minimal")
+                self.assertEqual(result.count_abs_delta, 0)
+                self.assertEqual(result.count_delta, 0.0)
+                self.assertTrue(result.count_ok)
+
+    def test_single_sided_empty_is_minimal_whatever_the_inputs_declare(self) -> None:
+        for (name, meta), side in itertools.product(
+                (("plain", {}), *self.MARKS), ("tv_empty", "engine_empty")):
+            with self.subTest(name=name, side=side):
+                result = analyze_strategy(self.strategy(f"{side}-{name}", meta, **{side: True}))
                 self.assertTrue(result.no_aligned_trades)
                 self.assertEqual(result.label, "minimal")
                 self.assertEqual(result.count_abs_delta, 1)
                 self.assertEqual(result.net_count_abs_delta, 1)
                 self.assertFalse(result.count_ok)
 
-    def test_matched_excellent_preserves_malformed_override_failure(self) -> None:
-        strategy = self.strategy(
-            "matched-malformed",
-            {"validation_overrides": "oops"},
-            aligned=True,
+    def test_a_marked_strategy_falls_like_any_other(self) -> None:
+        # One trade, the same in both lists; then one price of ours is off, by
+        # a step or by far, and then ours has a trade more.
+        faults = (
+            ("equal", (), "excellent"),
+            ("a-step", ((",101,1,1\n", ",101.01,1,1\n"),), "strong"),
+            ("far", ((",101,1,1\n", ",151,1,1\n"),), None),
+            ("a-trade-more", ((",101,1,1\n", ",101,1,1\n2,Entry long,2025-01-01 00:00,100,1,0\n"
+                                              "2,Exit long,2025-01-01 01:00,101,1,1\n"),), None),
         )
+        for fault, changes, expected in faults:
+            plain = None
+            for name, meta in (("plain", {}), *self.MARKS):
+                with self.subTest(fault=fault, name=name):
+                    strategy = self.strategy(f"{fault}-{name}", meta, aligned=True)
+                    ours = strategy / "engine_trades.csv"
+                    text = ours.read_text(encoding="utf-8")
+                    for old, new in changes:
+                        self.assertEqual(text.count(old), 1)
+                        text = text.replace(old, new)
+                    ours.write_text(text, encoding="utf-8")
+                    result = analyze_strategy(strategy)
+                    seen = (result.label, result.every_trade_ok, result.every_trade.said())
+                    plain = plain or seen
+                    self.assertEqual(seen, plain)
+                    self.assertEqual(result.label == "excellent", fault == "equal")
+                    if expected:
+                        self.assertEqual(result.label, expected)
 
-        with self.assertRaisesRegex(AttributeError, "has no attribute 'get'"):
-            analyze_strategy(strategy)
-
-    def test_malformed_override_fails_on_empty_tapes(self) -> None:
-        # expectation corrected: excellent -> AttributeError, because all no-match grades apply the normal override rules.
-        empty_sides = (
-            ("both-empty-malformed", {"tv_empty": True, "engine_empty": True}),
-            ("tv-empty-malformed", {"tv_empty": True}),
-            ("engine-empty-malformed", {"engine_empty": True}),
-        )
-        for name, empty_side in empty_sides:
-            with self.subTest(name=name):
-                strategy = self.strategy(
-                    name,
-                    {"validation_overrides": "oops"},
-                    **empty_side,
-                )
-                with self.assertRaisesRegex(
-                    AttributeError, "has no attribute 'get'"
-                ):
-                    analyze_strategy(strategy)
-
-    def test_override_helper_preserves_normal_path_precedence(self) -> None:
-        both = {
-            "expected_tier": "anomaly",
-            "validation_overrides": {"expect_tv_match": False},
-        }
-        self.assertEqual(
-            _apply_declared_tier_override("weak", both), "engine_only"
-        )
-        self.assertEqual(
-            _apply_declared_tier_override("weak", {"expected_tier": "anomaly"}),
-            "anomaly",
-        )
-        self.assertEqual(
-            _apply_declared_tier_override("excellent", both), "excellent"
-        )
-
-    def test_single_strategy_cli_exit_matches_declared_zero_alignment(self) -> None:
-        cases = (
-            ("cli-minimal", {}, 1, "minimal"),
-            ("cli-anomaly", {"expected_tier": "anomaly"}, 0, "anomaly"),
-            (
-                "cli-engine-only",
-                {"validation_overrides": {"expect_tv_match": False}},
-                0,
-                "engine_only",
-            ),
-        )
-        for name, meta, expected_rc, expected_label in cases:
-            strategy = self.strategy(name, meta)
+    def test_single_strategy_cli_fails_whatever_the_inputs_declare(self) -> None:
+        for name, meta in (("minimal", {}), *self.MARKS):
+            strategy = self.strategy(f"cli-{name}", meta)
             output = StringIO()
             with self.subTest(name=name), patch.object(
                 sys, "argv", ["verify_corpus.py", str(strategy)]
             ), redirect_stdout(output):
                 rc = main()
 
-            self.assertEqual(rc, expected_rc)
-            self.assertIn(f"-> {expected_label}", output.getvalue())
+            # expectation corrected: 0 -> 1 for the marked ones: they pass no
+            # longer because their inputs say so.
+            self.assertEqual(rc, 1)
+            self.assertIn("-> minimal", output.getvalue())
             self.assertIn("abs=2; net=0", output.getvalue())
 
 

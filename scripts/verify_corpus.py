@@ -1313,26 +1313,6 @@ def _tv_trades_cut_end_ms(meta: dict) -> int | None:
     return end_ms
 
 
-def _apply_declared_tier_override(label: str, meta: dict) -> str:
-    """Apply documented-divergence metadata without masking a real TV match.
-
-    ``expected_tier`` owns explicit anomaly/engine-only declarations.  The
-    canonical ``validation_overrides.expect_tv_match=false`` spelling then
-    resolves to engine-only, matching the historical precedence when both are
-    present.  Metadata is evaluated before the excellent guards, preserving
-    the normal path's fail-closed behavior for malformed override objects.
-    """
-    expected_tier = str(meta.get("expected_tier", "")).strip().lower()
-    if expected_tier in {"anomaly", "engine_only"} and label != "excellent":
-        label = expected_tier
-
-    val_overrides = meta.get("validation_overrides") or {}
-    if (not bool(val_overrides.get("expect_tv_match", True))
-            and label != "excellent"):
-        label = "engine_only"
-    return label
-
-
 def tv_timezone_offset(meta: dict) -> int:
     tz_name = str(meta.get("tv_trades_csv_tz", "")).lower()
     return TV_TZ_BY_NAME.get(tz_name, TV_CSV_TZ_OFFSET_HOURS)
@@ -2319,11 +2299,10 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         count_abs_delta = tv_gate_n + eng_gate_n
         closed_tv = sum(not t.open_mark for t in tv_gate)
         count_ok = count_abs_delta == 0
-        label = _apply_declared_tier_override("minimal", meta)
         return with_history(VerificationResult(
             strategy_dir=strategy_dir,
             rel=rel,
-            label=label,
+            label="minimal",
             profile=resolve_profile(strategy_dir, meta),
             notes=str(meta.get("notes", "")).strip() or "no aligned trades",
             tv_path=tv_path,
@@ -2601,8 +2580,8 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
     #     two lists of one fill can lie as far apart as that;
     #   - the mechanistic exit-coupled PnL forgiveness (pnl_deltas loop above)
     #     stops double-counting a tolerated exit drift as a PnL failure;
-    #   - TV-side impossibilities go through the documented anomaly pipeline
-    #     (inputs.json expected_tier + ANOMALY.md proof), never hidden gates.
+    #   - no word in inputs.json excuses a strategy: its grade is made from the
+    #     two lists alone.
     # A failing gate therefore names a distinct bug class:
     #   count    -> missing/extra trades (signal logic, order lifecycle)
     #   entry    -> entry fill semantics
@@ -2684,11 +2663,6 @@ def analyze_strategy(strategy_dir: Path) -> VerificationResult:
         label = "weak"
     else:
         label = "minimal"
-
-    # Documented-divergence metadata is shared with the no-alignment path.
-    # Keeping the precedence in one helper prevents an early-return branch
-    # from silently turning declared engine-only/anomaly probes into Minimal.
-    label = _apply_declared_tier_override(label, meta)
 
     notes = ""
     if label != "excellent":
@@ -2910,9 +2884,7 @@ def main() -> int:
     if args.strategy_dir:
         label = verify_one(Path(args.strategy_dir).resolve(),
                            show_diffs=args.show_diffs)
-        # `anomaly` and `engine_only` are documented success outcomes
-        # (probe is meeting its declared expected_tier).
-        return 0 if label in {"excellent", "strong", "anomaly", "engine_only"} else 1
+        return 0 if label in {"excellent", "strong"} else 1
 
     if args.all or args.category:
         if args.category:
@@ -2928,6 +2900,8 @@ def main() -> int:
             )
             return 1
         n_total = 0
+        # No strategy gets "anomaly" or "engine_only" any more; the two stay in
+        # the line for the programs that read it.
         counts = {k: 0 for k in ("excellent", "strong", "moderate", "weak",
                                   "minimal", "anomaly", "engine_only", "missing")}
         n_fail: list[str] = []
@@ -2950,9 +2924,7 @@ def main() -> int:
                     print()
                 n_total += 1
                 counts[label] = counts.get(label, 0) + 1
-                # `anomaly` and `engine_only` are documented success outcomes
-                # (declared via inputs.json::expected_tier) — not failures.
-                if label not in {"excellent", "strong", "anomaly", "engine_only"}:
+                if label not in {"excellent", "strong"}:
                     n_fail.append(f"{cat}/{strat.name}")
         if n_total == 0:
             print(

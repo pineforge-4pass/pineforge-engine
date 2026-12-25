@@ -1372,10 +1372,14 @@ only, in nine trades out of ten: in 2.0.0 half a price step and what it is worth
 
 308 strategies of the open corpus are among the sweep's probes, too.
 
-One probe, `corpus/validation/anomaly-equity-mirror-strategy-equity-01`,
-declares `expected_tier: anomaly` in its `inputs.json`: it pins the 1× equity
-margin boundary, where TradingView's own admissions are not deterministic,
-and grades `anomaly` instead of failing the sweep.
+No probe is excused from its grade. One,
+`corpus/validation/anomaly-equity-mirror-strategy-equity-01`, still carries
+`expected_tier: anomaly` in its `inputs.json`; the verifier no longer reads that
+word. Our list of its trades is TradingView's, and it grades `excellent` like the
+others.
+
+`verify_corpus.py` ends with 0 when no strategy is below `strong`. A release asks for
+more: `scripts/check_corpus_parity.sh` fails as soon as one isn't `excellent`.
 
 The benchmark under [benchmarks/](../benchmarks/) grades PineForge, [PyneCore](https://github.com/PyneSys/pynecore)
 and vectorbt with the verifier's rubric; [PineTS](https://github.com/LuxAlgo/PineTS)
