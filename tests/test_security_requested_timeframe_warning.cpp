@@ -1826,8 +1826,9 @@ void days_that_only_the_list_opens_late() {
 // The bars begin on Monday, 1 January 2024, and the list of all trading days on that Thursday. Bars of several days
 // "count on with them from that day, and up to the first listed day they count with the usual hours"
 // (docs/pages/timeframes.md). So a day off in front of it that nobody told shifts them. The run says once where the two
-// begin, if its chart or a request has bars of several days, weeks or months. With a day off that is named in front of
-// the list it says nothing.
+// begin, if its chart or a request has bars of several days, weeks or months.
+// expectation corrected: with a day off that is named in front of the list the run says it, too. That day no longer
+// shifts anything, but the first week or month can come out wrong all the same (docs/pages/report-schema.md).
 void a_list_that_begins_behind_the_first_bar() {
     const struct {
         const char *name, *chart, *request;
@@ -1844,7 +1845,7 @@ void a_list_that_begins_behind_the_first_bar() {
         {"no request", "60", "", "", 3, false, false},
         {"a list from the first bar on", "60", "2D", "", 0, false, false},
         {"no list", "60", "2D", "", -1, false, false},
-        {"a day off that is named", "60", "2D", "", 3, true, false},
+        {"a day off that is named", "60", "2D", "", 3, true, true},
     };
     std::string wrong;
     for (const auto& row : rows)
@@ -1886,6 +1887,89 @@ void a_list_that_begins_behind_the_first_bar() {
             if (live) require(host.stream_end(), "the stream did not end: " + host.last_error());
         }
     require(wrong.empty(), "a list that begins behind the first bar is not told right:" + wrong);
+}
+
+// A file of weeks or months can be the chart, and the list can begin inside its first bar. The run says so where
+// something shows that the market traded ahead of the list: the exchange's days, or the stamps of the file, if it puts
+// every bar on a trading day. A file that stamps a day off anywhere tells nothing, and a list that begins with the
+// market's first day is whole. The year is 2024. 1 January, 15 January, 19 February and 27 May are days off here.
+void a_list_that_begins_inside_the_first_bar() {
+    enum class Stamped { first_day, monday, first_of_month };
+    enum class Days { none, of_the_data, of_years };
+    const struct {
+        const char *name, *chart;
+        Stamped stamped;     // where the file has its bars: at the opening of the first day, or on that date
+        Days days;           // the exchange's own: from the first bar on, or from the year before
+        int from;            // the list begins with this trading day, counted from 0
+        bool monday_trades;  // 1 January is a trading day after all
+        int named;           // the date of January that is told as a day off, if any
+        const char* told;    // where the prices begin and the list
+    } rows[] = {
+        {"weeks, the second day", "W", Stamped::first_day, Days::none, 1, true, 0, "2024-01-01 2024-01-02"},
+        {"weeks, the fourth day", "W", Stamped::first_day, Days::none, 3, true, 0, "2024-01-01 2024-01-04"},
+        {"weeks, a day off by name between", "W", Stamped::first_day, Days::none, 1, true, 2, "2024-01-01 2024-01-03"},
+        {"weeks behind a day off, the second day", "W", Stamped::first_day, Days::none, 1, false, 0,
+         "2024-01-02 2024-01-03"},
+        {"weeks behind a day off, the first day", "W", Stamped::first_day, Days::none, 0, false, 0, ""},
+        {"weeks stamped on Mondays, the first day", "W", Stamped::monday, Days::none, 0, false, 0, ""},
+        {"weeks stamped on Mondays, days, the first day", "W", Stamped::monday, Days::of_the_data, 0, false, 0, ""},
+        {"weeks stamped on Mondays, days, the second day", "W", Stamped::monday, Days::of_the_data, 1, false, 0,
+         "2024-01-02 2024-01-03"},
+        {"months, the second day", "M", Stamped::first_day, Days::none, 1, false, 0, "2024-01-02 2024-01-03"},
+        {"months, the first day", "M", Stamped::first_day, Days::none, 0, false, 0, ""},
+        {"months stamped on the 1st, the first day", "M", Stamped::first_of_month, Days::none, 0, false, 0, ""},
+        {"months stamped on the 1st, a day off by name", "M", Stamped::first_of_month, Days::none, 0, false, 1, ""},
+        {"months stamped on the 1st, days, the first day", "M", Stamped::first_of_month, Days::of_the_data, 0, false,
+         0, ""},
+        {"months stamped on the 1st, days of years, the first day", "M", Stamped::first_of_month, Days::of_years, 0,
+         false, 0, ""},
+        {"months stamped on the 1st, days, the second day", "M", Stamped::first_of_month, Days::of_the_data, 1, false,
+         0, "2024-01-02 2024-01-03"},
+        {"months stamped on the 1st, days of years, the second day", "M", Stamped::first_of_month, Days::of_years, 1,
+         false, 0, "2024-01-02 2024-01-03"},
+    };
+    std::string wrong;
+    for (const auto& row : rows) {
+        const bool weeks = *row.chart == 'W';
+        SecurityHost host({{0, weeks ? "M" : "3M"}});
+        set_hours(host, "stock", "0900-1500");
+        std::vector<Bar> bars, days;
+        std::vector<std::pair<std::int64_t, std::int64_t>> list;
+        int bar = -1, trading_day = 0;
+        for (int day = row.days == Days::of_years ? -364 : 0; day < 182; ++day) {  // to the end of June
+            const bool off = (day == 0 && !row.monday_trades) || day == 14 || day == 49 || day == 147
+                || day + 1 == row.named;
+            if ((day + 364) % 7 > 4 || off) continue;
+            const auto midnight = start_ms + day * 24 * hour_ms, opens = midnight + 9 * hour_ms;
+            const double price = 500 + day;
+            days.push_back({price, price, price, price, 1, opens});
+            if (day < 0) continue;
+            const auto civil = native_calendar::native_civil_date(midnight / (24 * hour_ms));
+            const int its = weeks ? day / 7 : civil.month;
+            if (its != bar) {
+                bar = its;
+                const auto stamp = row.stamped == Stamped::first_day ? opens
+                    : row.stamped == Stamped::monday ? start_ms + (day / 7 * 7) * 24 * hour_ms
+                                                     : midnight - (civil.day - 1) * 24 * hour_ms;
+                bars.push_back({price, price, price, price, 1, stamp});
+            }
+            bars.back().high = bars.back().close = price;
+            if (trading_day++ >= row.from) list.emplace_back(opens, midnight + 15 * hour_ms);
+        }
+        bool taken = host.set_symbol_calendar(list);
+        if (row.named) taken = taken && host.add_session_holiday(20240100 + row.named);
+        if (row.days != Days::none)
+            taken = taken && host.set_native_security_feed("D", days.data(), static_cast<int>(days.size()));
+        require(taken, "the trading days were refused");
+        run_success(host, bars, row.chart, row.chart);
+        std::string told;
+        for (const auto& note : warnings(host).elements)
+            if (note.at("code").text() == "listed_days_begin_late")
+                told += note.at("args").at("first_bar").text() + ' ' + note.at("args").at("first_day").text();
+        if (told != row.told)
+            wrong += std::string("\n  ") + row.name + ": expected '" + row.told + "', got '" + told + "'";
+    }
+    require(wrong.empty(), "a list that begins inside the first bar is not told right:" + wrong);
 }
 
 class UnboundQueryHost final : public NativeStrategyHost {
@@ -2016,6 +2100,7 @@ int main(int argc, char** argv) {
         {"a_date_beside_named_days", a_date_beside_named_days},
         {"days_that_only_the_list_opens_late", days_that_only_the_list_opens_late},
         {"a_list_that_begins_behind_the_first_bar", a_list_that_begins_behind_the_first_bar},
+        {"a_list_that_begins_inside_the_first_bar", a_list_that_begins_inside_the_first_bar},
         {"c_contract", c_contract},
     };
     int failures = 0;

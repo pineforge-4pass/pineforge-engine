@@ -156,11 +156,33 @@ def lists(runner, module, work):
     # expectation corrected: 9 -> 11, because the screen has the two warnings of the exchange's own bars as well
     # expectation corrected: 11 -> 12, because one more tells of another symbol's days that are stamped early
     # expectation corrected: 12 -> 13, because one more tells of a listed day off whose bars fill the usual hours
-    assert names[0] == names[1] and len(names[0]) == 13, names
+    # expectation corrected: 13 -> 14, because one more tells of a list of trading days that is too short in front
+    assert names[0] == names[1] and len(names[0]) == 14, names
+
+
+def short_list(runner, module, work):
+    """A chart of weeks with a list of all trading days that begins on its first Wednesday. A list that begins a year
+    before the bars is long enough, and the screen is silent."""
+    days = weekdays(10, 930)
+    before = [MONDAY + timedelta(days=day, hours=9, minutes=30) for day in range(-364, 0) if day % 7 < 5]
+
+    def listed(opens):
+        named = {"symbol_calendar_days": len(opens)}
+        for place, day in enumerate(opens):
+            named[f"symbol_calendar_open:{place}"] = milliseconds(day)
+            named[f"symbol_calendar_close:{place}"] = milliseconds(day.replace(hour=16, minute=0))
+        return {**SHARE, "syminfo_metadata": named}
+
+    said(both(runner, module, work, days, ("D", "W"), listed(days[2:])),
+         "listed_days_begin_late", "Begin the list a year before the first bar",
+         "first_bar: 2024-01-08, first_day: 2024-01-10")
+    for screen, report in both(runner, module, work, days, ("D", "W"), listed([*before, *days])):
+        assert "warning" not in screen and "listed_days" not in report, (screen, report[:2000])
 
 
 if __name__ == "__main__":
     case, program, library = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         {"close": close, "hours": hours, "counted": counted, "failed": failed, "lists": lists,
-         "daily_bars": daily_bars, "bar_ends": bar_ends}[case](program, library, Path(directory))
+         "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list}[case](
+             program, library, Path(directory))

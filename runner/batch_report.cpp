@@ -249,10 +249,10 @@ void say_day_warnings(const Value& warnings) {
         if ((code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
              && code != "bars_stamped_at_their_end" && code != "chart_bars_stamped_ahead"
              && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
-             && code != "exchange_bars_stamped_at_a_close" && code != "other_symbol_beside_daily_bars"
-             && code != "other_symbol_beside_unlisted_day" && code != "other_symbol_stamped_early"
-             && code != "other_symbol_stamped_late" && code != "weekday_without_bars_counted"
-             && code != "whole_session_on_day_off")
+             && code != "exchange_bars_stamped_at_a_close" && code != "listed_days_begin_late"
+             && code != "other_symbol_beside_daily_bars" && code != "other_symbol_beside_unlisted_day"
+             && code != "other_symbol_stamped_early" && code != "other_symbol_stamped_late"
+             && code != "weekday_without_bars_counted" && code != "whole_session_on_day_off")
             || args.get("hint").kind != Value::Kind::String) continue;
         string facts;
         for (std::size_t i = 0; i < args.items.size(); ++i) {

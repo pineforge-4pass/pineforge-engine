@@ -386,6 +386,11 @@ BAR_VIEW_READS = {
         'const auto size = other.bars.size;',
         'const auto* const shown = std::upper_bound(other.close_ms, other.close_ms + size, over);',
         'if (shown == other.close_ms + size || *shown > std::min(close, bar->last_traded_close_ms)) return;',
+        # As the run begins it hands first_date_ahead_of_list the shorter bars beside a chart of weeks or
+        # months: a second feed, or the exchange's days. That one reads their stamps alone, no price. The
+        # answer goes into a warning, and nothing is calculated from it.
+        'rows.bars) return rows;',
+        'const auto& days = feed.bars;',
         # As the run begins it warns if neither the stamps nor the prices of the first bars
         # tell where the exchange's bars end. It changes no bar, and no price reaches the script.
         '&& internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, tz, session)',
