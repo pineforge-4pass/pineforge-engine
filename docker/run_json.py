@@ -2756,12 +2756,60 @@ def _price_step_note(lib, named, bars, count):
     return None
 
 
-def _add_price_step_note(diagnostics, note):
-    """Behind list_limits and before annualization, where pineforge-run writes it."""
-    if note is None:
+def _ignored_names_note(args):
+    """The report's syminfo_metadata_ignored list, or None. A symbol's record can have an object with more
+    numbers, syminfo_metadata. What stands in it and sets nothing there, such as a list of days off, is
+    named, and the screen says it once for each symbol: else the run goes on without that setting, and
+    nobody knows. runner/batch_feeds.cpp has the same rule."""
+    def number(value):
+        try:
+            float(value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return True
+
+    records = []
+    with suppress(OSError, ValueError, RecursionError):  # the run has read both files before
+        if args.syminfo:
+            with open(args.syminfo) as f:
+                records.append(("", json.load(f)))
+        if args.symbol_feeds:
+            index = json.loads(Path(args.symbol_feeds).read_text(encoding="utf-8"))
+            records += [(symbol, entry.get("syminfo")) for symbol, entry in index["symbols"].items()]
+    every = []
+    for symbol, doc in records:
+        record = doc.get("syminfo", doc) if isinstance(doc, dict) else {}
+        table = record.get("syminfo_metadata") if isinstance(record, dict) else None
+        if not isinstance(table, dict):
+            continue
+        if symbol:  # texts are facts of another symbol, too, but not the fields that the record itself has to name
+            told = {key for key, _ in _other_fields(table, {key for key, _ in _SYMBOL_FACT_KEYS})}
+        else:  # these four count in the record itself alone
+            told = {key for key, value in table.items() if number(value)
+                    } - {"mintick", "pointvalue", "qty_step", "mincontract"}
+        # What the record itself names, too, stands where it belongs.
+        names = [key for key, value in table.items()
+                 if value is not None and value != "" and key not in told and not record.get(key)]
+        if not names:
+            continue
+        every += [f"{symbol} {key}" if symbol else key for key in names]
+        with suppress(OSError, ValueError):  # a closed screen does not end the run
+            sys.stderr.write("warning: inside syminfo_metadata" + (f" of {symbol}" if symbol else "")
+                             + f" these names set nothing: {', '.join(names)}. Write them beside it, in the "
+                               "symbol's record.\n")
+            sys.stderr.flush()
+    return every or None
+
+
+def _add_input_notes(diagnostics, ignored_names, price_step):
+    """Behind list_limits and before annualization, where pineforge-run writes them."""
+    if ignored_names is None and price_step is None:
         return
     annualization = diagnostics.pop("annualization", None)
-    diagnostics["price_step_not_given"] = note
+    if ignored_names is not None:
+        diagnostics["syminfo_metadata_ignored"] = ignored_names
+    if price_step is not None:
+        diagnostics["price_step_not_given"] = price_step
     if annualization is not None:
         diagnostics["annualization"] = annualization
 
@@ -4717,6 +4765,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
+        ignored_names = _ignored_names_note(args)
         price_step = _price_step_note(lib, price_step_named, chart["bars"], fed_count)
         window = swr.build_report_window(request, plan, applied=True, feed=feed,
                                          calendar=calendar)
@@ -4768,7 +4817,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             window_anchor=True, initial_capital=engine_initial_capital, **replay_options)
         if sink is None:
             _validate_report_result(out)
-        _add_price_step_note(out["diagnostics"], price_step)
+        _add_input_notes(out["diagnostics"], ignored_names, price_step)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
@@ -5329,6 +5378,7 @@ def _main(argv, binary_inputs) -> int:
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
+        ignored_names = _ignored_names_note(args)
         price_step = _price_step_note(lib, price_step_named, chart["bars"], n)
         applied_runtime = {
             "input_tf":           input_tf.decode() if input_tf else "",
@@ -5379,7 +5429,7 @@ def _main(argv, binary_inputs) -> int:
             metrics.add_annualization(out)
         if sink is None:
             _validate_report_result(out)
-        _add_price_step_note(out["diagnostics"], price_step)
+        _add_input_notes(out["diagnostics"], ignored_names, price_step)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)

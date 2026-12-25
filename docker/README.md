@@ -722,7 +722,10 @@ The image passes each convertible value to `strategy_set_syminfo_metadata`
 in object order, like ctypes. The example supplies a scalar FX rate, then
 declares an origin. The same transport works
 for fundamental fields and indexed calendar days. An omitted object adds no
-settings. Null and nonnumeric values are skipped; zero is a setting.
+settings, nor does a null in it; zero is a setting. A value that is no number sets nothing
+there either, such as a list of days off. Nor do `mintick`, `pointvalue`, `qty_step` and
+`mincontract`, which belong in the record itself. The screen (stderr) and
+`/diagnostics/syminfo_metadata_ignored` name them.
 A setting of an earlier version that is no longer one stops the run with
 `setting_rejected`, `reason` `removed`; the message says what to give instead.
 `pricescale` and `minmove` can stand here or in the record itself. A script reads them as

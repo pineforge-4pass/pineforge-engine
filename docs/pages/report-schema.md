@@ -420,6 +420,17 @@ It has an integer for each such end, with 0 for no end: `array_elements`,
 `matrix_elements` or `map_pairs`. `applied_runtime` has the same object, so it is
 also in `fingerprint.provenance.runtime`.
 
+`/diagnostics/syminfo_metadata_ignored` is an array of strings. It is present only when a
+symbol's record has names inside its `syminfo_metadata` that set nothing there, such as
+`session_holidays`. For the chart that object takes numbers alone, and not `mintick`, `pointvalue`,
+`qty_step` and `mincontract`: with a price step inside it the run counts in steps of 0.01 all the
+same. For another symbol it takes texts, too, but not the fields that the record itself has to name,
+such as `type`, `session` and `mintick`. In neither does it take a list or an object. Write these
+names beside `syminfo_metadata`: until then the run goes on without them. A name of another symbol
+has that symbol in front of it, such as `EXCHANGE:B session_holidays`. What the record itself names,
+too, isn't in the array, nor are `null` and an empty text, which leave a setting out. The screen
+(stderr) says the same once for each symbol. The array is not part of the fingerprint.
+
 `/diagnostics/price_step_not_given` is an object. It is present only when the
 file for the symbol names no price step (no `mintick`, no `variable_tick_size` and
 no `pricescale` with `minmove`) and one of the first 1,000 chart bars has a price that lies

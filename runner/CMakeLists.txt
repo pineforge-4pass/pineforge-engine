@@ -266,7 +266,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
         endif()
         if(TARGET own_feeds_strategy)
             foreach(case own_daily own_absent own_week own_missing_day own_shape own_dup own_record session_hours
-                    record_fields many_fields ticker_from_id refused_fact)
+                    record_fields many_fields ignored_names ticker_from_id refused_fact)
                 add_test(NAME test_batch_${case}
                     COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_own_feeds.py
                         ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:own_feeds_strategy>)

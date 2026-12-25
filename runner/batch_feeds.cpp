@@ -138,13 +138,18 @@ void other_fields(const Value& record, const vector<string>& checked, Emit emit)
 
 // Catalog field spelling for the canonical instrument identity.
 constexpr char canonical_key[] = "tick" "erid";
+// The texts and numbers of another symbol's record that have a rule of their own there.
+const vector<string>& checked_facts() {
+    static const vector<string> names{canonical_key, "type", "timezone", "country", "session", "currency",
+                                      "regular_hours", "extended_hours", "pro_name", "mintick",
+                                      "pointvalue"};
+    return names;
+}
 Value facts(const Value& doc) {
     auto out = object();
     if (doc.null()) return out;
     const auto& info = unwrap(doc);
-    const vector<string> checked{canonical_key, "type", "timezone", "country", "session", "currency",
-                                 "regular_hours", "extended_hours", "pro_name", "mintick",
-                                 "pointvalue"};
+    const auto& checked = checked_facts();
     for (const auto& key : checked) {
         const auto& v = info.get(key);
         if (v.null() || (v.kind == Value::Kind::String && v.value.empty())) continue;
@@ -727,6 +732,47 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         if (origin.integer() > start) applied["series_origin_warning"] = "origin_after_first_bar";
     }
     return applied;
+}
+
+// A symbol's record can have an object with more numbers, syminfo_metadata. What stands in it and sets nothing there,
+// such as a list of days off, is named on the screen and in the report: else the run goes on without that setting, and
+// nobody knows. docker/run_json.py has the same rule.
+void note_ignored_names(Inputs& in) {
+    auto all = array();
+    const auto look = [&](const Value& info, const string& symbol) {
+        const auto& table = info.get("syminfo_metadata");
+        // Texts are facts of another symbol, too, but not the fields that the record itself has to name.
+        std::set<string> facts;
+        if (!symbol.empty())
+            other_fields(table, checked_facts(), [&](const string& key, const Value&) { facts.insert(key); });
+        const auto sets = [&](const string& key, const Value& v) {
+            if (!symbol.empty()) return facts.count(key) != 0;
+            // These four count in the record itself alone.
+            if (key == "mintick" || key == "pointvalue" || key == "qty_step" || key == "mincontract") return false;
+            try { return as_number(v), true; }
+            catch (const std::runtime_error&) { return false; }
+        };
+        string names;
+        for (std::size_t i = 0; i < table.keys.size(); ++i) {
+            const auto& key = table.keys[i];
+            const auto& v = table.items[i];
+            // What the record itself names, too, stands where it belongs.
+            if (v.null() || (v.kind == Value::Kind::String && v.value.empty()) || sets(key, v)
+                || present(info.get(key))) continue;
+            names += (names.empty() ? "" : ", ") + key;
+            all.items.push_back(symbol.empty() ? key : symbol + " " + key);
+        }
+        if (names.empty()) return;
+        try {
+            write_all(2, "warning: inside syminfo_metadata" + (symbol.empty() ? symbol : " of " + symbol)
+                         + " these names set nothing: " + names + ". Write them beside it, in the symbol's record.\n");
+        } catch (const std::runtime_error&) {} // a closed screen does not end the run
+    };
+    if (!in.info.null()) look(in.info, {});
+    const auto& symbols = in.index.get("symbols");
+    for (std::size_t i = 0; i < symbols.keys.size(); ++i)
+        if (const auto& info = symbols.items[i].get("syminfo"); !info.null()) look(unwrap(info), symbols.keys[i]);
+    if (!all.items.empty()) in.ignored_names = std::move(all);
 }
 
 // Without a step from the symbol file the engine counts in steps of 0.01 (SymInfo::mintick). When

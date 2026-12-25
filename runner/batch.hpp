@@ -253,7 +253,8 @@ struct Inputs {
     Bars aux_security_finer;
     vector<Recorded> recorded;
     Bars magnifier_chart;
-    Value price_step; // for the report: what note_price_step has said, else null
+    // For the report: what note_ignored_names and note_price_step have said, else null.
+    Value ignored_names, price_step;
     std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
     std::size_t rows_of(const string& path) const {
         const auto at = csv_rows.find(path);
@@ -295,6 +296,7 @@ struct MarketDays {
 };
 MarketDays market_days(const Value& info);
 Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
+void note_ignored_names(Inputs&);
 void note_price_step(const Library&, Inputs&);
 
 // Disk-backed columns allow validation, replay joins and native cleanup before

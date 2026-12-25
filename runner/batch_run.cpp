@@ -775,6 +775,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         run.capture.check_totals(run.report);
         check(!phases.enabled || phases.entered == 3, "missing result assembly boundary");
         if (o.selected) window.verify(run);
+        note_ignored_names(inputs);
         note_price_step(run.lib, inputs);
         Report result = assemble(o,inputs,run,elapsed,samples,phases);
         if (!o.trade_text.empty()) write_trade_text(o,run);

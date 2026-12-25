@@ -152,6 +152,29 @@ def run(case, runner, module, work):
         info.write_text(json.dumps(given))
         runtime = json.loads(invoke([*command, "--syminfo", info], limit=limit))["applied_runtime"]
         assert runtime["syminfo"] == given, f"{len(runtime['syminfo'])} of {len(given)} fields, or another value"
+    elif case == "ignored_names":
+        # syminfo_metadata takes numbers, and for another symbol texts, too. Both programs name what sets nothing there.
+        own = {"mintick": 0.25, "pointvalue": 20, "session_holidays": [20250113], "type": "stock"}
+        told = {"qty_step": 0.5, **own, "shareholders": 7, "sector": "Paper", "delisted": True, "root": None,
+                "industry": ""}
+        info = work / "syminfo.json"
+        for record, other, names, others in (
+                ({"syminfo_metadata": told}, {"syminfo_metadata": told},
+                 ["qty_step", *own, "sector"], [*own, "delisted"]),
+                ({"qty_step": 0.5, **own, "syminfo_metadata": {"qty_step": 0.25, **own, "shareholders": 7}},
+                 {**own, "syminfo_metadata": {**own, "shareholders": 7}}, [], [])):
+            info.write_text(json.dumps(record))
+            index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": other}}}))
+            lines = [f"warning: inside syminfo_metadata{of} these names set nothing: {', '.join(ignored)}. "
+                     "Write them beside it, in the symbol's record."
+                     for of, ignored in (("", names), (" of SYN:OTHER", others)) if ignored]
+            for host in ([runner], [sys.executable, "-B", DOCKER / "run_json.py"]):
+                result = subprocess.run([*host, *indexed[1:], "--syminfo", info], capture_output=True)
+                assert result.returncode == 0, (host, result)
+                said = [line for line in result.stderr.decode().splitlines() if "syminfo_metadata" in line]
+                assert said == lines, (host, said)
+                named = json.loads(result.stdout)["diagnostics"].get("syminfo_metadata_ignored", [])
+                assert named == names + [f"SYN:OTHER {name}" for name in others], (host, named)
     elif case == "ticker_from_id":
         # A record without a ticker names it in its tickerid.
         settings = '={"session":"extended","symbol":"SYN:LANTERN"}'

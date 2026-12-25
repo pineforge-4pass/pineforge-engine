@@ -269,15 +269,17 @@ void say_day_warnings(const Value& warnings) {
         } catch (const std::runtime_error&) {} // a closed screen does not end the run
     }
 }
-Value diagnostics(const Options& o, const Bars& chart, const Run& run, const Rows& rows, const Value& samples,
-                  const string& directory, const Value& price_step) {
+Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const Rows& rows, const Value& samples,
+                  const string& directory) {
+    const auto& chart = inputs.chart;
     const auto& r = run.report;
     auto d = object({{"input_bars_processed",r.input_bars_processed},
         {"script_bars_processed",r.script_bars_processed},{"magnifier_sub_bars_total",r.magnifier_sub_bars_total},
         {"magnifier_sample_ticks_total",r.magnifier_sample_ticks_total},
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
     if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
-    if (!price_step.null()) d["price_step_not_given"] = price_step;
+    if (!inputs.ignored_names.null()) d["syminfo_metadata_ignored"] = inputs.ignored_names;
+    if (!inputs.price_step.null()) d["price_step_not_given"] = inputs.price_step;
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};
@@ -582,7 +584,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
         {"applied_overrides",o.overrides},{"applied_runtime",applied}});
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
-    doc["diagnostics"] = diagnostics(o,inputs.chart,run,rows,samples,directory,inputs.price_step);
+    doc["diagnostics"] = diagnostics(o,inputs,run,rows,samples,directory);
     if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);
