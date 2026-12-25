@@ -228,7 +228,7 @@ references; L15a must maintain these anchors and mechanically pin every current
 | Feed validation: bar values/order, close length/bounds, column length; configure and consumer entry points | `feed.bars` `src/native_run_spec.cpp:238-269`; `instrument_feed_shapes` `src/native_run_spec.cpp:713`; `validate_native_instrument_feeds` `src/native_run_spec.cpp:1247-1256`; configure: `normalize_native_run_spec` `src/native_execution_consumer.cpp:5935`; subscription declaration: `validate_subscription_views` `src/native_execution_consumer.cpp:13902-13904`; auxiliary feed declaration: `validate_subscription_views` `src/native_execution_consumer.cpp:13928-13930` | 361-363 |
 | Adapter projection validation: use the context normalizer; host stages after lending and before projection, using a context built from its store | `normalize_projected_spec` `src/source/pine_adapter.cpp:797` | 361-363; V1/V2 change 5 |
 | Instrument-feed digest and cached/uncached continuation folds | `digest_instrument_feed_views` `src/native_run_spec.cpp:1177-1223`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:1752-1756` and `:1825`; `native_instrument_feeds_digest` `src/native_execution_consumer.cpp:5969-5970`; `native_run_spec_digest` `src/native_execution_consumer.cpp:21004-21009` and `:21015-21028` | 364-365 |
-| Staged feed counts in host state and its hash | `installed_symbol_feed` `src/source/pine_strategy_host.cpp:426-434`; `staged_.instrument_feeds` `src/source/pine_state_hash.cpp:219-226` | 366-367 |
+| Staged feed counts in host state and its hash | `installed_symbol_feed` `src/source/pine_strategy_host.cpp:429-437`; `staged_.instrument_feeds` `src/source/pine_state_hash.cpp:219-226` | 366-367 |
 | Refresh of symbol-data digest and host hash fold | `refresh_symbol_data_digest` `src/source/pine_security_eval.cpp:6973-6975`; `symbol_data_digest_` `src/source/pine_state_hash.cpp:811-817` | 367-368 |
 | Restore/store upkeep and column-setter length check | `restored` `src/source/pine_security_eval.cpp:5058-5078`; `data.bars` `src/source/pine_security_eval.cpp:6664-6671` | 369-370 |
 | Lower-path preflight/validation | `NativeExecutionConsumer::preflight_intrabar_path` `src/native_execution_consumer.hpp:2285` | 371,1221-1222 |
@@ -319,7 +319,7 @@ or, without an array in summary or streamed mode, visits the marks directly
 (`visit_marks` at `src/native_execution_consumer.cpp:20692`). The terminal
 quote dates the last equity point. The host adds the chart's net open
 profit to the closed trade total (`closed_equity` at
-`src/source/pine_strategy_host.cpp:5592-5593`).
+`src/source/pine_strategy_host.cpp:5597-5598`).
 
 Sealing keeps the earliest `first_entry_time` (`src/native_execution_consumer.cpp:20641-20642`).
 Selected capture checks `first_entry_time` against the window start

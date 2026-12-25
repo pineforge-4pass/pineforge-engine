@@ -152,7 +152,9 @@ are stamped at midnight, by the clock of any place, or at their closes: the run'
 show the holiday's session, and the exchange's bar opens at its first price. With another price,
 as in a file from another source, the bar opens at the usual time, and the one before lasts up to
 there. A week and a month count the holiday by its own date then, so neither ends ahead of the
-last bar in front of it. With lookahead each of them shows from its first day on file on, or from
+last bar in front of it. But the exchange's own weekly or monthly bar that opens with that evening
+is the next one, since no two of them share a week or a month, also ahead of days off that didn't
+trade. With lookahead each of them shows from its first day on file on, or from
 its own stamp if the file cuts it there. If you have named the day off, its trading belongs to the
 next trading date. But a file can leave that trading out: the next bar opens at the first price of
 its own session, and none closes with the day off. With lookahead a chart within the day shows such

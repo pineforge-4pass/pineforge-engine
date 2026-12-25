@@ -1553,6 +1553,15 @@ struct KeptDay {
     int64_t date = 0;                 // in days since the epoch
     int64_t asked = 0;                // the instant whose date was asked for last
 };
+// What a run has found out about its hours once, for a question that nearly every bar asks: whether it is the
+// print at the close of the day before it (TradingCalendarScope::within_ended_day).
+struct DaysMeet {
+    // Each day opens at the close of the one before, as in 1700-1700. On all other hours no bar is that print.
+    bool meet = false;
+    // The trading day that was asked for last. None of its bars is that print. Where the run lists dates it begins
+    // with the bar that asked and ends where one of them can change the answer.
+    KeptAnswers::Stretch inside{};
+};
 // What the bars tell about openings that the hours leave open. Each row is a
 // trading date and the start of its first window with bars, in order of dates.
 struct EarlyOpenings {
@@ -1643,13 +1652,14 @@ public:
     // `stands_for` each one stands for its stamp, and without `row_before` none counts in the evening
     // alone (holds_evening). `of_days` is a chart whose bars take a day or longer (evening_until).
     // `weeks` are the days by which weeks and months go beside `daily`, if these are others
-    // (NativeSecurityFeed::days_of_weeks).
+    // (NativeSecurityFeed::days_of_weeks). `days_meet` is what the run knows of the symbol's hours; without it
+    // they are looked up for each question.
     TradingCalendarScope(const NativeDayPartition* daily, const TradingSessions* days,
                          const SymInfo* symbol, const EarlyOpenings* openings = nullptr,
                          const EarlyOpenings* keeper = nullptr, AskPrint print_at = nullptr,
                          const void* run = nullptr, AskInstant stands_for = nullptr,
                          AskRow row_before = nullptr, bool of_days = false,
-                         const NativeDayPartition* weeks = nullptr);
+                         const NativeDayPartition* weeks = nullptr, DaysMeet* days_meet = nullptr);
     ~TradingCalendarScope();
     TradingCalendarScope(const TradingCalendarScope&) = delete;
     TradingCalendarScope& operator=(const TradingCalendarScope&) = delete;
@@ -2089,6 +2099,7 @@ private:
     AskInstant stands_for_;
     AskRow row_before_;
     const bool of_days_;
+    DaysMeet* days_meet_;
     std::optional<SessionPeriod> input_day_;
     bool every_bar_ = false, named_days_ = false;
 };

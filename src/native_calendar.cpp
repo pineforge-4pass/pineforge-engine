@@ -559,11 +559,12 @@ struct ListedDates {
     static ListedDay day(const SessionCalendar& calendar, int64_t date) {
         const auto& hours = calendar.on_day(date);
         auto open_date = date;
-        if (extends_past_midnight(hours)) {
+        if (names_an_earlier_day(hours)) {
+            open_date += hours.windows().front().start_day_offset();
+        } else if (extends_past_midnight(hours)) {
             // Joined by U without named days, a night opens on the civil date before.
             const auto prior = masks_window_opens(hours) ? before(calendar, date) : std::nullopt;
-            open_date = prior ? *prior
-                : date + std::min(-1, hours.windows().front().start_day_offset());
+            open_date = prior ? *prior : date - 1;
         }
         ListedDay result{&hours, date, open_date * 1440 + hours.origin_minutes(), 0};
         result.closes = hours.all_day() ? (date + 1) * 1440 : result.opens;
@@ -1424,8 +1425,9 @@ std::optional<PeriodCore> fixed_day_core(const SessionCalendar& cal, const Sessi
         const auto days = listed ? floor_div(now - base, 1440) : 0;
         base += days * 1440;
         const int minute = static_cast<int>(now - base);
+        const bool by_day = day.own || (cal.dated() && names_an_earlier_day(active));
         const auto group = session_grid_policy::grid_at(active, minute, bucket,
-                                                        day.own ? static_cast<int>(days) : -1);
+                                                        by_day ? static_cast<int>(days) : -1);
         const auto wall = [&](int offset) {
             return resolve_civil_minutes(active.timezone(), base + offset);
         };

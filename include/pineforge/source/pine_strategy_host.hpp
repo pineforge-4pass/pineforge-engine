@@ -3293,6 +3293,8 @@ protected:
         std::optional<bool> shut_at_night;
         // Where no early close is passed: around the row of the history that asked last (passed_early_close).
         internal::KeptAnswers::Stretch no_early_close;
+        // What the run has read out of its hours when it began, for the scopes that it installs.
+        std::optional<internal::DaysMeet> days_meet;
         // The first date with bars in the hours that these don't name, as yyyymmdd.
         std::int32_t unnamed_day = 0;
         // Its bars lie in a bar of days that opened with trading on a day off, so they count for the next day.

@@ -4078,7 +4078,7 @@ These are existing refusals, not implied future features:
   `Canonical` labels
 - Source `calc_on_order_fills` enabled (the runner refuses it, declared or as an
   override, and the Pine host refuses a stream begin with it,
-  `pine_strategy_host.cpp:615-619`). This is a
+  `pine_strategy_host.cpp:618-622`). This is a
   **source-route** refusal, not a limit on the native hooks: `on_native_tick`
   and `on_native_applied` are delivered on a stream, and a native host's own
   `NativeRunSpec::calculation` is accepted there, where `EachPoint`

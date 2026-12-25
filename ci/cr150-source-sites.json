@@ -19256,7 +19256,7 @@
    "symbol": "behind",
    "scope": [
     "namespace pineforge #1",
-    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , const std :: string & tz , const std :: string & session ) #1"
+    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , bool whole_days , const SymInfo & symbol ) #1"
    ],
    "cls": "decl",
    "spelling": "std :: vector < std :: size_t >",
@@ -19267,7 +19267,7 @@
    "symbol": "behind",
    "scope": [
     "namespace pineforge #1",
-    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , const std :: string & tz , const std :: string & session ) #1",
+    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , bool whole_days , const SymInfo & symbol ) #1",
     "+ + i ) #1"
    ],
    "cls": "grow",
@@ -19276,10 +19276,21 @@
   },
   {
    "file": "src/engine_aux_security.cpp",
+   "symbol": "next_one",
+   "scope": [
+    "namespace pineforge #1",
+    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , bool whole_days , const SymInfo & symbol ) #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: vector < std :: optional < int64_t > >",
+   "ordinal": 1
+  },
+  {
+   "file": "src/engine_aux_security.cpp",
    "symbol": "periods",
    "scope": [
     "namespace pineforge #1",
-    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , const std :: string & tz , const std :: string & session ) #1"
+    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , bool whole_days , const SymInfo & symbol ) #1"
    ],
    "cls": "decl",
    "spelling": "Values",
@@ -19290,7 +19301,7 @@
    "symbol": "periods",
    "scope": [
     "namespace pineforge #1",
-    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , const std :: string & tz , const std :: string & session ) #1",
+    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , bool whole_days , const SymInfo & symbol ) #1",
     "const auto add = [ & ] ( std :: size_t i ) #1"
    ],
    "cls": "grow",
@@ -19302,7 +19313,7 @@
    "symbol": "make_shared",
    "scope": [
     "namespace pineforge #1",
-    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , const std :: string & tz , const std :: string & session ) #1"
+    "static std :: shared_ptr < const SessionDates > periods_beside_nights_alone ( std :: vector < Bar > & opened , const std :: vector < Bar > & bars , CalendarPeriod unit , const Bar * rows , std :: size_t count , const std :: string & timeframe , bool whole_days , const SymInfo & symbol ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_shared",
@@ -45920,18 +45931,6 @@
   },
   {
    "file": "src/session_time.cpp",
-   "symbol": "shown",
-   "scope": [
-    "namespace pineforge #1",
-    "std :: shared_ptr < const SessionDates > internal :: periods_on_file ( const std :: vector < Bar > & bars , CalendarPeriod unit , const FinerBars & rows , std :: vector < int64_t > & behind , const SessionDates & listed , const SymInfo & symbol ) #1",
-    "const auto trades_until = [ & ] ( int64_t opens , int64_t until ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "shown = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/session_time.cpp",
    "symbol": "periods",
    "scope": [
     "namespace pineforge #1",
@@ -45964,6 +45963,45 @@
    "cls": "assign",
    "spelling": "until = . . .",
    "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "shown",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: shared_ptr < const SessionDates > internal :: periods_on_file ( const std :: vector < Bar > & bars , CalendarPeriod unit , const FinerBars & rows , std :: vector < int64_t > & behind , const SessionDates & listed , const SymInfo & symbol ) #1",
+    "const auto add = [ & ] ( int64_t opens , int64_t until ) #1",
+    "else if ( row ! = rows . bars && row [ - 1 ] . timestamp > = opens ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "shown = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "until",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: shared_ptr < const SessionDates > internal :: periods_on_file ( const std :: vector < Bar > & bars , CalendarPeriod unit , const FinerBars & rows , std :: vector < int64_t > & behind , const SessionDates & listed , const SymInfo & symbol ) #1",
+    "const auto add = [ & ] ( int64_t opens , int64_t until ) #1",
+    "else if ( row ! = rows . bars && row [ - 1 ] . timestamp > = opens ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "until = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "until",
+   "scope": [
+    "namespace pineforge #1",
+    "std :: shared_ptr < const SessionDates > internal :: periods_on_file ( const std :: vector < Bar > & bars , CalendarPeriod unit , const FinerBars & rows , std :: vector < int64_t > & behind , const SessionDates & listed , const SymInfo & symbol ) #1",
+    "const auto add = [ & ] ( int64_t opens , int64_t until ) #1",
+    "else if ( row ! = rows . bars && row [ - 1 ] . timestamp > = opens ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "until = . . .",
+   "ordinal": 2
   },
   {
    "file": "src/session_time.cpp",
@@ -47587,7 +47625,7 @@
    "scope": [
     "namespace pineforge #1",
     "static DayPart day_part ( int64_t ms , const std :: string & tz , const std :: string & session , std :: optional < SessionPeriod > & part ) #1",
-    "if ( filed && ( ! filed -> carried || filed -> held . value_or ( false ) ) ) #1",
+    "if ( told || ( entry && native_calendar :: names_an_earlier_day ( * entry -> hours ) ) ) #1",
     "for ( const auto & w : hours . windows ( ) ) #1"
    ],
    "cls": "assign",
@@ -47973,6 +48011,40 @@
    ],
    "cls": "assign",
    "spelling": "dated = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "until",
+   "scope": [
+    "namespace pineforge #1",
+    "int64_t internal :: TradingCalendarScope :: within_ended_day ( int64_t ms , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "until = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "until",
+   "scope": [
+    "namespace pineforge #1",
+    "int64_t internal :: TradingCalendarScope :: within_ended_day ( int64_t ms , const std :: string & tz , const std :: string & session ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "until = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "src/session_time.cpp",
+   "symbol": "until",
+   "scope": [
+    "namespace pineforge #1",
+    "int64_t internal :: TradingCalendarScope :: within_ended_day ( int64_t ms , const std :: string & tz , const std :: string & session ) #1",
+    "all && ! all -> empty ( ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "until = . . .",
    "ordinal": 1
   },
   {
@@ -58476,6 +58548,18 @@
    ],
    "cls": "alloc",
    "spelling": "make_unique",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "days_meet",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineStrategyHost :: on_native_run_begin ( ) #1",
+    "try #1"
+   ],
+   "cls": "grow",
+   "spelling": "days_meet . emplace ( . . . )",
    "ordinal": 1
   },
   {
