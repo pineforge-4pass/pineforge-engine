@@ -11,4 +11,10 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_B
     add_test(NAME test_market_profiles_names
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_market_profiles.py names
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:symbol_facts_strategy>)
+    add_test(NAME test_symbol_facts_every_reader_same
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_symbol_facts_every_reader.py same
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:symbol_facts_strategy>)
+    add_test(NAME test_symbol_facts_every_reader_refused
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_symbol_facts_every_reader.py refused
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:symbol_facts_strategy>)
 endif()
