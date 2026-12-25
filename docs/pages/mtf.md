@@ -492,20 +492,13 @@ own for it, so push the day's last bar with the closing price in it.
 In some markets an auction gives the last price some minutes behind the close. With plain
 hours, such as `0930-1200,1300-1600`, a bar of 16:08 is in no day. Each day then closes at the
 price before the auction, and a chart of days, weeks or months that the run joins says how many
-bars it left out (`bars_outside_named_hours`). Write such hours with their endings, as recorded
-on TradingView:
+bars it left out (`bars_outside_named_hours`). Give the window an ending that holds such a bar:
+`0930-1200,1300-1600E1300-1611` counts a bar up to 16:10 to an afternoon that closes at 16:00. Look
+in your own file how late these bars come, and write the ending so that the latest of them lies
+inside.
 
-| Market | `session` |
-| --- | --- |
-| Shares in Hong Kong | `0930-1200A0900E0920-1206U1300-1600E1300-1611` |
-| Shares in mainland China | `0930-1130E0925-1131S1300-1500E1300-1501` |
-| Shares in Japan | `0900-1130E0900-1137U1230-1531` |
-| Index futures in Taiwan, the day session | `0845-1345E0845-1346` |
-
-In Japan the afternoon ends with a bar of its own at 15:30, so its window lasts to 15:31. On a
-half day in Hong Kong the closing auction ends at 12:08 to 12:10, behind the ending of the
-morning. Give such a date hours of its own in `session_corrections`, with a longer one:
-`0930-1200A0900E0920-1211`.
+A date with other hours, such as a half day, can have its auction at another time. Give such a
+date hours of its own in `session_corrections`, with an ending that holds it.
 
 A live run takes no bar of its own in an ending, however long it is. Leave that bar out of the
 feed, and with `pineforge-live` out of the history file, too. If the day is to close at its price,
