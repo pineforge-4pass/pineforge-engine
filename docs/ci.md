@@ -960,6 +960,13 @@ maximum is the only bound.
 The summary records discovered and selected row counts, executed rows,
 skipped or not-run rows, and stage timings, including when a test fails.
 
+A test keeps to the same rule. A step that has to end before a deadline gets
+at least five times the time that it needs on a quiet machine. With less, a
+machine that is busy with other work can turn the row red without a fault.
+Two runs whose times are compared go beside each other on one processor, and
+the row compares their processor time (`tests/kept_pages.py`,
+`beside_each_other`).
+
 Every trusted post and PR proof job is a cold proof by construction. Manual
 runs select the full main-equivalent row set; there is no cache warm-up
 exception. A cold proof must inspect each profile's verdict and retained
