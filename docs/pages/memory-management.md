@@ -46,9 +46,10 @@ machine. [One table](#memory_limits) has every limit.
 Docker. [Two things are different there](#memory_mac_windows).
 
 **How small can the limit be?** As small as `minimum_bytes` of the plan: the program, its
-bars and 12 MiB to work in. But that costs time: a long run can take a hundred times as long
-there. So keep it for emergencies. With the limit that `auto` sets a run takes hardly longer
-than without one.
+bars and 12 MiB to work in. Most backtests take hardly longer there. But one with
+thousands of waiting orders, or with many series that it reads far back, can take
+[ten times as long](#memory_process) and more. With the limit that `auto` sets these take
+hardly longer either. So take `auto` where there is room for it.
 
 ## Know the memory of a run before it starts {#memory_plan}
 
@@ -127,7 +128,7 @@ bytes.
 | `report` | What it takes to write the report |
 | `spare` | 2 MiB and a fiftieth of the parts above, for the allocator, and what it takes to begin with whole MiB |
 | `stores` | What the [engine's stores](#memory_total) get under the limit. Without a limit: what they would get under `total_bytes` |
-| `minimum_bytes` | The smallest limit that this run accepts: `program`, `bars`, `arena`, `outputs` and 12 MiB to work in. `run_json.py` adds `reading` and `report`, which Python keeps itself. It is possible, but [slow](#memory_process) |
+| `minimum_bytes` | The smallest limit that this run accepts: `program`, `bars`, `arena`, `outputs` and 12 MiB to work in. `run_json.py` adds `reading` and `report`, which Python keeps itself. Most runs take hardly longer there, [a few much longer](#memory_process) |
 | `total_bytes` | The number for the program: all parts from `program` to `spare`, the smallest size of each store, and 64 MiB. With `--memory-limit M`: the same parts, M and 16 MiB |
 | `files_bytes` | All files of the run: its bar files, its work files and its report. In the jailed profile: the bar files, and the copy of the report that a report channel keeps |
 | `files_bytes_without_trades`, `files_bytes_per_trade` | The files of a run that closes no trade, and what each closed trade adds to them |
@@ -402,11 +403,14 @@ pineforge-run --so strategy.so --ohlcv chart.csv --input-tf 1 --script-tf 60 \
 
 * **The result stays the same.** Every limit that is accepted gives the same
   trades and the same report.
-* **The smallest limit is possible, but slow.** A run held to the smallest limit
-  gives the same report, but a long one can take a hundred times as long. Of our 312
-  public strategies the slowest one there took 70 seconds, 0.73 seconds with `auto`
-  and 0.67 seconds without a limit. So keep the smallest limit for emergencies. With
-  `auto` a run takes hardly longer than without a limit.
+* **The smallest limit costs most runs little, and a few of them much.** We ran our 311
+  public strategies on 416,792 one-minute bars. With the smallest limit half of them
+  took at most 0.1 seconds longer, and none more than 0.7. The longest one took 5.1
+  seconds, 5.0 without a limit. But a run that works on more than the limit has room for
+  reads and writes its files again and again. On 200,000 bars a script with 30,000
+  waiting orders took 102 seconds there, 12 without a limit. One that reads 24 series up
+  to 4,800 bars back took 50 seconds, 3 without. With `auto` both took as long as without
+  a limit. So take `auto` unless memory is scarce.
 * **Only a limit without room for the program, its bars and 12 MiB to work in is
   refused.** What a run could need at the worst is no reason to refuse it: what finds no
   room [goes to files](#memory_heap). A refusal comes before a bar is read.
