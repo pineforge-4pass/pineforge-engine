@@ -10,6 +10,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import tempfile
+import time
 from zoneinfo import ZoneInfo
 
 from native_live_report_e2e import action_key, equal, write_csv
@@ -633,6 +634,60 @@ def chart_bars_that_hours_cut(root, runner, library):
           "PASS", flush=True)
 
 
+def print_that_does_not_come(root, runner, library):
+    """The feed has promised closing prints. The runner names the first close without one (closing_print_missing in
+    docs/pages/report-schema.md) with the next finer bar. While a live feed is silent it says by the computer's clock
+    that the print hasn't come yet. One that comes then still counts."""
+    def row(stamp):
+        return dict(ts_open=stamp, o=100, h=101, l=99, c=100, v=1)
+
+    def command(config, name, feed, *options):
+        write_csv(root / f"{name}.csv", config.pop("warmup"))
+        result = [runner, "run", "--strategy", library, "--warmup", root / f"{name}.csv", "--feed", feed, "--ledger",
+                  root / f"{name}.sqlite", "--mode", "bars", *config_args(config), "--syminfo", "closing_prints=1"]
+        return list(map(str, [*result, *options]))
+
+    # The chart bar of 15:30 holds the close, so the engine doesn't see whether the runner had the print.
+    monday = 1736121600000  # 6 January 2025
+    days = [[row(monday + (day * 1440 + minutes) * 60000) for minutes in range(570, 946, 15)] for day in range(4)]
+    for name, wednesday, named in (("missing-none", days[2], 0), ("missing-one", days[2][:-1], 1)):
+        feed = root / f"{name}.jsonl"
+        write_events(feed, [dict(type="bar", bar=bar) for bar in (*days[1], *wednesday, days[3][0])])
+        config = dict(config_for("45"), session="0930-1545:23456", warmup=days[0])
+        result = subprocess.run(command(config, name, feed, "--input-tf", "15"), text=True, capture_output=True)
+        assert result.returncode == 0, (name, result.stderr)
+        assert result.stderr.count("closing_print_missing") == named, (name, result.stderr)
+        assert result.stderr.count("(first_day: 2025-01-08, first_time: 15:45)") == named, (name, result.stderr)
+
+    # A market whose ten minutes of today ended four minutes ago. Its zone keeps them away from midnight.
+    closed = int(time.time()) // 60 * 60 - 240
+    west = not 1 <= time.gmtime(closed).tm_hour <= 22
+    opens, closes = (time.strftime("%H%M", time.gmtime(closed - 43200 * west - early)) for early in (600, 0))
+    yesterday, today = ([row((closed - 86400 * back - 600 + 60 * minute) * 1000) for minute in range(11)]
+                        for back in (1, 0))
+    zone = "Etc/GMT+12" if west else "UTC"
+    config = dict(config_for("1"), session=f"{opens}-{closes}:1234567", warmup=yesterday, timezone=zone)
+    with subprocess.Popen(command(config, "late", "-", "--feed-idle-timeout", "60"), text=True, stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+        lines = [json.dumps(dict(type="bar", bar=bar)) + "\n" for bar in today]
+        process.stdin.writelines(lines[:-1])
+        process.stdin.flush()
+        said = ""
+        for line in process.stderr:
+            said += line
+            if "hasn't come yet" in line:
+                break
+        assert f" {closes[:2]}:{closes[2:]} ({zone}) hasn't come yet" in said, said
+        process.stdin.write(lines[-1])
+        process.stdin.close()
+        said += process.stderr.read()
+        assert process.wait() == 0 and "closing_print_missing" not in said, said
+    report = checked([runner, "report", "--ledger", root / "late.sqlite"])["report"]
+    assert report["input_bars_processed"] == len(yesterday) + len(today), report["input_bars_processed"]
+    print("a closing print that doesn't come is named with the next bar, a late one soon behind the close PASS",
+          flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("runner")
@@ -660,6 +715,7 @@ def main():
             quiet_time(root, args.runner, args.library)
             monday_opens_on_sunday(root, args.runner, args.oracle, args.library)
             chart_bars_that_hours_cut(root, args.runner, args.library)
+            print_that_does_not_come(root, args.runner, args.library)
     print("chart-input contract PASS", flush=True)
 
 
