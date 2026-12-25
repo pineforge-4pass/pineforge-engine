@@ -15,10 +15,12 @@
 #include <vector>
 
 // A live run shows its script what the finished run on the same rows shows it: at every chart bar the bar itself and
-// the last whole bar of each request, and in the end the same trades. The hours have one part, a night apart from the
-// day (written in front of it, where it belongs to the next day, or behind it), or a break at noon. The feed sends
-// closing prints (one trade stamped at the close of each trading day, and the run is told of them) or none. The live
-// run begins behind a close or in the middle of a day. The requests are plain, or they look ahead and read close[1].
+// the last whole bar of each request, and in the end the same trades; and a chart bar comes with its own last row,
+// never with the first one behind it. The hours have one part, a night apart from the day (written in front of it,
+// where it belongs to the next day, or behind it), an evening in front of the day, a break at noon, or they go round
+// the clock until the weekend. The feed sends closing prints (one trade stamped at the close of each trading day, or
+// at the weekend alone where the hours go round the clock, and the run is told of them) or none. The live run begins
+// behind a close or in the middle of a day. The requests are plain, or they look ahead and read close[1].
 // The third week has a day off, and a day that closes early. The rows are of 15 minutes and the dates are made up.
 // The prices jump, so that a wrong bar shows in the trades.
 // NOT ASKED YET:
@@ -36,7 +38,7 @@ using Stamp = std::int64_t;
 
 constexpr Stamp minute = 60'000, whole_day = 1440 * minute;
 constexpr Stamp monday = 1'736'121'600'000;  // 6 January 2025, 0:00 UTC, day 0
-constexpr int last_day = 25, live_from = 9, day_off = 16, short_day = 18, step = 15;
+constexpr int live_from = 9, day_off = 16, short_day = 18, step = 15;
 constexpr int written(int day) { return 20250106 + day; }  // all of them lie in January
 
 struct Part {
@@ -48,14 +50,22 @@ struct Market {
     bool night_of_the_next_day = false;  // then there is none on the evening before a day off
     bool has_day_off = true;
     std::size_t ends_with = 0;  // the part whose close is the trading day's
+    bool prints_at_the_weekend_alone = false;
+    bool careful = true;  // the requests with lookahead and close[1], too
+    int last_day = 25;    // a Friday
 };
 const Market markets[]{
     {"one part", "0930-1600", "0930-1300", {{570, 960}}, {{570, 780}}},
     {"a night in front of the day", "1500-0500,0845-1345:23456", nullptr, {{525, 825}, {900, 1740}}, {}, true},
     {"a night behind the day", "0845-1345,1500-0500:23456", nullptr, {{525, 825}, {900, 1740}}, {}, false, false, 1},
-    {"a break at noon", "0930-1200,1300-1600", "0930-1200", {{570, 720}, {780, 960}}, {{570, 720}}, false, true, 1}};
+    {"a break at noon", "0930-1200,1300-1600", "0930-1200", {{570, 720}, {780, 960}}, {{570, 720}}, false, true, 1},
+    {"a night in front of the day, written with a U", "1500-0500U0845-1345:23456", nullptr,
+     {{525, 825}, {900, 1740}}, {}, true, true, 0, false, false},
+    {"an evening in front of the day", "1900-0745,0830-1315", nullptr, {{-300, 465}, {510, 795}}, {}, false, false, 1,
+     false, true, 18},  // the Friday that ends a bar of two days
+    {"round the clock until the weekend", "1700-1700", nullptr, {{-420, 1020}}, {}, false, false, 0, true}};
 
-constexpr const char* charts[]{"15", "60", "1D"};
+constexpr const char* charts[]{"15", "45", "60", "1D", "2D"};
 constexpr const char* asked[]{"30", "45", "60", "120", "240", "1D", "2D", "1W"};
 std::vector<std::string> requests_on(const std::string& chart) {
     const auto shortest = std::find(std::begin(asked), std::end(asked), chart == "15" ? std::string("30") : chart);
@@ -70,6 +80,8 @@ pf_strategy_t handle(BacktestEngine& engine) { return static_cast<pf_strategy_t>
 
 struct Script final : source::PineStrategyHost {
     std::vector<std::vector<Bar>> reads;  // at each chart bar: its own, then the last whole one of each request
+    std::vector<std::size_t> came_with;   // the row that was given when the chart bar came
+    std::size_t row = 0;
     bool taken = true;                    // the day off and the short day
 
     Script(const Market& market, const Play& play, std::vector<std::string> requests)
@@ -97,6 +109,7 @@ struct Script final : source::PineStrategyHost {
         std::vector<Bar> read{bar};
         read.insert(read.end(), now_.begin(), now_.end());
         reads.push_back(std::move(read));
+        came_with.push_back(row);
         long long key = 0;
         for (std::size_t i = 0; i < now_.size(); ++i)
             key += static_cast<long long>(i + 1) * std::llround(now_[i].close);
@@ -132,7 +145,7 @@ Rows rows_of(const Market& market, const Play& play) {
         ++k;
         return 1000.0 + (k * 7919LL + k / 7 * 131) % 997;
     };
-    for (int day = 0; day <= last_day; ++day) {
+    for (int day = 0; day <= market.last_day; ++day) {
         if (day % 7 > 4 || (day == day_off && market.has_day_off)) continue;
         const auto begins = rows.all.size();
         const bool closes_early = day == short_day && market.short_hours && !play.prints;
@@ -144,6 +157,7 @@ Rows rows_of(const Market& market, const Play& play) {
                 rows.all.push_back({p, p + 1, p - 1, p + 0.5, 1.0 + k % 7, monday + day * whole_day + time * minute});
             }
             if (!play.prints || i != std::min(market.ends_with, parts.size() - 1)) continue;
+            if (market.prints_at_the_weekend_alone && day % 7 != 4) continue;
             const double p = price();
             rows.all.push_back({p, p, p, p, 1, monday + day * whole_day + parts[i].closes * minute});
         }
@@ -184,8 +198,8 @@ bool check(const Market& market, const Play& play, const char* chart) {
     const auto stream = handle(live);
     bool goes = strategy_stream_begin(stream, rows.all.data(), static_cast<int>(rows.known),
                                       std::to_string(step).c_str(), chart) == 0;
-    for (std::size_t i = rows.known; goes && i < rows.all.size(); ++i)
-        goes = strategy_stream_push_bar(stream, &rows.all[i]) == 0;
+    for (live.row = rows.known; goes && live.row < rows.all.size(); ++live.row)
+        goes = strategy_stream_push_bar(stream, &rows.all[live.row]) == 0;
     if (!goes || strategy_stream_end(stream, 0) != 0)
         return say(std::string("the live run stops: ") + strategy_get_last_error(stream));
 
@@ -202,6 +216,16 @@ bool check(const Market& market, const Play& play, const char* chart) {
                        + ", the live one that of " + told(is));
         }
     }
+    for (std::size_t i = 0, behind = 0; i < got; ++i) {
+        // the first row that belongs to the next chart bar
+        while (behind < rows.all.size()
+               && (i + 1 == all || rows.all[behind].timestamp < finished.reads[i + 1][0].timestamp)) ++behind;
+        if (live.came_with[i] >= behind && live.came_with[i] >= rows.known)
+            return say("the bar of " + told(live.reads[i][0].timestamp) + " comes late, "
+                       + (live.came_with[i] < rows.all.size()
+                              ? "with the row of " + told(rows.all[live.came_with[i]].timestamp)
+                              : std::string("when the run is ended")));
+    }
     const auto before = live.reads.back()[0].timestamp;
     return finished.own_trades(before) == live.own_trades(before) || say("other trades");
 }
@@ -214,7 +238,7 @@ int main() {
             for (const bool ahead : {false, true})
                 for (const bool from_the_middle : {false, true})
                     for (const char* chart : charts) {
-                        if (ahead && !from_the_middle) continue;  // see above
+                        if (ahead && (!from_the_middle || !market.careful)) continue;  // see above
                         ++plays;
                         unlike += !check(market, {prints, ahead, from_the_middle}, chart);
                     }

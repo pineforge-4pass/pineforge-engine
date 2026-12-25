@@ -592,6 +592,43 @@ def monday_opens_on_sunday(root, runner, oracle, library):
     print("Monday's night on Sunday's evening: live as over history, a missing bar refused PASS", flush=True)
 
 
+def chart_bars_that_hours_cut(root, runner, library):
+    """closing_prints=1 says that the feed sends one more bar at the last close of each trading day
+    (docs/pages/streaming.md). The chart bar that this close cuts short waits for it. The one that noon cuts short comes
+    with its own last finer bar. A print at noon all the same comes behind it: it is in no chart bar, and the runner
+    names it."""
+    monday, known = 1736121600000, 16  # 6 January 2025, and the chart bars of the two days in the warmup
+
+    def rows(day, first, last):
+        result = []
+        for minutes in range(first, last + 1, 15):
+            index = day * 96 + minutes // 15
+            opening, close = (round(100 + 15 * math.sin((index + step) / 4), 2) for step in (0, 1))
+            result.append(dict(ts_open=monday + day * 86400000 + minutes * 60000, o=opening, h=max(opening, close) + 2,
+                               l=min(opening, close) - 2, c=close, v=4))
+        return result
+
+    config = dict(config_for("45"), session="0930-1200,1300-1545:23456")
+    warmup, feed = root / "cut.csv", root / "cut.jsonl"
+    write_csv(warmup, [bar for day in (0, 1) for bar in (*rows(day, 570, 705), *rows(day, 780, 945))])
+    morning, print_at_noon = rows(2, 570, 705), rows(2, 720, 720)
+    for name, live, wanted, named in (
+            ("noon", morning, 4, False), ("print-at-noon", [*morning, *print_at_noon, *rows(2, 780, 810)], 5, True),
+            ("close", [*morning, *rows(2, 780, 930)], 7, False),
+            ("print-at-the-close", [*morning, *rows(2, 780, 945)], 8, False)):
+        write_events(feed, [dict(type="bar", bar=bar) for bar in live])
+        ledger = root / f"cut-{name}.sqlite"
+        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
+                   "--mode", "bars", "--input-tf", "15", *config_args(config), "--syminfo", "closing_prints=1"]
+        result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+        assert result.returncode == 0, (name, result.stderr)
+        report = checked([runner, "report", "--ledger", ledger])["report"]
+        assert report["input_bars_processed"] == known + wanted, (name, known + wanted, report["input_bars_processed"])
+        assert ("in front of a break inside the trading day" in result.stderr) == named, (name, result.stderr)
+    print("chart bars that noon and the day's close cut short: closing_prints=1 waits at the close alone PASS",
+          flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("runner")
@@ -618,6 +655,7 @@ def main():
             prove_prices_and_volumes(root, args.runner, args.oracle, args.library)
             quiet_time(root, args.runner, args.library)
             monday_opens_on_sunday(root, args.runner, args.oracle, args.library)
+            chart_bars_that_hours_cut(root, args.runner, args.library)
     print("chart-input contract PASS", flush=True)
 
 

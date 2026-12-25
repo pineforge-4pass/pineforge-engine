@@ -313,9 +313,9 @@ int main() {
     twice.twice = long_weekend.friday_off = true;
     ok &= check(twice, "60", at(monday - 1, 420), at(monday - 1, 420), "2024-10-13 15:00");
     ok &= check(long_weekend, "60");
-    ok &= check(prints, "60");
-    // Here the last chart bar of the night lasts longer than the print at its close.
-    ok &= check(joined_prints, "90");
+    // The print at the end of the night lies in front of a break, and closing_prints = 1 promises none there. A longer
+    // chart bar has ended by then, so the chart is the one of the feed's own bars.
+    for (const Market& market : {prints, joined_prints}) ok &= check(market, "15");
     for (const char* const days : {"2D", "3D"}) ok &= ends_with_fridays_print(days);
     return ok ? 0 : 1;
 }
