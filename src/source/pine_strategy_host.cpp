@@ -3410,9 +3410,12 @@ void source::PineRuntimeSecurityCursor::feed_row(
         read_ahead = owner->feed_historical_request(*this, event, publish);
         // The live bars go on from those of the warmup, so these are put together all the same.
         if (read_ahead && !owner->scheduler_.retains_stream()) return;
-        // The chart bar before can have left a bar that was over with it. It comes first.
-        if (limit && opens && !read_ahead && aggregator.merged_bars() && !aggregator.has_pending_bucket()
-            && aggregator.current().timestamp > slot_open) publish(aggregator.current(), true);
+        // The chart bar before can have left a bar that was over with it. And the rows of the warmup can have ended one
+        // that the script has seen as still running there. It comes first.
+        const auto left = aggregator.current().timestamp;
+        const bool shown_running = lookahead_on && left == slot_open && !last_request_delivery.actual_complete;
+        if (!read_ahead && aggregator.merged_bars() && !aggregator.has_pending_bucket()
+            && (shown_running || (limit && opens && left > slot_open))) publish(aggregator.current(), true);
         // Like the other requests, this one knows the next input that the run holds. The rows
         // that came behind the warmup of a live run are kept for these requests alone.
         const auto held = owner->rows_at_openings();
@@ -5338,10 +5341,25 @@ void source::PineStrategyHost::scheduler_feed_security_input(
     if (bar.timestamp != input.timestamp) chart_clock_.moved_row = {bar.timestamp, input.timestamp};
     chart_open_ms = opening_of_row(chart_open_ms);
     if (next_input_ms) next_input_ms = opening_of_row(*next_input_ms);
-    // A live bar knows only the period so far, also of one that the warmup read to its end.
-    if (historical_security_lookahead_projection_active_ && scheduler_.retains_stream() && !stream_warmup_mode_)
-        clear_historical_security_lookahead_projections();
     const detail::RequestTimes times(*this, true);
+    // A live bar knows only the period so far, also of one that the warmup read to its end.
+    if (historical_security_lookahead_projection_active_ && scheduler_.retains_stream() && !stream_warmup_mode_) {
+        // But the rows of the warmup can have ended a bar that the script has seen as still running there, or not at
+        // all, such as the last one ahead of a close or a break. It is whole before this row opens the next one, like
+        // a bar whose rows came live.
+        const auto trading_days = scoped_trading_days();
+        for (auto& state : security_eval_states_) {
+            const auto& pine = pine_security_state(state.sec_id);
+            const auto& rows = state.aggregator;
+            if (pine.historical_projections.empty() || !rows.merged_bars() || rows.has_pending_bucket()) continue;
+            const detail::RequestedDayPartitionScope chart_days(
+                NativeExecutionConsumer::bound(*this).pump_ambient(), days_of_rows(state.tf),
+                chart_dates_requests(trading_days, bar.timestamp));
+            if (!pine.last_request_delivery.actual_complete || !same_requested_bucket(state, rows.current()))
+                finish_pending_request_bar(state, true);
+        }
+        clear_historical_security_lookahead_projections();
+    }
     // Nearly every bar only joins the bucket of a request, or is only counted. The last
     // whole step said how far that goes, and it stands as long as the calendar can't
     // answer otherwise. One look at that serves all the requests, so what they have
