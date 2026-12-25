@@ -460,9 +460,8 @@ is left out (`write_failed`, reason `build`) and the run goes on. With
 hashed and written into its row in pieces, at any cursor (stored as a BLOB with
 the same bytes; the column is declared `TEXT`, but SQLite keeps each value's
 own type, so `SELECT payload` returns a blob for such a row and text for the
-others, and `CAST(payload AS TEXT)` reads both; a payload of 2 GiB or more is beyond
-SQLite's blob I/O and fails as a checkpoint write failure, with the input
-durable), so its memory does not grow with T, the full report size. With
+others, and `CAST(payload AS TEXT)` reads both), so its memory does not grow with
+T, the full report size. With
 neither option, or for a module without the stamp, the payload is built as one string and stored as TEXT, as in
 1.13.0. The report row of cursor 0 does not follow the option: above 1 MiB
 every run of a module with the stamp writes it in pieces and stores it as a BLOB
@@ -470,6 +469,16 @@ with the same bytes, because SQLite takes a TEXT value only whole. A checkpoint
 above 1 MiB over such a row is written in the same way, with or without the
 option. Except for these rows, a ledger of a run without the option has the
 1.13.0 form.
+
+SQLite, as it is usually built, takes 1,000,000,000 bytes for one value. The
+report of a long warmup can have more: about 90 bytes for each bar and 800 for
+each closed trade. Such a report, and each checkpoint that is as long, lies
+in the table `report_parts`, in rows of 1 MiB that follow each other by
+`part_id`. There `input_cursor` is 0 for the first report and else the input of
+the checkpoint, and the payload in the report's own row is empty. The digests go
+over the whole text, and all of it is written, read and compared in pieces. Only
+a ledger that needs this table has it, and an older program refuses that ledger.
+
 A checkpoint still reads O(N) report rows at a boundary,
 which can delay the input loop, and it does not provide constant export time.
 With a ledger byte budget SQLite keeps a transaction's pages in memory until

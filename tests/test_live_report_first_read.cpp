@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -206,19 +207,35 @@ std::uint64_t files_bytes(const std::string& ledger) {
     return bytes;
 }
 
-// Empty when the ledger holds no first report.
-std::string stored_type(const std::string& ledger) {
+// The first text that the ledger answers, empty when it has none.
+std::string told(const std::string& ledger, const char* sql) {
     sqlite3* database = nullptr;
     sqlite3_stmt* row = nullptr;
     REQUIRE(sqlite3_open_v2(ledger.c_str(), &database, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK);
-    REQUIRE(sqlite3_prepare_v2(database, "SELECT typeof(payload) FROM report_snapshots "
-                                         "WHERE input_cursor=0", -1, &row, nullptr) == SQLITE_OK);
-    std::string type;
-    if (sqlite3_step(row) == SQLITE_ROW) type = reinterpret_cast<const char*>(sqlite3_column_text(row, 0));
+    REQUIRE(sqlite3_prepare_v2(database, sql, -1, &row, nullptr) == SQLITE_OK);
+    std::string text;
+    if (sqlite3_step(row) == SQLITE_ROW) text = reinterpret_cast<const char*>(sqlite3_column_text(row, 0));
     sqlite3_finalize(row);
     sqlite3_close(database);
-    return type;
+    return text;
 }
+
+// Empty when the ledger holds no first report.
+std::string stored_type(const std::string& ledger) {
+    return told(ledger, "SELECT typeof(payload) FROM report_snapshots WHERE input_cursor=0");
+}
+
+// While it stands, each connection that is opened takes 2 MiB for one value at most. So the report of 10,000
+// trades is too long for one, as that of a few million bars is for the 1,000,000,000 bytes that SQLite takes
+// as it is usually built.
+struct ShortValues {
+    ShortValues() { REQUIRE(sqlite3_auto_extension(reinterpret_cast<void (*)()>(shorten)) == SQLITE_OK); }
+    ~ShortValues() { sqlite3_reset_auto_extension(); }
+    static int shorten(sqlite3* database, char**, const struct sqlite3_api_routines*) {
+        sqlite3_limit(database, SQLITE_LIMIT_LENGTH, 2 * static_cast<int>(allowance));
+        return SQLITE_OK;
+    }
+};
 
 void rows_held() {
     constexpr int lots[] = {20, 200}; // 1,000 and 10,000 closed trades
@@ -333,8 +350,11 @@ void bars_held() {
 // A report stored as one text is held twice by SQLite. In pieces SQLite holds
 // only its page cache, also under a byte budget, which otherwise keeps the pages
 // of a transaction in memory until COMMIT. The budget still bounds the files, and
-// one that is too small stores nothing.
-void text_held_by_sqlite() {
+// one that is too small stores nothing. All of this also holds for a report that is
+// too long for one value.
+void text_held_by_sqlite(bool too_long) {
+    std::optional<ShortValues> short_values;
+    if (too_long) short_values.emplace();
     Directory directory;
     Warmed host(200);
     Reader pieces(directory.path, false);
@@ -343,7 +363,7 @@ void text_held_by_sqlite() {
     ReportStringSink whole;
     source(whole);
     const std::uint64_t text_bytes = whole.text.size();
-    {
+    if (!too_long) {
         Ledger ledger(directory.path + "/whole.sqlite3", deployment);
         CHECK(held_by_sqlite([&] { ledger.verify_report(0, whole.text); }) > text_bytes);
     }
@@ -401,6 +421,87 @@ void checkpoint_attempt_held() {
         reopened.verify_report_checkpoint(1, expected);
     }) < allowance);
 }
+
+template<class Try>
+bool refused(Try attempt) {
+    try {
+        attempt();
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    return false;
+}
+
+// A first report, and a checkpoint over it, that are too long for one value of the ledger lie there in parts.
+// Everything else is as in a ledger that has them whole: each digest, what a later start compares, and what is
+// exported, with the checkpoint and without it.
+void longer_than_one_value() {
+    Directory directory;
+    Warmed host(200);
+    Reader pieces(directory.path, false);
+    pieces.begin(host);
+    ReportStringSink first;
+    pieces.deltas.write_first(first);
+    REQUIRE(first.text.size() > 4 * allowance);
+    host.next_input();
+    const auto delta = pieces.update(host, 1);
+    const auto expected = pieces.deltas.full_json();
+    const auto as_source = [](const std::string& text) {
+        return ReportPayloadSource([&text](ReportByteSink& sink) { sink.write(text); });
+    };
+    LedgerOptions options;
+    options.report_checkpoint_interval = 1;
+    const auto two_starts = [&](const std::string& path) {
+        for (int start = 0; start < 2; ++start) {
+            Ledger ledger(path, deployment, options);
+            std::size_t on_the_heap = 0;
+            const auto in_sqlite = held_by_sqlite([&] {
+                on_the_heap = held([&] {
+                    ledger.verify_first_report(as_source(first.text));
+                    ledger.commit_input(0, "{}", 1, {}, delta);
+                });
+            });
+            CHECK(on_the_heap < first.text.size() && in_sqlite < first.text.size());
+            CHECK(!ledger.checkpoint_diagnostic());
+            CHECK(ledger.verified_report_checkpoint(1) == 1);
+            ledger.verify_report_checkpoint(1, as_source(expected));
+        }
+    };
+    const auto whole = directory.path + "/whole.sqlite3", parts = directory.path + "/parts.sqlite3";
+    two_starts(whole);
+    {
+        const ShortValues short_values;
+        two_starts(parts);
+    }
+    // Only a ledger that needs it gets the table of the parts.
+    constexpr auto tables = "SELECT COUNT(*) FROM sqlite_master WHERE type='table'";
+    CHECK(told(whole, tables) == "13");
+    CHECK(told(parts, tables) == "14");
+    CHECK(std::stoi(told(parts, "SELECT COUNT(*) FROM report_parts")) > 8);
+    for (const char* sql : {"SELECT group_concat(digest) FROM report_integrity",
+                            "SELECT group_concat(payload_hash) FROM report_checkpoints"})
+        CHECK(told(parts, sql) == told(whole, sql));
+    for (const std::uint64_t cursor : {0, 1}) {
+        const auto exported = LedgerView(whole).report_json(cursor);
+        CHECK(LedgerView(parts).report_json(cursor) == exported);
+        CHECK(LedgerView(parts).report_json_full(cursor) == exported);
+        CHECK(!cursor || exported == expected);
+    }
+    // Another report of the same length is refused, and so is a ledger with a part that has changed.
+    {
+        auto other = first.text;
+        other.back() = ' ';
+        Ledger ledger(parts, deployment, options);
+        CHECK(refused([&] { ledger.verify_first_report(as_source(other)); }));
+    }
+    sqlite3* database = nullptr;
+    REQUIRE(sqlite3_open(parts.c_str(), &database) == SQLITE_OK);
+    CHECK(sqlite3_exec(database, "DROP TRIGGER report_part_no_update;"
+                                 "UPDATE report_parts SET payload=zeroblob(length(payload)) WHERE part_id=2",
+                       nullptr, nullptr, nullptr) == SQLITE_OK);
+    sqlite3_close(database);
+    CHECK(refused([&] { LedgerView(parts).report_json(0); }));
+}
 }  // namespace
 
 int main() {
@@ -415,8 +516,10 @@ int main() {
     test("the rows held at once", rows_held);
     test("the closed trades the engine holds at once", trades_read);
     test("the bars held at once", bars_held);
-    test("the text SQLite holds", text_held_by_sqlite);
+    test("the text SQLite holds", [] { text_held_by_sqlite(false); });
     test("a checkpoint above a large first report", checkpoint_attempt_held);
+    test("a report too long for one value", longer_than_one_value);
+    test("what SQLite holds of a report too long for one value", [] { text_held_by_sqlite(true); });
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

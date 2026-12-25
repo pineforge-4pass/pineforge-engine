@@ -1398,7 +1398,7 @@ first report carries every trade the warm-up closed, every point of the equity
 curve and every state hash a module recorded: these rows go to those files one
 at a time (`begin` runner/report.hpp:347), and the ledger compares, hashes and
 stores the report from them (`verify_first_report`
-runner/store.cpp:1765). With
+runner/store.cpp:1829). With
 `--native-event-retention window` only, the
 curve for the exact ratios is the engine's binary curve scratch file, read
 through one 64 KiB window, and the points the reader has taken leave the
@@ -1417,13 +1417,13 @@ account row; every event let go unread is counted per kind by
 `native_events_dropped` (C: `strategy_native_events_dropped_v1`).
 A report checkpoint above 512 inputs, and every checkpoint of a run with
 `--native-event-retention window`, is folded through the same spooled arrays
-(`read_full_report` runner/store.cpp:478), reading every report row from
+(`read_full_report` runner/store.cpp:529), reading every report row from
 cursor 0 where 1.13.0 started from the nearest earlier checkpoint; at the
 boundaries K, 2K, 4K, ... the checkpoints up to 2^m·K read (2^(m+1) − 1)·K
 rows in all, less than twice the last boundary's cursor. With `--native-event-retention
 window` (`LedgerOptions::stream_large_checkpoints`), a payload above the 1 MiB
 JSON frame is written into its row in pieces, at any cursor
-(`write_report_checkpoint` runner/store.cpp:667) and stored as a BLOB with the
+(`write_report_checkpoint` runner/store.cpp:746) and stored as a BLOB with the
 same bytes; under a ledger
 byte budget that write is admitted whole first and then lets SQLite spill its
 pages, so it does not wait in memory for its commit. Without the option the
@@ -1434,7 +1434,10 @@ SQLite takes a TEXT value only whole; up to 1 MiB it is TEXT. Under a ledger
 byte budget it is admitted whole first, as such a checkpoint is. A checkpoint
 over a first report above 1 MiB is folded through the spooled arrays too, and
 one above 1 MiB is then written in pieces also without the option
-(`prepare_report_checkpoint` runner/store.cpp:594). The ledger's
+(`prepare_report_checkpoint` runner/store.cpp:645). A report that is longer than
+SQLite takes for one value, 1,000,000,000 bytes as it is usually built, lies in
+rows of 1 MiB in a table of its own, `report_parts` (`StoredReportWriter`
+runner/store.cpp:700), and takes no more memory than a shorter one. The rest of the ledger's
 schema is unchanged (the column is declared `TEXT` and SQLite keeps each
 value's own type), so `CAST(payload AS TEXT)` reads a BLOB payload as text.
 The spooling, the checkpoint fold from cursor 0 and the settled rows'
