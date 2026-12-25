@@ -3404,6 +3404,9 @@ void source::PineRuntimeSecurityCursor::feed_row(
     // Whether a requested bar that is over by the chart bar's end ends with it. With lookahead the one
     // at the chart bar's opening does.
     const bool ends_with_chart_bar = completed_only || finer_.value_or(false);
+    // With lookahead a live run waits for the print at a close, too, if the feed has announced its prints: the bar that
+    // the close cuts short takes it. Else that bar is over with the row before, and the print shows it once more.
+    bool takes_print = false;
     if (owner && !parent.requested_body && !owner->foreign_context_) {
         const auto limit = lookahead_on ? owner->last_period_open(timeframe, chart_open) : std::nullopt;
         if (limit) last_opening = *limit;
@@ -3420,11 +3423,15 @@ void source::PineRuntimeSecurityCursor::feed_row(
         // that came behind the warmup of a live run are kept for these requests alone.
         const auto held = owner->rows_at_openings();
         const auto chart = owner->chart_bar_at_opening();
+        if (!ends_with_chart_bar && owner->scheduler_.retains_stream()) {
+            const auto* const announced = detail::run_spec(*owner);
+            takes_print = announced && announced->closing_prints;
+        }
         if (held.size() > 1 && event.index < held.size() - 1
             && held[event.index].timestamp == event.bar.timestamp) {
             next = held[event.index + 1].timestamp;
             history = true;
-        } else if (ends_with_chart_bar && owner->scheduler_.retains_stream()) {
+        } else if (takes_print || (ends_with_chart_bar && owner->scheduler_.retains_stream())) {
             const auto& rows = owner->runtime_contexts();
             if (const auto row = rows.row(event.index + 1)) {
                 next = row->timestamp;
@@ -3437,7 +3444,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
             }
             // The other requests know the print at the close that the feed has announced (due_after). So it comes next
             // here, too, as long as it can, `own` also behind the end of this chart bar. Trades give their first time.
-            const auto* const spec = completed_only ? detail::run_spec(*owner) : nullptr;
+            const auto* const spec = completed_only || takes_print ? detail::run_spec(*owner) : nullptr;
             auto own = spec && spec->closing_prints ? owner->print_behind(event.bar.timestamp, &aggregator)
                                                     : std::nullopt;
             if (own && !owner->ends_with_print(*own)) own.reset();
@@ -3546,6 +3553,8 @@ void source::PineRuntimeSecurityCursor::feed_row(
         }
         if (!dates || dates->empty()) {
             std::optional<std::int64_t> joins;  // the next input, where it is of the same chart bar
+            if (takes_print && next
+                && aggregator.bucket_open_ms(*next) == aggregator.bucket_open_ms(event.bar.timestamp)) joins = next;
             if (own_hours) {
                 const auto days = owner->scoped_trading_days();
                 if (!NativeExecutionConsumer::bound(*owner).chart_bar_counts(
