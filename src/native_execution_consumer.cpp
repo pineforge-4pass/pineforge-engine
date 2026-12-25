@@ -14749,6 +14749,14 @@ bool NativeExecutionConsumer::admit_stream_label(
     const auto opens = [&](std::int64_t stamp) {
         return by_openings ? opening_for_requests(engine.syminfo_, stamp) : stamp;
     };
+    if (const auto missing = last_accepted_input_ ? native_calendar::missing_in_night(calendar_, engine.syminfo_,
+            input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet, days) : std::nullopt) {
+        processing_input_ = false;
+        present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_, input_tf_,
+                                                          missing, calendar_memo_).c_str(),
+                        RunFailureCode::stream_input_rejected);
+        return false;
+    }
     if (last_accepted_input_ && (follows(last_accepted_input_->open_ms, bar.timestamp)
             || (opens(bar.timestamp) != bar.timestamp
                 && follows(opens(last_accepted_input_->open_ms), opens(bar.timestamp)))
@@ -17644,6 +17652,10 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
         if (close && last < *close) {
             if (told < *close) return true;
             bar->last_traded_close_ms = *close;
+        } else if (const auto night = native_calendar::close_in_night(calendar_, bar->open_ms, bar->next_period_open_ms,
+                                                                      calendar_memo_)) {
+            // Monday's night on Sunday's evening ends as every other one, though the hours are closed there.
+            bar->last_traded_close_ms = *night;
         } else if (last > bar->last_traded_close_ms) {
             const auto date = native_calendar::session_day_at(calendar_, last, calendar_memo_);
             if (date && date->spans.empty() && told < date->next_origin_ms) return true;

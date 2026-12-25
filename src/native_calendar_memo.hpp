@@ -476,6 +476,10 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar,
 // that. None on a date that they name or that has hours of its own, and where the bar lies outside them.
 std::optional<int64_t> close_on_any_day(const SessionCalendar& calendar, int64_t ms, int64_t open,
                                         int64_t next_open, SessionDayMemo& memo);
+// The same for a bar that opens in a Monday's night on Sunday's evening, which the hours put on Friday's. Such a bar
+// can go on in the day behind it. None for any other bar.
+std::optional<int64_t> close_in_night(const SessionCalendar& calendar, int64_t open, int64_t next_open,
+                                      SessionDayMemo& memo);
 
 // Whether trading in a chart bar ends with `input`, the last one it gets.
 // `print` is the time of an input that is the bar's only one.
@@ -857,7 +861,8 @@ bool follows_on_any_day(const SessionCalendar& calendar, const Timeframe& tf,
 // fixed steps: the answer is no. With the list of all `trading_days` none is due
 // where it has no day, and a bar on one of its days is taken as it comes, also
 // ahead of the usual hours, if none is missing before it. A listed day that holds
-// the trading of a day off has one bar for both dates.
+// the trading of a day off has one bar for both dates. Hours that put Monday's night
+// on Friday's evening take it on Sunday's as well, if the first bar opens with it.
 bool follows_without_gap(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                          int64_t previous, int64_t next, SessionDayMemo& memo, int64_t quiet = kNothingSaid,
                          const SessionDates* trading_days = nullptr);
@@ -908,6 +913,11 @@ bool follow_on_list(const SessionCalendar& calendar, const Timeframe& tf, const 
 std::optional<int64_t> missing_bar(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
                                    int64_t previous, int64_t next, SessionDayMemo& memo,
                                    int64_t quiet = kNothingSaid, const SessionDates* trading_days = nullptr);
+// The hours can put a Monday's night on Friday's evening, and the market has it on Sunday's, where they are closed.
+// The first bar that is missing in such a night between those at `previous`, which lies in it, and `next`.
+std::optional<int64_t> missing_in_night(const SessionCalendar& calendar, const SymInfo& symbol, const Timeframe& tf,
+                                        int64_t previous, int64_t next, SessionDayMemo& memo,
+                                        int64_t quiet = kNothingSaid, const SessionDates* trading_days = nullptr);
 
 // The refusal of a gap: its `words`, then when the first `missing` bar opens by the
 // clock of the exchange, and the fields of a run that list a day off or a short day.

@@ -1680,7 +1680,12 @@ bool source::PineStrategyHost::request_ends_without_row(
     // The hours don't know every day with trading. While history holds a row of this bar behind the chart bar, such as
     // one of a weekend date in its week, the bar isn't over. Behind its warmup a live run has the hours alone.
     const auto* next = history_row_from(aggregator, chart_inputs_end(*known));
-    return !next || aggregator.bucket_open_ms(next->timestamp) != aggregator.bucket_open_ms(*known - 1);
+    const auto held = aggregator.bucket_open_ms(*known - 1);
+    if (next) return aggregator.bucket_open_ms(next->timestamp) != held;
+    // The hours can open a Monday on Friday's evening, and counted from there it ends with the Saturday, also where
+    // the market trades its night on Sunday's. The end of the chart bar lies on the day itself.
+    return held != aggregator.bucket_open_ms(opening)
+        || !requested_close_ahead(aggregator, state.tf, *known - 1, *known);
 }
 
 const Bar* source::PineStrategyHost::history_row_from(

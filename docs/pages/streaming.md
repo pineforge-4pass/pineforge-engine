@@ -368,8 +368,9 @@ follows the same rule as every other chart: bars of the closed market are refuse
   outside the hours and on no day of the list of all trading days. Hours with a
   night apart from the day that name their days, such as
   `1900-0745,0830-1320:23456`, put Monday's night on Friday's evening. If the
-  market trades it on Sunday's evening, leave the day numbers out: otherwise a
-  run on bars of minutes stops at the first bar behind the weekend. Write corn,
+  market trades it on Sunday's, the bar that opens the night there shows it:
+  none is missing before it, and one that is missing behind it stops the run as
+  on any other evening. Write corn,
   wheat and soybeans as `1900-0745U0830-1320`. `U` counts the bars on from the
   night's opening: those of an hour open at 7:00, 8:00 and 9:00, while behind a
   comma the day begins with a bar of its own at 8:30. On a chart of weeks write the

@@ -8692,7 +8692,13 @@ std::optional<std::int64_t> source::PineStrategyHost::own_period(std::int64_t st
     const auto& days = chart_day_partition_;
     const int held = foreign_context_ || !symbol_calendar().empty() ? -1 : native_day_partition_index(days, stamp);
     const auto next = static_cast<std::size_t>(held + 1);
-    if (held < 0 || next >= days.stamps.size() || days.stamps[next] >= days.last_bound) return std::nullopt;
+    if (held < 0 || next >= days.stamps.size() || days.stamps[next] >= days.last_bound) {
+        // A live run goes on behind these days. There the rows have shown on which evening a Monday opens.
+        const bool behind = scheduler_.retains_stream() && !foreign_context_ && symbol_calendar().empty()
+            && !days.stamps.empty() && stamp >= days.stamps.front();
+        const auto shown = behind ? read_opening(stamp) : stamp;
+        return shown > stamp ? std::optional(shown) : std::nullopt;
+    }
     const std::int64_t opens = days.stamps[next];
     const auto rows = calendar_input();
     const auto* const row = std::lower_bound(rows.begin(), rows.end(), stamp,
