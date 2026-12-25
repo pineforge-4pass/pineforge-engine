@@ -1692,9 +1692,11 @@ bool source::PineStrategyHost::request_ends_without_row(
     const auto* next = history_row_from(aggregator, chart_inputs_end(*known));
     const auto held = aggregator.bucket_open_ms(*known - 1);
     if (next) return aggregator.bucket_open_ms(next->timestamp) != held;
-    // The hours can open a Monday on Friday's evening, and counted from there it ends with the Saturday, also where
-    // the market trades its night on Sunday's. The end of the chart bar lies on the day itself.
-    return held != aggregator.bucket_open_ms(opening)
+    // Hours with a night apart from the day can open a Monday on Friday's evening, and counted from there it ends with
+    // the Saturday, also where the market trades its night on Sunday's. The end of the chart bar lies on the day
+    // itself. On all other hours it says nothing: behind a print at Friday's close it can lie in the weekend.
+    const auto* const hours = native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone);
+    return !hours || !native_calendar::has_split_night(*hours) || held != aggregator.bucket_open_ms(opening)
         || !requested_close_ahead(aggregator, state.tf, *known - 1, *known);
 }
 

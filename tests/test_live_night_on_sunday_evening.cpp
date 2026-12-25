@@ -31,6 +31,10 @@
 // The run can list that Monday as a day off. Then the bars of the night are taken as they come. Or it lists the date
 // with hours of its own that end the night early. Then no bar is due behind them.
 //
+// Hours that go round the clock until the weekend, "1700-1700", have no such night. There a print at Friday's close
+// opens a chart bar of its own, which ends inside the weekend. A requested bar of two or three days that ends with this
+// Friday comes with that chart bar, as in the finished run, and not with Sunday's first one.
+//
 // The dates and the prices are made up: the k-th row trades at k.
 
 namespace {
@@ -60,6 +64,8 @@ constexpr Market on_friday{"1500-0500,0845-1345:23456", "Etc/GMT-8", true, 420, 
 constexpr Market prints{"1900-0745,0830-1315:23456", "America/Chicago", false, 0, 765, 810, 1095, "", false, true};
 constexpr Market joined_prints{
     "1900-0745U0830-1315:23456", "America/Chicago", false, 0, 765, 810, 1095, "", false, true};
+// Each date trades from 17:00 on the evening before it to 17:00. Only a Friday has a print (ends_with_fridays_print).
+constexpr Market round_the_clock{"1700-1700", "UTC", false, -420, 0, 0, 1020, "", false, true};
 
 struct Rows {
     std::vector<pf_bar_t> all;
@@ -103,8 +109,9 @@ bool alike(const Read& one, const Read& other) {
 class Script final : public source::PineStrategyHost {
 public:
     std::vector<Read> reads;  // of each chart bar
-    // On a chart of two days it requests these in place of the day.
-    Script(const Market& market, const char* chart) : days_(std::string(chart) == "2D" ? "2D" : "1D") {
+    // On a chart of two days it requests these in place of the day, or else the `days` that are given.
+    Script(const Market& market, const char* chart, const char* days = nullptr)
+        : days_(days ? days : std::string(chart) == "2D" ? "2D" : "1D") {
         set_syminfo_timezone(market.timezone);
         set_syminfo_session(market.hours);
         if (market.prints) set_syminfo_metadata("closing_prints", 1);
@@ -234,6 +241,51 @@ bool ends_with_the_night(const Market& market, const char* chart) {
               << script.last_error() << '\n';
     return false;
 }
+
+// A live run on a chart of an hour has the requested bars of the finished one at each chart bar, also at the one that
+// Friday's print opens. The rows begin on a Monday, a Tuesday or a Wednesday, so some of these bars end there.
+bool ends_with_fridays_print(const char* days) {
+    const auto& market = round_the_clock;
+    const auto fail = [&](const std::string& what) {
+        std::cerr << "FAIL [" << market.hours << ", chart \"60\", a print on Friday]: \"" << days << "\" " << what
+                  << '\n';
+        return false;
+    };
+    int ended = 0;
+    for (const int first : {monday - 21, monday - 13, monday - 5}) {
+        Rows rows;
+        for (int date = first; date < monday + 31; ++date) {
+            if (!weekday(date)) continue;
+            if (date == monday + 2) rows.known = rows.all.size();
+            const int print = weekday(date + 1) ? 0 : 15;
+            for (Stamp time = at(date, market.night); time < at(date, market.closes + print); time += 15 * minute) {
+                const auto price = static_cast<double>(rows.all.size() + 1);
+                rows.all.push_back({price, price, price, price, 1, time});
+            }
+        }
+        Script live(market, "60", days), finished(market, "60", days);
+        const auto handle = static_cast<pf_strategy_t>(static_cast<BacktestEngine*>(&live));
+        bool goes = strategy_stream_begin(handle, rows.all.data(), static_cast<int>(rows.known), "15", "60") == 0;
+        for (std::size_t i = rows.known; goes && i < rows.all.size(); ++i)
+            goes = strategy_stream_push_bar(handle, &rows.all[i]) == 0;
+        if (!goes) return fail(std::string("stops the live run: ") + strategy_get_last_error(handle));
+        finish(finished, rows, "60", at(monday + 31, 0));
+        if (!finished.last_error().empty()) return fail("stops the finished run: " + finished.last_error());
+
+        const auto both = std::min(finished.reads.size(), live.reads.size());
+        if (both * 4 < rows.all.size() - 4) return fail("came on " + std::to_string(both) + " chart bars alone");
+        for (std::size_t i = 0; i < both; ++i) {
+            const Read &want = finished.reads[i], &is = live.reads[i];
+            const int day = static_cast<int>(want.time / whole_day);
+            const bool print = want.time == at(day, market.closes) && !weekday(day + 1);
+            if (want.time != is.time || !alike(want.day, is.day))
+                return fail("closes at " + std::to_string(is.day) + (print ? " with Friday's print" : "") + ", bar "
+                            + std::to_string(i) + ", expected " + std::to_string(want.day));
+            ended += print && !alike(want.day, finished.reads[i - 1].day);
+        }
+    }
+    return ended || fail("has no bar that ends with a print");
+}
 }  // namespace
 
 int main() {
@@ -264,5 +316,6 @@ int main() {
     ok &= check(prints, "60");
     // Here the last chart bar of the night lasts longer than the print at its close.
     ok &= check(joined_prints, "90");
+    for (const char* const days : {"2D", "3D"}) ok &= ends_with_fridays_print(days);
     return ok ? 0 : 1;
 }
