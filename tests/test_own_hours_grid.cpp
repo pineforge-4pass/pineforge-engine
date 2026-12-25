@@ -11,7 +11,8 @@
 #include <vector>
 
 // A date with hours of its own counts its bars from its own opening and ends them by its
-// own close, whether a call gives the run these hours or the hours text names the date.
+// own close, whether a call gives the run these hours or the hours text names the date. The
+// call does it, too, where the usual hours change on a date: here to the same ones.
 // So do the charts that a run joins from shorter bars, requested bars, the series that a
 // native program declares, and timeframe.change(). A bar of two weeks or two months that
 // begins or ends with such a date begins or ends with all of its bars, and so does one that
@@ -50,6 +51,7 @@ struct Row {
 
     // A native program's own bars and series count over a break.
     bool breaks() const { return std::string(own).find(',') != std::string::npos; }
+    bool evening() const { return friday.front().first < at(5, 0); }  // the days open on the one before
 };
 
 const std::vector<Row> rows{
@@ -93,6 +95,7 @@ struct Way {
     bool live;     // the days before the date are history, the other bars come one by one
     bool in_text;  // the hours text names the date
     int date = 8;  // the one with hours of its own
+    bool entries = false;  // the usual hours stand in several entries
 };
 
 // The bars that a program was told, as numbers: the time, the first and the last input
@@ -126,9 +129,11 @@ bool in_minutes(const std::string& frame) { return frame.back() >= '0' && frame.
 
 std::string hours_of(const Row& row, const Way& way) {
     const std::string usual = row.usual;
-    return way.in_text ? usual + "#" + std::to_string(listed(way.date)) + "/" + row.own + "#"
-                             + std::to_string(listed(way.date + 1)) + "/" + usual
-                       : usual;
+    const auto from = [](int date) { return "#" + std::to_string(listed(date)) + "/"; };
+    if (way.in_text) return usual + from(way.date) + row.own + from(way.date + 1) + usual;
+    if (!way.entries) return usual;
+    // The weekend in front of a Monday has an entry that closes it. The last entry, behind all bars, opens earlier.
+    return usual + ((way.date - 1) % 7 ? "" : from(way.date - 2)) + from(way.date) + usual + "#20020101/0100-0200";
 }
 
 class Script final : public source::PineStrategyHost {
@@ -287,13 +292,14 @@ std::string written(const std::vector<Stamp>& row) {
 }
 
 // One line for the first difference.
-bool same(const std::string& where, const char* what, const Table& got, const Table& want) {
+bool same(const std::string& where, const char* what, const Table& got, const Table& want,
+          const char* like = "with the date in the text") {
     for (std::size_t i = 0; i < got.size() || i < want.size(); ++i) {
         const auto one = i < got.size() ? got[i] : std::vector<Stamp>{};
         const auto other = i < want.size() ? want[i] : std::vector<Stamp>{};
         if (one == other) continue;
         std::cerr << "FAIL " << where << ", " << what << ' ' << i << ": expected " << written(other)
-                  << " as with the date in the text, got " << written(one) << '\n';
+                  << " as " << like << ", got " << written(one) << '\n';
         return false;
     }
     return true;
@@ -318,6 +324,17 @@ Table compared(const std::string& where, const Row& row, const std::vector<Bar>&
     }
     ok &= same(where, "bar", call.bars, text.bars)
         && (!readings || same(where, "reading", call.reads, text.reads));
+
+    way.in_text = false;
+    way.entries = true;
+    const auto several = where + ", the usual hours in several entries";
+    const auto entries = play(row, bars, history, way);
+    if (!entries.error.empty()) {
+        std::cerr << "NOT COMPARED " << several << ": '" << entries.error << "'\n";
+        ok = false;
+    }
+    ok &= same(several, "bar", entries.bars, call.bars, "with one entry")
+        && (!readings || same(several, "reading", entries.reads, call.reads, "with one entry"));
     return std::move(text.bars);
 }
 
@@ -381,9 +398,6 @@ struct Group {
     int date;                        // the one with hours of its own
     std::vector<int> before, after;  // the days with the usual hours
     bool opens;
-    // The bar before begins with a Sunday. For a declared series the text and the call name its opening in
-    // two ways, so only the bars are compared there.
-    bool from_sunday = false;
 };
 
 const std::vector<Group> groups{
@@ -400,7 +414,7 @@ const Row saturday{"a Saturday that trades", "0930-1600", "1100-1300:7",
 const std::vector<Group> saturdays{
     {"2W", 13, weekdays(1, 12), weekdays(15, 16), false},
     {"2M", 181, weekdays(121, 180), weekdays(183, 184), false},
-    {"2M", 244, weekdays(182, 243), weekdays(246, 250), true, true},
+    {"2M", 244, weekdays(182, 243), weekdays(246, 250), true},
 };
 
 // The ways in which a bar of several days, weeks or months can be told.
@@ -421,7 +435,7 @@ bool check(const Row& row, const Group& group) {
         for (const bool live : {false, true}) {
             const Way way{program, group.frame, live, false, group.date};
             const auto where = named(row, way) + (group.opens ? ", on the first day" : ", on the last day");
-            const auto told = compared(where, row, bars, history, way, ok, !group.from_sunday || program != Declared);
+            const auto told = compared(where, row, bars, history, way, ok);
             if (told.empty()) continue;
             const auto& first = told.front();
             const bool next = told.size() < 2 || (told[1][0] == second && told[1][1] == count + 1);
@@ -446,8 +460,8 @@ bool check(const Row& row, const Group& group) {
     return ok;
 }
 
-// Two days in the series of a native program. One of these two dates begins such a pair. Pairs can begin with
-// a Sunday, too, so only the bars are compared.
+// Two days in the series of a native program. One of these two dates begins such a pair. Pairs can begin with a
+// Sunday, too. Beside a night the text and the call name its opening in two ways, so only the bars are compared there.
 bool in_two_days(const Row& row) {
     bool ok = true;
     for (const int date : {15, 16})
@@ -459,7 +473,7 @@ bool in_two_days(const Row& row) {
             for (const int after : weekdays(date + 1, 26)) append(bars, row.friday, after - 5);
             const Way way{Declared, "2D", live, false, date};
             (void)compared(named(row, way) + ", on the " + std::to_string(date) + "th", row, bars, history, way, ok,
-                           false);
+                           !row.evening());
         }
     return ok;
 }

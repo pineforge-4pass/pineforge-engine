@@ -21,6 +21,10 @@ struct Grid {
     int extended = 1440;
     int next = 1440;
     bool later_day = false;  // by the windows that open on a later day alone (grid_at)
+    // The windows that have a say, from `first` up to `behind`: those of one day where it is known, else all. Their
+    // offsets count from the opening of the grid's day before where `shift` is -1440.
+    std::size_t first = 0, behind = 0;
+    int shift = 0;
 };
 
 inline int offset(const native_calendar::SessionCalendar& cal, int minute) {
@@ -70,27 +74,49 @@ inline int opens_on(const native_calendar::SessionCalendar& cal, const native_ca
 // `day` is the one that `minute` lies in, counted in the same way, where it is known. Two
 // nights can open at the same minute of different days: while windows of this day trade
 // and commas part them from the others, the others have no say.
+//
+// A window can also open ahead of the time at which the grid starts again and trade on
+// behind it, as a Monday's from 07:00 to 22:00 behind a Saturday that opened at 10:00. It
+// keeps its own count up to the next window. On this day it has opened at a minute below 0.
 inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std::int64_t bucket_ms,
                     int day = -1) {
     Grid result;
     const auto& windows = cal.windows();
+    result.behind = windows.size();
     if (windows.empty()) return result;
     std::size_t first = 0, count = windows.size();
-    if (day >= 0) {
-        const auto today = [&](const auto& w) { return opens_on(cal, w) == day; };
-        const auto from = std::find_if(windows.begin(), windows.end(), today);
-        const auto to = std::find_if_not(from, windows.end(), today);
+    // Takes the windows that open on one day, if commas part them from the others and one of them is asked for.
+    const auto take = [&](int opens, const auto& asked) {
+        const auto its = [&](const auto& w) { return opens_on(cal, w) == opens; };
+        const auto from = std::find_if(windows.begin(), windows.end(), its);
+        const auto to = std::find_if_not(from, windows.end(), its);
         const auto apart = [&](auto at) {
             return at == windows.begin() || at == windows.end() || at->separator_before() == ',';
         };
-        if (apart(from) && apart(to) && std::any_of(from, to, [&](const auto& w) {
-                const int start = offset(cal, w.start_minutes());
-                return start <= minute && minute < start + grid_minutes(w, w.extended_end_minutes());
-            })) {
-            first = static_cast<std::size_t>(from - windows.begin());
-            count = static_cast<std::size_t>(to - windows.begin());
-            result.open = offset(cal, from->start_minutes());
-            result.later_day = day > 0;
+        const auto trades = [&](const auto& w, const auto& holds) {
+            const int start = offset(cal, w.start_minutes());
+            return holds(start, start + grid_minutes(w, w.extended_end_minutes()));
+        };
+        if (!apart(from) || !apart(to)
+            || std::none_of(from, to, [&](const auto& w) { return trades(w, asked); })) return false;
+        first = result.first = static_cast<std::size_t>(from - windows.begin());
+        count = result.behind = static_cast<std::size_t>(to - windows.begin());
+        result.open = offset(cal, from->start_minutes());
+        const auto goes_on = [](int, int end) { return end > 1440; };
+        if (std::any_of(from, to, [&](const auto& w) { return trades(w, goes_on); })) result.next = 2880;
+        return true;
+    };
+    if (day >= 0 && take(day, [&](int start, int end) { return start <= minute && minute < end; })) {
+        result.later_day = day > 0;
+    } else if (day > 0) {
+        int next = 1440;
+        for (const auto& w : windows)
+            if (opens_on(cal, w) == day) next = std::min(next, offset(cal, w.start_minutes()));
+        if (minute < next && take(day - 1, [](int, int end) { return end > 1440; })) {
+            result.next = next + 1440;
+            result.later_day = true;
+            result.shift = -1440;
+            minute += 1440;
         }
     }
     for (std::size_t i = first + 1; i < count; ++i) {
@@ -133,6 +159,9 @@ inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std
                 start + grid_minutes(w, w.extended_end_minutes())));
         }
     }
+    if (result.shift)
+        for (int* const at : {&result.open, &result.anchor, &result.close, &result.extended, &result.next})
+            *at += result.shift;
     return result;
 }
 
@@ -161,8 +190,11 @@ inline int grid_until(const native_calendar::SessionCalendar& cal, int minute) {
     for (const auto& w : cal.windows()) {
         const int start = offset(cal, w.start_minutes());
         edge(start);
-        edge(start + grid_minutes(w));
-        edge(start + grid_minutes(w, w.extended_end_minutes()));
+        // One that goes on behind the next start of the grid ends on the day behind it.
+        for (const int end : {start + grid_minutes(w), start + grid_minutes(w, w.extended_end_minutes())}) {
+            edge(end);
+            edge(end - 1440);
+        }
     }
     return until;
 }
@@ -186,8 +218,9 @@ inline std::optional<std::tuple<std::int64_t, std::int64_t, std::int64_t>> count
         return cell(elapsed);
     const auto pauses = [&](auto visit) {
         int end = group.open;
-        for (const auto& w : cal->windows()) {
-            const int start = offset(*cal, w.start_minutes());
+        for (std::size_t i = group.first; i < group.behind; ++i) {
+            const auto& w = cal->windows()[i];
+            const int start = offset(*cal, w.start_minutes()) + group.shift;
             if (start < group.open || start >= group.close) continue;
             if (w.separator_before() == 'S' && start > end) {
                 const std::optional<std::int64_t> stop = wall(end), resume = wall(start);

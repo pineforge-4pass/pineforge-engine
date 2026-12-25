@@ -633,10 +633,15 @@ static bool open_behind_last_dates(std::vector<Bar>& opened, const std::vector<B
 // so. Without them the prices do: this bar opens with the first row of the night, or with the first one by day. Where
 // both have its price or none has, the bar before tells it, if it closes with one of the two days. That one lasts up to
 // the last row of the night then, and this one opens where the file stamps it (`opened`) and lasts up to its own last
-// row. Gives these bars, null for none. The hours don't end them, and neither do the days that the rows show.
+// row. `whole_days`: the file has them, and no such night is asked for.
+// Two bars on file are never of one week or month. By the hours and the days off that the run knows the later one can
+// open in that of the bar in front all the same, as with the evening ahead of days off that nobody told. It is the next
+// one then, and it lasts up to its own last row, too.
+// Gives these bars, null for none. The hours don't end them, and neither do the days that the rows show.
 static std::shared_ptr<const SessionDates> periods_beside_nights_alone(
         std::vector<Bar>& opened, const std::vector<Bar>& bars, CalendarPeriod unit, const Bar* rows,
-        std::size_t count, const std::string& timeframe, const std::string& tz, const std::string& session) {
+        std::size_t count, const std::string& timeframe, bool whole_days, const SymInfo& symbol) {
+    const auto &tz = symbol.timezone, &session = symbol.session;
     const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
     const NativeDayPartitionScope by_hours(nullptr);
     const auto* const end = rows + count;
@@ -649,7 +654,7 @@ static std::shared_ptr<const SessionDates> periods_beside_nights_alone(
     };
     const auto opening = [&](std::size_t i) { return (opened.empty() ? bars : opened)[i].timestamp; };
     std::vector<std::size_t> behind;  // the bars that open behind such a night
-    for (std::size_t i = 1; i < bars.size(); ++i) {
+    for (std::size_t i = 1; !whole_days && i < bars.size(); ++i) {
         const auto* const day = from(bars[i].timestamp);
         if (day == rows || day == end || night_of(*day)) continue;
         const Bar& last = day[-1];
@@ -664,25 +669,47 @@ static std::shared_ptr<const SessionDates> periods_beside_nights_alone(
         if (opening(i) <= last.timestamp) opened[i].timestamp = bars[i].timestamp;
         behind.push_back(i);
     }
+    // A moment in the week or the month of such a bar, if it opens in that of the bar in front. The next one can be off
+    // as a whole. So the rows behind the first ones of the bar tell it, and where there are none its middle does.
+    std::vector<std::optional<int64_t>> next_one(bars.size());
+    {
+        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+        const auto period_of = [&](int64_t opens) {
+            return internal::session_period_key(session_covered_instant_ms(opens, tz, session), tz, session, unit);
+        };
+        auto before = bars.empty() ? 0 : period_of(opening(0));
+        for (std::size_t i = 1; i < bars.size(); ++i) {
+            const auto its = period_of(opening(i));
+            const bool shared = its == before;
+            before = its;
+            if (!shared) continue;
+            const auto* const first = from(opening(i));
+            const auto* row = first;
+            while (row != end && period_of(row->timestamp) == its) ++row;
+            const auto middle = internal::joined_period(its, unit, 1).last + (unit == CalendarPeriod::WEEK ? 3 : 15);
+            next_one[i] = row != first && row != end ? row->timestamp
+                : session_covered_instant_ms(wall_minute_ms(middle * 1440, tz), tz, session);
+        }
+    }
     SessionDates::Values periods;
     const auto add = [&](std::size_t i) {
         const auto opens = opening(i);
         const auto* const first = from(opens);
         if (first == end || (!periods.empty() && periods.back().first == opens)) return;
-        const auto ends = i + 1 < bars.size() ? opening(i + 1)
-                                              : session_period_close_ms(first->timestamp, tz, session, unit);
+        const auto inside = next_one[i].value_or(first->timestamp);
+        const auto ends = i + 1 < bars.size() ? opening(i + 1) : session_period_close_ms(inside, tz, session, unit);
         const auto* const next = from(ends);
         if (first == next) return;
         auto until = timeframe_time_close(next[-1].timestamp, timeframe, "", "", timeframe, tz, session);
         if (is_na(until)) until = next[-1].timestamp + 1;
         // The data can end inside this bar.
-        if (next == end)
-            until = std::max(until, session_period_last_traded_close_ms(first->timestamp, tz, session, unit));
+        if (next == end) until = std::max(until, session_period_last_traded_close_ms(inside, tz, session, unit));
         periods.emplace_back(opens, until);
     };
-    for (const auto i : behind) {
-        add(i - 1);
-        add(i);
+    for (std::size_t i = 1; i < bars.size(); ++i) {
+        const bool behind_night = std::binary_search(behind.begin(), behind.end(), i);
+        if (behind_night) add(i - 1);
+        if (behind_night || next_one[i]) add(i);
     }
     return periods.empty() ? nullptr : std::make_shared<const SessionDates>(std::move(periods));
 }
@@ -1183,11 +1210,11 @@ void BacktestEngine::open_native_feeds(const Bar* rows, int n, bool carry_on, bo
                 feed.cut_days.reset();
             // So it does for a night in front of days off. The chart's own weeks and months are made of its days.
             const bool whole_days = daily_file && daily_file->cut == internal::FileCut::none;
-            if (unit > calendar_period_for(script_tf_) && unit > CalendarPeriod::DAY && !by_stamps && !whole_days
+            if (unit > calendar_period_for(script_tf_) && unit > CalendarPeriod::DAY && !by_stamps
                 && how != internal::RowStamps::own_close && daily_stamp_calendar_.empty() && frame
                 && frame->count() == 1 && n > 0)
                 nights = periods_beside_nights_alone(feed.opened, feed.bars, unit, rows, static_cast<std::size_t>(n),
-                                                     input_tf_, syminfo_.timezone, syminfo_.session);
+                                                     input_tf_, whole_days, syminfo_);
         } else if (feed.ends_at_stamps) {
             const internal::TradingCalendarScope dates(nullptr, nullptr, &syminfo_);
             const NativeDayPartitionScope by_hours(nullptr);

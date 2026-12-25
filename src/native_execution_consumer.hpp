@@ -481,6 +481,12 @@ public:
         const auto input = native_calendar::interval_containing(calendar_, input_tf_, ms, calendar_memo_);
         return input && input->next_input_open_ms > ms ? std::min(input->next_input_open_ms, usual) : usual;
     }
+    // The first opening from `from` on at which a row is due behind the one at `last`: by the usual hours, by those
+    // that dates have of their own, and by the days off of `symbol`.
+    std::int64_t next_row_due(const SymInfo& symbol, std::int64_t from, std::int64_t last) const {
+        return native_calendar::next_open_with_bars(calendar_, symbol, input_tf_, from, last,
+                                                    std::numeric_limits<std::int64_t>::max(), calendar_memo_);
+    }
     // `slot` is that of the row at `stamp`: the same, ended where the row itself ends.
     native_calendar::NativeInterval ended_with_row(const native_calendar::NativeInterval& slot,
                                                    std::int64_t stamp) const {

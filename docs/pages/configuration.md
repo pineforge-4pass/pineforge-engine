@@ -220,7 +220,20 @@ stand in the guide of the container.
 
 A market profile is such a file that comes with PineForge. It holds the facts of one
 kind of market and says on which day they were checked and how far its days off reach, if
-it has any.
+it has any. There are seven:
+
+| Profile | Market |
+| --- | --- |
+| `us-shares` | US shares from 9:30 to 16:00, and every chart of days or longer |
+| `us-shares-extended` | US shares on charts of minutes or hours with early or late trading |
+| `cme-es` | E-mini S&P 500 futures |
+| `cme-nq` | E-mini Nasdaq-100 futures |
+| `taifex-txf` | TAIEX futures, Taiwan |
+| `taifex-cdf` | TSMC futures, Taiwan |
+| `binance-btcusdt` | Bitcoin against Tether, Binance spot |
+
+A profile holds hours, price step and, where it has them, days off. It holds no prices; those
+are yours.
 
 | You want to | Write |
 | --- | --- |

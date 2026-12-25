@@ -562,8 +562,10 @@ std::optional<int64_t> period_key(const SessionCalendar& calendar, const Timefra
 // instant. For the queried instant itself both answers hold even when
 // holds() is false (a clock-change fold the cycles do not tile).
 //
-// With several entries a session day runs from the opening of its listed date
-// to the next listed date's, so it can hold whole dates without hours.
+// With several entries a session day runs from its opening to that of the next
+// one. Hours within one date give each date a day, as one entry does: in that of
+// a date which their week leaves out nothing trades. A day can hold whole dates
+// that no entry gives hours, or that a night passes over.
 
 struct NativeSessionDay {
     int64_t origin_ms = 0;

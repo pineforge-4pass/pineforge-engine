@@ -107,8 +107,8 @@ how to give them. For example,
 `{"session":"24x7","mintick":0.01}` means the run used round-the-clock hours
 and a price step of 0.01. Give `session`, `timezone`, `mintick`, `pointvalue`
 and `currency` in the `--syminfo` JSON file. An explicit default counts too.
-For the price step you can also give `pricescale` and `minmove` together or
-a `variable_tick_size` table.
+For the price step you can also give `pricescale` and `minmove` together.
+A `variable_tick_size` table alone isn't enough: say `mintick` beside it.
 
 `bars_outside_named_hours` appears once if an intraday chart bar opens
 outside the session on a trading day. `args.session` gives the hours the
@@ -731,9 +731,10 @@ value came that late.
 `variable_tick_size` is for a market whose price step grows with the price, such
 as Korean and Taiwanese shares. It takes TradingView's table as one text: a step,
 the price up to which it applies, the next step, and so on, and last the step
-above the highest of these prices, for example
-`"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without the table a run takes
-`mintick` for the only step.
+above the highest of these prices, for Taiwan's shares
+`"0.01 10 0.05 50 0.1 100 0.5 500 1 1000 5"`. Say `mintick`, too: the step at the
+price of your share. A converted script and its orders use that one throughout the
+run, with the table as without it.
 
 `scripts/run_strategy.py --runner docker` sends the remaining by-name numeric
 settings in a separate `syminfo_metadata` object. For example:
