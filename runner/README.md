@@ -1362,7 +1362,7 @@ name alone does not download instrument metadata. `--session` defaults to `24x7`
 `--timezone` to `UTC`;
 `--chart-timezone` is independent and defaults to the engine UTC chart path.
 
-**A US share with early and late bars,** 04:00 to 20:00, needs four facts, and its days off:
+**A US share with early and late bars,** 04:00 to 20:00, needs these facts, and its days off:
 
 ```bash
 --session 0400-2000 --timezone America/New_York --syminfo regular_hours=0930-1600 \
@@ -1372,9 +1372,9 @@ name alone does not download instrument metadata. `--session` defaults to `24x7`
 The live run then makes the trades of its backtest, also by requests of `60` and `D` and by
 `session.islastbar`, if that backtest has the same facts. With `--session 0930-1600` alone
 the run refuses such bars at its start: "The market is closed at timestamp ...". Single
-trades behind the close go through there, with a warning. A script that closes on the day's
-last bar then gets out only with the next morning's first trade, so leave them out or give
-the four facts.
+trades outside those hours go through if the history file has no such bars, with a warning.
+A script that closes on the day's last bar then gets out only with the next morning's first
+trade, so leave them out or give all the facts above.
 
 A market that is closed on some days, or open for a part of them, needs a list of
 these days. Repeat `--syminfo session_holidays=20261225` for each day off, and
