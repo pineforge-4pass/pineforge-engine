@@ -619,7 +619,8 @@ def chart_bars_that_hours_cut(root, runner, library):
     """closing_prints=1, or true, says that the feed sends one more bar at the last close of each trading day
     (docs/pages/streaming.md). The chart bar that this close cuts short waits for it. The one that noon cuts short comes
     with its own last finer bar. A print at noon all the same comes behind it: it is in no chart bar, and the runner
-    names it. closing_prints=all, or 2, says that the feed sends one at noon as well: that chart bar waits, too."""
+    names it. closing_prints=all, or 2, says that the feed sends one at noon as well: that chart bar waits, too. A
+    chart bar in which the hours open again behind a print goes on: a day behind noon, a week or a month behind a day."""
     monday, known = 1736121600000, 16  # 6 January 2025, and the chart bars of the two days in the warmup
 
     def rows(day, first, last):
@@ -634,7 +635,7 @@ def chart_bars_that_hours_cut(root, runner, library):
     config = dict(config_for("45"), session="0930-1200,1300-1545:23456")
     warmup, feed = root / "cut.csv", root / "cut.jsonl"
 
-    def run(word, name, live):
+    def run(word, name, live, config=config):
         write_events(feed, [dict(type="bar", bar=bar) for bar in live])
         ledger = root / f"cut-{word}-{name}.sqlite"
         command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
@@ -665,8 +666,28 @@ def chart_bars_that_hours_cut(root, runner, library):
                             "closing_prints=all, else leave such bars out of the history")
     _, result = run("all", "print-in-the-history", morning)
     assert result.returncode == 0, result.stderr
+
+    def chart_bars(name, wanted, *what):
+        ledger, result = run(*what)
+        assert result.returncode == 0, (name, result.stderr)
+        got = checked([runner, "report", "--ledger", ledger])["report"]["input_bars_processed"]
+        assert got == wanted, (name, wanted, got)
+
+    # A listed day can close at noon. The print there is that of its last close, also in the history.
+    write_csv(warmup, [*rows(0, 570, 720), *rows(1, 570, 705), *rows(1, 780, 945)])
+    short = dict(config, syminfo=[*config["syminfo"], ["session_corrections", "20250106=0930-1200"]])
+    chart_bars("a short day", 4 + 8 + 4, "1", "short-day", morning, short)
+
+    # Five weeks, from Monday, 27 January, to Friday, 28 February. The last bar of each chart comes with the last print.
+    weekdays = [day for day in range(21, 54) if day % 7 < 5]
+    for chart, word, wanted in (("D", "all", 25), ("W", "1", 5), ("W", "all", 5), ("M", "1", 2), ("M", "all", 2)):
+        days = [[*rows(day, 570, 720 if word == "all" else 705), *rows(day, 780, 945)] for day in weekdays]
+        write_csv(warmup, [bar for day in days[:8] for bar in day])
+        chart_bars(f"chart {chart}, {word}", wanted, word, f"chart-{chart}", [bar for day in days[8:] for bar in day],
+                   dict(config, script_tf=chart))
     print("chart bars that noon and the day's close cut short: closing_prints=1 waits at the close alone, all at both, "
-          "and a history with a print at noon needs all PASS", flush=True)
+          "a history with a print at noon needs all, and a day, a week or a month goes on behind a print PASS",
+          flush=True)
 
 
 def print_that_does_not_come(root, runner, library):

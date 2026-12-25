@@ -1261,29 +1261,31 @@ bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, s
     // Behind a day off the bars of the next trading day still come.
     const bool early = early_bar(config, timestamp).has_value();
     if (early && quiet <= opens) return true;
+    bool print = false;  // whether this input bar is itself a closing print that the feed has announced
     if (config.closing_prints) {
-        // A closing print ends its chart bar. The feed sends one at the last close of each trading day, and with
-        // prints_at_breaks at every end of trading. Until it comes, or a time behind that close is said, the bar
-        // waits for it.
+        // The feed sends one at the last close of each trading day, and with prints_at_breaks at every end of
+        // trading. Until it comes, or a time behind that close is said, the bar waits for it.
         const auto ends = [&](std::int64_t at) {
             return calendar::trading_ends_at(*config.input_calendar, listed, at, config.input_calendar_memo)
                 && (config.prints_at_breaks || calendar::closes_trading_day(listed, config.trading_days, at));
         };
-        if (!early && ends(timestamp)) return false;
+        print = !early && ends(timestamp);
         const auto close = early ? interval_at(config, *config.chart_clock, opens).last_traded_close_ms
                                  : slot.next_period_open_ms;
-        if (quiet <= close && ends(close) && chart_open(config, close) == opens) return true;
+        if (!print && quiet <= close && ends(close) && chart_open(config, close) == opens) return true;
     }
     // Monday's night on Sunday's evening goes on as every other one, though the hours are closed there.
     if (const auto due = early ? std::nullopt : calendar::due_in_night(*config.input_calendar, listed,
             *config.input_clock, timestamp, config.input_calendar_memo, quiet))
         return chart_open(config, *due) == opens;
-    if (!early && calendar::closed_until(*config.input_calendar, listed, slot.eligible_open_ms, timestamp, timestamp,
-                                         config.input_calendar_memo)) {
+    if (!early && !print && calendar::closed_until(*config.input_calendar, listed, slot.eligible_open_ms, timestamp,
+                                                   timestamp, config.input_calendar_memo)) {
         const auto last = quiet == calendar::kNothingSaid ? std::nullopt : calendar::interval_containing(
             config.input_calendar->without_day_mask(), *config.input_clock, quiet - 1);
         return !last || chart_open(config, last->next_input_open_ms) == opens;
     }
+    // A print ends its chart bar only if the hours open again in another one. A day goes on behind noon, and a week
+    // behind each of its days.
     auto due = slot.next_input_open_ms;
     while (chart_open(config, due) == opens) {
         const auto next = calendar::next_open_with_bars(*config.input_calendar, listed, *config.input_clock, due,
@@ -2216,12 +2218,21 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         usual.session = c.input_symbol.session;
         std::size_t whole = 0;
         auto before = warmup.front().timestamp;
-        for (const auto bar : warmup) {
+        for (std::size_t i = 0; i < warmup.size(); ++i) {
+            const auto bar = warmup[i];
             // The chart bar that holds this print is whole already, and the strategy takes no second one of its opening.
             if (whole && !cursor.chart_bar && c.closing_prints && ends_at_a_break(c, bar.timestamp)
                 && chart_open(c, before) == chart_open(c, bar.timestamp))
                 throw std::runtime_error(print_at_a_break_text(c, bar.timestamp));
-            gather(c, usual, cursor.chart_bar, before, bar, [] { return false; },
+            // The next row can belong to a chart bar that is over by the usual hours, as the print of a listed day that
+            // closes at noon does.
+            const auto goes_on = [&] {
+                if (i + 1 == warmup.size()) return false;
+                const auto next = warmup[i + 1].timestamp;
+                return same_chart_bar(c, cursor.chart_bar->timestamp, bar.timestamp, next)
+                    && !(c.closing_prints && ends_at_a_break(c, next));
+            };
+            gather(c, usual, cursor.chart_bar, before, bar, goes_on,
                    [&](const pf_bar_t& chart) { warmup[whole++] = chart; });
             before = bar.timestamp;
         }
