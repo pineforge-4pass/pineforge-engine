@@ -40,7 +40,9 @@ computed order actions, not an exchange connection.
 `scripts/run_strategy.py` uses `pineforge-run` by default when the executable
 is available and supports the whole request. It looks at
 `PINEFORGE_STRATEGY_PROGRAM` and then `build/bin/pineforge-run` in the engine
-checkout. Otherwise it runs the same strategy library in Python with ctypes.
+checkout, or beside the harness (`--harness-dir`,
+`PINEFORGE_PARITY_HARNESS_DIR`) in an installed release. Otherwise it runs the
+same strategy library in Python with ctypes.
 It prints the choice on stderr, including the reason when it uses ctypes.
 This automatic choice never builds the program.
 

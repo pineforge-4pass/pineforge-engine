@@ -93,6 +93,14 @@ def _build(build):
             sys.exit(f"error: --runner program: building it failed: {(made.stdout + made.stderr)[-600:]}")
 
 
+def _program_of(harness):
+    """Where the program lies: in the build folder of a checkout, or beside the
+    harness where a release is installed."""
+    built = harness.REPO_ROOT / "build" / "bin" / "pineforge-run"
+    installed = harness.HARNESS_DIR and harness.HARNESS_DIR / "pineforge-run"
+    return installed if installed and installed.is_file() and not built.is_file() else built
+
+
 def select(harness, strategy, library, trades_path, settings, *, required, trade_reasons):
     """Return the program for both starts, or None to keep the in-process strategy."""
     def unavailable(reason):
@@ -116,7 +124,7 @@ def select(harness, strategy, library, trades_path, settings, *, required, trade
 
     build = harness.REPO_ROOT / "build"
     configured = os.environ.get(PROGRAM_ENV)
-    executable = build / "bin" / "pineforge-run"
+    executable = _program_of(harness)
     if configured:
         configured = Path(configured).absolute()
         if required or (configured.is_file() and os.access(configured, os.X_OK)):
