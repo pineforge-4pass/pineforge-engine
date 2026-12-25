@@ -541,13 +541,12 @@ channel (`--report-channel supervised/v1 --terminal-status-fd M ...`, or the
 environment names listed in its module docstring). It is OFF by default: with
 no channel option or variable set, `run_json.py` behaves exactly as before. It
 is **not yet host-attested**: every invocation refuses with
-`run_isolation_unavailable{reason:"policy"}` before starting a producer. In the
-image of 2.0.0 it ends with a Python error instead, because the image doesn't
-have `run_failure_codes.json`. What follows holds once a host can attest its
-isolation; until then only the tests of this repository run it. The full report needs an
-external sink descriptor; the internal snapshot handoff is pending. It does not
-forward the host run-quota marker, so it refuses to start when any variable
-whose name starts with `PF_RUN_QUOTA_` is set.
+`run_isolation_unavailable{reason:"policy"}` before starting a producer. What
+follows holds once a host can attest its isolation; until then only the tests of
+this repository run it. The full report needs an external sink descriptor; the
+internal snapshot handoff is pending. It does not forward the host run-quota
+marker, so it refuses to start when any variable whose name starts with
+`PF_RUN_QUOTA_` is set.
 
 Limits. Report, diagnostic, wall and stall limits are unlimited when unset or
 `0`; a positive value is exact and a positive host grant can only constrain it
