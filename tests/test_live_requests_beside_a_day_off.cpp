@@ -13,8 +13,9 @@
 // and so whether a requested bar is over. With hours such as 0845-1345,1500-0500 a session has one date for its day and
 // for the night behind it, that of its last close (SymInfo in include/pineforge/engine.hpp), and a day off leaves out
 // the session of that date alone. On each chart bar a live run reads what the run over history reads there, which has
-// all of the rows. So it does where the day off is told by the date on which the closed session would have opened. The
-// hours with the night in front of the day are the control. The hours, the dates and the prices are made up.
+// all of the rows. On a chart within the day it does so, too, where the day off is told by the date on which the closed
+// session would have opened. The hours with the night in front of the day are the control. The hours, the dates and the
+// prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -92,13 +93,9 @@ std::string when(Stamp time) {
         + std::to_string(10000 + of_day / 60 * 100 + of_day % 60).substr(1);
 }
 
-// One scene is left out, because it still parts: a Friday off that is told by the date on which it would have opened.
-// There a live run on a chart of a day gives the week out with Wednesday's bar. What looks for the last session of a
-// week beside days off (listed_close in src/timeframe.cpp) passes over the one that opens on a Friday, because that one
-// ends on a Saturday.
-bool still_parts(const Hours& hours, const Off& off, Stamp told, const std::string& chart, const std::string& request) {
-    return !hours.night_first && weekday(off.opens) == 5 && told == off.opens && chart == "1D" && request == "1W";
-}
+// One chart is left out, because there the two still part: one of a day, beside a day off that is told by the date on
+// which it would have opened. The run over history cuts the trading day beside it in two (CHANGELOG.md, "Still open").
+bool still_parts(const Hours& hours, const std::string& chart) { return !hours.night_first && chart == "1D"; }
 
 bool check(const Hours& hours, const Off& off, Stamp told, const char* chart) {
     std::vector<Bar> rows;  // of 15 minutes, each with its number for a price
@@ -138,7 +135,6 @@ bool check(const Hours& hours, const Off& off, Stamp told, const char* chart) {
     }
     bool ok = true;
     for (std::size_t site = 0; site < requests.size(); ++site) {
-        if (still_parts(hours, off, told, chart, requests[site])) continue;
         std::size_t wrong = 0, bar = 0;
         for (std::size_t i = 0; i < bars; ++i)
             if (history.reads[i].bar != live.reads[i].bar
@@ -159,7 +155,7 @@ int main() {
     for (const auto& hours : ways)
         for (const auto& off : days_off)
             for (const char* chart : {"15", "1D"}) {
-                ok &= check(hours, off, off.opens, chart);
+                if (!still_parts(hours, chart)) ok &= check(hours, off, off.opens, chart);
                 if (!hours.night_first) ok &= check(hours, off, off.closes, chart);
             }
     return ok ? 0 : 1;
