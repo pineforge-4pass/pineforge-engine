@@ -124,7 +124,7 @@ configuration**, not one-shot: it stays in effect until a caller passes
    refusal, `symbol_metadata_rejected`, says what to set. If the script reads the flag only later, or if the
    first late bar comes with the feed, the run goes on. It says so once, with the next bar that gets the
    flag at the regular close (`day_ended_at_regular_close`, @ref report_schema).
-   `pineforge-live` refuses every bar beside the `session`. A chart with early and late bars has its whole
+   `pineforge-live` refuses a chart with bars beside the `session`. One with early and late bars has its whole
    day there: in New York `session` is `0400-2000`, `regular_hours` `0930-1600` and `session_kind`
    `extended`, as with `--market-profile us-shares-extended`.
    Early and late bars run from the start to the end of `extended_hours`. Without them they take the
