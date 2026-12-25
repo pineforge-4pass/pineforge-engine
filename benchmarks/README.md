@@ -6,7 +6,7 @@ This directory compares **PineForge** with two open-source PineScript runtimes a
 - [**PineTS**](https://github.com/LuxAlgo/PineTS): a TypeScript transpiler and runtime that runs raw `.pine` source in Node.js or browsers. AGPL-3.0. It has shipped a `strategy.*` namespace since 0.9.17, but this harness runs only its indicator layer, through the canonical indicator script.
 - [**vectorbt**](https://github.com/polakowo/vectorbt): a vectorized Pandas/NumPy/Numba backtester. It runs the hand-written `strategy_vbt.py` ports that some slots ship.
 
-The PyneCore harness is not part of this repository and is not distributed with it. `run_all.sh` runs the PyneCore leg only when `PYNECORE_HARNESS_DIR` names a directory holding `runners/run_pynecore.py` and `speed/time_pynecore.py`; otherwise it skips the leg with a message and the speed table is written without PyneCore. The PyneCore figures published here were measured on 2026-09-29 at engine `35db01c8` and are not re-measured by this repository, but for the table [on equal terms](#on-equal-terms): [`equal_terms.py`](equal_terms.py) needs no such harness and runs PyneCore from its own package.
+The PyneCore harness is not part of this repository and is not distributed with it. `run_all.sh` runs the PyneCore leg only when `PYNECORE_HARNESS_DIR` names a directory holding `runners/run_pynecore.py` and `speed/time_pynecore.py`; otherwise it skips the leg with a message and the speed table is written without PyneCore. The PyneCore figures published here were measured on 2026-09-29 at engine `35db01c8` and are not re-measured by this repository, but for the table [on equal terms](#on-equal-terms) and `042` in the table below it: [`equal_terms.py`](equal_terms.py) needs no such harness and runs PyneCore from its own package.
 
 ## The public 100, trade for trade
 
@@ -14,34 +14,34 @@ Each engine's trades against TradingView's own list, by the rule behind our [sco
 
 ### On equal terms
 
-PineForge and [PyneCore](https://github.com/PyneSys/pynecore) read the same prices from the bar with which TradingView's own runs began: 31 March 2025, 00:00 UTC, and 5 April for eleven of the strategies. Account and averages are empty at that bar, and both engines know the market's smallest quantity, 0.0001.
+PineForge and [PyneCore](https://github.com/PyneSys/pynecore) read the same prices from the bar with which TradingView's own runs began: 31 March 2025, 00:00 UTC, 5 April for eleven of the strategies, and 1 January 2020 for `042`. Account and averages are empty at that bar, and both engines know the market's smallest quantity, 0.0001.
 
 | Engine | Version and day of its lists | Strategies | TradingView's trades | 🟢 excellent | 🟢 strong | 🟡 moderate | 🟠 weak |
 |---|---|---:|---:|---:|---:|---:|---:|
-| PineForge | 2.0.0, 2026-12-25 | 100 | 139,665 | **98** | 2 | 0 | 0 |
-| PyneCore | 6.18.1, 2026-12-25 | 100 | 139,665 | **96** | 3 | 0 | 1 |
-| PyneCore | 6.10.3, 2026-12-25 | 100 | 139,665 | **96** | 3 | 0 | 1 |
+| PineForge | 2.0.0, 2026-12-25 | 100 | 142,984 | **100** | 0 | 0 | 0 |
+| PyneCore | 6.18.1, 2026-12-25 | 100 | 142,984 | **98** | 1 | 0 | 1 |
+| PyneCore | 6.10.3, 2026-12-25 | 100 | 142,984 | **96** | 3 | 0 | 1 |
 
-- **Both engines** are below excellent on `043` and `072`. TradingView's own lists for these two have changed since the benchmark was recorded: `043` has one trade less now, and of two equal highs `072` takes the newer one. PineForge 2.0.0 and PyneCore 6.18.1 both write the newer lists, trade for trade. The older recordings stay, because all engines were measured by them; the next benchmark renews all hundred at once.
-- **PyneCore** 6.18.1 is below excellent on two more. In `061` one of 2,356 trades is missing: on 13 December 2025 a stop order closes the long and doesn't open the short. In `086` its `str.match` finds a text only at the beginning of a string, so one of the script's two rules never applies. PyneCore 6.10.3 is excellent on `072`, where it takes the older of two equal highs as the recording does, and strong on `045`, where some exit prices are off.
-- **How it was measured.** One command runs both engines and grades them, so you can check both rows: `python3 benchmarks/equal_terms.py` ([below](#reproduce)). PineForge is the released image, which translated each `strategy.pine` itself. PyneCore is the package from PyPI; it ran the `strategy_pyne.py` that lies beside each strategy, as PyneSys's compiler wrote it on 21 September 2026. Its compiler of today may do better: a new translation needs an account there, and we have made none. Both engines got the same price file, cut at the first bar. PyneCore can also begin at that bar by an option of its own, `--from`. Its requests for other timeframes then see the earlier prices too, and it reaches 94 instead of 96, so the table shows the shortened file.
+- **TradingView's lists are those of our public collection today.** All hundred are those of our [public collection](https://github.com/pineforge-4pass/pineforge-corpus) on 25 December 2026; [`LISTS.md`](https://github.com/pineforge-4pass/pineforge-benchmarks-assets/blob/main/LISTS.md) names the day of each. An earlier form of this page held the engines against the lists of September: PineForge had 98 excellent and PyneCore 6.18.1 96, because both already wrote what TradingView gives today for `043` (one trade less) and `072` (the newer of two equal highs). For 97 strategies the trades are the same as before; most of these lists go on longer. The new list of `042` begins in February 2020, so this strategy has a price file of its own.
+- **PyneCore** 6.18.1 is below excellent on two strategies. In `061` one of 2,371 trades is missing: on 13 December 2025 a stop order closes the long and doesn't open the short. In `086` its `str.match` finds a text only at the beginning of a string, so one of the script's two rules never applies. PyneCore 6.10.3 is strong on two more: in `045` some exit prices are off, and in `072` it takes the older of two equal highs.
+- **How it was measured.** One command runs both engines and grades them, so you can check both rows: `python3 benchmarks/equal_terms.py` ([below](#reproduce)). PineForge is the released image, which translated each `strategy.pine` itself. PyneCore is the package from PyPI; it ran the `strategy_pyne.py` that lies beside each strategy, as PyneSys's compiler wrote it on 21 September 2026. Its compiler of today may do better: a new translation needs an account there, and we have made none. Both engines got the same price file, cut at the first bar. PyneCore can also begin at that bar by an option of its own, `--from`. Its requests for other timeframes then see the earlier prices too, and it reaches 97 instead of 98, so the table shows the shortened file.
 
 Every strategy and the reason for each grade below excellent: [`summary-equal-terms.md`](results/summary-equal-terms.md) and [`trade_comparison-equal-terms.md`](results/trade_comparison-equal-terms.md), with PyneCore 6.18.1.
 
 ### Told nothing
 
-Every engine reads the whole price file from its first bar, 19 October 2024. TradingView's runs began more than five months later. By then an account here has long been trading and the averages are warm, so a size, a position or a signal can differ.
+Every engine reads the whole price file from its first bar, 19 October 2024. TradingView's runs began more than five months later. By then an account here has long been trading and the averages are warm, so a size, a position or a signal can differ. `042` alone has a price file of its own, which begins with TradingView's run on 1 January 2020.
 
 | Engine | Version and day of its lists | Strategies | TradingView's trades | 🟢 excellent | 🟢 strong | 🟡 moderate | 🟠 weak |
 |---|---|---:|---:|---:|---:|---:|---:|
-| PineForge | 2.0.0, 2026-12-25 | 100 | 139,665 | **85** | 7 | 2 | 6 |
-| PyneCore | 6.10.3, 2026-09-29 | 100 | 139,665 | **83** | 8 | 2 | 7 |
-| vectorbt | 0.28.2, 2026-12-25 | 13 | 13,637 | **3** | 2 | 3 | 5 |
+| PineForge | 2.0.0, 2026-12-25 | 100 | 142,984 | **86** | 7 | 1 | 6 |
+| PyneCore | 6.10.3, 2026-09-29 | 100 | 142,984 | **82** | 10 | 1 | 7 |
+| vectorbt | 0.28.2, 2026-12-25 | 13 | 13,788 | **3** | 2 | 3 | 5 |
 
-- **An earlier form of this page gave PyneCore 81. Two of its misses were faults of our grading.** In `039` we had cut PineForge's list at TradingView's last entry, but not PyneCore's, whose run goes on to the end of the price file. In `007` the check asked which entry each trade belongs to, and it looked for that in a column that only PineForge's lists have. PyneCore's trades are right in both.
-- **The early start** is why 14 strategies are below excellent on PineForge and on PyneCore alike: `001`, `002`, `003`, `014`, `023`, `032`, `034`, `041`, `042`, `054`, `059`, `065`, `069` and `080`. On equal terms both engines have all 14 right. Beside them PineForge is below excellent on `072`, PyneCore on `045`, `061` and `086`, for the reasons above.
-- **PyneCore** cuts its sizes to steps of 0.001 here, ten times TradingView's: its converter works the step out from the volumes in the price file. That decides no grade, because each strategy whose sizes differ does so by its start already. On equal terms its symbol file names the market's step.
-- **PineForge's** row runs the C++ that is committed with the strategies since September on the engine of 2.0.0. The commands under [Reproduce](#reproduce) write it and vectorbt's row anew, and with `TELL_MARKET=1` PineForge's row on equal terms from the same C++: 98 and 2 as well ([`summary-told.md`](results/summary-told.md)). A run of your own with `scripts/run_strategy.py` takes both facts from its `inputs.json`, as `ohlcv_start_ms` and, under `runtime_overrides`, `mincontract`.
+- **An earlier form of this page gave PyneCore 81. Two of its misses were faults of our grading.** In `039` we had cut PineForge's list at TradingView's last entry, but not PyneCore's, whose run goes on to the end of the price file. In `007` the check asked which entry each trade belongs to, and it looked for that in a column that only PineForge's lists have. PyneCore's trades are right in both. With that put right it had 83 against the lists of September.
+- **The early start** is why 14 strategies are below excellent on PineForge and on PyneCore alike: `001`, `002`, `003`, `014`, `023`, `032`, `034`, `041`, `043`, `054`, `059`, `065`, `069` and `080`. On equal terms both engines have all 14 right. Beside them PyneCore is below excellent on `045`, `061`, `072` and `086`, for the reasons above.
+- **PyneCore's** lists here are those of 29 September; only `042` was run again, on 25 December, for its new price file. PyneCore cuts its sizes to steps of 0.001 here, ten times TradingView's: its converter works the step out from the volumes in the price file. That decides no grade, because each strategy whose sizes differ does so by its start already. On equal terms its symbol file names the market's step.
+- **PineForge's** row runs the C++ that is committed with the strategies since September on the engine of 2.0.0. The commands under [Reproduce](#reproduce) write it and vectorbt's row anew, and with `TELL_MARKET=1` PineForge's row on equal terms from the same C++: 100 as well ([`summary-told.md`](results/summary-told.md)). A run of your own with `scripts/run_strategy.py` takes both facts from its `inputs.json`, as `ohlcv_start_ms` and, under `runtime_overrides`, `mincontract`.
 - **vectorbt** runs ports that we wrote by hand for 13 of the strategies. A fourteenth, for `061`, doesn't load: it needs a module of ours that isn't in the repository ([the provenance](results/speed.md#provenance)).
 
 Every strategy: [`summary.md`](results/summary.md) and [`trade_comparison.md`](results/trade_comparison.md).
@@ -216,7 +216,7 @@ The harness writes these reports to [`results/`](results/):
 | [`summary-2026-09-29.md`](results/summary-2026-09-29.md), [`trade_comparison-2026-09-29.md`](results/trade_comparison-2026-09-29.md) | The refresh of September with the closed slots, graded by the limits of that time; not regenerated | PineForge, PyneCore, vectorbt vs TV |
 | [`indicator_comparison.md`](results/indicator_comparison.md) | Per-bar values of 10 indicators over the 53,929-bar feed | PineForge ↔ PyneCore ↔ PineTS |
 | [`speed.md`](results/speed.md) | Per-strategy wall time and bars/s, the host load at every timing batch, and the provenance | all four |
-| [`selection.md`](results/selection.md), [`selection.json`](results/selection.json) | The population manifest: slots, strata, bins, input shas and the replacement | — |
+| [`selection.md`](results/selection.md), [`selection.json`](results/selection.json) | The population manifest of the draw in September: slots, strata, bins, input shas and the replacement | — |
 | [`pynesys-compile-log.md`](results/pynesys-compile-log.md) | Every PyneSys request of the refresh | PyneCore |
 | [`raw/`](results/raw/) | The raw timing files behind the speed figures, with a sha256 [`manifest.json`](results/raw/manifest.json); committed by hand, not regenerated | all four |
 
@@ -225,7 +225,8 @@ Each public slot, `benchmarks/assets/strategies/<NNN-slug>/`, holds:
 - `strategy.pine`: the corpus probe's PineScript source (Apache-2.0).
 - `generated.cpp`: the codegen output, compiled by CMake to `strategy.so`, on a Mac to `strategy.dylib`.
 - `strategy_pyne.py`: the PyneSys cloud-compiler output.
-- `tv_trades.csv`: TradingView's trade list, the ground truth.
+- `tv_trades.csv`: TradingView's trade list, the ground truth; [`LISTS.md`](https://github.com/pineforge-4pass/pineforge-benchmarks-assets/blob/main/LISTS.md) names the day of each.
+- `prices.csv` (slot `042`): a price file of its own, because TradingView's run began before `data/ETHUSDT_15.csv` does.
 - `pineforge_trades.csv`, `pynecore_trades.csv` and `vectorbt_trades.csv`: the engines' outputs, regenerated by `run_all.sh`.
 - `inputs.json` (38 slots): the probe's runtime overrides and parity profile.
 - `strategy_vbt.py` (14 slots): a vectorbt port.
@@ -234,7 +235,7 @@ Each public slot, `benchmarks/assets/strategies/<NNN-slug>/`, holds:
 
 ```
 benchmarks/
-├── assets/                          public git submodule: data/ETHUSDT_15.csv + strategies/001-…100-…/ + _indicators/
+├── assets/                          public git submodule: LISTS.md + data/ETHUSDT_15.csv + strategies/001-…100-…/ + _indicators/
 ├── assets-closed/                   maintainers only (gitignored): the 101 closed slots, from the evidence store
 ├── runners/
 │   ├── run_pineforge_canonical.cpp  PineForge canonical indicator runner (links libpineforge)
@@ -303,9 +304,9 @@ The methodologies are mixed on purpose. In-process timing is the realistic cost 
 
 ## Fairness
 
-**What is held equal.** Every engine consumes the same 53,929-bar Binance ETH/USDT-USDT perpetual 15m OHLCV feed at [`assets/data/ETHUSDT_15.csv`](https://github.com/pineforge-4pass/pineforge-benchmarks-assets/blob/6aedbcf5c263ec49239dc55b91f39046d470aef1/data/ETHUSDT_15.csv). The PyneCore Python is the official cloud-compiler output for the same `.pine` sources PineForge runs, with no hand-translation. Commission, slippage, default quantity and the bar magnifier come from the `strategy(...)` declaration in the `.pine` source, plus the slot's `inputs.json` runtime overrides.
+**What is held equal.** Every engine consumes the same 53,929-bar Binance ETH/USDT-USDT perpetual 15m OHLCV feed at [`assets/data/ETHUSDT_15.csv`](https://github.com/pineforge-4pass/pineforge-benchmarks-assets/blob/6aedbcf5c263ec49239dc55b91f39046d470aef1/data/ETHUSDT_15.csv). For the trades of `042` PineForge and PyneCore read a longer one, `prices.csv` in its folder. The PyneCore Python is the official cloud-compiler output for the same `.pine` sources PineForge runs, with no hand-translation. Commission, slippage, default quantity and the bar magnifier come from the `strategy(...)` declaration in the `.pine` source, plus the slot's `inputs.json` runtime overrides.
 
-**The tapes' `strategy()` defaults.** TradingView changed three Pine v6 `strategy()` defaults on 2026-09-24: `initial_capital` 1,000,000 → 100,000, `default_qty_type` fixed → percent of equity, and `default_qty_value` 1 → 100. Every tape here was recorded before that, and the codegen declares the new values when a script omits them. The 64 slots whose script omits one of the three (2 public, 62 closed) pin the value the tape ran with in `inputs.json`'s `strategy_overrides`, as the corpus does. PyneCore's own defaults are the old values, so both engines run each tape's settings. Without the pins, the regenerated closed half grades 45 excellent and 42 weak: capital ten times smaller, and percent-of-equity orders where the script meant one contract.
+**The tapes' `strategy()` defaults.** TradingView changed three Pine v6 `strategy()` defaults on 2026-09-24: `initial_capital` 1,000,000 → 100,000, `default_qty_type` fixed → percent of equity, and `default_qty_value` 1 → 100. 22 of the public tapes and all closed ones were recorded before that, the other 78 public ones after it, and the codegen declares the new values when a script omits them. The 64 slots whose script omits one of the three (2 public, 62 closed) pin the old value in `inputs.json`'s `strategy_overrides`, as the corpus does; in the 2 public ones, `028` and `029`, it is the capital, and none of their trades hangs on it. PyneCore's own defaults are the old values, so both engines run each tape's settings. Without the pins, the regenerated closed half grades 45 excellent and 42 weak: capital ten times smaller, and percent-of-equity orders where the script meant one contract.
 
 **The start of a run.** Told nothing, every engine trades from the first bar of the price file, more than five months ahead of TradingView's range. [On equal terms](#on-equal-terms) PineForge and PyneCore begin with the bar with which TradingView's run began, and both cut their sizes to the market's smallest quantity. With `TELL_MARKET=1` `run_all.sh` tells PineForge's runs the same two things. vectorbt has no such runs here.
 
@@ -319,7 +320,7 @@ The benchmark code has the same license as the parent repository (Apache 2.0). F
 
 ### `assets/data/ETHUSDT_15.csv`
 
-Binance USDT-M futures ETH/USDT-USDT 15-minute OHLCV: 53,929 bars from 2024-10-19 21:00 to 2026-05-04 15:00 UTC, which covers the TradingView chart range plus about five months of warm-up. It is public market data, not copyrightable in the US or EU. The file is pinned for reproducibility; a maintainer-only script refreshes it.
+Binance USDT-M futures ETH/USDT-USDT 15-minute OHLCV: 53,929 bars from 2024-10-19 21:00 to 2026-05-04 15:00 UTC, which covers the TradingView chart range plus about five months of warm-up. It is public market data, not copyrightable in the US or EU. The file is pinned for reproducibility; a maintainer-only script refreshes it. `strategies/042-…/prices.csv` is from the same market: 219,067 bars from 2020-01-01 00:00 to 2026-04-01 00:00 UTC, made by [`scripts/derive_corpus_feeds.py`](../scripts/derive_corpus_feeds.py) from the public collection's one-minute file.
 
 ### `assets/strategies/<NNN-slug>/strategy.pine`
 

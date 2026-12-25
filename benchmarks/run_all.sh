@@ -172,10 +172,15 @@ slot_dirs() {
 
 # The price file of a slot's PineForge run: the whole one, which PyneCore and vectorbt read, too. With
 # TELL_MARKET=1 it begins where TradingView began the public strategy's run, as the open corpus names it
-# (ohlcv_start_ms): on 31 March 2025, and on 5 April 2025 for the slots named here.
+# (ohlcv_start_ms): on 31 March 2025, and on 5 April 2025 for the slots named here. A slot whose run began
+# before that file does has one of its own, prices.csv, and always reads it: 042, from 1 January 2020.
 LATER_SLOTS=" 037 039 043 068 069 071 072 074 077 078 088 "
 slot_bars() {
     local slot start=1743379200000
+    if [[ -f "$1/prices.csv" ]]; then
+        printf '%s\n' "$1/prices.csv"
+        return 0
+    fi
     slot="$(basename "$1")"; slot="${slot%%-*}"
     if [[ "${TELL_MARKET:-0}" != "1" ]] || (( 10#${slot} > 100 )); then
         printf '%s\n' "${SNAPSHOT_CSV}"

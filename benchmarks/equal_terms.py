@@ -12,9 +12,10 @@ name under --work. Both versions are pinned below.
 PineForge translates and runs strategy.pine. PyneCore runs strategy_pyne.py, the translation by PyneSys's compiler that is
 committed beside it. Both are told two things and nothing else:
 
-- The prices from the first bar of TradingView's own run on, 31 March 2025 or, for eleven strategies, 5 April. Both get the
-  same shortened file. PyneCore could begin there by its option --from, too, but its requests for other timeframes then see
-  the earlier prices, and fewer of its lists are right.
+- The prices from the first bar of TradingView's own run on: 31 March 2025, for eleven strategies 5 April. Both get the same
+  shortened file. For 042 TradingView's run began on 1 January 2020; it has a price file of its own, prices.csv in its folder,
+  and both get that one. PyneCore could begin at the first bar by its option --from, too, but its requests for other
+  timeframes then see the earlier prices, and fewer of its lists are right.
 - The market's smallest quantity, 0.0001. PineForge gets it in the file with the market's data, PyneCore in its symbol file,
   where its converter has worked out 0.001 from the volumes.
 
@@ -48,6 +49,7 @@ PYNECORE = "6.18.1"
 TYPER = {"6.18.1": "0.29.5", "6.10.3": "0.25.1"}
 START, LATER_START = "2025-03-31", "2025-04-05"  # the first bar of TradingView's runs, 00:00 UTC
 LATER_SLOTS = {37, 39, 43, 68, 69, 71, 72, 74, 77, 78, 88}  # run_all.sh names the same
+OWN_PRICES = "prices.csv"  # in the folder of a strategy whose run began before the common price file does
 SMALLEST_QUANTITY = "0.0001"  # BINANCE:ETHUSDT.P
 FOLDER = "pineforge-equal-terms"  # everything that a run makes or deletes lies in this one folder
 COLUMNS = ["Trade #", "Type", "Date and time", "Price", "Qty", "Net PnL", "Engine range-end"]
@@ -61,7 +63,10 @@ def number(slot: Path) -> int:
     return int(slot.name.split("-", 1)[0])
 
 
-def start_of(slot: Path) -> str:
+def prices_of(slot: Path) -> str:
+    """The folder of a strategy's prices: the common file from the first bar of TradingView's run on, or the strategy's own."""
+    if (slot / OWN_PRICES).exists():
+        return slot.name
     return LATER_START if number(slot) in LATER_SLOTS else START
 
 
@@ -81,14 +86,18 @@ def run(words: list[str], what: str) -> str:
     return done.stdout
 
 
-def price_files(work: Path) -> None:
-    """The committed price file, cut at both first bars. Its first column is the bar's opening in Unix milliseconds."""
+def price_files(work: Path, slots: list[Path]) -> list[Path]:
+    """The folders with the prices: the committed file, cut at both first bars, and those that strategies have of their own.
+    The first column is the bar's opening in Unix milliseconds."""
     lines = (DATA / "ETHUSDT_15.csv").read_text().splitlines(True)
+    texts = {slot.name: (slot / OWN_PRICES).read_text() for slot in slots if (slot / OWN_PRICES).exists()}
     for day in (START, LATER_START):
         first = int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
-        folder = work / "prices" / day
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / "ETHUSDT_15.csv").write_text("".join([lines[0], *(x for x in lines[1:] if int(x.split(",", 1)[0]) >= first)]))
+        texts[day] = "".join([lines[0], *(x for x in lines[1:] if int(x.split(",", 1)[0]) >= first)])
+    for name, text in texts.items():
+        (work / "prices" / name).mkdir(parents=True, exist_ok=True)
+        (work / "prices" / name / "ETHUSDT_15.csv").write_text(text)
+    return [work / "prices" / name for name in texts]
 
 
 def install_pynecore(work: Path, version: str) -> Path:
@@ -103,10 +112,9 @@ def install_pynecore(work: Path, version: str) -> Path:
     return pyne
 
 
-def pynecore_prices(work: Path, pyne: Path) -> None:
-    """Both price files in PyneCore's own form, by its own converter, and the market's step in its symbol file."""
-    for day in (START, LATER_START):
-        folder = work / "prices" / day
+def pynecore_prices(work: Path, pyne: Path, folders: list[Path]) -> None:
+    """The price files in PyneCore's own form, by its own converter, and the market's step in its symbol file."""
+    for folder in folders:
         run([str(pyne), "-w", str(pynecore_folder(work / "pyne-convert")), "data", "convert-from", "--provider", "benchmark",
              "--symbol", "ETHUSDT", "--timezone", "UTC", str(folder / "ETHUSDT_15.csv")], "PyneCore's converter")
         symbol = folder / "ETHUSDT_15.toml"
@@ -139,7 +147,7 @@ def play_pineforge(slot: Path, work: Path, image: str, _pyne: Path) -> list[dict
     shutil.rmtree(give, ignore_errors=True)
     give.mkdir(parents=True)
     shutil.copy(slot / "strategy.pine", give / "strategy.pine")
-    shutil.copy(work / "prices" / start_of(slot) / "ETHUSDT_15.csv", give / "ohlcv.csv")
+    shutil.copy(work / "prices" / prices_of(slot) / "ETHUSDT_15.csv", give / "ohlcv.csv")
     (give / "syminfo.json").write_text(json.dumps({"mincontract": float(SMALLEST_QUANTITY)}))
     for item in (give, *give.iterdir()):  # the image runs as a user of its own
         item.chmod(0o755 if item.is_dir() else 0o644)
@@ -155,7 +163,7 @@ def play_pynecore(slot: Path, work: Path, _image: str, pyne: Path) -> list[dict]
     pynecore_folder(folder)
     script = folder / "scripts" / "strategy_pyne.py"
     shutil.copy(slot / "strategy_pyne.py", script)
-    prices = (work / "prices" / start_of(slot) / "ETHUSDT_15.ohlcv").resolve()
+    prices = (work / "prices" / prices_of(slot) / "ETHUSDT_15.ohlcv").resolve()
     # A request for days, weeks or months of the same symbol wants a file by name: the same prices, which PyneCore joins itself.
     requests = [word for tf in ("D", "W", "M", "1D", "1W", "1M") for word in ("--security", f"{tf}={prices}")]
     run([str(pyne), "-w", str(folder), "run", str(script), str(prices), *requests, "--trade", str(folder / "trades.csv"),
@@ -217,8 +225,7 @@ def main() -> int:
         shutil.rmtree(work / "strategies", ignore_errors=True)
         run(["docker", "pull", "-q", args.image], "PineForge's image")
         pyne = install_pynecore(work, args.pynecore)
-        price_files(work)
-        pynecore_prices(work, pyne)
+        pynecore_prices(work, pyne, price_files(work, slots))
     except Missing as error:
         print(f"{error}\nNothing was run or graded.", file=sys.stderr)
         return 2
@@ -235,7 +242,7 @@ def main() -> int:
             "--pending", "vectorbt=not told, see summary.md", "--summary-name", "summary-equal-terms.md",
             "--detail-name", "trade_comparison-equal-terms.md", "--note",
             "**Equal terms:** both engines read the same prices from the bar with which TradingView's own run began "
-            "(31 March 2025, 00:00 UTC; 5 April for eleven strategies) and know the market's smallest quantity, "
+            "(31 March 2025, 00:00 UTC; 5 April for eleven strategies, 1 January 2020 for 042) and know the market's smallest quantity, "
             f"{SMALLEST_QUANTITY}. Account and averages are empty at that bar. PineForge {release} is the released image, PyneCore "
             f"{args.pynecore} the package from PyPI, both run on {date.today().isoformat()} by `equal_terms.py`."])
     print("\n" + (out / "summary-equal-terms.md").read_text(encoding="utf-8").split("## Tallies", 1)[1].strip())

@@ -162,13 +162,16 @@ class RunAllFailures(unittest.TestCase):
 
     def test_a_run_is_told_its_first_bar_and_the_smallest_quantity_only_on_request(self) -> None:
         bars = {"001-ok": "ETHUSDT_15-from-1743379200000.csv",
+                "042-ok": "prices.csv",
                 "069-ok": "ETHUSDT_15-from-1743811200000.csv",
                 "169-ok": "ETHUSDT_15.csv"}
         slots = [self.slot(name) for name in bars]
+        (slots[1] / "prices.csv").write_text("timestamp,open,high,low,close,volume\n0,1,1,1,1,1\n")
         bare = {"SKIP_PYNE": "1", "PINEFORGE_VERIFY_QTY_STEP": None, "TELL_MARKET": None}
         self.assertEqual(self.run_all(**bare).returncode, 0)
         for slot in slots:
-            self.assertEqual((slot / "told.txt").read_text(), "no step True ETHUSDT_15.csv")
+            own = "prices.csv" if slot.name == "042-ok" else "ETHUSDT_15.csv"
+            self.assertEqual((slot / "told.txt").read_text(), f"no step True {own}")
         self.assertEqual(self.run_all(**{**bare, "TELL_MARKET": "1"}).returncode, 0)
         for slot in slots:
             self.assertEqual((slot / "told.txt").read_text(), f"0.0001 True {bars[slot.name]}")

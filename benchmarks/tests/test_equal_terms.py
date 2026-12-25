@@ -115,6 +115,9 @@ class EqualTerms(unittest.TestCase):
             for file, text in (("strategy.pine", "//@version=6\n"), ("strategy_pyne.py", ""), ("generated.cpp", ""),
                                ("tv_trades.csv", TAPE), ("inputs.json", '{"tv_trades_csv_tz": "utc"}\n')):
                 (slot / file).write_text(text)
+            if name.startswith("042"):
+                (slot / equal_terms.OWN_PRICES).write_text("timestamp,open,high,low,close,volume\n" + "".join(
+                    f"{ms(day)},1,1,1,1,1\n" for day in ("2020-01-01", "2025-04-09")))
         return subprocess.run([sys.executable, "-B", str(self.root / "benchmarks" / "equal_terms.py"), *words], capture_output=True,
                               text=True, env={**os.environ, "PATH": path or f"{self.root / 'bin'}:{os.environ['PATH']}"})
 
@@ -122,13 +125,13 @@ class EqualTerms(unittest.TestCase):
         return (self.root / "benchmarks" / "_workdir" / equal_terms.FOLDER / "summary-equal-terms.md").read_text(encoding="utf-8")
 
     def test_both_engines_are_told_the_same(self) -> None:
-        done = self.play("002-early", "037-later")
+        done = self.play("002-early", "037-later", "042-its-own")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         told = sorted(json.loads(line) for line in self.told.read_text().splitlines())
-        self.assertEqual(told, [["PineForge", "002-early", ms("2025-03-31"), 0.0001], ["PineForge", "037-later", ms("2025-04-05"), 0.0001],
-                                ["PyneCore", "002-early", ms("2025-03-31"), 0.0001], ["PyneCore", "037-later", ms("2025-04-05"), 0.0001]])
+        first = {"002-early": "2025-03-31", "037-later": "2025-04-05", "042-its-own": "2020-01-01"}
+        self.assertEqual(told, [[engine, slot, ms(day), 0.0001] for engine in ("PineForge", "PyneCore") for slot, day in first.items()])
         for engine in ("PineForge", "PyneCore"):
-            self.assertRegex(done.stdout, rf"all \(2\) \| {engine} \| 2 \| 6 \| 6 \| 2 \|")
+            self.assertRegex(done.stdout, rf"all \(3\) \| {engine} \| 3 \| 9 \| 9 \| 3 \|")
 
     def test_a_run_that_breaks_is_a_row_with_its_reason(self) -> None:
         for engine, other in (("PineForge", "PyneCore"), ("PyneCore", "PineForge")):

@@ -61,18 +61,18 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 004-barstate-isconfirmed-magnifier-off-01b  *(corpus, profile: strict)*
 
-- TV closed trades: **871**
-- **PineForge** 🟢 **excellent**  (emitted 871; in window engine 871 / TV 871; matched 871; coverage 100.0%)
+- TV closed trades: **876**
+- **PineForge** 🟢 **excellent**  (emitted 876; in window engine 876 / TV 876; matched 876; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1210; in window engine 871 / TV 871; matched 871; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1210; in window engine 876 / TV 876; matched 876; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟢 **excellent**  (emitted 1210; in window engine 871 / TV 871; matched 871; coverage 100.0%)
+- **vectorbt** 🟢 **excellent**  (emitted 1210; in window engine 876 / TV 876; matched 876; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -95,53 +95,53 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 006-bracket-exit-tp-sl-fixed-01  *(corpus, profile: strict)*
 
-- TV closed trades: **366**
-- **PineForge** 🟢 **excellent**  (emitted 366; in window engine 366 / TV 366; matched 366; coverage 100.0%)
+- TV closed trades: **399**
+- **PineForge** 🟢 **excellent**  (emitted 399; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 562; in window engine 366 / TV 366; matched 366; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 562; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟡 **moderate**  (emitted 562; in window engine 366 / TV 366; matched 366; coverage 100.0%)
+- **vectorbt** 🟡 **moderate**  (emitted 562; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
-    - exit  p90:   `0.1584%`
-    - PnL   p90:   `28.4827%`
-    - gates: exit p90 0.1584%; pnl p90 28.4827%
+    - exit  p90:   `0.1436%`
+    - PnL   p90:   `26.3794%`
+    - gates: exit p90 0.1436%; pnl p90 26.3794%
 
 ### 007-bracket-tp-sl-oca-reduce-isolate-01  *(corpus, profile: strict)*
 
-- TV closed trades: **2240**
-- **PineForge** 🟢 **excellent**  (emitted 2240; in window engine 2240 / TV 2240; matched 2240; coverage 100.0%)
+- TV closed trades: **2256**
+- **PineForge** 🟢 **excellent**  (emitted 2256; in window engine 2256 / TV 2256; matched 2256; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 3120; in window engine 2240 / TV 2240; matched 2240; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 3120; in window engine 2256 / TV 2256; matched 2256; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟢 **strong**  (emitted 2989; in window engine 2150 / TV 2240; matched 2150; coverage 96.0%)
-    - count delta: `4.0179%` (abs 90)
+- **vectorbt** 🟢 **strong**  (emitted 2989; in window engine 2165 / TV 2256; matched 2165; coverage 96.0%)
+    - count delta: `4.0337%` (abs 91)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-    - gates: count Δ 4.02%; coverage 96.0%; distinct-entry multiplicity Δ 90
+    - gates: count Δ 4.03%; coverage 96.0%; distinct-entry multiplicity Δ 91
 
 ### 008-bracket-trail-points-no-offset-explicit-01  *(corpus, profile: production)*
 
-- TV closed trades: **782**
-- **PineForge** 🟢 **excellent**  (emitted 782; in window engine 782 / TV 782; matched 782; coverage 100.0%)
+- TV closed trades: **788**
+- **PineForge** 🟢 **excellent**  (emitted 788; in window engine 788 / TV 788; matched 788; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1109; in window engine 782 / TV 782; matched 782; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1109; in window engine 788 / TV 788; matched 788; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -155,13 +155,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 009-bracket-trail-points-with-offset-only-01  *(corpus, profile: production)*
 
-- TV closed trades: **710**
-- **PineForge** 🟢 **excellent**  (emitted 710; in window engine 710 / TV 710; matched 710; coverage 100.0%)
+- TV closed trades: **774**
+- **PineForge** 🟢 **excellent**  (emitted 774; in window engine 774 / TV 774; matched 774; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1090; in window engine 710 / TV 710; matched 710; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1090; in window engine 774 / TV 774; matched 774; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -185,18 +185,18 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 011-composite-4emarsi-rsi-pullback-latch-01  *(corpus, profile: strict)*
 
-- TV closed trades: **816**
-- **PineForge** 🟢 **excellent**  (emitted 815; in window engine 815 / TV 815; matched 815; coverage 99.9%)
+- TV closed trades: **822**
+- **PineForge** 🟢 **excellent**  (emitted 821; in window engine 821 / TV 821; matched 821; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1159; in window engine 815 / TV 815; matched 815; coverage 99.9%)
+- **PyneCore** 🟢 **excellent**  (emitted 1159; in window engine 821 / TV 821; matched 821; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟢 **excellent**  (emitted 1159; in window engine 815 / TV 815; matched 815; coverage 99.9%)
+- **vectorbt** 🟢 **excellent**  (emitted 1159; in window engine 821 / TV 821; matched 821; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -204,13 +204,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 012-composite-boscurv-integration-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1026**
-- **PineForge** 🟢 **excellent**  (emitted 1026; in window engine 1026 / TV 1026; matched 1026; coverage 100.0%)
+- TV closed trades: **1032**
+- **PineForge** 🟢 **excellent**  (emitted 1032; in window engine 1032 / TV 1032; matched 1032; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1433; in window engine 1026 / TV 1026; matched 1026; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1433; in window engine 1032 / TV 1032; matched 1032; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -219,13 +219,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 013-composite-boscurv-pivot-bos-trigger-01  *(corpus, profile: strict)*
 
-- TV closed trades: **906**
-- **PineForge** 🟢 **excellent**  (emitted 905; in window engine 905 / TV 905; matched 905; coverage 99.9%)
+- TV closed trades: **912**
+- **PineForge** 🟢 **excellent**  (emitted 911; in window engine 911 / TV 911; matched 911; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1246; in window engine 905 / TV 905; matched 905; coverage 99.9%)
+- **PyneCore** 🟢 **excellent**  (emitted 1246; in window engine 911 / TV 911; matched 911; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -234,15 +234,15 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 014-composite-ies-adx-regime-classify-01  *(corpus, profile: strict)*
 
-- TV closed trades: **682**
-- **PineForge** 🟢 **strong**  (emitted 683; in window engine 683 / TV 682; matched 682; coverage 100.0%)
-    - count delta: `0.1464%` (abs 1)
+- TV closed trades: **687**
+- **PineForge** 🟢 **strong**  (emitted 688; in window engine 688 / TV 687; matched 687; coverage 100.0%)
+    - count delta: `0.1453%` (abs 1)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
     - gates: count Δ 0.15%
-- **PyneCore** 🟢 **strong**  (emitted 941; in window engine 683 / TV 682; matched 682; coverage 100.0%)
-    - count delta: `0.1464%` (abs 1)
+- **PyneCore** 🟢 **strong**  (emitted 941; in window engine 688 / TV 687; matched 687; coverage 100.0%)
+    - count delta: `0.1453%` (abs 1)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
@@ -251,13 +251,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 015-composite-ies-cooldown-daily-cap-01  *(corpus, profile: strict)*
 
-- TV closed trades: **727**
-- **PineForge** 🟢 **excellent**  (emitted 727; in window engine 727 / TV 727; matched 727; coverage 100.0%)
+- TV closed trades: **732**
+- **PineForge** 🟢 **excellent**  (emitted 732; in window engine 732 / TV 732; matched 732; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1013; in window engine 727 / TV 727; matched 727; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1013; in window engine 732 / TV 732; matched 732; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -266,13 +266,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 016-composite-kanuck-calc-on-every-tick-01  *(corpus, profile: strict)*
 
-- TV closed trades: **361**
-- **PineForge** 🟢 **excellent**  (emitted 361; in window engine 361 / TV 361; matched 361; coverage 100.0%)
+- TV closed trades: **362**
+- **PineForge** 🟢 **excellent**  (emitted 362; in window engine 362 / TV 362; matched 362; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 508; in window engine 361 / TV 361; matched 361; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 508; in window engine 362 / TV 362; matched 362; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -281,13 +281,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 017-composite-kkb-ema-atr-breakout-band-01  *(corpus, profile: strict)*
 
-- TV closed trades: **641**
-- **PineForge** 🟢 **excellent**  (emitted 641; in window engine 641 / TV 641; matched 641; coverage 100.0%)
+- TV closed trades: **647**
+- **PineForge** 🟢 **excellent**  (emitted 647; in window engine 647 / TV 647; matched 647; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 939; in window engine 641 / TV 641; matched 641; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 939; in window engine 647 / TV 647; matched 647; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -296,13 +296,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 018-composite-kkb-kalman-filter-1d-01  *(corpus, profile: strict)*
 
-- TV closed trades: **5487**
-- **PineForge** 🟢 **excellent**  (emitted 5487; in window engine 5487 / TV 5487; matched 5487; coverage 100.0%)
+- TV closed trades: **5525**
+- **PineForge** 🟢 **excellent**  (emitted 5525; in window engine 5525 / TV 5525; matched 5525; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 7639; in window engine 5487 / TV 5487; matched 5487; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 7639; in window engine 5525 / TV 5525; matched 5525; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -311,13 +311,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 019-composite-kkb-margin-100-pct-01  *(corpus, profile: strict)*
 
-- TV closed trades: **2522**
-- **PineForge** 🟢 **excellent**  (emitted 2522; in window engine 2522 / TV 2522; matched 2522; coverage 100.0%)
+- TV closed trades: **2542**
+- **PineForge** 🟢 **excellent**  (emitted 2542; in window engine 2542 / TV 2542; matched 2542; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 3531; in window engine 2522 / TV 2522; matched 2522; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 3531; in window engine 2542 / TV 2542; matched 2542; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -326,13 +326,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 020-composite-marketshift-pivot-state-machine-01  *(corpus, profile: strict)*
 
-- TV closed trades: **906**
-- **PineForge** 🟢 **excellent**  (emitted 905; in window engine 905 / TV 905; matched 905; coverage 99.9%)
+- TV closed trades: **912**
+- **PineForge** 🟢 **excellent**  (emitted 911; in window engine 911 / TV 911; matched 911; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1246; in window engine 905 / TV 905; matched 905; coverage 99.9%)
+- **PyneCore** 🟢 **excellent**  (emitted 1246; in window engine 911 / TV 911; matched 911; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -341,33 +341,33 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 021-composite-scalping-integration-01  *(corpus, profile: strict)*
 
-- TV closed trades: **3097**
-- **PineForge** 🟢 **excellent**  (emitted 3097; in window engine 3097 / TV 3097; matched 3097; coverage 100.0%)
+- TV closed trades: **3121**
+- **PineForge** 🟢 **excellent**  (emitted 3121; in window engine 3121 / TV 3121; matched 3121; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 4352; in window engine 3097 / TV 3097; matched 3097; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 4352; in window engine 3121 / TV 3121; matched 3121; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟡 **moderate**  (emitted 4355; in window engine 3097 / TV 3097; matched 3097; coverage 100.0%)
+- **vectorbt** 🟡 **moderate**  (emitted 4355; in window engine 3121 / TV 3121; matched 3121; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
-    - exit  p90:   `0.4058%`
-    - PnL   p90:   `99.2099%`
-    - gates: exit p90 0.4058%; pnl p90 99.2099%
+    - exit  p90:   `0.4056%`
+    - PnL   p90:   `99.2068%`
+    - gates: exit p90 0.4056%; pnl p90 99.2068%
 
 ### 022-composite-trendmaster-line-new-projection-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1592**
-- **PineForge** 🟢 **excellent**  (emitted 1593; in window engine 1591 / TV 1591; matched 1591; coverage 99.9%)
+- TV closed trades: **1602**
+- **PineForge** 🟢 **excellent**  (emitted 1603; in window engine 1601 / TV 1601; matched 1601; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 2234; in window engine 1591 / TV 1591; matched 1591; coverage 99.9%)
+- **PyneCore** 🟢 **excellent**  (emitted 2234; in window engine 1601 / TV 1601; matched 1601; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -376,14 +376,14 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 023-composite-trendmaster-three-tier-ema-state-01  *(corpus, profile: strict)*
 
-- TV closed trades: **224**
-- **PineForge** 🟢 **strong**  (emitted 221; in window engine 220 / TV 220; matched 220; coverage 98.2%)
+- TV closed trades: **225**
+- **PineForge** 🟢 **strong**  (emitted 222; in window engine 221 / TV 221; matched 221; coverage 98.2%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
     - gates: coverage 98.2%
-- **PyneCore** 🟢 **strong**  (emitted 312; in window engine 220 / TV 220; matched 220; coverage 98.2%)
+- **PyneCore** 🟢 **strong**  (emitted 312; in window engine 221 / TV 221; matched 221; coverage 98.2%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -393,13 +393,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 024-composite-trendmaster-trend-momentum-structure-gate-01  *(corpus, profile: strict)*
 
-- TV closed trades: **362**
-- **PineForge** 🟢 **excellent**  (emitted 361; in window engine 361 / TV 361; matched 361; coverage 99.7%)
+- TV closed trades: **363**
+- **PineForge** 🟢 **excellent**  (emitted 362; in window engine 362 / TV 362; matched 362; coverage 99.7%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 533; in window engine 361 / TV 361; matched 361; coverage 99.7%)
+- **PyneCore** 🟢 **excellent**  (emitted 533; in window engine 362 / TV 362; matched 362; coverage 99.7%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -408,13 +408,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 025-composite-vcp-rsi-smooth-divergence-01  *(corpus, profile: strict)*
 
-- TV closed trades: **142**
-- **PineForge** 🟢 **excellent**  (emitted 142; in window engine 142 / TV 142; matched 142; coverage 100.0%)
+- TV closed trades: **143**
+- **PineForge** 🟢 **excellent**  (emitted 143; in window engine 143 / TV 143; matched 143; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 214; in window engine 142 / TV 142; matched 142; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 214; in window engine 143 / TV 143; matched 143; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -423,13 +423,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 026-composite-vcp-vol-zscore-anomaly-01  *(corpus, profile: strict)*
 
-- TV closed trades: **591**
-- **PineForge** 🟢 **excellent**  (emitted 591; in window engine 591 / TV 591; matched 591; coverage 100.0%)
+- TV closed trades: **594**
+- **PineForge** 🟢 **excellent**  (emitted 594; in window engine 594 / TV 594; matched 594; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 831; in window engine 591 / TV 591; matched 591; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 831; in window engine 594 / TV 594; matched 594; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -438,13 +438,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 027-composite-wunderscalper-integration-01  *(corpus, profile: strict)*
 
-- TV closed trades: **3097**
-- **PineForge** 🟢 **excellent**  (emitted 3097; in window engine 3097 / TV 3097; matched 3097; coverage 100.0%)
+- TV closed trades: **3121**
+- **PineForge** 🟢 **excellent**  (emitted 3121; in window engine 3121 / TV 3121; matched 3121; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 4352; in window engine 3097 / TV 3097; matched 3097; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 4352; in window engine 3121 / TV 3121; matched 3121; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -453,13 +453,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 028-drawing-line-level-breakout  *(corpus, profile: strict)*
 
-- TV closed trades: **2265**
-- **PineForge** 🟢 **excellent**  (emitted 2265; in window engine 2265 / TV 2265; matched 2265; coverage 100.0%)
+- TV closed trades: **2285**
+- **PineForge** 🟢 **excellent**  (emitted 2285; in window engine 2285 / TV 2285; matched 2285; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 3173; in window engine 2265 / TV 2265; matched 2265; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 3173; in window engine 2285 / TV 2285; matched 2285; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -468,13 +468,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 029-drawing-visual-noise-geometry  *(corpus, profile: strict)*
 
-- TV closed trades: **2969**
-- **PineForge** 🟢 **excellent**  (emitted 2969; in window engine 2969 / TV 2969; matched 2969; coverage 100.0%)
+- TV closed trades: **2991**
+- **PineForge** 🟢 **excellent**  (emitted 2991; in window engine 2991 / TV 2991; matched 2991; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 4210; in window engine 2969 / TV 2969; matched 2969; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 4210; in window engine 2991 / TV 2991; matched 2991; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -483,13 +483,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 030-input-source-subscript-hl2-01  *(corpus, profile: strict)*
 
-- TV closed trades: **16347**
-- **PineForge** 🟢 **excellent**  (emitted 16347; in window engine 16347 / TV 16347; matched 16347; coverage 100.0%)
+- TV closed trades: **16472**
+- **PineForge** 🟢 **excellent**  (emitted 16472; in window engine 16472 / TV 16472; matched 16472; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 23164; in window engine 16347 / TV 16347; matched 16347; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 23164; in window engine 16472 / TV 16472; matched 16472; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -498,23 +498,23 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 031-magnifier-tick-dist-volume-weighted-on-01  *(corpus, profile: strict)*
 
-- TV closed trades: **871**
-- **PineForge** 🟢 **excellent**  (emitted 871; in window engine 871 / TV 871; matched 871; coverage 100.0%)
+- TV closed trades: **876**
+- **PineForge** 🟢 **excellent**  (emitted 876; in window engine 876 / TV 876; matched 876; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1210; in window engine 871 / TV 871; matched 871; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1210; in window engine 876 / TV 876; matched 876; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟡 **moderate**  (emitted 1210; in window engine 871 / TV 871; matched 871; coverage 100.0%)
+- **vectorbt** 🟡 **moderate**  (emitted 1210; in window engine 876 / TV 876; matched 876; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
-    - exit  p90:   `1.8304%`
-    - PnL   p90:   `3330.6122%`
-    - gates: exit p90 1.8304%; pnl p90 3330.6122%
+    - exit  p90:   `1.8200%`
+    - PnL   p90:   `3344.3878%`
+    - gates: exit p90 1.8200%; pnl p90 3344.3878%
 
 ### 032-map-mosaic-regime-weight-01  *(corpus, profile: strict)*
 
@@ -550,19 +550,19 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 034-matrix-bool-mask-transpose-roundtrip-01  *(corpus, profile: strict)*
 
-- TV closed trades: **774**
-- **PineForge** 🟡 **moderate**  (emitted 785; in window engine 782 / TV 771; matched 741; coverage 95.7%)
-    - count delta: `9.0793%` (abs 71)
+- TV closed trades: **779**
+- **PineForge** 🟡 **moderate**  (emitted 790; in window engine 787 / TV 776; matched 746; coverage 95.8%)
+    - count delta: `9.0216%` (abs 71)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-    - gates: count Δ 9.08%; coverage 95.7%
-- **PyneCore** 🟡 **moderate**  (emitted 1078; in window engine 782 / TV 771; matched 741; coverage 95.7%)
-    - count delta: `9.0793%` (abs 71)
+    - gates: count Δ 9.02%; coverage 95.8%
+- **PyneCore** 🟡 **moderate**  (emitted 1078; in window engine 787 / TV 776; matched 746; coverage 95.8%)
+    - count delta: `9.0216%` (abs 71)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-    - gates: count Δ 9.08%; coverage 95.7%
+    - gates: count Δ 9.02%; coverage 95.8%
 - **vectorbt** ⚪ n/a — no strategy_vbt.py port
 
 ### 035-matrix-cadence-transpose-pairs-01  *(corpus, profile: strict)*
@@ -597,13 +597,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 037-mtf-daily-array-median-percentrank-01  *(corpus, profile: strict)*
 
-- TV closed trades: **362**
-- **PineForge** 🟢 **excellent**  (emitted 362; in window engine 362 / TV 362; matched 362; coverage 100.0%)
+- TV closed trades: **386**
+- **PineForge** 🟢 **excellent**  (emitted 386; in window engine 386 / TV 386; matched 386; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 557; in window engine 362 / TV 362; matched 362; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 557; in window engine 386 / TV 386; matched 386; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -612,13 +612,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 038-mtf-dual-tf-60-240-rising-01  *(corpus, profile: strict)*
 
-- TV closed trades: **736**
-- **PineForge** 🟢 **excellent**  (emitted 736; in window engine 736 / TV 736; matched 736; coverage 100.0%)
+- TV closed trades: **804**
+- **PineForge** 🟢 **excellent**  (emitted 804; in window engine 804 / TV 804; matched 804; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1106; in window engine 736 / TV 736; matched 736; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1106; in window engine 804 / TV 804; matched 804; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -627,13 +627,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 039-mtf-htf-60-close-change-baseline-01  *(corpus, profile: strict)*
 
-- TV closed trades: **8779**
-- **PineForge** 🟢 **excellent**  (emitted 8779; in window engine 8779 / TV 8779; matched 8779; coverage 100.0%)
+- TV closed trades: **9451**
+- **PineForge** 🟢 **excellent**  (emitted 9451; in window engine 9451 / TV 9451; matched 9451; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 13475; in window engine 8779 / TV 8779; matched 8779; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 13475; in window engine 9451 / TV 9451; matched 9451; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -674,86 +674,86 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 042-mtf-triple-tf-macd-hist-confluence-01  *(corpus, profile: strict)*
 
-- TV closed trades: **24**
-- **PineForge** 🟡 **moderate**  (emitted 23; in window engine 22 / TV 22; matched 22; coverage 91.7%)
+- TV closed trades: **152**
+- **PineForge** 🟢 **excellent**  (emitted 152; in window engine 152 / TV 152; matched 152; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-    - gates: coverage 91.7%
-- **PyneCore** 🟡 **moderate**  (emitted 39; in window engine 22 / TV 22; matched 22; coverage 91.7%)
+- **PyneCore** 🟢 **excellent**  (emitted 152; in window engine 152 / TV 152; matched 152; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-    - gates: coverage 91.7%
 - **vectorbt** ⚪ n/a — no strategy_vbt.py port
 
 ### 043-na-deep-history-int-na-01  *(corpus, profile: strict)*
 
-- TV closed trades: **106**
-- **PineForge** 🟢 **excellent**  (emitted 106; in window engine 106 / TV 106; matched 106; coverage 100.0%)
-    - count delta: `0.0000%` (abs 0)
+- TV closed trades: **105**
+- **PineForge** 🟢 **strong**  (emitted 106; in window engine 106 / TV 105; matched 105; coverage 100.0%)
+    - count delta: `0.9434%` (abs 1)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 146; in window engine 106 / TV 106; matched 106; coverage 100.0%)
-    - count delta: `0.0000%` (abs 0)
+    - gates: count Δ 0.94%
+- **PyneCore** 🟢 **strong**  (emitted 146; in window engine 106 / TV 105; matched 105; coverage 100.0%)
+    - count delta: `0.9434%` (abs 1)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
+    - gates: count Δ 0.94%
 - **vectorbt** ⚪ n/a — no strategy_vbt.py port
 
 ### 044-oca-multi-bracket-isolation-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1244**
-- **PineForge** 🟢 **excellent**  (emitted 1244; in window engine 622 / TV 622; matched 622; coverage 100.0%)
+- TV closed trades: **1250**
+- **PineForge** 🟢 **excellent**  (emitted 1250; in window engine 625 / TV 625; matched 625; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1724; in window engine 622 / TV 622; matched 622; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1724; in window engine 625 / TV 625; matched 625; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟠 **weak**  (emitted 1763; in window engine 710 / TV 622; matched 622; coverage 100.0%)
-    - count delta: `12.3944%` (abs 88)
+- **vectorbt** 🟠 **weak**  (emitted 1763; in window engine 713 / TV 625; matched 625; coverage 100.0%)
+    - count delta: `12.3422%` (abs 88)
     - entry p90:   `0.0000%`
-    - exit  p90:   `0.6360%`
-    - PnL   p90:   `139.3178%`
-    - gates: count Δ 12.39%; exit p90 0.6360%; pnl p90 139.3178%; other sizes 70
+    - exit  p90:   `0.6354%`
+    - PnL   p90:   `138.6751%`
+    - gates: count Δ 12.34%; exit p90 0.6354%; pnl p90 138.6751%; other sizes 71
 
 ### 045-oca-raw-strategy-order-reduce-01  *(corpus, profile: strict)*
 
-- TV closed trades: **366**
-- **PineForge** 🟢 **excellent**  (emitted 366; in window engine 366 / TV 366; matched 366; coverage 100.0%)
+- TV closed trades: **399**
+- **PineForge** 🟢 **excellent**  (emitted 399; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **strong**  (emitted 562; in window engine 366 / TV 366; matched 366; coverage 100.0%)
+- **PyneCore** 🟢 **strong**  (emitted 562; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0005%`
-    - PnL   p90:   `0.1280%`
-    - gates: exit p90 0.0005%; pnl p90 0.1280%
-- **vectorbt** 🟢 **strong**  (emitted 562; in window engine 366 / TV 366; matched 366; coverage 100.0%)
+    - PnL   p90:   `0.1267%`
+    - gates: exit p90 0.0005%; pnl p90 0.1267%
+- **vectorbt** 🟢 **strong**  (emitted 562; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0003%`
-    - PnL   p90:   `0.0807%`
-    - gates: exit p90 0.0003%; pnl p90 0.0807%
+    - PnL   p90:   `0.0835%`
+    - gates: exit p90 0.0003%; pnl p90 0.0835%
 
 ### 046-order-close-immediate-vs-next-bar-01  *(corpus, profile: strict)*
 
-- TV closed trades: **732**
-- **PineForge** 🟢 **excellent**  (emitted 732; in window engine 732 / TV 732; matched 732; coverage 100.0%)
+- TV closed trades: **798**
+- **PineForge** 🟢 **excellent**  (emitted 798; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1124; in window engine 732 / TV 732; matched 732; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1124; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -762,13 +762,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 047-order-cross-exit-close-same-pass-01  *(corpus, profile: strict)*
 
-- TV closed trades: **732**
-- **PineForge** 🟢 **excellent**  (emitted 732; in window engine 732 / TV 732; matched 732; coverage 100.0%)
+- TV closed trades: **798**
+- **PineForge** 🟢 **excellent**  (emitted 798; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1124; in window engine 732 / TV 732; matched 732; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1124; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -777,33 +777,33 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 048-order-deferred-flip-guaranteed-gap-stops-01  *(corpus, profile: strict)*
 
-- TV closed trades: **792**
-- **PineForge** 🟢 **excellent**  (emitted 792; in window engine 792 / TV 792; matched 792; coverage 100.0%)
+- TV closed trades: **798**
+- **PineForge** 🟢 **excellent**  (emitted 798; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1124; in window engine 792 / TV 792; matched 792; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1124; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟠 **weak**  (emitted 1124; in window engine 792 / TV 792; matched 792; coverage 100.0%)
+- **vectorbt** 🟠 **weak**  (emitted 1124; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `92.3077%`
-    - gates: pnl p90 92.3077%; other sizes 735
+    - gates: pnl p90 92.3077%; other sizes 741
 
 ### 049-order-dual-four-bar-stop-no-close-01  *(corpus, profile: strict)*
 
-- TV closed trades: **366**
-- **PineForge** 🟢 **excellent**  (emitted 366; in window engine 366 / TV 366; matched 366; coverage 100.0%)
+- TV closed trades: **399**
+- **PineForge** 🟢 **excellent**  (emitted 399; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 562; in window engine 366 / TV 366; matched 366; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 562; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -812,13 +812,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 050-order-dual-stop-open-low-first-path-01  *(corpus, profile: strict)*
 
-- TV closed trades: **189**
-- **PineForge** 🟢 **excellent**  (emitted 189; in window engine 189 / TV 189; matched 189; coverage 100.0%)
+- TV closed trades: **213**
+- **PineForge** 🟢 **excellent**  (emitted 213; in window engine 213 / TV 213; matched 213; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 296; in window engine 189 / TV 189; matched 189; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 296; in window engine 213 / TV 213; matched 213; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -827,13 +827,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 051-order-dual-stop-source-order-short-first-01  *(corpus, profile: strict)*
 
-- TV closed trades: **365**
-- **PineForge** 🟢 **excellent**  (emitted 365; in window engine 365 / TV 365; matched 365; coverage 100.0%)
+- TV closed trades: **399**
+- **PineForge** 🟢 **excellent**  (emitted 399; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 561; in window engine 365 / TV 365; matched 365; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 561; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -842,13 +842,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 052-order-entry-implicit-reversal-exit-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1098**
-- **PineForge** 🟢 **excellent**  (emitted 1098; in window engine 1098 / TV 1098; matched 1098; coverage 100.0%)
+- TV closed trades: **1197**
+- **PineForge** 🟢 **excellent**  (emitted 1197; in window engine 1197 / TV 1197; matched 1197; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1686; in window engine 1098 / TV 1098; matched 1098; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1686; in window engine 1197 / TV 1197; matched 1197; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -857,13 +857,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 053-order-flip-stop-no-paired-close-01  *(corpus, profile: strict)*
 
-- TV closed trades: **724**
-- **PineForge** 🟢 **excellent**  (emitted 723; in window engine 723 / TV 723; matched 723; coverage 99.9%)
+- TV closed trades: **729**
+- **PineForge** 🟢 **excellent**  (emitted 728; in window engine 728 / TV 728; matched 728; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1032; in window engine 723 / TV 723; matched 723; coverage 99.9%)
+- **PyneCore** 🟢 **excellent**  (emitted 1032; in window engine 728 / TV 728; matched 728; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -889,13 +889,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 055-order-one-side-four-bar-far-opposite-01  *(corpus, profile: strict)*
 
-- TV closed trades: **349**
-- **PineForge** 🟢 **excellent**  (emitted 349; in window engine 349 / TV 349; matched 349; coverage 100.0%)
+- TV closed trades: **382**
+- **PineForge** 🟢 **excellent**  (emitted 382; in window engine 382 / TV 382; matched 382; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 539; in window engine 349 / TV 349; matched 349; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 539; in window engine 382 / TV 382; matched 382; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -904,13 +904,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 056-order-process-on-close-true-01  *(corpus, profile: strict)*
 
-- TV closed trades: **857**
-- **PineForge** 🟢 **excellent**  (emitted 857; in window engine 857 / TV 857; matched 857; coverage 100.0%)
+- TV closed trades: **862**
+- **PineForge** 🟢 **excellent**  (emitted 862; in window engine 862 / TV 862; matched 862; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1194; in window engine 857 / TV 857; matched 857; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1194; in window engine 862 / TV 862; matched 862; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -919,13 +919,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 057-order-same-id-market-entry-repeat-01  *(corpus, profile: strict)*
 
-- TV closed trades: **732**
-- **PineForge** 🟢 **excellent**  (emitted 732; in window engine 732 / TV 732; matched 732; coverage 100.0%)
+- TV closed trades: **798**
+- **PineForge** 🟢 **excellent**  (emitted 798; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1124; in window engine 732 / TV 732; matched 732; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1124; in window engine 798 / TV 798; matched 798; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -934,13 +934,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 058-order-same-id-stop-after-flat-01  *(corpus, profile: strict)*
 
-- TV closed trades: **703**
-- **PineForge** 🟢 **excellent**  (emitted 703; in window engine 703 / TV 703; matched 703; coverage 100.0%)
+- TV closed trades: **768**
+- **PineForge** 🟢 **excellent**  (emitted 768; in window engine 768 / TV 768; matched 768; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1080; in window engine 703 / TV 703; matched 703; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1080; in window engine 768 / TV 768; matched 768; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -949,35 +949,35 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 059-order-stop-entry-cancel-opposite-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1739**
-- **PineForge** 🟢 **strong**  (emitted 1740; in window engine 1737 / TV 1737; matched 1737; coverage 99.9%)
+- TV closed trades: **1747**
+- **PineForge** 🟢 **strong**  (emitted 1748; in window engine 1745 / TV 1745; matched 1745; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
     - gates: other sizes 11
-- **PyneCore** 🟢 **strong**  (emitted 2407; in window engine 1737 / TV 1737; matched 1737; coverage 99.9%)
+- **PyneCore** 🟢 **strong**  (emitted 2407; in window engine 1745 / TV 1745; matched 1745; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
     - gates: other sizes 11
-- **vectorbt** 🟠 **weak**  (emitted 2410; in window engine 1737 / TV 1737; matched 1737; coverage 99.9%)
+- **vectorbt** 🟠 **weak**  (emitted 2410; in window engine 1745 / TV 1745; matched 1745; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
-    - exit  p90:   `0.0817%`
+    - exit  p90:   `0.0818%`
     - PnL   p90:   `90.0000%`
-    - gates: exit p90 0.0817%; pnl p90 90.0000%; other sizes 1390
+    - gates: exit p90 0.0818%; pnl p90 90.0000%; other sizes 1397
 
 ### 060-order-stop-entry-touch-boundary-01  *(corpus, profile: strict)*
 
-- TV closed trades: **548**
-- **PineForge** 🟢 **excellent**  (emitted 548; in window engine 548 / TV 548; matched 548; coverage 100.0%)
+- TV closed trades: **593**
+- **PineForge** 🟢 **excellent**  (emitted 593; in window engine 593 / TV 593; matched 593; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 840; in window engine 548 / TV 548; matched 548; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 840; in window engine 593 / TV 593; matched 593; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -986,14 +986,14 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 061-pyramid-deferred-flip-close-all-01  *(corpus, profile: strict)*
 
-- TV closed trades: **2356**
-- **PineForge** 🟢 **excellent**  (emitted 2356; in window engine 2356 / TV 2356; matched 2356; coverage 100.0%)
+- TV closed trades: **2371**
+- **PineForge** 🟢 **excellent**  (emitted 2371; in window engine 2371 / TV 2371; matched 2371; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **strong**  (emitted 3282; in window engine 2355 / TV 2356; matched 2355; coverage 100.0%)
-    - count delta: `0.0424%` (abs 1)
+- **PyneCore** 🟢 **strong**  (emitted 3282; in window engine 2370 / TV 2371; matched 2370; coverage 100.0%)
+    - count delta: `0.0422%` (abs 1)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
@@ -1002,13 +1002,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 062-pyramid-flip-stop-pyramiding-2-01  *(corpus, profile: strict)*
 
-- TV closed trades: **843**
-- **PineForge** 🟢 **excellent**  (emitted 840; in window engine 840 / TV 840; matched 840; coverage 99.6%)
+- TV closed trades: **849**
+- **PineForge** 🟢 **excellent**  (emitted 846; in window engine 846 / TV 846; matched 846; coverage 99.6%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1195; in window engine 840 / TV 840; matched 840; coverage 99.6%)
+- **PyneCore** 🟢 **excellent**  (emitted 1195; in window engine 846 / TV 846; matched 846; coverage 99.6%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1032,18 +1032,18 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 064-session-ny-spring-forward-dst-01  *(corpus, profile: strict)*
 
-- TV closed trades: **396**
-- **PineForge** 🟢 **excellent**  (emitted 396; in window engine 396 / TV 396; matched 396; coverage 100.0%)
+- TV closed trades: **399**
+- **PineForge** 🟢 **excellent**  (emitted 399; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 562; in window engine 396 / TV 396; matched 396; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 562; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **vectorbt** 🟢 **excellent**  (emitted 562; in window engine 396 / TV 396; matched 396; coverage 100.0%)
+- **vectorbt** 🟢 **excellent**  (emitted 562; in window engine 399 / TV 399; matched 399; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1098,13 +1098,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 068-ta-bb-rsi-mean-reversion-01  *(corpus, profile: strict)*
 
-- TV closed trades: **496**
-- **PineForge** 🟢 **excellent**  (emitted 496; in window engine 496 / TV 496; matched 496; coverage 100.0%)
+- TV closed trades: **532**
+- **PineForge** 🟢 **excellent**  (emitted 532; in window engine 532 / TV 532; matched 532; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 765; in window engine 496 / TV 496; matched 496; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 765; in window engine 532 / TV 532; matched 532; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1113,14 +1113,14 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 069-ta-closedtrades-risk-introspection-01  *(corpus, profile: strict)*
 
-- TV closed trades: **751**
-- **PineForge** 🟢 **strong**  (emitted 751; in window engine 751 / TV 751; matched 751; coverage 100.0%)
+- TV closed trades: **807**
+- **PineForge** 🟢 **strong**  (emitted 807; in window engine 807 / TV 807; matched 807; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
     - gates: other sizes 2
-- **PyneCore** 🟢 **strong**  (emitted 1143; in window engine 751 / TV 751; matched 751; coverage 100.0%)
+- **PyneCore** 🟢 **strong**  (emitted 1143; in window engine 807 / TV 807; matched 807; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1130,13 +1130,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 070-ta-cog-10-signal-cross-01  *(corpus, profile: strict)*
 
-- TV closed trades: **5803**
-- **PineForge** 🟢 **excellent**  (emitted 5803; in window engine 5803 / TV 5803; matched 5803; coverage 100.0%)
+- TV closed trades: **5846**
+- **PineForge** 🟢 **excellent**  (emitted 5846; in window engine 5846 / TV 5846; matched 5846; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 8287; in window engine 5803 / TV 5803; matched 5803; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 8287; in window engine 5846 / TV 5846; matched 5846; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1145,13 +1145,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 071-ta-dual-thrust-open-anchored-range-01  *(corpus, profile: strict)*
 
-- TV closed trades: **2871**
-- **PineForge** 🟢 **excellent**  (emitted 2872; in window engine 2871 / TV 2871; matched 2871; coverage 100.0%)
+- TV closed trades: **3079**
+- **PineForge** 🟢 **excellent**  (emitted 3080; in window engine 3079 / TV 3079; matched 3079; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 4329; in window engine 2871 / TV 2871; matched 2871; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 4329; in window engine 3079 / TV 3079; matched 3079; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1160,29 +1160,29 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 072-ta-highestbars-lowestbars-breakout-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1587**
-- **PineForge** 🟢 **strong**  (emitted 1592; in window engine 1591 / TV 1586; matched 1583; coverage 99.7%)
-    - count delta: `0.6914%` (abs 11)
-    - entry p90:   `0.0000%`
-    - exit  p90:   `0.0000%`
-    - PnL   p90:   `0.0000%`
-    - gates: count Δ 0.69%
-- **PyneCore** 🟢 **excellent**  (emitted 2448; in window engine 1586 / TV 1586; matched 1586; coverage 99.9%)
+- TV closed trades: **1715**
+- **PineForge** 🟢 **excellent**  (emitted 1715; in window engine 1714 / TV 1714; matched 1714; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
+- **PyneCore** 🟢 **strong**  (emitted 2448; in window engine 1708 / TV 1714; matched 1703; coverage 99.3%)
+    - count delta: `0.9335%` (abs 16)
+    - entry p90:   `0.0000%`
+    - exit  p90:   `0.0000%`
+    - PnL   p90:   `0.0000%`
+    - gates: count Δ 0.93%
 - **vectorbt** ⚪ n/a — no strategy_vbt.py port
 
 ### 073-ta-inside-bar-engulfing-01  *(corpus, profile: strict)*
 
-- TV closed trades: **3614**
-- **PineForge** 🟢 **excellent**  (emitted 3613; in window engine 3613 / TV 3613; matched 3613; coverage 100.0%)
+- TV closed trades: **3645**
+- **PineForge** 🟢 **excellent**  (emitted 3644; in window engine 3644 / TV 3644; matched 3644; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 4896; in window engine 3613 / TV 3613; matched 3613; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 4896; in window engine 3644 / TV 3644; matched 3644; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1191,13 +1191,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 074-ta-macd-histogram-reversal-01  *(corpus, profile: strict)*
 
-- TV closed trades: **2816**
-- **PineForge** 🟢 **excellent**  (emitted 2816; in window engine 2815 / TV 2815; matched 2815; coverage 100.0%)
+- TV closed trades: **3027**
+- **PineForge** 🟢 **excellent**  (emitted 3027; in window engine 3026 / TV 3026; matched 3026; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 4318; in window engine 2815 / TV 2815; matched 2815; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 4318; in window engine 3026 / TV 3026; matched 3026; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1221,13 +1221,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 076-ta-obv-ema-cross-01  *(corpus, profile: strict)*
 
-- TV closed trades: **5296**
-- **PineForge** 🟢 **excellent**  (emitted 5296; in window engine 5296 / TV 5296; matched 5296; coverage 100.0%)
+- TV closed trades: **5330**
+- **PineForge** 🟢 **excellent**  (emitted 5330; in window engine 5330 / TV 5330; matched 5330; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 7439; in window engine 5296 / TV 5296; matched 5296; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 7439; in window engine 5330 / TV 5330; matched 5330; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1236,13 +1236,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 077-ta-pivot-array-unshift-pop-01  *(corpus, profile: strict)*
 
-- TV closed trades: **829**
-- **PineForge** 🟢 **excellent**  (emitted 829; in window engine 829 / TV 829; matched 829; coverage 100.0%)
+- TV closed trades: **899**
+- **PineForge** 🟢 **excellent**  (emitted 899; in window engine 899 / TV 899; matched 899; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1247; in window engine 829 / TV 829; matched 829; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1247; in window engine 899 / TV 899; matched 899; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1251,13 +1251,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 078-ta-pivot-atr-stop-target-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1620**
-- **PineForge** 🟢 **excellent**  (emitted 1620; in window engine 1620 / TV 1620; matched 1620; coverage 100.0%)
+- TV closed trades: **1753**
+- **PineForge** 🟢 **excellent**  (emitted 1753; in window engine 1753 / TV 1753; matched 1753; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 2474; in window engine 1620 / TV 1620; matched 1620; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 2474; in window engine 1753 / TV 1753; matched 1753; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1266,13 +1266,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 079-ta-pivot-confirmed-break-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1115**
-- **PineForge** 🟢 **excellent**  (emitted 1115; in window engine 1115 / TV 1115; matched 1115; coverage 100.0%)
+- TV closed trades: **1124**
+- **PineForge** 🟢 **excellent**  (emitted 1124; in window engine 1124 / TV 1124; matched 1124; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1544; in window engine 1115 / TV 1115; matched 1115; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1544; in window engine 1124 / TV 1124; matched 1124; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1298,13 +1298,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 081-ta-rsi-bb-self-bands-01  *(corpus, profile: strict)*
 
-- TV closed trades: **350**
-- **PineForge** 🟢 **excellent**  (emitted 350; in window engine 350 / TV 350; matched 350; coverage 100.0%)
+- TV closed trades: **385**
+- **PineForge** 🟢 **excellent**  (emitted 385; in window engine 385 / TV 385; matched 385; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 532; in window engine 350 / TV 350; matched 350; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 532; in window engine 385 / TV 385; matched 385; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1313,13 +1313,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 082-ta-rsi14-cross-50-01  *(corpus, profile: strict)*
 
-- TV closed trades: **4690**
-- **PineForge** 🟢 **excellent**  (emitted 4690; in window engine 4690 / TV 4690; matched 4690; coverage 100.0%)
+- TV closed trades: **4720**
+- **PineForge** 🟢 **excellent**  (emitted 4720; in window engine 4720 / TV 4720; matched 4720; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 6507; in window engine 4690 / TV 4690; matched 4690; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 6507; in window engine 4720 / TV 4720; matched 4720; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1328,13 +1328,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 083-ta-rsi14-gt60-lt45-no-matrix-01  *(corpus, profile: strict)*
 
-- TV closed trades: **785**
-- **PineForge** 🟢 **excellent**  (emitted 785; in window engine 785 / TV 785; matched 785; coverage 100.0%)
+- TV closed trades: **790**
+- **PineForge** 🟢 **excellent**  (emitted 790; in window engine 790 / TV 790; matched 790; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1086; in window engine 785 / TV 785; matched 785; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1086; in window engine 790 / TV 790; matched 790; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1343,13 +1343,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 084-ta-sar-flip-entry-01  *(corpus, profile: strict)*
 
-- TV closed trades: **3082**
-- **PineForge** 🟢 **excellent**  (emitted 3082; in window engine 3082 / TV 3082; matched 3082; coverage 100.0%)
+- TV closed trades: **3104**
+- **PineForge** 🟢 **excellent**  (emitted 3104; in window engine 3104 / TV 3104; matched 3104; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 4425; in window engine 3082 / TV 3082; matched 3082; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 4425; in window engine 3104 / TV 3104; matched 3104; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1358,13 +1358,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 085-ta-stdev-sma-expansion-break-01  *(corpus, profile: strict)*
 
-- TV closed trades: **878**
-- **PineForge** 🟢 **excellent**  (emitted 877; in window engine 877 / TV 877; matched 877; coverage 99.9%)
+- TV closed trades: **882**
+- **PineForge** 🟢 **excellent**  (emitted 881; in window engine 881 / TV 881; matched 881; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1241; in window engine 877 / TV 877; matched 877; coverage 99.9%)
+- **PyneCore** 🟢 **excellent**  (emitted 1241; in window engine 881 / TV 881; matched 881; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1373,18 +1373,18 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 086-ta-str-match-regex-filter-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1917**
-- **PineForge** 🟢 **excellent**  (emitted 1918; in window engine 1916 / TV 1916; matched 1916; coverage 99.9%)
+- TV closed trades: **1934**
+- **PineForge** 🟢 **excellent**  (emitted 1935; in window engine 1933 / TV 1933; matched 1933; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟠 **weak**  (emitted 2160; in window engine 1514 / TV 1917; matched 949; coverage 49.5%)
-    - count delta: `79.9687%` (abs 1533)
+- **PyneCore** 🟠 **weak**  (emitted 2160; in window engine 1529 / TV 1934; matched 962; coverage 49.7%)
+    - count delta: `79.5760%` (abs 1539)
     - entry p90:   `0.0000%`
-    - exit  p90:   `0.5114%`
-    - PnL   p90:   `242.3246%`
-    - gates: count Δ 79.97%; exit p90 0.5114%; pnl p90 242.3246%; coverage 49.5%
+    - exit  p90:   `0.5107%`
+    - PnL   p90:   `241.5873%`
+    - gates: count Δ 79.58%; exit p90 0.5107%; pnl p90 241.5873%; coverage 49.7%
 - **vectorbt** ⚪ n/a — no strategy_vbt.py port
 
 ### 087-ta-torque-tsi-signal-01  *(corpus, profile: strict)*
@@ -1404,13 +1404,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 088-ta-vwma-vs-sma-divergence-01  *(corpus, profile: strict)*
 
-- TV closed trades: **2576**
-- **PineForge** 🟢 **excellent**  (emitted 2576; in window engine 2576 / TV 2576; matched 2576; coverage 100.0%)
+- TV closed trades: **2790**
+- **PineForge** 🟢 **excellent**  (emitted 2790; in window engine 2790 / TV 2790; matched 2790; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 3972; in window engine 2576 / TV 2576; matched 2576; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 3972; in window engine 2790 / TV 2790; matched 2790; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1419,13 +1419,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 089-ta-wpr-14-bands-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1847**
-- **PineForge** 🟢 **excellent**  (emitted 1847; in window engine 1847 / TV 1847; matched 1847; coverage 100.0%)
+- TV closed trades: **1860**
+- **PineForge** 🟢 **excellent**  (emitted 1860; in window engine 1860 / TV 1860; matched 1860; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 2624; in window engine 1847 / TV 1847; matched 1847; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 2624; in window engine 1860 / TV 1860; matched 1860; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1449,13 +1449,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 091-udt-method-drives-strategy-entry-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1635**
-- **PineForge** 🟢 **excellent**  (emitted 1635; in window engine 1635 / TV 1635; matched 1635; coverage 100.0%)
+- TV closed trades: **1645**
+- **PineForge** 🟢 **excellent**  (emitted 1645; in window engine 1645 / TV 1645; matched 1645; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 2271; in window engine 1635 / TV 1635; matched 1635; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 2271; in window engine 1645 / TV 1645; matched 1645; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1464,13 +1464,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 092-udt-method-extra-primitive-args-01  *(corpus, profile: strict)*
 
-- TV closed trades: **2504**
-- **PineForge** 🟢 **excellent**  (emitted 2504; in window engine 2504 / TV 2504; matched 2504; coverage 100.0%)
+- TV closed trades: **2522**
+- **PineForge** 🟢 **excellent**  (emitted 2522; in window engine 2522 / TV 2522; matched 2522; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 3504; in window engine 2504 / TV 2504; matched 2504; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 3504; in window engine 2522 / TV 2522; matched 2522; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1479,13 +1479,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 093-udt-method-in-switch-arms-01  *(corpus, profile: strict)*
 
-- TV closed trades: **402**
-- **PineForge** 🟢 **excellent**  (emitted 402; in window engine 402 / TV 402; matched 402; coverage 100.0%)
+- TV closed trades: **404**
+- **PineForge** 🟢 **excellent**  (emitted 404; in window engine 404 / TV 404; matched 404; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 583; in window engine 402 / TV 402; matched 402; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 583; in window engine 404 / TV 404; matched 404; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1509,13 +1509,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 095-udt-method-reads-strategy-state-01  *(corpus, profile: strict)*
 
-- TV closed trades: **705**
-- **PineForge** 🟢 **excellent**  (emitted 705; in window engine 705 / TV 705; matched 705; coverage 100.0%)
+- TV closed trades: **708**
+- **PineForge** 🟢 **excellent**  (emitted 708; in window engine 708 / TV 708; matched 708; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 982; in window engine 705 / TV 705; matched 705; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 982; in window engine 708 / TV 708; matched 708; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1524,13 +1524,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 096-udt-method-tuple-return-destructure-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1095**
-- **PineForge** 🟢 **excellent**  (emitted 1095; in window engine 1094 / TV 1094; matched 1094; coverage 99.9%)
+- TV closed trades: **1101**
+- **PineForge** 🟢 **excellent**  (emitted 1101; in window engine 1100 / TV 1100; matched 1100; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1541; in window engine 1094 / TV 1094; matched 1094; coverage 99.9%)
+- **PyneCore** 🟢 **excellent**  (emitted 1541; in window engine 1100 / TV 1100; matched 1100; coverage 99.9%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1539,13 +1539,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 097-udt-method-udt-return-from-func-01  *(corpus, profile: strict)*
 
-- TV closed trades: **132**
-- **PineForge** 🟢 **excellent**  (emitted 132; in window engine 132 / TV 132; matched 132; coverage 100.0%)
+- TV closed trades: **134**
+- **PineForge** 🟢 **excellent**  (emitted 134; in window engine 134 / TV 134; matched 134; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 192; in window engine 132 / TV 132; matched 132; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 192; in window engine 134 / TV 134; matched 134; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
@@ -1554,13 +1554,13 @@ Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` po
 
 ### 098-udt-method-var-instance-streak-01  *(corpus, profile: strict)*
 
-- TV closed trades: **1007**
-- **PineForge** 🟢 **excellent**  (emitted 1007; in window engine 1007 / TV 1007; matched 1007; coverage 100.0%)
+- TV closed trades: **1013**
+- **PineForge** 🟢 **excellent**  (emitted 1013; in window engine 1013 / TV 1013; matched 1013; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
     - PnL   p90:   `0.0000%`
-- **PyneCore** 🟢 **excellent**  (emitted 1469; in window engine 1007 / TV 1007; matched 1007; coverage 100.0%)
+- **PyneCore** 🟢 **excellent**  (emitted 1469; in window engine 1013 / TV 1013; matched 1013; coverage 100.0%)
     - count delta: `0.0000%` (abs 0)
     - entry p90:   `0.0000%`
     - exit  p90:   `0.0000%`
