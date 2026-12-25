@@ -474,6 +474,82 @@ class CorpusValidatorMainTests(unittest.TestCase):
         self.assertNotIn("CPUS ", output)
         self.assertNotIn("TIME ", output)
 
+    def leave_the_price_file_out(self):
+        """As the corpus does: neither the file nor its large-file rule is in Git, and Git ignores its place."""
+        (self.root / ".gitattributes").unlink()
+        ignore = self.root / ".gitignore"
+        ignore.write_text(ignore.read_text() + f"/{validator.FEED}\n")
+        git(self.root, "rm", "-q", "--cached", "--", validator.FEED)
+        self.commit("Leave the price file out of Git")
+        self.rewrite_file_digests()
+        self.assertNotIn(validator.FEED, git(self.root, "ls-files").splitlines())
+        return self.root / validator.FEED
+
+    def findings(self, code):
+        output = self.assert_outcome(self.invoke("--records-only"), code)
+        return [line.removeprefix("FINDING ") for line in output.splitlines() if line.startswith("FINDING ")]
+
+    def test_a_corpus_without_its_price_file_in_git_is_valid(self):
+        feed = self.leave_the_price_file_out()
+        self.assertEqual(self.file_digests()["files"][validator.FEED], digest(feed))
+        output = self.assert_outcome(self.invoke("--records-only"), 0)
+        counts = self.count_fields(output)
+        self.assertEqual((counts["lfs_pointers"], counts["feed"]), (0, 1))
+        self.assertEqual(counts["bound"], counts["tracked"])  # without the manifest, with the price file
+        self.assertIn("CLEAN corpus tree unchanged", output)
+        # A build copies the file from its place.
+        engine, environment, _ = self.make_build_engine()
+        output = io.StringIO()
+        with mock.patch.dict(os.environ, environment), redirect_stdout(output), redirect_stderr(output):
+            code = validator.main(["--corpus", str(self.root), "--engine", str(engine),
+                                   "--work", str(self.directory / "without-the-file"), "--jobs", "1"])
+        self.assert_outcome((code, output.getvalue()), 0)
+
+    def test_without_the_price_file_the_check_says_how_to_fetch_it(self):
+        feed = self.leave_the_price_file_out()
+        feed.unlink()
+        self.assertEqual(self.findings(1), [
+            f"records {feed}: the prices are missing. In the corpus this fetches them: {validator.FETCH_FEED}",
+            f"records {feed}: file is missing or is not a regular file"])
+
+    def test_another_price_file_is_invalid(self):
+        feed = self.leave_the_price_file_out()
+        recorded = digest(feed)
+        feed.write_bytes(feed.read_bytes() + b"x")
+        problem = f"records {feed}: sha256 {digest(feed)} differs from recorded {recorded}"
+        self.assertEqual(self.findings(1), [problem, problem])  # for each of the two records
+
+    def test_two_sums_for_the_price_file_are_invalid(self):
+        feed = self.leave_the_price_file_out()
+        right, wrong = digest(feed), digest(self.unowned_probe / "tv_trades.csv")
+        problem = f"records {feed}: sha256 {right} differs from recorded {wrong}"
+        disagrees = (f"records {self.root / 'run_manifest.json'}: feedSha256 digest {{!r}} disagrees with "
+                     f"{self.root / 'file_digests.json'}: files[{validator.FEED!r}]={{!r}}")
+        manifest = self.root / "run_manifest.json"
+        manifest.write_text(json.dumps({**self.manifest, "feedSha256": wrong}))
+        self.commit("Change the sum of the run")
+        self.rewrite_file_digests()
+        self.assertEqual(self.findings(1), [problem, disagrees.format(wrong, right)])
+        manifest.write_text(json.dumps(self.manifest))
+        self.commit("Put the sum of the run back")
+        self.rewrite_file_digests()
+        record = self.file_digests()
+        for entry, expected in ((wrong, [problem, disagrees.format(right, wrong)]),
+                                (None, [disagrees.format(right, None)])):
+            with self.subTest(entry=entry):
+                del record["files"][validator.FEED]
+                if entry:
+                    record["files"][validator.FEED] = entry
+                self.save_file_digests(record)
+                self.assertEqual(self.findings(1), expected)
+                record["files"][validator.FEED] = right
+
+    def test_committed_prices_have_to_be_a_large_file_pointer(self):
+        feed = self.leave_the_price_file_out()
+        git(self.root, "add", "-f", "--", validator.FEED)
+        git(self.root, "commit", "-q", "-m", "Commit the prices themselves")
+        self.assertEqual(self.findings(1), [f"lfs {feed}: committed feed is not a Git-LFS pointer"])
+
     def test_unowned_tape_flipped_byte_is_invalid(self):
         self.assertNotIn(self.unowned_probe.name,
                          [entry["corpus_id"] for entry in self.owned["entries"]])

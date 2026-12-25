@@ -28,6 +28,9 @@ from corpus_trades_identity import ALLOWED_EXTRA_COLUMNS  # noqa: E402
 
 ENGINE = Path(__file__).resolve().parents[1]
 FEED = "data/ohlcv_ETH-USDT-USDT_1m.csv"
+# Run in a corpus that leaves this file out of Git.
+FETCH_FEED = "python3 scripts/fetch_prices.py data ohlcv_ETH-USDT-USDT_1m.csv"
+RUN_MANIFEST = "run_manifest.json"
 FILE_DIGESTS = "file_digests.json"
 FILE_DIGEST_SCHEMA = "pineforge-corpus-file-digests-v1"
 ARTIFACT_FILES = {
@@ -112,6 +115,13 @@ def _digest_problem(root: Path, path: Path, expected: object,
     return None
 
 
+def missing_feed(root: Path, tracked: set[str]) -> str | None:
+    """What to say of a corpus that leaves its price file out of Git where nobody has fetched it."""
+    if FEED in tracked or (root / FEED).exists():
+        return None
+    return f"{root / FEED}: the prices are missing. In the corpus this fetches them: {FETCH_FEED}"
+
+
 def _tracked_entries(root: Path) -> list[tuple[str, str, str]]:
     """Read path, mode and index stage from Git, independently of records."""
     entries = []
@@ -174,7 +184,8 @@ def _file_census(root: Path, findings: list[str], counts: dict[str, int]) -> dic
             findings.append(f"records {record_path}: unusable tracked path {name!r}")
     _census_difference(root, tracked - {FILE_DIGESTS} - set(files),
                        "tracked but unlisted", findings)
-    _census_difference(root, set(files) - (tracked - {FILE_DIGESTS}),
+    # The price file alone can be outside Git. Its entry stays, for the file that was fetched to its place.
+    _census_difference(root, set(files) - (tracked - {FILE_DIGESTS}) - {FEED},
                        "listed but untracked", findings)
 
     digests = {}
@@ -182,7 +193,8 @@ def _file_census(root: Path, findings: list[str], counts: dict[str, int]) -> dic
         if not _normalized_file_path(name) or name == FILE_DIGESTS:
             findings.append(f"records {record_path}: unusable file path {name!r}")
             continue
-        problem = _digest_problem(root, root / name, expected, counts)
+        missing = missing_feed(root, tracked) if name == FEED else None
+        problem = f"records {missing}" if missing else _digest_problem(root, root / name, expected, counts)
         if problem:
             findings.append(problem)
         if isinstance(expected, str) and DIGEST.fullmatch(expected):
@@ -345,7 +357,6 @@ def _engine_commit(engine: Path) -> str:
 def _lfs(root: Path) -> tuple[list[str], int]:
     findings = []
     count = 0
-    feed_pointer = False
     listing = _git(root, "ls-tree", "-r", "-z", "HEAD", "--", "data")
     for row in listing.split(b"\0"):
         if not row:
@@ -358,10 +369,10 @@ def _lfs(root: Path) -> tuple[list[str], int]:
             continue
         content = _git(root, "cat-file", "-p", blob.decode("ascii"))
         if not content.startswith(b"version") or b"git-lfs" not in content.splitlines()[0]:
+            if os.fsdecode(filename) == FEED:
+                findings.append(f"lfs {path}: committed feed is not a Git-LFS pointer")
             continue
         count += 1
-        if os.fsdecode(filename) == FEED:
-            feed_pointer = True
         try:
             _local_file(root, path)
             problem = lfs_problem(path, content)
@@ -369,8 +380,6 @@ def _lfs(root: Path) -> tuple[list[str], int]:
             problem = f"{path}: {error}"
         if problem:
             findings.append(f"lfs {problem}")
-    if not feed_pointer:
-        findings.append(f"lfs {root / FEED}: committed feed is not a Git-LFS pointer")
     return findings, count
 
 
@@ -762,7 +771,7 @@ class _Parser(argparse.ArgumentParser):
 def main(argv: list[str] | None = None) -> int:
     parser = _Parser(description=__doc__)
     parser.add_argument("--corpus", required=True, type=Path, metavar="DIR",
-                        help="Corpus Git checkout with materialized Git-LFS data (required).")
+                        help="Corpus Git checkout with its price file in data/ (required).")
     parser.add_argument("--engine", type=Path, default=ENGINE, metavar="DIR",
                         help="Engine checkout (default: repository containing this script).")
     parser.add_argument("--work", type=Path, metavar="DIR",
