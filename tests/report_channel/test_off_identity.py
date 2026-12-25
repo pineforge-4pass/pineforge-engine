@@ -8,9 +8,10 @@ No external expected-output artifact or capture step is used.
 """
 from __future__ import annotations
 
+import base64
 from contextlib import ExitStack
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import hashlib
 import json
@@ -248,6 +249,42 @@ def invoke(runner, request, route, directory, environment):
     return Observation(
         tuple(argv), process.returncode, stdout_path.read_bytes(), stderr_path.read_bytes(),
         sink_path.read_bytes() if sink_path.is_file() else None)
+
+
+def id_without_ticker(request):
+    """The ticker ID in the request's symbol file, None where the file names a ticker, too."""
+    if "--syminfo" not in request:
+        return None
+    path = Path(request[request.index("--syminfo") + 1])
+    facts = json.loads(path.read_text(encoding="utf-8"))
+    return None if "ticker" in facts else facts.get("tickerid")
+
+
+def cut(data, old, new, times):
+    """``data`` with ``new`` for ``old``, which has to stand there exactly ``times`` times."""
+    found = data.count(old)
+    require(found == times, f"{old[:96]!r} stands in {found} places, not in {times}")
+    return data.replace(old, new)
+
+
+def without_ticker_of_id(stdout, tickerid):
+    """The report of this tree without the ticker that it takes out of the ID.
+
+    BASE's runner doesn't read a ticker there. This tree's writes it into the settings that
+    the report repeats, into the fingerprint's copy of them and into the text of which the
+    fingerprint is made. Exactly this ticker goes, in exactly these places, and the
+    fingerprint is worked out again from its own text. Every other byte stays."""
+    ticker, whole = json.dumps(tickerid.split(":", 1)[-1]), json.dumps(tickerid)
+    fingerprint = json.loads(stdout)["fingerprint"]
+    text = base64.b64decode(fingerprint["token"], validate=True)
+    require(fingerprint["digest"] == "sha256:" + hashlib.sha256(text).hexdigest(),
+            "the fingerprint is not that of its own text")
+    bare = cut(text, f'"ticker":{ticker},"tickerid":{whole}'.encode(),
+               f'"tickerid":{whole}'.encode(), 1)
+    stdout = cut(stdout, f',"ticker":{ticker}'.encode(), b"", 2)
+    stdout = cut(stdout, fingerprint["token"].encode(), base64.b64encode(bare), 1)
+    return cut(stdout, fingerprint["digest"].encode(),
+               b"sha256:" + hashlib.sha256(bare).hexdigest().encode(), 1)
 
 
 def added_usage_options(main, tree):
@@ -510,7 +547,10 @@ class OffIdentity(unittest.TestCase):
         directory = self.work / name
         reference = invoke(self.reference, request, route, directory / "main", self.environment)
         actual = invoke(self.runner, request, route, directory / "tree", self.environment)
-        self.assert_identical(reference, actual, usage_may_grow=usage_may_grow)
+        compared, tickerid = actual, id_without_ticker(request)
+        if tickerid and reference.exit_status == actual.exit_status == 0:
+            compared = replace(actual, stdout=without_ticker_of_id(actual.stdout, tickerid))
+        self.assert_identical(reference, compared, usage_may_grow=usage_may_grow)
         return reference, actual
 
     def assert_success(self, result, route):
@@ -706,6 +746,31 @@ class OffIdentity(unittest.TestCase):
         self.assertEqual(doctored.stdout, marker + reference.stdout)
         with self.assertRaisesRegex(AssertionError, "stdout bytes differ"):
             self.assert_identical(doctored, actual)
+
+    def test_off_identity_ticker_of_the_id(self):
+        def report(**facts):
+            facts = {"mintick": 0.01, "tickerid": "EXCHANGE:ABC", **facts}
+            text = json.dumps({"runtime": {"syminfo": facts}}, sort_keys=True,
+                              separators=(",", ":")).encode()
+            return json.dumps({
+                "applied_runtime": {"syminfo": facts},
+                "fingerprint": {
+                    "token": base64.b64encode(text).decode(),
+                    "digest": "sha256:" + hashlib.sha256(text).hexdigest(),
+                    "provenance": {"runtime": {"syminfo": facts}}},
+            }, separators=(",", ":")).encode()
+
+        bare, named = report(), report(ticker="ABC")
+        self.assertEqual(without_ticker_of_id(named, "EXCHANGE:ABC"), bare)
+        for name, wrong in (
+                ("another ticker", report(ticker="ABD")),
+                ("the whole ID", report(ticker="EXCHANGE:ABC")),
+                ("no ticker", bare),
+                ("another ticker in one place", named.replace(b'"ABC"', b'"ABD"', 1)),
+                ("a place more", named[:-1] + b',"more":{"id":1,"ticker":"ABC"}}'),
+                ("a fingerprint of another text", named.replace(b"sha256:", b"sha256:0", 1))):
+            with self.subTest(wrong=name), self.assertRaises(AssertionError):
+                without_ticker_of_id(wrong, "EXCHANGE:ABC")
 
     def test_off_identity_help(self):
         # A new option adds its own help text, so the two texts are not compared
