@@ -15,7 +15,7 @@ choose with `--market-profile NAME`. How it counts beside your own values stands
   "syminfo": {
     "type": "stock",
     "timezone": "America/New_York",
-    "session": "0930-1600",
+    "session": "0930-1600:23456",
     "mintick": 0.01,
     "session_holidays": [20300101, 20300121],
     "session_corrections": [[20300703, "0930-1300"]]

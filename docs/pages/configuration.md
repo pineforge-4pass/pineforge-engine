@@ -301,9 +301,8 @@ ahead of the refusal. For its chart of days take the early and late bars out of 
 A profile knows neither your symbol nor your feed. Say `tickerid`, `closing_prints` and the
 rates between currencies yourself.
 
-A feed can pause where the profile's hours go on. Those of `xauusd`, gold against the US
-dollar, are `1700-1700`, as on TradingView, and many feeds send nothing from 17:00 to 18:00
-each day. A live run stops on the first such evening then, because bars are missing. Put a
+A feed can pause where the hours go on, as many feeds for gold do from 17:00 to 18:00 each
+day. A live run stops on the first such evening then, because bars are missing. Put a
 `time` line in front of the next bar: it says that nothing traded up to that time, as
 [the runner's guide](../../runner/README.md#confirmed-ohlcv-mode) shows.
 

@@ -3,12 +3,12 @@
     "name": "E-mini Nasdaq-100 futures, CME",
     "checked": "2026-12-26",
     "days_off_until": null,
-    "source": "Facts of the exchange or provider, held against TradingView's."
+    "source": "Read on 26 December 2026 in CME's rule book as filed with the CFTC in September 2020 (cftc.gov, ptc093020cbotdcm003): contract size and price step in Rules 35902.B and 35902.C, the start of the trading day at 5:00 p.m. Chicago time in Rule 35902.I; its close at 4:00 p.m. as Rule 35802.I names it for the E-mini S&P 500 futures. No days off and no short days are listed in this file."
   },
   "syminfo": {
     "type": "futures",
     "timezone": "America/Chicago",
-    "session": "1700-1600",
+    "session": "1700-1600:23456",
     "mintick": 0.25,
     "pointvalue": 20,
     "mincontract": 1,
