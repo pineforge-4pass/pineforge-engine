@@ -385,8 +385,7 @@ without a Monday nothing tells it: stamp them at their openings or at midnight. 
 from Sunday to Thursday has bars on Sundays as well. Name its days in the hours (`0400-2000:12345`)
 or hand in the list of all its trading days, and each of them keeps its date. A live run goes by its
 history. In winter London's midnight is 00:00 UTC, and such stamps carry the date itself. So a run
-that began then stops at the first bar behind the change of London's clocks: begin it again with that
-bar in its history.
+that began then stops at the first bar behind the change of London's clocks.
 
 The midnight of a place in the west can lie behind the close of the same date: that of Los Angeles is
 17:00 by the clock of Tokyo, beside `0900-1500`, and 16:00 in summer. A file of days that is stamped
@@ -798,7 +797,11 @@ same, the price tells: a bar on file that closes with the last trading of that d
 without lookahead, and any other one with the day before. A live run doesn't know such trading
 ahead and goes by the list. If the run's bars fill all of the usual hours of such a date, or a week
 or a month ends with its daily bar, the run says so once (`whole_session_on_day_off`). Take the date
-off the list if the exchange counts it as a trading day of its own. On a chart of days whose bars
+off the list if the exchange counts it as a trading day of its own. If it counts that trading for the
+next date, as futures markets do with a holiday's short session, leave the date on the list. The
+exchange's own daily bars, each a whole trading day, show which it is: they have one for the date in
+the first case alone. Days that a midnight cuts have one in both. The wrong choice can make a request
+show a price too early, mostly without a warning. On a chart of days whose bars
 and weeks are cut at the same midnight, the stamps tell it, also with lookahead. With a night apart
 from the day, the exchange counts such a Saturday for the next week, and the week before is over on
 Friday. A file can count it for the week before all the same. A chart of weeks that the run joins
@@ -1209,9 +1212,11 @@ middle of a week, and 17 hours. If the prices show it, the run warns (`days_cut_
 days, weeks and months that begin where the hours open.
 
 On a chart of several days, weeks or months the exchange's own days can be cut like that, too, as at
-00:00 UTC beside `1700-1700`. The last of them in a chart bar goes on into the next one. So on nearly
-every bar a request for days shows a price from the first hours of the next chart bar, also without
-lookahead, and nothing warns. Hand in days that begin where the hours open.
+00:00 UTC beside `1700-1700`. The last of them in a chart bar goes on into the next one. So on most
+bars a request for days shows a price from the first two or three hours of the next chart bar, also
+without lookahead, and nothing warns. If the file has a row of its own for Sunday's trade, nearly every
+bar does so, and a bar that ends on a Friday shows that row, about 50 hours early. A chart of weeks can
+show it, too, with some files that have such a row. Hand in days that begin where the hours open.
 
 ## The script_tf / input_tf model
 

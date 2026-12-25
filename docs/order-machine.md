@@ -1010,4 +1010,4 @@ Its largest rise and largest fall in percent are the largest of what the account
 
 ## Known differences
 
-A difference to TradingView belongs here with its rule, and so does a place where the engine does something else than this page says. None is known.
+A difference to TradingView belongs here with its rule, and so does a place where the engine does something else than this page says. The few rare ones that are known stand among the known issues of the [change log](../CHANGELOG.md).

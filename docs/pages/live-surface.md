@@ -152,6 +152,9 @@ To supply a dated Pine chart calendar before the run:
   Its `sessions` array holds the same pairs.
   Optionally set `PINEFORGE_RUN_SESSION_CALENDAR_SHA256` to the file's SHA-256 digest.
 
+Whichever way you take, begin the calendar a year before the run's first bar, with every
+trading day and no day off in it (@ref timeframes).
+
 For example, on a regular 15-minute chart with `0930-1600:23456` in UTC,
 both flags are false on a forming 12:45 bar on 2025-01-02 without an
 override. Both are true on the same bars if that day's supplied interval

@@ -521,7 +521,10 @@ for a request, a chart or a call with a timeframe such as `8D`, and no bar came 
 weekday that the hours name. That day counts all the same where the hours end the days:
 with a list of days off, on the types `forex`, `cfd` and `crypto`, and in hours without a
 close between two days, such as `1700-1700`. A date with hours of its own always counts.
-If the market was closed, name the day in `session_holidays`. `args` holds `days`
+If the market was closed, name the day in `session_holidays`. A price can come too early
+without the name: on hours over midnight, on a chart of weeks made from daily bars beside the
+exchange's own weekly bars, a request for `W` shows the close of the next week where an
+unnamed day off ends a week. `args` holds `days`
 (integer), how many days that were; `first_day` (string, `yyyy-mm-dd`), the first of
 them; `requested_tf` (string), the timeframe that met it first; and `hint` (string).
 A bar of several days, a week or a month doesn't show on which of its days none came. So on
@@ -546,8 +549,10 @@ too, which only its `time` shows, and the run doesn't warn of it.
 own bars, shorter than a day, fill every slot of the usual hours up to the close, and the script
 requests a day or longer, or makes requests while it runs. Such bars count for the next trading
 day: with lookahead a request shows that day's price on them. That is right where an exchange holds
-a holiday's session for the next trading day. If it counts the date as a trading day of its own, take
-it off the list. A date with hours of its own in `session_corrections` doesn't give it, nor does a
+a holiday's session for the next trading day, as futures markets do. Leave the date on the list
+there. If it counts the date as a trading day of its own, take it off the list: then its own daily
+bars, each a whole trading day, have one for the date. The wrong choice can make requests show prices
+too early. A date with hours of its own in `session_corrections` doesn't give it, nor does a
 session that ends early or lacks a bar, as on many holidays, nor a run with the list of all trading
 days. On daily bars it appears when such a date has a bar of its own and a week or a month ends with
 it, if the script looks ahead into weeks or months, or makes requests while it runs. That bar counts
@@ -759,12 +764,16 @@ With the date and its hours in `session_corrections`, too, it does not appear.
 `listed_days_begin_late` appears once when the list of all trading days
 (`symbol_calendar_days`) begins behind the run's first bar, and the chart or a request has
 bars of several days, weeks or months. The run counts the dates ahead of the list by the usual
-hours (@ref timeframes). If the market was shut on one of them, several days such as `2D` can
-begin a date early, and with lookahead they show a price that much too soon. Begin the list
-with the first bar, or name those days in `session_holidays`: with a day off ahead of the list
-there it does not appear. `args` holds `first_bar` (string, `yyyy-mm-dd`), the trading date of
-the first bar, `first_day` (string, `yyyy-mm-dd`), the first day of the list, and `hint`
-(string), what to do.
+hours (@ref timeframes). The first week, month or quarter, or another bar of several days, can
+come out wrong then, also with a price that is still to come. Begin the list a year before the
+first bar, with every trading day and no day off in it. In a list that begins exactly with the
+first bar, a week or a month that the data cut off counts as a whole one. For the time before a
+market began, name the days on which it would have traded. With a day off ahead of the list in
+`session_holidays` the warning does not appear, but the first bars can come out wrong all the
+same. Nor does it appear if the list begins inside the first bar of a chart from a file of weeks
+or months. It stands in the report alone (`diagnostics.warnings`), not on the screen. `args`
+holds `first_bar` (string, `yyyy-mm-dd`), the trading date of the first bar, `first_day` (string,
+`yyyy-mm-dd`), the first day of the list, and `hint` (string), what to do.
 
 `bars_in_no_chart_bar` appears once in a live run whose feed goes on behind the hours that
 `session_corrections` gives a date. The chart's bar that these hours cut short had been

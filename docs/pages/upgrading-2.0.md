@@ -190,6 +190,10 @@ The following settings stop a run before its first bar.
   Ties at one fill count in order: daily loss, drawdown, daily fills.
 - Where the order that reaches `max_intraday_filled_orders` fills at a bar's opening, the position closes at the opening price, too. With `slippage`, 1.16.0 closed a long position there at the bar's high and a short one at its low.
 - Waiting Pine orders survive a risk close and can reopen the position; exit trails can still start and move.
+  1.16.0 took the waiting orders of a C++ program away when a limit was reached.
+- A C++ program's `strategy_close()` that is called while a limit holds sends no order, and the run doesn't say so.
+  Under `close_entries_rule = "FIFO"` it is gone: call it again once the limit no longer holds, and it trades at the next open.
+  Under `"ANY"` it is kept and can still trade on a later day.
 - `max_position_size` checks each entry at the call, so two waiting IDs for six units can open twelve under a limit of ten.
 - Reusing the same ID counts its original waiting size.
   Above the cap an allowed entry on that side can open a negative lot and credit the fees.
@@ -325,7 +329,7 @@ The following settings stop a run before its first bar.
 - The exchange's own daily bars can be whole trading days that are stamped at another place's midnight, such as 23:00 beside `1700-1600`. Where their opening prices show it, a requested day, week or month begins and ends with the session; 1.16.0 had it begin at the stamp.
 - Weeks and months start at their first scheduled session even without a chart bar there, and holidays before that session no longer make a period incomplete.
 - A requested week, month or run of several days, such as `"2D"`, that began on a date before your data reads `na` until the first whole one has closed; 1.16.0 often gave the part it had.
-  So does TradingView over a chosen date range where its own data begin inside such a bar; without a range it also shows the part of the first week or month. Where the data reach back to its opening and only the first trade comes later, TradingView shows the bar; a run can't tell the two apart and gives `na` in both.
+  So does TradingView over a chosen date range where its own data begin inside such a bar, also where the market itself began there. Where the data reach back to its opening and only the first trade comes later, TradingView shows the bar; a run can't tell the two apart and gives `na` in both.
   Start the data earlier. A day or 240 minutes in which your data begin give the part they have, as in 1.16.0.
 - A multi-day request counts scheduled days without bars when holidays are supplied and ends at the last trading close, including live and evening sessions.
   Without `lookahead`, the last bar of your data no longer shows a bar that still has a day to come.

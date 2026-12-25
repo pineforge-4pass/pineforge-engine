@@ -178,6 +178,9 @@ rate for its open, high and low, and for its close the one that stood when its l
 day opened. Inside `request.security()` the calls
 `request.currency_rate()`, `strategy.convert_to_account()` and
 `strategy.convert_to_symbol()` take the one from the requested bar's opening.
+There TradingView differs: on requested bars of four hours or more its
+`request.currency_rate()` gives, on every bar, the rate that is in force when the
+whole run ends. That is a look into the future, so this engine doesn't copy it.
 
 Let the rates begin ahead of the first requested bar, which can open a week or a
 month before the chart does. A bar that opens before the first rate of its pair has
