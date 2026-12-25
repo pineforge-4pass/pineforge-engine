@@ -371,6 +371,9 @@ int main() {
     // The night is behind the day here. Wednesday's trading day would end on Thursday, so that is the date that is off.
     odd(day_first, {"15", "60"}, weekend);
     odd(day_first, {"15"}, {"a day off between two nights", {{9, {}}}, {{10, "off"}}});
+    // That date also names Wednesday's own hours, here without the night. So Wednesday has its print at 13:45, and the
+    // last bar of these charts holds it.
+    odd(day_first, {"45", "240"}, {"a day part alone", {{9, {{525, 825}}}}, {{10, "0845-1345"}}});
     const std::vector<OddDay> short_day{{10, {{570, 780}}}};
     const Odd listed{"a list of all trading days with a short one", short_day, {}, true};
     for (const char* const chart : {"15", "30"})
