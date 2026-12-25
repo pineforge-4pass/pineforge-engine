@@ -8082,26 +8082,6 @@ ArgDayBar recurring_day(int64_t date, const std::string& tz, const std::string& 
     return symbol_day_bar(arg_cache(day.literal(), tz, 0), date, night);
 }
 
-// The trading day that a date on the list of days off names, by the usual hours, and so the one for which trading there
-// counts. Its last part ends on that date, or before it on one that the hours leave out (SymInfo::session_holidays).
-// Where the night comes last behind a break, as in 0845-1345,1500-0500, it opens on the weekday before, and Monday's on
-// Friday if no window opens on the weekend. On all other hours it is the date's own session.
-ArgDayBar counted_day(int64_t date, const std::string& tz, const std::string& session) {
-    const auto* hours = native_calendar::kept_calendar(session, tz);
-    if (hours && !hours->dated() && hours->windows().size() > 1 && native_calendar::extends_past_midnight(*hours)
-        && !native_calendar::first_day_part(*hours)) {
-        const internal::TradingCalendarScope recurring(nullptr, nullptr, nullptr);
-        const auto closes_by = wall_minute_ms(date * 1440 + hours->origin_minutes(), tz);
-        auto day = native_calendar::session_day_at(*hours, closes_by - 1);
-        while (day && day->ordinal == date && day->spans.empty())
-            day = native_calendar::session_day_at(*hours, day->origin_ms - 1);
-        // Windows without a break between them are one piece.
-        if (day && day->ordinal == date && day->spans.size() > 1)
-            return ArgDayBar{true, day->spans.front().first, day->spans.back().second};
-    }
-    return recurring_day(date, tz, session);
-}
-
 // Whether a window of `date` holds `ms`.
 bool date_holds(ArgCache& hours, int64_t date, int64_t ms) {
     const auto& windows = arg_day_windows(hours, date, false);
@@ -8754,7 +8734,7 @@ internal::TradingCalendarScope::corrected_day(
             const int night = night_from(active);
             auto& hours = arg_cache(active.literal(), tz, ms);
             if (!hours.ok) continue;
-            const auto bar = replacement ? symbol_day_bar(hours, d, night) : counted_day(d, tz, session);
+            const auto bar = symbol_day_bar(hours, d, night);
             if (!bar.traded) continue;
             bounds = SessionPeriod{bar.open_ms, bar.close_ms};
             if (replacement && hours.parsed.days_back > 1) held = date_holds(hours, d, ms);
@@ -9334,7 +9314,7 @@ void internal::TradingCalendarScope::find_early_openings(
             bar = from(bar + 1, wall_minute_ms(monday * 1440, tz));
         }
     }
-    const auto hours = [&](int64_t date) { return counted_day(date, tz, symbol.session); };
+    const auto hours = [&](int64_t date) { return recurring_day(date, tz, symbol.session); };
     // Where the day part opens and the next night, in minutes, if a night stands in front of the day and
     // the rows are the only ones to say that a date which the hours leave out trades.
     std::optional<std::pair<int, int>> parts;
@@ -9800,7 +9780,7 @@ void internal::TradingCalendarScope::drop_days_on_file(
     };
     const auto has_own_bar = [&](std::int32_t key) {
         const auto date = native_calendar::native_civil_days(key / 10000, key / 100 % 100, key % 100);
-        const auto hours = counted_day(date, tz, session);
+        const auto hours = recurring_day(date, tz, session);
         const auto* const row = std::lower_bound(rows, rows + count, hours.open_ms,
             [](const Bar& bar, int64_t ms) { return bar.timestamp < ms; });
         if (!hours.traded || row == rows + count || row->timestamp >= hours.close_ms) return false;
