@@ -9,6 +9,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -20,16 +21,19 @@
 // where it belongs to the next day, or behind it), an evening in front of the day, a break at noon, or they go round
 // the clock until the weekend. The feed sends closing prints (one trade stamped at the close of each trading day, or
 // at the weekend alone where the hours go round the clock, and the run is told of them), one at the end of every part
-// of the hours (told with 2, the word `all`), or none. The live run begins behind a close or in the middle of a day.
-// The requests are plain, or they look ahead and read close[1].
+// of the hours (told with 2, the word `all`), or none. The live run begins right behind a close or a break, or inside
+// a part of a day. The requests are plain, or they look ahead and read close[1]. A close or a break can cut the last
+// bar of a request short, and what the history has finished there is finished when the live rows begin.
 // The third week has a day off, and a day that closes early. The rows are of 15 minutes and the dates are made up.
 // The prices jump, so that a wrong bar shows in the trades.
+// LEFT OUT:
+// - requests that the script makes while it runs, but for those that a start behind a close or a break could make
+//   wrong: with lookahead, on a chart within the day.
+// - lookahead beside a print at every part's end where the hours have one part. It is the print at the last close.
 // NOT ASKED YET:
 // - a day off where the night comes behind the day. The night before it runs into the day off, and a live chart bar
 //   of a day ends without that night.
 // - a closing print on a day that closes early. A finished chart bar in front of it already has the print's price.
-// - lookahead with close[1] in a run that begins behind a close. A request within the day whose last bar the close
-//   cuts short shows the bar before it until its first bar behind the start is over.
 
 namespace {
 using namespace pineforge;
@@ -74,8 +78,12 @@ std::vector<std::string> requests_on(const std::string& chart) {
 enum Prints { none, last_close, every_part };  // told as 1 and as 2, the word `all`
 struct Play {
     Prints prints;
-    bool ahead, from_the_middle;
+    bool ahead, made;  // `made`: the script makes its requests while it runs
 };
+// The first live row: the first one of a day, or of its second part, or one inside a part.
+enum Begin { first_part, second_part, inside };
+constexpr const char* begin_names[]{", from the first row of a day", ", from the second part of a day",
+                                    ", from the middle of a day"};
 
 pf_strategy_t handle(BacktestEngine& engine) { return static_cast<pf_strategy_t>(&engine); }
 
@@ -86,7 +94,9 @@ struct Script final : source::PineStrategyHost {
     bool taken = true;                    // the day off and the short day
 
     Script(const Market& market, const Play& play, std::vector<std::string> requests)
-        : requests_(std::move(requests)), now_(requests_.size()), whole_(requests_.size()), ahead_(play.ahead) {
+        : requests_(std::move(requests)), now_(requests_.size()), whole_(requests_.size()), ahead_(play.ahead),
+          made_(play.made) {
+        if (made_) runtime_contexts().enable_history();
         set_syminfo_timezone("UTC");
         set_syminfo_session(market.hours);
         if (play.prints) set_syminfo_metadata("closing_prints", play.prints);
@@ -96,7 +106,7 @@ struct Script final : source::PineStrategyHost {
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        for (std::size_t i = 0; i < requests_.size(); ++i)
+        for (std::size_t i = 0; !made_ && i < requests_.size(); ++i)
             register_security_eval(static_cast<int>(i), requests_[i], input_tf_, ahead_, false);
     }
     // As the converter writes it: a bar is put away when it is whole, and close[1] is the close of the last of these.
@@ -107,6 +117,7 @@ struct Script final : source::PineStrategyHost {
     }
     void clear_security(int) override {}
     void on_source_bar(const Bar& bar) override {
+        for (std::size_t i = 0; made_ && i < requests_.size(); ++i) now_[i] = made(i);
         std::vector<Bar> read{bar};
         read.insert(read.end(), now_.begin(), now_.end());
         reads.push_back(std::move(read));
@@ -130,14 +141,37 @@ struct Script final : source::PineStrategyHost {
     }
 
 private:
+    // What evaluate_security does with lookahead, for a request that the script makes while it runs.
+    struct Made final : RuntimeContextEvaluator {
+        source::PineRuntimeSecurityCursor cursor;
+        Bar now{}, last_whole{};
+
+        explicit Made(source::PineRuntimeSecurityCursor request) : cursor(std::move(request)) {}
+        void consume(RuntimeContextService&, RuntimeContextHandle, const RuntimeContextEvent& event) override {
+            cursor.feed(event, [&](const Bar& bar, bool whole) {
+                now = last_whole;
+                if (whole) last_whole = bar;
+            }, [] {});
+        }
+        std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+    };
+    Bar made(std::size_t i) {
+        auto& service = runtime_contexts();
+        const auto handle = service.get_or_create({i, requests_[i], service.active_context()}, [&] {
+            return std::make_unique<Made>(make_runtime_security_cursor(requests_[i], ahead_, false, false));
+        });
+        service.advance(handle, runtime_security_frontier());
+        return dynamic_cast<const Made&>(service.published(handle)).now;
+    }
+
     std::vector<std::string> requests_;
     std::vector<Bar> now_, whole_;
-    bool ahead_;
+    bool ahead_, made_;
 };
 
 struct Rows {
     std::vector<pf_bar_t> all;
-    std::size_t known = 0;  // so many come before the live run begins
+    std::size_t known[3]{};  // so many come before the live run begins, for each Begin
 };
 Rows rows_of(const Market& market, const Play& play) {
     Rows rows;
@@ -148,10 +182,10 @@ Rows rows_of(const Market& market, const Play& play) {
     };
     for (int day = 0; day <= market.last_day; ++day) {
         if (day % 7 > 4 || (day == day_off && market.has_day_off)) continue;
-        const auto begins = rows.all.size();
         const bool closes_early = day == short_day && market.short_hours && !play.prints;
         const auto& parts = closes_early ? market.short_parts : market.parts;
         for (std::size_t i = 0; i < parts.size(); ++i) {
+            if (day == live_from) rows.known[i] = rows.all.size();
             if (market.night_of_the_next_day && i && day + 1 == day_off) continue;
             for (int time = parts[i].opens; time < parts[i].closes; time += step) {
                 const double p = price();
@@ -163,7 +197,7 @@ Rows rows_of(const Market& market, const Play& play) {
             const double p = price();
             rows.all.push_back({p, p, p, p, 1, monday + day * whole_day + parts[i].closes * minute});
         }
-        if (day == live_from) rows.known = play.from_the_middle ? (begins + rows.all.size()) / 2 : begins;
+        if (day == live_from) rows.known[inside] = (rows.known[first_part] + rows.all.size()) / 2;
     }
     return rows;
 }
@@ -180,28 +214,24 @@ std::string told(Stamp time) {
 }
 std::string told(const Bar& bar) { return told(bar.timestamp) + " with close " + std::to_string(bar.close); }
 
-bool check(const Market& market, const Play& play, const char* chart) {
+// The live run that begins so, beside the finished one on the same rows.
+bool check(const Market& market, const Play& play, const char* chart, Begin begin, const Rows& rows,
+           const std::vector<std::string>& requests, const Script& finished) {
     const auto say = [&](const std::string& what) {
         std::cerr << market.name
                   << (play.prints == every_part ? ", a print at every part's end" : play.prints ? ", closing prints" : "")
-                  << (play.ahead ? ", lookahead with close[1]" : "")
-                  << (play.from_the_middle ? ", from the middle of a day" : ", from behind a close") << ", chart "
-                  << chart << ": " << what << '\n';
+                  << (play.ahead ? ", lookahead with close[1]" : "") << (play.made ? ", made while it runs" : "")
+                  << begin_names[begin] << ", chart " << chart << ": " << what << '\n';
         return false;
     };
-    const auto rows = rows_of(market, play);
-    const auto requests = requests_on(chart);
-    std::vector<Bar> bars;
-    for (const auto& row : rows.all)
-        bars.push_back({row.open, row.high, row.low, row.close, row.volume, row.timestamp});
-    Script finished(market, play, requests), live(market, play, requests);
+    const auto known = rows.known[begin];
+    Script live(market, play, requests);
     if (!finished.taken || !live.taken) return say("the run doesn't take the day off or the short day");
-    finished.run(bars.data(), static_cast<int>(bars.size()), std::to_string(step), chart);
     if (!finished.last_error().empty()) return say("the finished run stops: " + finished.last_error());
     const auto stream = handle(live);
-    bool goes = strategy_stream_begin(stream, rows.all.data(), static_cast<int>(rows.known),
+    bool goes = strategy_stream_begin(stream, rows.all.data(), static_cast<int>(known),
                                       std::to_string(step).c_str(), chart) == 0;
-    for (live.row = rows.known; goes && live.row < rows.all.size(); ++live.row)
+    for (live.row = known; goes && live.row < rows.all.size(); ++live.row)
         goes = strategy_stream_push_bar(stream, &rows.all[live.row]) == 0;
     if (!goes || strategy_stream_end(stream, 0) != 0)
         return say(std::string("the live run stops: ") + strategy_get_last_error(stream));
@@ -223,7 +253,7 @@ bool check(const Market& market, const Play& play, const char* chart) {
         // the first row that belongs to the next chart bar
         while (behind < rows.all.size()
                && (i + 1 == all || rows.all[behind].timestamp < finished.reads[i + 1][0].timestamp)) ++behind;
-        if (live.came_with[i] >= behind && live.came_with[i] >= rows.known)
+        if (live.came_with[i] >= behind && live.came_with[i] >= known)
             return say("the bar of " + told(live.reads[i][0].timestamp) + " comes late, "
                        + (live.came_with[i] < rows.all.size()
                               ? "with the row of " + told(rows.all[live.came_with[i]].timestamp)
@@ -232,6 +262,24 @@ bool check(const Market& market, const Play& play, const char* chart) {
     const auto before = live.reads.back()[0].timestamp;
     return finished.own_trades(before) == live.own_trades(before) || say("other trades");
 }
+
+// The live runs of a play beside its one finished run: how many, and how many are unlike.
+std::pair<int, int> compare(const Market& market, const Play& play, const char* chart) {
+    const auto rows = rows_of(market, play);
+    const auto requests = requests_on(chart);
+    std::vector<Bar> bars;
+    for (const auto& row : rows.all)
+        bars.push_back({row.open, row.high, row.low, row.close, row.volume, row.timestamp});
+    Script finished(market, play, requests);
+    finished.run(bars.data(), static_cast<int>(bars.size()), std::to_string(step), chart);
+    std::pair<int, int> found{0, 0};
+    for (const Begin begin : {first_part, second_part, inside}) {
+        if ((begin == second_part && market.parts.size() < 2) || (begin == inside && play.made)) continue;
+        ++found.first;
+        found.second += !check(market, play, chart, begin, rows, requests, finished);
+    }
+    return found;
+}
 }  // namespace
 
 int main() {
@@ -239,11 +287,13 @@ int main() {
     for (const Market& market : markets)
         for (const Prints prints : {none, last_close, every_part})
             for (const bool ahead : {false, true})
-                for (const bool from_the_middle : {false, true})
+                for (const bool made : {false, true})
                     for (const char* chart : charts) {
-                        if (ahead && (!from_the_middle || !market.careful)) continue;  // see above
-                        ++plays;
-                        unlike += !check(market, {prints, ahead, from_the_middle}, chart);
+                        if (ahead && (!market.careful || (prints == every_part && market.parts.size() < 2))) continue;
+                        if (made && (!ahead || std::string(chart).back() == 'D')) continue;
+                        const auto [some, others] = compare(market, {prints, ahead, made}, chart);
+                        plays += some;
+                        unlike += others;
                     }
     std::cout << plays << " live runs beside their finished runs, " << unlike << " unlike\n";
     return unlike != 0;
