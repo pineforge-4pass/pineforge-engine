@@ -309,21 +309,8 @@ void closing_prints_setting() {
     CHECK(named(without).find("closing_prints") == std::string::npos);
     CHECK(named(no) == named(without));
     CHECK(named(yes) != named(without));
-    // The word for a feed that sends one in front of each break inside the trading day as well.
-    const auto all = parse_native_config(with("\"all\""));
-    CHECK(!native_run_spec(yes).prints_at_breaks);
-    CHECK(native_run_spec(all).closing_prints);
-    CHECK(native_run_spec(all).prints_at_breaks);
-    CHECK(named(all) != named(yes));
-    // The numbers that the facts of a script's symbol have for the three.
-    CHECK(named(parse_native_config(with("0"))) == named(no));
-    CHECK(named(parse_native_config(with("1"))) == named(yes));
-    CHECK(named(parse_native_config(with("2"))) == named(all));
-    // expectation corrected: "true or false" -> with the word "all", because the file has it now, and 1 is taken
-    // instead of refused, because a user can write the word or its number in every place (runner/README.md).
-    for (const char* wrong : {"3", "null", "\"true\""})
-        CHECK(throws_containing([&] { parse_native_config(with(wrong)); },
-                                "closing_prints must be true, false or \"all\""));
+    for (const char* wrong : {"1", "null", "\"true\""})
+        CHECK(throws_containing([&] { parse_native_config(with(wrong)); }, "closing_prints must be true or false"));
 }
 
 constexpr std::int64_t kDayMs = 86400000;
@@ -346,9 +333,9 @@ void warmup_refusal_reasons() {
     const auto at = [friday](int hour, int minute) {
         return friday + (hour * 60 + minute) * 60000;
     };
-    const auto reason = [&](std::int64_t first, std::int64_t next, bool advises = false) -> std::string {
+    const auto reason = [&](std::int64_t first, std::int64_t next) -> std::string {
         try {
-            require_native_warmup(n, {bar(first), bar(next)}, advises);
+            require_native_warmup(n, {bar(first), bar(next)});
             return {};
         } catch (const std::runtime_error& e) {
             return e.what();
@@ -362,10 +349,10 @@ void warmup_refusal_reasons() {
 
     // expectation corrected: the text as before -> with the setting for such a feed behind it, because
     // a bar at the close itself is refused by naming it (runner/README.md, "Pine strategies use
-    // chart-timeframe input"). The setting has a word for each kind of such a feed (the same page).
-    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config, true for "
-                              "one at the last close of each trading day, \"all\" if it sends one in front of each "
-                              "break inside that day as well, such as noon or the end of a night";
+    // chart-timeframe input"). Behind the setting stands which prints not to send (docs/pages/streaming.md).
+    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config; leave a "
+                              "print in front of a break inside the trading day, such as noon or the end of a night, "
+                              "out of the feed";
     CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + print);
     CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));
     const auto gap = [](const char* missing, const std::string& advice) {
@@ -378,16 +365,6 @@ void warmup_refusal_reasons() {
     CHECK(reason(at(15, 0), at(15, 30)) == gap("2025-03-07 15:15", ""));
     const auto saturday = at(9, 30) + kDayMs;
     CHECK(reason(at(15, 45), saturday) == closed(saturday));
-    // Such a refusal can also say how to run a chart that has early and late bars (runner/README.md, "Warmup and
-    // feeds"). The bar at the close can be the first late one. That of a Saturday is neither.
-    const std::string whole_day = ". If the chart has early and late bars, give the run its whole day: all of its "
-                                  "hours in --session, the regular ones in --syminfo regular_hours, and --syminfo "
-                                  "session_kind=extended. For a share in New York --market-profile "
-                                  "us-shares-extended has them";
-    CHECK(reason(at(15, 45) - kDayMs, at(8, 0), true) == closed(at(8, 0)) + whole_day);
-    CHECK(reason(at(15, 0), at(18, 0), true) == closed(at(18, 0)) + whole_day);
-    CHECK(reason(at(15, 45), at(16, 0), true) == closed(at(16, 0)) + print + whole_day);
-    CHECK(reason(at(15, 45), saturday, true) == closed(saturday));
 
     // A correction excuses missing bars but does not reject a consecutive bar.
     n.session_corrections.emplace_back(20250307, "0930-1300");
@@ -412,26 +389,6 @@ void warmup_refusal_reasons() {
         "missing bar. If trading ends at 13:45, write this window as 0845-1345E0845-1346."));
     n.session = "0845-1345E0845-1346:23456";
     CHECK(reason(at(13, 30), monday).empty());
-
-    // These hours put Monday's night on Friday's evening, and the market trades it on Sunday's. Its bars follow
-    // Friday's last one, and one that is missing there is named as on Monday's evening. A C++ program and a script
-    // have it alike.
-    n.timezone = "America/Chicago";
-    n.session = "1900-0745,0830-1320:23456";
-    const auto local = [](int day, int hour, int minute) {  // of January 2025, at UTC-6
-        return utc(2025, 1, day) + ((hour + 6) * 60 + minute) * 60000;
-    };
-    const auto lacks = [](const std::string& text, const char* missing) {
-        return text.rfind(std::string("native warmup has an in-session gap: the first missing bar opens at ") + missing
-                          + " (America/Chicago). If the market was closed, ", 0) == 0;
-    };
-    for (const bool native : {true, false}) {
-        n.present = native;
-        CHECK(reason(local(10, 13, 15), local(12, 19, 0)).empty());
-        CHECK(lacks(reason(local(12, 19, 0), local(12, 19, 30)), "2025-01-12 19:15"));
-        CHECK(lacks(reason(local(12, 21, 45), local(13, 8, 30)), "2025-01-12 22:00"));
-        CHECK(lacks(reason(local(13, 21, 45), local(14, 8, 30)), "2025-01-13 22:00"));
-    }
 }
 
 // True when startup admits the chart; the refusal is printed when it does not.

@@ -28,20 +28,13 @@ public:
     std::vector<int> indices, entries, before, committed;
     std::vector<double> positions, averages;
     std::vector<std::size_t> closed;
-    int copies = 0, put_back = 0;
 
 private:
     bool buy_;
     int value_ = 10, saved_ = 0;
 
-    void snapshot_script_state() override {
-        ++copies;
-        saved_ = value_;
-    }
-    void restore_script_state() override {
-        ++put_back;
-        value_ = saved_;
-    }
+    void snapshot_script_state() override { saved_ = value_; }
+    void restore_script_state() override { value_ = saved_; }
     void commit_script_state() override { committed.push_back(value_); }
 
     void on_source_bar(const Bar& bar) override {
@@ -111,14 +104,6 @@ bool check(bool buy) {
     }
     assert((host.before == std::vector<int>{10, 11, 11, 11, 11, 16, 16}));
     assert((host.committed == std::vector<int>{11, 16, 17}));
-    // The first bar has only the calculation at its close, so nothing is copied there. The second
-    // has three ahead of it and the third has one. Those of a bar share a copy, and each of them
-    // is put back.
-    if (host.copies != 2 || host.put_back != 4) {
-        std::cerr << "FAIL (" << (buy ? "long" : "short") << "): expected 2 copies of the script's state "
-                  << "and 4 times put back, got " << host.copies << " and " << host.put_back << '\n';
-        return false;
-    }
     return true;
 }
 

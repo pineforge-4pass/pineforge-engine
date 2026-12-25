@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
-#include "symbol_file.hpp"
 #include <pineforge/timeframe.hpp>
 #include <fcntl.h>
+#include <filesystem>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -90,8 +93,21 @@ Window::Window(const Options& o) {
 }
 
 namespace {
+string planner_path() {
+    namespace fs = std::filesystem;
+#ifdef __APPLE__
+    std::uint32_t n = 0;
+    _NSGetExecutablePath(nullptr,&n);
+    vector<char> path(n);
+    check(!_NSGetExecutablePath(path.data(),&n),"cannot locate batch executable");
+    auto self = fs::canonical(path.data());
+#else
+    auto self = fs::canonical("/proc/self/exe");
+#endif
+    return (self.parent_path().parent_path()/PF_BATCH_PLANNER_PATH).string();
+}
 const Library& planner() {
-    static const Library local((install_prefix()/PF_BATCH_PLANNER_PATH).string());
+    static const Library local(planner_path());
     return local;
 }
 } // namespace

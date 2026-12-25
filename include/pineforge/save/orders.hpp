@@ -73,11 +73,11 @@ PF_SAVED(order_machine::Order, terms, side, steps, price, close, place, armed, m
 PF_SAVED_NOT(order_machine::Order, start_ahead, "only the trail of a program has it, and no run with one is saved");
 PF_SAVED_NOT(order_machine::Order, looked, "only spares a look for its group");
 PF_SAVED_NOT(order_machine::Order, began, "the run of a script never reads it, and none of a program is saved");
-PF_SAVED_BY_HAND(order_machine::OrderQueue, rows_);
-PF_SAVED_NOT(order_machine::OrderQueue, list_, "made as the orders come back, one behind the other");
+PF_SAVED_BY_HAND(order_machine::OrderQueue, rows_, list_, size_);
 using ListOfLots = detail::RowList<order_machine::Lot, detail::Live<order_machine::Lot>>;
 PF_SAVED_BY_HAND(ListOfLots, rows_);
 PF_SAVED_NOT(ListOfLots, first_, "places in front that lots have left");
+
 PF_SAVED_BY_HAND(order_machine::storage::Rows<std::uint64_t>, rows_);
 PF_SAVED_NOT(order_machine::storage::Rows<std::uint64_t>, pool_, "the memory of the run");
 using RowsOfNumbers = order_machine::storage::Held<std::uint64_t>;

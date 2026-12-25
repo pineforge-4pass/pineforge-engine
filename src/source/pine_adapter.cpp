@@ -529,11 +529,8 @@ NativeRunSpec PineExecutionAdapter::project(const PineStrategyConfig& config,
     spec.order_rules = order_rules(symbol, own ? own->symbol_grid(symbol.mintick, symbol.qty_step)
                                                : order_machine::fill_run_grid(symbol.mintick, symbol.qty_step));
     // A script's caller says it with the facts of the symbol. Over history it says that a lone row at a
-    // close is the print there, whatever traded outside the hours before. A 2 says that a live feed sends
-    // one in front of each break as well.
-    const double prints = own ? own->get_syminfo_metadata("closing_prints") : 0.0;
-    spec.closing_prints = prints > 0;
-    spec.prints_at_breaks = prints == 2;
+    // close is the print there, whatever traded outside the hours before.
+    spec.closing_prints = own && own->get_syminfo_metadata("closing_prints") > 0;
     // A chart bar that opens after the end of the run is not part of it.
     std::int64_t end_ms = std::numeric_limits<std::int64_t>::max();
     if (own) {

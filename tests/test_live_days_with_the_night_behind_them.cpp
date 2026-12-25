@@ -11,9 +11,8 @@
 // Hours can open in the morning and end behind midnight, such as a future's day with the night behind it:
 // 0845-1345,1500-0500. A trading day of theirs has the date that follows it. A live run has no bar of the days to
 // come, so only the hours say when each of them opens. It makes the same bars of two and of three days as the run
-// over all bars, on a chart of them and as requests, and the weekday on which it goes live changes nothing. In a run
-// over history a day can be without bars, too: two days that begin with it open when it does. The hours with the
-// night in front of the day are the control. The dates and the prices are made up.
+// over all bars, on a chart of them and as requests, and the weekday on which it goes live changes nothing. The
+// hours with the night in front of the day are the control. The dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -36,15 +35,14 @@ const std::vector<Market> markets{
     {"1500-0500,0845-1345", "Asia/Taipei", {{420, 1260}, {1485, 1785}}},  // the control
 };
 
-// The k-th trading day has the price k all day long. `without` has no bar.
+// The k-th trading day has the price k all day long.
 struct Rows {
     std::vector<Bar> bars;
     std::vector<int> days;
 };
-Rows rows_of(const Market& market, int without = -1) {
+Rows rows_of(const Market& market) {
     Rows rows;
     for (int k = 0; k < 5 * weeks; ++k) {
-        if (k == without) continue;
         for (const auto& part : market.parts) {
             // The night of a Friday is in front of Monday's day.
             const int weekend = part.opens >= 1440 && k % 5 == 4 ? 2 : 0;
@@ -57,9 +55,6 @@ Rows rows_of(const Market& market, int without = -1) {
         }
     }
     return rows;
-}
-std::size_t first_of(const Rows& rows, int day) {
-    return static_cast<std::size_t>(std::find(rows.days.begin(), rows.days.end(), day) - rows.days.begin());
 }
 
 struct Script final : source::PineStrategyHost {
@@ -103,7 +98,8 @@ bool same_bars(const std::string& name, const std::vector<Bar>& history, const s
 // Live from the first bar of the trading day number `from` on.
 bool live_like_history(const Market& market, const std::string& chart, int from) {
     const auto rows = rows_of(market);
-    const auto known = first_of(rows, from);
+    const auto known = static_cast<std::size_t>(
+        std::find(rows.days.begin(), rows.days.end(), from) - rows.days.begin());
     const auto name = std::string(market.hours) + ", chart " + chart + ", live from day " + std::to_string(from);
     Script history(market), live(market);
     history.run(rows.bars.data(), static_cast<int>(rows.bars.size()), "15", chart);
@@ -119,27 +115,6 @@ bool live_like_history(const Market& market, const std::string& chart, int from)
         && (chart == "3D" || same_bars(name + ", \"2D\"", history.two, live.two))
         && same_bars(name + ", \"3D\"", history.three, live.three);
 }
-
-// Another day off is named, so the hours count the days, and one of them has no bar. Two days that begin with it
-// open when it does.
-bool begins_without_bars(const Market& market, int without) {
-    const auto rows = rows_of(market, without), whole = rows_of(market);
-    const auto name = std::string(market.hours) + ", day " + std::to_string(without) + " has no bar";
-    Script history(market);
-    const bool named = history.add_session_holiday(20350601);
-    if (named) history.run(rows.bars.data(), static_cast<int>(rows.bars.size()), "15", "15");
-    const auto opens = whole.bars[first_of(whole, without)].timestamp;
-    const auto pair = std::find_if(history.two.begin(), history.two.end(),
-                                   [&](const Bar& bar) { return bar.close == without + 1; });
-    if (!named || !history.last_error().empty() || pair == history.two.end() || pair->open != without + 1) {
-        std::cerr << name << ": NOT COMPARED: no two days have the bars of day " << without + 1 << " alone, '"
-                  << history.last_error() << "'\n";
-        return false;
-    }
-    if (pair->timestamp == opens) return true;
-    std::cerr << name << ": want two days that open " << opens << "; got one that " << words(*pair) << '\n';
-    return false;
-}
 }  // namespace
 
 int main() {
@@ -150,10 +125,6 @@ int main() {
                 ++runs;
                 failed += !live_like_history(market, chart, from);
             }
-        for (const int without : {6, 8}) {
-            ++runs;
-            failed += !begins_without_bars(market, without);
-        }
     }
     std::cerr << failed << " of " << runs << " runs failed\n";
     return failed ? 1 : 0;

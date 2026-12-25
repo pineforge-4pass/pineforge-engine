@@ -24,7 +24,7 @@ sudo cmake --install build --prefix /usr/local
 | `CMAKE_BUILD_TYPE` | `Release` | Set to `Debug` for assertions and unstripped symbols. |
 | `PINEFORGE_BUILD_TESTS` | `ON` | Build the `ctest` suite (more than two thousand programs). Disable in package builds. |
 | `PINEFORGE_BUILD_TUTORIAL` | `ON` | Build `tutorial/macd/strategy.so`. |
-| `PINEFORGE_BUILD_CORPUS_STRATEGIES` | `OFF` | Build one `strategy.so` for each of the 312 probes of the parity corpus. The corpus is a private repository, so leave this off unless you have it. |
+| `PINEFORGE_BUILD_CORPUS_STRATEGIES` | `OFF` | Build one `strategy.so` per probe of the parity corpus submodule (`git submodule update --init --checkout corpus`; 312 probes at its pinned commit). |
 | `PINEFORGE_ENABLE_COVERAGE` | `OFF` | Instrument runtime + tests for source coverage (Clang/GCC). |
 | `PINEFORGE_BUILD_EXAMPLES` | `OFF` | Build the Pine-free hosts of `examples/native/` and their `example_*` CTest rows. |
 | `PINEFORGE_BUILD_SOURCE_LAYER` | `ON` | `OFF` builds the kernel alone; the Pine adapter headers are not installed. |
@@ -71,12 +71,10 @@ ${prefix}/
 │   ├── libpineforge.a          # kernel + Pine adapter (PineForge::pineforge)
 │   ├── libpineforge_kernel.a   # the kernel alone (PineForge::kernel)
 │   ├── libpineforge_window_plan.so   # for docker/run_json.py with --report-policy
-│   ├── libpineforge_compile_heap.so  # Linux: the image compiles with it in a small container
 │   └── cmake/PineForge/
 │       ├── PineForgeConfig.cmake
 │       ├── PineForgeConfigVersion.cmake
 │       └── PineForgeTargets*.cmake
-├── share/pineforge/market-profiles/  # what --market-profile chooses from
 └── include/pineforge/
     ├── pineforge.h        # public C ABI
     ├── native_c_api.h     # C native-host API (included by pineforge.h)
@@ -106,7 +104,7 @@ the install above (every archive, `include/pineforge/`, `lib/cmake/PineForge/`),
 with `LICENSE`, `NOTICE` and `VERSION` beside them:
 
 ```bash
-V=2.0.2   # the release you want
+V=2.0.3   # the release you want
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-linux-x86_64.tar.gz.sha256
 sha256sum -c pineforge-v$V-linux-x86_64.tar.gz.sha256

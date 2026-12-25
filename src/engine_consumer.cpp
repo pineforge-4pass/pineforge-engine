@@ -275,8 +275,6 @@ bool BacktestEngine::set_syminfo_string(const std::string& key, const std::strin
         else if (text == &SymInfo::timezone) set_syminfo_timezone(value);
         else if (text == &SymInfo::currency)
             assign_symbol_fact(setting, syminfo_.*text, value, supplied_symbol_facts_.currency);
-        else if (text == &SymInfo::session_kind)
-            assign_symbol_fact(setting, syminfo_.*text, value, supplied_symbol_facts_.session_kind);
         else assign_setting(setting, syminfo_.*text, value);
         return true;
     }

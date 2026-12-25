@@ -108,9 +108,7 @@ class MoneyTests(unittest.TestCase):
                     self.assert_pairs(r, 6)
                     self.assertTrue(r.exit_ok)
                     self.assertEqual(r.pnl_deltas, [residual / .125] * 6)
-                    # expectation corrected: excellent -> strong, because excellent means
-                    # every trade (the head of verify_corpus.py).
-                    self.assertEqual((r.label, r.pnl_ok), ("strong", not residual))
+                    self.assertEqual(r.label, "strong" if residual else "excellent")
 
         # With 101 engine units, only the comparison scaled to 100 TV units
         # explains the three-dollar improvement from a three-cent better exit.
@@ -147,9 +145,7 @@ class MoneyTests(unittest.TestCase):
                     self.assertAlmostEqual(r.pnl_p90, millionths / 10000000)
                     if proceeds == 10.10:
                         self.assertEqual(r.pnl_p90, 1 / 100)
-                    # expectation corrected: excellent -> strong, because excellent means
-                    # every trade (the head of verify_corpus.py).
-                    self.assertEqual(r.label, "strong")
+                    self.assertEqual(r.label, "excellent" if allowed else "strong")
 
         # At index 4.5 the two different endpoints must still interpolate.
         tv = [lot(i * 900, pnl=10) for i in range(6)]
@@ -175,9 +171,7 @@ class MoneyTests(unittest.TestCase):
                                else (r.entry_ok, r.entry_p90))
                     self.assertEqual(ok, allowed)
                     self.assertAlmostEqual(p90, millionths / 10000000)
-                    # expectation corrected: excellent -> strong, because excellent means
-                    # every trade (the head of verify_corpus.py).
-                    self.assertEqual(r.label, "strong")
+                    self.assertEqual(r.label, "excellent" if allowed else "strong")
 
         # On 100 units this exit explains ten cents, but only a price
         # strictly inside the profile limit can forgive that money change.
@@ -200,10 +194,8 @@ class MoneyTests(unittest.TestCase):
                     tv, eng, {(0, tv_price, "long")}), mismatches)
 
         # Identical entries admit every pair so the tiny exits really get scored.
-        # expectation corrected: excellent -> strong, because excellent means
-        # every trade (the head of verify_corpus.py).
         for close, price, delta, tier in ((1e-12, 1.05e-12, 1 / 21, "moderate"),
-                                          (1e-12, 1.00005e-12, 1 / 20001, "strong"),
+                                          (1e-12, 1.00005e-12, 1 / 20001, "excellent"),
                                           (0, 1e-14, 1, "moderate"), (0, 0, 0, "excellent")):
             with self.subTest(exit=(close, price)):
                 tv = [lot(i * 900, exit_price=close) for i in range(6)]

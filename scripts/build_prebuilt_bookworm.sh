@@ -195,8 +195,7 @@ inside_build() {
     python3 /source/scripts/release_version.py check-install --prefix "$stage" --expect "$version"
     grep -Eq "^#define PINEFORGE_GIT_SHA[[:space:]]+\"${short_sha}\"$" \
         "$stage/include/pineforge/version.h"
-    for library in libpineforge.a libpineforge_kernel.a libpineforge_window_plan.so \
-            libpineforge_compile_heap.so; do
+    for library in libpineforge.a libpineforge_kernel.a libpineforge_window_plan.so; do
         [[ -s "$stage/lib/$library" && -f "$stage/lib/$library" && ! -L "$stage/lib/$library" ]] \
             || fail "missing installed library: $library"
     done

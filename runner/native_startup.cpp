@@ -8,7 +8,6 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/market_driver.hpp>
 #include <pineforge/native_calendar.hpp>
-#include <pineforge/session_time.hpp>
 #include "../src/native_calendar_memo.hpp"
 
 #include <algorithm>
@@ -291,18 +290,12 @@ NativeConfigValues parse_native_config(const std::string& text) {
         n.max_open_lots = execution.at("max_open_lots").integer<std::uint64_t>();
         n.optional_mask |= 8u;
     });
-    // A file without the word is one of a feed that sends no closing prints. The facts of a script's symbol
-    // say false, true and "all" with 0, 1 and 2, and these are taken here, too.
+    // A file without the word is one of a feed that sends no closing prints.
     if (const auto* prints = execution.find("closing_prints")) {
-        const double said = prints->kind == Json::Kind::Bool ? prints->value == "true"
-            : prints->kind == Json::Kind::Number ? prints->real()
-            : prints->kind == Json::Kind::String && prints->text() == "all" ? 2 : -1;
-        if (said != 0 && said != 1 && said != 2)
-            throw std::runtime_error("native spec closing_prints must be true, false or \"all\"");
-        if (said > 0)
+        if (prints->kind != Json::Kind::Bool)
+            throw std::runtime_error("native spec closing_prints must be true or false");
+        if (prints->value == "true")
             n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
-        if (said == 2)
-            n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
     }
     return n;
 }
@@ -371,7 +364,6 @@ pineforge::NativeRunSpec native_run_spec(const NativeConfigValues& native) {
     if (native.optional_mask & 8u)
         spec.max_open_lots = native.max_open_lots;
     spec.closing_prints = (native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
-    spec.prints_at_breaks = (native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS) != 0;
     // Without a native configuration these are the clocks of a script's chart.
     spec.restart_periods_each_year = !native.present;
     return spec;
@@ -431,14 +423,6 @@ std::string file_sha256(const std::string& path, std::size_t limit) {
     return digest.hex();
 }
 
-std::size_t warmup_columns(std::string_view header) {
-    if (!header.empty() && header.back() == '\r')
-        header.remove_suffix(1);
-    if (header != "timestamp,open,high,low,close,volume" && header != "timestamp,open,high,low,close")
-        throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
-    return 1 + static_cast<std::size_t>(std::count(header.begin(), header.end(), ','));
-}
-
 namespace {
 
 // A market that publishes no volume: no such column, an empty cell or NaN.
@@ -454,12 +438,14 @@ class WarmupRows {
     std::vector<pf_bar_t> bars_;
 
     void row(std::string_view text) {
-        if (!columns_) {
-            columns_ = warmup_columns(text);
-            return;
-        }
         if (!text.empty() && text.back() == '\r')
             text.remove_suffix(1);
+        if (!columns_) {
+            if (text != "timestamp,open,high,low,close,volume" && text != "timestamp,open,high,low,close")
+                throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
+            columns_ = 1 + static_cast<std::size_t>(std::count(text.begin(), text.end(), ','));
+            return;
+        }
         if (text.empty())
             throw std::runtime_error("blank warmup row");
         std::array<std::string_view, 6> cells;
@@ -551,27 +537,22 @@ WarmupFile read_warmup(const std::string& path, std::size_t limit,
         rows.reserve(*counted);
     else if (std::filesystem::is_regular_file(path, none))
         rows.reserve(most_rows(path, limit));
-    // A refused row ends the reading: nobody needs the digest then, and a pipe may have no end.
-    struct Refused {};
     const auto keep_refusal = [&](const auto& step) {
+        if (file.refused)
+            return;
         try {
             step();
         } catch (...) {
             file.refused = std::current_exception();
-            throw Refused{};
         }
     };
     Sha256 digest;
-    try {
-        read_pieces(path, limit, [&](std::string_view piece) {
-            digest.update(piece);
-            keep_refusal([&] { rows.add(piece); });
-        });
-        keep_refusal([&] { file.bars = rows.finish(); });
-        file.sha256 = digest.hex();
-    } catch (const Refused&) {
-        // file.refused says why.
-    }
+    read_pieces(path, limit, [&](std::string_view piece) {
+        digest.update(piece);
+        keep_refusal([&] { rows.add(piece); });
+    });
+    keep_refusal([&] { file.bars = rows.finish(); });
+    file.sha256 = digest.hex();
     return file;
 }
 
@@ -581,22 +562,7 @@ std::vector<pf_bar_t> history(const std::string& csv) {
     return rows.finish();
 }
 
-std::string closing_prints_advice(bool in_native_config) {
-    return std::string(". If the feed sends closing prints, set ") +
-           (in_native_config ? "closing_prints in the native config, true" : "--syminfo closing_prints=1") +
-           " for one at the last close of each trading day, " + (in_native_config ? "\"all\"" : "closing_prints=all") +
-           " if it sends one in front of each break inside that day as well, such as noon or the end of a night";
-}
-
-std::string early_and_late_advice(const std::string& session, const std::string& timezone, std::int64_t timestamp) {
-    if (!session_in_premarket(session, timezone, timestamp) && !session_in_postmarket(session, timezone, timestamp))
-        return {};
-    return ". If the chart has early and late bars, give the run its whole day: all of its hours in --session, the"
-           " regular ones in --syminfo regular_hours, and --syminfo session_kind=extended. For a share in New York"
-           " --market-profile us-shares-extended has them";
-}
-
-void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars, bool advises) {
+void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars) {
     if (bars.empty())
         throw std::runtime_error("warmup requires at least one bar");
     if (bars.size() > static_cast<std::size_t>(INT_MAX))
@@ -639,40 +605,33 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         "at the input timeframe, labelled at session-aware opening times";
     switch (result.error) {
     case pineforge::NativeInputPreflightError::OffGridLabel:
+        throw std::runtime_error(alignment);
     case pineforge::NativeInputPreflightError::Unaligned:
     case pineforge::NativeInputPreflightError::InSessionGap: {
         const auto timestamp = bars[static_cast<std::size_t>(result.index)].timestamp;
         const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
         pineforge::native_calendar::SessionDayMemo memo;
         if (calendar) memo.own_hours(*calendar, spec.session_corrections);
-        if (result.error == pineforge::NativeInputPreflightError::OffGridLabel)
-            throw std::runtime_error(
-                calendar && input->is_fixed() && pineforge::native_calendar::in_extension(*calendar, timestamp, memo)
-                    ? pineforge::native_calendar::behind_close_text(alignment, *calendar, timestamp)
-                    : std::string(alignment));
         const auto trades = [&](std::int64_t ms) {
             return calendar && pineforge::native_calendar::in_session(*calendar, ms, memo);
         };
         const bool prints = (spec.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
         // No interval of the calendar holds an unaligned bar. A gap can point
-        // to an interval with no trading, even if earlier bars are missing. In
-        // Monday's night on Sunday's evening the market trades beside the hours.
+        // to an interval with no trading, even if earlier bars are missing.
         if (result.error == pineforge::NativeInputPreflightError::InSessionGap
             && (!calendar || trades(timestamp) || (prints && trades(timestamp - 1))
-                || pineforge::native_calendar::trades_beside_own_hours(*calendar, timestamp, memo)
-                || pineforge::native_calendar::in_moved_night(*calendar, timestamp, memo)))
+                || pineforge::native_calendar::trades_beside_own_hours(*calendar, timestamp, memo)))
             throw std::runtime_error(pineforge::warmup_gap_text(
                 "native warmup has an in-session gap", "native warmup has a bar outside the trading hours", times,
-                bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp)
-                + (!spec.present && pineforge::native_calendar::counts_days(*input)
-                    ? " A chart of several days needs finer bars where the market closes: --mode bars --input-tf 1D."
-                    : ""));
+                bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
         std::string words = std::string(alignment) + ". The market is closed at timestamp " +
                             std::to_string(timestamp) +
                             ". A ledger begun with such a bar cannot go on: begin a new one";
         if (!prints && trades(timestamp - 1))  // the close itself
-            words += closing_prints_advice(spec.present);
-        if (advises) words += early_and_late_advice(spec.session, spec.timezone, timestamp);
+            words += std::string(". If the feed sends closing prints, set ") +
+                     (spec.present ? "closing_prints in the native config" : "--syminfo closing_prints=1") +
+                     "; leave a print in front of a break inside the trading day, such as noon or the end of a night,"
+                     " out of the feed";
         throw std::runtime_error(words);
     }
     case pineforge::NativeInputPreflightError::OverlappingSlot:
@@ -795,8 +754,7 @@ static std::string native_identity_document(const NativeConfigValues& native, co
         {"max_open_lots", native.optional_mask & 8u ? json_u64(native.max_open_lots) : identity_null()},
     });
     if (native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS)
-        execution.members["closing_prints"] = native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS
-            ? Json::string("all") : Json::boolean(true);
+        execution.members["closing_prints"] = Json::boolean(true);
     Json j = Json::object({
         {"schema", Json::string("pineforge-native-run/v1")},
         {"consumer", Json::string(pineforge::kNativeConsumerSemanticVersion)},

@@ -61,8 +61,8 @@ PF_SAVED_NOT(PineExecutionAdapter, staged_values_, "the settings");
 
 PF_SAVED(PineStrategyHost::SessionFlags, market, first, last, first_regular, last_regular);
 PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
-PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, late_end_untold, read_last_bar, picked_days,
-         unnamed_day, unnamed_goes_on, moved_row);
+PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, beside_from, picked_days, unnamed_day,
+         unnamed_goes_on, moved_row);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, flags,
               flag_day, none_first, late_rows, no_openings, no_early_close);
@@ -70,7 +70,6 @@ PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the chart's timefra
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the daily bars", open_days, own_bars_asked);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "from the start: a live run has no finer feed", from_nights, feed_days,
               feed_stamps);
-PF_SAVED_NONE(PineStrategyHost::ChartClock, "a live run reads no bar of another symbol", shut_at_night);
 
 PF_SAVED_BY_HAND(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, rows_);
 PF_SAVED_NOT(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, places_, "from the start: where a row lies");

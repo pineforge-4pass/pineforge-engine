@@ -372,9 +372,6 @@ BAR_VIEW_READS = {
         'return {row.caller, row.open_ms, row.close_ms, false, &script_tf_};',
         # A bar belongs to the chart bar that holds its stamp, also where the script sees another time.
         ': stamp >= parent.open_ms && stamp < parent.close_ms);',
-        # days_left_out: as the run begins it looks for bars on days that the list of trading days leaves out. It
-        # reads their stamps alone, no price. The answer goes into a warning, and nothing is calculated from it.
-        'const Bar *row = bars.bars, *const end = bars.bars + bars.count;',
         # warn_of_untold_days_on_file: whether another symbol's file shows a day off that nobody
         # has told the run. It reads stamps and ends alone, no price. The answer goes into a
         # warning and into no value.
@@ -389,17 +386,6 @@ BAR_VIEW_READS = {
         'const auto size = other.bars.size;',
         'const auto* const shown = std::upper_bound(other.close_ms, other.close_ms + size, over);',
         'if (shown == other.close_ms + size || *shown > std::min(close, bar->last_traded_close_ms)) return;',
-        # midnight_is_late: whether another symbol trades through a midnight at which the run ends a day of a chart
-        # whose hours nobody gave. The stamps and the ends of its bars tell it, no price. The answer goes into a
-        # warning and into no value.
-        'const auto* const bars = file.bars.data;',
-        'const auto* const ends = file.close_ms;',
-        'const auto size = file.bars.size;',
-        # As the run begins it hands first_date_ahead_of_list the shorter bars beside a chart of weeks or
-        # months: a second feed, or the exchange's days. That one reads their stamps alone, no price. The
-        # answer goes into a warning, and nothing is calculated from it.
-        'rows.bars) return rows;',
-        'const auto& days = feed.bars;',
         # As the run begins it warns if neither the stamps nor the prices of the first bars
         # tell where the exchange's bars end. It changes no bar, and no price reaches the script.
         '&& internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, tz, session)',
@@ -408,10 +394,6 @@ BAR_VIEW_READS = {
         # here either.
         '&& internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, tz, session, finer)',
         '&& internal::told_by_rows(feed.bars, unit, {rows.data(), rows.size(), row_period}, finer, tz,',
-        # warn_of_unlisted_days: where the run's own bars last longer than a day, days_left_out looks through the
-        # exchange's days beside them. Only dates come out of it (see above).
-        'if (internal::native_feed_period(feed.tf) == internal::daily_feed_period && !feed.bars.empty())',
-        'look(internal::finer_bars(feed.bars.data(), feed.bars.size(), "1D", tz, session));',
         'return internal::native_feed_period(feed.tf) == internal::daily_feed_period && !feed.bars.empty()',
         '&& feed.bars.back().timestamp < midnight && date_of(feed.rows().back()) == last;',
         # calendar_input: inside a foreign request, day groups, time offsets and

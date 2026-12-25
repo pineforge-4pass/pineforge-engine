@@ -86,16 +86,14 @@ class ValidationReportTests(unittest.TestCase):
                 slug = result.strategy_dir.name
                 self.assertEqual(detail["Slug"], f"[`{slug}`](./validation/{slug}/)")
                 self.assertEqual(detail["Category"], "`synthetic`")
-                # expectation corrected: excellent -> strong, because excellent means
-                # every trade (the head of verify_corpus.py).
-                self.assertEqual(detail["Tier"], "strong")
+                self.assertEqual(detail["Tier"], "excellent")
                 self.assertEqual(detail["Profile"], "`production`")
                 for column in ("TV", "Engine", "Matched"):
                     self.assertEqual(detail[column], str(size))
                 self.assertEqual(detail["Count Δ"], f"{0.0:.4f}%")
                 self.assertIn("**Total probes verified:** 1", markdown)
-                self.assertIn("**Excellent:** 0 (0.0%)", markdown)
-                self.assertIn("| `synthetic` | 1 | 0 | 1 |", markdown)
+                self.assertIn("**Excellent:** 1 (100.0%)", markdown)
+                self.assertIn("| `synthetic` | 1 | 1 |", markdown)
                 self.assertIn("effective metric observations", markdown)
                 self.assertNotIn("relative deltas across matched\ntrades", markdown)
 
@@ -196,17 +194,14 @@ class ValidationReportTests(unittest.TestCase):
     def test_each_probe_displays_its_recorded_custom_policy_and_forced_profile(self):
         narrow = {"count": 0.017, "entry": 0.0003, "exit": 0.0001, "pnl": 0.01}
         wider = {"count": 0.023, "entry": 0.0007, "exit": 0.00025, "pnl": 0.02}
-        # expectation corrected: excellent -> strong, because excellent means
-        # every trade (the head of verify_corpus.py).
-        # What the recorded limits said of the exit shows which of them judged.
         cases = (
-            (STRICT_STRATEGY, "production", narrow, False),
-            (TRAIL_STRATEGY, "strict", wider, True),
-            (STRICT_STRATEGY, "production", wider, True),
+            (STRICT_STRATEGY, "production", narrow, "strong"),
+            (TRAIL_STRATEGY, "strict", wider, "excellent"),
+            (STRICT_STRATEGY, "production", wider, "excellent"),
         )
         results = []
         expected = []
-        for index, (source, profile, thresholds, exit_ok) in enumerate(cases):
+        for index, (source, profile, thresholds, tier) in enumerate(cases):
             applied = dict(thresholds)
             with patch("verify_corpus.parity_for_profile", return_value=applied) as resolve:
                 result = _analyze(
@@ -216,9 +211,9 @@ class ValidationReportTests(unittest.TestCase):
                     metadata={"parity_profile": profile},
                 )
                 resolve.assert_called_once_with(profile)
-            self.assertEqual((result.tier, result.exit_ok), ("strong", exit_ok))
+            self.assertEqual(result.tier, tier)
             results.append(result)
-            expected.append((profile, dict(thresholds), "strong"))
+            expected.append((profile, dict(thresholds), tier))
             applied["exit"] = 0.5
             applied["pnl"] = 0.75
         # A fresh factory call cannot recover the actual applied snapshot.

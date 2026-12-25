@@ -4,17 +4,11 @@
 // for that, TEST_MEMORY_END says what it does: it "throws", it "ends" in code
 // that may not throw, or it "goes on" and gives TEST_LEAVE_BYTES back. Built as
 // a native module, and as a converted Pine strategy.
-// A test can also set these:
-// TEST_KEEP_UNTIL: the list doesn't grow any more from this bar on.
-// TEST_WRITE_AGAIN: it writes into every item of the list again at every bar.
-// TEST_KEEP_MATRICES: beside the list so many matrices of 250 x 250 at every bar.
-// TEST_KEEP_ROW: at the first of these bars one row of numbers with so many bytes.
 #if TEST_PINE_MODULE
 #include <pineforge/source/pine_strategy_host.hpp>
 #else
 #include <pineforge/native_module.hpp>
 #endif
-#include <pineforge/matrix.hpp>
 
 #include <algorithm>
 #include <array>
@@ -25,7 +19,6 @@
 #include <new>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace {
 
@@ -38,20 +31,11 @@ std::string given(const char* name) {
 class KeptMemory {
     using Block = std::array<char, 112>; // small, so that nothing is left at the end
     static std::size_t blocks(const char* name) { return std::stoull(given(name)) / sizeof(Block); }
-    static std::size_t number(const char* name) {
-        const char* value = std::getenv(name);
-        return value ? std::stoull(value) : 0;
-    }
 
     std::list<Block> list_;
-    std::vector<pineforge::NumericMatrix> matrices_;
-    std::vector<double> row_;
     const std::int64_t from_ = std::stoll(given("TEST_KEEP_FROM"));
     const std::size_t more_ = blocks("TEST_KEEP_BYTES"), leave_ = blocks("TEST_LEAVE_BYTES");
     const std::string end_ = given("TEST_MEMORY_END");
-    const std::size_t until_ = number("TEST_KEEP_UNTIL"), squares_ = number("TEST_KEEP_MATRICES"),
-                      numbers_ = number("TEST_KEEP_ROW") / sizeof(double);
-    const bool again_ = number("TEST_WRITE_AGAIN") != 0;
 
     void add() { for (std::size_t n = 0; n < more_; ++n) list_.emplace_back(); }
     void add_without_throwing() noexcept { add(); }
@@ -59,11 +43,6 @@ class KeptMemory {
 public:
     void grow(std::int64_t bar) {
         if (bar < from_) return;
-        if (again_)
-            for (auto& block : list_) ++block.front();
-        while (row_.size() < numbers_) row_.push_back(static_cast<double>(row_.size()));
-        if (until_ && bar >= static_cast<std::int64_t>(until_)) return;
-        for (std::size_t n = 0; n < squares_; ++n) matrices_.push_back(pineforge::NumericMatrix::new_(250, 250, 1));
         if (end_ == "ends") return add_without_throwing();
         try {
             add();

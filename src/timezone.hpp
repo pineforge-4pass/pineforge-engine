@@ -131,8 +131,6 @@ public:
     static thread_local std::uint64_t timeframes_read_for_test, days_searched_for_test;
     // How often a request was asked where a bucket opens.
     static thread_local std::uint64_t buckets_asked_for_test;
-    // How often the clock of a zone was read for an instant about which nothing was kept (decompose_ms_local).
-    static thread_local std::uint64_t clocks_read_for_test;
 #endif
 
 private:

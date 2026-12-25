@@ -149,12 +149,10 @@ class Csv {
         input_ = {text_.data(), kept + got};
     }
 public:
-    explicit Csv(const string& path) : path_(path), text_(65536) {
-        const auto source = bars_at(path);
-        in_.open(source, std::ios::binary);
+    explicit Csv(const string& path) : path_(path), in_(path, std::ios::binary), text_(65536) {
         if (!in_.good()) unreadable();
         std::error_code none;
-        pipe_ = !std::filesystem::is_regular_file(source, none);
+        pipe_ = !std::filesystem::is_regular_file(path, none);
         row_.reserve(8);
     }
     Csv(const Csv&) = delete;

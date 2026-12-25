@@ -457,7 +457,7 @@ typedef enum pf_execution_contract_e {
 PF_API int strategy_execution_contract(pf_strategy_t s);
 
 /** The bits of #pf_native_run_spec_v1::optional_mask: each names the one
- *  optional field it makes meaningful, and the last eight each turn on a value of
+ *  optional field it makes meaningful, and the last seven each turn on a value of
  *  the C++ run spec. A bit outside this set is refused. */
 typedef enum pf_native_spec_optional_e {
     PF_NATIVE_SPEC_OPTIONAL_QUANTITY_GRID           = 1u << 0, /**< `quantity_grid`. */
@@ -484,14 +484,9 @@ typedef enum pf_native_spec_optional_e {
                                                                 *   declared series that the data of a day
                                                                 *   leave open waits for the next
                                                                 *   session. */
-    PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS          = 1u << 10, /**< `closing_prints`: the feed of a live
+    PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS          = 1u << 10 /**< `closing_prints`: the feed of a live
                                                                 *   run sends one more bar, or trades,
-                                                                *   stamped at the last close of each
-                                                                *   trading day. */
-    PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS        = 1u << 11 /**< `prints_at_breaks`, beside the bit
-                                                                *   before it: the feed sends one in front
-                                                                *   of each break inside the day as
-                                                                *   well. */
+                                                                *   stamped at the close itself. */
 } pf_native_spec_optional_t;
 
 /** One supplied session override in the symbol's local time. */
@@ -1186,9 +1181,9 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *       `session.islastbar_regular` keeps to the regular hours by the same rule; without a list it is on
  *       the last regular bar of every day. A requested day that stops trading ahead of its end has
  *       neither, unless a list gives that end. A chart has early and late bars when "session_kind" is
- *       "extended" (#strategy_set_syminfo_string), and none when it is set to "regular". Where nobody sets
- *       it, the bars can show it if "extended_hours" is set. docs/pages/live-surface.md says how, and adds
- *       the rules for several windows in a day and for a print at the close.
+ *       "extended" (#strategy_set_syminfo_string), or once the run has shown one of them; a print at the
+ *       close is neither. docs/pages/live-surface.md adds the rules for several windows in a day and for
+ *       a print at the close.
  *    3. The flag leaves `bar_index` alone. Pine's `last_bar_index` is
  *       `bar_index_offset` plus `horizon_bars - 1` for a positive horizon,
  *       or plus the expected last script index otherwise. With a positive
@@ -1796,9 +1791,7 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "country", "volumetype" (and "type"). Returns 0 when set, -1 for an
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
  *  "session_kind" sets the chart's syminfo.session to "regular" (default)
- *  or "extended". Other values return -1. A kind that is set holds for
- *  session.islastbar, too; where nobody sets it, bars beside the hours can
- *  show early and late trading if "extended_hours" is set. Set the trading hours separately
+ *  or "extended". Other values return -1. Set the trading hours separately
  *  with #strategy_set_syminfo_session. "pro_name" sets the full id of the pro_name listing of the chart's ticker (a host with the source layer keeps it; one without returns -1).
  *  Any other name, such as "sector", is a text for the script alone: a host
  *  with the source layer keeps it, one without returns -1. A number or a list,
@@ -1810,8 +1803,8 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "regular_hours" and "extended_hours" are the hours behind the words
  *  "regular" and "extended" in time() and time_close(). Give both, whichever
  *  kind the chart has: a word without hours of its own reads the chart's.
- *  Early trading begins and late trading ends with the extended ones. Without
- *  them all of the date ahead of the regular hours is early, and all of it behind them late.
+ *  Early trading begins and late trading ends with the extended ones, or at
+ *  04:00 and 20:00 without them.
  *  The hours hold from Monday to Friday unless the text names its days, and
  *  not on a date of #strategy_add_syminfo_session_holiday. On a date of
  *  #strategy_add_syminfo_session_correction the word that has the chart's own
@@ -1884,9 +1877,7 @@ PF_API void strategy_set_syminfo_pointvalue(pf_strategy_t s, double pointvalue);
  *  For each i from 0 to N - 1, set `symbol_calendar_open:<i>` and `symbol_calendar_close:<i>` in epoch
  *  ms. The Pine host installs the ascending, nonoverlapping intervals at run begin.
  *  `closing_prints` set to 1 says that the feed of a live run sends one more bar, or trades,
- *  stamped at the last close of each trading day. Set to 2 it says that the feed sends one in front
- *  of each break inside the day as well, such as noon or the end of a night. A feed that trades on
- *  behind an early close must not set it.
+ *  stamped at the close itself. A feed that trades on behind an early close must not set it.
  *  Instrument facts written during a run wait for the next one. Terminal
  *  report quotes belong to the report being sealed. */
 PF_API void strategy_set_syminfo_metadata(pf_strategy_t s, const char* key,
@@ -2489,8 +2480,7 @@ PF_API int strategy_set_aux_security_feed_borrowed_v1(
 /* Layout 35 takes unused members out of BacktestEngine and NativeExecutionConsumer. */
 /* Layout 36 makes NativeStrategyHost of a StrategyHandle and nine parts with fields of their own; there is no class below it. */
 /* Layout 37 keeps in the consumer the rows that a joined chart reads where others lie outside the hours. */
-/* Layout 38 also keeps in the engine whether somebody has set the session's kind, regular or extended. */
-#define PF_STREAM_ENGINE_LAYOUT_VERSION 38u
+#define PF_STREAM_ENGINE_LAYOUT_VERSION 37u
 
 /** Optional module declaration that its strategy handles point directly to
  *  a NativeStrategyHost with the returned #PF_STREAM_ENGINE_LAYOUT_VERSION.

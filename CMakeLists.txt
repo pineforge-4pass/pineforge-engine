@@ -516,18 +516,18 @@ elseif(PINEFORGE_BUILD_CORPUS_STRATEGIES)
         message(FATAL_ERROR
             "PINEFORGE_BUILD_CORPUS_STRATEGIES=ON but corpus/CMakeLists.txt is missing. "
             "Init the private validation submodule (maintainers): "
-            "  git submodule update --init --checkout corpus\n"
+            "  git submodule update --init corpus\n"
             "See CONTRIBUTING.md.")
     endif()
 endif()
 
 # === Bench strategies (opt-in) ========================================
 # Builds one strategy.dylib/.so per bench strategy from committed generated.cpp.
-# Requires the private benchmarks/assets submodule:
-#   git submodule update --init --checkout benchmarks/assets
+# Requires the benchmarks/assets submodule to be initialised:
+#   git submodule update --init benchmarks/assets
 # Build with:
 #   cmake -B build -DPINEFORGE_BUILD_BENCH_STRATEGIES=ON
-#   cmake --build build --target bench_strategies -j 4
+#   cmake --build build --target bench_strategies -j
 option(PINEFORGE_BUILD_BENCH_STRATEGIES
     "Build benchmarks bench strategies (.dylib/.so per strategy)" OFF)
 if(PINEFORGE_BUILD_BENCH_STRATEGIES AND NOT PINEFORGE_BUILD_SOURCE_LAYER)
@@ -548,8 +548,8 @@ elseif(PINEFORGE_BUILD_BENCH_STRATEGIES)
         message(FATAL_ERROR
             "PINEFORGE_BUILD_BENCH_STRATEGIES=ON but "
             "benchmarks/assets/strategies/CMakeLists.txt is missing.\n"
-            "Init the private assets submodule (maintainers):\n"
-            "  git submodule update --init --checkout benchmarks/assets\n"
+            "Init the assets submodule:\n"
+            "  git submodule update --init benchmarks/assets\n"
             "See CONTRIBUTING.md.")
     endif()
 endif()
@@ -658,27 +658,6 @@ install(FILES
 
 if(PINEFORGE_BUILD_BATCH_RUNNER OR PINEFORGE_BUILD_LIVE_RUNNER)
     add_subdirectory(runner)
-endif()
-
-# === The C++ compiler in a small container =============================
-# docker/entrypoint.sh puts this library in front of g++'s programs (LD_PRELOAD), so
-# nothing links it and no CMake package names it. It carries its part of the C++ library
-# itself, for the assembler and the linker have none, and shows only the few functions
-# that it stands in front of, without the parts that these don't reach. A sanitizer keeps the heap itself.
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS)
-    add_library(pineforge_compile_heap SHARED docker/compile_heap.cpp)
-    target_compile_options(pineforge_compile_heap PRIVATE
-        $<$<NOT:$<CONFIG:Debug>>:-O2>
-        -fno-builtin
-        -fvisibility=hidden
-        -Wall
-        -Wextra
-        -Wpedantic
-    )
-    target_link_libraries(pineforge_compile_heap PRIVATE pineforge_kernel)
-    target_link_options(pineforge_compile_heap PRIVATE
-        -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--no-undefined -Wl,--gc-sections)
-    install(TARGETS pineforge_compile_heap LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 
 # === Summary ===========================================================

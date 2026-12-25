@@ -64,7 +64,7 @@ need to know the script host's layout.
 
 | Scenario | Outcome |
 | --- | --- |
-| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:1825`); probe a newer symbol with `dlsym` first. |
+| A consumer uses only the C ABI of a strategy library, including one built with older headers. | If `pf_abi_version()` matches the consumer's `PF_ABI_VERSION`, use the functions the library provides. The C loader checks the version before binding those functions (`docker/run_json.py:1821`); probe a newer symbol with `dlsym` first. |
 | A 2.0.0 consumer loads a strategy library stamped 7, the stamp of 1.16.0. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.15.0 consumer loads a strategy library stamped 5. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
 | A 1.8.0 consumer loads a strategy library stamped 4. | Refused at the ABI mismatch check; rebuild the library against matching headers and archive. |
@@ -216,7 +216,7 @@ name.
 
 The source host's `strategy_convert_to_account`, `strategy_convert_to_symbol`,
 `request_currency_rate` and `request_bar_in_currency` share the
-`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:8147`). For two
+`currency_conversion` lookup (`src/source/pine_strategy_host.cpp:7645`). For two
 different currencies it reads the pair as the call names it, else the pair
 turned round, whose rate it divides by, at the chart bar's open, and inside
 `request.security` at the open of the requested bar. For the close of a week or a
@@ -721,12 +721,6 @@ No release has this layout; 1.16.0 has 20. The C structures
 and setter signatures are unchanged.
 2.0.0 uses ABI 10 and stream layout 37, which keeps in `NativeExecutionConsumer` the rows that a joined chart reads where other rows lie outside the hours. In layout 36 `NativeStrategyHost` is made of a `StrategyHandle` and nine parts with fields of their own and has no class below it. Layout 35 takes unused members out of `BacktestEngine` and `NativeExecutionConsumer` and adds `margin_call_covers_cost` to `NativeMarginModel`. Layout 34 keeps up to 1,024 values of a series or of an indicator's window in one block of memory and stores in `NativeExecutionConsumer` how far a run has come on its calendar. Layout 33 added the regular and extended hours of a symbol to `SymInfo` and `NativeRunSpec` and put the bounds on a program's own lists behind one pointer of `NativeExecutionConsumer`. It also holds the `BacktestEngine` virtual `set_chart_bars`, which moves no measured size or offset. Layout 27 came with the order machine and native margin call notice. The preceding layout 26 added the `BacktestEngine` virtual `set_host_symbol_string`, changing its virtual table without moving any measured size or offset. Both `BacktestEngine::run` overloads with timeframes take the bar magnifier switch as `int`, and `NativeBeginArgs` ends with `bar_magnifier_not_given`; `PINEFORGE_HAS_BAR_MAGNIFIER_NOT_GIVEN_V1` announces that a negative number means "not given".
 
-Stream layout 38 comes behind 2.0.0. The engine also keeps whether somebody has set `session_kind`:
-the chart's bars tell whether it has early and late trading only where nobody did.
-`bar_magnifier_enabled_` moves by one byte. No size and no other measured offset moves, and the C
-structures and setter signatures are unchanged. Rebuild native hosts and the live runner's modules
-against the headers of the version that runs them.
-
 Stream layout 26 also introduced the unfilled order cap.
 `NativeRunSpec` gains `max_unfilled_orders`, a 64-bit word after
 `exact_waypoint_execution`, so the consumer's `state_` grows from 1320 to 1328
@@ -828,12 +822,6 @@ digest and the continuation hash only when it is `true`. In C it is the bit
 refuses a bar stamped at the close itself that belongs to the chart's bar before it,
 and names the setting. 1.16.0 refused it under `Canonical` labels, as a gap, and took
 it under `FeedTolerant` ones.
-
-Behind 2.0.2 `NativeRunSpec` gains `prints_at_breaks`, a `bool` right behind
-`closing_prints`; no size or offset moves with it. It folds into the spec digest and
-the continuation hash only when it is `true`. In C it is the bit
-`PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS` of `optional_mask`. Earlier engines refuse
-a spec with this bit.
 
 `exact_waypoint_execution`, which only C++ could set in 1.16.0, has a bit in C as
 well: `PF_NATIVE_SPEC_OPTIONAL_EXACT_WAYPOINT_EXECUTION` of `optional_mask`.

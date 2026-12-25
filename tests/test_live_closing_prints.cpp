@@ -25,20 +25,16 @@
 // - Days that are other than most: Monday's night on a Friday; the night in front of a day off, and a day off that
 //   trades; a date with a night alone or with a day part alone; an early close; a holiday that halts at noon and goes
 //   on in the evening; hours that begin with the day part; the list of all trading days with a short one in it.
-// - Beside that list the chart's last bar holds the print, as one of 45 minutes does. A request in the chart's own
-//   timeframe has this very bar, also if nothing trades right in front of the print.
 // - One print doesn't come. A request can be late at that close then, up to the next row, and nowhere else.
-// - No print ever comes. Where the chart's last bar would hold it, the requests end with that bar.
 // Last, a finished run whose rows end at a close waits for no print.
 //
 // NOT ASKED YET:
 // - A print in front of a break inside the day, for which nothing waits.
 // - Whole hours at an early close within one date. A finished run shows the print one chart bar ahead there, as
 //   recorded on TradingView, and no live run can.
+// - The list of all trading days on a chart whose last bar holds the print, such as one of 45 minutes.
 // - On charts of 15 and 30 minutes a holiday with hours of its own that end at noon. A live run gives the requested bar
 //   that such a print opens one chart bar late.
-// - Beside that list and by single trades, nothing trades right in front of the print, and the requested bar isn't the
-//   chart's own. A live run shows the print in it, a finished one ends it with the hours.
 //
 // The rows are of 15 minutes, or of 5, and the dates are made up. The prices jump, so that a wrong bar shows in the
 // trades.
@@ -49,7 +45,7 @@ using Stamp = std::int64_t;
 
 constexpr Stamp minute = 60'000, whole_day = 1440 * minute;
 constexpr Stamp monday = 1'736'121'600'000;  // 6 January 2025, 0:00 UTC, day 0
-constexpr int last_day = 15, live_day = 4, noon = 720, no_day = -1, every_day = -2;
+constexpr int last_day = 15, live_day = 4, noon = 720;
 constexpr int written(int day) { return 20250106 + day; }  // all of them lie in January
 constexpr Stamp at(int day, int minutes) { return monday + day * whole_day + minutes * minute; }
 
@@ -87,8 +83,7 @@ struct Odd {
     std::vector<OddDay> days = {};
     std::vector<ToldDate> told = {};
     bool listed = false;  // the run gets the list of all trading days
-    int silent = no_day;  // the day whose print doesn't come
-    int quiet = no_day;   // the one on which nothing trades right in front of the print
+    int silent = -1;      // the day whose print doesn't come
 };
 struct Play {
     const Market& market;
@@ -121,12 +116,10 @@ std::vector<Bar> rows_of(const Play& play) {
         if (print) rows.push_back({price, price, price, price, 1, time});
         else rows.push_back({price, price + 1, price - 1, price + 0.5, 4.0 * (1 + k % 7), time});
     };
-    const int step = play.market.step, silent = play.odd.silent;
     for (int day = 0; day <= last_day; ++day)
         for (const Part& part : parts_on(play, day)) {
-            const int until = part.closes - (part.last && day == play.odd.quiet ? step : 0);
-            for (int time = part.opens; time < until; time += step) trade(at(day, time), false);
-            if (play.prints && part.last && silent != day && silent != every_day) trade(at(day, part.closes), true);
+            for (int time = part.opens; time < part.closes; time += play.market.step) trade(at(day, time), false);
+            if (play.prints && part.last && day != play.odd.silent) trade(at(day, part.closes), true);
         }
     return rows;
 }
@@ -288,15 +281,7 @@ bool check(const Play& play) {
         }
     }
     const auto before = live.reads.back()[0].timestamp;
-    const auto wants = finished.own_trades(before), has = live.own_trades(before);
-    if (silent >= 0 || wants == has) return true;
-    std::size_t same = 0;
-    while (same < wants.size() && same < has.size() && wants[same] == has[same]) ++same;
-    const auto entry = [&](const auto& trades) {
-        return same < trades.size() ? "enters on " + when(std::get<0>(trades[same])) : std::string("has no more");
-    };
-    return say("other trades. Behind the first " + std::to_string(same) + " the finished run " + entry(wants)
-               + "; the live run " + entry(has));
+    return silent >= 0 || finished.own_trades(before) == live.own_trades(before) || say("other trades");
 }
 
 // The rows end in front of a close, and the list of all trading days tells when the market opens next. A print that is
@@ -371,21 +356,9 @@ int main() {
     // The night is behind the day here. Wednesday's trading day would end on Thursday, so that is the date that is off.
     odd(day_first, {"15", "60"}, weekend);
     odd(day_first, {"15"}, {"a day off between two nights", {{9, {}}}, {{10, "off"}}});
-    // That date also names Wednesday's own hours, here without the night. So Wednesday has its print at 13:45, and the
-    // last bar of these charts holds it.
-    odd(day_first, {"45", "240"}, {"a day part alone", {{9, {{525, 825}}}}, {{10, "0845-1345"}}});
-    const std::vector<OddDay> short_day{{10, {{570, 780}}}};
-    const Odd listed{"a list of all trading days with a short one", short_day, {}, true};
+    const Odd listed{"a list of all trading days with a short one", {{10, {{570, 780}}}}, {}, true};
     for (const char* const chart : {"15", "30"})
         count({share, chart, {"30", "45", "90", "1D"}, true, at(live_day, 630), false, listed});
-    // The last bar of these charts holds the print. By trades a run has to begin where a chart bar opens.
-    const std::vector<const char*> wide{"45", "60", "240"};
-    odd(share, wide, listed);
-    odd(share, wide, {"that list, and nothing trades right in front of day 2's print", short_day, {}, true, no_day, 2});
-    odd(share, wide, {"that list, and no print ever comes", short_day, {}, true, every_day});
-    count({share, "45", requests_on("45"), true, at(live_day, 660), true, listed});
-    count({share, "45", {"45"}, true, at(live_day, 660), true,
-           {"that list, and nothing trades right in front of day 8's print", short_day, {}, true, no_day, 8}});
     odd(share, {"15", "30"}, {"no print on day 8", {}, {}, false, 8});
     std::cout << plays << " live runs beside their finished runs, " << unlike << " unlike\n";
 

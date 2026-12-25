@@ -226,10 +226,9 @@ cuts, such as New York's for a market in East Asia: hand in weeks of whole sessi
 warns of these two.
 
 On any other chart a requested week or month opens with its first day that has a bar, and beside the
-exchange's own daily bars so do `time("W")` and `time("M")`. On TradingView a month opens on a weekday
+exchange's own daily bars so do `time("W")` and `time("M")`. On TradingView it opens on a weekday
 that had no trading if TradingView itself doesn't know that day as a holiday, such as a day lost to a
-storm; nobody has compared a week yet. Only this opening time differs (`time` in the request, or those
-two calls), not a price.
+storm. Only this opening time differs (`time` in the request, or those two calls), not a price.
 
 Where a market opens on Sunday evening, a file with days from midnight to midnight has a short
 day for that Sunday. A chart of weeks that the run joins from such days counts it for the week
@@ -427,8 +426,7 @@ begins with trading on a date that is off takes it into its own week and month, 
 on a chart that the run joins from smaller bars. The first listed day counts as the
 first trading day of its week and its month. So begin the list a year before the data,
 with every trading day and no day off in it: a trading day that the list leaves out counts
-as a day off, and the report says so where the bars show it (`bars_on_unlisted_day`, see
-@ref report_schema). For the time before a market began, name the days on which it would have
+as a day off. For the time before a market began, name the days on which it would have
 traded. If the data begin ahead of the list, the first week, month or quarter can come out
 wrong, also with a price that is still to come. The report says so where the run can see it
 (`listed_days_begin_late`, see @ref report_schema). Dates after the last listed day have the
@@ -440,9 +438,8 @@ ones opens each day where the list does, wherever the file stamps it.
 Where the data begin counts, too. If those of an intraday chart begin on the evening
 of the first trading date of a week, a month, a quarter or a year and have no bar of
 that date, the run takes the date for a day off and shows the requested period as a
-whole one. If that day did trade, hand in the list of all trading days, begun a year
-before the data and with that date on it, or let the data begin a day earlier. The period
-then reads `na` until the next one.
+whole one. If that day did trade, hand in the list of trading days, or let the data
+begin a day earlier. The period then reads `na` until the next one.
 
 For the lower-TF surface (`request.security_lower_tf`) — including the
 codegen contract, validation rules, and how to hand finer bars in — see

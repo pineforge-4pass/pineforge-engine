@@ -110,10 +110,6 @@ try:
                       if path.name == "corpus-params.json")
         observed["request"] = json.loads(request)
         observed["staged"] = sorted(path.name for path in files)
-    elif probe == "program":
-        # The driver imports both, and asks the second one where the C++ program lies.
-        runner = importlib.import_module("run_strategy")
-        observed["program"] = str(importlib.import_module("program_route")._program_of(runner))
     else:
         runpy.run_path(str(script), run_name="__main__")
 finally:
@@ -133,16 +129,13 @@ class BundleDeclarationTests(unittest.TestCase):
         actual = (ROOT / "scripts" / "parity-bundle.json").read_bytes()
         self.assertEqual(
             hashlib.sha256(actual).hexdigest(),
-            "112502a30e220f1b0b41979bed3d661fbbd6fb5c560e34ab62ee390a0d09a52f",
+            "7b5d35dd87a45dfa46cb66abb536efd905e18e755f7cc76c2618c20668703566",
         )
         declaration = json.loads(actual)
-        # expectation corrected: six files -> seven, because run_strategy.py imports program_route.py
-        # to hand a run to the C++ program, and without it an installation never does
         expected_files = [
             ("scripts/derive_corpus_feeds.py", "derive_corpus_feeds.py"),
             ("scripts/parity_paths.py", "parity_paths.py"),
             ("scripts/pf_release_run.py", "pf_release_run.py"),
-            ("scripts/program_route.py", "program_route.py"),
             ("scripts/run_parity_jailed.py", "run_parity_jailed.py"),
             ("scripts/run_strategy.py", "run_strategy.py"),
             ("scripts/verify_corpus.py", "verify_corpus.py"),
@@ -443,21 +436,6 @@ class PackagedPathsTests(unittest.TestCase):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("harness", result.stderr.lower())
                     self.assertIn(str(harness), result.stderr)
-
-    def test_installed_driver_finds_the_program_beside_the_harness(self) -> None:
-        harness, bare = self.work / "bin", self.work / "without-the-program"
-        for folder in (harness, bare):
-            folder.mkdir()
-        (harness / "pineforge-run").write_text("#!/bin/sh\n", encoding="ascii")
-        checkout = self.installed.parent / "build" / "bin" / "pineforge-run"
-        for folder, program in ((harness, harness / "pineforge-run"), (bare, checkout)):
-            with self.subTest(harness=folder.name):
-                result, observed = self.child("run_strategy.py", probe="program",
-                                              env={ENV_NAMES["harness_dir"]: str(folder)})
-                self.assert_pass(result)
-                self.assertEqual(Path(observed["modules"]["program_route"]),
-                                 self.installed / "program_route.py")
-                self.assertEqual(Path(observed["program"]), program)
 
     def test_packaged_corpus_helper_needs_no_host_entrypoint_or_sibling_guess(self) -> None:
         self.assertFalse((self.harness / "entrypoint.sh").exists())

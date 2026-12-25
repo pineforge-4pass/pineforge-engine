@@ -84,7 +84,6 @@ def piped(path):
     finally:
         writer.kill()
         writer.wait()
-        pipe.unlink()
 
 
 def peak(pid):

@@ -8931,14 +8931,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX AND NOT PINEFORGE_ENABLE_SANITIZERS
     target_compile_options(currency_rates_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
 endif()
 # --- lane currency-rates-by-pair end ---
-# --- lane market-profiles begin ---
-if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_BUILD_LIVE_RUNNER AND UNIX
-   AND NOT PINEFORGE_ENABLE_SANITIZERS AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
-    add_library(symbol_facts_strategy MODULE symbol_facts_strategy.cpp)
-    target_link_libraries(symbol_facts_strategy PRIVATE pineforge)
-    target_compile_options(symbol_facts_strategy PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
-endif()
-# --- lane market-profiles end ---
 # --- lane tick-list-report begin ---
 if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER
    AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_BUILD_TYPE STREQUAL "Release"

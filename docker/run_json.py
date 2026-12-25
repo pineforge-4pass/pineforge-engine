@@ -83,10 +83,6 @@ object. The latter is recorded as [name, value] pairs in setter order, including
 zeros; nonfinite doubles use their text spelling. An origin enables both warmup
 contexts; later raw settings win. Without these declarations the key is absent.
 
-applied_runtime also holds "market_profile" for a run with --market-profile: the head of
-the profile, the sum of its file, the facts that the --syminfo file has set over it, and
-whose days off count (see _take_market_profile).
-
 applied_runtime also holds "list_limits" (see _list_limits) and, when --symbol-feeds
 installed other symbols' bars for request.security, "symbol_feeds" (see load_symbol_feeds):
     {"canonicalization": "pf-symbol-feed-barc-close-le-v1",
@@ -1640,7 +1636,7 @@ def load_bars(csv_path: Path, so_path: Path | None = None) -> tuple[ctypes.Array
     at so_path reads it. What it leaves goes the bounded packed path if it is canonical
     ASCII, else it is replayed through the unchanged DictReader/conversion contract."""
     try:
-        with _open_bars(csv_path) as file:
+        with csv_path.open("rb", buffering=0) as file:
             # The library is only asked for its reader here. What is wrong with it is
             # said when the run loads it.
             return _read_csv_file(csv_path, file, _reading_library(so_path))[1]
@@ -2454,205 +2450,6 @@ def _ticker_of(tickerid):
     return symbol[symbol.find(":") + 1:]
 
 
-def _syminfo_unreadable(text, reason):
-    return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
-
-
-def _read_record(path, source):
-    """The document in the JSON file at `path`, and the symbol's record in it. A refusal begins with
-    `source`. closing_prints comes as the number that the engine takes, also from true, from false
-    and from "all", which is 2. Any other word is refused by name there: it would set nothing."""
-    try:
-        with open(path) as f:
-            text = f.read()
-    except OSError as e:
-        raise _syminfo_unreadable(f"{source}: {e.strerror or e}", "io") from None
-    except ValueError as e:  # not text in the file's encoding
-        raise _syminfo_unreadable(f"{source} is not JSON: {e}", "not_json") from None
-    try:
-        doc = json.loads(text)
-    except (ValueError, RecursionError) as e:
-        raise _syminfo_unreadable(f"{source} is not JSON: {e}", "not_json") from None
-    record = doc.get("syminfo", doc) if isinstance(doc, dict) else None
-    if not isinstance(record, dict):
-        raise _syminfo_unreadable(f"{source}: the syminfo is not a JSON object", "not_object")
-    for place in (record, record.get("syminfo_metadata")):
-        said = place.get("closing_prints") if isinstance(place, dict) else None
-        if said is None or said == "" or type(said) in (int, float):
-            continue
-        try:
-            number = 2.0 if said == "all" else float(said)
-        except (TypeError, ValueError):
-            number = math.nan
-        if not math.isfinite(number):
-            raise _syminfo_unreadable('syminfo.closing_prints must be true, false or "all", got '
-                                      + json.dumps(said)[:80], "value_type")
-        place["closing_prints"] = number
-    return doc, record
-
-
-def _symbol_record(syminfo):
-    """The symbol's record that --syminfo names: in its file, or a dict, which is the record itself
-    with the facts of a market profile in it (_take_market_profile)."""
-    return syminfo if isinstance(syminfo, dict) else _read_record(syminfo, f"--syminfo: {syminfo}")[1]
-
-
-_DAY_LISTS = ("session_holidays", "session_corrections")
-
-
-def _given(value):
-    """Whether a record says something there. null and an empty text leave a fact open."""
-    return value is not None and value != ""
-
-
-def _in_table(name, value):
-    """The table syminfo_metadata takes numbers, but not these four. They count beside it alone."""
-    if name in ("mintick", "pointvalue", "qty_step", "mincontract"):
-        return False
-    try:
-        return math.isfinite(float(value))
-    except (TypeError, ValueError, OverflowError):
-        return False
-
-
-def _has_hours(session):
-    """Round the clock there are no days off, and a time zone moves no hours."""
-    return bool(session) and session != "24x7"
-
-
-def _under(lower, upper):
-    """What of the record `lower` still counts beside `upper`, whose word goes first, name by name.
-    runner/symbol_file.cpp has the same rules."""
-    def date(row):
-        return str(row[0] if isinstance(row, list) and row else row)
-
-    def plain(hours):  # those that name no days mean Monday to Friday
-        return hours[:-6] if str(hours).endswith(":23456") else hours
-
-    def other(key):  # than the text that the lower one has there
-        return key in says and _given(lower.get(key)) and plain(lower[key]) != plain(upper.get(key))
-
-    table = upper.get("syminfo_metadata")
-    says = {key for key, value in upper.items() if _given(value)}
-    says |= {key for key, value in table.items() if _in_table(key, value)} if isinstance(table, dict) else set()
-    gone = set(says)
-    # These names state one fact together. With the lower ones left beside it, a run would count by them.
-    # The price step: one number, two counts, or a table by price.
-    if "mintick" in says:
-        gone |= {"pricescale", "minmove", "variable_tick_size"}
-    if says & {"variable_tick_size", "pricescale", "minmove"}:
-        gone |= {"pricescale", "minmove"}
-    if {"pricescale", "minmove"} <= says:
-        gone |= {"mintick", "variable_tick_size"}
-    if "mincontract" in says:
-        gone.add("qty_step")
-    # The hours: days with hours of their own go with the usual ones, and all of them with their time zone.
-    if other("timezone") and _has_hours(lower.get("session")):
-        gone |= {"session", "session_corrections", "regular_hours", "extended_hours"}
-    if other("session"):
-        gone.add("session_corrections")
-    # The list of all trading days leaves out the days off, and has the hours of the short ones.
-    if "symbol_calendar_days" in says:
-        gone |= set(_DAY_LISTS)
-    if other("tickerid"):
-        gone |= {"ticker", "pro_name", "prefix", "root"}
-    left = {key: value for key, value in lower.items() if key not in gone}
-    # A date stands in one of the two lists, and what the upper one says of it counts.
-    said = {date(row) for key in _DAY_LISTS if isinstance(upper.get(key), list) for row in upper[key]}
-    for key in _DAY_LISTS:
-        if isinstance(left.get(key), list):
-            left[key] = [row for row in left[key] if date(row) not in said]
-    return left
-
-
-def _take_market_profile(args):
-    """Lays the facts of --market-profile under those of the --syminfo file. From here on args.syminfo
-    is the record with both, and args._market is what the report says of the profile. A run without a
-    profile ends in the first line."""
-    if args.market_profile is None:
-        return
-    name = args.market_profile
-    if not name:
-        raise _request_invalid("error: --market-profile requires a name", "arguments", exit_status=2)
-    # The profiles of this installation: <prefix>/share, beside the bin that this program is in.
-    folder = Path(__file__).resolve().parent.parent / "share/pineforge/market-profiles"
-    names = sorted(path.stem for path in folder.glob("*.json"))
-    if name not in names:  # so a name can be no path
-        raise _request_invalid(
-            f'--market-profile: there is no market profile "{name}"; '
-            + (f"there are {', '.join(names)}" if names else f"none is installed in {folder}"),
-            "arguments", exit_status=2)
-    path = folder / f"{name}.json"
-    doc, facts = _read_record(path, f"--market-profile: {name}")
-    head = doc.get("profile")
-    head = head if isinstance(head, dict) else {}
-    own = _symbol_record(args.syminfo) if args.syminfo else {}
-    # The profile's hours go with its time zone. Without others the run would count round the clock.
-    zone, own_zone = facts.get("timezone"), own.get("timezone")
-    if (_given(own_zone) and _given(zone) and own_zone != zone and _has_hours(facts.get("session"))
-            and not _given(own.get("session"))):
-        raise _request_invalid(
-            f"--market-profile: {name}: your timezone {own_zone} isn't the profile's {zone}; say the session, too, or "
-            "leave the timezone out", "arguments", exit_status=2)
-    left = _under(facts, own)
-    args.syminfo = {**own, **left}
-    # Whose days off count. The list of all trading days, also in the table, says it for every day. Of the
-    # days with hours of their own only the word DAYOFF names one.
-    table, corrections = own.get("syminfo_metadata"), own.get("session_corrections")
-    days = (own.get("session_holidays"), own.get("symbol_calendar_days"),
-            table.get("symbol_calendar_days") if isinstance(table, dict) else None)
-    by_word = isinstance(corrections, list) and any(
-        isinstance(row, list) and len(row) == 2 and str(row[1]).strip().upper() == "DAYOFF" for row in corrections)
-    if any(_given(value) for value in days):
-        days_off = "own"
-    elif left.get("session_holidays"):
-        days_off = "profile"
-    else:
-        days_off = "own" if by_word else "none"
-    args._market = {
-        "name": name, "words": head.get("name"), "checked": head.get("checked"),
-        "days_off_until": head.get("days_off_until"), "source": head.get("source"),
-        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        "set_over_it": [key for key, value in facts.items() if left.get(key) != value],
-        "days_off": days_off}
-    # A market can have two profiles: one for its regular hours alone, and one with the early and late bars, too.
-    # Each names the other one in its head. Beside hours of the user's own neither is named.
-    own_hours = any(_given(own.get(key)) for key in ("session", "session_kind", "regular_hours"))
-    args._sister = None if own_hours else head.get("sister")
-
-
-def _sister_fits(args, days, warnings):
-    """One sentence where the chart calls for the market's other profile, else None. A chart of days or longer shows
-    it by itself, any other one by a warning of the engine's. runner/symbol_file.cpp has the same words."""
-    other, extended = args._sister, args.syminfo.get("session_kind") == "extended"
-    calls = "no_bars_outside_regular_hours" if extended else "bars_outside_named_hours"
-    # A chart of days has the regular hours alone with the first of the two, also over bars that have others.
-    if not other or not (extended if days else any(warning["code"] == calls for warning in warnings)):
-        return None
-    is_for, take = f"the market profile {args._market['name']} is for", f"take {other}."
-    if days:
-        return (f"{is_for} a chart of minutes or hours. The days that the run joins from shorter bars have the early "
-                "and late ones in them, too, and those that a script requests on TradingView don't. For a chart of "
-                f"days or longer {take}")
-    return (f"{is_for} data with early and late bars. If yours have the regular hours alone, {take}" if extended
-            else f"{is_for} the regular hours alone. If your data have early or late bars, {take}")
-
-
-def _days_off_missing(market, session, last_bar_ms):
-    """What to say where the run lacks days off: its profile has none, or they end ahead of the last bar.
-    None beside a list of the user's own, and None for hours round the clock."""
-    if market["days_off"] == "none" and _has_hours(session):
-        return (f"the market profile {market['name']} has no days off in it. A live run counts each weekday as a "
-                "trading day then; over history the bars show the days on most markets. Name the days off in "
-                "session_holidays.")
-    until = market["days_off_until"] if market["days_off"] == "profile" else None
-    day = time.strftime("%Y-%m-%d", time.gmtime(last_bar_ms // 1000))
-    if not until or until >= day:
-        return None
-    return (f"the days off of the market profile {market['name']} end with {until}, and the last bar is of {day}. "
-            "Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays.")
-
-
 # This file is vendored: pineforge-release copies it from the pineforge-engine
 # tag at every release. Keep the lot-grid handling (qty_step/mincontract) identical in
 # both repos, or a sync drops it.
@@ -2695,7 +2492,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     the record. PINEFORGE_STRICT_METADATA makes missing optional exports errors instead
     of warnings.
     Return the applied_runtime["syminfo"] record, or {} if nothing was set."""
-    unreadable = _syminfo_unreadable
+    def unreadable(text, reason):
+        return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
 
     def setter(name, key):
         if not hasattr(lib, name):
@@ -2704,7 +2502,21 @@ def apply_syminfo(lib, strat, syminfo_path):
                 "strategy_library_incompatible", {"reason": "setter_missing", "missing": name})
         return getattr(lib, name)
 
-    si = _symbol_record(syminfo_path)
+    try:
+        with open(syminfo_path) as f:
+            text = f.read()
+    except OSError as e:
+        raise unreadable(f"--syminfo: {syminfo_path}: {e.strerror or e}", "io") from None
+    except ValueError as e:  # not text in the file's encoding
+        raise unreadable(f"--syminfo: {syminfo_path} is not JSON: {e}", "not_json") from None
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise unreadable(f"--syminfo: {syminfo_path} is not JSON: {e}", "not_json") from None
+    si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
+    if not isinstance(si, dict):
+        raise unreadable(f"--syminfo: {syminfo_path}: the syminfo is not a JSON object",
+                         "not_object")
     applied = _SyminfoRecord()
     applied.names_price_step = ("mintick" in si or si.get("variable_tick_size") is not None
                                 or {"pricescale", "minmove"} <= si.keys())
@@ -2944,70 +2756,12 @@ def _price_step_note(lib, named, bars, count):
     return None
 
 
-def _ignored_names_note(args):
-    """The report's syminfo_metadata_ignored list, or None. A symbol's record can have an object with more
-    numbers, syminfo_metadata. What stands in it and sets nothing there, such as a list of days off, is
-    named, and the screen says it once for each symbol: else the run goes on without that setting, and
-    nobody knows. runner/batch_feeds.cpp has the same rule."""
-    def number(value):
-        try:
-            float(value)
-        except (TypeError, ValueError, OverflowError):
-            return False
-        return True
-
-    records = []
-    with suppress(OSError, ValueError, RecursionError):  # the run has read both files before
-        if args.syminfo:
-            records.append(("", _symbol_record(args.syminfo)))
-        if args.symbol_feeds:
-            index = json.loads(Path(args.symbol_feeds).read_text(encoding="utf-8"))
-            records += [(symbol, entry.get("syminfo")) for symbol, entry in index["symbols"].items()]
-    every = []
-
-    def say(line):
-        with suppress(OSError, ValueError):  # a closed screen does not end the run
-            sys.stderr.write(line + "\n")
-            sys.stderr.flush()
-
-    for symbol, doc in records:
-        record = doc.get("syminfo", doc) if isinstance(doc, dict) else {}
-        if not isinstance(record, dict):
-            continue
-        table = record.get("syminfo_metadata")
-        if not isinstance(table, dict):
-            table = {}
-        if symbol:  # texts are facts of another symbol, too, but not the fields that the record itself has to name
-            told = {key for key, _ in _other_fields(table, {key for key, _ in _SYMBOL_FACT_KEYS})}
-        else:  # these four count in the record itself alone
-            told = {key for key, value in table.items() if number(value)
-                    } - {"mintick", "pointvalue", "qty_step", "mincontract"}
-        # What the record itself names, too, stands where it belongs.
-        names = [key for key, value in table.items()
-                 if value is not None and value != "" and key not in told and not record.get(key)]
-        if names:
-            every += [f"{symbol} {key}" if symbol else key for key in names]
-            say("warning: inside syminfo_metadata" + (f" of {symbol}" if symbol else "")
-                + f" these names set nothing: {', '.join(names)}. Write them beside it, in the symbol's record.")
-        # The chart's form of a list of trading days. _symbol_facts keeps it back.
-        if (symbol and (record.get("symbol_calendar_days") or table.get("symbol_calendar_days"))
-                and not (record.get("session_calendar") or table.get("session_calendar"))):
-            every.append(f"{symbol} symbol_calendar_days")
-            say(f"warning: the record of {symbol} lists its trading days one by one (symbol_calendar_days). That form "
-                "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
-                "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.")
-    return every or None
-
-
-def _add_input_notes(diagnostics, ignored_names, price_step):
-    """Behind list_limits and before annualization, where pineforge-run writes them."""
-    if ignored_names is None and price_step is None:
+def _add_price_step_note(diagnostics, note):
+    """Behind list_limits and before annualization, where pineforge-run writes it."""
+    if note is None:
         return
     annualization = diagnostics.pop("annualization", None)
-    if ignored_names is not None:
-        diagnostics["syminfo_metadata_ignored"] = ignored_names
-    if price_step is not None:
-        diagnostics["price_step_not_given"] = price_step
+    diagnostics["price_step_not_given"] = note
     if annualization is not None:
         diagnostics["annualization"] = annualization
 
@@ -3024,7 +2778,7 @@ class _AuxSecurityFeed:
                 {"reason": "setter_missing"})
         self.input_tf = _utf8_option(input_tf, "--aux-security-input-tf")
         try:
-            with _open_bars(path) as file:
+            with path.open("rb", buffering=0) as file:
                 # One pass gives the bars, the digest of their values and that of the
                 # file. A file that the library's reader leaves to this program is read
                 # again from its start.
@@ -3196,7 +2950,7 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     batch = []
     hasher = hashlib.sha256(_SYMBOL_FEED_HASH_PREFIX)
     try:
-        with _open_bars(path) as file:
+        with path.open("rb", buffering=0) as file:
             source = _CsvFile(file)
             with suppress(OSError):  # the rows below meet the same error in their turn
                 source.count()
@@ -3318,10 +3072,7 @@ def _symbol_facts(doc, symbol: str) -> list:
     checked = {key for key, _ in _SYMBOL_FACT_KEYS}
     for table in (si, si.get("syminfo_metadata")):
         if isinstance(table, dict):
-            # The chart's record can list its trading days one by one. For another symbol these names set nothing, and
-            # thousands of them would hold the strategy up. So they stay here, and _ignored_names_note tells of them.
-            facts.extend((key, value) for key, value in _other_fields(table, checked)
-                         if not key.startswith("symbol_calendar_"))
+            facts.extend(_other_fields(table, checked))
     return facts
 
 
@@ -4563,7 +4314,24 @@ def _syminfo_clock(syminfo_path) -> tuple:
     wrapped under "syminfo"; a member that is present is str()-ed, as apply_syminfo sends it).
     The planner treats "" as UTC and 24x7. A file apply_syminfo would refuse has the same
     refusal here."""
-    si = _symbol_record(syminfo_path)
+    def unreadable(text, reason):
+        return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
+
+    try:
+        with open(syminfo_path) as f:
+            text = f.read()
+    except OSError as e:
+        raise unreadable(f"--syminfo: {syminfo_path}: {e.strerror or e}", "io") from None
+    except ValueError as e:
+        raise unreadable(f"--syminfo: {syminfo_path} is not JSON: {e}", "not_json") from None
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError) as e:
+        raise unreadable(f"--syminfo: {syminfo_path} is not JSON: {e}", "not_json") from None
+    si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
+    if not isinstance(si, dict):
+        raise unreadable(f"--syminfo: {syminfo_path}: the syminfo is not a JSON object",
+                         "not_object")
     clock = []
     for key in ("timezone", "session"):
         value = si.get(key)
@@ -4571,7 +4339,7 @@ def _syminfo_clock(syminfo_path) -> tuple:
         try:
             value.encode("utf-8")
         except UnicodeEncodeError:
-            raise _syminfo_unreadable(f"syminfo.{key} must be UTF-8 text", "value_type") from None
+            raise unreadable(f"syminfo.{key} must be UTF-8 text", "value_type") from None
         clock.append(value)
     return clock[0], clock[1], si
 
@@ -4779,7 +4547,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     # 4. Preflight: the primary feed is read once and planned by the native planner.
     _advance(phases, "preflight")
     chart, n, source_values_sha256 = _load_chart(args, binary_inputs)
-    source_bytes_sha256 = _sha256_file(_bars_at(args.ohlcv))
+    source_bytes_sha256 = _sha256_file(args.ohlcv)
     if source_bytes_sha256 is None:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: the file cannot be read", "io")
     timezone_text, session_text, syminfo = (_syminfo_clock(args.syminfo) if args.syminfo
@@ -4949,7 +4717,6 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
-        ignored_names = _ignored_names_note(args)
         price_step = _price_step_note(lib, price_step_named, chart["bars"], fed_count)
         window = swr.build_report_window(request, plan, applied=True, feed=feed,
                                          calendar=calendar)
@@ -4969,9 +4736,6 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
-        market = getattr(args, "_market", None)
-        if market is not None:
-            applied_runtime["market_profile"] = market
         _record_feeds(applied_runtime, symbol_feeds)
         if aux_feed:
             applied_runtime["aux_security_feed"] = aux_feed.record
@@ -5004,11 +4768,11 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             window_anchor=True, initial_capital=engine_initial_capital, **replay_options)
         if sink is None:
             _validate_report_result(out)
-        _add_input_notes(out["diagnostics"], ignored_names, price_step)
+        _add_price_step_note(out["diagnostics"], price_step)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
-        _add_notes(out["diagnostics"], chart["bars"], fed_count, args, applied_runtime["script_tf_seconds"] >= 86400)
+        _add_notes(out["diagnostics"], chart["bars"], fed_count)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
             equity_points, sink.counts["T"] if sink is not None else len(out["trades"]))
@@ -5229,9 +4993,6 @@ def _main(argv, binary_inputs) -> int:
                          "fingerprint as codegen.transpiled_from_pine.")
     ap.add_argument("--syminfo", type=Path, default=None,
                     help="syminfo.json to apply via strategy_set_syminfo_*")
-    ap.add_argument("--market-profile", default=None, metavar="NAME",
-                    help="A market profile of this installation: it has the facts of a market "
-                         "that the --syminfo file leaves open.")
     ap.add_argument("--trade-start-ms", type=_trade_start_ms, default=None,
                     help="Suppress order execution before this unix-ms timestamp "
                          "(strategy_set_trade_start_time). Mirrors the validation "
@@ -5396,7 +5157,6 @@ def _main(argv, binary_inputs) -> int:
     bar_magnifier = int(parse_bool(args.bar_magnifier)) if args.bar_magnifier.strip() else None
     magnifier_samples = max(2, int(args.magnifier_samples))
     magnifier_dist = parse_magnifier_dist(args.magnifier_dist)
-    _take_market_profile(args)
 
     if selected:
         return _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
@@ -5569,7 +5329,6 @@ def _main(argv, binary_inputs) -> int:
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
-        ignored_names = _ignored_names_note(args)
         price_step = _price_step_note(lib, price_step_named, chart["bars"], n)
         applied_runtime = {
             "input_tf":           input_tf.decode() if input_tf else "",
@@ -5587,9 +5346,6 @@ def _main(argv, binary_inputs) -> int:
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
-        market = getattr(args, "_market", None)
-        if market is not None:
-            applied_runtime["market_profile"] = market
         _record_feeds(applied_runtime, symbol_feeds)
         if aux_feed:
             applied_runtime["aux_security_feed"] = aux_feed.record
@@ -5623,11 +5379,11 @@ def _main(argv, binary_inputs) -> int:
             metrics.add_annualization(out)
         if sink is None:
             _validate_report_result(out)
-        _add_input_notes(out["diagnostics"], ignored_names, price_step)
+        _add_price_step_note(out["diagnostics"], price_step)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
-        _add_notes(out["diagnostics"], chart["bars"], n, args, applied_runtime["script_tf_seconds"] >= 86400)
+        _add_notes(out["diagnostics"], chart["bars"], n)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
             out["diagnostics"]["throughput"] = _throughput_block(
@@ -5815,16 +5571,13 @@ def _add_cache_diagnostics(lib, state, diagnostics):
         diagnostics["allocation_bypass_count"] = bypasses.value
 
 
-# The warnings that a day or its hours are wrong or were not told, and that closes without a number of their own
-# close less than a C++ program asks for. The screen has them, too, in the engine's own words
-# (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
+# The warnings that a day or its hours are wrong or were not told. The screen has them, too, in the
+# engine's own words (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
 _DAY_WARNINGS = frozenset((
-    "bars_on_unlisted_day", "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end",
-    "chart_bars_stamped_ahead", "closes_count_as_one", "days_cut_elsewhere", "days_stamped_at_a_close",
-    "days_without_last_bar", "entry_served_by_earlier_close", "exchange_bars_stamped_at_a_close",
-    "listed_days_begin_late", "no_bars_outside_regular_hours", "other_symbol_beside_daily_bars",
-    "other_symbol_beside_unlisted_day", "other_symbol_stamped_early", "other_symbol_stamped_late",
-    "weekday_without_bars_counted", "whole_session_on_day_off"))
+    "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end", "chart_bars_stamped_ahead",
+    "days_cut_elsewhere", "days_stamped_at_a_close", "exchange_bars_stamped_at_a_close",
+    "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day", "other_symbol_stamped_early",
+    "other_symbol_stamped_late", "weekday_without_bars_counted", "whole_session_on_day_off"))
 
 
 def _say_day_warnings(warnings):
@@ -5860,25 +5613,13 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
         _say_day_warnings(warnings)
 
 
-def _add_notes(diagnostics, bars, count, args, days):
+def _add_notes(diagnostics, bars, count):
     """What the reader of a report has to know about its chart, in plain words. A bar with a
-    volume ends the look, so a chart that has one costs nothing. The screen says it, too, when
-    the run's market profile lacks days off or the market's other profile fits the chart.
-    `days`: it is one of days or longer."""
-    notes = []
+    volume ends the look, so a chart that has one costs nothing."""
     if count and all(math.isnan(bars[i].volume) for i in range(count)):
-        notes.append("the chart's file has no volume; volume is na on every bar. "
-                     "TradingView writes it only when the volume is shown on the chart.")
-    market = getattr(args, "_market", None)
-    of_profile = (_days_off_missing(market, args.syminfo.get("session"), bars[count - 1].timestamp),
-                  _sister_fits(args, days, diagnostics.get("warnings", ()))) if count and market else ()
-    for note in filter(None, of_profile):
-        notes.append(note)
-        with suppress(OSError, ValueError):  # a closed screen does not end the run
-            sys.stderr.write(f"warning: {note}\n")
-            sys.stderr.flush()
-    if notes:
-        diagnostics["notes"] = notes
+        diagnostics["notes"] = [
+            "the chart's file has no volume; volume is na on every bar. "
+            "TradingView writes it only when the volume is shown on the chart."]
 
 
 def _refuse_jailed_path_sink(args):
@@ -10252,8 +9993,7 @@ def _take_engine_rows(sink, lib, state, report):
 # limit without room for the program, its bars and a room to work in is refused. The minimum is
 # larger: all that is counted has room there, with the engine's smallest stores. Of what a limit
 # leaves above it the stores get half, or all but 16 MiB when that is more; the rest stays free
-# for what the script makes while it runs. Where memory can go to files they get 4 MiB in any case.
-# The system refuses private memory beyond the limit.
+# for what the script makes while it runs. The system refuses private memory beyond the limit.
 #
 # In the closed profile no file may grow. Its work files lie in the scratch area that the
 # caller makes, and its report goes out in pieces. So the area is a part of the number, and
@@ -10283,12 +10023,6 @@ _PROGRAM_START_BYTES = 64 * _MEBIBYTE
 # What a run has to work in at the least, above the program and its bars. When it is full, the heap
 # goes to a work file and the run goes on. The largest matrices take 5 MB of it at once.
 _WORK_ROOM_BYTES = 12 * _MEBIBYTE
-# So much of that room the engine's stores get above their smallest sizes, also at the smallest limit. With
-# those alone they have no memory for the few rows of an open entry and of the waiting orders, and a run reads
-# and writes these in its files again, dozens of times for each trade. With 1 MiB a script with eight exits on
-# every bar still does so twice for each trade. 4 MiB also hold the names of a short run that gives every entry
-# a new one. In a long run no room of this size does, because the run keeps them all.
-_LEAST_STORE_ROOM_BYTES = 4 * _MEBIBYTE
 _SCRIPT_BYTES = 16 * _MEBIBYTE  # free in the number, for what the script makes up
 # What the number adds to the minimum: that, and more for the engine's stores. With the smallest
 # stores a run gives the same report, but it can take many times as long.
@@ -10411,13 +10145,10 @@ class _ProcessMemory:
         # The disks that hold every file of a run with a limit, and the bytes of the bar files that
         # are memory beside them.
         self.disks, self.memory_files = set(), 0
-        self.moves = False  # what has no room under the limit goes to files
         # What a container that the system has limited leaves to this program and the folder for what
         # has no room there, the limit that held the engine, and the words of a run that ends there.
         self.room = self.folder = self.held = self.full = None
         self.sizes_only = False  # reads no CSV file, so that only bar_files is right
-        self.longest = 0  # bytes of the longest line that goes on from one piece of a file into the next
-        self.keeps_pipes, self.spill_dir = False, None  # whether a file is made of a pipe's bars, and where
         self.usual_container = self.smallest_container = self.command_files = self.wanted_container = 0
         self.bare_container = self.trade_container = self.refused_below = self.taken = 0
         self.made_area = self.named_area = 0
@@ -10432,8 +10163,6 @@ class _ProcessMemory:
     def __exit__(self, kind, error, tb):
         global _PROCESS_MEMORY
         _PROCESS_MEMORY = self.previous
-        if self.previous is None:  # a count inside of another one leaves the bars to the run
-            _drop_pipes()
         self.free_reserve()
         if self.host_limits:
             import resource
@@ -10501,24 +10230,18 @@ class _ProcessMemory:
         """The rows of a bar file, from its size or from its lines as the loader counts them.
         What is wrong with a file that can't be read is left to the loader's own words."""
         try:
-            info = os.stat(_bars_at(path))
-            if stat.S_ISFIFO(info.st_mode) and not binary:
-                if self.sizes_only:
-                    return 0  # its size shows only at its end, and its bars are for the loader
-                if self.keeps_pipes and _keep_pipe(path, self.spill_dir):
-                    info = os.stat(_bars_at(path))
+            info = os.stat(path)
             if not stat.S_ISREG(info.st_mode):
                 raise _request_invalid(f"error: a memory plan needs regular bar files, got {path}",
                                        "arguments")
             self.bar_files += info.st_size
-            if self.disks and not _lies_on_disk(_bars_at(path), info, self.disks):
+            if self.disks and not _lies_on_disk(path, info, self.disks):
                 self.memory_files += info.st_size
             if binary or self.sizes_only:
                 return info.st_size // ctypes.sizeof(BarC)
-            with _open_bars(path) as file:
+            with open(path, "rb", buffering=0) as file:
                 source = _CountedLines(file)
                 source.count()
-                self.longest = max(self.longest, source.longest)
                 self.csv_rows[os.fspath(path)] = source.rows
                 return source.rows
         except OSError:
@@ -10674,8 +10397,7 @@ class _ProcessMemory:
         stores among them, to whole MiB."""
         counted = self.counted()
         parts = {"program": self.program, "bars": counted - (self.arena if self.closed else 0),
-                 "reading": _READING_BYTES + 8 * max(0, self.longest - _CSV_PIECE),
-                 "engine": self.engine, "arena": self.arena,
+                 "reading": _READING_BYTES, "engine": self.engine, "arena": self.arena,
                  "report": self.report, "outputs": self.outputs}
         fixed = sum(parts.values()) - counted
         spare = 2 * _MEBIBYTE + fixed // 50
@@ -10869,13 +10591,12 @@ class _ProcessMemory:
         return {(file.st_dev, file.st_ino): file.st_blocks * 512
                 for file in found if stat.S_ISREG(file.st_mode)}
 
-    def admit(self, count, **where):
+    def admit(self, count):
         """How much of a write to a file of this program may go in one piece. The run's files are
-        summed again before more than one step could have been added to them. where: the stage and the
-        artifact of the write, for sum_files()."""
+        summed again before more than one step could have been added to them."""
         count = min(count, _WORK_FILE_STEP_BYTES)
         if self.files_refused is None and self.files_unseen + count > _WORK_FILE_STEP_BYTES:
-            self.sum_files(count, **where)
+            self.sum_files(count)
         self.refuse_files()
         self.files_unseen += count
         return count
@@ -10899,8 +10620,7 @@ class _ProcessMemory:
                      "name their number with --closed-trades." if made > counted else ""), file=sys.stderr)
 
     def run_without_plan(self, why):
-        """It goes on as well when nobody can count it ahead: with bars from a pipe where its files are
-        memory, or with an older library."""
+        """It goes on as well when nobody can count it ahead: with bars from a pipe, or an older library."""
         self.counts_files, self.file_most = False, None
         print("run_json: the files of this run can't be compared with a plan, because "
               + str(why).removeprefix("error: "), file=sys.stderr)
@@ -10920,19 +10640,9 @@ class _ProcessMemory:
         self.sum_files(size, held + -(-size // 4096) * 4096, "publication", "stdout")
         self.refuse_files()
 
-    def can_move(self, args):
-        """Whether what has no room under the limit goes to files, and the caller has set no number for
-        them. The engine reads both variables in the same way."""
-        ask = getattr(self.library, "pf_heap_files_v1", None)
-        if not self.disks or ask is None or (os.environ.get(_WORK_FILE_VARIABLE)
-                                             and os.environ.get(_HEAP_FILE_VARIABLE) != "on"):
-            return False
-        return ask(os.fsencode(_disk_report_directory(args.spill_dir)), None, None, None) == 1
-
     def share_out(self, args):
         """Give the stores half of what the limit leaves above the minimum, or all but the
-        script's 16 MiB when that is more, and their least room where memory can go to files.
-        Refuse a limit below the floor, or a container."""
+        script's 16 MiB when that is more, and refuse a limit below the floor, or a container."""
         if self.container is not None and self.container < self.smallest_container and not self.planning:
             # The size to order comes first. Between the last size here and that one a run starts, but
             # it ends when its files or its orders need more than their share. Beside a disk closed
@@ -10959,9 +10669,9 @@ class _ProcessMemory:
                 {"input": "process_memory_limit", "reason": "value_below_minimum",
                  "minimum_bytes": str(floor)})
         most = self.store_most if self.store_limit is None else self.store_limit
-        above = limit - minimum
-        more = max(max(0, above) // 2, above - _SCRIPT_BYTES, _LEAST_STORE_ROOM_BYTES if self.moves else 0)
-        self.store_bytes = min(most, self.store_minimum + more)
+        others = minimum - self.store_minimum
+        self.store_bytes = min(most, max(self.store_minimum + max(0, limit - minimum) // 2,
+                                         limit - others - _SCRIPT_BYTES))
         if self.limit is not None:
             args.memory_limit = self.store_bytes
 
@@ -11415,85 +11125,16 @@ def _copied_bars():
 
 
 class _CountedLines(_CsvFile):
-    """A CSV whose lines are counted ahead of its loader, with the length of the longest one that goes on
-    from one piece into the next. Any other line is shorter than a piece, and the usual room for reading a
-    file holds that."""
-    begun = longest = 0  # bytes: of the line that goes on so far, and of the longest one
+    """A CSV whose lines are counted ahead of its loader. The fixed room for reading a file
+    holds two pieces of text, so a line has to end within one."""
 
     def read(self, size=-1):
         piece = super().read(size)
-        ends = [at for at in map(piece.find, (b"\n", b"\r")) if at >= 0]
-        self.begun += min(ends, default=len(piece))
-        self.longest = max(self.longest, self.begun)
-        if ends:
-            self.begun = len(piece) - 1 - max(map(piece.rfind, (b"\n", b"\r")))
+        if len(piece) == _CSV_PIECE and b"\n" not in piece and b"\r" not in piece:
+            raise _request_invalid(f"error: {self.file.name}: a line is longer than the "
+                                   f"{_CSV_PIECE} bytes that a memory plan counts for it",
+                                   "arguments")
         return piece
-
-
-# A pipe can be read only once, and a run whose memory is counted reads its bars twice: for the count, and
-# when they are loaded. So its bytes go into a work file without a name first, where the run has a disk for
-# its files. By the path of the pipe: the open file, or the error that kept the bytes from being complete.
-_PIPES = {}
-
-
-def _bars_at(path):
-    """Where the bytes of a bar file are: the file itself, or the one that keeps those of a pipe."""
-    kept = _PIPES.get(os.fspath(path))
-    if isinstance(kept, OSError):
-        raise OSError(*kept.args)
-    return path if kept is None else f"{_OPEN_FILES}/{kept.fileno()}"
-
-
-def _open_bars(path):
-    return open(_bars_at(path), "rb", buffering=0)
-
-
-def _keep_pipe(path, directory):
-    """Whether the bars of this pipe are in a file of the run from now on. Where the files of a run lie on
-    no disk they are not, and nobody has touched the pipe. Every other error is told where the bars are used,
-    so that half of them can never pass for all."""
-    if _PROCESS_MEMORY.closed or _keeps_files_in_memory() or "PF_SCRATCH_ARENA_FD" in os.environ:
-        return False
-    in_memory = _files_in_memory(directory)
-    if in_memory or in_memory is None and os.environ.get(_WORK_PLACE_VARIABLE) != "disk":
-        return False
-    try:  # before the pipe is open: one that is opened and closed again ends the program that writes to it
-        folder = _disk_report_directory(directory)
-        kept = tempfile.TemporaryFile(dir=folder, buffering=0)
-    except (OSError, RunFailure):
-        return False
-    words = ""
-    try:
-        if not os.path.exists(f"{_OPEN_FILES}/{kept.fileno()}"):  # the only way to read it twice
-            kept.close()
-            return False
-        with open(path, "rb", buffering=0) as pipe:
-            while piece := pipe.read(_CSV_PIECE):
-                words = f"its bars can't be kept in a file in {folder}: "
-                while piece:
-                    most = _may_write(len(piece), stage="admission", artifact="spool")
-                    piece = piece[_write_in_time(kept.fileno(), piece[:most]):]
-                words = ""
-    except OSError as error:
-        kept.close()
-        kept = OSError(error.errno, words + (error.strerror or str(error)))
-    except BaseException:
-        kept.close()
-        raise
-    _PIPES[os.fspath(path)] = kept
-    return True
-
-
-def _drop_pipes():
-    """Give the disk its room back. The next file can get the number of one of these, and so it no longer
-    stands among those that were open before the run."""
-    for kept in _PIPES.values():
-        if not isinstance(kept, OSError):
-            info = os.fstat(kept.fileno())
-            if _PROCESS_MEMORY is not None:
-                _PROCESS_MEMORY.files_before.pop((info.st_dev, info.st_ino), None)
-            kept.close()
-    _PIPES.clear()
 
 
 def _count_in_index(file):
@@ -11693,7 +11334,6 @@ def _in_container(lib):
     """run_backtest_full, for a run that stays inside its container. All of its memory can go to files,
     but only the engine sends it there when there is no more, so the limit holds while the engine runs."""
     memory = _PROCESS_MEMORY
-    _drop_pipes()  # here all bars are loaded, in a run without such a limit too
     if memory is None or memory.room is None:
         return lib.run_backtest_full
 
@@ -11811,7 +11451,6 @@ def _limit_memory(args, *run):
         memory.container = _given_container(args, planning) if found is None else found
     if limit is not None or memory.container is not None:
         memory.disks = _disks_of(args, memory)
-    memory.keeps_pipes, memory.spill_dir = True, args.spill_dir  # the user has asked for this count
     try:
         _count_run(memory, args, *run, limited, work_files)
     except RunFailure as why:  # what the run refuses too is left to its words
@@ -11824,7 +11463,6 @@ def _limit_memory(args, *run):
         memory.share_container()
     elif limit == "auto":
         memory.limit = memory.number
-    memory.moves = memory.can_move(args)
     memory.share_out(args)
     if planning:
         raise _MemoryPlanned(memory.line())
@@ -11877,11 +11515,11 @@ def _own_file(path):
     return path
 
 
-def _may_write(count, **where):
+def _may_write(count):
     """How many of these bytes may go into a work file in one piece."""
     if _PROCESS_MEMORY is None or _PROCESS_MEMORY.file_most is None:
         return count
-    return _PROCESS_MEMORY.admit(count, **where)
+    return _PROCESS_MEMORY.admit(count)
 
 
 def _memory_limited():

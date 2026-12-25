@@ -5,13 +5,10 @@ functions or clocks are replaced in the ordinary cases. The mutation control
 loads a temporary source copy with exactly one deliberate stall re-arm.
 The separate Linux interposer records real
 syscall returns and supplies faults the kernel cannot reliably schedule.
-A machine that is busy with other work changes no verdict: see
-at_the_machines_pace().
 """
 
 import contextlib
 import errno
-import functools
 import hashlib
 import json
 import math
@@ -62,51 +59,8 @@ def tearDownModule():
         _injector_dir.cleanup()
 
 
-# So many times as long are all times of a case, first and when it is played again.
-PACES = (1, 4, 16)
-# Each case has more than this to spare. The closest one has 38 ms: eleven
-# interruptions of 1 ms must fit into the last 50 ms of a stall.
-SPARE_MS = 30
-
-
-def waited_for_a_processor(pid):
-    """So many ms this process was ready to go on and had none, by the system's own count."""
-    try:
-        return int(Path(f"/proc/{pid}/schedstat").read_text().split()[1]) / 1e6
-    except (OSError, IndexError):
-        return 0  # a system that doesn't count it
-
-
-def at_the_machines_pace(case):
-    """Play a case again with longer times if it fails and the machine was too busy for it.
-
-    A case needs some things to happen before a deadline. When its processes
-    had to wait for a processor longer than it has to spare, its failure says
-    nothing about the program. A fault of the program fails at every pace,
-    and at once where nothing had to wait.
-    """
-    @functools.wraps(case)
-    def play(self):
-        for pace in PACES:
-            Process.pace, Process.waited = pace, -waited_for_a_processor(os.getpid())
-            try:
-                return case(self)
-            except AssertionError as error:
-                late = Process.waited + waited_for_a_processor(os.getpid())
-                if pace == PACES[-1] or late < SPARE_MS * pace:
-                    raise
-                print(f"not judged with times {pace} times as long: the processes waited "
-                      f"{late:.0f} ms for a processor: {error}", file=sys.stderr)
-    return play
-
-
 class Process:
-    pace = 1  # all times of the next processes are so many times as long
-    waited = 0  # ms for a processor, of all processes of the case that have ended
-
     def __init__(self, role, config, fds=(), env=None, cwd=None):
-        config = {name: value * self.pace if value and name.endswith("_ms") else value
-                  for name, value in config.items()}
         self.process = subprocess.Popen(
             [sys.executable, "-I", "-B", "-u", str(FIXTURE), role,
              json.dumps(config)],
@@ -124,18 +78,11 @@ class Process:
         return self
 
     def __exit__(self, *exc):
-        if self.process.returncode is None:
-            # Nobody has taken note of its end yet, so the number is still its own.
-            os.kill(self.process.pid, signal.SIGKILL)
-            self.wait()
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait()
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             stream.close()
-
-    def wait(self):
-        """Wait for its end. The system tells its count until somebody takes note of the end."""
-        os.waitid(os.P_PID, self.process.pid, os.WEXITED | os.WNOWAIT)
-        Process.waited += waited_for_a_processor(self.process.pid)
-        self.process.wait()
 
     def line(self):
         """Wait for one outcome line with no time limit: a real hang is caught by the platform's own maximum job time (the workflows set no timeout-minutes: ci.yml:25)."""
@@ -146,7 +93,7 @@ class Process:
                 continue
             part = os.read(self.process.stdout.fileno(), 65536)
             if not part:
-                self.wait()
+                self.process.wait()
                 detail = self.process.stderr.read().decode(errors="replace")
                 raise AssertionError(
                     "fixture exited before its outcome, returncode=" +
@@ -172,7 +119,7 @@ class Process:
         return value
 
     def finish(self):
-        self.wait()
+        self.process.wait()
         if self.process.returncode != 0:
             raise AssertionError(self.process.stderr.read().decode(errors="replace"))
 
@@ -216,14 +163,6 @@ class DeadlineProcesses(unittest.TestCase):
             MODULE.is_file(),
             "main has no docker/pineforge_report_deadlines.py; "
             "every report deadline test must fail before implementation")
-
-    @contextlib.contextmanager
-    def subTest(self, **names):
-        """A failure in here ends the whole case, so that it can be played again."""
-        try:
-            yield
-        except AssertionError as error:
-            raise AssertionError(f"{names}: {error}") from error
 
     def environment(self, trace, config, faults):
         environment = os.environ.copy()
@@ -324,7 +263,7 @@ class DeadlineProcesses(unittest.TestCase):
                            for fields in entries):
                         if resume_after_ms is not None:
                             self.assertTrue(paused)
-                            time.sleep(resume_after_ms * Process.pace / 1000)
+                            time.sleep(resume_after_ms / 1000)
                             os.kill(peer.process.pid, signal.SIGCONT)
                             paused = False
                         else:
@@ -1078,11 +1017,6 @@ class DeadlineProcesses(unittest.TestCase):
             os.close(write_fd)
         self.assert_failure(outcome, "TransportError", moved=0)
         self.assertEqual(outcome["errno"], errno.ENOTSOCK)
-
-
-for name, case in list(vars(DeadlineProcesses).items()):
-    if name.startswith("test_"):
-        setattr(DeadlineProcesses, name, at_the_machines_pace(case))
 
 
 if __name__ == "__main__":

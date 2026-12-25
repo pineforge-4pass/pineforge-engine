@@ -7,7 +7,7 @@ Three tables, three different switches. Each table prints the exact
 the pattern into your own harness.
 
 Build first:
-    cmake --build build --target strategy_tutorial_mtf_htf strategy_tutorial_mtf_ltf -j 4
+    cmake --build build --target strategy_tutorial_mtf_htf strategy_tutorial_mtf_ltf -j
 """
 from __future__ import annotations
 
@@ -181,7 +181,7 @@ def main() -> int:
     if not SO_HTF.exists() or not SO_LTF.exists():
         sys.exit("strategy_*.so missing — run "
                  "`cmake --build build --target strategy_tutorial_mtf_htf "
-                 "strategy_tutorial_mtf_ltf -j 4` first")
+                 "strategy_tutorial_mtf_ltf -j` first")
 
     bars, n = load_bars()
     lib_htf = load_lib(SO_HTF)

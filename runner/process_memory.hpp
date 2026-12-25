@@ -67,9 +67,6 @@ protected:
     // Counted in a part, mapped after hold(), and no data for the system.
     std::uint64_t mapped_later_ = 0;
     std::uint32_t open_ = 0; // where the engine did not count in full
-    // What has no room under the limit goes to a file, and the caller has set
-    // no number for the files of the run.
-    bool moves_ = false;
 
     // store_limit: the one that was given for the engine's stores alone.
     ProcessMemory(std::optional<std::uint64_t> limit, std::optional<std::uint64_t> store_limit)

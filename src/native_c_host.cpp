@@ -1188,9 +1188,8 @@ static_assert((PF_NATIVE_SPEC_OPTIONAL_QUANTITY_GRID | PF_NATIVE_SPEC_OPTIONAL_M
                | PF_NATIVE_SPEC_OPTIONAL_CALCULATE_UNFINISHED_PERIOD
                | PF_NATIVE_SPEC_OPTIONAL_EXACT_WAYPOINT_EXECUTION
                | PF_NATIVE_SPEC_OPTIONAL_SERIES_WAIT_FOR_CLOSE
-               | PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS
-               | PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS)
-                  == 0xfffu,
+               | PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS)
+                  == 0x7ffu,
               "the v1 base spec's optional-field bits moved");
 
 /* The C++ -> C direction of the same words: one exhaustive switch per kernel
@@ -3403,8 +3402,7 @@ int translate_base_spec(const pf_native_run_spec_v1& in, pineforge::NativeRunSpe
         | PF_NATIVE_SPEC_OPTIONAL_SERIES_ON_CHART_GRID
         | PF_NATIVE_SPEC_OPTIONAL_CALCULATE_UNFINISHED_PERIOD
         | PF_NATIVE_SPEC_OPTIONAL_EXACT_WAYPOINT_EXECUTION
-        | PF_NATIVE_SPEC_OPTIONAL_SERIES_WAIT_FOR_CLOSE | PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS
-        | PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
+        | PF_NATIVE_SPEC_OPTIONAL_SERIES_WAIT_FOR_CLOSE | PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
     if (in.optional_mask & ~kOptional) return PF_NATIVE_E_TAG;
     out.identity.session_key = in.session_key;
     out.identity.run_number = in.run_number;
@@ -3434,7 +3432,6 @@ int translate_base_spec(const pf_native_run_spec_v1& in, pineforge::NativeRunSpe
     out.series_wait_for_close =
         (in.optional_mask & PF_NATIVE_SPEC_OPTIONAL_SERIES_WAIT_FOR_CLOSE) != 0u;
     out.closing_prints = (in.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0u;
-    out.prints_at_breaks = (in.optional_mask & PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS) != 0u;
     out.point_value = in.point_value;
     out.account_fx = in.account_fx;
     out.price_tick = in.price_tick;

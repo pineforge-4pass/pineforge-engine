@@ -58,11 +58,8 @@ void read_pieces(const std::string& path, std::size_t limit,
                  const std::function<void(std::string_view)>& use);
 std::string file_sha256(const std::string& path, std::size_t limit);
 
-// The number of columns that the first line of a warmup names. Throws where it is no such line.
-std::size_t warmup_columns(std::string_view header);
 // A warmup file whose text is not kept. What is wrong with its rows waits in
 // `refused`: the runner loads the strategy first, and that can be refused too.
-// The file is not read behind such a row, so it has no sha256 then.
 struct WarmupFile {
     std::vector<pf_bar_t> bars;
     std::string sha256;
@@ -72,14 +69,7 @@ struct WarmupFile {
 WarmupFile read_warmup(const std::string& path, std::size_t limit,
                        std::optional<std::size_t> rows = std::nullopt);
 std::vector<pf_bar_t> history(const std::string& csv);
-// What a refusal of a bar at a close says behind its own words: the setting for a feed that sends such prints.
-std::string closing_prints_advice(bool in_native_config);
-// Behind the refusal of a bar ahead of the hours of its date or behind them: how to run a chart that has such bars.
-// Nothing for any other bar.
-std::string early_and_late_advice(const std::string& session, const std::string& timezone, std::int64_t timestamp);
-// With `advises` the refusal has that advice. Whoever chose a market profile has told the hours of the chart, and a
-// native configuration has no such options.
-void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars, bool advises = false);
+void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars);
 
 Json timezone_rule_identity(std::string_view timezone, bool required);
 
