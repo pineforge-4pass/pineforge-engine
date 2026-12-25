@@ -839,8 +839,8 @@ strategy_set_syminfo_string(s, "extended_hours", "0400-2000");
 
 `extended_hours` also says where early trading begins and late trading ends, for
 `session.ispremarket`, `session.ispostmarket` and the first and last bar of the
-day (@ref live_surface). A symbol without them keeps 04:00 and 20:00 local time, and
-the run says so once a script has a word from these (`symbol_facts_by_default`, @ref report_schema).
+day (@ref live_surface). For a symbol without them the whole date counts: each bar ahead of its
+regular hours is early, and each bar behind them late.
 
 The hours hold from Monday to Friday unless the text names its days. A date
 given to `strategy_add_syminfo_session_holiday` has no session, unless a

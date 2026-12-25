@@ -559,14 +559,6 @@ missing facts and the values used for them: `session` (`"24x7"`), `timezone`
 An explicit value counts even if it equals the default. A table of price steps
 or a `pricescale` and `minmove` pair also supplies the price step.
 
-`args.facts` also has `extended_hours` (`"0400-2000"`), the hours of early and late trading, if
-nobody told them and a script has a word from them: `session.ispremarket` or
-`session.ispostmarket` is true, an early bar has `session.isfirstbar` or a late one
-`session.islastbar`, or the last regular bar of an extended chart hasn't it, because late trading
-goes on (@ref live_surface). Many markets have other hours: set `extended_hours` to those of
-yours. A script that asks for none of these words never hears of them. The hours of another
-symbol that a request reads are not among these facts.
-
 `request_ended_next_day` says that on some days the chart's bars stopped before the
 end of a requested bar, so that its value came with the first bar of the next day. A
 run reports it once for each request. `args` holds `days` (integer), how many days

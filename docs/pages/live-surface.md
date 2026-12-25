@@ -112,14 +112,18 @@ configuration**, not one-shot: it stays in effect until a caller passes
    In a live run nothing marks the last bar of such a date, or of an evening alone on a day
    off: `session.islastbar` stays false there, and the dates behind it have their flags. List
    the day off in `session_holidays`: without it the run stops at the missing hours.
-   If a market has late trading and nobody said so, a live run gives the flag to the bar that reaches
-   the usual close as well, for no later bar is there yet, and history to the last bar of the day
-   alone. Name `extended_hours`, and both agree once a day has reached their end.
+   If a market has late trading and nobody named its hours, the list of all trading days tells the end of
+   each day that goes on into it. Without such a list history gives the flag to the last late bar of a day,
+   and a live run, which knows no later bar yet, to the one that reaches the usual close. TradingView goes
+   by the end of the late trading, so a day without its last late bar has no last bar there, as recorded.
+   Name `extended_hours`, and all three agree. The `session_kind` `extended` alone changes little: a day
+   without late bars then ends at the usual close, if a bar gets there.
    Early and late bars run from the start to the end of `extended_hours`. Without them they take the
-   run's own hours where these stand beside
-   `regular_hours`, else 04:00 to 20:00 local time. Where a script has a word from these last ones
-   the run says so (`symbol_facts_by_default`, @ref report_schema). The day of a daily limit, such as
-   `strategy.risk.max_intraday_loss`, begins with the first early bar as well; no warning tells of that.
+   run's own hours where these stand beside `regular_hours`, else the whole date: each bar ahead of the
+   regular hours is an early one, and each bar behind them a late one. The day of a daily limit, such as
+   `strategy.risk.max_intraday_loss`, begins with the first early bar as well.
+   In a request the late bars of a symbol whose hours nobody named end its days in the same way; only the
+   final bar of its data has no flag, unless that list says so.
    A request reads the facts of its own symbol. Hours past midnight or around the clock have no such bars.
 3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
    With a positive horizon, `last_bar_time` is exact when the horizon bar is in the

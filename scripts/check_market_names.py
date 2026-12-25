@@ -34,13 +34,8 @@ from typing import Sequence
 ROOT = Path(__file__).resolve().parent.parent
 DIRECTORIES = ('include', 'src')
 TABLE = 'src/timezone_names.hpp'
-# What still knows a market, and how often it stands in the file. Nothing joins this list, and what goes leaves it.
+# What passes all the same, and how often it stands in the file. No market's name or hours join this list.
 KNOWN = {
-    # By these hours go session.ispremarket, session.ispostmarket and the last bar of an extended chart, on every market
-    # of which nobody told the hours of early and late trading. The run names them (`symbol_facts_by_default`).
-    ('src/source/pine_strategy_host.cpp', '"0400-2000"'): 1,
-    ('src/session_time.cpp', '4 * 60'): 1,
-    ('src/session_time.cpp', '20 * 60'): 1,
     # The hours of no market: the digits of a real text are put in their place.
     ('src/native_calendar.cpp', '"0000-0001"'): 1,
 }

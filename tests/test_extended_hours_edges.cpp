@@ -9,8 +9,8 @@
 
 // Early trading begins and late trading ends with the extended hours that the host names,
 // for the chart and for a requested symbol, as docs/pages/mtf.md says. So the first and the
-// last bar of the day lie there too. Without such hours the edges are 04:00 and 20:00, as
-// tests/test_last_bar_flag_schedule.cpp shows. The hours, dates and prices are made up.
+// last bar of the day lie there too. Without such hours all of a date beside the regular ones
+// counts, as tests/test_last_bar_flag_schedule.cpp shows. The hours, dates and prices are made up.
 // The chart has the regular hours, so its early and late bars lie outside them. They last as
 // long as their timeframe says: each shows the requested symbol's bar of the same time.
 

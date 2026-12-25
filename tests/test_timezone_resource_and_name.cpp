@@ -345,7 +345,7 @@ void accepted_name_controls() {
     // the week was counted from the year's first Monday.
     // Premarket is observed at 07:00 UTC: New York is 02:00, UTC is 07:00,
     // and the positive-offset zones are 10:00 or 10:30. Only the UTC and
-    // Etc/UTC rows are in 04:00-09:30.
+    // Etc/UTC rows are in 04:00-09:30, behind the start of the named extended hours.
     constexpr std::int64_t premarket_bar = 7 * 3600000LL;
     const struct {
         const char* name;
@@ -367,6 +367,7 @@ void accepted_name_controls() {
         {"GMT+3", 1970, 1, 1, 5, 1, 3, 0,
          -10800000, 75600000, "1970-01-01 03:00:00", false},
     };
+    const std::string extended = "0400-2000:1234567";
     for (const auto& row : rows) {
         const std::string tz(row.name);
         CHECK(pineforge::local_year(0, tz) == row.year);
@@ -382,9 +383,9 @@ void accepted_name_controls() {
         CHECK(pineforge::timeframe_time_close(0, "D", "", tz, "1", "UTC") == row.day_close);
         CHECK(pineforge::session_in_market("1800-2100:1234567", tz, 0)
               == (row.hour >= 18 && row.hour < 21));
-        CHECK(pineforge::session_in_premarket("0930-1600:1234567", tz, premarket_bar)
+        CHECK(pineforge::session_in_premarket("0930-1600:1234567", tz, premarket_bar, "", extended)
               == row.premarket);
-        CHECK(pineforge::session_in_postmarket("0930-1600:1234567", tz, 0)
+        CHECK(pineforge::session_in_postmarket("0930-1600:1234567", tz, 0, "", extended)
               == (row.hour >= 16 && row.hour < 20));
     }
 }
