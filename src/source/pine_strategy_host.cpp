@@ -4368,7 +4368,8 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> source::PineStrategyHost::cou
         const auto read = NativeExecutionConsumer::bound(*this).read_row_stamps(feeds.chart);
         if (read && *read != internal::RowStamps::plain) feeds.stamps = read;
     }
-    if (scheduler_.retains_stream() && !foreign_context_ && !feeds.scheduled_from) {
+    feeds.stream = scheduler_.retains_stream();
+    if (feeds.stream && !foreign_context_ && !feeds.scheduled_from) {
         if (auto* run = detail::timeframe_change_state(*this)) feeds.live = &run->live_days;
     }
     const auto trading_days = scoped_trading_days();

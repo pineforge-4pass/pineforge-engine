@@ -141,6 +141,7 @@ struct MultiDayFeeds {
     /// Without bars: the scheduled periods, beginning with the last one of the
     /// year before this instant's.
     std::optional<std::int64_t> scheduled_from;
+    bool stream = false;             ///< a live run, which has no bar of the days to come
     const multi_day_detail::LiveDays* live = nullptr;  ///< Extra dates since the warmup.
     /// The days of a chart of single days. Nothing is counted then.
     std::shared_ptr<TimeframeAggregator::PeriodSource> by_hours;
@@ -256,6 +257,7 @@ struct Params {
     bool daily_chart = false;
     bool session_opens = false;
     bool begins_on_day_off = false;
+    bool stream = false;
     const LiveDays* live = nullptr;
     const Bar* chart = nullptr;
     std::size_t n_chart = 0;
@@ -632,8 +634,10 @@ inline std::optional<HeldDay> begun_by_then(const Params& params, std::int64_t o
 }
 
 // A date no bar holds takes the stamp of its own session day. Local noon can
-// still lie in the day before, when the session opens after noon. The parsed
-// calendar supplies the effective zone for both ordered and rescanned dates.
+// still lie in the day before, when the session opens after noon. On the days that a
+// live run has yet to come it can lie in the next one, which opens in the morning then
+// and ends behind midnight.
+// The parsed calendar supplies the effective zone for both ordered and rescanned dates.
 // Where a later date has begun by then, the time is that date's and this one
 // has none: the answer is the later one.
 inline std::optional<HeldDay> unheld_day(const Params& params, std::int64_t ordinal) {
@@ -643,10 +647,13 @@ inline std::optional<HeldDay> unheld_day(const Params& params, std::int64_t ordi
     if (!noon) return std::nullopt;
     const auto day = native_calendar::session_day_at(params.schedule(), noon->epoch_ms);
     const bool before = day && day->ordinal < ordinal;
-    const auto at = before ? day->next_origin_ms : noon->epoch_ms;
+    const auto in_front = params.stream && ordinal > params.last && day && day->ordinal > ordinal
+        ? native_calendar::session_day_at(params.schedule(), day->origin_ms - 1) : std::nullopt;
+    const bool behind = in_front && in_front->ordinal == ordinal;
+    const auto at = before ? day->next_origin_ms : behind ? in_front->origin_ms : noon->epoch_ms;
     auto opens = session_period_open_ms(at, params.zone(), params.hours(), CalendarPeriod::DAY);
     if (params.by_daily_bars)
-        opens = opens_with_day_off(opens, day && !before ? day->origin_ms : at, params.zone(), params.hours());
+        opens = opens_with_day_off(opens, day && !before && !behind ? day->origin_ms : at, params.zone(), params.hours());
     return begun_by_then(params, ordinal, opens).value_or(HeldDay{ordinal, opens});
 }
 
@@ -1452,6 +1459,7 @@ inline std::shared_ptr<TimeframeAggregator::PeriodSource> make_multi_day_period_
     params->stamps = feeds.stamps;
     params->session_opens = feeds.daily_chart && feeds.session_opens;
     params->begins_on_day_off = feeds.begins_on_day_off;
+    params->stream = feeds.stream;
     params->live = feeds.live;
     params->chart = feeds.chart;
     params->n_chart = feeds.n_chart > 0 ? static_cast<std::size_t>(feeds.n_chart) : 0;
