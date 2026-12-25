@@ -1050,8 +1050,10 @@ It names no webhook, so it sends nothing. Its orders fill in the run alone, and 
 them. The example strategy buys once in every four bars and closes two bars later. It is a short
 C++ program without two extensions that the converter writes into every strategy, so the run
 begins with two warnings: `compiled strategy lacks execution capabilities` and `compiled strategy
-lacks checked settings`. Put your own library behind `--strategy`. For a chart of 15 minutes write
-`--input-tf 1 --script-tf 15`: the runner then makes its bars out of the same minutes.
+lacks checked settings`. A third one, `symbol_facts_by_default`, names the facts of the market that
+the command leaves out, with the values that the run takes. Put your own library behind
+`--strategy`. For a chart of 15 minutes write `--input-tf 1 --script-tf 15`: the runner then makes
+its bars out of the same minutes.
 
 In another terminal the first command prints each order as it fills, and the second one the
 trades, the profit and the equity so far:
@@ -1103,10 +1105,14 @@ refused in the warmup and in the feed, and the refusal names its timestamp.
 One such bar can be right: some feeds send a closing print, one more bar stamped
 at the close itself. Say so with `--syminfo closing_prints=1`, and the runner takes
 it in the warmup and in the feed, as a bar of its own on the chart. Without it the
-refusal of a bar at that time names the setting. With engine 2.0.0, which is in the images
-2.0.0 and 2.0.1, leave these prints out of the feed: a strategy that requests larger
-timeframes can trade differently with them than in a backtest
-([Backtest vs live](../docs/pages/streaming.md#backtest_vs_live)).
+refusal of a bar at that time names the setting. With `--mode ticks` no refusal comes for
+trades stamped at the close: the run takes them, and the warning `live_input_at_a_close`
+names the first one. Leave a print in front of a break inside the trading day, such as noon
+or the end of a night, out of the feed: requests don't wait for it, and the first one is
+named on the screen. Engine 2.0.0, which is in the images 2.0.0 and 2.0.1, needs a feed
+without any of these prints: a strategy that requests larger timeframes can trade
+differently with them there than in a backtest. What is left from 2.0.2 on stands in
+[Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
 Chart warmup timestamps are Unix milliseconds, negative before 1970, aligned
 and contiguous at the input clock on the configured session calendar.
 As over history, a price is any finite number, zero and below included, and a
@@ -1164,6 +1170,17 @@ pineforge-live: notice: before the first new input the strategy holds long 2 at 
 Orders that still wait are not in this line, and a module without the current
 engine layout stamp gets none. Your broker bridge must reconcile actual
 account state before enabling submission; the runner does not read it.
+
+What the engine has to warn about comes on stderr, too, each warning once: those of the
+warmup and the recorded inputs ahead of that line, a later one behind the input that brought
+it, or up to a minute later if the script calculates on every history tick over a long history.
+A new start says those of the run so far again. A line has the warning's name, mostly what
+to do, and the facts. A backtest has the same ones in its report, and
+[its page](../docs/pages/report-schema.md) explains them:
+
+```text
+pineforge-live: warning: symbol_facts_by_default: give them in the --syminfo file, or before the run with the strategy_set_syminfo functions (currency: USD, mintick: 0.01, pointvalue: 1)
+```
 
 Save the CSV example above as `history-15m.csv` and the three lines of [Tick mode](#tick-mode)
 as `events.jsonl`, and this command runs as it stands. The secret signs the messages to the

@@ -629,7 +629,9 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
                             ". A ledger begun with such a bar cannot go on: begin a new one";
         if (!prints && trades(timestamp - 1))  // the close itself
             words += std::string(". If the feed sends closing prints, set ") +
-                     (spec.present ? "closing_prints in the native config" : "--syminfo closing_prints=1");
+                     (spec.present ? "closing_prints in the native config" : "--syminfo closing_prints=1") +
+                     "; leave a print in front of a break inside the trading day, such as noon or the end of a night,"
+                     " out of the feed";
         throw std::runtime_error(words);
     }
     case pineforge::NativeInputPreflightError::OverlappingSlot:

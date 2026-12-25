@@ -365,13 +365,17 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         # expectation corrected: one notice -> two, because this strategy does not tell what it keeps, and a
         # run that is not saved says so once (runner/README.md, "The saved state").
         not_saved = 'pineforge-live: notice: the state of this run is not saved, '
+        # expectation corrected: one line more, because the runner now says the engine's warnings, too
+        # (runner/README.md, "Warmup and feeds"). Here it names the symbol's facts that nobody gave.
+        untold_facts = 'pineforge-live: warning: symbol_facts_by_default: '
         log_lines = process.stderr.splitlines()
         assert log_lines.count(warning) == 1, process.stderr
         assert log_lines.count(capability_warning) == 1, process.stderr
         assert log_lines.count(held_notice) == 1, process.stderr
-        assert len([line for line in log_lines if line.startswith(not_saved)]) == 1, process.stderr
-        errors = [json.loads(line) for line in log_lines
-                  if line not in (warning, capability_warning, held_notice) and not line.startswith(not_saved)]
+        for notice in (not_saved, untold_facts):
+            assert len([line for line in log_lines if line.startswith(notice)]) == 1, process.stderr
+        errors = [json.loads(line) for line in log_lines if line not in (warning, capability_warning, held_notice)
+                  and not line.startswith((not_saved, untold_facts))]
         assert len(errors) == 4 and all(row['event'] == 'webhook_delivery_error' for row in errors), process.stderr
         status = json.loads(invoke(['status', '--ledger', str(isolation_ledger)]).stdout)['targets']
         assert status['entries']['failed'] == 3 and status['exits']['failed'] == 1

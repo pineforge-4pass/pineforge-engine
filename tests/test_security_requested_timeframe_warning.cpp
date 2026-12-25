@@ -732,11 +732,16 @@ void outside_hours_live() {
     require(host.stream_begin(bars.data(), 3, "5", "5"), "stream begin failed: " + host.last_error());
     expect_count(warnings(host), 0);
     // 15:55 opens inside the session. The first bar outside it opens at 16:00.
+    // expectation corrected: one warning -> two, because nobody has said that the feed sends closing prints. The bar
+    // at the close can be one, and a live run names the first (live_input_at_a_close, docs/pages/report-schema.md).
     for (std::size_t i = 3; i < bars.size(); ++i) {
         require(host.stream_push_bar(bars[i]) && host.stream_is_realtime(),
                 "live bar was refused: " + host.last_error());
         const auto observed = warnings(host);
-        require(observed.text == outside_warning, "live bar gave " + observed.text);
+        expect_count(observed, 2);
+        require(observed.text.find(outside_warning.substr(1, outside_warning.size() - 2)) != std::string::npos
+                    && observed.text.find(R"("code":"live_input_at_a_close")") != std::string::npos,
+                "live bar gave " + observed.text);
     }
     require(host.stream_end(), "stream did not end");
 }
