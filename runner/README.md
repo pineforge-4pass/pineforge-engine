@@ -1136,8 +1136,8 @@ names the first one.
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market and every chart that
-we have played, charts of several days, of weeks and of months among them, but for the case
-in the next paragraph, if a night is written in front of its day, with a comma
+we have played, charts of several days, of weeks and of months among them, but for the cases
+in the next two paragraphs, if a night is written in front of its day, with a comma
 (`1500-0500,0845-1345:23456`; for corn, wheat and soybeans see below), if the hours name the
 weekdays, if the days off and the days with other hours are named one by one
 (`session_holidays`, `session_corrections`), not by a list of all trading days, and if each
@@ -1150,6 +1150,13 @@ volume differ, at times its high or low, and its close where the regular hours e
 bar, as at 17:30 in Germany, or behind a half day. Nothing warns of it yet. Take a chart
 whose bars begin and end with the regular hours, such as 5, 15 or 30 minutes, or the regular
 hours alone.
+
+**Corn, wheat and soybeans on a chart of several days, such as `2D`, `3D` or `5D`, that is
+made of bars of days:** between November's and March's change of the clocks a bar that
+begins on a Monday carries the time of Friday evening in a live run, where the backtest has
+Sunday's. Prices and sizes are the same, but the list of trades has another time there, and
+a strategy that reads the time or the weekday can trade otherwise. Hand in shorter bars,
+such as 30 minutes, or leave the day numbers out on these charts: `1900-0745U0830-1320`.
 
 **One advice for every market: name the weekdays,** such as `0930-1600:23456`,
 `1500-0500,0845-1345:23456` or, for corn, wheat and soybeans, `1900-0745U0830-1320:23456`.

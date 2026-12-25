@@ -99,7 +99,7 @@ had. They are mended here. If you run one of those versions:
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market and every chart that
 we have played, charts of several days, of weeks and of months among them, but for the first
-case below, if a night is written in front of its day, with a comma
+two cases below, if a night is written in front of its day, with a comma
 (`1500-0500,0845-1345:23456`; for corn, wheat and soybeans see below), if the hours name the
 weekdays, if the days off and the days with other hours are named one by one
 (`session_holidays`, `session_corrections`), not by a list of all trading days, and if each
@@ -111,9 +111,9 @@ more trade or bar, stamped at the close itself, such as 16:00.
 The [market profiles](@ref market_facts) name them for you, and only `24x7` has none.
 Without them a week's bar comes to a live run with the next week's first row, and so does
 the bar of a month that ends on a Saturday or a Sunday, and their orders go out that much
-later. And on corn, wheat and soybeans Monday's bar of a chart of days, and each bar of
-weeks, then carries the time of Friday's evening instead of Sunday's, which a script reads
-in `dayofweek`.
+later. And written with a comma, `1900-0745,0830-1320`, corn, wheat and soybeans then have
+the time of Friday's evening instead of Sunday's on Monday's bar of a chart of days, and on
+each bar of weeks, which a script reads in `dayofweek`.
 
 **Set `closing_prints` only if your feed sends these prints every day, and say what it
 sends:** `1` for one print at the last close of each trading day, `all` for one in front of
@@ -136,6 +136,13 @@ This is left; every case that we know stands in
   strategy that reads them, in 2.0.0 and 2.0.2 as well, and nothing warns of it yet. Take a
   chart whose bars begin and end with the regular hours, such as 5, 15 or 30 minutes, or the
   regular hours alone.
+- **Corn, wheat and soybeans on a chart of several days, such as `2D`, `3D` or `5D`, that is
+  made of bars of days:** between November's and March's change of the clocks a bar that
+  begins on a Monday carries the time of Friday evening in a live run, where the backtest
+  has Sunday's. Prices and sizes are the same, but the list of trades has another time
+  there, and a strategy that reads the time or the weekday can trade otherwise. Hand in
+  shorter bars, such as 30 minutes, or leave the day numbers out on these charts:
+  `1900-0745U0830-1320`.
 - **A request that isn't a multiple of the chart's timeframe,** such as an hour on a chart of
   45 minutes, 45 minutes on one of 30 or 90 on one of 60, with a feed of finer bars:
   `pineforge-live` makes it from the chart's bars, a backtest over the finer bars from those,
