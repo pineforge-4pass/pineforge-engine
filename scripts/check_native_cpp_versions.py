@@ -389,6 +389,12 @@ BAR_VIEW_READS = {
         'const auto size = other.bars.size;',
         'const auto* const shown = std::upper_bound(other.close_ms, other.close_ms + size, over);',
         'if (shown == other.close_ms + size || *shown > std::min(close, bar->last_traded_close_ms)) return;',
+        # midnight_is_late: whether another symbol trades through a midnight at which the run ends a day of a chart
+        # whose hours nobody gave. The stamps and the ends of its bars tell it, no price. The answer goes into a
+        # warning and into no value.
+        'const auto* const bars = file.bars.data;',
+        'const auto* const ends = file.close_ms;',
+        'const auto size = file.bars.size;',
         # As the run begins it hands first_date_ahead_of_list the shorter bars beside a chart of weeks or
         # months: a second feed, or the exchange's days. That one reads their stamps alone, no price. The
         # answer goes into a warning, and nothing is calculated from it.

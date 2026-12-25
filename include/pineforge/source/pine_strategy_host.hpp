@@ -1730,6 +1730,8 @@ private:
     void open_foreign_security_site(int sec_id, ForeignSecuritySite& site, SymbolDates& dates) const;
     // Says once a run where the chart's own bars can show such a site prices from behind their end.
     void warn_beside_other_symbol(const ForeignSecuritySite& site) const noexcept;
+    // Whether daily bars that end at midnight, because nobody gave the chart's hours, show it so.
+    bool midnight_is_late(const ForeignSecuritySite& site) const;
     // One line for bars that carry the time of their end, whatever has shown it: the `first` row of a day beside
     // the hours, or null for the prices of a finer feed. The last one that is told stands.
     void warn_of_ended_bars(const internal::EndedRow* first) const noexcept;
@@ -3254,6 +3256,8 @@ protected:
         enum class LateRows : std::uint8_t { not_asked, none, some } late_rows = LateRows::not_asked;
         // The chart's hours and dates have no use for early_openings().
         bool no_openings = false;
+        // Whether the rows show a market that is shut at night, where nobody gave its hours (midnight_is_late).
+        std::optional<bool> shut_at_night;
         // Where no early close is passed: around the row of the history that asked last (passed_early_close).
         internal::KeptAnswers::Stretch no_early_close;
         // The first date with bars in the hours that these don't name, as yyyymmdd.

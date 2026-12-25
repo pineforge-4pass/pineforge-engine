@@ -154,8 +154,12 @@ Name days off in `session_holidays` and short days with their hours in
 `session_corrections` ([below](#instrument-metadata-pineforge_syminfo)). Once a day
 is named the warning is gone, so name all of them. `args.session` gives the hours the
 run used, `args.symbol` the first other symbol, and `args.hint` also says if an order of
-the script can fill in that same bar. The warning doesn't appear in hours without a
-close, or if both symbols have the same hours in the same time zone.
+the script can fill in that same bar. The warning doesn't appear if you gave hours without
+a close, such as `24x7`, or if both symbols have the same hours in the same time zone. If
+you never gave the chart's hours, it can appear with other words on a chart of single
+days: each daily bar goes on to midnight then, in UTC if you gave no time zone, and shows
+the other symbol up to there, hours behind the close of your market. Give `session` and
+`timezone` in that case.
 
 `other_symbol_stamped_late` appears once if the script reads another symbol's days, weeks or
 months with lookahead and their stamps lie inside its trading day, such as at midnight beside

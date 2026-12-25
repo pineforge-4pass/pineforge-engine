@@ -4782,6 +4782,95 @@ std::string source::PineStrategyHost::hint_of_fills_in_own_bar() const {
                    " price." : "";
 }
 
+namespace {
+
+// A day of a chart whose hours nobody gave: the run ends its bar at the midnight behind the date of `row`.
+struct UntoldDay {
+    std::int64_t date, midnight;
+    const Bar* behind;  // the first row of the next one
+};
+UntoldDay untold_day(const Bar* row, const Bar* end, bool of_days, const std::string& tz) {
+    constexpr std::int64_t whole_day = 86'400'000;
+    const auto stamp = row->timestamp;
+    // Midnight in UTC names a date (docs/pages/mtf.md).
+    const bool by_name = of_days && stamp % whole_day == 0;
+    const auto date = by_name ? stamp / whole_day : session_close_date(stamp + 1, tz);
+    const auto midnight = wall_minute_ms((date + 1) * 1440, tz);
+    return {date, midnight, of_days ? row + 1 : std::lower_bound(row + 1, end, midnight,
+        [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; })};
+}
+
+// Whether the rows of such a chart show that its market is shut at night. Over four weekends or more they leave each
+// one out, and they have nine of ten weekdays. A day's row opens away from the last close behind most nights, by more
+// than a tenth of its range. Shorter rows stop an hour or more ahead of midnight on nine of ten days. A market that
+// never closes goes on at its last price, also where its file lacks the weekends.
+bool shut_at_night(const source::PineScheduler::InputView& rows, const std::string& rows_tf, const std::string& tz) {
+    const bool of_days = calendar_period_for(rows_tf) != CalendarPeriod::NONE;
+    const auto width = std::int64_t{1000} * internal::tf_to_clock_seconds(rows_tf);
+    const auto monday_of = [](std::int64_t date) { return date - ((date + 3) % 7 + 7) % 7; };
+    std::int64_t first = 0, last = 0, days = 0, nights = 0, away = 0, stops = 0;
+    for (const auto* row = rows.begin(); row != rows.end();) {
+        const auto day = untold_day(row, rows.end(), of_days, tz);
+        if (day.date - monday_of(day.date) > 4) return false;
+        const double range = row->high - row->low;
+        if (!days++) {
+            first = day.date;
+        } else if (of_days && day.date == last + 1 && range > 0) {
+            ++nights;
+            away += 10 * std::abs(row->open - row[-1].close) > range;
+        }
+        stops += day.behind[-1].timestamp + width <= day.midnight - 3'600'000;
+        last = day.date;
+        row = day.behind;
+    }
+    const auto weekends = (monday_of(last) - monday_of(first)) / 7, weekdays = last - first + 1 - 2 * weekends;
+    return weekends >= 4 && 10 * days >= 9 * weekdays && (of_days ? 2 * away > nights : 10 * stops >= 9 * days);
+}
+
+}  // namespace
+
+// Nobody gave the hours of the chart's market. They never close then, and the run ends each daily bar at midnight. The
+// files can show that this is too late: the market is shut at night, and the other symbol trades through one of these
+// midnights, where a bar of it ends and the next one opens. Bars of up to an hour trade close to it on either side. A
+// longer one can end while its market is shut, and so these count only behind six days without a gap. Days that end at
+// their stamps need no hours, and a list of all trading days ends each of them. No value depends on this. It asks up
+// to 260 days of the chart: a year has summer time and standard time.
+bool source::PineStrategyHost::midnight_is_late(const ForeignSecuritySite& site) const {
+    constexpr std::int64_t hour = 3'600'000, whole_day = 24 * hour;
+    constexpr auto plain = internal::RowStamps::plain;
+    auto& run = NativeExecutionConsumer::bound(*this);
+    const auto& tz = syminfo_.timezone;
+    const auto length = std::int64_t{1000} * internal::tf_to_clock_seconds(site.tf);
+    if (supplied_symbol_facts_.session || !symbol_calendar_.empty() || tz.empty() || length <= 0 || length > whole_day
+        || internal::native_feed_period(script_tf_) != internal::daily_feed_period
+        || run.read_row_stamps().value_or(plain) != plain) return false;
+    const auto rows = scheduler_.retained_input();
+    auto& shut = chart_clock_.shut_at_night;
+    if (!shut) shut = shut_at_night(rows, input_tf_, tz);
+    if (!*shut) return false;
+    const auto views = run.bar_views();
+    const auto* const slot = views.instrument_feed_count ? views.instrument_feeds[site.feed] : nullptr;
+    const auto file = native_instrument_feed_view(installed_symbol_feed(site.feed), slot);
+    const auto* const bars = file.bars.data;
+    const auto* const ends = file.close_ms;
+    const auto size = file.bars.size;
+    if (size < 2) return false;
+    const auto in_six_days = length > hour ? 6 * whole_day / length : 0;
+    const bool of_days = calendar_period_for(input_tf_) != CalendarPeriod::NONE;
+    const auto* row = std::lower_bound(rows.begin(), rows.end(), bars[0].timestamp,
+        [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+    for (int asked = 0; row != rows.end() && asked < 260; ++asked) {
+        const auto day = untold_day(row, rows.end(), of_days, tz);
+        const auto* const end = std::lower_bound(ends, ends + size, day.midnight);
+        const auto at = end - ends;
+        if (at + 1 >= static_cast<std::ptrdiff_t>(size)) return false;
+        if (*end == day.midnight && bars[at + 1].timestamp == day.midnight && at >= in_six_days
+            && day.midnight - end[-in_six_days] == in_six_days * length) return true;
+        row = day.behind;
+    }
+    return false;
+}
+
 void source::PineStrategyHost::warn_beside_other_symbol(const ForeignSecuritySite& site) const noexcept {
     if (foreign_context_) return;  // the request around it has asked by the chart's own hours
     const auto &tz = syminfo_.timezone, &session = syminfo_.session;
@@ -4799,16 +4888,24 @@ void source::PineStrategyHost::warn_beside_other_symbol(const ForeignSecuritySit
         const bool named = !syminfo_.session_holidays.empty() || !syminfo_.session_corrections.empty()
             || !symbol_calendar_.empty() || session.find('#') != session.npos;
         const auto& other = site.syminfo;
-        if (longer && !site.lookahead && !named && hours && !native_calendar::never_closes(*hours)
-            && (other.session != session || other.timezone != tz)) {
-            const auto hint =
-                "The chart's bars don't show days on which its market closed early. On such a day the script saw prices"
-                " of the other symbol up to the usual close. Name days off in session_holidays and short days with"
-                " their hours in session_corrections." + hint_of_fills_in_own_bar();
-            run.record_live_run_warning(-1, "other_symbol_beside_daily_bars",
-                "{\"hint\":" + quoted(hint) + ",\"session\":" + quoted(session) + ",\"symbol\":" + quoted(site.symbol)
-                    + '}');
+        std::string hint;
+        if (hours && !site.lookahead) {
+            if (native_calendar::never_closes(*hours)) {
+                if (midnight_is_late(site))
+                    hint = "Nobody told the run the hours of the chart's market, so each daily bar goes on to midnight"
+                           " in " + tz + " and shows the other symbol up to there. If your market's day ends earlier,"
+                           " the script sees prices from after its close. Give the market's hours in session and its"
+                           " time zone in timezone.";
+            } else if (longer && !named && (other.session != session || other.timezone != tz)) {
+                hint = "The chart's bars don't show days on which its market closed early. On such a day the script saw"
+                       " prices of the other symbol up to the usual close. Name days off in session_holidays and short"
+                       " days with their hours in session_corrections.";
+            }
         }
+        if (!hint.empty())
+            run.record_live_run_warning(-1, "other_symbol_beside_daily_bars",
+                "{\"hint\":" + quoted(hint + hint_of_fills_in_own_bar()) + ",\"session\":" + quoted(session)
+                    + ",\"symbol\":" + quoted(site.symbol) + '}');
         if (const auto first = std::exchange(ended_row_, std::nullopt)) warn_of_ended_bars(&*first);
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));

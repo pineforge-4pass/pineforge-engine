@@ -334,8 +334,11 @@ was given no day off (#strategy_add_syminfo_session_holiday), no short day
 that the market closed early on a day, and on it the script saw prices of the other symbol up to
 the usual close. Once a day is named the warning is gone, so name all of them. Its arguments are
 `hint`, which also says if an order of the script can fill in that same bar, `session` and
-`symbol`, the first other symbol. Hours without a close do not raise it, nor does a symbol with
-the same hours in the same time zone.
+`symbol`, the first other symbol. Given hours without a close do not raise it, nor does a symbol
+with the same hours in the same time zone. If nobody gave the hours (#strategy_set_syminfo_session),
+it appears with another `hint` on a chart of single days whose bars show a market that is shut at
+night, beside a symbol that trades through midnight: each daily bar goes on to midnight in the run's
+time zone then, and the script sees prices of that symbol from after the close (@ref untold_close).
 
 `other_symbol_stamped_late` appears once per historical run, at site -1, when the script requests
 days, weeks or months of another symbol with lookahead, their stamps lie inside its trading day,

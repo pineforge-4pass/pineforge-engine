@@ -614,6 +614,16 @@ up to the usual close. Name days off in `session_holidays` and short days with t
 (string), what to do; `session` (string), the hours that the run used; and `symbol` (string),
 the first other symbol as the script names it.
 
+It also appears, with another `hint`, if nobody gave the chart's hours. The run takes `24x7` then,
+and each bar of a chart of single days goes on to midnight in the run's time zone. So the script sees
+the other symbol up to there, hours behind the close of a market that is shut at night. The files
+have to show it. The chart leaves out four weekends or more and has nine of ten weekdays. Most of its
+days open away from the last close, by more than a tenth of their range, or the shorter bars of which
+they are joined stop an hour or more before midnight. And the other symbol trades through such a
+midnight: one of its bars ends there and the next one opens there. If its bars are longer than an
+hour, they have no gap in the six days before. Charts of several days, such as `2D`, of weeks or of
+months never raise it. Give the hours in `session` and the time zone in `timezone`.
+
 `other_symbol_beside_unlisted_day` appears once when a run over history requests another symbol
 without lookahead and the chart's bars within the day, or the shorter ones of which they are joined,
 show a date that nobody told: one on which they stop an hour or more before the usual close or, on a
@@ -631,9 +641,10 @@ trades are rare and the day has gaps before the stop, too, nothing can be said. 
 of the data never counts.
 
 The `hint` of both ends with one more sentence if an order of the script can fill in the same
-bar: a trade of such a day may have used a later price. Without lookahead neither comes where the
-chart's hours are `24x7`. Where both symbols have the same hours in the same time zone,
-`other_symbol_beside_daily_bars` doesn't come, either.
+bar: a trade of such a day may have used a later price. Without lookahead neither comes where you
+gave the chart's hours as `24x7`, and `other_symbol_beside_unlisted_day` doesn't come with the hours
+by default, either. Where both symbols have the same hours in the same time zone and you gave them,
+`other_symbol_beside_daily_bars` doesn't come.
 
 With lookahead `other_symbol_beside_unlisted_day` speaks of the other symbol's own days. It appears
 when the script requests them, a date of that symbol's hours has no trades in its file, nobody told

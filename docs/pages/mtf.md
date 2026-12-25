@@ -1066,9 +1066,13 @@ Where both symbols have the same hours in the same time zone, `other_symbol_besi
 doesn't come, because such markets mostly close together. If only yours was closed on a day, or
 closed early, name that day all the same.
 
-Without lookahead nothing warns where the chart's hours are `24x7`. If you never give the chart's
-hours, the run takes these and says only that (`symbol_facts_by_default`). A chart of days then
-shows the other symbol up to the end of the calendar day, hours behind the close of your market.
+Without lookahead nothing warns of such a day where the chart's hours are `24x7`. If you never give
+the chart's hours, the run takes these (`symbol_facts_by_default`). Each day of the chart then goes on
+to midnight in the run's time zone, UTC if you never gave one, and shows the other symbol up to
+there, hours behind the close of your market. On a chart of single days the run warns once
+(`other_symbol_beside_daily_bars`) where the files show both: your market is shut at night and at
+weekends, and the other symbol trades through that midnight. A file of a few weeks doesn't show it,
+and some markets never do. So give the hours (`session`) and the time zone (`timezone`) in any case.
 
 With lookahead the days off of the other symbol count instead, because each of its days shows from
 its opening on. A night that trades ahead of its day lies in the evening of the date before, and a

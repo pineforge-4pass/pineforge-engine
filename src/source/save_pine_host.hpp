@@ -70,6 +70,7 @@ PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the chart's timefra
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the daily bars", open_days, own_bars_asked);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "from the start: a live run has no finer feed", from_nights, feed_days,
               feed_stamps);
+PF_SAVED_NONE(PineStrategyHost::ChartClock, "a live run reads no bar of another symbol", shut_at_night);
 
 PF_SAVED_BY_HAND(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, rows_);
 PF_SAVED_NOT(PineStrategyHost::RequestSites<source::PineSecurityEvalState>, places_, "from the start: where a row lies");
