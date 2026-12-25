@@ -1111,8 +1111,15 @@ history file, and don't set `closing_prints`.** With a feed of finished bars
 charts of up to a day, of weeks and of months, if a night is written in front of its day,
 with a comma (`1500-0500,0845-1345`; corn without day numbers, `1900-0745,0830-1320`), and
 if the days off and the days with other hours are named one by one (`session_holidays`,
-`session_corrections`), not by a list of all trading
-days.
+`session_corrections`), not by a list of all trading days.
+
+**Set `closing_prints` only if your feed sends a print at every day's last close.** If it is
+set and the print doesn't come, on one day or ever, the run waits for it: what ends with that
+day comes one bar late, and the strategy can make other trades than its backtest; with 2.0.2
+also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If the print is
+missing on a day, add one yourself: one more bar stamped at that close, with the last price
+and volume 0. `pineforge-live` then goes on in time and makes the trades of a backtest over
+the same rows.
 
 **On these charts the setting still does harm,** in 2.0.2 as in 2.0.0. Leave all closing
 prints out there, and don't set `closing_prints`. The program doesn't warn of it yet, and
@@ -1124,8 +1131,7 @@ may even ask you to set it: on these charts don't.
 | Corn, wheat and soybeans | 30, 60, 90, 120, 180 and 240 minutes | The same at the break of 7:45. |
 | Taiwan's share futures, the night first | 15, 30, 45, 60, 90, 120, 180 and 240 minutes | The same at the end of the night, 5:00. |
 | Taiwan's index future, the night first | 45, 90, 180 and 240 minutes | The same at the end of the night, 5:00. |
-| Currencies, and gold at some brokers, round the clock from Sunday evening to Friday (hours such as `1700-1700`) | every chart shorter than a week | The print at Friday's close can part the live run from its backtest, or stop it. |
-| Any market with a list of all trading days (`symbol_calendar_days`) | those whose last bar holds the print, such as 45, 60 or 240 minutes for `0930-1600` | A request in the chart's own timeframe lacks the print. On charts of 5, 15 and 30 minutes, where the print makes a bar of its own, it may come. |
+| Currencies, and gold at some brokers, round the clock from Sunday evening to Friday (hours such as `1700-1700`) | every chart shorter than a week | If the strategy requests a week, the print at Friday's close parts the live run from its backtest. In a program of your own on the library other requests can be hit, too, or the run stops. |
 
 On another market look whether a break inside the trading day cuts a bar of your chart
 short: then the same goes for it.
@@ -1167,9 +1173,11 @@ starts wherever a run over history starts. A period need not divide the day:
 - Bars of several days are counted from 1 January of each year. **Don't run a chart of
   `2D`, `3D` or `5D` live yet:** this program, 2.0.0 and 2.0.2, counts dates without
   trading too, and a backtest only the dates that trade. So the live run has other bars,
-  from every feed and on every market that doesn't trade round the clock. A market's own
-  `2D` bars are refused behind a weekend. Charts of a day, of weeks and of months have the
-  bars of the backtest, and so has a request of `2D` or `3D` on a chart of minutes.
+  from every feed and on every market that has days without trading. A market's own
+  `2D` bars are refused behind a weekend. Markets that never close (`24x7`) are right.
+  Charts of a day, of weeks and of months have the bars of the backtest. So has a request of
+  `2D` or `3D` on a chart of minutes, if the hours of a market with a night begin with that
+  night.
 - Bars of several weeks are counted in each year from its first Monday, bars of
   several months from its January. The days before that Monday belong to the last
   bar of the year before. The last bar of a year can be shorter. With
