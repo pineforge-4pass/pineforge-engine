@@ -1,14 +1,14 @@
 #pragma once
 
-// Retained TradingView facts, read by eye; transcription awaits independent
-// visual review. No engine output supplies any expected value or mapping.
-// Source (all value, NA and timestamp assertions using this table cite it):
-// Retained TradingView capture: decoded.json
-// SHA256 9dd2b5b17e428532d1280c0151330d715949610304a74e849bbefd22f86ba12c
-// A: chart30/request75, gaps_on/off, lookahead_off, records A.bars[0..95].
-// B: chart60/request75, lookahead_on/off, gaps_off, B.bars[0..47].
-// Minutes are relative to the capture's 2024-01-01 00:00 UTC origin.
-// This header contains only retained input facts.
+// Which requested bar of 75 minutes each chart bar shows, and where it shows
+// none yet, is as on TradingView. No engine output supplies any of it.
+// The 40 closes are made up: 3001 + (17 * row) % 40 * 23, with cents that
+// begin at 07 and grow by 13 a row. So all differ, none is a price of another
+// feed in these tests, and a row read too early or too late orders another size.
+// A: chart30/request75, gaps_on/off, lookahead_off, 96 chart bars.
+// B: chart60/request75, lookahead_on/off, gaps_off, 48 chart bars.
+// Minutes are counted from 2024-01-01 00:00 UTC.
+// This header contains only inputs and expectations, nothing of a run.
 #include <cstdint>
 
 namespace tv_fixed_period_75_fact {
@@ -16,46 +16,46 @@ constexpr std::int64_t kOriginMs = 1704067200000LL;
 constexpr std::int64_t kMinuteMs = 60000;
 struct RequestedBar { int open_minute; int close_minute; double value; };
 inline constexpr RequestedBar kBars[] = {
-    {0, 75, 0x1.4bc4a8f5c28f6p+15},
-    {75, 150, 0x1.4c64051eb851fp+15},
-    {150, 225, 0x1.4a7c6147ae148p+15},
-    {225, 300, 0x1.4b3ffae147ae1p+15},
-    {300, 375, 0x1.4a48051eb851fp+15},
-    {375, 450, 0x1.4bef666666666p+15},
-    {450, 525, 0x1.4bf9d1eb851ecp+15},
-    {525, 600, 0x1.4d336147ae148p+15},
-    {600, 675, 0x1.4d8e51eb851ecp+15},
-    {675, 750, 0x1.4d784cccccccdp+15},
-    {750, 825, 0x1.4de9851eb851fp+15},
-    {825, 900, 0x1.4ce87ae147ae1p+15},
-    {900, 975, 0x1.4eaf7ae147ae1p+15},
-    {975, 1050, 0x1.4dd63851eb852p+15},
-    {1050, 1125, 0x1.51203851eb852p+15},
-    {1125, 1200, 0x1.53fbfae147ae1p+15},
-    {1200, 1275, 0x1.55991eb851eb8p+15},
-    {1275, 1350, 0x1.539e333333333p+15},
-    {1350, 1425, 0x1.5869bd70a3d71p+15},
-    {1425, 1440, 0x1.592719999999ap+15},
-    {1440, 1515, 0x1.5e5270a3d70a4p+15},
-    {1515, 1590, 0x1.6057fae147ae1p+15},
-    {1590, 1665, 0x1.62d40f5c28f5cp+15},
-    {1665, 1740, 0x1.60f799999999ap+15},
-    {1740, 1815, 0x1.61700a3d70a3dp+15},
-    {1815, 1890, 0x1.632a333333333p+15},
-    {1890, 1965, 0x1.64c7570a3d70ap+15},
-    {1965, 2040, 0x1.64d2f5c28f5c3p+15},
-    {2040, 2115, 0x1.63f0000000000p+15},
-    {2115, 2190, 0x1.6314000000000p+15},
-    {2190, 2265, 0x1.64bcf5c28f5c3p+15},
-    {2265, 2340, 0x1.619575c28f5c3p+15},
-    {2340, 2415, 0x1.60322e147ae14p+15},
-    {2415, 2490, 0x1.6130051eb851fp+15},
-    {2490, 2565, 0x1.602bc28f5c28fp+15},
-    {2565, 2640, 0x1.5fdefae147ae1p+15},
-    {2640, 2715, 0x1.5e57fae147ae1p+15},
-    {2715, 2790, 0x1.600aae147ae14p+15},
-    {2790, 2865, 0x1.5e3f851eb851fp+15},
-    {2865, 2880, 0x1.5f25d1eb851ecp+15},
+    {0, 75, 3001.07},
+    {75, 150, 3392.20},
+    {150, 225, 3783.33},
+    {225, 300, 3254.46},
+    {300, 375, 3645.59},
+    {375, 450, 3116.72},
+    {450, 525, 3507.85},
+    {525, 600, 3898.98},
+    {600, 675, 3369.11},
+    {675, 750, 3760.24},
+    {750, 825, 3231.37},
+    {825, 900, 3622.50},
+    {900, 975, 3093.63},
+    {975, 1050, 3484.76},
+    {1050, 1125, 3875.89},
+    {1125, 1200, 3346.02},
+    {1200, 1275, 3737.15},
+    {1275, 1350, 3208.28},
+    {1350, 1425, 3599.41},
+    {1425, 1440, 3070.54},
+    {1440, 1515, 3461.67},
+    {1515, 1590, 3852.80},
+    {1590, 1665, 3323.93},
+    {1665, 1740, 3714.06},
+    {1740, 1815, 3185.19},
+    {1815, 1890, 3576.32},
+    {1890, 1965, 3047.45},
+    {1965, 2040, 3438.58},
+    {2040, 2115, 3829.71},
+    {2115, 2190, 3300.84},
+    {2190, 2265, 3691.97},
+    {2265, 2340, 3162.10},
+    {2340, 2415, 3553.23},
+    {2415, 2490, 3024.36},
+    {2490, 2565, 3415.49},
+    {2565, 2640, 3806.62},
+    {2640, 2715, 3277.75},
+    {2715, 2790, 3668.88},
+    {2790, 2865, 3139.01},
+    {2865, 2880, 3530.14},
 };
 constexpr int kBarCount = 40;
 constexpr int kChart30Bars = 96;

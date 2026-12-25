@@ -887,8 +887,8 @@ static void test_held_exit_levels_at_the_next_open() {
 // A per-bar re-issued exit-at-activation trail (trail_points refreshed from
 // close, trail_offset = 0 — the boztilkiserhan serhan1 WMA scalp shape) must
 // NOT retro-arm off the carried post-entry peak when a refreshed (lower)
-// activation undercuts it. TV rule, fitted 219/219 + 147/147 clean trailing
-// exits on those tapes: level_t = entry ± prevBarClose*perc, live from the
+// activation undercuts it. TV rule, fitted to every clean trailing exit
+// on those tapes: level_t = entry ± prevBarClose*perc, live from the
 // bar after entry, fill AT the level on the intrabar cross (open if gapped).
 // Bars below are the real 2025-04-09 discriminating tape: the engine used to
 // exit at the 14:15 open 1475.99 while TV holds to 16:30 @1501.19.

@@ -25,7 +25,7 @@
  *      tape bars reproduce this ordering, which a naive
  *      check-before-orders would false-fire.)
  *   C. TIE — the exit stop fills exactly AT the adverse extreme -> exit
- *      first, NO margin call. (Protects the 157/158 quiet SL-stop bars.)
+ *      first, NO margin call. (Protects the quiet SL-stop bars.)
  *   D. SL stop strictly BEFORE the extreme -> quiet (same protection).
  *   E. Partial exit variant: exactly ONE margin-call slice on the bar (the
  *      end-of-bar cascade is consumed by the chronological slice; the
@@ -228,7 +228,7 @@ static void test_exit_at_extreme_ties_to_exit_first() {
 static void test_sl_stop_before_extreme_stays_quiet() {
     std::printf("test_sl_stop_before_extreme_stays_quiet\n");
     // Stop 3715 fills on the O->H leg at position ~0.31, before the high at
-    // 1.0 — the 157/158 quiet SL-stop class.
+    // 1.0 — the quiet SL-stop class.
     std::vector<Bar> bars = seed_bars(high_first_event_bar());
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::SlStop,

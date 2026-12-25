@@ -2,7 +2,7 @@
 // names. A recording on TradingView holds that four times, once a day at 15 minutes,
 // 2025-06-02 to 2025-06-05, the full range covered: three times the position ends
 // flat, once a part of the short stays open and a later close of "Short" takes it. The run books
-// the recording's 13 rows one for one.
+// the recording's rows one for one.
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -116,7 +116,7 @@ std::vector<TvRow> read_tape() {
 }
 
 void test_tape() {
-    std::printf("3. TradingView tape hm-g221-short-seed: four collisions, 13 rows\n");
+    std::printf("3. TradingView tape hm-g221-short-seed: four collisions\n");
     std::vector<Bar> bars;
     for (const FeedBar& r : kBars) bars.push_back({r.open, r.high, r.low, r.close, r.volume, r.ts});
     TapeShortSeed host;

@@ -154,7 +154,7 @@ static void test_distribution_irrelevant_when_real_sub_bars() {
 // open (gap-fill semantics — every magnifier sub-bar opens fresh and the
 // price < stop predicate matches at sub-bar 0). Reported as a $0-PnL trade
 // (entry == exit). Verified empirically across magnifier-dist-probe-01 ..
-// 08b: 340 / 871 trades on probe-01 are wrong-side entries that TV fires
+// 08b: many trades on probe-01 are wrong-side entries that TV fires
 // at entry while the legacy engine left them dangling.
 class WrongSideStopStrat : public pineforge::source::PineStrategyHost {
 public:

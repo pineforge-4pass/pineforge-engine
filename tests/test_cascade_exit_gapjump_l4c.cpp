@@ -9,8 +9,8 @@
  * the remaining extreme waypoints), but that machinery never reached
  * strategy.exit orders: the shipped engine rolls 100% of exits placed by a
  * mid-bar fill recalc (even the ones whose level sits exactly at a waypoint).
- * TradingView does not. A clean-room probe (pf-probe-ki67-exitlim-midseg,
- * 4,851 TV trades) pins the exact rule, Model S:
+ * TradingView does not. A clean-room probe (pf-probe-ki67-exitlim-midseg)
+ * pins the exact rule, Model S:
  *
  *   After an intrabar fill at price ap triggers a coof recalc, the emulator
  *   resumes the O->W1->W2->C proximity path from ap. An exit order placed at

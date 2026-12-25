@@ -13,12 +13,12 @@
 //    take-profit 0.4 % over it; whether a day books both depends on the order
 //    of its extremes. Replayed on the day's hourly bars with the magnifier on
 //    and the chart's daily bars installed as the run's daily feed, every one of
-//    TradingView's 20 trades is the adapter's -- entry and exit bar and price,
+//    TradingView's trades is the adapter's -- entry and exit bar and price,
 //    and the entry comment spelling the placing bar's time and time_close. Its
 //    twin declared off (xc-dmag-dip-off-xau1d), replayed on the daily bars
-//    unmagnified, books TradingView's 18: the declaration decides 2 trades.
+//    unmagnified, books TradingView's, too, and fewer: the declaration decides.
 // 2. xc-dmag-xau1d and its -off twin: a market long with a +-0.4 % bracket.
-//    Both books are TradingView's 31 trades; the two tapes are identical, as
+//    Both books are TradingView's trades; the two tapes are identical, as
 //    no day of the window reaches the two legs in an order the daily bar's
 //    rule misreads.
 // 3. The control supplies a shorter session without a daily feed. Its

@@ -23,18 +23,18 @@
  *
  * WHAT FALSIFIED IT (reversal arm only). A reference 13-month ETHUSDT.P row
  * (the order-block probe; percent_of_equity = 100, margin
- * 100, qty_step 0.0001) carries 2,419 TradingView reversal decisions: 94
- * declines and 2,325 admits. 92 of the 94 declines have margins BELOW one lot
+ * 100, qty_step 0.0001) carries many TradingView reversal decisions, admits
+ * and a few declines. Nearly all of the declines have margins BELOW one lot
  * of notional. On an all-in reversal the whole decision lives inside
  * [0, qty_step * admit_price) by construction — the order spends the entire
  * equity — so the widening does not blunt this arm's gate, it makes it INERT:
  *
- *   epsilon = one lot     ->  2/94 declines caught, balanced accuracy 51.1 %
- *   epsilon = float guard -> 86/94 declines caught, 6/2,325 wrongly cancelled,
- *                            balanced accuracy 95.6 %
+ *   epsilon = one lot     -> hardly a decline caught, no better than chance
+ *   epsilon = float guard -> most declines caught, very few admits wrongly
+ *                            cancelled
  *
- * Board-wide the tightened arm would cancel 18 of 23,785 TradingView-ADMITTED
- * all-in reversals (0.08 %); only 1 of those 18 is above one lot.
+ * Board-wide the tightened arm would cancel fewer than one in a thousand
+ * TradingView-ADMITTED all-in reversals, nearly all of them below one lot.
  *
  * Scope: the one-lot term was REMOVED ON THE REVERSAL ARM ONLY here. The
  * flat-open arm keeps it. The same-direction-add arm kept it until TradingView
@@ -169,7 +169,7 @@ static void run_reversal(Probe& eng, double flip_open) {
 //    required = 100 * 100.5 = 10050, free = 10000, shortfall $50.
 //    One lot of notional is 1.0 * 100.5 = $100.5, so the shortfall is well
 //    INSIDE the old widening: the pre-fix engine admits this flip.
-//    TradingView declines it (the order-block probe: 92 of 94 confirmed declines are
+//    TradingView declines it (the order-block probe: nearly all confirmed declines are
 //    sub-lot), so the reversal arm must now decline it too. The close leg is
 //    suppressed with the entry, so the LONG survives and no trade row is
 //    emitted.
@@ -281,9 +281,9 @@ void test_same_dir_add_has_no_one_lot_slack() {
 //    A declines. The true-flat zero-commission gap-reject above the margin gate
 //    dropped its one-lot slack (the frozen-quantity gap probe): TV re-checks the
 //    frozen margin against the sizing-equity snapshot at fill and cancels on
-//    ANY positive shortfall ($50 here). Evidence: the flat-entry probe, 33/33 true-flat
-//    sub-lot-shortfall rejects on open-uptick fill bars (+0.01..+0.32);
-//    frozen-quantity gap probe census 0/556 TV positive-shortfall admissions. The flat
+//    ANY positive shortfall ($50 here). Evidence: the flat-entry probe, every true-flat
+//    sub-lot shortfall rejected on open-uptick fill bars;
+//    frozen-quantity gap probe, not one TV positive-shortfall admission. The flat
 //    admit (which prices at the SIZING notional, required 10000 == free 10000)
 //    is never reached.
 void test_flat_open_sub_lot_gap_declined() {

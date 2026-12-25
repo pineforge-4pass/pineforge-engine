@@ -1,6 +1,6 @@
 // test_generic_matrix_bool_dispatch.cpp
 // Targeted regression for typed-matrix-probe-01-bool-regime-mask bug:
-// Engine produces 785 trades, TV 774. Matrix gating is a no-op in engine.
+// Engine produces more trades than TV. Matrix gating is a no-op in engine.
 // Tests cover: 24x7 init, set/get round-trip, transpose round-trip,
 // hotCount accumulation, sample == mTT.get(h,d) fidelity.
 

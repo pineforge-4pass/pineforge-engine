@@ -17,16 +17,16 @@
  *                           25.04 / 26.04 / 27.04: exits @25.05 / 26.05 / 27.05
  *     synthetic long highs 25.049 / 26.049 / 27.049 -> 25.05 / 26.05 /
  *                           27.05: exits @25.04 / 26.04 / 27.04
- *   6 of 6 exit on that bar, so the arm is tested on the QUANTIZED path, like
- *   the one-shot's (the controls, trail_offset 0: the same six bars, at
+ *   All exit on that bar, so the arm is tested on the QUANTIZED path, like
+ *   the one-shot's (the controls, trail_offset 0: the same bars, at
  *   the activation, the rule test_trail_activation_tick_bar_l4c pins). Every
  *   booked exit is activation -/+ one tick although the raw extreme sits
  *   inside the cell: the running best starts at the activation.
  *
  *   BINANCE:ETHUSDT.P 15m, the corpus feed (on the grid). trail_price = entry
  *   fill + 0.004 / + 0.006 (longs), - 0.004 / - 0.006 (shorts), and
- *   trail_points 0.4, each with trail_offset 1, over 8 + 8 entries whose
- *   later bar touches the fill exactly: 0 of 32 arm on that bar; each arms on
+ *   trail_points 0.4, each with trail_offset 1, over entries whose
+ *   later bar touches the fill exactly: none arms on that bar; each arms on
  *   the first print a whole tick past the fill. The sub-tick LEVEL is not
  *   rounded to the tick; on an on-grid feed the quantized path is the raw one.
  *

@@ -126,7 +126,7 @@ int main() {
     // Expected by hand: the 17:25 bar opens at 95, below the stop at 99, so the
     // exit is on that bar at 95; 17:40 would exit at 95 too, one bar late.
     // Measured on TradingView with owned scripts (2026-12-07): on a split session the night-leg
-    // open bar that gaps through a live stop fills it at its open (3 of 3).
+    // open bar that gaps through a live stop fills it at its open each time.
     if (!check_row("gap_fills_at_night_open",
                    candle(stamp(1, 1725), 95, 96, 94, 95),
                    candle(stamp(1, 1740), 95, 96, 94, 95), 95)) {

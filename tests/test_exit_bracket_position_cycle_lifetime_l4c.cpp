@@ -32,8 +32,8 @@
  *
  * The T1 pair drains BOTH `Short` units (engine agrees), orphaning `ShortT2`.
  * TV still fires it later; the engine Removed it and fired only `ShortAddT2`
- * — one unit instead of two. Assertions retain original tape inputs. Exactly 3
- * of the window's 12 two-id bars diverge: the 9 that exit all four legs on ONE
+ * — one unit instead of two. Assertions retain original tape inputs. Only such
+ * two-id bars diverge: those that exit all four legs on ONE
  * bar match, because no eligibility pass runs inside the orphaning window.
  *
  * Fix: replace bucket residency with position-cycle provenance
