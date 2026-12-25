@@ -2,7 +2,9 @@
 """A market profile gives the facts of a symbol's market, and the user's own values go before it, name by name
 (docs/pages/configuration.md, "The facts of a market").
 
-  python3 tests/test_market_profiles.py history|together|live|names|plan|shipped PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
+  python3 tests/test_market_profiles.py CASE PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
+
+CASE is history, together, live, names, plan, sisters or shipped.
 """
 from datetime import date, datetime, timedelta
 import hashlib
@@ -79,10 +81,10 @@ def run(command, facts=None, code=0):
     return result, json.loads(facts.read_text()) if facts is not None and facts.exists() else None
 
 
-def bars(*days):
-    """Six bars of an hour on each of these days, counted from that Monday."""
+def bars(*days, hours=range(6)):
+    """Six bars of an hour on each of these days, counted from that Monday. `hours` counts others from 09:00."""
     return [dict(ts_open=MONDAY + (24 * day + hour) * HOUR, o=100, h=101, l=99, c=100, v=1)
-            for day in days for hour in range(6)]
+            for day in days for hour in hours]
 
 
 def held(facts, expected, what):
@@ -346,15 +348,16 @@ def names(runner, live_program, _library, work):
             "made-up-shares, round-the-clock\n"), result
 
 
-def starts(runner, live_program, library, work, rows, tf, ledger="ledger"):
+def starts(runner, live_program, library, work, rows, tf, ledger="ledger", chart_tf=None):
     """The three programs, each with its options for a run over these bars. The live run ends behind them."""
     chart, feed = work / "chart.csv", work / "feed.jsonl"
     write_csv(chart, rows)
     feed.write_text("")
-    backtest = ("--so", library, "--ohlcv", chart, "--input-tf", tf, "--script-tf", tf)
+    frames = ("--input-tf", tf, "--script-tf", chart_tf or tf)
+    backtest = ("--so", library, "--ohlcv", chart, *frames)
     return ((runner, backtest), (DOCKER / "run_json.py", backtest),
             (live_program, ("run", "--strategy", library, "--warmup", chart, "--feed", feed, "--mode", "bars",
-                            "--script-tf", tf, "--symbol", "MADEUP:ONE", "--ledger", work / ledger)))
+                            *frames, "--symbol", "MADEUP:ONE", "--ledger", work / ledger)))
 
 
 def started(program, options):
@@ -380,6 +383,51 @@ def plan(runner, live_program, library, work):
         assert counted[0] == counted[1], (place.name, "engine and report with a profile and with a file", counted)
         _, facts = run([*command, *profile, "--process-memory-limit", "auto"], work / "facts.json")
         held(facts, {"session_holidays": days_off}, place.name)
+
+
+def sisters(runner, live_program, library, work):
+    """A market can have two profiles: one for its regular hours alone, and one with the early and late bars, too. Each
+    program names the other one where the chart calls for it. A backtest goes on, and pineforge-live, which refuses
+    bars that don't fit the hours, says it ahead of the refusal."""
+    day = {"type": "stock", "timezone": "Etc/GMT+5", "session": "0900-1500", "extended_hours": "0700-1800",
+           "mintick": 0.01, "session_holidays": [20300101]}
+    whole_day = {**day, "session": "0700-1800", "session_kind": "extended", "regular_hours": "0900-1500"}
+    places, own = {}, work / "own.json"
+    for program in (runner, DOCKER / "run_json.py", live_program):
+        places[program] = installed(program, work)
+        for name, sister, facts in (("one-day", "one-day-extended", day), ("one-day-extended", "one-day", whole_day)):
+            (places[program].parents[1] / FOLDER / f"{name}.json").write_text(
+                json.dumps({"profile": {**HEAD, "sister": sister}, "syminfo": facts}))
+
+    weekdays = [count for count in range(28) if count % 7 < 5]
+    usual, early_and_late = bars(*weekdays), bars(*weekdays, hours=range(-2, 9))
+    take_extended = ("the market profile one-day is for the regular hours alone. If your data have early or late bars, "
+                     "take one-day-extended.")
+    take_regular = ("the market profile one-day-extended is for data with early and late bars. If yours have the "
+                    "regular hours alone, take one-day.")
+    on_days = ("the market profile one-day-extended is for a chart of minutes or hours. The days that the run joins "
+               "from shorter bars have the early and late ones in them, too, and those that a script requests on "
+               "TradingView don't. For a chart of days or longer take one-day.")
+    for number, (profile, rows, chart_tf, facts, words, refused) in enumerate((
+            ("one-day", early_and_late, "60", {}, take_extended, 1),
+            ("one-day", usual, "60", {}, None, 0),
+            ("one-day-extended", usual, "60", {}, take_regular, 1),
+            ("one-day-extended", early_and_late, "60", {}, None, 0),
+            # A chart of days has the regular hours alone, so the first one is right there, whatever the bars are.
+            ("one-day", early_and_late, "1D", {}, None, 1),
+            ("one-day-extended", early_and_late, "1D", {}, on_days, 0),
+            # Beside hours of the user's own neither is named.
+            ("one-day", early_and_late, "60", {"session": "0900-1500"}, None, 1))):
+        own.write_text(json.dumps(facts))
+        for program, options in starts(runner, live_program, library, work, rows, "60", f"ledger-{number}", chart_tf):
+            live_run = program == live_program
+            result, _ = run([*started(places[program], options), "--market-profile", profile, "--syminfo", own],
+                            code=refused if live_run else 0)
+            said = [line.split("warning: ", 1)[1] for line in result.stderr.splitlines()
+                    if "warning: the market profile " in line]
+            assert said == [words] * (words is not None), (number, program.name, words, result.stderr)
+            if not live_run:
+                assert json.loads(result.stdout)["diagnostics"].get("notes", []) == said, (number, program.name, said)
 
 
 def shipped(runner, live_program, library, work):
@@ -427,6 +475,6 @@ def shipped(runner, live_program, library, work):
 
 if __name__ == "__main__":
     case, *arguments = sys.argv[1:]
-    cases = {one.__name__: one for one in (history, together, live, names, plan, shipped)}
+    cases = {one.__name__: one for one in (history, together, live, names, plan, sisters, shipped)}
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         cases[case](*map(Path, arguments), Path(directory))

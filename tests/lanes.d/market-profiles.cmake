@@ -17,6 +17,9 @@ if(PINEFORGE_BUILD_SOURCE_LAYER AND PINEFORGE_BUILD_BATCH_RUNNER AND PINEFORGE_B
     add_test(NAME test_market_profiles_shipped
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_market_profiles.py shipped
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:symbol_facts_strategy>)
+    add_test(NAME test_market_profiles_sisters
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_market_profiles.py sisters
+            $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:symbol_facts_strategy>)
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux") # the programs count their memory there alone
         add_test(NAME test_market_profiles_plan
             COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_market_profiles.py plan
