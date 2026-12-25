@@ -17239,6 +17239,13 @@ bool NativeExecutionConsumer::stream_push_bar(NativeStrategyHost& engine, const 
                             RunFailureCode::stream_input_rejected);
             return false;
         }
+        if (last_accepted_input_ && input_tf_.is_fixed() && row.timestamp == last_accepted_input_->open_ms) {
+            const auto text = native_calendar::second_bar_text(
+                "native confirmed bar timestamp is out of order or off the input grid", calendar_, engine.syminfo_,
+                row.timestamp, calendar_memo_);
+            present_refusal(engine, text.c_str(), RunFailureCode::stream_input_rejected);
+            return false;
+        }
         if (!check_abort_or_projection(engine, NativeFailureOperation::Input)) return false;
         {
             // One public input is one pump (V19-C): compared at its two ends.

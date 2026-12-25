@@ -383,6 +383,10 @@ def minute_refusals(root, runner, library):
         assert result.returncode == 0, (name, result.stderr)
         with sqlite3.connect(ledger) as database:
             assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == len(live), name
+    # The feed's own print can come behind one that was handed in.
+    ledger, result = run("second-print", True, minutes, [closed, {**closed, "v": 0}], "--syminfo", "closing_prints=1")
+    require_refusal(result, f"pineforge-live: {cadence}a bar with this time has come already, 2025-03-07 09:50 "
+                            "(America/New_York). Send one bar at a close, your own or the feed's")
     print("one-minute chart: closed minutes and gaps refused in warmup, feed and ledger PASS", flush=True)
 
 

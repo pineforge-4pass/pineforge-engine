@@ -964,6 +964,9 @@ std::string gap_text(const char* words, const SessionCalendar& calendar, const T
 // bar and says how a run can hold it.
 std::string gap_text(const char* words, const char* outside, const SessionCalendar& calendar, const Timeframe& tf,
                      std::optional<int64_t> missing, int64_t came, SessionDayMemo& memo, bool live = true);
+// The refusal of a second bar with the time `ms`. At a close a feed's own print can meet one that was handed in.
+std::string second_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
+                            SessionDayMemo& memo);
 
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

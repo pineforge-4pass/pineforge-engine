@@ -5662,5 +5662,13 @@ std::string gap_text(const char* words, const char* outside, const SessionCalend
         "that hold this bar, or add the date with its hours to its session_corrections. If not, leave the bar out.";
 }
 
+std::string second_bar_text(const char* words, const SessionCalendar& calendar, const SymInfo& symbol, int64_t ms,
+                            SessionDayMemo& memo) {
+    std::tm local{};
+    decompose_ms_local(ms, calendar.timezone(), local);
+    return std::string(words) + ": a bar with this time has come already, " + clock_text(calendar, local)
+        + (trading_ends_at(calendar, symbol, ms, memo) ? ". Send one bar at a close, your own or the feed's" : "");
+}
+
 }  // inline namespace native_calendar_v2
 }  // namespace pineforge::native_calendar

@@ -1589,8 +1589,12 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         const bool print = !follows && b.timestamp >= cursor.quiet_until &&
             pineforge::native_calendar::closing_print_follows(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
-        if (!follows && (handed || !print || !c.closing_prints)) {
+        const bool second = b.timestamp == cursor.bar_timestamp && !in_none;
+        if (second || (!follows && (handed || !print || !c.closing_prints))) {
             std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
+            if (second)
+                throw InputGap(pineforge::native_calendar::second_bar_text(
+                    words.c_str(), *c.input_calendar, c.input_symbol, b.timestamp, c.input_calendar_memo));
             const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
                 *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
             if (!missing) {  // It came before the next bar is due.
