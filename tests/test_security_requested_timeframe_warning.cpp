@@ -655,12 +655,14 @@ void session_days_live() {
 
 // expectation corrected: args had only the session; now the run also says what to do, in `hint`
 // (docs/pages/report-schema.md). Corrected once more: it names the way for a single date, because the owner of one
-// longer date must not call the whole chart an extended one (the same page).
+// longer date must not call the whole chart an extended one (the same page). And a third time: it names the way for
+// odd bars, because a chart that is told as a regular one now stays one (docs/pages/live-surface.md).
 std::string outside_hours_warning(const std::string& hours) {
     return R"([{"args":{"hint":"some of the chart's bars open outside these hours. If every day has a bar at the )"
            R"(close and none at the opening, the file stamps each bar at its end: stamp it at its opening. A single )"
            R"(date with other hours goes into session_corrections. For early and late bars give session the hours )"
-           R"(that they cover and set session_kind to extended",)"
+           R"(that they cover and set session_kind to extended. If the chart has the regular hours and these are odd )"
+           R"(bars, set session_kind to regular",)"
            R"("session":")" + hours + R"("},"code":"bars_outside_named_hours"}])";
 }
 const std::string outside_warning = outside_hours_warning("0930-1600");

@@ -2768,6 +2768,8 @@ private:
     // Warns once of dates on which the chart can have shown another symbol from after its own market had closed, since
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;
+    // Whether nobody told the kind of the chart, regular or extended, and no bar beside its hours has told it so far.
+    bool bars_tell_kind() const;
     const SessionFlags& chart_session_flags() const;
     // The number of the day that the three daily limits count for this bar: one more where the bar has
     // session.isfirstbar, or begins a session on a date that the hours leave out. Ask once a bar.
@@ -3238,11 +3240,10 @@ protected:
         compat::pine::IntradayCap::DayCursor none_first;
         std::optional<native_calendar::Timeframe> frame;
         std::optional<CalendarPeriod> period;
-        // The bars of this run have shown early and late trading.
-        bool extended = false;
+        // Whether the bars of a chart whose kind nobody told show early and late trading. The first bar beside the
+        // hours asks the history, in a live run the warmup, and that answer stays (bars_tell_kind).
+        std::optional<bool> extended;
         bool warned_outside_hours = false;
-        // Until then: where the last bars ahead of the hours of a date, or behind them, begin.
-        std::optional<std::int64_t> beside_from;
         // The script picked a timeframe while it ran that hears of the date below
         // (hears_of_unnamed_day).
         bool picked_days = false;

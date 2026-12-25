@@ -122,6 +122,9 @@ a day then begins with the first early bar. A requested day, week or month and
 `session.ispostmarket`, `session.isfirstbar_regular` and
 `session.islastbar_regular`. Without them every bar counts as a regular one.
 Setting `extended_hours` alone does not do this.
+If the chart has the regular hours and these are odd bars of the file, set `session_kind`
+to `regular`: then they never make it a chart with late trading, where
+`session.islastbar` waits for the last late bar.
 A chart of days, weeks or months that is joined from shorter bars leaves out the bars
 outside the session. The warning then also has `args.bars`, how many of them there were,
 and `args.hint`. With `session_kind` `extended` the chart holds every bar, and so it does

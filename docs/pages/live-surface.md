@@ -96,16 +96,17 @@ configuration**, not one-shot: it stays in effect until a caller passes
    A requested day ends on schedule, too, as recorded on TradingView: one that stops trading
    ahead of the end of its hours has neither flag, unless a list gives that end.
 
-   A chart has early and late bars when the host sets its `session_kind` to `extended`. Otherwise its
-   bars can show them where the hours of such trading are known; then it stays such a chart. For a
-   share in New York, hours of `0930-1600` in `America/New_York`, any bar from 04:00 to 20:00 shows
-   them. Where the host names `extended_hours`, it takes a bar that opens these, a date whose last bar
-   ends with them, bars on both sides of the hours on one date, or bars that stand further from the
-   hours than they reach themselves, such as a single one at 07:00 with nothing up to 08:00. A print
-   at the close shows nothing. Any other bar beside the hours only makes its date longer. Where nobody
-   names the hours of such trading each one does, since a single odd bar looks no different. Over
-   history that date ends with its last bar. So does a date that the trading calendar opens earlier or
-   ends later than the hours.
+   A chart has early and late bars when the host sets its `session_kind` to `extended`, and none when
+   it sets `regular`, whatever bars the file holds. Where nobody sets it, the bars can show it if the
+   hours of such trading are known: for a share in New York, hours of `0930-1600` in
+   `America/New_York`, they last from 04:00 to 20:00, and for any other symbol the host names
+   `extended_hours`. At the first bar beside the regular hours the run looks through its history. If at
+   least one date in twenty has such a bar, the chart is one with early and late bars from there on.
+   A live run looks through its warmup, and that answer stays. A history of fewer than twenty dates
+   can't tell an odd bar from such trading, so set `session_kind` there. A print at the close shows nothing. Any
+   other bar beside the hours only makes its date longer. Where nobody names the hours of such trading
+   each one does, since a single odd bar looks no different. Over history that date ends with its last
+   bar. So does a date that the trading calendar opens earlier or ends later than the hours.
    In a live run nothing marks the last bar of such a date, or of an evening alone on a day
    off: `session.islastbar` stays false there, and the dates behind it have their flags. List
    the day off in `session_holidays`: without it the run stops at the missing hours.
