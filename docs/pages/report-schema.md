@@ -563,7 +563,9 @@ day: with lookahead a request shows that day's price on them. That is right wher
 a holiday's session for the next trading day, as futures markets do. Leave the date on the list
 there. If it counts the date as a trading day of its own, take it off the list: then its own daily
 bars, each a whole trading day, have one for the date. The wrong choice can make requests show prices
-too early. A date with hours of its own in `session_corrections` doesn't give it, nor does a
+too early. If one still comes too early with the date off the list, hand in whole trading days
+stamped at their openings.
+A date with hours of its own in `session_corrections` doesn't give it, nor does a
 session that ends early or lacks a bar, as on many holidays, nor a run with the list of all trading
 days. On daily bars it appears when such a date has a bar of its own and a week or a month ends with
 it, if the script looks ahead into weeks or months, or makes requests while it runs. That bar counts

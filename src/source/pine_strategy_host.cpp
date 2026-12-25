@@ -4122,7 +4122,9 @@ void warn_of_traded_days_off(const BacktestEngine& host, const SymInfo& symbol,
     if (!found.first) return;
     std::string args = "{\"days\":" + std::to_string(found.first) + ",\"first_day\":\"" + date_text(found.second)
         + "\",\"hint\":\"session_holidays names this date as a day off, but the file has " + what
-        + " If the exchange counts that date as a trading day of its own, take it off session_holidays.\""
+        + " If the exchange counts that date as a trading day of its own, take it off session_holidays. If it counts"
+          " that trading for the next trading date, leave the date there: the exchange's own daily bars, each a whole"
+          " trading day, have none for it then.\""
           ",\"session\":";
     internal::canonical_json::append_json_string(args, symbol.session);
     NativeExecutionConsumer::bound(host).record_live_run_warning(-1, "whole_session_on_day_off", args + '}');

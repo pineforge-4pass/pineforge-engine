@@ -801,7 +801,8 @@ off the list if the exchange counts it as a trading day of its own. If it counts
 next date, as futures markets do with a holiday's short session, leave the date on the list. The
 exchange's own daily bars, each a whole trading day, show which it is: they have one for the date in
 the first case alone. Days that a midnight cuts have one in both. The wrong choice can make a request
-show a price too early, mostly without a warning. On a chart of days whose bars
+show a price too early, mostly without a warning. If one still comes too early with the date off the
+list, hand in whole trading days stamped at their openings. On a chart of days whose bars
 and weeks are cut at the same midnight, the stamps tell it, also with lookahead. With a night apart
 from the day, the exchange counts such a Saturday for the next week, and the week before is over on
 Friday. A file can count it for the week before all the same. A chart of weeks that the run joins

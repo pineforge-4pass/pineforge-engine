@@ -265,7 +265,8 @@ chart's timeframe then, or that of the requested week or month.
 has a bar in every slot of its usual hours, or a daily bar with which a week or a month ends. The
 run counts these bars for the next trading day. Its arguments are the integer `days`, the earliest
 of these dates, `first_day` (`yyyy-mm-dd`), `hint` and `session`. If the exchange counts that date
-as a trading day of its own, don't list it.
+as a trading day of its own, don't list it. If it counts that trading for the next trading date,
+leave it on the list.
 
 `other_symbol_beside_unlisted_day` appears once per historical run, at site -1, when the script
 requests another symbol without lookahead and the chart's bars within the day, the shorter ones of
