@@ -319,6 +319,16 @@ def live(_runner, program, library, work):
     assert screen.count("pineforge-live: warning: the days off of the market profile made-up-shares end with "
                         "2030-03-29, and the last bar is of 2030-04-01.") == 1, screen
 
+    # The refusal of a bar at 08:00, ahead of these hours, says how to run a chart with early and late bars. Whoever
+    # chose a profile has told the hours of the chart (runner/README.md, "Warmup and feeds").
+    early = MONDAY + 23 * HOUR  # on Tuesday, behind the bars of Monday
+    write_csv(warmup, [*bars(0), {**bars(1)[0], "ts_open": early}, *bars(1)])
+    hours = ("--symbol", "MADEUP:ONE", "--timezone", "Etc/GMT+5", "--session", "0900-1500")
+    for options, advised in ((hours, True), (profile, False)):
+        screen, _ = play("early", *options, code=1)
+        assert f"The market is closed at timestamp {early}" in screen, screen
+        assert ("If the chart has early and late bars, give the run its whole day" in screen) == advised, screen
+
     for options, words in (
             (("--market-profile", "nowhere", "--symbol", "MADEUP:ONE"),
              '--market-profile: there is no market profile "nowhere"; there are made-up-futures, made-up-shares, '

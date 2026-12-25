@@ -325,9 +325,13 @@ def minute_refusals(root, runner, library):
     # expectation corrected: the text as before -> with this behind it, because that minute begins at the
     # close itself, where a closing print stands, and such a refusal names the setting (the same place).
     # The setting has a word for each kind of such a feed (runner/README.md, the same place).
+    # expectation corrected: with how to run a chart with early and late bars behind it, because the bar at the
+    # close can be the first late one just as well (the same place).
     setting = (". If the feed sends closing prints, set --syminfo closing_prints=1 for one at the last close of each "
                "trading day, closing_prints=all if it sends one in front of each break inside that day as well, such "
-               "as noon or the end of a night")
+               "as noon or the end of a night. If the chart has early and late bars, give the run its whole day: "
+               "all of its hours in --session, the regular ones in --syminfo regular_hours, and --syminfo "
+               "session_kind=extended. For a share in New York --market-profile us-shares-extended has them")
     warmup, feed = root / "minute.csv", root / "minute.jsonl"
 
     def run(name, session, warm, live, *options):

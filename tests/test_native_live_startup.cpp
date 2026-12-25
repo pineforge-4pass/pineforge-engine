@@ -346,9 +346,9 @@ void warmup_refusal_reasons() {
     const auto at = [friday](int hour, int minute) {
         return friday + (hour * 60 + minute) * 60000;
     };
-    const auto reason = [&](std::int64_t first, std::int64_t next) -> std::string {
+    const auto reason = [&](std::int64_t first, std::int64_t next, bool advises = false) -> std::string {
         try {
-            require_native_warmup(n, {bar(first), bar(next)});
+            require_native_warmup(n, {bar(first), bar(next)}, advises);
             return {};
         } catch (const std::runtime_error& e) {
             return e.what();
@@ -378,6 +378,16 @@ void warmup_refusal_reasons() {
     CHECK(reason(at(15, 0), at(15, 30)) == gap("2025-03-07 15:15", ""));
     const auto saturday = at(9, 30) + kDayMs;
     CHECK(reason(at(15, 45), saturday) == closed(saturday));
+    // Such a refusal can also say how to run a chart that has early and late bars (runner/README.md, "Warmup and
+    // feeds"). The bar at the close can be the first late one. That of a Saturday is neither.
+    const std::string whole_day = ". If the chart has early and late bars, give the run its whole day: all of its "
+                                  "hours in --session, the regular ones in --syminfo regular_hours, and --syminfo "
+                                  "session_kind=extended. For a share in New York --market-profile "
+                                  "us-shares-extended has them";
+    CHECK(reason(at(15, 45) - kDayMs, at(8, 0), true) == closed(at(8, 0)) + whole_day);
+    CHECK(reason(at(15, 0), at(18, 0), true) == closed(at(18, 0)) + whole_day);
+    CHECK(reason(at(15, 45), at(16, 0), true) == closed(at(16, 0)) + print + whole_day);
+    CHECK(reason(at(15, 45), saturday, true) == closed(saturday));
 
     // A correction excuses missing bars but does not reject a consecutive bar.
     n.session_corrections.emplace_back(20250307, "0930-1300");

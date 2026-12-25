@@ -8,6 +8,7 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/market_driver.hpp>
 #include <pineforge/native_calendar.hpp>
+#include <pineforge/session_time.hpp>
 #include "../src/native_calendar_memo.hpp"
 
 #include <algorithm>
@@ -587,7 +588,15 @@ std::string closing_prints_advice(bool in_native_config) {
            " if it sends one in front of each break inside that day as well, such as noon or the end of a night";
 }
 
-void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars) {
+std::string early_and_late_advice(const std::string& session, const std::string& timezone, std::int64_t timestamp) {
+    if (!session_in_premarket(session, timezone, timestamp) && !session_in_postmarket(session, timezone, timestamp))
+        return {};
+    return ". If the chart has early and late bars, give the run its whole day: all of its hours in --session, the"
+           " regular ones in --syminfo regular_hours, and --syminfo session_kind=extended. For a share in New York"
+           " --market-profile us-shares-extended has them";
+}
+
+void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars, bool advises) {
     if (bars.empty())
         throw std::runtime_error("warmup requires at least one bar");
     if (bars.size() > static_cast<std::size_t>(INT_MAX))
@@ -659,6 +668,7 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
                             ". A ledger begun with such a bar cannot go on: begin a new one";
         if (!prints && trades(timestamp - 1))  // the close itself
             words += closing_prints_advice(spec.present);
+        if (advises) words += early_and_late_advice(spec.session, spec.timezone, timestamp);
         throw std::runtime_error(words);
     }
     case pineforge::NativeInputPreflightError::OverlappingSlot:

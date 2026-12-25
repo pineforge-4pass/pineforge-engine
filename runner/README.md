@@ -1160,6 +1160,12 @@ in a backtest. With 2.0.2 leave them out, and don't set `closing_prints`, if a b
 trading day cuts a bar of your chart short, and on hours round the clock such as `1700-1700`.
 What is left stands in [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
 
+A chart with early and late bars gets its whole day in `--session`, such as `0400-2000`, beside
+`--syminfo regular_hours=0930-1600` and `--syminfo session_kind=extended`. For a share in New York
+`--market-profile us-shares-extended` says all of that. With the regular hours alone in `--session`
+a warmup with such bars is refused, and so is such a bar in the feed. If you chose no market
+profile, the refusal says what to do.
+
 Chart warmup timestamps are Unix milliseconds, negative before 1970, aligned
 and contiguous at the input clock on the configured session calendar.
 As over history, a price is any finite number, zero and below included, and a

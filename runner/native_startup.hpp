@@ -74,7 +74,12 @@ WarmupFile read_warmup(const std::string& path, std::size_t limit,
 std::vector<pf_bar_t> history(const std::string& csv);
 // What a refusal of a bar at a close says behind its own words: the setting for a feed that sends such prints.
 std::string closing_prints_advice(bool in_native_config);
-void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars);
+// Behind the refusal of a bar ahead of the hours of its date or behind them: how to run a chart that has such bars.
+// Nothing for any other bar.
+std::string early_and_late_advice(const std::string& session, const std::string& timezone, std::int64_t timestamp);
+// With `advises` the refusal has that advice. Whoever chose a market profile has told the hours of the chart, and a
+// native configuration has no such options.
+void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars, bool advises = false);
 
 Json timezone_rule_identity(std::string_view timezone, bool required);
 

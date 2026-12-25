@@ -1605,6 +1605,8 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                     ? ": " + at + " does not follow " + std::to_string(cursor.bar_timestamp)
                     : ": the market is closed at " + at;
                 if (print && !c.closing_prints) words += closing_prints_advice(c.native.present);
+                if (!c.native.present && c.market_profile.empty())
+                    words += early_and_late_advice(c.session, c.timezone, b.timestamp);
             }
             throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
         }
@@ -2170,7 +2172,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     clock.session_holidays = c.input_symbol.session_holidays;
     if (c.closing_prints) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
     if (c.prints_at_breaks) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
-    require_native_warmup(clock, warmup);
+    require_native_warmup(clock, warmup, !c.native.present && c.market_profile.empty());
     std::string deployment = run_identity(c, artifacts, warmup.back().timestamp);
     if (c.native.present && c.native_limit_fill_penetration_ticks > 0)
         deployment = sha256_hex(deployment + ":limit-fill-penetration-ticks-v1:" +
