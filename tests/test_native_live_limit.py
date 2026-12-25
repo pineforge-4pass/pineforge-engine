@@ -350,8 +350,9 @@ def nameless(pid):
 def from_a_pipe(base, work):
     """A history that comes through a pipe gives the plan, the lines and the rows of its file, with a limit
     as without one, and one that breaks off in the middle of a row ends both alike. It lies in a file beside
-    the ledger, and that is gone when the first new input comes, for a run can go on for months. A ledger in
-    memory has no room for it, and there the pipe is refused."""
+    the ledger, and that is gone when the first new input comes, for a run can go on for months. A pipe with
+    something else in it is refused at its first line, for it may have no end. A ledger in memory has no room
+    for the file, and there the pipe is refused."""
     bars, inputs = 5_000, inputs_after(5_000, 40)
     file = history(work / "history.csv", bars)
 
@@ -381,6 +382,24 @@ def from_a_pipe(base, work):
         sizes = nameless(run.child.pid)
     assert sizes, "NOT COMPARED: the test sees no file without a name"
     assert file.stat().st_size not in sizes, sizes
+
+    # This one ends after 64 MiB, so that a run that reads on ends too.
+    other, taken = work / "other.pipe", []
+    os.mkfifo(other)
+
+    def write():
+        with contextlib.suppress(BrokenPipeError), other.open("wb", buffering=0) as pipe:
+            for _ in range(64):
+                taken.append(pipe.write(b"y\n" * (MIB // 2)))
+
+    for options in ((), (LIMIT, "auto")):
+        taken.clear()
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        code, _, errors, _ = finished(line("other", other, *options), work, [])
+        writer.join(60)
+        assert code == 1 and "warmup CSV header must be timestamp,open,high,low,close,volume" in errors, errors
+        assert sum(taken) < 8 * MIB, f"{options}: {sum(taken)} bytes were read behind a line that is refused"
 
     unread = work / "unread.pipe"
     os.mkfifo(unread)

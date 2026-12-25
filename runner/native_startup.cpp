@@ -430,6 +430,14 @@ std::string file_sha256(const std::string& path, std::size_t limit) {
     return digest.hex();
 }
 
+std::size_t warmup_columns(std::string_view header) {
+    if (!header.empty() && header.back() == '\r')
+        header.remove_suffix(1);
+    if (header != "timestamp,open,high,low,close,volume" && header != "timestamp,open,high,low,close")
+        throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
+    return 1 + static_cast<std::size_t>(std::count(header.begin(), header.end(), ','));
+}
+
 namespace {
 
 // A market that publishes no volume: no such column, an empty cell or NaN.
@@ -445,14 +453,12 @@ class WarmupRows {
     std::vector<pf_bar_t> bars_;
 
     void row(std::string_view text) {
-        if (!text.empty() && text.back() == '\r')
-            text.remove_suffix(1);
         if (!columns_) {
-            if (text != "timestamp,open,high,low,close,volume" && text != "timestamp,open,high,low,close")
-                throw std::runtime_error("warmup CSV header must be timestamp,open,high,low,close,volume");
-            columns_ = 1 + static_cast<std::size_t>(std::count(text.begin(), text.end(), ','));
+            columns_ = warmup_columns(text);
             return;
         }
+        if (!text.empty() && text.back() == '\r')
+            text.remove_suffix(1);
         if (text.empty())
             throw std::runtime_error("blank warmup row");
         std::array<std::string_view, 6> cells;
@@ -544,22 +550,27 @@ WarmupFile read_warmup(const std::string& path, std::size_t limit,
         rows.reserve(*counted);
     else if (std::filesystem::is_regular_file(path, none))
         rows.reserve(most_rows(path, limit));
+    // A refused row ends the reading: nobody needs the digest then, and a pipe may have no end.
+    struct Refused {};
     const auto keep_refusal = [&](const auto& step) {
-        if (file.refused)
-            return;
         try {
             step();
         } catch (...) {
             file.refused = std::current_exception();
+            throw Refused{};
         }
     };
     Sha256 digest;
-    read_pieces(path, limit, [&](std::string_view piece) {
-        digest.update(piece);
-        keep_refusal([&] { rows.add(piece); });
-    });
-    keep_refusal([&] { file.bars = rows.finish(); });
-    file.sha256 = digest.hex();
+    try {
+        read_pieces(path, limit, [&](std::string_view piece) {
+            digest.update(piece);
+            keep_refusal([&] { rows.add(piece); });
+        });
+        keep_refusal([&] { file.bars = rows.finish(); });
+        file.sha256 = digest.hex();
+    } catch (const Refused&) {
+        // file.refused says why.
+    }
     return file;
 }
 

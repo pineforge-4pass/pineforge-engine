@@ -23,6 +23,7 @@
 #include <sys/resource.h>
 #include <system_error>
 #include <unistd.h>
+#include <utility>
 
 namespace pineforge::live {
 namespace {
@@ -95,7 +96,11 @@ LiveMemory::LiveMemory(const LiveRun& run, std::optional<std::uint64_t> limit,
     std::error_code error;
     const auto status = std::filesystem::status(run.history, error);
     if (!error && std::filesystem::is_fifo(status) && !run.folder.empty() && pipe_.open_in(run.folder)) {
+        bool begun = false;
         read_pieces(run.history, run.history_limit, [&](std::string_view piece) {
+            // What is no history at all may have no end, and it would fill the disk.
+            if (!std::exchange(begun, true) && !piece.empty())
+                (void)warmup_columns(piece.substr(0, piece.find('\n')));
             if (const int failed = pipe_.write(piece))
                 throw std::runtime_error("the history from " + run.history + " can't be kept in a file in " +
                                          run.folder + ": " + std::strerror(failed));

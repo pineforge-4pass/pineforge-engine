@@ -58,8 +58,11 @@ void read_pieces(const std::string& path, std::size_t limit,
                  const std::function<void(std::string_view)>& use);
 std::string file_sha256(const std::string& path, std::size_t limit);
 
+// The number of columns that the first line of a warmup names. Throws where it is no such line.
+std::size_t warmup_columns(std::string_view header);
 // A warmup file whose text is not kept. What is wrong with its rows waits in
 // `refused`: the runner loads the strategy first, and that can be refused too.
+// The file is not read behind such a row, so it has no sha256 then.
 struct WarmupFile {
     std::vector<pf_bar_t> bars;
     std::string sha256;
