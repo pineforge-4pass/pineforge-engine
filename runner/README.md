@@ -1105,12 +1105,14 @@ refused in the warmup and in the feed, and the refusal names its timestamp.
 One such bar can be right: some feeds send a closing print, one more bar stamped
 at the close itself. Say so with `--syminfo closing_prints=1`, and the runner takes
 it in the warmup and in the feed, as a bar of its own on the chart. Without it the
-refusal of a bar at that time names the setting. Leave a print in front of a break inside
-the trading day, such as noon or the end of a night, out of the feed: requests don't wait
-for it, and the first one is named on the screen. With engine 2.0.0, which is in the images
-2.0.0 and 2.0.1, leave these prints out of the feed: a strategy that requests larger
-timeframes can trade differently with them than in a backtest
-([Backtest vs live](../docs/pages/streaming.md#backtest_vs_live)).
+refusal of a bar at that time names the setting. With `--mode ticks` no refusal comes for
+trades stamped at the close: the run takes them, and the warning `live_input_at_a_close`
+names the first one. Leave a print in front of a break inside the trading day, such as noon
+or the end of a night, out of the feed: requests don't wait for it, and the first one is
+named on the screen. Engine 2.0.0, which is in the images 2.0.0 and 2.0.1, needs a feed
+without any of these prints: a strategy that requests larger timeframes can trade
+differently with them there than in a backtest. What is left from 2.0.2 on stands in
+[Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
 Chart warmup timestamps are Unix milliseconds, negative before 1970, aligned
 and contiguous at the input clock on the configured session calendar.
 As over history, a price is any finite number, zero and below included, and a
