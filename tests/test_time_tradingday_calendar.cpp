@@ -7,7 +7,7 @@
 // it is the free function pine_time_tradingday() of the symbol's session and
 // timezone, unchanged.
 //
-// Evidence: tests/fixtures/time_tradingday_tv/tv_trades.csv, TradingView's
+// Evidence: a list of trades on TradingView's
 // TAIFEX 15-minute bars (Asia/Taipei, UTC+8; day session 08:45-13:45, night
 // session 15:00-05:00). Each entry's Signal is
 // "R|<chart bar open>|<1440 open>|<1440 close>|<D open>|<time_tradingday>|<n>",

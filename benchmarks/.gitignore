@@ -22,4 +22,6 @@ strategies/*/pynecore_stats.csv
 strategies/*/strategy_pyne.py.bak
 strategies/*/strategy_pyne.toml
 
-# Compare.py output is checked in to results/
+# compare.py's reports on trades stay with whoever makes them
+results/summary*.md
+results/trade_comparison*.md

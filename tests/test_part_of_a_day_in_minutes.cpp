@@ -18,11 +18,11 @@
 // `bars_back` and `timeframe_bars_back` step from part to part, and time("D") from day to day, also
 // on a chart of 1440 minutes.
 //
-// Recorded on TradingView: tests/fixtures/time_tradingday_tv/tv_trades.csv has 50 requested bars
-// of 1440 minutes, from 21 September to 30 October 2026, with the opening and the close of each
-// and the opening of its day. The night opens at 15:00 and closes at 05:00, also in front of days
-// off. The day part opens at 08:45 and closes at 13:46. Recorded, too, on each of 988 bars of 15
-// minutes, from 5 to 23 October 2026: "1440" one and two bars back, the next one, and the one that
+// The rows are as on TradingView. There each requested bar of 1440 minutes has such an opening
+// and such a close, and its day opens with the night.
+// The night opens at 15:00 and closes at 05:00, also in front of days
+// off. The day part opens at 08:45 and closes at 13:46. So it is on each bar of a chart of 15
+// minutes, too: "1440" one and two bars back, the next one, and the one that
 // holds the chart bar 60 bars back. With hours of 0845-1345E0845-1346 the day closes at 13:45 there,
 // and the last bar of 15 minutes and that of 1440 minutes both close at 13:46.
 //

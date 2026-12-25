@@ -155,7 +155,7 @@ Columns: **Feature** (adapter mechanism, cited) · **Native today** (`yes` / `pa
 
 | ID | Feature (adapter mechanism) | Native today | Class | Lane | Sources | Notes |
 |---|---|---|---|---|---|---|
-| RP1 | Per-lot MFE / MAE, kernel-sampled or host-owned | **yes** — sampler `apply_excursion` native_execution_consumer.cpp:6857, closing-row fold `max_runup` engine_orders.cpp:192-193; `owns_lot_excursions` native_host.hpp:939 | K+A | — | F:H1 O:I1 O:I2 S:X1 | **Disagree:** S partial + its P8 excursion-mode enum (single-source, not adopted, Appendix A.9). The Pine host now opts into `owns_lot_excursions` pine_strategy_host.hpp:533. The link copies the account's open extremes in `update_open_excursions` src/source/order_link.cpp:518-541. In `tests/test_e19_excursion_tape.cpp`, the earlier host model followed `ab9714be`. Where the two models differed, the kernel sampler gave the expected values. The host masked too much of the entry bar, included later prices after an exit at the open and missed a `calc_on_order_fills` scratch of 0 / 0. Both models missed the open before a stop fill on the same bar. The kernel now samples that print. On the corpus the two models differ on 341 of 431 390 trades, and of the 326 of those a TradingView export identifies, the kernel's number is TradingView's on 315 and the host's on none. The lowering moved the cells of 335 trades in 19 corpus probes: 324 now equal TradingView's, 11 moved closer, none farther; the all-in residual's own entry-bar call is the tape of a private fixture set. |
+| RP1 | Per-lot MFE / MAE, kernel-sampled or host-owned | **yes** — sampler `apply_excursion` native_execution_consumer.cpp:6857, closing-row fold `max_runup` engine_orders.cpp:192-193; `owns_lot_excursions` native_host.hpp:939 | K+A | — | F:H1 O:I1 O:I2 S:X1 | **Disagree:** S partial + its P8 excursion-mode enum (single-source, not adopted, Appendix A.9). The Pine host now opts into `owns_lot_excursions` pine_strategy_host.hpp:533. The link copies the account's open extremes in `update_open_excursions` src/source/order_link.cpp:518-541. In `tests/test_e19_excursion_tape.cpp`, the earlier host model followed `ab9714be`. Where the two models differed, the kernel sampler gave the expected values. The host masked too much of the entry bar, included later prices after an exit at the open and missed a `calc_on_order_fills` scratch of 0 / 0. Both models missed the open before a stop fill on the same bar. The kernel now samples that print. On the corpus the two models differ on few trades. Where a TradingView export tells which one is right, it is nearly always the kernel's number and never the host's. The lowering moved the cells of trades in 19 corpus probes: most now equal TradingView's, the others moved closer, none farther; the all-in residual's own entry-bar call is the tape of a private fixture set. |
 | RP2 | Closed-trade list, trade statistics, report struct | **yes** — `fill_report` engine_report.cpp:625, `get_trade` engine.hpp:1648, `compute_trade_stats` engine_metrics.cpp:688 | K | — | F:H2 O:I3 S:X2 | — |
 | RP3 | Equity curve | **no** — `update_equity_extremes` engine.hpp:1201 / `record_equity_point` native_host.hpp:1805 are protected and were called only by the adapter **Closed:** `NativeReportPolicy::KernelRecorded` native_run_spec.hpp:75 has the consumer fold the extremes and append one point per script calculation, labelled with the script interval's open; `KernelRecordedAtHostMarks` records the same series at the host's own marks (`tests/test_native_report_truth.cpp`). Position peaks follow fills under every policy. | K | L2 | F:H3 O:I4 S:X2 | S's "partial" folds RP2 in |
 | RP4 | Equity metrics (drawdown, run-up, Sharpe / Sortino, CAGR, time in market) | **Closed:** with a recorded curve the drawdown / run-up walk is finite and `compute_equity_stats` computes every equity metric over a real series. A converted script's run-up and drawdown come from the execution path even without a curve. `report_open_position_at_end` adds the still-open position as a mark-to-market row (`tests/test_native_report_truth.cpp`). | K | L2 | F:H3 O:I5 | Curve metrics require a series. |
@@ -614,11 +614,11 @@ while the one-shot's activation was quantized, and no tape pinned the
 difference. TradingView's own tapes do (private fixture set `offset_trail_arm`,
 TradingView exports, the full range covered): on NYSE:US_EQ_B 15m with
 `trail_offset` 1, synthetic lows 25.041 / 26.041 / 27.041 and highs 25.049 / 26.049 /
-27.049 reach, only once quantized, the activations at those ticks, and 6
-of 6 trades exit on that bar at activation -/+ 1 tick; the one-shot twins
+27.049 reach, only once quantized, the activations at those ticks, and every
+trade exits on that bar at activation -/+ 1 tick; the one-shot twins
 exit on the same bars at the activation. On the on-grid ETH feed, levels
 0.004 / 0.006 off the fill and `trail_points` 0.4 never arm on a bar that
-touches the fill (0 of 32): the quantization is the path's, not the level's.
+touches the fill: the quantization is the path's, not the level's.
 So the arm is B2's per-kind shape again and stays adapter policy — ADR-0001's
 "Trail and tick conventions" already names the half-tick arm as the
 adapter's, and the kernel's generic rule for a trail's arm under a declared
@@ -640,15 +640,15 @@ E5's findings).** Two more `lab tv` sets
 the private test `test_trail_activation_tick_reach`) pin the rest of the rule. A
 one-shot (`trail_offset` 0) with a sub-tick `trail_price` — synthetic fill 25.00,
 level 25.004 on ETH 15m — rests at the half-tick boundary 25.005 and
-TradingView books the tick the quantized path reaches there, 25.01 (5 of
-5; the short twin books fill - 0.01, 4 of 4): the resting level rounded AWAY
+TradingView books the tick the quantized path reaches there, 25.01 (the
+short twin books fill - 0.01): the resting level rounded AWAY
 from the position. The adapter booked the stop-style snap toward it (synthetic 25.00),
 a price its own resting limit forbids, and the kernel's generic
 limit-or-better check refused it as `InvalidTerms` — correctly, so the kernel
 is untouched and the adapter books the reach tick
 (`source_one_shot_reach_tick`). And a placement close half a tick short of
-the activation whose tick IS the activation (synthetic NYSE:US_EQ_B 25.005 under 25.01, seven
-longs and a short) counts as already reached: 8 of 8 trades exit on the next
+the activation whose tick IS the activation (synthetic NYSE:US_EQ_B 25.005 under 25.01, longs
+and a short) counts as already reached: every trade exits on the next
 bar, `trail_offset` 1 and 0 alike, at activation -/+ the offset, so the best
 of a trail armed at placement starts at the activation too
 (`source_trail_reached_at`), which until the change below the kernel's own best did
@@ -686,9 +686,9 @@ stop of a trail. Only a request's stop that lies at its best price waits for a p
 the private test `test_zero_trail_sibling_stop`):** a bare kernel host given both
 legs matched the adapter bit for bit; given the `Trail` alone it rode past the
 open and filled on a later leg of the bar, half a tick to a tick and a half
-away. On two `lab tv` tapes (NYSE:US_EQ_B 15m, sixteen trades of that shape)
-TradingView books the touch at the open 16 of 16: the adapter's bar and price
-16 of 16, the `Trail` alone 0 of 16.
+away. On two `lab tv` tapes (NYSE:US_EQ_B 15m) TradingView books the touch at
+the open in every trade of that shape: always the adapter's bar and price, never
+those of the `Trail` alone.
 
 **Anchored relative legs: measured (the margin and cancellation comparison recorded it, the kernel/adapter differential study
 measured it against the reference outputs, and it was fixed).** A trailing `strategy.exit` issued while
@@ -697,18 +697,18 @@ the fill (`relative_leg_shapes`, M17), which names no `best_seed`: its ride
 started where the kernel arms it. Six `lab tv` tapes of that shape (NYSE:US_EQ_B 15m,
 the exit written on the entry's signal bar; the private fixture set `pending_entry_trail`,
 replayed by the private test `test_pending_entry_trail_tapes`) settle both halves. The
-arm: on 28 trades whose arming bar's raw extreme stops inside the activation's
-tick cell (16 market entries, 12 limit entries filling mid-bar), TradingView
-exits on that bar at the activation ∓ 1 tick 28 of 28 (E5's quantized arm
-holds for a pending entry). The running best: on 13 trades whose prints after
-the arm fall between the two stops a best can give, TradingView's best starts
-AT the activation 13 of 13, as E14 measured for a filled entry; the anchored
+arm: where the arming bar's raw extreme stops inside the activation's
+tick cell (market entries, and limit entries filling mid-bar), TradingView
+always exits on that bar at the activation ∓ 1 tick (E5's quantized arm
+holds for a pending entry). The running best: where the prints after
+the arm fall between the two stops a best can give, TradingView's best always
+starts AT the activation, as E14 measured for a filled entry; the anchored
 child's started at the raw arm print, and the adapter exited 1 to 24 bars later
-on all 13, because the fill point's adoption compare left `best_seed` out and
+each time, because the fill point's adoption compare left `best_seed` out and
 adopted the unseeded child where `exit()` would have submitted a seeded leg.
 A trailing offset of a tick or more is made unanchorable
 (`anchorable_relative_exit`): the fill point submits the seeded leg, and the
-row books TradingView's bar and price on all 41 trades.
+row books TradingView's bar and price on every one of these trades.
 
 **The trail stop's own ULP (closing E14's finding).** E14's private
 tape left one trade pinned as a recorded divergence: its stop, a whole number
@@ -951,9 +951,8 @@ this lane re-pins the affected v19 witnesses once.
   TradingView fills it at that close, sized as the reversal it is, and after
   the bar's own `strategy.close` of the held side when one fills there
   (the private test `test_pooc_reversing_stop_tapes`, chart and magnified; corpus
-  `order-deferred-flip-pooc-cross-bar-01`: 57 of TradingView's 792 entries
-  at its bar and price before, 734 a bar late and one trade missing; all 792
-  trades exact after). It tests a pure limit entry on the close's tick too,
+  `order-deferred-flip-pooc-cross-bar-01`: most entries came a bar late
+  before and one trade was missing; every trade is exact after). It tests a pure limit entry on the close's tick too,
   as it tests a stop, with or without `calc_on_order_fills` (the
   extreme-point fill correction, finding 3): TradingView fills a sell limit above a raw
   close that sits between ticks at that close when the close's tick is the
@@ -977,7 +976,7 @@ this lane re-pins the affected v19 witnesses once.
   however late it was accepted: the drain submits a bracket's legs one at a
   time, executing each
   (the private test `test_pooc_stop_reentry_bracket_tapes`, with a control; the gate
-  sweep's BTCUSDT probe, 820 of TradingView's 821 trades before, 821 after). Under the bar
+  sweep's BTCUSDT probe lacked one trade before and has every one after). Under the bar
   magnifier the same script's short still differs, recorded in the row: the
   drain leaves that retained limit to the flush below the body, whose book
   still holds the short, so the re-entry is never placed.
@@ -1045,7 +1044,7 @@ this lane re-pins the affected v19 witnesses once.
   **After a fill the adapter forced onto a leg's end (the placement and recalculation correction).** A
   limit or stop entry the recalculation of a fill forced onto the bar's
   second extreme places is live only from the next bar's open, executable at
-  that fill or not -- 1013 refills on the `tailc-w2r-*` tapes, none on the
+  that fill or not -- no refill on the `tailc-w2r-*` tapes comes on the
   fill's bar (`tests/test_coof_w2_refill_tapes.cpp`). After a fill forced onto
   the first extreme it fills at the second extreme's print when executable
   there and otherwise rests at its own level from that extreme, as does any
@@ -1243,7 +1242,7 @@ root was private. The flip then cost ×1.99,
 ended with one per opening. On a Linux aarch64 host (GCC 13, one pinned X925 core)
 the same three probes read ×4.18, ×4.13, ×4.97 / ×4.32, ×4.44, ×5.06 / ×2.39,
 ×2.68, ×3.02 before and ×1.99 to ×2.02 after. The price is one roster removal
-per closed opening: the 100 public slots (magnifier on) run +0.54 % more
+per closed opening: the 100 corpus slots (magnifier on) run +0.54 % more
 instructions at the median and +1.57 % at most (slots 007 and 030, the latter
 with 23,164 trades). The
 dead `PineExecutionAdapter::path_order_`,
@@ -1359,7 +1358,7 @@ first read. It was exact because both logs only grow within a run. Measured
 (process CPU, interleaved): the gated replay 0.2618 → 0.2029 s on macOS
 (7.71–9.08× → 6.58–7.19× of ab9714be, load 36–41) and 0.4054 → 0.3606 s on
 Linux aarch64 (12.87× → 11.45×); the Pine benchmark 0.84× there, the median of the
-14 shared probes and of the 100 public slots, magnifier off and on.
+14 shared probes and of the 100 corpus slots, magnifier off and on.
 
 **Revised again by the v19 live-state hash change: the capture is eager.** The v19 continuation
 folds the consumer's live state alone — no command
@@ -1386,7 +1385,7 @@ The size target be met or re-set by a measured ruling. The consolidation used th
 kernel/adapter differential study's measurements as its inputs.
 
 **X15, item by item.** "Byte-identical" means the corpus (312 probes), the
-identity battery with its hash columns, the 100 public slots and the Pine
+identity battery with its hash columns, the 100 corpus slots and the Pine
 witness all print the same bytes before and after.
 
 | item | the adapter's copy | now | evidence |
@@ -1543,11 +1542,11 @@ probe with a percent-of-equity default quantity and a cash commission, and the
 only one that moves. The harness declared no quantity grid. These measurements
 used the raw quotient; rule 18c now cuts it down to whole `1e-8` units.
 In that comparison, before → after: quantities inside
-TradingView's 0.0001 cell 0 → 355 of 366 (the other 11 lie 1e-7 to 3e-6 below
+TradingView's 0.0001 cell none → nearly all (the others lie 1e-7 to 3e-6 below
 the cell, where the harness's unfloored quantities left the equity a few cents
 under TradingView's), largest |Δ quantity| 0.00106 → 0.0000985, 90th
-percentile |Δ net profit| 0.029 → 0.0023; every one of the 366 quantities and
-net profits is closer.
+percentile |Δ net profit| 0.029 → 0.0023; every quantity and
+every net profit is closer.
 
 **Hash step.** Only runs that record the new snapshot value move:
 the pinned table that `test_adapter_quiet_bar` had then, 80 values over 24 rows, the six

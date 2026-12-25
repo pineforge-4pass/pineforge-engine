@@ -1234,10 +1234,9 @@ the [run-failure codes](pages/run-failure-codes.md) and
 
 ## Verifying the surface yourself
 
-The validation corpus under `corpus/validation/` (the
-[open corpus](https://github.com/pineforge-4pass/pineforge-corpus)
-submodule; 312 probes at the pinned corpus commit) is the engine's own proof that
-this runtime delivers the surface listed above. Run
+The validation corpus under `corpus/validation/` (312 probes at the pinned corpus commit)
+is the engine's own proof that this runtime delivers the surface listed above. It is a
+private repository of the maintainers. Whoever may read it runs
 `bash scripts/run_corpus.sh` to compile every `generated.cpp`
 against `libpineforge.a` and diff each probe's `engine_trades.csv`
 against the TradingView export shipped beside it;
@@ -1245,7 +1244,9 @@ against the TradingView export shipped beside it;
 the canonical rubric. `excellent` means that the engine's list of trades is TradingView's
 list: every trade with the same side, the same bars, the same prices and the same size,
 none missing and none extra, and each profit to half a cent
-([Grading profiles and sweep limits](#grading-profiles-and-sweep-limits)).
+([Grading profiles and sweep limits](#grading-profiles-and-sweep-limits)). A folder with a
+strategy of your own is graded by the same rule: run it on TradingView, export its list of
+trades, and put that list beside the one that PineForge writes.
 
 For a trade list from the chart service, `inputs.json` can store the served chart
 range and an explicit cut made by the reference producer.
@@ -1311,7 +1312,7 @@ each removed row on both sides.
 ### Grading profiles and sweep limits
 
 There is one rule, with a trailing stop or without. The verifier in this repository,
-[`scripts/verify_corpus.py`](../scripts/verify_corpus.py), grades the open corpus and any
+[`scripts/verify_corpus.py`](../scripts/verify_corpus.py), grades the corpus and any
 folder of your own by it, and so does the judge of the sweep behind the
 [scoreboard](../README.md#validation-scoreboard).
 
@@ -1355,7 +1356,7 @@ strategy's 90th percentile (p90), by sorting the deltas and linearly interpolati
 `(n - 1) * 0.90`. P&L deltas include rounding, quantity-normalization and exit-drift
 adjustments.
 
-A strategy of the open corpus takes the steps from the corpus's `market.json`. One that
+A strategy of the corpus takes the steps from its `market.json`. One that
 runs on other prices names all three in its `inputs.json`, as `mintick`, `point_value` and
 `qty_step`. If one is missing there, or if a strategy on the corpus's prices names another
 step than `market.json`, the check stops and names the strategy.
@@ -1370,7 +1371,7 @@ only, in nine trades out of ten: in 2.0.0 half a price step and what it is worth
 1.16.0 0.01% of the price and 1% of the profit for every market, with 0.02% for the exits of
 `production`, the profile of a strategy with a trailing stop.
 
-308 strategies of the open corpus are among the sweep's probes, too.
+308 strategies of the corpus are among the sweep's probes, too.
 
 No probe is excused from its grade. One,
 `corpus/validation/anomaly-equity-mirror-strategy-equity-01`, still carries
@@ -1383,6 +1384,6 @@ more: `scripts/check_corpus_parity.sh` fails as soon as one isn't `excellent`.
 
 The benchmark under [benchmarks/](../benchmarks/) grades PineForge, [PyneCore](https://github.com/PyneSys/pynecore)
 and vectorbt with the verifier's rubric; [PineTS](https://github.com/LuxAlgo/PineTS)
-runs indicators only. On the public 100, with both told TradingView's first bar and the market's
-smallest quantity, PineForge 2.0.0 grades 100 excellent and PyneCore 6.18.1 98
-([the tables](../benchmarks/README.md#on-equal-terms)).
+runs indicators only. In our own private tests, 100 strategies with both told TradingView's first
+bar and the market's smallest quantity, PineForge 2.0.0 grades 100 excellent and PyneCore 6.18.1
+98.

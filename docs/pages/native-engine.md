@@ -2360,7 +2360,7 @@ finds the next crossing in `next` (`src/order_machine.cpp:6259-6261`). How a
 script's trail starts, rides its best price and trades is rule 12 of
 `docs/order-machine.md`. A touch reaches a `Stop`, and a touch reaches the stop of
 a trail. That holds for a script's trail without a distance, too: TradingView books
-the touch at the open in all 16 recorded trades of that shape (the private test
+the touch at the open in every recorded trade of that shape (the private test
 `test_zero_trail_sibling_stop`). The trail of a native request rides its best price
 then: only a price beyond it trades.
 

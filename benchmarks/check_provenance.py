@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Every number in benchmarks/README.md's headline traces to a committed source.
 
-The README's "## Headline" section, up to "### Where the non-excellent rows
-come from", prints the benchmark's figures. Each claim below matches one
+The README's "## Headline" section, up to "## Reproduce", prints the
+benchmark's figures of speed. Each claim below matches one
 phrase of it and derives every number the phrase captures from its sources:
 files committed in this repository (the raw timing files under results/raw/,
 the reports under results/, uv.lock) or a file at a pinned commit. The check
@@ -44,8 +44,6 @@ from aggregate import quantile  # noqa: E402  (speed.md's own quantile)
 README = "benchmarks/README.md"
 RESULTS = "benchmarks/results"
 SPEED = f"{RESULTS}/speed.md"
-SUMMARY = f"{RESULTS}/summary-2026-09-29.md"  # the headline's refresh; summary.md is the public 100 of today
-PINNED_SUMMARY = f"{RESULTS}/summary.md"  # what the older tables' commits call theirs
 SELECTION = f"{RESULTS}/selection.json"
 RAW = f"{RESULTS}/raw"
 MANIFEST = f"{RAW}/manifest.json"
@@ -56,14 +54,12 @@ BENCH3, BENCH2, JUNE = (f"{RAW}/2026-09-22-063e4460", f"{RAW}/2026-09-22-e9ad37d
                         f"{RAW}/2026-06-11-94596bf")
 PREV_TABLE = "35db01c8"  # the commit whose README carries the 2026-09-22 table
 JUNE_TABLE = "933fe583"  # the commit whose README carries the 2026-06-11 table
-SECTION = re.compile(r"^## Headline\n(.*?)^### Where the non-excellent rows come from",
+SECTION = re.compile(r"^## Headline\n(.*?)^## Reproduce\n",
                      re.M | re.S)
 WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
          "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 NUMBER = re.compile(r"\w*\d\w*(?:[.,]\w+)*|\b(?:%s)\b" % "|".join(WORDS), re.I)
 LABEL = re.compile(r"[pPqQ]\d{1,2}|sha\d+|one", re.I)
-TALLY = ("graded", "emitted", "tv", "excellent", "strong", "moderate", "weak", "minimal",
-         "anomaly", "engine_only", "n/a")
 UNIT_MS = {"ns": 1e-6, "us": 1e-3, "ms": 1.0, "s": 1e3}
 
 
@@ -185,42 +181,6 @@ def field(pattern: str, text: str, source: str) -> str:
 # ---------------------------------------------------------------------------
 # What the sources hold
 # ---------------------------------------------------------------------------
-
-RANK = {"n/a": -1, "minimal": 0, "weak": 1, "moderate": 2, "strong": 3, "excellent": 4}
-
-
-def tallies(tree: Tree) -> dict[tuple[str, str], dict[str, int]]:
-    """summary.md's tallies: (scope, engine) -> column -> count."""
-    out = {}
-    for line in tree.text(SUMMARY).splitlines():
-        m = re.fullmatch(r"\| (corpus|closed|all) \(\d+\) \| (\w+) \| (.+) \|", line)
-        if m:
-            out[(m[1], m[2])] = dict(zip(TALLY, (int(c.replace(",", ""))
-                                                 for c in m[3].split(" | "))))
-    return out
-
-
-def labels_of(text: str) -> dict[int, dict[str, str]]:
-    """A summary.md's per-strategy cells: slot number -> engine -> cell text
-    (its tier is ``tier(cell)``). The slot number is the key: a closed slot's
-    name differs between refreshes (NNN-closed since this one)."""
-    out = {}
-    for line in text.splitlines():
-        m = re.fullmatch(r"\| (\d{3})-\S+ \| (?:corpus|closed) \| [^|]+ \| \d+ \| "
-                         r"([^|]+) \| ([^|]+) \| [^|]+ \|", line)
-        if m:
-            out[int(m[1])] = {"PineForge": m[2].strip(), "PyneCore": m[3].strip()}
-    return out
-
-
-def tier(cell: str) -> str:
-    return cell.split()[1]
-
-
-def slot_labels(tree: Tree) -> dict[int, dict[str, str]]:
-    """summary.md's per-strategy tiers: slot number -> engine -> label."""
-    return {k: {e: tier(c) for e, c in v.items()} for k, v in labels_of(tree.text(SUMMARY)).items()}
-
 
 def gbench(tree: Tree, path: str, variant: str) -> dict[str, dict]:
     """A Google Benchmark file's ``<slug>/throughput/<variant>`` entries by slug."""
@@ -352,8 +312,7 @@ def closed_half(tree, m):
     slots = [int(s["slot"][:3]) for s in tree.json(SELECTION)["slots"]
              if s["source"] == "closed" and not s.get("replaces")]
     return {"n": len(slots), "lo": min(slots), "hi": max(slots),
-            "tf": field(r'`timeframe == "(\d+)"`', tree.text(f"{RESULTS}/selection.md"),
-                        "selection.md") + "m",
+            "tf": field(r"_(\d+)\.csv$", tree.json(SELECTION)["inputs"]["benchFeed"]["path"], SELECTION) + "m",
             "evidence": tree.json(MANIFEST)["evidence"]["sha256"]}
 
 
@@ -364,46 +323,7 @@ def closed_half(tree, m):
 def replacement_slot(tree, m):
     new, lost = replacement(tree)
     return {"new": new, "new_again": new, "lost": lost, "lost_again": lost,
-            "pineforge": tallies(tree)[("all", "PineForge")]["graded"]}
-
-
-@claim(r"graded against TradingView's own export \((?P<tv>[\d,]+) trades\)")
-def tv_trades(tree, m):
-    return {"tv": tallies(tree)[("all", "PineForge")]["tv"]}
-
-
-@claim(r"^\| (?:\*\*)?(?P<scope>corpus|closed|all)(?:\*\*)? \| (?P<engine>PineForge|PyneCore|vectorbt) \| "
-       r"(?P<graded>\d+) \| (?P<emitted>[\d,]+) \| (?P<tv>[\d,]+) \| \**(?P<excellent>\d+)\** \| "
-       r"(?P<strong>\d+) \| (?P<moderate>\d+) \| (?P<weak>\d+) \| (?P<minimal>\d+) \| "
-       r"(?P<na>\d+|—) \|$")
-def tier_row(tree, m):
-    row = tallies(tree)[(m["scope"], m["engine"])]
-    if row["anomaly"] or row["engine_only"]:
-        raise Mismatch(f"summary.md counts anomaly/engine_only rows the table has no column for: {row}")
-    expected = {k: row[k] for k in TALLY[:8]}
-    expected["na"] = "—" if m["engine"] == "vectorbt" else row["n/a"]
-    return expected
-
-
-@claim(r"Counting the (?P<n>\d+) strategies \(slot `(?P<new>\d+)` in place of `(?P<lost>\d+)`\), "
-       r"PineForge grades all (?P<pf_excellent>\d+) excellent\. PyneCore grades (?P<pc_excellent>\d+) "
-       r"excellent, (?P<pc_strong>\d+) strong, (?P<pc_moderate>\d+) moderate, (?P<pc_weak>\d+) weak "
-       r"and (?P<pc_minimal>\d+) minimal\.")
-def two_hundred(tree, m):
-    new, lost = replacement(tree)
-    labels = [v for k, v in slot_labels(tree).items() if k != lost]
-
-    def count(engine: str, label: str) -> int:
-        return sum(1 for v in labels if v[engine] == label)
-    expected = {"n": len(labels), "new": new, "lost": lost,
-                "pf_excellent": count("PineForge", "excellent")}
-    for label in ("excellent", "strong", "moderate", "weak", "minimal"):
-        expected[f"pc_{label}"] = count("PyneCore", label)
-    if expected["pf_excellent"] != len(labels):
-        raise Mismatch("PineForge has tiers other than excellent, which the sentence does not list")
-    if sum(v for k, v in expected.items() if k.startswith("pc_")) != len(labels):
-        raise Mismatch("PyneCore has tiers the sentence does not list")
-    return expected
+            "pineforge": len(pineforge_ms(tree))}
 
 
 @claim(r"Every engine was timed in the same window on this host, at engine `(?P<engine>\w+)`, with the "
@@ -533,56 +453,24 @@ def sweep_loads_and_ab(tree, m):
             "n": len(slots), "ratio": Num(quantile(ratio, .5))}
 
 
-@claim(r"\*\*Against the (?P<date>[\d-]+) table\*\* \(engine `(?P<engine>\w+)`: PineForge "
-       r"(?P<pf_excellent>\d+) excellent and (?P<pf_strong>\d+) strong; PyneCore (?P<pc>[\d.]+): "
-       r"(?P<pc_excellent>\d+) excellent; (?P<x>\d+)× over PyneCore at a median (?P<bps>\d+)k bars/s "
-       r"per PineForge strategy\)")
+@claim(r"\*\*Against the (?P<date>[\d-]+) table\*\* \(engine `(?P<engine>\w+)`, PyneCore (?P<pc>[\d.]+); "
+       r"(?P<x>\d+)× over PyneCore at a median (?P<bps>\d+)k bars/s per PineForge strategy\)")
 def previous_table(tree, m):
     readme, src = previous_readme(tree)
-    pf = re.search(r"^\| \*\*all\*\* \| PineForge \| \d+ \| [\d,]+ \| [\d,]+ \| \*\*(\d+)\*\* \| (\d+) \|",
-                   readme, re.M)
-    pc = re.search(r"^\| \*\*all\*\* \| PyneCore \| \d+ \| [\d,]+ \| [\d,]+ \| (\d+) \|", readme, re.M)
-    if not (pf and pc):
-        raise Unsourced(f"{src} has no 'all' tier rows")
     return {"date": field(r"^Last refresh \*\*([\d-]+)\*\*", readme, src),
             "engine": [field(r"engine `main` `(\w+)`", readme, src), Commit(tree)],
-            "pf_excellent": int(pf[1]), "pf_strong": int(pf[2]),
-            "pc": field(r"\), PyneCore ([\d.]+), PineTS", readme, src), "pc_excellent": int(pc[1]),
+            "pc": field(r"\), PyneCore ([\d.]+), PineTS", readme, src),
             "x": int(field(r"median speedup is \*\*(\d+)× over PyneCore\*\*", readme, src)),
             "bps": int(field(r"· \*\*(\d+)k\*\* ·", readme, src))}
 
 
-@claim(r"PineForge's strong row, closed slot `(?P<pf_slot>\d+)`, grades excellent\. PyneCore "
-       r"(?P<pc_new>[\d.]+) grades (?P<up>\d+) slots higher than (?P<pc_old>[\d.]+) did and none "
-       r"lower; among them are `(?P<a>\d+)`, `(?P<b>\d+)` and `(?P<c>\d+)`, which raised a "
-       r"`RuntimeError` on (?P<pc_old_again>[\d.]+) and now run\.")
-def tier_changes(tree, m):
-    before = labels_of(tree.pinned(PREV_TABLE, PINNED_SUMMARY))
-    now = labels_of(tree.text(SUMMARY))
-    moved = {e: [k for k in now if tier(now[k][e]) != tier(before[k][e])] for e in ("PineForge", "PyneCore")}
-    pf_up = [k for k in moved["PineForge"]
-             if (tier(before[k]["PineForge"]), tier(now[k]["PineForge"])) == ("strong", "excellent")]
-    if len(pf_up) != 1 or len(moved["PineForge"]) != 1:
-        raise Mismatch(f"PineForge tiers moved on slots {moved['PineForge']}, not on one strong row")
-    up = [k for k in moved["PyneCore"] if RANK[tier(now[k]["PyneCore"])] > RANK[tier(before[k]["PyneCore"])]]
-    if len(up) != len(moved["PyneCore"]):
-        raise Mismatch(f"PyneCore grades slots {sorted(set(moved['PyneCore']) - set(up))} lower")
-    ran = sorted(k for k in up if "RuntimeError" in before[k]["PyneCore"])
-    if len(ran) != 3:
-        raise Mismatch(f"PyneCore ran {ran} after a RuntimeError, not three slots")
-    old = lock_version(tree.pinned(PREV_TABLE, "benchmarks/uv.lock"), "pynesys-pynecore",
-                       f"{PREV_TABLE}:benchmarks/uv.lock")
-    return {"pf_slot": pf_up[0], "pc_new": uv_lock_version(tree, "pynesys-pynecore"), "up": len(up),
-            "pc_old": old, "pc_old_again": old, "a": ran[0], "b": ran[1], "c": ran[2]}
-
-
 @claim(r"On the same host and in the same window, PyneCore (?P<new>[\d.]+) takes (?P<ratio>[\d.]+)× the "
-       r"time of (?P<old>[\d.]+) per strategy at the median, over (?P<n>\d+) public slots timed alternately")
+       r"time of (?P<old>[\d.]+) per strategy at the median, over (?P<n>\d+) corpus slots timed alternately")
 def pynecore_versions(tree, m):
     passes = {p: tree.json(f"{NOW}/pc_ab/{p}.json") for p in PC_AB}
     slots = sorted(passes[PC_AB[0]])
     if any(sorted(v) != slots for v in passes.values()) or any(int(k[:3]) > 100 for k in slots):
-        raise Mismatch("the PyneCore version passes do not time the same public slots")
+        raise Mismatch("the PyneCore version passes do not time the same corpus slots")
     new_passes, old_passes = PC_AB[0::3], PC_AB[1:3]  # new, old, old, new
     ratio = [sum(passes[p][k]["median_ms"] for p in new_passes) / sum(passes[p][k]["median_ms"] for p in old_passes)
              for k in slots]
@@ -594,30 +482,15 @@ def pynecore_versions(tree, m):
             "old": list(olds) + [old_lock], "n": len(slots), "ratio": Num(quantile(ratio, .5))}
 
 
-@claim(r"\*\*These numbers are not comparable with the (?P<date>[\d-]+) table\*\* \(PineForge "
-       r"(?P<pf>\d+)/(?P<pf_n>\d+) excellent, PyneCore (?P<pc>\d+)/(?P<pc_n>\d+), (?P<x>\d+)×\):")
+@claim(r"\*\*These numbers are not comparable with the (?P<date>[\d-]+) table\*\* \((?P<x>\d+)× over PyneCore\):")
 def june_table(tree, m):
     readme = tree.pinned(JUNE_TABLE, README)
-    tiers = re.search(r"^\| 🟢 excellent \| \*\*(\d+) / (\d+)\*\* \| (\d+) / (\d+) \|", readme, re.M)
-    if not tiers:
-        raise Unsourced(f"{JUNE_TABLE}:{README} has no excellent row")
     pf = gbench(tree, f"{JUNE}/pf_speed.json", "with_magnifier")
     pc = tree.json(f"{JUNE}/pc_speed.json")
     return {"date": field(r"^Last refresh: \*\*([\d-]+)\*\*", readme, f"{JUNE_TABLE}:{README}"),
-            "pf": int(tiers[1]), "pf_n": int(tiers[2]), "pc": int(tiers[3]), "pc_n": int(tiers[4]),
             "x": [int(field(r"Median speed: \*\*(\d+)× faster than PyneCore\*\*", readme,
                             f"{JUNE_TABLE}:{README}")),
                   Num(quantile([pc[s]["median_ms"] / ms(pf[s]) for s in pf if s in pc], .5))]}
-
-
-@claim(r"that table graded a different (?P<population>\d+)-strategy population .*?PyneCore moved "
-       r"from (?P<old>[\d.]+) to (?P<new>[\d.]+) in between\.")
-def june_population(tree, m):
-    summary = tree.pinned(JUNE_TABLE, PINNED_SUMMARY)
-    return {"population": len(re.findall(r"^\| \d+-\S+ \| (?:strict|production) \|", summary, re.M)),
-            "old": field(r"PyneCore (\d+\.\d+\.\d+)", tree.pinned(JUNE_TABLE, README),
-                         f"{JUNE_TABLE}:{README}"),
-            "new": uv_lock_version(tree, "pynesys-pynecore")}
 
 
 @claim(r"it was timed on an (?P<old_cpu>[^.]+?)\. The (?P<date>[\d-]+) engine, rebuilt on this host and "
@@ -667,7 +540,7 @@ def check(readme: str, tree: Tree, listing: list[str] | None = None) -> list[str
     collects one line per claim match: the numbers and their sources."""
     section = SECTION.search(readme)
     if not section:
-        return ["README has no '## Headline' section ending at '### Where the non-excellent rows come from'"]
+        return ["README has no '## Headline' section ending at '## Reproduce'"]
     text, first_line = section.group(1), readme.count("\n", 0, section.start(1)) + 1
     errors: list[str] = []
     try:

@@ -2,10 +2,9 @@
 """Select the benchmark population: 100 corpus probes + 100 closed reference scripts.
 
 Deterministic (``--seed``, default 20260921). Writes
-``benchmarks/results/selection.json`` (machine manifest) and
-``benchmarks/results/selection.md`` (the printed manifest).
+``benchmarks/results/selection.json`` and prints the manifest.
 
-Corpus half (public)
+Corpus half
     Drawn from ``corpus/validation/<probe>/`` (the engine's corpus gitlink).
     A probe is eligible when it has a ``strategy.pine``, at least 5 closed TV
     trades, a TV tape window inside the bench feed, and needs no feed the
@@ -39,11 +38,11 @@ and appends its replacement -- the first queue entry not already selected --
 as the next free slot number (201, 202, ...), so the manifest stays a pure
 function of its inputs and the recorded rejections.
 
-The committed manifest is the public view (``public_manifest``): a closed
-slot is printed as ``NNN-closed`` and keeps its stratum, bin, trade counts,
-window, tape digest and license, but not the strings that carry the
-TradingView author's handle (its slug, probe id and replacement queue). The
-full manifest is written beside the closed root, to
+The committed manifest is the public view (``public_manifest``): it says
+nothing of a slot's TradingView list (trade counts, window, digest), and a
+closed slot is named ``NNN-closed`` and keeps its stratum, bin and license,
+but not the strings that carry the TradingView author's handle (its slug,
+probe id and replacement queue). The full manifest is written beside the closed root, to
 ``benchmarks/assets-closed/_selection/selection.json``, when that root is
 present; ``--render-public FULL.json`` re-renders the public view from it
 without a new draw.
@@ -277,7 +276,7 @@ def main() -> int:
     ap.add_argument("--verify-facts", type=Path,
                     help="campaign verify-report export ({experimentId, rows:[{slug, document}]})")
     ap.add_argument("--render-public", type=Path, metavar="FULL_JSON",
-                    help="write the public selection.{json,md} from this full manifest; no draw")
+                    help="write the public selection.json from this full manifest; no draw")
     ap.add_argument("--scrapper-data", type=Path,
                     default=Path(os.environ.get("PINESCRIPT_SCRAPPER_DIR",
                                                 Path.home() / "code" / "pinescript-scrapper")) / "data")
@@ -411,12 +410,18 @@ def closed_name(slot: str) -> str:
     return f"{slot[:3]}-closed"
 
 
+# What a slot says of its TradingView list. The full manifest alone has it.
+LIST_FACTS = ("tvTrades", "tvRows", "populationTvTradeRows", "window", "tape", "tapeSha256")
+
+
 def public_manifest(m: dict) -> dict:
-    """The committed view of manifest ``m``: every closed slot is named
-    ``NNN-closed`` and loses its probe id and replacement queue, the strings
-    that carry the TradingView author's handle."""
+    """The committed view of manifest ``m``: no slot has a fact of its list, and
+    every closed slot is named ``NNN-closed`` and loses its probe id and
+    replacement queue, the strings that carry the TradingView author's handle."""
     out = json.loads(json.dumps(m))
     for x in out["slots"]:
+        for fact in LIST_FACTS:
+            x.pop(fact, None)
         if x["source"] != "closed":
             continue
         x["slot"] = closed_name(x["slot"])
@@ -428,15 +433,14 @@ def public_manifest(m: dict) -> dict:
 
 
 def write_manifest(manifest: dict, out_dir: Path, private: Path | None) -> None:
-    """The public selection.{json,md} under ``out_dir``; the full manifest to
-    ``private`` (the closed root's ``_selection/``) when given."""
+    """The public selection.json under ``out_dir``; the full manifest to
+    ``private`` (the closed root's ``_selection/``) when given, and as a page on
+    the screen."""
     if private is not None:
         private.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
-    public = public_manifest(manifest)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "selection.json").write_text(json.dumps(public, indent=1) + "\n", encoding="utf-8")
-    (out_dir / "selection.md").write_text(render_md(public), encoding="utf-8")
-    print(render_md(public))
+    (out_dir / "selection.json").write_text(json.dumps(public_manifest(manifest), indent=1) + "\n", encoding="utf-8")
+    print(render_md(manifest))
 
 
 def render_md(m: dict) -> str:

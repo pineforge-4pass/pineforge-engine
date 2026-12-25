@@ -3,8 +3,7 @@
 A working record for the project's maintainers; the pages for users are in `docs/pages`.
 It lists what is known of the arena that each probe of the corpus needs. The
 census was made without the sources of the corpus, so no probe is classified.
-The submodule URL is
-`https://github.com/pineforge-4pass/pineforge-corpus.git`, path `corpus/`.
+The corpus is a submodule at `corpus/`, a private repository of the maintainers.
 The runnable layout is `corpus/validation/<probe>/strategy.pine` and
 `generated.cpp`, with per-probe `inputs.json`. The runner includes a
 validation directory only when it has a Pine or generated source marker.

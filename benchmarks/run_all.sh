@@ -44,7 +44,7 @@
 #
 # Maintainer-local closed slots (benchmarks/assets-closed/strategies, never
 # public) join every loop when that directory exists; without it the run is the
-# public assets alone.
+# corpus assets alone.
 #
 # Maintenance scripts (refresh OHLCV, add new bench slots, refresh
 # strategy_pyne.py, re-emit generated.cpp) are NOT part of this script —
@@ -171,7 +171,7 @@ slot_dirs() {
 }
 
 # The price file of a slot's PineForge run: the whole one, which PyneCore and vectorbt read, too. With
-# TELL_MARKET=1 it begins where TradingView began the public strategy's run, as the open corpus names it
+# TELL_MARKET=1 it begins where TradingView began the strategy's run, as the corpus names it
 # (ohlcv_start_ms): on 31 March 2025, and on 5 April 2025 for the slots named here. A slot whose run began
 # before that file does has one of its own, prices.csv, and always reads it: 042, from 1 January 2020.
 LATER_SLOTS=" 037 039 043 068 069 071 072 074 077 078 088 "
@@ -297,7 +297,7 @@ fi
 
 if [[ "${SKIP_VECTORBT:-0}" != "1" ]]; then
     log "writing vectorbt trades for the slots that ship strategy_vbt.py"
-    # time_vectorbt.py rewrites every public port's trade list; a port that
+    # time_vectorbt.py rewrites every corpus port's trade list; a port that
     # fails to load or run is left without one.
     rm -f "${STRATEGIES_DIR}"/[0-9]*-*/vectorbt_trades.csv
     (cd "${BENCH_DIR}" && uv run python speed/time_vectorbt.py --write-trades >/dev/null)

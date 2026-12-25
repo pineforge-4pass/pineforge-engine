@@ -404,7 +404,7 @@ pineforge-run --so strategy.so --ohlcv chart.csv --input-tf 1 --script-tf 60 \
 * **The result stays the same.** Every limit that is accepted gives the same
   trades and the same report.
 * **The smallest limit costs most runs little, and a few of them much.** We ran our 311
-  public strategies on 416,792 one-minute bars. With the smallest limit half of them
+  strategies on 416,792 one-minute bars. With the smallest limit half of them
   took at most 0.1 seconds longer, and none more than 0.7. The longest one took 5.1
   seconds, 5.0 without a limit. But a run that works on more than the limit has room for
   reads and writes its files again and again. On 200,000 bars a script with 30,000
@@ -944,7 +944,7 @@ Compile each strategy once. All its runs then use the same library. With
 `PINEFORGE_WORK_DIR` then names the empty folder for the library.
 
 The compiler is not in the plan, and no limit of the run holds for it. The largest of
-29 public strategies took 512 MiB and 7 seconds. A container of less than 1 GiB can do it
+29 strategies took 512 MiB and 7 seconds. A container of less than 1 GiB can do it
 with less, and the library is the same byte for byte:
 
 * **With a disk 256 MiB are enough.** The compiler puts most of its memory into files. That

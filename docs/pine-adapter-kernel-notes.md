@@ -52,12 +52,12 @@ pinned and implemented, with the per-rule scopes described below:
      Synthetic bare account: C = 2000000.0019 is
      rejected, C = 2000000.0021 admitted against
      round(2000000.0018) = 2000000.002; equality with the cost is admitted;
-     with a history: 24/24 recorded close-leg-only rejections
-     have E_s < round(cost), 0/3086 admissions do.
+     with a history: every recorded close-leg-only rejection
+     has E_s < round(cost), and no admission does.
   3. MARGIN CALL — a margin-100 LONG is liquidated (one contract, the
      broker's minimum) at the first bar path point where the exact equity
      is below the position value ROUNDED to 10 significant digits
-     (process_margin_call): in two sets 16/16 and 6/6 one-unit trims.
+     (process_margin_call): in two sets every one-unit trim.
 Where equity ~ 1e6 and a lot is worth 0.02 (a currency pair: step 0.01 at
 price 2.00) the 0.0005 rounding can cross a lot boundary on some all-in
 placements; on shares and indices (a lot is 10..250k) it crosses one only
@@ -89,24 +89,22 @@ fractional unit-pointvalue/same-currency books with lot value >=1.
      than 2.2e-17 below the decimal close (the half-ulp minus the 8.9e-17
      the fl(1e-5) product carries). Rules 2 and 5 judge a TRUE-FLAT
      placement and a bare strategy.entry REVERSAL, both on the frozen
-     signal-close equity E_s (4782/4782 recorded decisions; the
-     fill-marked equity fails 813). An opposite entry placed AFTER a
+     signal-close equity E_s (every recorded decision; the
+     fill-marked equity fails many). An opposite entry placed AFTER a
      same-bar strategy.close and filling from flat takes rule 2 only
      (six recordings: four rounded-cost drops,
      two admits). Rule 5 is excluded for that ordering; a deficit that
      appears only at the fill is margin-called (a synthetic 4-unit
      close-then-entry order can open and be reduced after a one-pip gap;
      even with E_s in rule 5's tie band, a six-pip gap can likewise
-     trigger calls rather than a whole-order drop). Pinned on 507
-     recorded decisions
-     (153 bare-capital longs at C = sig10(cost) + 0.0002, 83
-     filled / 70 dropped, a pure function of the close; a set of 7-digit
-     ties 54/27 — the 10 closes where these fill and the first set drops
-     all have sig10(B) - B >= 0.000462, P rounding UP to close + 1e-9; the
-     longs at + 0.0006 153/153 filled; five sets of reversals the same law), on
-     other scripts 3086/3086 admits, 1631/1631 whole drops, 64/64
-     close-only, and on every one of the 52 recordings made for the
-     band. NOT
+     trigger calls rather than a whole-order drop). Pinned on recorded
+     decisions (bare-capital longs at C = sig10(cost) + 0.0002, filled or
+     dropped, a pure function of the close; a set of 7-digit ties — the
+     closes where these fill and the first set drops all have
+     sig10(B) - B >= 0.000462, P rounding UP to close + 1e-9; the longs at
+     + 0.0006 all filled; five sets of reversals the same law), on every
+     admission, whole drop and close-only of other scripts, and on every
+     recording made for the band. NOT
      generalized: closing-transaction surplus outside the narrow
      default100 rule-2 close-only shape. The two cases left over there
      now require a same-signal close-point MC receipt on the same lot;
@@ -517,7 +515,7 @@ and the 36 reversals at a tie); each of
 names the three it leaves out and why).
 `test_qty_step_lot_grid_case` replays a case with a lot grid
 (the private fixture set `qty_step_lot_grid`) with these rules on, with and without its
-1e-05 lot grid: 22 and 27 rows, every one exactly the recorded row.
+1e-05 lot grid: every row is exactly the recorded one.
 
 The admission split rests on 13 scripts that cross these choices: slippage 0, 1 or 2; a fill
 exact or one ulp high; `E` just under, at or over the cost; flat and reversal;
@@ -1047,13 +1045,13 @@ an identity there.
 
 Evidence (2026-06-12), recorded on TradingView: a script with a fixed
 target and stop on a coin's perpetual future, commission 0.1%,
-slippage 2, mintick 0.01 — TP (limit) exits: 152/152 intra-bar
-fills equal ceil(limit) with no slip (62 of them discriminate ceil
-from round-to-nearest), 44/44 gap fills equal the raw bar open.
-SL (stop) exits 195/195 and market entries 396/396 match the
+slippage 2, mintick 0.01 — TP (limit) exits: every intra-bar
+fill equals ceil(limit) with no slip (many of them discriminate ceil
+from round-to-nearest), every gap fill equals the raw bar open.
+Every SL (stop) exit and every market entry matches the
 slipped path, pinning slippage to market/stop fills only. The
 same script with slippage 0 shows the same favorable snap
-(143/143 TP fills at ceil(limit)), so this rule is slippage-
+(every TP fill at ceil(limit)), so this rule is slippage-
 independent.
 ```
 
@@ -1073,7 +1071,7 @@ divides the sizing cash by (1 + commRate). Recorded on TradingView for
 BOTH fractional (pct=10) and all-in (pct=100) sizing — the reservation is
 not gated on headroom (two scripts with a
 percent-of-equity size and a percent commission:
-first-entry qty = equity/(price*(1+commRate)) to the lot step, 16/16). Only
+first-entry qty = equity/(price*(1+commRate)) to the lot step each time). Only
 percent commission reserves; cash-per-order/contract and a zero rate are
 exact no-ops, so FIXED/CASH qty types and commission_value_==0 are unchanged.
 ```
@@ -1166,7 +1164,7 @@ left, so an entry filling later in that bar waits for the next call. At one
 point of the path stop and market orders fill before limit orders, and among
 them buys before sells. The engine kept one exit over the whole position,
 re-priced at the average price: all 60 recordings without `calc_on_order_fills`
-departed, and now book TradingView's trades row for row (79,480 trades); a
+departed, and now book TradingView's trades row for row; a
 stream of each run of the feed books the backtest's. One entry keeps its one
 exit, which is that entry's bracket; the second entry's fill turns its legs
 into the first entry's bracket and places the new entry's at the fill. The

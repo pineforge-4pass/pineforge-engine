@@ -291,7 +291,7 @@ void register_strategy(const std::string& slug, const std::string& dylib_path,
 // ---------------------------------------------------------------------------
 
 int main(int argc, char** argv) {
-    // The public slots, then the maintainer-local closed slots when present.
+    // The corpus slots, then the maintainer-local closed slots when present.
     // A closed slot registers as "NNN-closed", as every report prints it
     // (benchmarks/paths.py public_name): its directory name carries the
     // TradingView author's handle, which no committed timing file repeats.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PineForge and PyneCore over the public 100 strategies on equal terms: the first table of benchmarks/README.md in one command.
+"""PineForge and PyneCore over the 100 corpus strategies on equal terms, in one command: the grades that
+benchmarks/README.md names under Trades.
 
     git submodule update --init --checkout benchmarks/assets
     python3 benchmarks/equal_terms.py
@@ -183,7 +184,7 @@ def play_pynecore(slot: Path, work: Path, _image: str, pyne: Path) -> list[dict]
 
 
 def play(slot: Path, work: Path, image: str, pyne: Path) -> list[str]:
-    """Both runs of one strategy, laid beside its public files where compare.py reads them. Returns the engines that broke."""
+    """Both runs of one strategy, laid beside its files where compare.py reads them. Returns the engines that broke."""
     place = work / "strategies" / slot.name
     shutil.rmtree(place, ignore_errors=True)
     place.mkdir(parents=True)

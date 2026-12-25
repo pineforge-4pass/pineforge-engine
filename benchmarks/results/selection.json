@@ -139,14 +139,6 @@
    "corpusPath": "corpus/validation/analyzer-anvil-percent-costs-01",
    "stratum": "commission kinds",
    "bin": 0,
-   "tvTrades": 325,
-   "tvRows": 650,
-   "window": [
-    "2025-04-02 16:45",
-    "2026-05-04 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "d8d18952199ac82d75df40d19c38bd79524ed6ac5670387810e2b3c9c00cbe9d",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "pyramid-cash-fractional-commission-01",
@@ -161,14 +153,6 @@
    "corpusPath": "corpus/validation/analyzer-parity-percent-of-equity-sizing-01",
    "stratum": "sizing bases",
    "bin": 0,
-   "tvTrades": 57,
-   "tvRows": 114,
-   "window": [
-    "2025-03-31 00:15",
-    "2026-04-27 00:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "8edfd38e99169206d6b7513680297ec4fd7c86cc0a77e6b380a7d9bda361b14b",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "analyzer-parity-small-equity-fraction-01",
@@ -182,14 +166,6 @@
    "corpusPath": "corpus/validation/array-atlas-momentum-rotation-01",
    "stratum": "array",
    "bin": 0,
-   "tvTrades": 930,
-   "tvRows": 1860,
-   "window": [
-    "2025-04-01 03:15",
-    "2026-05-03 23:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "94629c4c9e22fe100a429043d76b051b4fbc96b563caa6695ac50e086c8ac98d",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "array-spectrum-deque-01"
@@ -202,14 +178,6 @@
    "corpusPath": "corpus/validation/barstate-isconfirmed-magnifier-off-01b",
    "stratum": "magnifier",
    "bin": 0,
-   "tvTrades": 871,
-   "tvRows": 1742,
-   "window": [
-    "2025-03-31 11:45",
-    "2026-04-30 22:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "fa0737ef028fd514db13b076d65049b0cc304eac5177b2486f5d8a1ca717cde6",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "barstate-isconfirmed-magnifier-on-01a",
@@ -223,14 +191,6 @@
    "corpusPath": "corpus/validation/bracket-compass-partial-ladder-01",
    "stratum": "brackets/trails/OCA",
    "bin": 4,
-   "tvTrades": 836,
-   "tvRows": 1672,
-   "window": [
-    "2025-03-31 12:30",
-    "2026-05-03 09:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "bac1ee38bdbe2e9d21bb5dd8d4d49b05f97f241fc6b158734b777dda108ec1cb",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "bracket-narrow-stop-limit-with-trail8-01",
@@ -244,14 +204,6 @@
    "corpusPath": "corpus/validation/bracket-exit-tp-sl-fixed-01",
    "stratum": "brackets/trails/OCA",
    "bin": 0,
-   "tvTrades": 366,
-   "tvRows": 732,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-03-31 00:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "b8516cc5f441250c051ed8cc677a20d577f7d08a874077eb72d54e7bd5ab9808",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "bracket-revision-exit-replace-01",
@@ -265,14 +217,6 @@
    "corpusPath": "corpus/validation/bracket-tp-sl-oca-reduce-isolate-01",
    "stratum": "brackets/trails/OCA",
    "bin": 6,
-   "tvTrades": 2240,
-   "tvRows": 4480,
-   "window": [
-    "2025-03-31 12:00",
-    "2026-04-30 23:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "dc322e99074e955b8f6a1990193e2ed462e65166838f28643972006379a1ab97",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "bracket-atr-trailing-stop-state-01",
@@ -287,14 +231,6 @@
    "corpusPath": "corpus/validation/bracket-trail-points-no-offset-explicit-01",
    "stratum": "brackets/trails/OCA",
    "bin": 3,
-   "tvTrades": 782,
-   "tvRows": 1564,
-   "window": [
-    "2025-03-31 08:15",
-    "2026-04-30 20:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "f19651bf5dded3370fb374adaa67ffeec1b6edd7c78044fb05167ef30ae39ba3",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "bracket-exit-stop-limit-trail-same-bar-01",
@@ -308,14 +244,6 @@
    "corpusPath": "corpus/validation/bracket-trail-points-with-offset-only-01",
    "stratum": "brackets/trails/OCA",
    "bin": 2,
-   "tvTrades": 710,
-   "tvRows": 1420,
-   "window": [
-    "2025-03-31 09:30",
-    "2026-03-31 15:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "0efe5884af7860531edd6b75ac6262dc4bb5bef190153fccd76890351e489197",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "bracket-entry-exit-same-pass-attach-01",
@@ -329,14 +257,6 @@
    "corpusPath": "corpus/validation/cap-gatekeeper-intraday-risk-01",
    "stratum": "risk rules",
    "bin": 0,
-   "tvTrades": 302,
-   "tvRows": 604,
-   "window": [
-    "2025-04-01 02:15",
-    "2026-05-03 09:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "bd770408d927bfd713000025cef2092d4ca2eda6b302076925ac71af0c936d43",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "risk-max-contracts-held-gate-pyramid-01"
@@ -349,14 +269,6 @@
    "corpusPath": "corpus/validation/composite-4emarsi-rsi-pullback-latch-01",
    "stratum": "composite",
    "bin": 6,
-   "tvTrades": 816,
-   "tvRows": 1632,
-   "window": [
-    "2025-03-31 11:00",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "e78dd5c3f70641d442af52f724c02cd7df9fcd7bdbb3c2c5357f183373a4e0e0",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-ies-pivot-liquidity-sweep-01",
@@ -371,14 +283,6 @@
    "corpusPath": "corpus/validation/composite-boscurv-integration-01",
    "stratum": "composite",
    "bin": 9,
-   "tvTrades": 1026,
-   "tvRows": 2052,
-   "window": [
-    "2025-03-31 12:30",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "73212ac7088cd5cb9e2980358c086435a3fb2e897455dfe3236c97a804a6eb2a",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-liqsweep-pivot-hh-ll-01",
@@ -392,14 +296,6 @@
    "corpusPath": "corpus/validation/composite-boscurv-pivot-bos-trigger-01",
    "stratum": "composite",
    "bin": 7,
-   "tvTrades": 906,
-   "tvRows": 1812,
-   "window": [
-    "2025-03-31 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "d8924251d2aea0c98280e30d60d5e35b44efef044cdf0aae932605f82f69bab9",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-boscurv-linreg-slope-channel-01",
@@ -413,14 +309,6 @@
    "corpusPath": "corpus/validation/composite-ies-adx-regime-classify-01",
    "stratum": "composite",
    "bin": 5,
-   "tvTrades": 682,
-   "tvRows": 1364,
-   "window": [
-    "2025-03-31 13:30",
-    "2026-04-30 07:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "586c42d181ac6adac16fb01828b0958bf49cd54d01892bf8d00f39b89b633c8c",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-kkb-integration-01",
@@ -434,14 +322,6 @@
    "corpusPath": "corpus/validation/composite-ies-cooldown-daily-cap-01",
    "stratum": "risk rules",
    "bin": 1,
-   "tvTrades": 727,
-   "tvRows": 1454,
-   "window": [
-    "2025-03-31 11:45",
-    "2026-04-30 22:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "6e9245841b75336c37f92c1c13146898432fcb194effbdd3a03bfe0cc9832256",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "cap-max-intraday-filled-orders-isolate-01",
@@ -455,14 +335,6 @@
    "corpusPath": "corpus/validation/composite-kanuck-calc-on-every-tick-01",
    "stratum": "calc timing",
    "bin": 0,
-   "tvTrades": 361,
-   "tvRows": 722,
-   "window": [
-    "2025-04-01 02:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "9a38f1aa8ce010b4832d734dd17aa7fcc4f96b357f832af4f46473940dacb6eb",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "barstate-lattice-confirmed-pivot-01",
@@ -476,14 +348,6 @@
    "corpusPath": "corpus/validation/composite-kkb-ema-atr-breakout-band-01",
    "stratum": "composite",
    "bin": 4,
-   "tvTrades": 641,
-   "tvRows": 1282,
-   "window": [
-    "2025-03-31 12:45",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "a05ca89aa2badc0df4c9dff687d74989ead74874fb53d15e1de5803e6381a437",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-trendmaster-integration-01",
@@ -497,14 +361,6 @@
    "corpusPath": "corpus/validation/composite-kkb-kalman-filter-1d-01",
    "stratum": "composite",
    "bin": 13,
-   "tvTrades": 5487,
-   "tvRows": 10974,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "5bf77d886457ae709c3af4c0c2aebe4750c086e858cce4a97d8b26f71942c8dc",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-ies-rsi-macd-momentum-01",
@@ -519,14 +375,6 @@
    "corpusPath": "corpus/validation/composite-kkb-margin-100-pct-01",
    "stratum": "margin",
    "bin": 0,
-   "tvTrades": 2522,
-   "tvRows": 5044,
-   "window": [
-    "2025-03-31 05:30",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "3ca24c94c11067afd518b03764997f6af6bbb7ea2eab4a822eb8db6e8058afba",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "analyzer-parity-edge-margin-50-pct-01",
@@ -540,14 +388,6 @@
    "corpusPath": "corpus/validation/composite-marketshift-pivot-state-machine-01",
    "stratum": "composite",
    "bin": 8,
-   "tvTrades": 906,
-   "tvRows": 1812,
-   "window": [
-    "2025-03-31 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "40bfe960ccdaa2ff33274f06ba3728a84cc068e8a0dccd15cfc1f3272288c55b",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-marketshift-state-edge-detector-01",
@@ -561,14 +401,6 @@
    "corpusPath": "corpus/validation/composite-scalping-integration-01",
    "stratum": "composite",
    "bin": 11,
-   "tvTrades": 3097,
-   "tvRows": 6194,
-   "window": [
-    "2025-03-31 04:00",
-    "2026-04-30 21:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "e2c6ed53c1b4d9bbe6d80c273be0c9be8f6b069c4ce1f579f6306f11f53f84b8",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-scalping-fast-ma-cross-trigger-01",
@@ -582,14 +414,6 @@
    "corpusPath": "corpus/validation/composite-trendmaster-line-new-projection-01",
    "stratum": "composite",
    "bin": 10,
-   "tvTrades": 1592,
-   "tvRows": 3184,
-   "window": [
-    "2025-03-31 09:00",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "fd34b39fbc770998288784aa2b26c36f78bc98d1ecc4a29de72d2d1708320e96",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-vcp-pivot-strength-5-01",
@@ -603,14 +427,6 @@
    "corpusPath": "corpus/validation/composite-trendmaster-three-tier-ema-state-01",
    "stratum": "composite",
    "bin": 1,
-   "tvTrades": 224,
-   "tvRows": 448,
-   "window": [
-    "2025-04-02 02:00",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "139b510095cafd82108b43c10d9c424033f3a9660427bfb77c12ea9496d8e5f0",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-vcp-integration-01",
@@ -624,14 +440,6 @@
    "corpusPath": "corpus/validation/composite-trendmaster-trend-momentum-structure-gate-01",
    "stratum": "composite",
    "bin": 2,
-   "tvTrades": 362,
-   "tvRows": 724,
-   "window": [
-    "2025-04-01 05:30",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "d881cf5288ebeb787c47dc670ae18d0270d4f720f697c9ea61965f52765e0311",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-marketshift-rolling-highest-lowest-01",
@@ -645,14 +453,6 @@
    "corpusPath": "corpus/validation/composite-vcp-rsi-smooth-divergence-01",
    "stratum": "composite",
    "bin": 0,
-   "tvTrades": 142,
-   "tvRows": 284,
-   "window": [
-    "2025-04-02 03:30",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "c8522136b17c89f8969ef050fa55acd7eee0edeac827024d323acb6a45ee86f4",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "analyzer-self-test-multi-mode-01",
@@ -666,14 +466,6 @@
    "corpusPath": "corpus/validation/composite-vcp-vol-zscore-anomaly-01",
    "stratum": "composite",
    "bin": 3,
-   "tvTrades": 591,
-   "tvRows": 1182,
-   "window": [
-    "2025-03-31 11:00",
-    "2026-04-30 09:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "0639f931895a78f237472d08a77ef0f956b09ded07c6f981e36e7640db4bb108",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-liqsweep-wait-one-continuation-01",
@@ -687,14 +479,6 @@
    "corpusPath": "corpus/validation/composite-wunderscalper-integration-01",
    "stratum": "composite",
    "bin": 12,
-   "tvTrades": 3097,
-   "tvRows": 6194,
-   "window": [
-    "2025-03-31 04:00",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "76e76f8e93127220a0350a93f845405272299a0c047f17add17aa5eefb7ac182",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-wunderscalper-alert-templates-01",
@@ -708,14 +492,6 @@
    "corpusPath": "corpus/validation/drawing-line-level-breakout",
    "stratum": "drawing",
    "bin": 0,
-   "tvTrades": 2265,
-   "tvRows": 4530,
-   "window": [
-    "2025-03-31 05:15",
-    "2026-04-30 21:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "99b935935956da977b2633d38bdc9fef655af97c413726bb5a133ce167dda645",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "drawing-chartpoint-trendline",
@@ -729,14 +505,6 @@
    "corpusPath": "corpus/validation/drawing-visual-noise-geometry",
    "stratum": "drawing",
    "bin": 1,
-   "tvTrades": 2969,
-   "tvRows": 5938,
-   "window": [
-    "2025-03-31 05:15",
-    "2026-04-30 21:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "2142143fc3213d372b5e47a3344056e87bccd364be2d63fb58da1f10da0159bb",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "drawing-delete-halt",
@@ -750,14 +518,6 @@
    "corpusPath": "corpus/validation/input-source-subscript-hl2-01",
    "stratum": "language semantics",
    "bin": 3,
-   "tvTrades": 16347,
-   "tvRows": 32694,
-   "window": [
-    "2025-03-31 01:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "547eb7a1eddb3161ff84a5fee0411c089fa40deea648463d336cc4ce486e7652",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "na-nz-fixnan-history-chain-01",
@@ -772,14 +532,6 @@
    "corpusPath": "corpus/validation/magnifier-tick-dist-volume-weighted-on-01",
    "stratum": "magnifier",
    "bin": 1,
-   "tvTrades": 871,
-   "tvRows": 1742,
-   "window": [
-    "2025-03-31 11:45",
-    "2026-04-30 19:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "07ca488aa72b08ec86ab0ffdbd26dc586495bd5019607eb4c5a9e3269d0c5df0",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "magnifier-tick-dist-endpoints-01",
@@ -793,14 +545,6 @@
    "corpusPath": "corpus/validation/map-mosaic-regime-weight-01",
    "stratum": "map",
    "bin": 0,
-   "tvTrades": 836,
-   "tvRows": 1672,
-   "window": [
-    "2025-03-31 12:00",
-    "2026-05-03 23:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "4d500edb13c3a95de5e045358d10caf01cb98a9f76211e7cab39a8517df50d4f",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "map-archive-presence-01"
@@ -813,14 +557,6 @@
    "corpusPath": "corpus/validation/math-kiln-power-efficiency-01",
    "stratum": "math",
    "bin": 0,
-   "tvTrades": 28,
-   "tvRows": 56,
-   "window": [
-    "2025-04-09 06:00",
-    "2026-04-30 02:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "ac71c161e5b033694d46a78878064dd9072a389a4e413a9c164ccf1b13cfb21f",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "math-forge-log-channel-01"
@@ -833,14 +569,6 @@
    "corpusPath": "corpus/validation/matrix-bool-mask-transpose-roundtrip-01",
    "stratum": "matrix",
    "bin": 1,
-   "tvTrades": 774,
-   "tvRows": 1548,
-   "window": [
-    "2025-03-31 12:00",
-    "2026-04-30 21:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "28f89d7b6d041a4e305b2fbea8bed87740aff8babbd8c013bf10444199bbe68f",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "matrix-bool-regime-mask-24x7-01",
@@ -854,14 +582,6 @@
    "corpusPath": "corpus/validation/matrix-cadence-transpose-pairs-01",
    "stratum": "matrix",
    "bin": 2,
-   "tvTrades": 2358,
-   "tvRows": 4716,
-   "window": [
-    "2025-03-31 11:00",
-    "2026-05-03 23:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "7204bd5e87134957360c8e1671c1252eb24da47379cdfd1e31c6f359dd56673a",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "matrix-prism-factor-vote-01",
@@ -875,14 +595,6 @@
    "corpusPath": "corpus/validation/matrix-eigen-covariance-01",
    "stratum": "matrix",
    "bin": 0,
-   "tvTrades": 542,
-   "tvRows": 1084,
-   "window": [
-    "2025-03-31 14:45",
-    "2026-05-03 23:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "26490df6fc07cb2c4f3b7f4decd075523c10f5f24ff25859dad367a80698ea39",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "matrix-bool-mask-no-transpose-01",
@@ -896,14 +608,6 @@
    "corpusPath": "corpus/validation/mtf-daily-array-median-percentrank-01",
    "stratum": "request.security/_lower_tf",
    "bin": 3,
-   "tvTrades": 362,
-   "tvRows": 724,
-   "window": [
-    "2025-04-06 00:00",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "26da78ef4db04c9ac58081f15b9c2030e0e95ea997342416f951c4e71e10563e",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "mtf-htf-confluence-manual-trail-01",
@@ -917,14 +621,6 @@
    "corpusPath": "corpus/validation/mtf-dual-tf-60-240-rising-01",
    "stratum": "request.security/_lower_tf",
    "bin": 4,
-   "tvTrades": 736,
-   "tvRows": 1472,
-   "window": [
-    "2025-04-20 20:00",
-    "2026-04-20 16:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "afdabc84a0d9d9419cdeed354593039dfd4ac39a45526fb11a87a0d8cd4b6a07",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "mtf-htf-60-volume-spike-01",
@@ -938,14 +634,6 @@
    "corpusPath": "corpus/validation/mtf-htf-60-close-change-baseline-01",
    "stratum": "request.security/_lower_tf",
    "bin": 5,
-   "tvTrades": 8779,
-   "tvRows": 17558,
-   "window": [
-    "2025-04-05 02:00",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "e08112eae0af35815361f30c47f831e3ffef755222cfd67cbdd166c556a20da4",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "mtf-roll-state-60-240-d-minimal-01",
@@ -960,14 +648,6 @@
    "corpusPath": "corpus/validation/mtf-htf-weekly-sma-cross-01",
    "stratum": "request.security/_lower_tf",
    "bin": 1,
-   "tvTrades": 102,
-   "tvRows": 204,
-   "window": [
-    "2025-06-22 13:45",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "369b3e7bcf1362052f8f8e90bbcb5937cd33306d1cdf05748aa1398d07caa15a",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "mtf-daily-prev-high-break-01",
@@ -981,14 +661,6 @@
    "corpusPath": "corpus/validation/mtf-orbit-trend-01",
    "stratum": "request.security/_lower_tf",
    "bin": 2,
-   "tvTrades": 289,
-   "tvRows": 578,
-   "window": [
-    "2025-04-02 09:30",
-    "2026-05-04 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "23c8ffb5fb37d4824c4b18510513b0b4fcfce2c28ddab5a39fc8d4987bae9fc5",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "mtf-cascade-tuple-01",
@@ -1003,14 +675,6 @@
    "corpusPath": "corpus/validation/mtf-triple-tf-macd-hist-confluence-01",
    "stratum": "request.security/_lower_tf",
    "bin": 0,
-   "tvTrades": 24,
-   "tvRows": 48,
-   "window": [
-    "2025-05-07 04:00",
-    "2026-04-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "2be297e4916769e3975025b529656ef6d92c58cbf0cdd72af1e0b0c4b38e77ab",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "mtf-triple-tf-close-confluence-01",
@@ -1024,14 +688,6 @@
    "corpusPath": "corpus/validation/na-deep-history-int-na-01",
    "stratum": "language semantics",
    "bin": 0,
-   "tvTrades": 106,
-   "tvRows": 212,
-   "window": [
-    "2025-04-05 14:15",
-    "2026-04-30 22:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "363d50c11f66798c0e5cc6054ed9496bded30142ecc737c074d1aef7aa10ef7b",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "stats-eventrades-zero-pnl-count-01",
@@ -1045,14 +701,6 @@
    "corpusPath": "corpus/validation/oca-multi-bracket-isolation-01",
    "stratum": "brackets/trails/OCA",
    "bin": 5,
-   "tvTrades": 1244,
-   "tvRows": 2488,
-   "window": [
-    "2025-03-31 11:45",
-    "2026-04-30 21:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "9d70d1129602118c5fee5a7c325f6cbebeeffd927e68c834c5cc540b62a37f52",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-bracket-cap-range-pending-stop-01",
@@ -1066,14 +714,6 @@
    "corpusPath": "corpus/validation/oca-raw-strategy-order-reduce-01",
    "stratum": "brackets/trails/OCA",
    "bin": 1,
-   "tvTrades": 366,
-   "tvRows": 732,
-   "window": [
-    "2025-03-31 07:30",
-    "2026-03-31 08:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "ab5c9dfe19aca29a8723157f2e8b67c082d7f7174faa63d1dc5c274d7417d971",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "oca-exit-bracket-internal-cancel-01",
@@ -1087,14 +727,6 @@
    "corpusPath": "corpus/validation/order-close-immediate-vs-next-bar-01",
    "stratum": "calc timing",
    "bin": 1,
-   "tvTrades": 732,
-   "tvRows": 1464,
-   "window": [
-    "2025-03-31 02:30",
-    "2026-03-31 11:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "5b48ae32e773a196f8954d1b9abf6c29bb7b6b0a8e0c8587b6f6e86aec6c495e",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-deferred-flip-pooc-cross-bar-01",
@@ -1108,14 +740,6 @@
    "corpusPath": "corpus/validation/order-cross-exit-close-same-pass-01",
    "stratum": "order kinds",
    "bin": 8,
-   "tvTrades": 732,
-   "tvRows": 1464,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-03-31 07:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "03354227a2a5664bdaad0845f129e8cf230250a2d6f45d8ad7ab6793cade2062",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-dual-stop-open-tie-01",
@@ -1129,14 +753,6 @@
    "corpusPath": "corpus/validation/order-deferred-flip-guaranteed-gap-stops-01",
    "stratum": "order kinds",
    "bin": 10,
-   "tvTrades": 792,
-   "tvRows": 1584,
-   "window": [
-    "2025-03-31 08:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "43aab71880c7a24399ed01dacfc8481c526772e444206b31f91f732241191563",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "analyzer-parity-stop-limit-timing-01",
@@ -1150,14 +766,6 @@
    "corpusPath": "corpus/validation/order-dual-four-bar-stop-no-close-01",
    "stratum": "order kinds",
    "bin": 3,
-   "tvTrades": 366,
-   "tvRows": 732,
-   "window": [
-    "2025-03-31 02:15",
-    "2026-04-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "2de95481357be62247bc9d025a5cab8a1fa9f1cf515583ca6b34131b13eb73f0",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-switchback-all-in-reversal-01",
@@ -1171,14 +779,6 @@
    "corpusPath": "corpus/validation/order-dual-stop-open-low-first-path-01",
    "stratum": "order kinds",
    "bin": 0,
-   "tvTrades": 189,
-   "tvRows": 378,
-   "window": [
-    "2025-04-01 03:15",
-    "2026-03-31 06:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "600278ab94eb3c5ff5d27c5ab612b93fb1a0e730ac85bb90a9a8a20c9a9be062",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-dual-stop-open-high-first-path-01",
@@ -1192,14 +792,6 @@
    "corpusPath": "corpus/validation/order-dual-stop-source-order-short-first-01",
    "stratum": "order kinds",
    "bin": 2,
-   "tvTrades": 365,
-   "tvRows": 730,
-   "window": [
-    "2025-03-31 03:00",
-    "2026-03-31 06:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "68a82d01cfc96bf2645452e90483bab225264e49c3a5055317d7bd7be8308df5",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-dual-stop-near-only-01",
@@ -1213,14 +805,6 @@
    "corpusPath": "corpus/validation/order-entry-implicit-reversal-exit-01",
    "stratum": "order kinds",
    "bin": 12,
-   "tvTrades": 1098,
-   "tvRows": 2196,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-03-31 02:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "2e99c8e40d69e50a6d3f78a182a0cf56ae2afe1a7768fa411faf91ae43be02fa",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "pyramid-terrace-staged-entry-01",
@@ -1234,14 +818,6 @@
    "corpusPath": "corpus/validation/order-flip-stop-no-paired-close-01",
    "stratum": "order kinds",
    "bin": 7,
-   "tvTrades": 724,
-   "tvRows": 1448,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-04-30 12:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "13582ae8fbc17bddeade30b8559fd206c462ea7b94ad7164fefc0e4e04bfc04b",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-close-all-cancel-all-01",
@@ -1255,14 +831,6 @@
    "corpusPath": "corpus/validation/order-keystone-limit-replace-01",
    "stratum": "order kinds",
    "bin": 5,
-   "tvTrades": 686,
-   "tvRows": 1372,
-   "window": [
-    "2025-03-31 13:30",
-    "2026-05-04 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "a46a723a3923e0bad2a9e1b567d8c1d1956f9de9b33529d2892ea6eb25b3fe78",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-same-id-stop-minute-zero-01",
@@ -1276,14 +844,6 @@
    "corpusPath": "corpus/validation/order-one-side-four-bar-far-opposite-01",
    "stratum": "order kinds",
    "bin": 1,
-   "tvTrades": 349,
-   "tvRows": 698,
-   "window": [
-    "2025-03-31 02:15",
-    "2026-03-31 06:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "0343187d23e7335bef58f9788d3bd0db01c53fd149ef2941d6ab7c38b2c4f6fc",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-dual-stop-far-only-01",
@@ -1297,14 +857,6 @@
    "corpusPath": "corpus/validation/order-process-on-close-true-01",
    "stratum": "calc timing",
    "bin": 2,
-   "tvTrades": 857,
-   "tvRows": 1714,
-   "window": [
-    "2025-03-31 11:30",
-    "2026-04-30 21:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "f00587fe5c43c9f3ba32bd87a07fbc07d68f0ab8145e76b53cbd5a94efef4207",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-process-on-close-false-01",
@@ -1318,14 +870,6 @@
    "corpusPath": "corpus/validation/order-same-id-market-entry-repeat-01",
    "stratum": "order kinds",
    "bin": 9,
-   "tvTrades": 732,
-   "tvRows": 1464,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-03-31 13:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "c0e31eaff2d5b57612ba1a15227cf08cadde6de713279232b0c0133e64b0207f",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-dual-stop-both-touch-priority-01",
@@ -1340,14 +884,6 @@
    "corpusPath": "corpus/validation/order-same-id-stop-after-flat-01",
    "stratum": "order kinds",
    "bin": 6,
-   "tvTrades": 703,
-   "tvRows": 1406,
-   "window": [
-    "2025-03-31 02:15",
-    "2026-03-31 12:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "fad74ad27f754a7e67363f7fe72d302f769566aac5c5aa64d5087c077233d9c8",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-dual-side-same-id-stop-no-cancel-01",
@@ -1361,14 +897,6 @@
    "corpusPath": "corpus/validation/order-stop-entry-cancel-opposite-01",
    "stratum": "order kinds",
    "bin": 13,
-   "tvTrades": 1739,
-   "tvRows": 3478,
-   "window": [
-    "2025-03-31 00:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "ace391dd7e172e67e42de231d5cd140759bfea9d3ec7c48543287b188e1e3ae5",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-stop-cancel-no-regime-close-01",
@@ -1382,14 +910,6 @@
    "corpusPath": "corpus/validation/order-stop-entry-touch-boundary-01",
    "stratum": "order kinds",
    "bin": 4,
-   "tvTrades": 548,
-   "tvRows": 1096,
-   "window": [
-    "2025-03-31 02:30",
-    "2026-03-31 18:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "e8a6528e36d7acbdcba937cd000c91e01ac8d206e5c91c46cfce3b1c93036fe8",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-stale-stop-after-close-no-cancel-01",
@@ -1404,14 +924,6 @@
    "corpusPath": "corpus/validation/pyramid-deferred-flip-close-all-01",
    "stratum": "order kinds",
    "bin": 14,
-   "tvTrades": 2356,
-   "tvRows": 4712,
-   "window": [
-    "2025-03-31 06:15",
-    "2026-04-30 22:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "19eef3d8207f8bf70ddf010f88a63980c78c30265edd64eee04449d4e623d986",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "pyramid-close-id-grouping-01",
@@ -1426,14 +938,6 @@
    "corpusPath": "corpus/validation/pyramid-flip-stop-pyramiding-2-01",
    "stratum": "order kinds",
    "bin": 11,
-   "tvTrades": 843,
-   "tvRows": 1686,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-04-30 12:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "f819c4d66c0984338a845b589f1830b6765d6d53cfa39496c657d53cfd42f903",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "order-opposite-entry-close-same-pass-01",
@@ -1447,14 +951,6 @@
    "corpusPath": "corpus/validation/session-borough-new-york-01",
    "stratum": "sessions/calendars",
    "bin": 0,
-   "tvTrades": 159,
-   "tvRows": 318,
-   "window": [
-    "2025-04-01 13:45",
-    "2026-05-03 20:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "44167a32edb9b069eb511d2ed4552ba33623f53894f5f59601b4af708255adc3",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "composite-vcp-session-tz-newyork-01",
@@ -1468,14 +964,6 @@
    "corpusPath": "corpus/validation/session-ny-spring-forward-dst-01",
    "stratum": "sessions/calendars",
    "bin": 1,
-   "tvTrades": 396,
-   "tvRows": 792,
-   "window": [
-    "2025-03-31 13:45",
-    "2026-04-30 20:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "36ce05cf5386c3a891e820b31a62602ecf37821789fadefdb680aeb7b6ea77a3",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "calendar-waypoint-weekday-macd-01",
@@ -1490,14 +978,6 @@
    "corpusPath": "corpus/validation/stats-ledger-outcome-throttle-01",
    "stratum": "language semantics",
    "bin": 2,
-   "tvTrades": 425,
-   "tvRows": 850,
-   "window": [
-    "2025-03-31 12:45",
-    "2026-05-04 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "0bbf0c5af86d21017a882c5f3ccbf70d147c4232191f02a3faf51ba061746a7a",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "control-heliograph-while-channel-01",
@@ -1511,14 +991,6 @@
    "corpusPath": "corpus/validation/syntax-glyph-string-regex-01",
    "stratum": "language semantics",
    "bin": 1,
-   "tvTrades": 271,
-   "tvRows": 542,
-   "window": [
-    "2025-04-02 15:45",
-    "2026-05-03 21:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "fd21acf8ac7e7a27d5da527054e1037b12f466387e489e8a8262e5f2271c2a58",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "syntax-caliper-scalar-switch-01",
@@ -1532,14 +1004,6 @@
    "corpusPath": "corpus/validation/ta-aperture-cog-linreg-01",
    "stratum": "ta",
    "bin": 5,
-   "tvTrades": 530,
-   "tvRows": 1060,
-   "window": [
-    "2025-03-31 15:45",
-    "2026-05-03 23:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "092faa2d5021172ce9556076e45df0d54e2f8bdfd6e9a59625a241fa0ec44270",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-ema-ribbon-stack-transition-01",
@@ -1553,14 +1017,6 @@
    "corpusPath": "corpus/validation/ta-bb-rsi-mean-reversion-01",
    "stratum": "ta",
    "bin": 4,
-   "tvTrades": 496,
-   "tvRows": 992,
-   "window": [
-    "2025-04-05 12:45",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "70246fdb538047369c2634a75655e14c8cab8291182dc995d4e01242f2c87448",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-mfi-14-bands-20-80-01",
@@ -1574,14 +1030,6 @@
    "corpusPath": "corpus/validation/ta-closedtrades-risk-introspection-01",
    "stratum": "ta",
    "bin": 6,
-   "tvTrades": 751,
-   "tvRows": 1502,
-   "window": [
-    "2025-04-05 09:15",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "20882bf7f312782512e91be4c284b6d65a0b0d337b83bfcbebde8b735fbe574d",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-keltner-channel-break-01",
@@ -1595,14 +1043,6 @@
    "corpusPath": "corpus/validation/ta-cog-10-signal-cross-01",
    "stratum": "ta",
    "bin": 24,
-   "tvTrades": 5803,
-   "tvRows": 11606,
-   "window": [
-    "2025-03-31 05:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "fb9f89796bbad7c913357da4f4504e46e7fe9d5da9b0a95f3cea6f499b643637",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-cmo-9-zero-cross-01",
@@ -1617,14 +1057,6 @@
    "corpusPath": "corpus/validation/ta-dual-thrust-open-anchored-range-01",
    "stratum": "ta",
    "bin": 19,
-   "tvTrades": 2871,
-   "tvRows": 5742,
-   "window": [
-    "2025-04-05 01:00",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "e98e4bb74ed1f0246bae0ffaf352519ae369a46806fd214554df4b7d7c006505",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-pvt-ema-cross-01",
@@ -1638,14 +1070,6 @@
    "corpusPath": "corpus/validation/ta-highestbars-lowestbars-breakout-01",
    "stratum": "ta",
    "bin": 13,
-   "tvTrades": 1587,
-   "tvRows": 3174,
-   "window": [
-    "2025-04-05 12:30",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "31e35e240f6d1fb5aba087e034461c52838cc2898d5d8f01d76ec8f9e3be6d67",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-conduit-obv-accdist-01",
@@ -1659,14 +1083,6 @@
    "corpusPath": "corpus/validation/ta-inside-bar-engulfing-01",
    "stratum": "ta",
    "bin": 21,
-   "tvTrades": 3614,
-   "tvRows": 7228,
-   "window": [
-    "2025-03-31 01:45",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "88d54c4c576ec56e5e59a7f72781edb4c4d765f9d5b38a5d15206da68a5300d9",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-kama-style-efficiency-ratio-01",
@@ -1680,14 +1096,6 @@
    "corpusPath": "corpus/validation/ta-macd-histogram-reversal-01",
    "stratum": "ta",
    "bin": 18,
-   "tvTrades": 2816,
-   "tvRows": 5632,
-   "window": [
-    "2025-04-05 11:30",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "effe49168c55129a8d717360e0e05d75aa366ab570705f7b425ef00d14c037f9",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-dmi-adx-di-cross-01",
@@ -1701,14 +1109,6 @@
    "corpusPath": "corpus/validation/ta-mantle-keltner-regime-01",
    "stratum": "ta",
    "bin": 2,
-   "tvTrades": 379,
-   "tvRows": 758,
-   "window": [
-    "2025-04-01 05:30",
-    "2026-05-03 23:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "afb77a0aace8f523ca9d7bcd5b51fe3aef4a5f36176f452c8e1e9c5b321f5dab",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-percentrank-mean-reversion-01",
@@ -1722,14 +1122,6 @@
    "corpusPath": "corpus/validation/ta-obv-ema-cross-01",
    "stratum": "ta",
    "bin": 23,
-   "tvTrades": 5296,
-   "tvRows": 10592,
-   "window": [
-    "2025-03-31 11:00",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "5cbdc76f7e7a770c29a75b33b8214e885bafd9a5e5682bd68113f565625f0494",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-accdist-ema-cross-01",
@@ -1743,14 +1135,6 @@
    "corpusPath": "corpus/validation/ta-pivot-array-unshift-pop-01",
    "stratum": "ta",
    "bin": 8,
-   "tvTrades": 829,
-   "tvRows": 1658,
-   "window": [
-    "2025-04-05 05:00",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "9fd137405964687920e590074d7e65991f56da95f2756306a72d5fc966922e50",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-supertrend-direction-flip-01",
@@ -1764,14 +1148,6 @@
    "corpusPath": "corpus/validation/ta-pivot-atr-stop-target-01",
    "stratum": "ta",
    "bin": 14,
-   "tvTrades": 1620,
-   "tvRows": 3240,
-   "window": [
-    "2025-04-05 05:00",
-    "2026-04-05 23:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "152fda5e764ed3db83cca68eba006742753deadd2d2e48e932c0445ab242195b",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-sma-152-close-cross-01",
@@ -1785,14 +1161,6 @@
    "corpusPath": "corpus/validation/ta-pivot-confirmed-break-01",
    "stratum": "ta",
    "bin": 11,
-   "tvTrades": 1115,
-   "tvRows": 2230,
-   "window": [
-    "2025-03-31 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "030eafbd7856f944dca9ddd8a6b428e7c4b60cda791b40cc37b720ea6862e1fb",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-donchian-channel-breakout-01",
@@ -1806,14 +1174,6 @@
    "corpusPath": "corpus/validation/ta-plumbline-pvt-vwma-01",
    "stratum": "ta",
    "bin": 12,
-   "tvTrades": 1371,
-   "tvRows": 2742,
-   "window": [
-    "2025-03-31 11:00",
-    "2026-05-03 23:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "1c7d746c6ede86c261ea65539afdf40594bfeb22ca0e52c431a48cf877104ac2",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-triple-sma-stack-latch-01",
@@ -1828,14 +1188,6 @@
    "corpusPath": "corpus/validation/ta-rsi-bb-self-bands-01",
    "stratum": "ta",
    "bin": 1,
-   "tvTrades": 350,
-   "tvRows": 700,
-   "window": [
-    "2025-04-06 18:00",
-    "2026-04-05 21:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "1ffa387beff456446dcc72514de6a0c87115c3b1cb6a3a2c702f2d603de8aaac",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-nvi-pvi-cross-01",
@@ -1849,14 +1201,6 @@
    "corpusPath": "corpus/validation/ta-rsi14-cross-50-01",
    "stratum": "ta",
    "bin": 22,
-   "tvTrades": 4690,
-   "tvRows": 9380,
-   "window": [
-    "2025-03-31 05:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "79e89c655850872a217be1ebe5a205bdcee4a9bd809870bbd0f0ed4bef7339e5",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-hma-fast-slow-cross-01",
@@ -1870,14 +1214,6 @@
    "corpusPath": "corpus/validation/ta-rsi14-gt60-lt45-no-matrix-01",
    "stratum": "ta",
    "bin": 7,
-   "tvTrades": 785,
-   "tvRows": 1570,
-   "window": [
-    "2025-03-31 11:45",
-    "2026-04-30 21:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "60886fb531b6c83e002c9bfb615e6cbd817fcc11694cfa39a14531f30ffec678",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-bb-kc-squeeze-breakout-01",
@@ -1891,14 +1227,6 @@
    "corpusPath": "corpus/validation/ta-sar-flip-entry-01",
    "stratum": "ta",
    "bin": 20,
-   "tvTrades": 3082,
-   "tvRows": 6164,
-   "window": [
-    "2025-03-31 01:15",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "f7bea1cef777540da8885d9eb7bf4fb96991de70069a32c6b0a2353b3df5e76b",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-macd-12-26-9-line-signal-cross-01",
@@ -1912,14 +1240,6 @@
    "corpusPath": "corpus/validation/ta-stdev-sma-expansion-break-01",
    "stratum": "ta",
    "bin": 9,
-   "tvTrades": 878,
-   "tvRows": 1756,
-   "window": [
-    "2025-03-31 07:45",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "c8ee42474298c5f71f9c673b18d17f65b070ae021921ac8c25cdb3242f70840d",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-rsi-ema-signal-cross-01",
@@ -1933,14 +1253,6 @@
    "corpusPath": "corpus/validation/ta-str-match-regex-filter-01",
    "stratum": "ta",
    "bin": 16,
-   "tvTrades": 1917,
-   "tvRows": 3834,
-   "window": [
-    "2025-03-31 00:15",
-    "2026-04-30 21:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "967a4cf71c5ab4b54dabe932c20e13822bd8d094021230e7cd888baf10969e0d",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-sma-dual-cross-01",
@@ -1954,14 +1266,6 @@
    "corpusPath": "corpus/validation/ta-torque-tsi-signal-01",
    "stratum": "ta",
    "bin": 3,
-   "tvTrades": 402,
-   "tvRows": 804,
-   "window": [
-    "2025-04-01 15:30",
-    "2026-05-03 21:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "c543d860a3579a2f9cfa0d7769b7c9f484d0101389c81758eaaf17ab72fafb31",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-supertrend-adx-filter-01",
@@ -1975,14 +1279,6 @@
    "corpusPath": "corpus/validation/ta-vwma-vs-sma-divergence-01",
    "stratum": "ta",
    "bin": 17,
-   "tvTrades": 2576,
-   "tvRows": 5152,
-   "window": [
-    "2025-04-05 07:00",
-    "2026-04-06 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "c136fbbfd2e201c9baf304fcf6ef725ffbce6b8f28dec2d385be5923b29409ce",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-elder-ray-bull-bear-power-01",
@@ -1996,14 +1292,6 @@
    "corpusPath": "corpus/validation/ta-wpr-14-bands-01",
    "stratum": "ta",
    "bin": 15,
-   "tvTrades": 1847,
-   "tvRows": 3694,
-   "window": [
-    "2025-03-31 08:00",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "62916beef3de975e434bf34d01aa66a1b8d0a0bae39a9bca516054bdc9972cb8",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-volume-spike-atr-breakout-01",
@@ -2017,14 +1305,6 @@
    "corpusPath": "corpus/validation/ta-zenith-rci-wpr-01",
    "stratum": "ta",
    "bin": 10,
-   "tvTrades": 949,
-   "tvRows": 1898,
-   "window": [
-    "2025-03-31 12:00",
-    "2026-05-03 23:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "0b20fdda4c7842d8a159aacb53bae9bdf0a1d00cd932a095a88d043310fbdd1f",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "vwap-bands-breakout-1sigma-01",
@@ -2038,14 +1318,6 @@
    "corpusPath": "corpus/validation/udt-method-drives-strategy-entry-01",
    "stratum": "UDT",
    "bin": 7,
-   "tvTrades": 1635,
-   "tvRows": 3270,
-   "window": [
-    "2025-03-31 06:30",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "5802200690e439792ff42a2349081f41c3e2a7b86dba22894132340ed63e1295",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-loopback-method-for-01",
@@ -2059,14 +1331,6 @@
    "corpusPath": "corpus/validation/udt-method-extra-primitive-args-01",
    "stratum": "UDT",
    "bin": 8,
-   "tvTrades": 2504,
-   "tvRows": 5008,
-   "window": [
-    "2025-03-31 05:15",
-    "2026-04-30 19:15"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "994cf219e8abf7772891137c73143543e00171e22a3903b4717191bb48763f21",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-method-mutating-self-ref-01",
@@ -2081,14 +1345,6 @@
    "corpusPath": "corpus/validation/udt-method-in-switch-arms-01",
    "stratum": "UDT",
    "bin": 2,
-   "tvTrades": 402,
-   "tvRows": 804,
-   "window": [
-    "2025-03-31 12:30",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "bc2c5949984843f9ceb40f8164439314c253464f5b837d9c199d7929cf446ed1",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-method-default-param-kwargs-01",
@@ -2102,14 +1358,6 @@
    "corpusPath": "corpus/validation/udt-method-in-while-loop-01",
    "stratum": "UDT",
    "bin": 1,
-   "tvTrades": 306,
-   "tvRows": 612,
-   "window": [
-    "2025-04-02 09:30",
-    "2026-04-30 17:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "b8af834e91c816b6faad8964d355a34295dd38440b5e42485a8be968d1903678",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-switchboard-method-arms-01",
@@ -2123,14 +1371,6 @@
    "corpusPath": "corpus/validation/udt-method-reads-strategy-state-01",
    "stratum": "UDT",
    "bin": 4,
-   "tvTrades": 705,
-   "tvRows": 1410,
-   "window": [
-    "2025-03-31 11:45",
-    "2026-04-30 22:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "eff17d30ca5230cdf95dc92fd88e9c1f645781287c8400f910d63079fb3fb93b",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-method-feeds-strategy-exit-prices-01",
@@ -2144,14 +1384,6 @@
    "corpusPath": "corpus/validation/udt-method-tuple-return-destructure-01",
    "stratum": "UDT",
    "bin": 6,
-   "tvTrades": 1095,
-   "tvRows": 2190,
-   "window": [
-    "2025-03-31 06:30",
-    "2026-05-01 00:00"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "e3301889b5f544b542e45f67dd4c4ccf6d890df6a6ac43ce700d72fb5aa2225c",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-sentinel-method-regime-01",
@@ -2165,14 +1397,6 @@
    "corpusPath": "corpus/validation/udt-method-udt-return-from-func-01",
    "stratum": "UDT",
    "bin": 0,
-   "tvTrades": 132,
-   "tvRows": 264,
-   "window": [
-    "2025-04-08 01:45",
-    "2026-04-27 05:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "2dd65745566df0e3687cbb95ee61c3d2c9198623e3934bcbf121ce1abf7640ac",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-method-calls-sibling-cumulative-01",
@@ -2186,14 +1410,6 @@
    "corpusPath": "corpus/validation/udt-method-var-instance-streak-01",
    "stratum": "UDT",
    "bin": 5,
-   "tvTrades": 1007,
-   "tvRows": 2014,
-   "window": [
-    "2025-03-31 15:30",
-    "2026-04-30 15:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "0d4725beeb5cad922cb8386d5ef49593ec699d04fe4f92e902c81b768d9b61ad",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-method-uses-math-funcs-01",
@@ -2207,14 +1423,6 @@
    "corpusPath": "corpus/validation/udt-tessellate-tuple-method-01",
    "stratum": "UDT",
    "bin": 3,
-   "tvTrades": 426,
-   "tvRows": 852,
-   "window": [
-    "2025-03-31 12:30",
-    "2026-05-03 23:45"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "031e15f7a4090d82a3ea1ed2c26785013c44db76d38ff8016f564ccac8c6588c",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "udt-courier-return-method-01",
@@ -2228,14 +1436,6 @@
    "corpusPath": "corpus/validation/vwap-bands-mean-reversion-2sigma-01",
    "stratum": "ta",
    "bin": 0,
-   "tvTrades": 241,
-   "tvRows": 482,
-   "window": [
-    "2025-04-02 22:15",
-    "2026-04-30 00:30"
-   ],
-   "tape": "tv_trades.csv",
-   "tapeSha256": "960ce94f3d111e76e8aa64ae127c6a282cbece8562d7537d1df1eddbf0bb4fa3",
    "license": "Apache-2.0 (pineforge-corpus LICENSE)",
    "replacements": [
     "ta-rsi14-bands-30-70-01",
@@ -2247,14 +1447,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 33,
-   "tvTrades": 288,
-   "tvRows": 576,
-   "populationTvTradeRows": 288,
-   "window": [
-    "2025-03-31 13:00",
-    "2026-04-29 13:45"
-   ],
-   "tapeSha256": "aa70f2795bb4a83a8c46927391889eb3e494677dece6c3af496548fb90821e39",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2262,14 +1454,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 39,
-   "tvTrades": 354,
-   "tvRows": 708,
-   "populationTvTradeRows": 354,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "2733143f096e425ce42984c1683dd2fef847fcb2f0cb4f31dd61539ba5f62f35",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2277,14 +1461,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 37,
-   "tvTrades": 332,
-   "tvRows": 664,
-   "populationTvTradeRows": 332,
-   "window": [
-    "2026-02-08 00:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "68d5ca9986ad23a605ded2cd95b196914d9a590ba91f824260e9ccd0f52d741b",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2292,14 +1468,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 9,
-   "tvTrades": 43,
-   "tvRows": 86,
-   "populationTvTradeRows": 43,
-   "window": [
-    "2025-04-06 19:45",
-    "2026-03-16 04:00"
-   ],
-   "tapeSha256": "2fd03e97b4b5368dff28bd95d9bc37931daf76bfdfbd574b956d07a2f981bec4",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2307,14 +1475,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 43,
-   "tvTrades": 392,
-   "tvRows": 784,
-   "populationTvTradeRows": 392,
-   "window": [
-    "2025-04-04 08:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "b815af792d78da29d109390937eb39021c2745b68d6130a85f3ac0e847dc7ea5",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2322,14 +1482,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 7,
-   "tvTrades": 29,
-   "tvRows": 58,
-   "populationTvTradeRows": 29,
-   "window": [
-    "2026-02-16 00:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "13196b6f148a6136edb01719cea847cdb43339faa9d392684307ef4853ed8da6",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2337,14 +1489,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 41,
-   "tvTrades": 371,
-   "tvRows": 742,
-   "populationTvTradeRows": 371,
-   "window": [
-    "2025-03-31 00:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "36e6d2e080f2fe3ef2a9ae5afefe63dd565212fb5688d0b192f5467667854189",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2352,14 +1496,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 86,
-   "tvTrades": 2559,
-   "tvRows": 5118,
-   "populationTvTradeRows": 5118,
-   "window": [
-    "2025-03-31 06:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "cc5ef7db940dde934c4362ec99ecdc697a40ffc4bd544afebc1dd3139d89338e",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2367,14 +1503,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 22,
-   "tvTrades": 172,
-   "tvRows": 344,
-   "populationTvTradeRows": 344,
-   "window": [
-    "2025-03-31 13:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "5f761d47f02520b5ff5d70ab77ef0317f6e3dda9b058cbf086735b35f23cb098",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2382,14 +1510,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 88,
-   "tvTrades": 2949,
-   "tvRows": 5898,
-   "populationTvTradeRows": 2949,
-   "window": [
-    "2025-03-31 10:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "0da1fec8106ab45a9e0cdc715fd918228d3f9b0f21e85bd301fe60160f658b9c",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2397,14 +1517,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 84,
-   "tvTrades": 2373,
-   "tvRows": 4746,
-   "populationTvTradeRows": 2373,
-   "window": [
-    "2025-03-31 07:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "571910000301fdf4da4aa5207c378727d4aa932a969d026df7761ba8dee6fa56",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2412,14 +1524,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 46,
-   "tvTrades": 462,
-   "tvRows": 924,
-   "populationTvTradeRows": 924,
-   "window": [
-    "2025-04-04 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "e455961fe6c8cd189eee1f95d061625da642eec0848d1278f72aefb13c3a71ea",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2427,14 +1531,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 3,
-   "tvTrades": 7,
-   "tvRows": 14,
-   "populationTvTradeRows": 7,
-   "window": [
-    "2025-04-29 20:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "b5bad67a5176778a206dcb4dab7381e77a1de0eb8eb40b391ff5d1c56101b930",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2442,14 +1538,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 83,
-   "tvTrades": 2183,
-   "tvRows": 4366,
-   "populationTvTradeRows": 2183,
-   "window": [
-    "2025-03-31 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "871579279c15d27949bfb359479d8b8c8efeb93bfdb4980aaef5b3374dbd562f",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2457,14 +1545,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 24,
-   "tvTrades": 196,
-   "tvRows": 392,
-   "populationTvTradeRows": 196,
-   "window": [
-    "2026-01-01 14:30",
-    "2026-04-29 15:30"
-   ],
-   "tapeSha256": "a59a6c6b7a2fdfbb6f7a37a234165ae8b339fe5ebb42bdc7e077ed0a1136b4f8",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2472,14 +1552,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 63,
-   "tvTrades": 866,
-   "tvRows": 1732,
-   "populationTvTradeRows": 866,
-   "window": [
-    "2025-04-01 05:15",
-    "2026-04-30 03:30"
-   ],
-   "tapeSha256": "f540848f4b1f430eecfd260eacd8434805bf3af6139184bebbcc40dd60943da3",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2487,14 +1559,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 35,
-   "tvTrades": 298,
-   "tvRows": 596,
-   "populationTvTradeRows": 298,
-   "window": [
-    "2025-03-31 07:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "d98667863b597158c6f0f0a6db50ec5235ec0462ee6c358df085b11b823cdb8d",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2502,14 +1566,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 31,
-   "tvTrades": 253,
-   "tvRows": 506,
-   "populationTvTradeRows": 506,
-   "window": [
-    "2025-04-01 06:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "c91f62dd32be6f47008ce3f8fb31d93a5d741f686acd48d1007024a421ba422f",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2517,14 +1573,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 47,
-   "tvTrades": 466,
-   "tvRows": 932,
-   "populationTvTradeRows": 466,
-   "window": [
-    "2025-03-31 06:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "0357a2a47aa4409d6e6946c36748247ee32acf214bf49e7e8585490f577beb72",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2532,14 +1580,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 44,
-   "tvTrades": 416,
-   "tvRows": 832,
-   "populationTvTradeRows": 416,
-   "window": [
-    "2025-04-02 15:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "6bc27f274d4d9bae63950a8533119c57fb5fbf8d2ddeed10d79e60de76bfa64d",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2547,14 +1587,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 71,
-   "tvTrades": 1119,
-   "tvRows": 2238,
-   "populationTvTradeRows": 1119,
-   "window": [
-    "2025-03-31 09:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "31562bb5240e646c9a7060b1c0843c44790b906037ea7dfd31c39e6bf8f74883",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2562,14 +1594,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 81,
-   "tvTrades": 1976,
-   "tvRows": 3952,
-   "populationTvTradeRows": 1976,
-   "window": [
-    "2025-03-31 08:00",
-    "2026-04-30 17:30"
-   ],
-   "tapeSha256": "682a71b9d93a5c179375ddbc9722892f9e2ac601a267b6029092514758324071",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2577,14 +1601,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 99,
-   "tvTrades": 14289,
-   "tvRows": 28578,
-   "populationTvTradeRows": 14289,
-   "window": [
-    "2025-03-31 01:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "4c62e16d42273c8ba65d2894b9076fbff164d880a3d8b2f08df100adfcf3795e",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2592,14 +1608,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 25,
-   "tvTrades": 200,
-   "tvRows": 400,
-   "populationTvTradeRows": 200,
-   "window": [
-    "2025-04-02 14:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "fdfbf3158a86b5c6340ea36beba6fc379cf644d6b6c767beb6e531dd3c59bdb0",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2607,14 +1615,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 74,
-   "tvTrades": 1396,
-   "tvRows": 2792,
-   "populationTvTradeRows": 2792,
-   "window": [
-    "2025-04-01 15:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "165b02696d5c68d0eeb1eeaea3712c27845330c2891e4a222a04b5e2ccf69d25",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2622,14 +1622,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 67,
-   "tvTrades": 978,
-   "tvRows": 1956,
-   "populationTvTradeRows": 978,
-   "window": [
-    "2025-03-31 13:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "c87559bc98c83e63cd6df69494cb63472409e8c31102da27aa7b06ffecce55c7",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2637,14 +1629,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 78,
-   "tvTrades": 1743,
-   "tvRows": 3486,
-   "populationTvTradeRows": 3486,
-   "window": [
-    "2025-03-31 06:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "2820f1e28ab1f2df96841a32afa010f91e858ae6b7260f2d8fb9f2c484267a60",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2652,14 +1636,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 77,
-   "tvTrades": 1574,
-   "tvRows": 3148,
-   "populationTvTradeRows": 3148,
-   "window": [
-    "2025-04-01 17:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "2b8e8ca037a0ea86eaa12820fea1c8c4204a3068bb9e7cd1f083dde16ec3f00b",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2667,14 +1643,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 76,
-   "tvTrades": 1562,
-   "tvRows": 3124,
-   "populationTvTradeRows": 1562,
-   "window": [
-    "2025-03-31 09:15",
-    "2026-04-30 14:15"
-   ],
-   "tapeSha256": "d292aecf9f292c154105b0ce1316349ee6f5546dbcdd61d56af2480e0a867a05",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2682,14 +1650,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 94,
-   "tvTrades": 5148,
-   "tvRows": 10296,
-   "populationTvTradeRows": 5148,
-   "window": [
-    "2025-03-31 13:30",
-    "2026-04-30 19:45"
-   ],
-   "tapeSha256": "db23b1355b033879f16b4e61e918074a93e9766d7ef49280d543d2369619d87e",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2697,14 +1657,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 27,
-   "tvTrades": 210,
-   "tvRows": 420,
-   "populationTvTradeRows": 420,
-   "window": [
-    "2025-04-02 12:15",
-    "2026-04-29 15:45"
-   ],
-   "tapeSha256": "bb52e49d3d11d840588421c93507f8c01527814c9dad320e4db094d843984380",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2712,14 +1664,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 14,
-   "tvTrades": 86,
-   "tvRows": 172,
-   "populationTvTradeRows": 86,
-   "window": [
-    "2025-04-04 07:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "4d45565db41a81fbb6de42ffdd0d9bbe24a30417eb351a66ccbfea42cda41de7",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2727,14 +1671,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 36,
-   "tvTrades": 313,
-   "tvRows": 626,
-   "populationTvTradeRows": 313,
-   "window": [
-    "2025-04-02 09:00",
-    "2026-04-29 12:15"
-   ],
-   "tapeSha256": "2c15b7886a2f5053dd11992f49a912a1c2e3801cd48e4068bdba5d0ace32259f",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2742,14 +1678,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 91,
-   "tvTrades": 3369,
-   "tvRows": 6738,
-   "populationTvTradeRows": 6738,
-   "window": [
-    "2025-03-31 04:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "692687a48f6cac05ad3d87a8dab70b7712e1a6773ef657ee829fcd2ab8d766a1",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2757,14 +1685,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 79,
-   "tvTrades": 1790,
-   "tvRows": 3580,
-   "populationTvTradeRows": 1790,
-   "window": [
-    "2025-03-31 03:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "cd4beb5c195c7d735a985ee07208c3cc25da611b0a785544d31d4934ca18742f",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2772,14 +1692,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 65,
-   "tvTrades": 928,
-   "tvRows": 1856,
-   "populationTvTradeRows": 928,
-   "window": [
-    "2025-04-02 15:45",
-    "2026-04-29 10:45"
-   ],
-   "tapeSha256": "1c082e93f8c467925b9168f20d519241f281981613368f4a8369e76d3b0a0edd",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2787,14 +1699,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 29,
-   "tvTrades": 224,
-   "tvRows": 448,
-   "populationTvTradeRows": 448,
-   "window": [
-    "2025-04-01 14:45",
-    "2026-04-30 20:00"
-   ],
-   "tapeSha256": "73d202dec54a974633793fd10e51dc515f177a4fbafddf118d059f2746e2d882",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2802,14 +1706,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 20,
-   "tvTrades": 151,
-   "tvRows": 302,
-   "populationTvTradeRows": 151,
-   "window": [
-    "2025-04-01 14:45",
-    "2026-04-30 20:00"
-   ],
-   "tapeSha256": "dfd1b484dc8d54ae304bd1ada5cb3ed3dcb58e810a3fd71efac71e156c584396",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2817,14 +1713,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 55,
-   "tvTrades": 643,
-   "tvRows": 1286,
-   "populationTvTradeRows": 643,
-   "window": [
-    "2025-04-02 14:30",
-    "2026-04-30 13:15"
-   ],
-   "tapeSha256": "226b31955f73d82c41e0f8da449687647b0dedd6982a7e5c13af7355175364a2",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2832,14 +1720,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 15,
-   "tvTrades": 96,
-   "tvRows": 192,
-   "populationTvTradeRows": 96,
-   "window": [
-    "2025-03-31 14:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "7a38cd8d275d7916dcb2108bfc24593bf02f2cf259787390701103353e5ec127",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2847,14 +1727,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 60,
-   "tvTrades": 774,
-   "tvRows": 1548,
-   "populationTvTradeRows": 774,
-   "window": [
-    "2025-04-05 12:30",
-    "2026-04-30 15:30"
-   ],
-   "tapeSha256": "7c8975c4b8cec355d034cd01cea92798dd98a337f5511546da299be52316862d",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2862,14 +1734,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 90,
-   "tvTrades": 3194,
-   "tvRows": 6388,
-   "populationTvTradeRows": 6388,
-   "window": [
-    "2025-03-31 05:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "8bc274b1c1d09934b0387552cd9676afa328a73c735db8f5ea3dd32e190e06df",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2877,14 +1741,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 1,
-   "tvTrades": 4,
-   "tvRows": 8,
-   "populationTvTradeRows": 4,
-   "window": [
-    "2025-10-11 02:15",
-    "2025-11-05 01:00"
-   ],
-   "tapeSha256": "3018806c7e56b22f13e0da37c452d85be5fcc94792675faedbe200b7cec0713e",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2892,14 +1748,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 49,
-   "tvTrades": 513,
-   "tvRows": 1026,
-   "populationTvTradeRows": 513,
-   "window": [
-    "2025-03-31 17:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "0bb68a72fe55ebd1d3e4e06488717a0f165c3ced6963d1d54b4b7eb8258c6dee",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2907,14 +1755,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 64,
-   "tvTrades": 906,
-   "tvRows": 1812,
-   "populationTvTradeRows": 1812,
-   "window": [
-    "2025-03-31 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "5b2e1b4c12997d86641e4e48c42f7509d83bb3ada24f07521e17e97c604d7aa9",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2922,14 +1762,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 10,
-   "tvTrades": 48,
-   "tvRows": 96,
-   "populationTvTradeRows": 96,
-   "window": [
-    "2025-04-02 14:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "445dab0b80b43cd8b2d844026d08fb83787a9abfedd961eaef19cb3521262785",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2937,14 +1769,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 58,
-   "tvTrades": 746,
-   "tvRows": 1492,
-   "populationTvTradeRows": 1492,
-   "window": [
-    "2025-03-31 14:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "82765008ced503b0b215e21f0332495abdc83275d72adcca23fae10c9b7698d7",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2952,14 +1776,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 45,
-   "tvTrades": 430,
-   "tvRows": 860,
-   "populationTvTradeRows": 860,
-   "window": [
-    "2025-04-01 12:15",
-    "2026-04-30 14:30"
-   ],
-   "tapeSha256": "50f5570ff377f956914fbe8e9f4fe0775b901f25cbfd5bae0e4bab783575e27f",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2967,14 +1783,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 52,
-   "tvTrades": 593,
-   "tvRows": 1186,
-   "populationTvTradeRows": 593,
-   "window": [
-    "2025-04-02 03:00",
-    "2026-04-27 01:45"
-   ],
-   "tapeSha256": "df0fb4421556ded0349c79e1030d792551af239338ed1454c3f66763d655162f",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2982,14 +1790,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 98,
-   "tvTrades": 8491,
-   "tvRows": 16982,
-   "populationTvTradeRows": 8491,
-   "window": [
-    "2025-03-31 01:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "ef5cd1538cab6c6148a86260ffa7aba027ccf1d45f237231d1820bb541393827",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -2997,14 +1797,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 5,
-   "tvTrades": 16,
-   "tvRows": 32,
-   "populationTvTradeRows": 32,
-   "window": [
-    "2025-04-10 03:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "4b4e985c535f5f396740e38f50875f36fdf55380a251fba07d6ecb04e94496fc",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3012,14 +1804,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 69,
-   "tvTrades": 1040,
-   "tvRows": 2080,
-   "populationTvTradeRows": 2080,
-   "window": [
-    "2025-03-31 03:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "b2633e126d99262fa63a269f92008340b68173bef012375fdeb98a62d8ab686b",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3027,14 +1811,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 30,
-   "tvTrades": 232,
-   "tvRows": 464,
-   "populationTvTradeRows": 464,
-   "window": [
-    "2025-03-31 12:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "0e12961404db3d76dcaa93d3b174104cedeb907f4862ced01e22d8a35bd6c842",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3042,14 +1818,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 38,
-   "tvTrades": 346,
-   "tvRows": 692,
-   "populationTvTradeRows": 692,
-   "window": [
-    "2025-04-02 09:15",
-    "2026-04-29 14:15"
-   ],
-   "tapeSha256": "25e37d1a6a2677d06dcc6912d6246ef9aed507fed5a0411fad5c37c286c93f32",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3057,14 +1825,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 40,
-   "tvTrades": 362,
-   "tvRows": 724,
-   "populationTvTradeRows": 362,
-   "window": [
-    "2025-04-02 05:15",
-    "2026-04-29 12:00"
-   ],
-   "tapeSha256": "a41fa3ba8b671b093796ae0394b5d22aafb06a84fb38497749337c72fe5ec3dc",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3072,14 +1832,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 18,
-   "tvTrades": 132,
-   "tvRows": 264,
-   "populationTvTradeRows": 132,
-   "window": [
-    "2025-04-04 13:15",
-    "2026-04-07 22:45"
-   ],
-   "tapeSha256": "fb35b517cf9baa310687b6b65d106cfd8dbc68415ac7c938d678b41caf9ec4f8",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3087,14 +1839,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 95,
-   "tvTrades": 5999,
-   "tvRows": 11998,
-   "populationTvTradeRows": 5999,
-   "window": [
-    "2025-03-31 12:45",
-    "2026-04-30 23:45"
-   ],
-   "tapeSha256": "2d763d2180083269a1b2168f00083fb00da5c755096228b5d333e5e3cb85b175",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3102,14 +1846,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 96,
-   "tvTrades": 6826,
-   "tvRows": 13652,
-   "populationTvTradeRows": 6826,
-   "window": [
-    "2025-03-31 14:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "10b7d0681384b3bbf7aa7f159d8daba1a9ff21c4c5254c1a55aae401aa03e053",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3117,14 +1853,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 54,
-   "tvTrades": 642,
-   "tvRows": 1284,
-   "populationTvTradeRows": 642,
-   "window": [
-    "2025-03-31 08:00",
-    "2026-04-30 19:45"
-   ],
-   "tapeSha256": "899a4319536ad3009d8327695e2fa65f8fc7ce1f05718d97a2ebc15fa78cd583",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3132,14 +1860,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 62,
-   "tvTrades": 819,
-   "tvRows": 1638,
-   "populationTvTradeRows": 1638,
-   "window": [
-    "2025-03-31 23:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "8033e451fd04f228c9a9efcde23be32b0c5630107046f5e6c1cd72e890e046b3",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3147,14 +1867,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 2,
-   "tvTrades": 4,
-   "tvRows": 8,
-   "populationTvTradeRows": 4,
-   "window": [
-    "2025-10-25 09:00",
-    "2026-03-05 12:00"
-   ],
-   "tapeSha256": "3d47e20f652222d6708d33f6a9f6ffef85602bdbe2625e7a30084ca4590ef3b1",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3162,14 +1874,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 13,
-   "tvTrades": 73,
-   "tvRows": 146,
-   "populationTvTradeRows": 146,
-   "window": [
-    "2025-04-02 21:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "558bd968bf199f615bc6c0a9b9b0a9df023bfa4c79cdae2026e3d6d541c4a7a5",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3177,14 +1881,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 4,
-   "tvTrades": 13,
-   "tvRows": 26,
-   "populationTvTradeRows": 26,
-   "window": [
-    "2025-04-05 13:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "35de261d540d20c05e825a4b3745b67f82ed325e4666395f9ecf1c4f5c3976f7",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3192,14 +1888,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 23,
-   "tvTrades": 183,
-   "tvRows": 366,
-   "populationTvTradeRows": 183,
-   "window": [
-    "2025-05-27 12:15",
-    "2026-04-29 11:15"
-   ],
-   "tapeSha256": "162d062e3f698ae0f1ae7270dc74fe69bb351dee77827471f6c04f6f54470b3f",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3207,14 +1895,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 97,
-   "tvTrades": 7021,
-   "tvRows": 14042,
-   "populationTvTradeRows": 7021,
-   "window": [
-    "2025-03-31 20:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "32e9558f7386f52d6f04ee5748ae1bfaf36a74683c7264942375a82cbbe84a92",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3222,14 +1902,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 53,
-   "tvTrades": 602,
-   "tvRows": 1204,
-   "populationTvTradeRows": 602,
-   "window": [
-    "2025-04-03 05:45",
-    "2026-04-29 13:45"
-   ],
-   "tapeSha256": "dbc7178f16c420792049a0c140684aaf4d21bff28bc9446396b0bce31bb952a3",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3237,14 +1909,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 61,
-   "tvTrades": 795,
-   "tvRows": 1590,
-   "populationTvTradeRows": 1590,
-   "window": [
-    "2025-04-01 08:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "5378ef7b100eac763c4572ebbc06ea4754f428bca57131a9186edbc88932be92",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3252,14 +1916,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 68,
-   "tvTrades": 1002,
-   "tvRows": 2004,
-   "populationTvTradeRows": 1002,
-   "window": [
-    "2025-03-31 17:30",
-    "2026-04-30 07:45"
-   ],
-   "tapeSha256": "a53a06f0b34c84343a8eddf86243ed522848dd4ca40c229077dc91513f640d59",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3267,14 +1923,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 59,
-   "tvTrades": 766,
-   "tvRows": 1532,
-   "populationTvTradeRows": 766,
-   "window": [
-    "2025-03-31 05:00",
-    "2026-04-30 07:30"
-   ],
-   "tapeSha256": "9caf8c59de0d78ea0129f21b6c44c67f43fb5c2947c754e4019a61360049423f",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3282,14 +1930,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 0,
-   "tvTrades": 1,
-   "tvRows": 2,
-   "populationTvTradeRows": 1,
-   "window": [
-    "2025-05-19 07:30",
-    "2025-05-19 23:15"
-   ],
-   "tapeSha256": "a37e7b2d2fdc139d80292e2c74337c6fcb15fe4fc5b7843169b374c893b98d94",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3297,14 +1937,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 70,
-   "tvTrades": 1106,
-   "tvRows": 2212,
-   "populationTvTradeRows": 1106,
-   "window": [
-    "2025-04-01 02:45",
-    "2026-04-29 12:15"
-   ],
-   "tapeSha256": "4ba142f754ed950853ef47e08b9dbd6d435c0d5a5b3c4bcd5e0cd8681ed2398e",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3312,14 +1944,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 75,
-   "tvTrades": 1521,
-   "tvRows": 3042,
-   "populationTvTradeRows": 1521,
-   "window": [
-    "2025-03-31 09:00",
-    "2026-04-30 07:30"
-   ],
-   "tapeSha256": "6bce492018d5c005c9e10ea67b732041128a20c9f84de174b17bbbed4de118ba",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3327,14 +1951,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 80,
-   "tvTrades": 1849,
-   "tvRows": 3698,
-   "populationTvTradeRows": 1849,
-   "window": [
-    "2025-03-31 15:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "2902d118afaae0df4d0487eb288a6862d63728ba8ddeaa441b945940ad647930",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3342,14 +1958,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 93,
-   "tvTrades": 4330,
-   "tvRows": 8660,
-   "populationTvTradeRows": 4330,
-   "window": [
-    "2025-03-31 05:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "123d42cbc023fa64d9f176facbcb9728c1756aa13d9cdf0bbc1c6283895afeff",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3357,14 +1965,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 42,
-   "tvTrades": 386,
-   "tvRows": 772,
-   "populationTvTradeRows": 386,
-   "window": [
-    "2025-04-01 15:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "ab3c5632fdd515797d3165507f9291e8103a1187577c7dc50079317b69dd18c4",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3372,14 +1972,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 48,
-   "tvTrades": 484,
-   "tvRows": 968,
-   "populationTvTradeRows": 484,
-   "window": [
-    "2025-04-01 15:15",
-    "2026-04-30 12:15"
-   ],
-   "tapeSha256": "3bc793f22ca93f4d17aa17fb98fa7758210b4d71f88b44d57caf786e6f32246c",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3387,14 +1979,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 87,
-   "tvTrades": 2846,
-   "tvRows": 5692,
-   "populationTvTradeRows": 5692,
-   "window": [
-    "2025-03-31 03:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "8e6feb2fb569ccbabb7e0b7837caddd308bfff771caa4c9aaf49b9c8d0659a5b",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3402,14 +1986,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 50,
-   "tvTrades": 519,
-   "tvRows": 1038,
-   "populationTvTradeRows": 1038,
-   "window": [
-    "2025-04-02 09:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "66c24dc31710bdbc8fc8dea110979c0a1dfee80069d652949f3fa9e083cb06d2",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3417,14 +1993,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 28,
-   "tvTrades": 220,
-   "tvRows": 440,
-   "populationTvTradeRows": 220,
-   "window": [
-    "2025-03-31 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "4f8f5c54dea1bceae1d2df7b2b8af1eca14c20d89f65696c2a33fb13184a83ce",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3432,14 +2000,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 34,
-   "tvTrades": 291,
-   "tvRows": 582,
-   "populationTvTradeRows": 291,
-   "window": [
-    "2025-04-02 13:45",
-    "2026-04-30 17:15"
-   ],
-   "tapeSha256": "6dba604af33d82c91ba8e1cccfaecb8f5ea751e71d60a1e59a8f979a41d15f85",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3447,14 +2007,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 85,
-   "tvTrades": 2411,
-   "tvRows": 4822,
-   "populationTvTradeRows": 4822,
-   "window": [
-    "2025-03-31 03:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "6c763c9981988a8b7ecf83b7f82cde10bce1e72296362052aeb695d6ad581922",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3462,14 +2014,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 89,
-   "tvTrades": 3031,
-   "tvRows": 6062,
-   "populationTvTradeRows": 3031,
-   "window": [
-    "2025-03-31 00:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "83562f5e9939d5bb3b46c4d6250865746142624c6ac5f581df5b3d11104d1016",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3477,14 +2021,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 72,
-   "tvTrades": 1302,
-   "tvRows": 2604,
-   "populationTvTradeRows": 1302,
-   "window": [
-    "2025-03-31 12:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "59fc16aab36492137f7d6ef51636f9c95e469cfdeda406ae9297af17509971f6",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3492,14 +2028,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 66,
-   "tvTrades": 958,
-   "tvRows": 1916,
-   "populationTvTradeRows": 958,
-   "window": [
-    "2025-04-02 03:00",
-    "2026-04-30 22:45"
-   ],
-   "tapeSha256": "1ca3df719c412f5fe7d7d1b64b8e7f3b5135d9e643f8b7eee40839e34ead3514",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3507,14 +2035,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 82,
-   "tvTrades": 2153,
-   "tvRows": 4306,
-   "populationTvTradeRows": 4306,
-   "window": [
-    "2025-03-31 10:15",
-    "2026-04-30 18:00"
-   ],
-   "tapeSha256": "0145051b6a6392793a7b9801ae9c37537e2e55d95cac93a7d272d56e011a57a5",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3522,14 +2042,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 8,
-   "tvTrades": 36,
-   "tvRows": 72,
-   "populationTvTradeRows": 72,
-   "window": [
-    "2025-04-02 20:30",
-    "2026-04-29 04:30"
-   ],
-   "tapeSha256": "241f592f42c5c80f3d3e84627e1ff191b9e7f80dead2eef13c62eb332ca7a845",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3537,14 +2049,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 26,
-   "tvTrades": 202,
-   "tvRows": 404,
-   "populationTvTradeRows": 202,
-   "window": [
-    "2025-04-02 20:15",
-    "2026-04-29 20:30"
-   ],
-   "tapeSha256": "2e3c8b31c5f2ee258f169d73434dcf0eb565c55320fb2dbeffe8b9e6a569612c",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3552,14 +2056,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 73,
-   "tvTrades": 1372,
-   "tvRows": 2744,
-   "populationTvTradeRows": 1372,
-   "window": [
-    "2025-03-31 05:45",
-    "2026-04-30 09:30"
-   ],
-   "tapeSha256": "d407ee2f37382b4b11a9c9c54abc4528c1c60c085456229865b4ddfe5bb70e8e",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3567,14 +2063,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 19,
-   "tvTrades": 144,
-   "tvRows": 288,
-   "populationTvTradeRows": 144,
-   "window": [
-    "2025-04-25 10:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "1067250911c0c0611fbc9d95d1273d9a1018dd4d776a7d9e51515e4bfdebeae4",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3582,14 +2070,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 11,
-   "tvTrades": 53,
-   "tvRows": 106,
-   "populationTvTradeRows": 53,
-   "window": [
-    "2025-04-02 03:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "7adaa39541ec9aa2ef4dd018a6d1820e0e48076917f11a115b5d7f44fc7b9f91",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3597,14 +2077,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 32,
-   "tvTrades": 269,
-   "tvRows": 538,
-   "populationTvTradeRows": 269,
-   "window": [
-    "2025-04-02 20:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "a51689fd85d654683af0026ff8259e60c85adf6aac44a01b73bb3d2e96a75440",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3612,14 +2084,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 21,
-   "tvTrades": 157,
-   "tvRows": 314,
-   "populationTvTradeRows": 314,
-   "window": [
-    "2025-04-01 15:00",
-    "2026-04-30 22:00"
-   ],
-   "tapeSha256": "eb6c4c90987bd9090bf2d5665fb79f7963a014bc9ee5dc27516bf8dcf275d70f",
    "license": "Held-out private strategy, not redistributed",
    "lost": {
     "reason": "PyneSys compile error: {\"detail\":{\"status\":\"error\",\"error\":\"Empty document.\",\"line\":null,\"file\":\"script.pine\"}}"
@@ -3630,14 +2094,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 92,
-   "tvTrades": 3394,
-   "tvRows": 6788,
-   "populationTvTradeRows": 3394,
-   "window": [
-    "2025-03-31 03:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "ac21f1959f98a2eb2711d522e1dd942a289c95c858bd040423545d78a310bb64",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3645,14 +2101,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 56,
-   "tvTrades": 657,
-   "tvRows": 1314,
-   "populationTvTradeRows": 1314,
-   "window": [
-    "2025-03-31 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "6ecd25c1dd87250f6c6511c82ba2beb8b3aed6f30fdcaa161e13638671b4ca50",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3660,14 +2108,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 57,
-   "tvTrades": 712,
-   "tvRows": 1424,
-   "populationTvTradeRows": 1424,
-   "window": [
-    "2025-03-31 10:00",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "a03734b09e8e7591e8ddc4df9350cdb70095b08f4e3dcf635b41efa99bb100b9",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3675,14 +2115,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 17,
-   "tvTrades": 111,
-   "tvRows": 222,
-   "populationTvTradeRows": 111,
-   "window": [
-    "2025-04-02 09:15",
-    "2026-04-26 14:15"
-   ],
-   "tapeSha256": "ef07e394221d88e362c2229903ba9df7bae70a9cdc6da463148eb7653eb08eee",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3690,14 +2122,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 16,
-   "tvTrades": 110,
-   "tvRows": 220,
-   "populationTvTradeRows": 110,
-   "window": [
-    "2025-05-19 17:00",
-    "2026-04-29 18:00"
-   ],
-   "tapeSha256": "ce754b2aac7ab489d3765df80afbbc6c5f15a92c70ab12311313d9c24102f7a6",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3705,14 +2129,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 12,
-   "tvTrades": 72,
-   "tvRows": 144,
-   "populationTvTradeRows": 72,
-   "window": [
-    "2025-04-10 12:30",
-    "2026-04-11 16:30"
-   ],
-   "tapeSha256": "662500339d6e9aab01e326aa28b54089a37532ddde025289f9eb1965c886c1bd",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3720,14 +2136,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 6,
-   "tvTrades": 26,
-   "tvRows": 52,
-   "populationTvTradeRows": 52,
-   "window": [
-    "2025-04-03 00:30",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "b58f470210e9fd5b7f793b1ba37042c36a2b190b905843679624e5c199a895b9",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3735,14 +2143,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 51,
-   "tvTrades": 533,
-   "tvRows": 1066,
-   "populationTvTradeRows": 533,
-   "window": [
-    "2025-04-02 09:15",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "fc2881f774bbc9398336a1981b2014fd365f30505cebd8e019fade35e7968364",
    "license": "Held-out private strategy, not redistributed"
   },
   {
@@ -3750,14 +2150,6 @@
    "source": "closed",
    "stratum": "hard",
    "bin": 21,
-   "tvTrades": 154,
-   "tvRows": 308,
-   "populationTvTradeRows": 154,
-   "window": [
-    "2025-04-02 08:45",
-    "2026-05-01 00:00"
-   ],
-   "tapeSha256": "6563c344e9c435c03b768890225a64c612f87ece8003a352c8e535ce317aebd1",
    "license": "Held-out private strategy, not redistributed",
    "replaces": "192-closed"
   }

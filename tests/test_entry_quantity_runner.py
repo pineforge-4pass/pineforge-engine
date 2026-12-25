@@ -33,9 +33,17 @@ def runner_symbols(work, source, chart, overrides, env):
     return kwargs["syminfo_metadata"] or {}, launch.call_args.kwargs["syminfo"] or {}
 
 
+def hourly_chart(work):
+    """A chart of made-up hours. The declarations don't depend on its prices."""
+    chart = work / "chart.csv"
+    chart.write_text("timestamp,open,high,low,close,volume\n" + "".join(
+        f"{1_704_067_200_000 + hour * 3_600_000},100,101,99,100,1\n" for hour in range(24)))
+    return chart
+
+
 def test_runner_lot_declarations(tmp_path):
     source = TESTS / "entry_quantity_strategy.cpp"
-    chart = FIXTURES / "qty_step_mincontract/btc60/feed/bars.csv"
+    chart = hourly_chart(tmp_path)
     template = {run_strategy.LANE_QTY_STEP_ENV: "1"}
     for overrides, env, expected in (
         # A price tick and a symbol name alone supply no quantity increment.
@@ -87,7 +95,7 @@ def test_runner_cli_prints_the_lot_refusal(tmp_path, runner, key, nested):
 
 def test_invalid_lane_step_leaves_mincontract_undeclared(tmp_path):
     source = TESTS / "entry_quantity_strategy.cpp"
-    chart = FIXTURES / "qty_step_mincontract/btc60/feed/bars.csv"
+    chart = hourly_chart(tmp_path)
     # A malformed lane hint has the same result as no hint. In both cases an
     # explicit step still reaches both runners, with no invented minimum.
     overrides = {"qty_step": 0.25}
