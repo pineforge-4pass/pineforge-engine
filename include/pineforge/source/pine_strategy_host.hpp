@@ -1147,14 +1147,20 @@ protected:
                                   std::int64_t bar_ms) const {
         if (session.empty()) require_session_hours();
         if (const auto part = day_part(session, timezone, bar_ms)) return *part == DayPart::Early;
-        return session_in_premarket(session, timezone, bar_ms, session_timeframe(), syminfo_.extended_hours);
+        const auto& told = syminfo_.extended_hours;
+        const bool early = session_in_premarket(session, timezone, bar_ms, session_timeframe(), told);
+        if (early && told.empty()) name_usual_hours();
+        return early;
     }
     bool pine_session_ispostmarket(const std::string& session,
                                    const std::string& timezone,
                                    std::int64_t bar_ms) const {
         if (session.empty()) require_session_hours();
         if (const auto part = day_part(session, timezone, bar_ms)) return *part == DayPart::Late;
-        return session_in_postmarket(session, timezone, bar_ms, session_timeframe(), syminfo_.extended_hours);
+        const auto& told = syminfo_.extended_hours;
+        const bool late = session_in_postmarket(session, timezone, bar_ms, session_timeframe(), told);
+        if (late && told.empty()) name_usual_hours();
+        return late;
     }
     const std::vector<FixtureIntentRow>& source_pending_view() const;
     // request.security registration, as generated configure_security_evaluators()
@@ -1583,6 +1589,9 @@ private:
         bool market = false;
         bool first = false, last = false;
         bool first_regular = false, last_regular = false;
+        // The first pair goes by 04:00 to 20:00, because nobody told the hours of early and late trading. Where a
+        // script reads one of the two the run says so (name_usual_hours).
+        bool by_usual_hours = false;
 
         // With `alike` only the first pair is worked out. After a bar that opens
         // nothing the time goes there up to which no other bar opens anything either.
@@ -2775,33 +2784,15 @@ private:
     // Warns once where the run was told that the chart has early and late trading and its file shows none: on twenty
     // days or more no bar opens outside the regular hours. Where nobody knows these hours it says nothing.
     void warn_of_regular_bars_alone() const noexcept;
-    // Whether a bar at `ms` lies in late trading whose end nobody told. The settings can tell it, or that the chart has
-    // no such trading, and so can a list of all trading days or the hours of the date. A print at the close shows none.
-    bool in_untold_late_trading(std::int64_t ms) const;
-    // Behind the last bar of a live run's history, ahead of its first order. At the regular close such a run knows no
-    // later bar yet, so it ends each day there, and its backtest ends it with the last late bar. Where one date in
-    // twenty has late bars of that kind and the script has read session.islastbar, the run doesn't begin.
-    void refuse_untold_late_end() const;
-    // On such a chart a run goes on if the script reads the word later, or if the first late bar comes with the feed.
-    // It says so once, at the bar that has the flag at the regular close.
-    void warn_of_early_day_end() const noexcept;
-    // Warns once where the script reads session.islastbar on a chart with early and late trading and a day has no bar
-    // with it: its bars stop ahead of the end that the run was told, and nothing names the date. Behind the last bar of
-    // a batch or of a live run's history it looks through all dates that are over. `live`: at the one before the bar at
-    // work, if that begins another date.
-    void warn_of_days_without_last_bar(bool live = false) const noexcept;
-    // The script has read session.islastbar, of the chart or in a request of its symbol.
-    void note_last_bar(const SessionFlags& flags) const {
-        if (foreign_context_) return;
-        chart_clock_.read_last_bar = true;
-        if (chart_clock_.late_end_untold.value_or(false) && flags.last && flags.last_regular) warn_of_early_day_end();
-    }
     // Warns once of dates on which the chart can have shown another symbol from after its own market had closed, since
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;
-    // Whether a bar beside the hours can tell the kind of the chart, regular or extended: the host has told the hours
-    // of early and late trading, but no kind, and no bar has told it so far.
+    // Whether nobody told the kind of the chart, regular or extended, and no bar beside its hours has told it so far.
     bool bars_tell_kind() const;
+    // Says once that the run goes by 04:00 to 20:00 for early and late trading, because nobody told the hours of it: a
+    // bar has got its word from these, or the chart its kind. The facts of another symbol that a request reads are
+    // none of the chart's, so nothing is said of them.
+    void name_usual_hours() const noexcept;
     const SessionFlags& chart_session_flags() const;
     // The number of the day that the three daily limits count for this bar: one more where the bar has
     // session.isfirstbar, or begins a session on a date that the hours leave out. Ask once a bar.
@@ -3245,7 +3236,9 @@ protected:
         operator bool() const {
             const auto* bar = host.running_request();
             const auto& flags = bar ? host.requested_session_flags(*bar) : host.chart_session_flags();
-            if constexpr (Value == &SessionFlags::last) host.note_last_bar(flags);
+            // The run works them out for itself, too. The word is for a script that reads them.
+            if constexpr (Value == &SessionFlags::first || Value == &SessionFlags::last)
+                if (flags.by_usual_hours) host.name_usual_hours();
             return flags.*Value;
         }
     };
@@ -3278,10 +3271,7 @@ protected:
         // hours asks the history, in a live run the warmup, and that answer stays (bars_tell_kind).
         std::optional<bool> extended;
         bool warned_outside_hours = false;
-        // Set in a live run whose chart has late bars, if nobody told when such trading ends (in_untold_late_trading).
-        // False once the run has said that it ended a day ahead of them.
-        std::optional<bool> late_end_untold;
-        bool read_last_bar = false;  // by the script (note_last_bar)
+        bool named_usual_hours = false;
         // The script picked a timeframe while it ran that hears of the date below
         // (hears_of_unnamed_day).
         bool picked_days = false;

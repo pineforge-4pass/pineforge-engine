@@ -60,12 +60,14 @@ PF_SAVED_NOT(PineExecutionAdapter, pine_view_, "a view of the script");
 PF_SAVED_NOT(PineExecutionAdapter, staged_values_, "the settings");
 
 PF_SAVED(PineStrategyHost::SessionFlags, market, first, last, first_regular, last_regular);
+PF_SAVED_NONE(PineStrategyHost::SessionFlags, "the next bar tells it anew", by_usual_hours);
 PF_SAVED(PineStrategyHost::ChartFlags, bar, before, unread, flags);
-PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, late_end_untold, read_last_bar, picked_days,
-         unnamed_day, unnamed_goes_on, moved_row);
+PF_SAVED(PineStrategyHost::ChartClock, extended, warned_outside_hours, picked_days, unnamed_day, unnamed_goes_on,
+         moved_row);
 PF_SAVED_BY_HAND(PineStrategyHost::ChartClock, request); // with the callers of the requests
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "answers of the calendar that are kept to spare a question", symbol, flags,
               flag_day, none_first, late_rows, no_openings, no_early_close);
+PF_SAVED_NONE(PineStrategyHost::ChartClock, "its warning is kept, and a second one says the same", named_usual_hours);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the chart's timeframe", frame, period);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "worked out from the daily bars", open_days, own_bars_asked);
 PF_SAVED_NONE(PineStrategyHost::ChartClock, "from the start: a live run has no finer feed", from_nights, feed_days,

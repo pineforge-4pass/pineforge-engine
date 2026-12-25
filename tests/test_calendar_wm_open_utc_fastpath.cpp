@@ -300,17 +300,16 @@ static void test_session_predicates_utc_fast_vs_slow_sweep() {
                 ++mismatches;
             }
         }
-        // is(pre|post)market for "0930-1600" without extended hours: all of the date ahead of
-        // 09:30 and all of it behind 16:00, on the same pinned-TZ decomposition.
-        // expectation corrected: from 04:00 and up to 20:00 -> from midnight and up to midnight,
-        // because without extended hours the whole date counts (session_time.hpp).
+        // is(pre|post)market for "0930-1600": pre = [04:00, 09:30),
+        // post = [16:00, 20:00) — replica of the old bodies' arithmetic on the
+        // same pinned-TZ decomposition.
         {
             const time_t secs = containing_second(bar_ms);
             struct tm lt {};
             localtime_r(&secs, &lt);
             int mod = lt.tm_hour * 60 + lt.tm_min;
-            bool pre_slow  = mod < 9 * 60 + 30;
-            bool post_slow = mod >= 16 * 60;
+            bool pre_slow  = (mod >= 4 * 60 && mod < 9 * 60 + 30);
+            bool post_slow = (mod >= 16 * 60 && mod < 20 * 60);
             if (pine_session_ispremarket("0930-1600", "UTC", bar_ms) != pre_slow ||
                 pine_session_ispostmarket("0930-1600", "UTC", bar_ms) != post_slow) {
                 if (mismatches < 5)
