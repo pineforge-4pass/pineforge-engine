@@ -583,6 +583,11 @@ std::optional<WeekendNight> weekend_night(const SessionCalendar& calendar,
 // True where `first` moved it.
 bool open_with_input(const SessionCalendar& calendar, const NativeInterval* begun, int64_t first,
                      NativeInterval& bar, SessionDayMemo& memo);
+// `bar` of a chart that counts its days (counts_days), without an evening behind it on which
+// nobody trades. Where the next bar opens with Sunday's, the rows have shown that Friday's is
+// shut. By the hours it is open, too, and `bar` would last until it is over.
+NativeInterval without_shut_evening(const SessionCalendar& calendar, const Timeframe& chart, const Timeframe& input,
+                                    const NativeInterval& bar, SessionDayMemo& memo);
 // The caller of a live run has said nothing about the time without a bar.
 inline constexpr int64_t kNothingSaid = std::numeric_limits<int64_t>::min();
 // `expected` is the slot after the bar at `previous`, `at` the bar that came: the

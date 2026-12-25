@@ -4544,6 +4544,15 @@ static std::optional<NativeInterval> bar_of_one_day(const SessionCalendar& calen
     return interval_containing(calendar, one_day, ms, memo);
 }
 
+NativeInterval without_shut_evening(const SessionCalendar& calendar, const Timeframe& chart, const Timeframe& input,
+                                    const NativeInterval& bar, SessionDayMemo& memo) {
+    const auto night = weekend_night(calendar, bar.next_period_open_ms, memo);
+    const auto monday = night && night->sunday ? bar_of_one_day(calendar, night->open_ms, memo) : std::nullopt;
+    const auto ended = monday ? interval_containing(calendar, chart, input, bar.open_ms,
+                                                    {bar.open_ms, monday->open_ms}, memo) : std::nullopt;
+    return ended.value_or(bar);
+}
+
 // When the hours open the day of a row that is stamped at `ms`, right in front of its date, if they open it on an
 // evening before: a Monday on Friday's. Else none.
 static std::optional<int64_t> evening_of_hours(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo) {
