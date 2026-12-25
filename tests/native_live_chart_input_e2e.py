@@ -334,12 +334,14 @@ def minute_refusals(root, runner, library):
                "session_kind=extended. For a share in New York --market-profile us-shares-extended has them")
     warmup, feed = root / "minute.csv", root / "minute.jsonl"
 
-    def run(name, session, warm, live, *options):
+    def run(name, session, warm, live, *options, hours=None):
         ledger = root / f"minute-{name}.sqlite"
         write_csv(warmup, warm)
         write_events(feed, [dict(type="bar", bar=bar) for bar in live])
+        config = config_for("1", session)
+        config["session"] = hours or config["session"]
         command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
-                   "--ledger", ledger, "--mode", "bars", *config_args(config_for("1", session)), *options]
+                   "--ledger", ledger, "--mode", "bars", *config_args(config), *options]
         return ledger, subprocess.run(list(map(str, command)), text=True, capture_output=True)
 
     for name, session, warm, live, text in (
@@ -391,6 +393,17 @@ def minute_refusals(root, runner, library):
     ledger, result = run("second-print", True, minutes, [closed, {**closed, "v": 0}], "--syminfo", "closing_prints=1")
     require_refusal(result, f"pineforge-live: {cadence}a bar with this time has come already, 2025-03-07 09:50 "
                             "(America/New_York). Send one bar at a close, your own or the feed's")
+    # Hours can go on for a while behind their close, as for an auction. What trades there belongs to the bar before.
+    behind = {**closed, "ts_open": closing + 2 * 60000}
+    for name, warm, live, words in (
+            ("ending-feed", minutes, [behind], cadence),
+            ("ending-warmup", [*minutes, behind], [],
+             "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the "
+             "input timeframe, labelled at session-aware opening times: ")):
+        ledger, result = run(name, True, warm, live, hours="0930-0950E0930-0955:23456")
+        require_refusal(result, f"pineforge-live: {words}2025-03-07 09:52 (America/New_York) lies behind a close where "
+                                "the hours go on for a while, so it belongs to the last bar in front of that close. A "
+                                "live run takes the two only as one bar: join them, or leave this one out")
     print("one-minute chart: closed minutes and gaps refused in warmup, feed and ledger PASS", flush=True)
 
 

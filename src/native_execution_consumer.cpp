@@ -14940,8 +14940,12 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
         && !native_confirmed_bar_label_admitted(
             interval, input_tf_.is_calendar() ? day_label_origin(bar.timestamp) : bar.timestamp)) {
         processing_input_ = false;
-        present_refusal(engine, "native confirmed bar timestamp is not a canonical slot label",
-                        RunFailureCode::chart_bars_rejected,
+        std::string text = "native confirmed bar timestamp is not a canonical slot label";
+        // Over history such a row has joined the last bar in front of that close (join_rows_behind_close).
+        if (realtime_labels && input_tf_.is_fixed()
+            && native_calendar::in_extension(calendar_, bar.timestamp, calendar_memo_))
+            text = native_calendar::behind_close_text(text.c_str(), calendar_, bar.timestamp);
+        present_refusal(engine, text.c_str(), RunFailureCode::chart_bars_rejected,
                         {{"field", "timestamp"}, {"reason", "not_canonical_slot"}});
         return false;
     }

@@ -1613,6 +1613,10 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                     words.c_str(), *c.input_calendar, c.input_symbol, b.timestamp, c.input_calendar_memo));
             const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
                 *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
+            if (!missing && c.input_clock->is_fixed()
+                && pineforge::native_calendar::in_extension(*c.input_calendar, b.timestamp, c.input_calendar_memo))
+                throw InputGap(pineforge::native_calendar::behind_close_text(words.c_str(), *c.input_calendar,
+                                                                             b.timestamp));
             if (!missing) {  // It came before the next bar is due.
                 const auto at = "timestamp " + std::to_string(b.timestamp);
                 words += pineforge::native_calendar::in_session(*c.input_calendar, b.timestamp, c.input_calendar_memo)

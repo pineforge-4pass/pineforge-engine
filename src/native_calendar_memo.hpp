@@ -953,6 +953,8 @@ std::optional<int64_t> missing_in_night(const SessionCalendar& calendar, const S
                                         int64_t previous, int64_t next, SessionDayMemo& memo,
                                         int64_t quiet = kNothingSaid, const SessionDates* trading_days = nullptr);
 
+// The refusal of a live bar at `ms`, behind a close that the hours extend (in_extension).
+std::string behind_close_text(const char* words, const SessionCalendar& calendar, int64_t ms);
 // The refusal of a gap: its `words`, then when the first `missing` bar opens by the
 // clock of the exchange, and the fields of a run that list a day off or a short day.
 // Where the hours end within that bar, it also says how to write them if trading ends

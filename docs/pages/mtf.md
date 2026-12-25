@@ -473,7 +473,8 @@ as in a request, `time_tradingday` names the last trading day of the bar, as rec
 TradingView: on a weekly bar that is a Friday in most weeks. A bar that isn't over
 yet has the last one that the hours and the run's lists give it.
 
-A text of trading hours can carry letters. `U` joins two windows of one day. `F`
+A text of trading hours can carry letters. `U` joins two windows of one day. `S` between
+them stops the count for the break, so a bar that the break cuts goes on behind it. `F`
 behind a time puts it on the day before, `F4` four days before. `E1000-1205` behind a
 window gives the window with its extended hours, and `A0900` the time from which its
 bars are counted. A comma begins a new count.
@@ -487,6 +488,28 @@ minute, the run joins it to that bar when it begins, in the chart's data and in 
 beside them. Another symbol's bars stay as you hand them in, so join such a row there
 yourself. A live run has the trades of the minute in that bar. It takes no bar of its
 own for it, so push the day's last bar with the closing price in it.
+
+In some markets an auction gives the last price some minutes behind the close. With plain
+hours, such as `0930-1200,1300-1600`, a bar of 16:08 is in no day. Each day then closes at the
+price before the auction, and a chart of days, weeks or months that the run joins says how many
+bars it left out (`bars_outside_named_hours`). Write such hours with their endings, as recorded
+on TradingView:
+
+| Market | `session` |
+| --- | --- |
+| Shares in Hong Kong | `0930-1200A0900E0920-1206U1300-1600E1300-1611` |
+| Shares in mainland China | `0930-1130E0925-1131S1300-1500E1300-1501` |
+| Shares in Japan | `0900-1130E0900-1137U1230-1531` |
+| Index futures in Taiwan, the day session | `0845-1345E0845-1346` |
+
+In Japan the afternoon ends with a bar of its own at 15:30, so its window lasts to 15:31. On a
+half day in Hong Kong the closing auction ends at 12:08 to 12:10, behind the ending of the
+morning. Give such a date hours of its own in `session_corrections`, with a longer one:
+`0930-1200A0900E0920-1211`.
+
+A live run takes no bar of its own in an ending, however long it is. Leave that bar out of the
+feed, and with `pineforge-live` out of the history file, too. If the day is to close at its price,
+join it to the last bar in front of the close and send the two as one.
 
 Windows joined by `U` share one grid, and the break between them counts. So a
 requested bar can open in the break and trade only behind it. With an extended

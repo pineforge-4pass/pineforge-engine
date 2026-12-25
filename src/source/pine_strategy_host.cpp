@@ -3824,8 +3824,9 @@ void warn_about_rows_left_out(NativeExecutionConsumer& consumer, const std::stri
     if (!rows) return;
     std::string args = "{\"bars\":" + std::to_string(rows)
         + ",\"hint\":\"a chart of days, weeks or months takes only the bars that open inside the hours; to count"
-          " the others, too, give session the hours that they cover and set session_kind to extended\","
-          "\"session\":";
+          " the others, too, give session the hours that they cover and set session_kind to extended. If they are"
+          " those of a closing auction some minutes behind the close, write the hours with an ending that holds"
+          " them instead, such as 1300-1600E1300-1611\",\"session\":";
     internal::canonical_json::append_json_string(args, session);
     consumer.record_run_warning(-1, "bars_outside_named_hours", args + '}');
 }

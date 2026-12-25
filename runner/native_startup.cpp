@@ -639,13 +639,17 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
         "at the input timeframe, labelled at session-aware opening times";
     switch (result.error) {
     case pineforge::NativeInputPreflightError::OffGridLabel:
-        throw std::runtime_error(alignment);
     case pineforge::NativeInputPreflightError::Unaligned:
     case pineforge::NativeInputPreflightError::InSessionGap: {
         const auto timestamp = bars[static_cast<std::size_t>(result.index)].timestamp;
         const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
         pineforge::native_calendar::SessionDayMemo memo;
         if (calendar) memo.own_hours(*calendar, spec.session_corrections);
+        if (result.error == pineforge::NativeInputPreflightError::OffGridLabel)
+            throw std::runtime_error(
+                calendar && input->is_fixed() && pineforge::native_calendar::in_extension(*calendar, timestamp, memo)
+                    ? pineforge::native_calendar::behind_close_text(alignment, *calendar, timestamp)
+                    : std::string(alignment));
         const auto trades = [&](std::int64_t ms) {
             return calendar && pineforge::native_calendar::in_session(*calendar, ms, memo);
         };

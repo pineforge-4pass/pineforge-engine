@@ -769,7 +769,10 @@ A chart of days, weeks or months that the run joins from shorter bars leaves the
 bars out. It goes by the clock on every date, so a Saturday beside `1700-1630:23456`
 keeps its bars inside the hours, and a date that trades behind them alone keeps those.
 With such a chart `args` also holds `bars` (integer), how many bars of the history it left
-out, and `hint` says how to count them. On hours with a night apart from the day, such
+out, and `hint` says how to count them. If they are those of a closing auction some minutes
+behind the close, write the hours with an ending that holds them, such as
+`1300-1600E1300-1611` for the afternoon in Hong Kong (@ref mtf): then each belongs to the last
+bar in front of that close. On hours with a night apart from the day, such
 as `1500-0500,0845-1345`, such a chart keeps every bar and does not warn.
 
 `no_bars_outside_regular_hours` appears once when `session_kind` is `extended` and the run's bars,

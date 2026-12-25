@@ -5640,6 +5640,14 @@ static std::string clock_text(const SessionCalendar& calendar, const std::tm& lo
         + calendar.timezone() + ')';
 }
 
+std::string behind_close_text(const char* words, const SessionCalendar& calendar, int64_t ms) {
+    std::tm local{};
+    decompose_ms_local(ms, calendar.timezone(), local);
+    return std::string(words) + ": " + clock_text(calendar, local) + " lies behind a close where the hours go on for a "
+        "while, so it belongs to the last bar in front of that close. A live run takes the two only as one bar: join "
+        "them, or leave this one out";
+}
+
 std::string gap_text(const char* words, const SessionCalendar& calendar, const Timeframe& tf,
                      std::optional<int64_t> missing, SessionDayMemo& memo, bool live) {
     if (!missing) return words;

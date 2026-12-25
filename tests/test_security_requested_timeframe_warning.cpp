@@ -766,10 +766,15 @@ void outside_hours_live() {
 
 // A chart of days that the run joins from shorter bars leaves out those outside the hours, and the run
 // says how many and how to count them.
+// expectation corrected: `hint` ended with "set session_kind to extended" -> it names the way for a closing auction,
+// too, because an auction some minutes behind the close belongs to its day, and early or late bars are something else
+// (docs/pages/mtf.md, "In some markets an auction gives the last price").
 std::string left_out_warning(int bars, const std::string& hours) {
     return R"([{"args":{"bars":)" + std::to_string(bars)
         + R"(,"hint":"a chart of days, weeks or months takes only the bars that open inside the hours; to count the )"
-          R"(others, too, give session the hours that they cover and set session_kind to extended","session":")"
+          R"(others, too, give session the hours that they cover and set session_kind to extended. If they are those )"
+          R"(of a closing auction some minutes behind the close, write the hours with an ending that holds them )"
+          R"(instead, such as 1300-1600E1300-1611","session":")"
         + hours + R"("},"code":"bars_outside_named_hours"}])";
 }
 // With the word "extended" it takes them all.
