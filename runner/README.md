@@ -1142,11 +1142,13 @@ other hours are named one by one (`session_holidays`, `session_corrections`), an
 timeframe that the strategy requests is a multiple of the chart's. A list of all trading days
 can stand beside them, but not in their place.
 
-**A chart of an hour or longer with early and late bars,** such as that of a US share: a
-requested day, week or month begins with the regular hours, at 9:30, inside the chart's bar
-of 9:00. The runner makes it from whole chart bars, a backtest from the finer ones, so its
-open and its volume differ, at times its high or low, and behind a half day its close.
-Nothing warns of it yet. Take a chart of 30 minutes or less, or the regular hours alone.
+**A chart with early and late bars where the regular hours begin or end inside one of its
+bars,** such as 9:30 on a chart of an hour for a US share: the runner makes a requested day,
+week or month from whole chart bars, a backtest from the finer ones. So its open and its
+volume differ, at times its high or low, and its close where the regular hours end inside a
+bar, as at 17:30 in Germany, or behind a half day. Nothing warns of it yet. Take a chart
+whose bars begin and end with the regular hours, such as 5, 15 or 30 minutes, or the regular
+hours alone.
 
 **One advice for every market: name the weekdays,** such as `0930-1600:23456`,
 `1500-0500,0845-1345:23456` or, for corn, wheat and soybeans, `1900-0745U0830-1320:23456`.
@@ -1436,9 +1438,10 @@ name alone does not download instrument metadata. `--session` defaults to `24x7`
 ```
 
 For a share in New York `--market-profile us-shares-extended` says all of that but the days
-off. On charts of up to 30 minutes the live run then makes the trades of its backtest, also by
-requests of `60` and `D` and by `session.islastbar`, if that backtest has the same facts; on
-longer ones a requested day differs, as said above. With `--session 0930-1600` alone
+off. On a chart whose bars begin and end with the regular hours, such as one of 30 minutes,
+the live run then makes the trades of its backtest, also by requests of `60` and `D` and by
+`session.islastbar`, if that backtest has the same facts; on others a requested day differs,
+as said above. With `--session 0930-1600` alone
 the run refuses such bars at its start. Single trades outside those hours go through if the
 history file has no such bars, with a warning. The day then ends at 16:00 for the script,
 though trades go on, so leave them out or give all the facts above.

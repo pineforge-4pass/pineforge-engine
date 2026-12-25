@@ -127,12 +127,14 @@ still comes behind it, leave it out: a second bar at the same close stops the ru
 This is left; every case that we know stands in
 [#1810](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
 
-- **A chart of an hour or longer with early and late bars,** such as that of a US share: a
-  requested day, week or month begins with the regular hours, at 9:30, inside the chart's
-  bar of 9:00. `pineforge-live` makes it from whole chart bars, a backtest from the finer
-  ones, so its open and its volume differ, at times its high or low, and behind a half day
-  its close. So do the trades of a strategy that reads them, in 2.0.0 and 2.0.2 as well, and
-  nothing warns of it yet. Take a chart of 30 minutes or less, or the regular hours alone.
+- **A chart with early and late bars where the regular hours begin or end inside one of its
+  bars,** such as 9:30 on a chart of an hour for a US share: `pineforge-live` makes a
+  requested day, week or month from whole chart bars, a backtest from the finer ones. So its
+  open and its volume differ, at times its high or low, and its close where the regular hours
+  end inside a bar, as at 17:30 in Germany, or behind a half day. So do the trades of a
+  strategy that reads them, in 2.0.0 and 2.0.2 as well, and nothing warns of it yet. Take a
+  chart whose bars begin and end with the regular hours, such as 5, 15 or 30 minutes, or the
+  regular hours alone.
 - **A request that isn't a multiple of the chart's timeframe,** such as an hour on a chart of
   45 minutes, 45 minutes on one of 30 or 90 on one of 60, with a feed of finer bars:
   `pineforge-live` makes it from the chart's bars, a backtest over the finer bars from those,
