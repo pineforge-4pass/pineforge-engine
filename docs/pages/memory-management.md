@@ -47,9 +47,9 @@ machine. [One table](#memory_limits) has every limit.
 Docker. [Two things are different there](#memory_mac_windows).
 
 **How small can the limit be?** As small as `minimum_bytes` of the plan: the program, its
-bars and 12 MiB to work in. But that costs time. A run with 100,000 closed trades took
-1.7 seconds with the limit that `auto` sets, and 11 seconds with 64 MiB less. A smaller
-limit can take longer still.
+bars and 12 MiB to work in. But that costs time: a long run can take a hundred times as long
+there. So keep it for emergencies. With the limit that `auto` sets a run takes hardly longer
+than without one.
 
 ## Know the memory of a run before it starts {#memory_plan}
 
@@ -401,10 +401,10 @@ pineforge-run --so strategy.so --ohlcv chart.csv --input-tf 1 --script-tf 60 \
 * **The result stays the same.** Every limit that is accepted gives the same
   trades and the same report.
 * **The smallest limit is possible, but slow.** A run held to the smallest limit
-  gives the same report, but a long one can take many times longer. We measured a
-  run with 100,000 closed trades. It took 1.7 seconds without a limit, 1.7 seconds
-  with `auto` and 11 seconds with 64 MiB less, where each store has its smallest size.
-  A smaller limit can take longer still.
+  gives the same report, but a long one can take a hundred times as long. Of our 312
+  public strategies the slowest one there took 70 seconds, 0.73 seconds with `auto`
+  and 0.67 seconds without a limit. So keep the smallest limit for emergencies. With
+  `auto` a run takes hardly longer than without a limit.
 * **Only a limit without room for the program, its bars and 12 MiB to work in is
   refused.** What a run could need at the worst is no reason to refuse it: what finds no
   room [goes to files](#memory_heap). A refusal comes before a bar is read.

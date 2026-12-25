@@ -22,8 +22,8 @@ short one. If anything in the file isn't right, none of it is handed over.
 ## The two readers {#result_file_readers}
 
 `docker/pineforge_result_file.py` reads the file in Python 3.9 or later, with the
-standard library alone. `cmake --install` puts it beside `pineforge-run`; the image
-doesn't have it, so take it from this repository.
+standard library alone. `cmake --install` puts it beside `pineforge-run`, and the
+image has it in `/opt/pineforge/bin`. With neither, take it from this repository.
 `include/pineforge/result_file.h` reads it in C99 or C++17. All of that reader is
 in the one header: it needs no library and takes no memory of its own, and the
 file has to lie in memory, read or mapped.

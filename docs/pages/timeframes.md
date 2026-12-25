@@ -215,12 +215,20 @@ once (`weekday_without_bars_counted`). `time("W")` gives that weekday there, too
 requested week has the time of its first day with trading. With the days off named, or beside
 the exchange's own daily bars (`strategy_set_native_security_feed`), both give that day.
 
+On hours over midnight a chart of weeks or months can show a price too early beside the exchange's
+own weeks or months, whether the run joins this chart or gets it as a file. Where a day off that
+nobody told ends a week, a request for `"W"` without lookahead can have the close of the next one,
+and so can `"M"` with a month. Name every day off, and make the chart from daily bars of whole
+sessions. Made from shorter bars, such as 15-minute ones, the last week or month in front of a long
+break can still show the next one's close. So can nearly every week behind one that was wholly off,
+if the days off are named and the chart comes in as a file of weeks that another place's midnight
+cuts, such as New York's for a market in East Asia: hand in weeks of whole sessions there. Nothing
+warns of these two.
+
 On any other chart a requested week or month opens with its first day that has a bar, and beside the
 exchange's own daily bars so do `time("W")` and `time("M")`. On TradingView it opens on a weekday
 that had no trading if TradingView itself doesn't know that day as a holiday, such as a day lost to a
-storm. Only this opening time differs (`time` in the request, or those two calls), not a price. The
-list of all trading days with that day on it gives TradingView's opening, as long as no daily file
-stands beside the run's bars.
+storm. Only this opening time differs (`time` in the request, or those two calls), not a price.
 
 Where a market opens on Sunday evening, a file with days from midnight to midnight has a short
 day for that Sunday. A chart of weeks that the run joins from such days counts it for the week
@@ -416,8 +424,11 @@ A run can be given all of its trading days instead (`symbol_calendar_days`, see
 month ends with the last listed day in it, at that day's close. A listed day that
 begins with trading on a date that is off takes it into its own week and month, also
 on a chart that the run joins from smaller bars. The first listed day counts as the
-first trading day of its week and its month. If the market traded before it, begin the
-list earlier: the report of a run whose bars begin ahead of the list says so
+first trading day of its week and its month. So begin the list a year before the data,
+with every trading day and no day off in it: a trading day that the list leaves out counts
+as a day off. For the time before a market began, name the days on which it would have
+traded. If the data begin ahead of the list, the first week, month or quarter can come out
+wrong, also with a price that is still to come. The report says so where the run can see it
 (`listed_days_begin_late`, see @ref report_schema). Dates after the last listed day have the
 usual hours. Bars of several
 days, such as `2D`, count on with them from that day, and up to the first listed day
