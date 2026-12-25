@@ -781,8 +781,8 @@ def on_disk(processes, spill, settings=()):
                 if folder not in opened or not file.st_nlink:
                     kind = lists if "/pineforge-batch-" in name and not file.st_nlink else engine
                     kind[file.st_dev, file.st_ino] = file.st_blocks * 512
-        except (FileNotFoundError, PermissionError):
-            pass  # the process has just ended
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            pass  # the process has just ended, perhaps while its folder was looked up
     return sum(engine.values()), sum(lists.values())
 
 
