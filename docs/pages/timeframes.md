@@ -226,9 +226,10 @@ cuts, such as New York's for a market in East Asia: hand in weeks of whole sessi
 warns of these two.
 
 On any other chart a requested week or month opens with its first day that has a bar, and beside the
-exchange's own daily bars so do `time("W")` and `time("M")`. On TradingView it opens on a weekday
+exchange's own daily bars so do `time("W")` and `time("M")`. On TradingView a month opens on a weekday
 that had no trading if TradingView itself doesn't know that day as a holiday, such as a day lost to a
-storm. Only this opening time differs (`time` in the request, or those two calls), not a price.
+storm; nobody has compared a week yet. Only this opening time differs (`time` in the request, or those
+two calls), not a price.
 
 Where a market opens on Sunday evening, a file with days from midnight to midnight has a short
 day for that Sunday. A chart of weeks that the run joins from such days counts it for the week
@@ -439,8 +440,9 @@ ones opens each day where the list does, wherever the file stamps it.
 Where the data begin counts, too. If those of an intraday chart begin on the evening
 of the first trading date of a week, a month, a quarter or a year and have no bar of
 that date, the run takes the date for a day off and shows the requested period as a
-whole one. If that day did trade, hand in the list of trading days, or let the data
-begin a day earlier. The period then reads `na` until the next one.
+whole one. If that day did trade, hand in the list of all trading days, begun a year
+before the data and with that date on it, or let the data begin a day earlier. The period
+then reads `na` until the next one.
 
 For the lower-TF surface (`request.security_lower_tf`) — including the
 codegen contract, validation rules, and how to hand finer bars in — see

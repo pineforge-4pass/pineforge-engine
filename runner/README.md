@@ -1135,12 +1135,24 @@ names the first one.
 
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars
-`pineforge-live` then makes the trades of its backtest on every market we have played, on
-charts of up to a day, of weeks and of months, if a night is written in front of its day,
-with a comma (`1500-0500,0845-1345`; corn without day numbers, `1900-0745,0830-1320`), if
-the days off and the days with other hours are named one by one (`session_holidays`,
-`session_corrections`), not by a list of all trading days, and if each timeframe that the
-strategy requests is a multiple of the chart's.
+`pineforge-live` then makes the trades of its backtest on every market and every chart that
+we have played, charts of several days, of weeks and of months among them, but for the case
+in the next paragraph, if the hours name the weekdays, if the days off and the days with
+other hours are named one by one (`session_holidays`, `session_corrections`), and if each
+timeframe that the strategy requests is a multiple of the chart's. A list of all trading days
+can stand beside them, but not in their place.
+
+**A chart of an hour or longer with early and late bars,** such as that of a US share: a
+requested day, week or month begins with the regular hours, at 9:30, inside the chart's bar
+of 9:00. The runner makes it from whole chart bars, a backtest from the finer ones, so its
+open and its volume differ, at times its high or low, and behind a half day its close.
+Nothing warns of it yet. Take a chart of 30 minutes or less, or the regular hours alone.
+
+**One advice for every market: name the weekdays,** such as `0930-1600:23456`,
+`1500-0500,0845-1345:23456` or, for corn, wheat and soybeans, `1900-0745U0830-1320:23456`.
+The market profiles name them for you, and only `24x7` has none. Without them a week's bar
+comes to a live run with the next week's first row, and so does the bar of a month that ends
+on a Saturday or a Sunday, and their orders go out that much later.
 
 **Set `closing_prints` only if your feed sends these prints every day.** If it is set and a
 print doesn't come, on one day or ever, the run waits for it: what ends with that close comes
@@ -1151,20 +1163,23 @@ and more, so wait as long as the feed can still send it. If it sends none that d
 yourself before the next input comes: one more bar stamped at that close, with the last price
 and volume 0. `pineforge-live` then goes on in time and makes the trades of a backtest over the
 same rows. If the real one still comes behind it, leave it out: a second bar at the same close
-stops the run. With the next input it is certain that the print didn't come, and the screen names
+stops the run. Where the day's last bars are missing as well, as on a thin share, first say a
+`time` of the last one's opening, such as 15:55 with bars of 5 minutes, hand in that one bar
+with the last price and volume 0, and then the print.
+With the next input it is certain that the print didn't come, and the screen names
 the first such close in the warning `closing_print_missing`.
 
 Engine 2.0.0, which is in the images 2.0.0 and 2.0.1, needs a feed without any of these
 prints: a strategy that requests larger timeframes can trade differently with them there than
 in a backtest. With 2.0.2 leave them out, and don't set `closing_prints`, if a break inside the
-trading day cuts a bar of your chart short, and on hours round the clock such as `1700-1700`.
+trading day cuts a bar of your chart short, on a chart of weeks or months made of finer bars,
+and on hours round the clock such as `1700-1700`.
 What is left stands in [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
 
 A chart with early and late bars gets its whole day in `--session`, such as `0400-2000`, beside
-`--syminfo regular_hours=0930-1600` and `--syminfo session_kind=extended`. For a share in New York
-`--market-profile us-shares-extended` says all of that. With the regular hours alone in `--session`
-a warmup with such bars is refused, and so is such a bar in the feed. If you chose no market
-profile, the refusal says what to do.
+its regular hours: the whole line stands below, "A US share with early and late bars". With the
+regular hours alone in `--session` a warmup with such bars is refused, and so is such a bar in
+the feed. If you chose no market profile, the refusal says what to do.
 
 Chart warmup timestamps are Unix milliseconds, negative before 1970, aligned
 and contiguous at the input clock on the configured session calendar.
@@ -1189,15 +1204,10 @@ starts wherever a run over history starts. A period need not divide the day:
 - On `24x7` in New York, 240-minute bars open every four hours from midnight. On
   the day when the clock goes forward they open at 00:00, 05:00, 09:00, 13:00,
   17:00 and 21:00, and the last one has three hours.
-- Bars of several days are counted from 1 January of each year. **Don't run a chart of
-  `2D`, `3D` or `5D` live yet:** this program, 2.0.0 and 2.0.2, counts dates without
-  trading too, and a backtest only the dates that trade. So the live run has other bars,
-  from every feed and on every market that has days without trading. A market's own
-  `2D` bars are refused behind a weekend. Markets that never close (`24x7`) are right if the
-  history file begins with the first bar of a chart bar.
-  Charts of a day, of weeks and of months have the bars of the backtest. So has a request of
-  `2D` or `3D` on a chart of minutes, if the hours of a market with a night begin with that
-  night.
+- Bars of several days are counted from 1 January of each year, by the dates that trade, as in
+  a backtest. The chart is made of [finer bars](#finer-bars); a market's own `2D` bars are
+  refused behind a weekend. With 2.0.0 and 2.0.2 don't run a chart of `2D`, `3D` or `5D` live:
+  there this program counted the dates without trading, too.
 - Bars of several weeks are counted in each year from its first Monday, bars of
   several months from its January. The days before that Monday belong to the last
   bar of the year before. The last bar of a year can be shorter. With
@@ -1291,9 +1301,8 @@ of several days, such as `3D`, is made in another way: see below the list.
 **A request that isn't a multiple of the chart's timeframe,** such as an hour on a chart of
 45 minutes, 45 minutes on one of 30 or 90 on one of 60, with a feed of finer bars:
 `pineforge-live` makes it from the chart's bars, a backtest over the finer bars from those,
-so the trades differ, in 2.0.2 as in 2.0.0. 2.0.2 says so on the screen
-(`request_timeframe_not_multiple`). Test over bars of the chart's own timeframe, then every
-trade is the same; or request a multiple.
+so the trades differ. The run says so on the screen (`request_timeframe_not_multiple`). Test
+over bars of the chart's own timeframe, then every trade is the same; or request a multiple.
 
 - Both files hold bars of `--input-tf`, each labelled at its own session-aware
   opening. A missing one is a gap, as on a chart of that timeframe.
@@ -1313,7 +1322,9 @@ trade is the same; or request a multiple.
   before.
 - With `--syminfo closing_prints=1` the last chart bar of a day waits for the closing
   print, one more finer bar stamped at the close itself, and holds it. A later bar or a
-  `time` behind the close hands it over without one. If the setting is missing, such a
+  `time` behind the close hands it over without one. A print that comes behind such a
+  `time` is refused, and the run stops: send no `time` behind the close before the print
+  has come. If the setting is missing, such a
   finer bar is refused at the usual close. With `closing_prints=all` a chart bar that a
   break inside the day cuts short waits for its print in the same way. With `1` it waits
   for nothing and goes to the strategy with its last finer bar. A print in front of the
@@ -1424,12 +1435,13 @@ name alone does not download instrument metadata. `--session` defaults to `24x7`
   --syminfo extended_hours=0400-2000 --syminfo session_kind=extended
 ```
 
-The live run then makes the trades of its backtest, also by requests of `60` and `D` and by
-`session.islastbar`, if that backtest has the same facts. With `--session 0930-1600` alone
-the run refuses such bars at its start: "The market is closed at timestamp ...". Single
-trades outside those hours go through if the history file has no such bars, with a warning.
-A script that closes on the day's last bar then gets out only with the next morning's first
-trade, so leave them out or give all the facts above.
+For a share in New York `--market-profile us-shares-extended` says all of that but the days
+off. On charts of up to 30 minutes the live run then makes the trades of its backtest, also by
+requests of `60` and `D` and by `session.islastbar`, if that backtest has the same facts; on
+longer ones a requested day differs, as said above. With `--session 0930-1600` alone
+the run refuses such bars at its start. Single trades outside those hours go through if the
+history file has no such bars, with a warning. The day then ends at 16:00 for the script,
+though trades go on, so leave them out or give all the facts above.
 
 A market that is closed on some days, or open for a part of them, needs a list of
 these days. Repeat `--syminfo session_holidays=20261225` for each day off, and

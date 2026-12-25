@@ -800,7 +800,8 @@ evening behind them is Tuesday's. The Saturday's week and its month stay its own
 and longer counts take it in. A live run counts Friday's evening for Tuesday until the Saturday's
 first bar by day comes, and that changes no bar that is already out. To give
 it such a day beside a Monday that trades, put it on the list of all trading days
-(`symbol_calendar_days`), or list its hours as below. If you say nothing, it is Monday's. The
+(`symbol_calendar_days`), or list its hours, its night included, and name the days off, as below.
+If you say nothing, it is Monday's. The
 exchange's own daily bars (`strategy_set_native_security_feed`) say it for the requests beside
 them: without a bar for that date Monday's bar holds it, and with one the date is a day of its
 own. On hours that name no days a chart that the run joins follows such a bar, too. Where the

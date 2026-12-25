@@ -536,10 +536,11 @@ once, for the first such call, with `entry` and `hint` (strings) and `time_ms` a
 `session_days_not_named` is about the hours of the chart's symbol, or of another symbol
 that the script requests, for example
 `1900-0745,0830-1320`: the night before the day comes first, a comma splits the
-two, and no days are named. Friday's evening and Sunday's are then both open. If
-the market trades on Sunday evening, write U in place of the comma:
-`1900-0745U0830-1320`. If the night before Monday trades on Friday evening, keep
-the comma and name the days: `1500-0500,0845-1345:23456`. A run reports this
+two, and no days are named. Friday's evening and Sunday's are then both open, and a
+live run gives Monday's bar of a chart of days the time of Friday's evening. Name the
+days: `1500-0500,0845-1345:23456` where the night before Monday trades on Friday
+evening. If the market trades on Sunday evening, write U in place of the comma as
+well: `1900-0745U0830-1320:23456`. A run reports this
 once: for the chart's hours at its start, else for the first such requested symbol.
 `args` holds `session` (string): the chart's hours as the run's settings show them,
 those of a requested symbol as written.

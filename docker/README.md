@@ -1071,7 +1071,8 @@ For requests on the chart's own instrument, add `own_feeds` to the
 `--symbol-feeds` index, for example
 `{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv", "1W": "chart-1W.csv"}}`.
 `symbols` is required but may be empty. The same timeframe, CSV or `.bin`
-file and total feed limit rules apply. A completed period uses the matching
+file and total feed limit rules apply; a column `time_close` isn't read here.
+A completed period uses the matching
 bar's open, high, low, close and volume. Weekly and monthly requests without
 their own feed can use the supplied daily bars. Without a matching daily bar,
 a completed day uses the aggregate of the chart's bars, which can differ from
