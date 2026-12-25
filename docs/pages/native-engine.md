@@ -1066,6 +1066,9 @@ What to know when both send orders:
   its entry's units, and nothing once they are gone. `strategy_close` keeps the units
   of its call and takes no more than is held; with `close_entries_rule_any` it is
   bound to its entry like an exit. `strategy_close_all` takes all that is held.
+  With the close rule FIFO, `strategy_close("A")` and `strategy_close_all()` in one
+  calculation leave the trades of other entries open, as in Pine: call
+  `strategy_close_all()` alone.
 - `strategy_close_all`, an exit without an entry's name and an entry on the other
   side also take the units that a native order has opened. By name the script
   reaches none of them.

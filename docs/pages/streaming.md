@@ -99,11 +99,11 @@ stamped at the close itself, such as 16:00.
 **Set `closing_prints` only if your feed sends a print at every day's last close.** If it is
 set and the print doesn't come, on one day or ever, the run waits for it: what ends with that
 day comes one bar late, and the strategy can make other trades than its backtest; with 2.0.2
-also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If the print is
-missing on a day, add one yourself: one more bar stamped at that close, with the last price
-and volume 0. `pineforge-live` then goes on in time and makes the trades of a backtest over
-the same rows. If the real one still comes behind it, leave it out: a second bar at the same
-close stops the run.
+also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If a print is
+missing, hand it in yourself: one more bar, stamped at the close, with the last price and
+volume 0, in the feed and in the history file. In our test every trade was the backtest's
+again. If the real one still comes behind it, leave it out: a second bar at the same close
+stops the run.
 
 **On these charts the setting still does harm,** in 2.0.2 as in 2.0.0. Leave all closing
 prints out there, and don't set `closing_prints`. The program doesn't warn of it yet, and
@@ -372,7 +372,9 @@ follows the same rule as every other chart: bars of the closed market are refuse
   run on bars of minutes stops at the first bar behind the weekend. Write corn,
   wheat and soybeans as `1900-0745U0830-1320`. `U` counts the bars on from the
   night's opening: those of an hour open at 7:00, 8:00 and 9:00, while behind a
-  comma the day begins with a bar of its own at 8:30. A
+  comma the day begins with a bar of its own at 8:30. On a chart of weeks write the
+  comma, `1900-0745,0830-1320`: with the `U` a week's bar comes to a live run only with
+  the next week's first row. A
   bar of days, weeks or months carries the opening of its first day with trading
   by session and lists. A feed can also stamp every bar of weeks or months with
   another time, such as midnight: the bar is then the one of the first trading

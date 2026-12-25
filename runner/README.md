@@ -1117,11 +1117,11 @@ strategy requests is a multiple of the chart's.
 **Set `closing_prints` only if your feed sends a print at every day's last close.** If it is
 set and the print doesn't come, on one day or ever, the run waits for it: what ends with that
 day comes one bar late, and the strategy can make other trades than its backtest; with 2.0.2
-also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If the print is
-missing on a day, add one yourself: one more bar stamped at that close, with the last price
-and volume 0. `pineforge-live` then goes on in time and makes the trades of a backtest over
-the same rows. If the real one still comes behind it, leave it out: a second bar at the same
-close stops the run.
+also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If a print is
+missing, hand it in yourself: one more bar, stamped at the close, with the last price and
+volume 0, in the feed and in the history file. In our test every trade was the backtest's
+again. If the real one still comes behind it, leave it out: a second bar at the same close
+stops the run.
 
 **On these charts the setting still does harm,** in 2.0.2 as in 2.0.0. Leave all closing
 prints out there, and don't set `closing_prints`. The program doesn't warn of it yet, and
@@ -1361,6 +1361,20 @@ also declaring `qty_step`. Omitted values retain the engine defaults; a symbol
 name alone does not download instrument metadata. `--session` defaults to `24x7`,
 `--timezone` to `UTC`;
 `--chart-timezone` is independent and defaults to the engine UTC chart path.
+
+**A US share with early and late bars,** 04:00 to 20:00, needs four facts, and its days off:
+
+```bash
+--session 0400-2000 --timezone America/New_York --syminfo regular_hours=0930-1600 \
+  --syminfo extended_hours=0400-2000 --syminfo session_kind=extended
+```
+
+The live run then makes the trades of its backtest, also by requests of `60` and `D` and by
+`session.islastbar`, if that backtest has the same facts. With `--session 0930-1600` alone
+the run refuses such bars at its start: "The market is closed at timestamp ...". Single
+trades behind the close go through there, with a warning. A script that closes on the day's
+last bar then gets out only with the next morning's first trade, so leave them out or give
+the four facts.
 
 A market that is closed on some days, or open for a part of them, needs a list of
 these days. Repeat `--syminfo session_holidays=20261225` for each day off, and

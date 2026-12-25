@@ -40,7 +40,7 @@ from there.
 
 ## Validation scoreboard
 
-**Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf -->** on engine <!-- pf:scoreboard.engineCommit|short-code -->`442bd760`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`a58dc623`<!-- /pf -->, the release 2.0.0: <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> of <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> comparisons with TradingView are graded excellent. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more had been set aside before this release and are not counted. Run again on 2.0.0, 11 of them agree with TradingView in every trade and 7 do not.
+**Measured <!-- pf:scoreboard.date -->2026-12-25<!-- /pf -->** on engine <!-- pf:scoreboard.engineCommit|short-code -->`99e74e6d`<!-- /pf --> with codegen <!-- pf:scoreboard.codegenCommit|short-code -->`09e93490`<!-- /pf -->, the release 2.0.2: <!-- pf:scoreboard.excellent|int -->11,080<!-- /pf --> of <!-- pf:scoreboard.graded|int -->11,080<!-- /pf --> comparisons with TradingView are graded excellent. <!-- pf:scoreboard.anomaliesExcluded|int -->18<!-- /pf --> more had been set aside before 2.0.0 and are not counted. Run again on 2.0.0, 11 of them agree with TradingView in every trade and 7 do not.
 This line is renewed when a release's baseline is recorded.
 
 One comparison is one strategy on one market and timeframe: the list of trades that
