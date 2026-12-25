@@ -2,8 +2,8 @@
 //
 // match_path used to allocate as it matched: the pointer snapshot of a book
 // of more than eight live requests (once per scan), the provenance of its
-// rows, the set of (incarnation, kind) keys it skipped, and observe_trails'
-// copy of the book's handles whenever a trail was tracking. Each now lives
+// rows, the set of (incarnation, kind) keys it skipped, and a copy of the
+// book's handles whenever a trail was tracking. What is left of these lives
 // in the consumer's scratch and keeps its capacity from call to call.
 //
 // The witness is a count of every operator new between two script bars of a
@@ -16,20 +16,21 @@
 //     refreshed and rescanned alone), 12 of them, over the snapshot's eight;
 //   * reduce-only exits bound to the book (rows refreshed in bulk and priced
 //     at every point), 12 of them;
-//   * host-sized exits bound to a cohort (the side read through the cohort
-//     target), 12 of them;
-//   * exits trailing the price (a tracked best at every point, advanced by
-//     observe_trails), 3 of them next to 9 resting exits;
+//   * host-sized exits bound to a cohort, 12 of them. Their lots are read when
+//     a price reaches them, and a read allocates;
+//   * exits trailing the price (a tracked best at every point, which the row
+//     takes over there), 3 of them next to 9 resting exits;
 // each on the four modelled points of a bar and on a synthesized path. The
 // window skips the pump's doubling checkpoints, where the command history may
 // be sized ahead of its growth.
 //
 // This row FAILS on f71cd820, the tree before the lane: there each scan of a
 // book of more than eight requests allocated its snapshot, and every point
-// with a tracking trail allocated observe_trails' handles.
+// with a tracking trail allocated that copy of the handles.
 //
 // Source-free: it also runs in the kernel-only profile.
 #include <pineforge/native_host.hpp>
+#include <pineforge/native_order_link.hpp>
 
 // Counts the window's heap allocations: every replaceable form, one allocator.
 #include "global_allocation_replacement.hpp"
@@ -38,6 +39,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <new>
 #include <optional>
 #include <string>
@@ -247,10 +249,38 @@ void steady_books_allocate_what_an_idle_run_does() {
     }
 }
 
+// Which lots a close takes is asked more than once at its fill. The openings of a list
+// go into the same memory each time, unless a close that waits still holds them.
+void a_list_is_read_into_the_memory_of_the_last() {
+    const auto spec = make_spec(false);
+    const no::WorkingRequestCore journal(spec.identity);
+    NativeOrderLink link(journal, spec, order_machine::fill_run_grid(spec.price_tick, 1));
+    auto definition = std::make_shared<no::RequestDefinition>();
+    definition->request = no::Request{no::Flatten{}, "close", ""};
+    no::LiveRequest live;
+    live.definition = definition;
+    std::size_t requests = 0;
+    const auto listed = [&](std::uint64_t first) {
+        live.authority = no::OpeningsClose{{{spec.identity, first}, {spec.identity, first + 1}},
+                                           1, no::Side::Long, {}, {}};
+        const auto before = global_allocation::allocations;
+        const auto scope = link.scope(live);
+        requests = global_allocation::allocations - before;
+        return scope.set;
+    };
+    listed(1);
+    const auto held = listed(3);
+    CHECK(requests == 0);
+    const auto next = listed(5);
+    CHECK((held->numbers == decltype(order_machine::Openings::numbers){3, 4}));
+    CHECK((next->numbers == decltype(order_machine::Openings::numbers){5, 6}));
+}
+
 }  // namespace
 
 int main() {
     steady_books_allocate_what_an_idle_run_does();
+    a_list_is_read_into_the_memory_of_the_last();
     std::printf("%d checks\n", checks);
     if (failures == 0) std::printf("test_native_match_allocations: ok\n");
     return failures == 0 ? 0 : 1;

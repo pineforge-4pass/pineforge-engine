@@ -12,7 +12,9 @@ int main() {
         setup.initial_capital = 1;
         setup.price_tick = tick;
         setup.point_value = 1 / tick;
-        setup.slippage_ticks = 8;
+        // Seven ticks below the sale is still a number, so the limit can hold it: "A limit
+        // without `fill_through` is then held at its own level" (docs/pages/native-engine.md).
+        setup.slippage_ticks = 7;
         setup.margin.emplace();
         setup.margin->initial_long = setup.margin->initial_short = 1;
         setup.margin->maintenance_short = 1;
@@ -25,7 +27,7 @@ int main() {
         REQUIRE(host.physical_position().signed_units == -1);
 
         // At two ticks equity is zero and maintenance costs two. The buy
-        // would book at ten ticks, beyond the largest finite price.
+        // would book at nine ticks, beyond the largest finite price.
         const Bar gap{2 * tick, 2 * tick, 2 * tick, 2 * tick, 1, T + 60000};
         CHECK(host.stream_push_bar(gap)); // moved: an overflow carries on and prints absent
         CHECK(host.stream_end(false));

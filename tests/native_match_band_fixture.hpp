@@ -1,9 +1,8 @@
 // R5 lane PERF-L5: a working book aimed at the edges of the price band each
 // driver point walks.
 //
-// The lane's band pre-check tests a priced trigger against the rest of the
-// point's path before match_path reads the rest of the row, and passes a
-// request over when the path cannot reach it. What such a test can get wrong is
+// A request whose trigger the rest of the path cannot reach is passed over
+// without a look at it. What such a test can get wrong is
 // exactly an edge: a level the path touches without crossing, a level one tick
 // outside the band, a gap that opens beyond a level, a cursor already inside
 // the region, two requests at one level. This host therefore reads the tape
@@ -12,9 +11,9 @@
 // outside them, and (under the quantizing grid) an eighth of a tick off them,
 // next to levels no path of the run reaches. Every trigger kind the matcher
 // prices is placed there: limit (with and without fill_through), stop,
-// stop-limit, trail with and without an arm and with a zero offset, and market
-// requests besides; every intent (Transact, Reduce, Flatten, a host-sized
-// cohort close); OCA groups under both effects; brackets
+// stop-limit, trail with and without an arm and with a zero offset,
+// and market requests besides; every intent (Transact,
+// Reduce, Flatten, a host-sized cohort close); OCA groups under both effects; brackets
 // whose legs wait for their entry under either arm scope and first-match rule;
 // replaces that move a live request onto an edge; cancels; and requests born
 // inside the fill callback, whose first match starts after the print that armed

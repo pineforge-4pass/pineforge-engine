@@ -2,7 +2,6 @@
 #include "global_allocation_replacement.hpp"
 
 #include <pineforge/native_order.hpp>
-#include <pineforge/source/market_admission.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/native_execution_consumer.hpp"
 
@@ -11,7 +10,6 @@
 #include <cstdint>
 #include <iostream>
 #include <string>
-#include <utility>
 
 namespace {
 using namespace pineforge;
@@ -49,28 +47,6 @@ bool check(const char* name, std::size_t n, Sample (*sample)(std::size_t)) {
     return false;
 }
 
-Sample journal(std::size_t count) {
-    // The explicit window starts on scratch with the very first record.
-    admission::Journal rows(512);
-    for (std::size_t i = 0; i < count; ++i) {
-        admission::ReviewEvent event;
-        event.receipt.sequence = rows.next_sequence();
-        event.open_price = 100 + i;
-        event.causes.push_back(i);
-        rows.append(std::move(event));
-    }
-    return measure([&] {
-        const auto& events = rows.events();
-        if (events.size() != count) return false;
-        for (std::size_t i = 0; i < count; ++i) {
-            const auto* event = std::get_if<admission::ReviewEvent>(&events[i]);
-            if (!event || event->receipt.sequence != i + 1 || event->open_price != 100 + i
-                || event->causes.size() != 1 || event->causes.front() != i) return false;
-        }
-        return true;
-    });
-}
-
 Sample cohorts(std::size_t count) {
     namespace no = native_order;
     no::WorkingRequestCore core({"members", 1});
@@ -80,18 +56,19 @@ Sample cohorts(std::size_t count) {
     const auto origin = core.submit(request, 0, number, ordinal).handle.value();
     for (std::size_t i = 0; i < count; ++i) core.cohort_add(core.cohort_open(), origin);
     return measure([&] {
-        const auto& receipts = core.cohort_receipts();
-        const auto& rosters = core.nonempty_cohorts();
-        if (receipts.size() != count || rosters.size() != count
-            || core.cohort_receipt_view().capacity() >= count) return false;
+        const auto receipts = core.cohort_receipt_view();
+        const auto rosters = core.cohort_lookup();
+        if (receipts.size() != count || rosters.size() != count || receipts.capacity() >= count)
+            return false;
         auto row = rosters.begin();
         for (std::size_t i = 0; i < count; ++i, ++row) {
-            const auto& receipt = receipts[i];
+            const auto receipt = receipts[i];
+            const auto roster = *row;
             if (receipt.operation != no::CohortReceiptOperation::Add
                 || receipt.status != no::CohortReceiptStatus::Applied
                 || receipt.cohort.value != i + 1 || !(receipt.origin == origin)
-                || row->first != i + 1 || !(row->second.handle == receipt.cohort)
-                || row->second.origins.size() != 1 || !(row->second.origins.front() == origin))
+                || !(roster.handle == receipt.cohort) || roster.origins.size() != 1
+                || !(*roster.origins.begin() == origin))
                 return false;
         }
         return true;
@@ -110,6 +87,7 @@ struct Live : source::PineStrategyHost {
         set_syminfo_session("24x7");
         set_syminfo_mintick(1);
         set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
         CacheDefaults policy;
         policy.ta_history_pages = CacheCapacity{0};
         CacheDefaults::NativeWindows windows;
@@ -192,11 +170,10 @@ struct Settings final : Live {
 }
 
 int main() {
-    bool ok = check("journal", 128, journal);
     const CacheDefaults::NativeWindows policy;
     const auto rows = 1 + std::max(policy.order_cache_bytes / sizeof(native_order::RequestHandle),
                                    policy.request_window_bytes / sizeof(native_order::CohortReceipt));
-    ok &= check("cohorts", rows, cohorts);
+    bool ok = check("cohorts", rows, cohorts);
     ok &= check("warnings", 128, [](std::size_t n) { return Warnings{}.exercise(n); });
     ok &= check("settings", 4096, [](std::size_t n) {
         Settings host;

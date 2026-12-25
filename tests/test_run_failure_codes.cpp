@@ -122,7 +122,7 @@ struct Expected {
     // same run, except the native-host rows that name new English (base
     // printed "" there: a silent failure).
     const char* text;
-    int status;  // strategy_last_run_status, as base reported it
+    int status;  // strategy_last_run_status, as base reported it unless the row says so
     int trades;  // Completed runs count all closes, including any range-end close.
                  // Other rows keep the base count (-1: no report).
 };
@@ -259,6 +259,45 @@ void refused_begin_rows(const std::vector<pineforge::Bar>& minute) {
         expect_row(key, h.run(minute, "1", "1"),
                    {"symbol_metadata_rejected", R"({"field":"session"})",
                     "Pine adapter produced invalid native run spec field session", 0, 0});
+    }
+    // Hours with dates or weekdays are refused where one part has a typing error, whichever it is, and where none trade
+    // behind the last date. The text names the part as it was written and says what to write instead.
+    const std::string with_date = "' can't be read. Write a date and its hours as in 20251128/0930-1300, and no hours "
+                                  "behind the slash where nothing trades";
+    const struct {
+        const char *name, *hours;
+        std::string why;
+    } dated[]{
+        {"_ends", "0930-1600:23456#20300105/", "nothing trades from the last date on. Leave the last date out of the "
+                                               "hours, or write hours for it"},
+        {"_first_part", "0930-16oo#20300105/0930-1300#20300108/0930-1600",
+         "the part '0930-16oo' can't be read. Write hours as in 0930-1600"},
+        {"_middle_part", "0930-1600#20300105/0930-13oo#20300108/0930-1600", "the part '20300105/0930-13oo" + with_date},
+        {"_last_part", "0930-1600#20300105/0930-1300#20300108/0930-16oo", "the part '20300108/0930-16oo" + with_date},
+        {"_no_such_date", "0930-1600#20300230/0930-1300#20300401/0930-1600",
+         "the part '20300230/0930-1300" + with_date},
+        {"_weekday", "0930-1600:2345|0930-13oo:6",
+         "the part '0930-13oo:6' can't be read. Write hours as in 0930-1600"}};
+    for (const std::string key : {"session", "regular_hours", "extended_hours"})
+        for (const auto& row : dated) {
+            Handle h(rfc::kForged);
+            h.input("Case", "0");
+            if (key == "session") strategy_set_syminfo_session(h.s, row.hours);
+            else CHECK(strategy_set_syminfo_string(h.s, key.c_str(), row.hours) == 0);
+            const auto text = std::string("invalid session '") + row.hours + "': " + row.why;
+            expect_row((key + row.name).c_str(), h.run(minute, "1", "1"),
+                       {"symbol_metadata_rejected", R"({"field":"session"})", text.c_str(), 0, 0});
+        }
+    // So are the hours of a single date. The text names the date.
+    {
+        Handle h(rfc::kForged);
+        h.input("Case", "0");
+        CHECK(strategy_add_syminfo_session_correction(h.s, 20300104, "0930-1300") == 0);
+        CHECK(strategy_add_syminfo_session_correction(h.s, 20300107, "0930-13oo") == 0);
+        expect_row("hours_of_a_single_date", h.run(minute, "1", "1"),
+                   {"symbol_metadata_rejected", R"({"field":"session_corrections"})",
+                    "invalid session_corrections: the hours '0930-13oo' of 20300107 can't be read. Write hours as in "
+                    "0930-1300", 0, 0});
     }
     {
         // Field 22 (QuantityGrid, lot_grid_rejected) has no C ABI road: the
@@ -562,10 +601,12 @@ void record_lifecycle_rows(const std::vector<pineforge::Bar>& minute) {
 // (std::stod's what() differs between C++ libraries, so only its stable prefix
 // is pinned), coded setting_rejected without arguments -- the engine knows the
 // failure only by its type. The run fails (status 1) and reports nothing.
+// helper_stops is such a program: it keeps the text of converter 1.2.0 (its
+// provenance.json). What today's converter writes is in coded_setter_rows.
 void latched_setting_rows(const std::vector<pineforge::Bar>& minute) {
-    Handle h(rfc::kForged);
+    Handle h(rfc::kHelpers);
     h.input("Case", "0");
-    rfc_forged::rfc_forged_strategy_set_override(h.s, "initial_capital", "not a number");
+    rfc_helpers::rfc_helpers_strategy_set_override(h.s, "initial_capital", "not a number");
     const Observed got = h.run(minute, "1", "1");
     std::printf("row %-38s code=%s args=%s status=%d trades=%d text=%s\n",
                 "legacy_setter_latched", got.code.c_str(), got.args.c_str(), got.status,
@@ -578,12 +619,12 @@ void latched_setting_rows(const std::vector<pineforge::Bar>& minute) {
     CHECK_EQ("legacy_setter_latched: report trades", std::to_string(got.trades), "0");
 }
 
-// The generated strategy's legacy setter writes its text before any run, as
-// the transpiler that emitted the fixture did, without a code: the getters
+// The same program's legacy setter writes its text before any run, as the
+// transpiler that emitted the fixture did, without a code: the getters
 // read engine_unclassified_error for a text no coded site wrote.
 void uncoded_writer_rows() {
-    Handle h(rfc::kForged);
-    rfc_forged::rfc_forged_strategy_set_override(h.s, "initial_capital", "not a number");
+    Handle h(rfc::kHelpers);
+    rfc_helpers::rfc_helpers_strategy_set_override(h.s, "initial_capital", "not a number");
     Observed got = observe(h.s);
     got.trades = 0;
     std::printf("row %-38s code=%s args=%s status=%d text=%s\n", "uncoded_setter_text",
@@ -593,6 +634,31 @@ void uncoded_writer_rows() {
     CHECK_EQ("uncoded_setter_text: code", got.code, "engine_unclassified_error");
     CHECK_EQ("uncoded_setter_text: args", got.args, "{}");
     CHECK_EQ("uncoded_setter_text: status", std::to_string(got.status), "0");
+}
+
+// Today's converter reads an override with the checked setter's reader, so its
+// legacy setter knows what is wrong and gives the failure its code at once.
+// The same record stands before a run and after it.
+void coded_setter_rows(const std::vector<pineforge::Bar>& minute) {
+    const Expected refused{
+        // run_failure.hpp: "a latched setter refusal: setting_rejected with its
+        // entrypoint and reason". The reason is a word of the list in
+        // docker/run_failure_codes.json.
+        "setting_rejected",
+        R"({"entrypoint":"strategy_set_override","reason":"unparseable_value"})",
+        // docker/README.md, "Known diagnostic limit", and checked_settings.hpp.
+        "strategy_set_override: expected a finite decimal number",
+        // docs/checked-settings.md: the run doesn't begin, it reports
+        // NOT_COMPLETED and its report is empty.
+        1, 0};
+    Handle h(rfc::kForged);
+    h.input("Case", "0");
+    rfc_forged::rfc_forged_strategy_set_override(h.s, "initial_capital", "not a number");
+    const Observed written = observe(h.s);
+    CHECK_EQ("coded_setter_text: code", written.code, refused.code);
+    CHECK_EQ("coded_setter_text: args", written.args, refused.args);
+    CHECK_EQ("coded_setter_text: English", written.text, refused.text);
+    expect_row("coded_setter_latched", h.run(minute, "1", "1"), refused);
 }
 
 // The latched setter failure as the transpiler's run-failure-codes emission
@@ -827,8 +893,8 @@ void native_host_rows() {
     {
         // The C setter on the host's own handle from inside the run: -1, and
         // the refusal it used to swallow is now the handle's failure. The
-        // refusal latches without fail(), so the run status stays 0, as on
-        // base, where this run read as a success with an empty text.
+        // refusal ends the run, which is then a failed one. On base this run
+        // read as a success with an empty text.
         rfc::MutationHost host;
         Observed at_setter;
         host.after_setter = [](pf_strategy_t s, void* context) {
@@ -840,12 +906,16 @@ void native_host_rows() {
         const auto bars = rfc::native_bars();
         host.run(bars.data(), static_cast<int>(bars.size()));
         CHECK_EQ("native in-run setter result", std::to_string(host.setter_result), "-1");
+        // expectation corrected: 0 -> 1, because a run that a refused setter has ended
+        // is a failed one.
         expect_row("native_in_run_mutation_at_setter", at_setter,
                    {"engine_unclassified_error", "{}",
-                    "native host refuses source mutation: set_native_security_feed", 0, -1});
+                    "native host refuses source mutation: set_native_security_feed", 1, -1});
+        // expectation corrected: 0 -> 1, because a run that a refused setter has ended
+        // is a failed one.
         expect_row("native_in_run_mutation_after_run", observe(rfc::as_handle(host)),
                    {"engine_unclassified_error", "{}",
-                    "native host refuses source mutation: set_native_security_feed", 0, -1});
+                    "native host refuses source mutation: set_native_security_feed", 1, -1});
     }
 }
 
@@ -911,8 +981,8 @@ FieldExpectation expected_field_failure(pineforge::NativeRunSpecField field) {
     case F::MarginMaintenance:
         return {"strategy_settings_rejected", R"({"field":"margin_maintenance"})"};
     case F::MarginSizing: return {"strategy_settings_rejected", R"({"field":"margin_sizing"})"};
-    case F::MarginShortfallMultiple:
-        return {"strategy_settings_rejected", R"({"field":"margin_shortfall_multiple"})"};
+    case F::MarginCallMultiple:
+        return {"strategy_settings_rejected", R"({"field":"margin_call_multiple"})"};
     case F::MarginMinUnits:
         return {"strategy_settings_rejected", R"({"field":"margin_min_units"})"};
     case F::MarginCheck: return {"strategy_settings_rejected", R"({"field":"margin_check"})"};
@@ -2247,6 +2317,7 @@ int main() {
     record_lifecycle_rows(minute);
     latched_setting_rows(minute);
     uncoded_writer_rows();
+    coded_setter_rows(minute);
     coded_latched_setting_rows(minute);
     native_host_rows();
     recorded_failure_rows();

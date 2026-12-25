@@ -73,7 +73,7 @@ int checks = 0;
 std::uint64_t cohort_digest(const no::WorkingRequestCore& core) {
     std::uint64_t h = 1469598103934665603ull;
     h = k3_book::fnv_u64(h, core.cohort_receipt_count());
-    for (const auto& roster : core.cohorts()) {
+    for (const auto& roster : core.cohort_lookup()) {
         h = k3_book::fnv_u64(h, roster.handle.value);
         for (const auto& origin : roster.origins) h = k3_book::fnv_u64(h, origin.incarnation);
     }
@@ -116,13 +116,9 @@ struct JournalOracle {
     // cohort_contains before the window: the opening's chain meets the roster.
     bool contains(const no::WorkingRequestCore& core, no::CohortHandle cohort,
                   const no::RequestHandle& opening) const {
-        if (cohort.value == 0) return false;
-        const auto& rosters = core.cohorts();
-        const auto roster = std::find_if(rosters.begin(), rosters.end(),
-            [&](const no::CohortRoster& row) { return row.handle == cohort; });
-        if (roster == rosters.end() || !issued(core.identity(), opening)) return false;
-        return std::find(roster->origins.begin(), roster->origins.end(), root(opening))
-            != roster->origins.end();
+        if (cohort.value == 0 || !issued(core.identity(), opening)) return false;
+        const auto members = core.cohort_origins(cohort);
+        return std::find(members.begin(), members.end(), root(opening)) != members.end();
     }
 };
 
@@ -138,7 +134,7 @@ struct Membership {
     void ask(const no::WorkingRequestCore& core, const std::vector<no::RequestHandle>& handles) {
         if (kept) oracle.fold(core);
         std::vector<no::CohortHandle> cohorts{no::CohortHandle{0}, no::CohortHandle{999}};
-        for (const auto& roster : core.cohorts()) cohorts.push_back(roster.handle);
+        for (const auto& roster : core.cohort_lookup()) cohorts.push_back(roster.handle);
         for (const auto cohort : cohorts) {
             for (const auto& handle : handles) {
                 const bool answer = core.cohort_contains(cohort, handle);
@@ -150,7 +146,7 @@ struct Membership {
         }
         if (!kept) return;
         // A roster holds chain roots only: each member is its own root.
-        for (const auto& roster : core.cohorts()) {
+        for (const auto& roster : core.cohort_lookup()) {
             for (const auto& origin : roster.origins) {
                 CHECK(oracle.issued(core.identity(), origin));
                 CHECK(oracle.root(origin) == origin);
@@ -187,7 +183,8 @@ struct Summary {
 void collect(const NativeExecutionConsumer& consumer, const Membership& membership, Summary& out) {
     const auto& core = consumer.request_core();
     out.cohorts = cohort_digest(core);
-    out.receipts = core.cohort_receipts();
+    const auto receipts = core.cohort_receipt_view();
+    out.receipts.assign(receipts.begin(), receipts.end());
     out.receipts_base = core.cohort_receipt_base();
     out.memberships = membership.answers;
     out.oracle_answers = membership.oracle_answers;
@@ -360,8 +357,8 @@ public:
         collect(as_native_consumer(execution_consumer()), membership_, out);
         // The rosters the oracle built receipt by receipt are the core's.
         if (membership_.kept) {
-            CHECK(core().cohorts().size() == rosters_.size());
-            for (const auto& roster : core().cohorts()) {
+            CHECK(core().cohort_lookup().size() == rosters_.size());
+            for (const auto& roster : core().cohort_lookup()) {
                 auto want = rosters_[roster.handle.value];
                 std::sort(want.begin(), want.end(),
                           [](const no::RequestHandle& a, const no::RequestHandle& b) {

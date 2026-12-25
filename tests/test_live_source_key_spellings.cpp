@@ -78,7 +78,7 @@ void delayed_parent(bool explicit_qty) {
     // docs/pages/pine-to-native.md, "Submission is not execution";
     // docs/pages/native-engine.md, "Acceptance is not a fill" and the
     // calculate-on-fill remaining-path rule; docs/pages/fill-model.md,
-    // "Current dispatch sequence". strategy_exit's first two numeric
+    // "From the call to the trade". strategy_exit's first two numeric
     // arguments are limit_price=120 and stop_price=105, not profit/loss ticks.
     // Bar 0: submit E=2, or E=1 plus F=1; submit X against pending E.
     // Bar 1: market entries fill at open=100. A long sell stop tests <=105,

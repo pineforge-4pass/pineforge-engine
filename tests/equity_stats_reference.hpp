@@ -1,13 +1,12 @@
 #pragma once
 
-// This reference computes its own highest and lowest equity, run-up, drawdown
-// and their percentages, by one walk over the points of the curve it is given.
-// It never copies the engine's account path: a path passed in is accepted so
-// callers keep their form, and it is not read. The run-up is measured from the
-// lowest equity so far and its percent is the run-up divided by the equity high
-// where it ends. The drawdown is measured from the highest equity so far and
-// its percent is the drawdown divided by that peak. A base that is not
-// positive gives zero percent.
+// This reference computes its own run-up, drawdown and their percentages, by one
+// walk over the points of the curve it is given. It never copies the engine's
+// account path: a path passed in is accepted so callers keep their form, and it
+// is not read. The drawdown is measured from the highest equity so far and the
+// run-up from the lowest one since that peak. Each percent belongs to its
+// largest amount: a part of the peak it fell from, or of the low it left. A
+// base that is not positive gives no percent.
 // CAGR/Calmar independently follow docs/pages/report-schema.md's subsequent
 // annualization rule, sharing only its boundary constant with the kernel.
 // The memo rows (tests/test_utc_month_memo.cpp, tests/test_chart_day_memo.cpp)
@@ -104,24 +103,23 @@ inline pf_equity_stats_t compute_equity_stats(const pf_equity_point_t* curve, in
     e.open_pl = curve[n - 1].open_profit;
     e.time_in_market_pct = (double)bars_in_market / (double)n * 100.0;
 
-    {
-        // The highest and lowest equity so far come from the points alone.
-        double peak = curve[0].equity, trough = curve[0].equity;
-        for (int64_t i = 0; i < n; ++i) {
-            const double eq = curve[i].equity;
-            // Only a strictly higher equity starts a new peak. The trough is the
-            // lowest equity so far.
-            if (eq > peak) { peak = eq; }
-            if (eq < trough) trough = eq;
-            // Divide a drop by its peak and a rise by its ending high. A nonpositive base gives zero.
-            const double dd = peak - eq;
-            if (dd > e.max_equity_drawdown) e.max_equity_drawdown = dd;
-            if (peak > 0.0 && dd / peak * 100.0 > e.max_equity_drawdown_pct)
-                e.max_equity_drawdown_pct = dd / peak * 100.0;
-            const double ru = eq - trough;
-            if (ru > e.max_equity_runup) e.max_equity_runup = ru;
-            if (eq > 0.0 && ru / eq * 100.0 > e.max_equity_runup_pct)
-                e.max_equity_runup_pct = ru / eq * 100.0;
+    // expectation corrected: the walk of version 1.16.0 (this file there) again,
+    // because the report of a run walks its points that way
+    // (native_run_spec.hpp, NativeReportPolicy).
+    double peak = curve[0].equity, trough = curve[0].equity;
+    for (int64_t i = 0; i < n; ++i) {
+        const double eq = curve[i].equity;
+        if (eq > peak) { peak = eq; trough = eq; }
+        if (eq < trough) trough = eq;
+        const double dd = peak - eq;
+        if (dd > e.max_equity_drawdown) {
+            e.max_equity_drawdown = dd;
+            e.max_equity_drawdown_pct = peak > 0.0 ? dd / peak * 100.0 : kNaN;
+        }
+        const double ru = eq - trough;
+        if (ru > e.max_equity_runup) {
+            e.max_equity_runup = ru;
+            e.max_equity_runup_pct = trough > 0.0 ? ru / trough * 100.0 : kNaN;
         }
     }
 

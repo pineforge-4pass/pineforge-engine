@@ -142,7 +142,7 @@ Lines count_lines(const std::string& path) {
 std::string open_places(std::uint32_t bits) {
     constexpr const char* names[] = {"exit names", "exits on open lots", "session texts", "text patterns",
         "open lots", nullptr, "ids or comments", "waiting orders",
-        "objects of the script's own types, texts in lists"};
+        "objects of the script's own types, texts in lists", "removed drawings"};
     std::string text;
     for (std::uint32_t bit = 0; bit < 32; ++bit) {
         if (!(bits >> bit & 1u)) continue;

@@ -105,7 +105,7 @@ if(PINEFORGE_BUILD_TESTS)
     set(_pf_example_line_native_selected_strategy
         "host-sized applied: 1 units=2  selected-close applied: 1  closed trades: [1-9]")
     set(_pf_example_line_native_bracket_strategy
-        "armed tp=103[.]125 sl=98[.]125 trail=101[.]625  levels tp=103[.]25 sl=98 trail=101[.]75  working 1 -> 3  oca cancels: 2  closed trades: 1")
+        "armed tp=103.25 sl=98 trail=101.75  working 1 -> 3  oca cancels: 2  closed trades: 1")
     set(_pf_example_line_native_sized_report_strategy "closed trades: [1-9]")
     set(_pf_example_line_native_margin_strategy "closed trades: [1-9]")
     set(_pf_example_line_native_calc_on_fills_strategy "closed trades: [1-9]")
@@ -117,10 +117,11 @@ if(PINEFORGE_BUILD_TESTS)
     set(_pf_example_line_native_auxiliary_feed_strategy "closed trades: [1-9]")
     set(_pf_example_line_native_open_lots_strategy "closed trades: [1-9]")
     set(_pf_example_line_native_fee_reserve_strategy
-        "reserve 47 shares, none 47  commission 2999.7750 / 2999.7750  closed trades: 1 per run")
-    # Only the run with a rate change fills a margin order.
+        "reserve 46 shares, none 47  commission 2935.9500 / 2999.7750  closed trades: 1 per run")
+    # expectation corrected: mark=212.90 of a check point -> price=208.40 of the call, because
+    # the host is asked at no check point (docs/pages/native-engine.md, "When equity falls short").
     set(_pf_example_line_native_fx_roll_strategy
-        "FxRoll units=750 bar=4  no-step FxRoll points: 0, margin calls: 0  closed trades: 1")
+        "FxRoll units=750 price=208.40  no-step margin calls: 0  closed trades: 1")
     set(_pf_example_line_native_broker_hash_strategy
         "per-bar rows 24/24 batch, 24/24 stream  extension moved 24/24  batch vs stream shared 0/24 rows, 24/24 broker half  closed trades: 4")
     foreach(example IN LISTS PINEFORGE_NATIVE_EXAMPLES PINEFORGE_NATIVE_C_EXAMPLES)

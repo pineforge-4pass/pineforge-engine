@@ -1,6 +1,7 @@
 // Orders that a script places again and again and that never fill. However long
 // such a run, its event journal holds no more than 1,024 rows and those of one
-// bar, and its work files stay under one fixed size.
+// bar, and its work files stay under one fixed size. Where every bar trades and
+// places many orders after that, the journal's file holds the rows of one bar.
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -133,17 +135,19 @@ struct Waiting final : Script {
     }
 };
 
+void limit_memory(Script& host) {
+    const pf_cache_policy_entry_v1 entry{PF_CACHE_KIND_TOTAL_MEMORY, 0, 1 << 20};
+    const pf_cache_policy_v1 policy{sizeof(policy), 1, 1, &entry, {}};
+    require(strategy_set_cache_policy_v1(static_cast<BacktestEngine*>(&host), &policy) == 0,
+            "NOT COMPARED: " + host.last_error());
+}
+
 bool bounded(const std::string& kind, int bars) {
     const bool ticks = kind == "ticks", limited = kind == "limited";
     const auto tape = minutes(bars);
     FileNames names;
     Waiting host(kind);
-    if (limited) {
-        const pf_cache_policy_entry_v1 entry{PF_CACHE_KIND_TOTAL_MEMORY, 0, 1 << 20};
-        const pf_cache_policy_v1 policy{sizeof(policy), 1, 1, &entry, {}};
-        require(strategy_set_cache_policy_v1(static_cast<BacktestEngine*>(&host), &policy) == 0,
-                "NOT COMPARED: " + host.last_error());
-    }
+    if (limited) limit_memory(host);
     const int calls = ticks ? 4 * bars : bars;
     walk(host, tape, calls);
     const auto written = journal(host).history_end();
@@ -154,12 +158,16 @@ bool bounded(const std::string& kind, int bars) {
             "NOT COMPARED: rows " + std::to_string(written) + " in " + std::to_string(bars)
                 + " bars, or a fill");
     // Notes about ticks, and under a limit the equity curve, grow in files of
-    // their own. Look at the journal's file alone there.
+    // their own. Look at the journal's file alone there. Under a limit it gets
+    // rows long before 1,024 stand, and then all of them go at the bar's end.
+    // Expectation corrected: bytes there as a bar begins, not 0 -> 0, because no
+    // row waits in that file any more (kept_journal_rows, pine_strategy_host.hpp).
     std::uint64_t bytes = host.most_bytes[journal_files];
     if (!ticks && !limited)
         for (const auto file : {other_files, table_files, text_files}) bytes += host.most_bytes[file];
+    // native-engine.md: a bar with a row in the journal's file lets go of all rows. So few wait, none there.
     const bool ok = most <= kept_rows + rows_per_bar && journal(host).history_base() != 0
-        && bytes <= file_limit && (!limited || bytes != 0);
+        && bytes <= file_limit && (!limited || (bytes == 0 && most < kept_rows / 2));
     (ok ? std::cout << "PASS " : std::cerr << "FAIL ") << kind << ": bars=" << bars
         << " rows written=" << written << " most kept=" << most << '/' << kept_rows + rows_per_bar
         << " bytes in files=" << bytes << '/' << file_limit
@@ -203,6 +211,26 @@ struct Report {
     ~Report() { BacktestEngine::free_report(&value); }
 };
 
+void same_report(const ReportC& x, const ReportC& y) {
+    bool same = x.total_trades == y.total_trades && x.trades_len == y.trades_len;
+    for (decltype(y.trades_len) i = 0; same && i < y.trades_len; ++i) {
+        const auto& a = x.trades[i];
+        const auto& b = y.trades[i];
+        same = a.entry_bar_index == b.entry_bar_index && a.exit_bar_index == b.exit_bar_index
+            && a.entry_price == b.entry_price && a.exit_price == b.exit_price
+            && a.qty == b.qty && a.pnl == b.pnl;
+    }
+    require(same, "FAIL: a trade moved");
+    require(x.equity_curve_len == y.equity_curve_len
+                && !std::memcmp(x.equity_curve, y.equity_curve,
+                                static_cast<std::size_t>(y.equity_curve_len) * sizeof(*y.equity_curve)),
+            "FAIL: the equity curve moved");
+    require(x.broker_state_hash_len == y.broker_state_hash_len
+                && std::equal(y.broker_state_hash, y.broker_state_hash + y.broker_state_hash_len,
+                              x.broker_state_hash),
+            "FAIL: a state hash moved");
+}
+
 void refused() {
     auto tape = minutes(refused_bars);
     tape[jump] = {130, 130, 130, 130, 10, std::int64_t{jump} * 60000};
@@ -240,22 +268,62 @@ void refused() {
     require(y.total_trades == 1 && y.trades_len == 1 && y.trades[0].pnl == 4
                 && y.equity_curve_len > 0 && y.broker_state_hash_len == refused_bars,
             "NOT COMPARED: one trade with a profit of 4, equity points and state hashes expected");
-    require(x.total_trades == 1 && x.trades_len == 1
-                && x.trades[0].entry_bar_index == y.trades[0].entry_bar_index
-                && x.trades[0].exit_bar_index == y.trades[0].exit_bar_index
-                && x.trades[0].entry_price == y.trades[0].entry_price
-                && x.trades[0].exit_price == y.trades[0].exit_price
-                && x.trades[0].qty == y.trades[0].qty && x.trades[0].pnl == y.trades[0].pnl,
-            "FAIL: the trade moved");
-    require(x.equity_curve_len == y.equity_curve_len
-                && !std::memcmp(x.equity_curve, y.equity_curve,
-                                static_cast<std::size_t>(y.equity_curve_len) * sizeof(*y.equity_curve)),
-            "FAIL: the equity curve moved");
-    require(x.broker_state_hash_len == y.broker_state_hash_len
-                && std::equal(y.broker_state_hash, y.broker_state_hash + y.broker_state_hash_len,
-                              x.broker_state_hash),
-            "FAIL: a state hash moved");
+    same_report(x, y);
     std::cout << "PASS refused\n";
+}
+
+// With a memory limit the journal soon writes to its file, and that is only given back as a
+// whole. Every bar here has a fill and then places more than stays in memory: 25 lots with an
+// exit each, all closed on the next bar, or 100 waiting orders whose price moves.
+struct Trading final : Script {
+    const bool lots;
+    const int bars;
+    std::uint64_t first_tenth = 0, later = 0, written = 0;
+
+    Trading(bool with_lots, int length) : lots(with_lots), bars(length) {
+        source::StrategyOverrides overrides;
+        overrides.pyramiding = 25;
+        set_strategy_override(overrides);
+        set_broker_state_hash_recording(true);
+    }
+    void send(int i) override {
+        auto& most = i < bars / 10 ? first_tenth : later;
+        most = std::max(most, file_sizes()[journal_files]);
+        if (const auto& memory = detail::StoreMemory::current())
+            written = memory->transfers["pineforge-o1e2"].first;
+        const auto name = [](const char* kind, int k) { return kind + std::to_string(100 + k); };
+        if (!lots) strategy_order("now", i % 2 == 0, 1);
+        for (int k = 0; k < (lots ? 25 : 100); ++k) {
+            if (lots) {
+                strategy_entry(name("L", k), true, no_price, no_price, 1);
+                strategy_exit(name("X", k), name("L", k), 101, 50);
+            } else {
+                strategy_order(name("W", k), true, 1, 50 + i % 2);
+            }
+        }
+    }
+};
+
+void given_back(bool lots) {
+    constexpr int bars = 1000;
+    struct Observe {
+        const bool previous = std::exchange(detail::StoreMemory::observe, true);
+        ~Observe() { detail::StoreMemory::observe = previous; }
+    } observe;
+    const auto tape = minutes(bars);
+    FileNames names;
+    Trading host(lots, bars), plain(lots, bars);
+    limit_memory(host);
+    walk(host, tape, bars);
+    walk(plain, tape, bars);
+    std::cout << (lots ? "25 lots with an exit each" : "a trade and 100 waiting orders") << " a bar, " << bars
+              << " bars: most bytes in the journal's file in the first tenth " << host.first_tenth << ", later "
+              << host.later << ", written in all " << host.written << std::endl;
+    require(plain.closed_trade_count() >= bars / 3 && host.written >= std::uint64_t{1000} * bars,
+            "NOT COMPARED: closed trades " + std::to_string(plain.closed_trade_count()) + "/"
+                + std::to_string(bars / 3) + ", bytes written " + std::to_string(host.written));
+    require(host.later <= host.first_tenth, "FAIL: the journal's file grows with the run");
+    same_report(Report(host).value, Report(plain).value);
 }
 
 // Fresh names and comments at every bar or, with no orders given, one name
@@ -318,6 +386,10 @@ int main(int argc, char** argv) try {
         refused();
         return 0;
     }
+    if (row == "filled_lots" || row == "filled_order") {
+        given_back(row == "filled_lots");
+        return 0;
+    }
     if (row == "names") {
         bool ok = true;
         for (const int orders : {1, 2, 4}) ok &= print_files(orders);
@@ -331,7 +403,7 @@ int main(int argc, char** argv) try {
         return once && twice ? 0 : 1;
     }
     std::cerr << "usage: test_unfilled_orders "
-                 "replaced|ticks|cancelled|bracket|moving|limited|refused|names|sizes\n";
+                 "replaced|ticks|cancelled|bracket|moving|limited|refused|filled_lots|filled_order|names|sizes\n";
     return 2;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

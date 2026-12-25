@@ -34,8 +34,9 @@ PROFILE_ENV = "PINEFORGE_RUN_JSON_PROFILE"
 SETTER = "strategy_set_scratch_tables_v1"
 LIVE_SETTER = "strategy_set_scratch_live_order_ids_limit_v1"
 FIELDS = ("K_q", "B_q", "K_e", "B_e", "K_c", "B_c", "U", "B_U", "V", "B_V", "R")
-# P0 policy, independently transcribed from the brief, after q removal.
-P0_FIXED = (0, 0, 262144, 25165824, 32768, 4227072, 65536, 4194304, 27, 6912)
+# P0 policy without the roots. expectation corrected: 262144, 25165824, 32768, 4227072, 65536, 4194304,
+# 27, 6912 -> 0, because no run writes these tables. docs/pages/scratch-tables.md: "A run writes only the roots".
+P0_FIXED = (0,) * 10
 
 
 class Descriptor(ctypes.Structure):

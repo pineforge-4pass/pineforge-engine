@@ -15,9 +15,7 @@ using pineforge::QuantityIntent;
 struct Book final : Host {
     Market market{0.25, 1};
     Account account{market, {515, 1, 1, 1, Terms::PerOrder, 55, false}};
-    Machine machine{market, [](const std::string&, std::size_t n, std::size_t younger) {
-        return n - younger;
-    }, &account};
+    Machine machine{market, &account};
     std::vector<Fill> fills;
 
     bool passed(double) override { return false; }
@@ -26,9 +24,9 @@ struct Book final : Host {
         // CS waits. Closing the other lot immediately incurs the fee
         // that first puts the account short, after CS was placed.
         machine.close_lots(0, {{"CS", "CS"}, {"B"}, QuantityIntent::units(0.75),
-                               {{Price::Market}}}, {{fills[1].lot, 0}});
+                               {{Price::Market}}});
         machine.close_lots(0, {{"now", "now", From::ThisPoint}, {"A"}, QuantityIntent::all(),
-                               {{Price::Market}}}, {{fills[0].lot, 0}});
+                               {{Price::Market}}});
     }
 };
 } // namespace
@@ -82,8 +80,10 @@ int main() {
         return !f.refused && f.side == Side::Buy && f.price == 40 && f.steps == steps
             && f.owner == lot && !f.opened;
     };
-    if (fills.size() != 1 || !fills[0].margin || fills[0].terms.lot_id != "0" || !bought(fills[0], 8)
-        || fills[0].place <= cs || m.held() != -22) {
+    // expectation corrected: 0 -> Margin call 0, because the machine gives a call its
+    // whole name. docs/order-machine.md, rule 21: "Number calls from `Margin call 0`".
+    if (fills.size() != 1 || !fills[0].margin || fills[0].terms.lot_id != "Margin call 0"
+        || !bought(fills[0], 8) || fills[0].place <= cs || m.held() != -22) {
         std::cerr << "FAIL: expected call 0 8 alone at 40, -22 held; got " << fills.size()
                   << " fills, " << m.held() << " held\n";
         for (const auto& f : fills)

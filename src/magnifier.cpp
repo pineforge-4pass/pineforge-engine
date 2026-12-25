@@ -162,8 +162,11 @@ void fill_endpoints_t_values(std::vector<double>& t_values, int N,
         t_values[filled] = mandatory[filled];
     for (int i = 1; i <= remaining; ++i) {
         double t = static_cast<double>(i) / (remaining + 1);
-        // Avoid duplicating mandatory points
-        if (std::find(mandatory, mandatory + kept, t) == mandatory + kept)
+        // Avoid duplicating mandatory points. A turn's time is a quotient of
+        // price differences, so an even time that lies on it is seldom the
+        // same number to the last bit.
+        if (std::none_of(mandatory, mandatory + kept,
+                         [t](double turn) { return std::fabs(t - turn) < 1e-12; }))
             t_values[filled++] = t;
     }
     // If we still need more (because some uniform pts coincided
@@ -185,7 +188,7 @@ double path_at(double t, double p0, double p1, double p2, double p3,
 // ─── the finer bars that a coarse one stands for ─────────────────────────────
 
 #ifndef NDEBUG
-namespace internal { thread_local std::uint64_t child_time_quotients_for_test = 0; }
+namespace internal { thread_local std::uint64_t lower_tf_syntheses_for_test = 0, child_time_quotients_for_test = 0; }
 #endif
 
 namespace {

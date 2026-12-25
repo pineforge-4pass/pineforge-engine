@@ -1,0 +1,4 @@
+list(APPEND TEST_SOURCES test_quiet_edges)
+pineforge_add_unit_test(test_quiet_edges)
+list(APPEND TEST_SOURCES test_quiet_band_work)
+pineforge_add_unit_test(test_quiet_band_work)

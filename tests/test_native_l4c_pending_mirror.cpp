@@ -83,10 +83,10 @@ void projection_comes_from_live_facts() {
     CHECK(probe.chart_call);
     // Derived from rule 9 (machine play); no TradingView reading; probe row.
     CHECK(probe.call_bar == 0);
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-waiting-limit filed
-    CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::Unattributed));
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-waiting-limit filed
-    CHECK(row.birth_bar == -1 && row.coof_cascade_seg_i == -1);
+    // expectation corrected: unattributed, -1 -> chart, 0, because the script calls X on bar 0, as in 1.16.0.
+    CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::ChartEvaluation));
+    CHECK(row.birth_bar == 0 && row.coof_cascade_seg_i == -1);
+    CHECK(entry.incarnation != 0 && row.incarnation != 0 && row.incarnation != entry.incarnation);
     CHECK(row.cancellation_state == 0);
     double stop = 0.0, limit = 0.0, trail_activation = 0.0;
     CHECK(view.effective_levels(1, &stop, &limit, &trail_activation) == 0);

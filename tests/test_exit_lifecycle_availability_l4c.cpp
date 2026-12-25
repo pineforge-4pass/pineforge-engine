@@ -6,11 +6,10 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <utility>
+#include <string_view>
 #include <vector>
 
 using namespace pineforge;
-using namespace pineforge::exit_legs;
 
 namespace {
 
@@ -20,50 +19,6 @@ int failed = 0;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failed; std::fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); } } while (0)
 
 constexpr double na = std::numeric_limits<double>::quiet_NaN();
-
-Action action(const Lifecycle& value, std::uint64_t event, int bar, Operation operation) {
-    return {value.target(), value.revision(), {event, bar, Domain::Ordinary,
-            Phase::Observation}, std::move(operation)};
-}
-
-void lifecycle_availability_contract() {
-    Lifecycle value;
-    value.attach(41, 7);
-    value.set_prices({110, 95, na, na, na, na, na});
-    CHECK(value.target().incarnation == 41 && value.target().owner == 7);
-    CHECK(value.available(Leg::Stop, 0) && value.available(Leg::Limit, 0));
-    const auto suspended = action(value, 1, 0, Suspend{{Leg::Stop}, {}, {}, {}});
-    CHECK(value.apply(value.target(), suspended) == Result::Applied
-          && !value.available(Leg::Stop, 1));
-    CHECK(value.available(Leg::Limit, 1));
-    const auto restored = action(value, 2, 1, Restore{{Leg::Stop}});
-    CHECK(value.apply(value.target(), restored) == Result::Applied
-          && value.available(Leg::Stop, 2));
-    CHECK(value.generation(Leg::Stop) >= 1);
-    const auto cancelled = action(value, 3, 2, Cancel{{Leg::Limit}});
-    CHECK(value.apply(value.target(), cancelled) == Result::Applied
-          && !value.available(Leg::Limit, 3));
-    CHECK(value.retired(Leg::Limit));
-    const auto replay = value.apply(value.target(), cancelled);
-    CHECK(replay == Result::Replay);
-    CHECK(value.prices().stop_price == 95);
-    CHECK(value.prices().limit_price == 110);
-
-    Lifecycle replacement;
-    replacement.attach(42, 7);
-    replacement.set_stop_price(90);
-    const auto staged = action(replacement, 4, 3,
-        StageReplacement{{41, value.definition(41), {{3, 2, Domain::Ordinary,
-            Phase::Observation}, {}, 0}}});
-    CHECK(replacement.apply(replacement.target(), staged) == Result::Applied);
-    CHECK(replacement.pending_replacement());
-    const auto completion = action(replacement, 5, 3,
-        CompleteBarrier{{4, 3, Domain::Ordinary, Phase::Observation},
-                         replacement.release_barrier()});
-    CHECK(replacement.apply(replacement.target(), completion) == Result::Applied);
-    CHECK(!replacement.pending_replacement());
-    CHECK(!replacement.dormant());
-}
 
 class PublicRoute final : public pineforge::source::PineStrategyHost {
 public:
@@ -116,7 +71,6 @@ void public_route_contract() {
 } // namespace
 
 int main() {
-    lifecycle_availability_contract();
     public_route_contract();
     std::printf("exit lifecycle availability: %d checks, %d failures\n", checks, failed);
     return failed == 0 ? 0 : 1;

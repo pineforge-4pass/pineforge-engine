@@ -33,8 +33,8 @@ Below is the boxplot chart showing the distribution of backtest throughput acros
 `grid_search_repro.py` runs a multi-parameter grid search in memory, through Python ctypes FFI, on the compiled C++ shared library for `021-composite-scalping-integration-01`: an EMA-cross scalper with take-profit and stop-loss exits in ticks. The sweep covers 27 combinations: Fast EMA 3/5/7 × Slow EMA 11/13/15 × take profit 10/15/20 ticks, with the stop loss held at its default of 7 ticks.
 
 - **Best configuration:** Fast EMA = 3, Slow EMA = 15, take profit = 20 ticks
-- **Net profit:** **−103.16 USDT**. The probe is a mechanism test, not a profitable strategy: every combination loses. The sweep demonstrates the FFI loop, not an edge.
-- **Trade count:** 5,153 trades over 53,929 bars of 15m ETHUSDT (recorded 2026-09-29 at engine `35db01c8`, as at `e9ad37dd` on 2026-09-22)
+- **Net profit:** **−106.31 USDT**. The probe is a mechanism test, not a profitable strategy: every combination loses. The sweep demonstrates the FFI loop, not an edge.
+- **Trade count:** 5,149 trades over 53,929 bars of 15m ETHUSDT (recorded 2026-12-25 with 2.0.0; 1.16.0 gives the same number of trades and the same net profit in all 27 combinations)
 
 ---
 
@@ -53,6 +53,8 @@ Below is the boxplot chart showing the distribution of backtest throughput acros
 Initialise the assets submodule (`git submodule update --init benchmarks/assets`), and have Python 3, CMake ≥ 3.20 (the build fetches Google Benchmark), a C++17 compiler (e.g. clang or gcc), and the Python plotting dependencies installed:
 
 ```bash
+python3 -m venv ~/pineforge-plots      # Debian and Ubuntu: needs the package python3-venv
+. ~/pineforge-plots/bin/activate
 pip install matplotlib numpy
 ```
 

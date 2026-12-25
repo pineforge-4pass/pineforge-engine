@@ -111,7 +111,7 @@ Timeframe tf(const char* text) {
 }
 
 SessionCalendar calendar(const char* session, const char* zone) {
-    auto parsed = parse_session(session, zone);
+    auto parsed = parse_session(session, zone, as_written);
     CHECK(parsed.has_value());
     return parsed ? *parsed : SessionCalendar{};
 }
@@ -307,6 +307,44 @@ void the_footprint_follows_the_calendar_it_is_bound_to() {
     CHECK(moved.retained_days() <= SessionDayMemo::kDayCapacity);
 }
 
+// A run holds several copies of its hours, and they share the memo that lives beside the kept one. It
+// answers each of them and keeps its days. A memo that a caller owns can outlive its calendar, so there a
+// copy is a new binding.
+void the_shared_memo_answers_every_copy_of_its_calendar() {
+    scenario = "copies";
+    const SessionCalendar hours = calendar("0930-1600:1234567", "UTC"), copy = hours;
+    const SessionCalendar other = calendar("0900-1700:1234567", "UTC");
+    constexpr std::uint64_t days = 20;
+    SessionDayMemo own;
+    for (std::uint64_t day = 0; day < days; ++day) {
+        const std::int64_t noon = kUtcFrom + static_cast<std::int64_t>(day) * kDay + 12 * kHour;
+        for (const SessionCalendar* one : {&hours, &copy}) {
+            CHECK(session_day_at(*one, noon, window_calendar_memo(*one)).has_value());
+            CHECK(session_day_at(*one, noon, own).has_value());
+        }
+    }
+    SessionDayMemo& shared = window_calendar_memo(hours);
+    CHECK(shared.day_resolutions() >= days);
+    CHECK(own.day_resolutions() < days);
+    // Other hours begin anew there, too, and the ones it lives beside have it back.
+    CHECK(session_day_at(other, kUtcFrom, shared).has_value());
+    CHECK(shared.day_resolutions() < days);
+    CHECK(&window_calendar_memo(copy) == &shared);
+    CHECK(shared.day_resolutions() == 0);
+    // So does a copy that counts its weeks from each year's first Monday, which 5 January is here.
+    const SessionCalendar yearly = hours.restarting_periods_each_year();
+    const Timeframe weeks = tf("5W");
+    for (const SessionCalendar* one : {&hours, &yearly})
+        CHECK(same(interval_containing(*one, weeks, kUtcFrom, shared), interval_containing(*one, weeks, kUtcFrom)));
+    CHECK(!same(interval_containing(yearly, weeks, kUtcFrom), interval_containing(hours, weeks, kUtcFrom)));
+    // And one of dated hours that are open on every day. These have no Saturday from 12 January on.
+    const SessionCalendar dated = calendar("0930-1600:1234567#20150112/0930-1600:23456", "UTC");
+    const SessionCalendar every_day = dated.without_day_mask();
+    constexpr std::int64_t saturday = kUtcFrom + 12 * kDay + 12 * kHour;
+    CHECK(!in_session(dated, saturday, window_calendar_memo(dated)));
+    CHECK(in_session(every_day, saturday, window_calendar_memo(dated)));
+}
+
 }  // namespace
 
 int main() {
@@ -314,6 +352,7 @@ int main() {
     the_memo_answers_what_the_calendar_answers_on_exchange_zones();
     the_memo_keeps_an_absent_answer_like_any_other();
     the_footprint_follows_the_calendar_it_is_bound_to();
+    the_shared_memo_answers_every_copy_of_its_calendar();
     if (failures == 0) {
         std::printf("test_native_calendar_memo_bound: %lld instants against the calendar, "
                     "%lld against a cold memo, footprint fixed\n", compared, compared_cold);

@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -773,19 +774,21 @@ void fixture_request_refusals() {
 }
 
 void fixture_bounded_hourly_start() {
-    scenario = "a cut first hour leaves no pre-roll in the bounded feed";
+    scenario = "a cut first hour is the one pre-roll hour of the bounded feed";
     // expectation corrected: BoundaryUnaligned -> Ok, because no bound has to be a chart open.
-    // The hour beginning at minute 60 contains T = 61 and is omitted.
+    // expectation corrected: 0 -> 1 pre-roll hours and 3 -> 4 fed hours, because the hour
+    // beginning at minute 60 opens before T = 61 and is the last warm-up bar
+    // (docs/pages/public-contract.md, "Window reports and stability").
     const auto rows = span(kHour, 5 * kHour, kHour);
     const auto request = make_request(kHour + kMin, 5 * kHour, kHour, 1, "60", "60");
     const auto plan = plan_of(rows, request);
     CHECK(plan.status == SelectedPlanStatus::Ok);
-    CHECK(plan.supplied_input_bars == 4 && plan.supplied_script_bars == 3);
-    CHECK(plan.available_script_bars == 0 && plan.used_script_bars == 0 && plan.shortfall);
-    CHECK(plan.trim_index == 1 && plan.preroll_input_bars == 0);
-    CHECK(plan.fed_input_bars == 3 && plan.fed_script_bars == 3);
+    CHECK(plan.supplied_input_bars == 4 && plan.supplied_script_bars == 4);
+    CHECK(plan.available_script_bars == 1 && plan.used_script_bars == 1 && !plan.shortfall);
+    CHECK(plan.trim_index == 0 && plan.preroll_input_bars == 1);
+    CHECK(plan.fed_input_bars == 4 && plan.fed_script_bars == 4);
     CHECK(plan.window_input_bars == 3 && plan.window_script_bars == 3);
-    CHECK(plan.fed_first_data_ms == 2 * kHour && plan.window_first_data_ms == 2 * kHour);
+    CHECK(plan.fed_first_data_ms == kHour && plan.window_first_data_ms == 2 * kHour);
 }
 
 void fixture_bounds_inside_a_period() {
@@ -793,20 +796,24 @@ void fixture_bounds_inside_a_period() {
     const std::vector<Bar> rows = full_six_hours();
     SelectedPlanRequest request = full_six_hours_request(2);
     request.start_ms = kBase + 3 * kHour + kMin;
-    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+    // Source: docs/pages/public-contract.md, "Window reports and stability". Hours 0-3 open
+    // before 03:01 and the last two of them warm up; hours 4 and 5 are the range. Each minute
+    // counts by its own time: 02:00-03:00 before the start, 03:01-05:59 from it on.
+    // expectation corrected: warm-up hours 1 and 2 -> 2 and 3, and minutes 120 + 120 -> 61 + 179,
+    // because hour 3 is cut by the start and no longer left out.
     const auto hourly = plan_of(rows, request);
     CHECK(hourly.status == SelectedPlanStatus::Ok);
     CHECK(hourly.option.empty() && hourly.bound == -1);  // T is never named
     CHECK(hourly.value_ms == 0 && hourly.previous_boundary_ms == 0 && hourly.next_boundary_ms == 0);
-    CHECK(hourly.supplied_input_bars == 360 && hourly.supplied_script_bars == 5);
-    CHECK(hourly.available_script_bars == 3 && hourly.used_script_bars == 2);
-    CHECK(hourly.trim_index == 60 && hourly.trimmed_script_bars == 1);
+    CHECK(hourly.supplied_input_bars == 360 && hourly.supplied_script_bars == 6);
+    CHECK(hourly.available_script_bars == 4 && hourly.used_script_bars == 2);
+    CHECK(hourly.trim_index == 120 && hourly.trimmed_script_bars == 2);
     CHECK(hourly.fed_input_bars == 240 && hourly.fed_script_bars == 4);
-    CHECK(hourly.preroll_input_bars == 120 && hourly.window_input_bars == 120);
+    CHECK(hourly.preroll_input_bars == 61 && hourly.window_input_bars == 179);
     CHECK(hourly.window_script_bars == 2);
-    CHECK(hourly.preroll_first_bar_ms == kBase + kHour);
-    CHECK(hourly.preroll_last_bar_ms == kBase + 2 * kHour);
-    CHECK(hourly.window_first_data_ms == kBase + 4 * kHour);
+    CHECK(hourly.preroll_first_bar_ms == kBase + 2 * kHour);
+    CHECK(hourly.preroll_last_bar_ms == kBase + 3 * kHour);
+    CHECK(hourly.window_first_data_ms == kBase + 3 * kHour + kMin);
     CHECK(!hourly.shortfall && !hourly.complete_pending_preroll_at_horizon);
 
     // expectation corrected in the cases with such an E or F: BoundaryUnaligned -> Ok, because "a
@@ -848,13 +855,14 @@ void fixture_bounds_inside_a_period() {
     unfinished.supplied_last = unfinished.fed_last = unfinished.window_last = half_past - kMin;
     expect_ok(plan_of(stopped, request), unfinished);
 
-    // T = 03:01 leaves out the hour of 03:00: the 60 rows of 04:00 and the 30 of 05:00 remain.
+    // T = 03:01 cuts the hour of 03:00. It warms up with that of 02:00, and 61 of their rows lie
+    // before T. From T on there are the other 59 of it, the 60 of 04:00 and the 30 of 05:00.
     request.start_ms = kBase + 3 * kHour + kMin;
     const auto both = plan_of(stopped, request);
     CHECK(both.status == SelectedPlanStatus::Ok);
-    CHECK(both.preroll_input_bars == 120 && both.window_input_bars == 90);
+    CHECK(both.preroll_input_bars == 61 && both.window_input_bars == 149);
     CHECK(both.fed_script_bars == 3 && both.window_script_bars == 1);
-    CHECK(both.window_first_data_ms == kBase + 4 * kHour);
+    CHECK(both.window_first_data_ms == request.start_ms);
 
     // F = 01:01: the hour of 01:00 has the 59 rows that are there. With 02:00 it is the pre-roll.
     request = full_six_hours_request(2);
@@ -874,14 +882,17 @@ void fixture_bounds_inside_a_period() {
 
     // 240m: 03:00 is on the hour grid but not on the 4-hour grid.
     request = make_request(kBase + 3 * kHour, kBase + 8 * kHour, kBase, 1, "1", "240");
-    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+    // Source: the same section. The bar of 00:00 opens before 03:00 and is the warm-up bar;
+    // 180 of its minutes come before the start.
+    // expectation corrected: 0 -> 1 warm-up bars and minutes 0 + 120 -> 180 + 180, because the
+    // bar that the start cuts is no longer left out.
     const auto four_hour = plan_of(rows, request);
     CHECK(four_hour.status == SelectedPlanStatus::Ok);
     CHECK(four_hour.option.empty() && four_hour.bound == -1);
-    CHECK(four_hour.available_script_bars == 0 && four_hour.shortfall);
-    CHECK(four_hour.trim_index == 240 && four_hour.fed_input_bars == 120);
-    CHECK(four_hour.preroll_input_bars == 0 && four_hour.window_input_bars == 120);
-    CHECK(four_hour.window_first_data_ms == kBase + 4 * kHour);
+    CHECK(four_hour.available_script_bars == 1 && !four_hour.shortfall);
+    CHECK(four_hour.trim_index == 0 && four_hour.fed_input_bars == 360);
+    CHECK(four_hour.preroll_input_bars == 180 && four_hour.window_input_bars == 180);
+    CHECK(four_hour.window_first_data_ms == kBase + 3 * kHour);
     CHECK(four_hour.window_script_bars == 0);  // 04:00-08:00 never seals.
 }
 
@@ -971,13 +982,13 @@ void fixture_openings_around_an_end() {
     pineforge::SymInfo symbol;
     symbol.timezone = "UTC";
     symbol.session = "0930-1600:23456";
-    const pineforge::SessionDates none{};
+    pineforge::SessionDates all_days;  // none are listed at first
     const auto plan = [&](const char* input, const char* chart, std::int64_t end,
                           const std::vector<Bar>& rows) {
         SelectedPlanRequest request = make_request(january(1), end, january(1), 0, input, chart);
         request.session = symbol.session;
         return pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
-                                                          {symbol, none, {}});
+                                                          {symbol, all_days, {}});
     };
     const auto expect_around = [&](const char* what, const char* input, const char* chart,
                                    std::int64_t end, std::int64_t previous, std::int64_t next) {
@@ -1014,8 +1025,29 @@ void fixture_openings_around_an_end() {
     CHECK(opening.status == SelectedPlanStatus::Ok && opening.bound == -1);
     CHECK(opening.value_ms == 0);
     CHECK(opening.previous_boundary_ms == 0 && opening.next_boundary_ms == 0);
-    // Monday, the 8th, at 10:00. It opens at 11:00.
+
+    // The 12th is off. Without trading it changes no opening. A row on it shows trading, and that
+    // opens the week of the next trading date, the 15th (docs/pages/timeframes.md, "Holidays and
+    // dates with hours of their own").
+    symbol.session_holidays = {20240112};
+    expect_around("a week whose Friday is off", "1D", "1W", sunday, january(8), january(15));
+    expect_around("the chart's own week whose Friday is off", "1W", "1W", sunday,
+                  january(8), january(15));
+    scenario = "a week that a row on a day off has opened";
+    const auto early = plan("1D", "1W", january(12) + kHour, {row_at(january(12))});
+    CHECK(early.status == SelectedPlanStatus::Ok && early.bound == 1);
+    CHECK(early.previous_boundary_ms == january(12) && early.next_boundary_ms == january(22));
+    // On a list of all trading days the 15th begins with the trading of the 12th.
     symbol.session_holidays.clear();
+    all_days = {{january(11), january(11) + 390 * kMin}, {january(12), january(15) + 390 * kMin}};
+    for (const auto& [chart, next] : {std::pair{"1D", january(16)}, std::pair{"1W", january(22)}}) {
+        const auto listed = plan("60", chart, january(12) + kHour, {row_at(january(12))});
+        CHECK(listed.status == SelectedPlanStatus::Ok && listed.bound == 1);
+        CHECK(listed.previous_boundary_ms == january(12) && listed.next_boundary_ms == next);
+    }
+    all_days.clear();
+
+    // Monday, the 8th, at 10:00. It opens at 11:00.
     symbol.session_corrections = {{20240108, "1100-1600"}};
     expect_around("a week whose Monday opens late", "1D", "1W", january(8) + 30 * kMin,
                   january(1), january(8) + 90 * kMin);
@@ -1037,14 +1069,14 @@ void fixture_first_day_opens_the_bar() {
     pineforge::SymInfo symbol;
     symbol.timezone = "UTC";
     symbol.session = "0930-1600:23456";
-    const pineforge::SessionDates none{};
+    pineforge::SessionDates all_days;  // none are listed at first
     std::vector<Bar> rows;
     for (const int day : {0, 1, 2, 3, 4, 8, 9, 10, 11}) rows.push_back(row_at(kBase + day * kDay + opening));
     const auto plan = [&](std::int64_t start, std::int64_t end) {
         SelectedPlanRequest request = make_request(start, end, kBase, 2, "1D", "1W");
         request.session = symbol.session;
         return pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
-                                                          {symbol, none, {}});
+                                                          {symbol, all_days, {}});
     };
 
     // Nothing says that Monday is off. The week opened there, and a start on Tuesday cuts it.
@@ -1071,11 +1103,21 @@ void fixture_first_day_opens_the_bar() {
     // With an end before Tuesday's opening the week is behind it.
     expect_refused(plan(kBase, tuesday), SelectedPlanStatus::FeedRangeInvalid, "rows", 1,
                    tuesday + opening, kBase, tuesday);
+
+    // A list of all trading days without that Monday says the same.
+    symbol.session_holidays.clear();
+    std::vector<std::pair<std::int64_t, std::int64_t>> sessions;
+    for (const Bar& row : rows) sessions.emplace_back(row.timestamp, row.timestamp + 390 * kMin);
+    all_days = sessions;
+    CHECK(plan(tuesday + opening, tuesday + 4 * kDay).window_script_bars == 1);
+    CHECK(plan(tuesday + opening + kMin, tuesday + 4 * kDay).window_script_bars == 0);
+    CHECK(plan(kBase + 14 * kDay, kBase + 21 * kDay).preroll_last_bar_ms == tuesday + opening);
 }
 
-// Bars of three days from kBase on, whatever the rows are.
-class ThreeDays final : public pineforge::TimeframeAggregator::PeriodSource {
+// Bars of some days each from kBase on, whatever the rows are.
+class SomeDays final : public pineforge::TimeframeAggregator::PeriodSource {
 public:
+    explicit SomeDays(int days) : length_(days * kDay) {}
     bool stamp_at(std::int64_t ms, std::int64_t& stamp, bool& last) override {
         std::int64_t next = 0;
         last = false;
@@ -1084,10 +1126,13 @@ public:
     std::int64_t last_stamp() const override { return kBase; }
     std::size_t stamps_held() const override { return 0; }
     bool period_bounds(std::int64_t ms, std::int64_t& open, std::int64_t& next) override {
-        open = ms - (ms - kBase) % (3 * kDay);
-        next = open + 3 * kDay;
+        open = ms - (ms - kBase) % length_;
+        next = open + length_;
         return true;
     }
+
+private:
+    std::int64_t length_;
 };
 
 // A chart of three days from daily rows, 21 days from 1 January. T is the 16th, and two of the
@@ -1108,7 +1153,7 @@ void fixture_bars_counted_from_the_rows() {
             if (held) rows.push_back(row_at(kBase + day * kDay));
         }
         return pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
-            {symbol, none, [](const Bar*, std::size_t) { return std::make_shared<ThreeDays>(); }});
+            {symbol, none, [](const Bar*, std::size_t) { return std::make_shared<SomeDays>(3); }});
     };
 
     // Without a row on the 10th that bar's first row is the one of the 11th. A run from there has
@@ -1140,6 +1185,30 @@ void fixture_bars_counted_from_the_rows() {
                    kBase + 10 * kDay);
 }
 
+// A bar of 3 and 4 January. The 4th closes at 13:00 by its own hours, so at 14:00 the bar's trading
+// is over: a range from there on does not cut it, and it counts among the bars before. The bar of
+// the 1st and 2nd opens before the first row, so it is no chart bar.
+void fixture_a_short_day_ends_a_counted_bar() {
+    scenario = "a range behind the early close of a bar's last day leaves the bar whole";
+    pineforge::SymInfo symbol;
+    symbol.timezone = "UTC";
+    symbol.session = "0930-1600:23456";
+    symbol.session_corrections = {{20240104, "0930-1300"}};
+    const pineforge::SessionDates none{};
+    std::vector<Bar> rows;
+    for (const int day : {1, 2, 3, 4}) {
+        const auto opening = kBase + day * kDay + 9 * kHour + 30 * kMin;
+        add_span(rows, opening, opening + (day == 3 ? 4 : 7) * kHour, kHour);
+    }
+    auto request = make_request(kBase + 3 * kDay + 14 * kHour, kBase + 6 * kDay, kBase, 1, "60", "2D");
+    request.session = symbol.session;
+    const auto plan = pineforge::plan_selected_primary_with_days(rows.data(), rows.size(), request,
+        {symbol, none, [](const Bar*, std::size_t) { return std::make_shared<SomeDays>(2); }});
+    CHECK(plan.status == SelectedPlanStatus::Ok);
+    CHECK(plan.available_script_bars == 1 && plan.used_script_bars == 1);
+    CHECK(plan.preroll_input_bars == 18 && plan.window_input_bars == 7);
+}
+
 }  // namespace
 
 int main() {
@@ -1169,6 +1238,7 @@ int main() {
     fixture_listed_days_end_the_last_bar();
     fixture_first_day_opens_the_bar();
     fixture_bars_counted_from_the_rows();
+    fixture_a_short_day_ends_a_counted_bar();
     if (failures != 0) {
         std::fprintf(stderr, "test_selected_primary_plan: %d check(s) failed\n", failures);
         return 1;

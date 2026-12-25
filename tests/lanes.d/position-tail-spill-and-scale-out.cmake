@@ -1,6 +1,4 @@
 if(PINEFORGE_BUILD_SOURCE_LAYER AND UNIX)
-    list(APPEND TEST_SOURCES test_position_tail_spill)
-    pineforge_add_unit_test(test_position_tail_spill)
     list(APPEND TEST_SOURCES test_position_tail_scale_out)
     pineforge_add_unit_test(test_position_tail_scale_out)
     set_tests_properties(test_position_tail_scale_out PROPERTIES LABELS "slow;mem")

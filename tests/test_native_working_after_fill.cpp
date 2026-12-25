@@ -28,8 +28,9 @@ struct Book : Host {
     void on_native_recalculate(const Bar&, const NativeDecisionContext& context,
                                NativeCalculationReason reason,
                                const no::ExecutionAppliedEvent*) override {
-        // Source: derived: rules :62,68,150,157,249, one print gives one tick after all its fills.
-        CHECK(reason != NativeCalculationReason::OrderFill);
+        // expectation corrected: no calculation behind a fill -> one behind each,
+        // because native_run_spec.hpp has EveryModeledPoint calculate there as well.
+        // These rows answer at the print's own, which comes after all its fills.
         if (reason != NativeCalculationReason::Tick) return;
         last_tick_calculation = context.coordinate.effective_time_ms;
         if (next_tick) std::exchange(next_tick, {})();
@@ -140,8 +141,11 @@ void trail_and_bid_before_calculations() {
     host.finish();
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 3);
-    const auto& sale = fills[1];
-    const auto& purchase = fills[2];
+    // expectation corrected: sale, bid -> bid, sale, because the bid was sent
+    // first ("the one that was sent first, whatever its kind, its side and the
+    // distance of its price", docs/pages/native-engine.md), as in version 1.16.0.
+    const auto& purchase = fills[1];
+    const auto& sale = fills[2];
     CHECK(sale.handle() == trail && sale.closed_units == 1 && sale.resolved_price == 8);
     CHECK(purchase.handle() == limit && purchase.opened_units == 1 && purchase.resolved_price == 9);
     CHECK(sale.effective_time_ms() == T + 3 && purchase.effective_time_ms() == T + 3);
@@ -152,6 +156,6 @@ void trail_and_bid_before_calculations() {
 int main() {
     r4_test::test("a tick can cancel a reached stop-limit after a fill", cancel_reached_stop_limit);
     r4_test::test("a tick cannot replace collected orders", replace_collected_orders);
-    r4_test::test("the trail stop fills before the resting bid on the same tick", trail_and_bid_before_calculations);
+    r4_test::test("the resting bid fills before the trail sent behind it on the same tick", trail_and_bid_before_calculations);
     return r4_test::failures == 0 ? 0 : 1;
 }

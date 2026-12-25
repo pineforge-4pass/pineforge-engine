@@ -845,10 +845,11 @@ void test_host_replaces_subscription_feed_between_runs() {
 //
 // Input "15", script "60", a 09:30-16:00 New York session: seven script bars a
 // day, the seventh -- 15:30 -- holding two inputs and clipped by the close
-// half an hour short of its nominal end. No input of its own seals it; the
-// NEXT session's 09:30 bar does, LazyComplete (the LAZY SEAL). No feed hole is
-// involved: this is every session-clipped aggregated chart. Three series ride
-// on that 09:30 bar:
+// half an hour short of its nominal end. Over history the NEXT session's 09:30
+// bar seals it, LazyComplete (the LAZY SEAL). A live run doesn't wait for that
+// bar: it calculates the clipped one behind its own last input, and says
+// LazyComplete, too. No feed hole is involved: this is every session-clipped
+// aggregated chart. Three series ride on that 09:30 bar:
 //   0. "15": the input's own timeframe, so its bucket IS each input bar and
 //      completes on it -- the bucket holding the very input that seals 15:30;
 //   1. "60" gaps_on: the 15:30 bucket completed on 15:45 (the session close);
@@ -859,8 +860,8 @@ void test_host_replaces_subscription_feed_between_runs() {
 // change the pump ran on 09:30 BEFORE the lazy seal, so yesterday's last
 // calculation read series 0 = TOMORROW's 09:30 bar and series 1 = empty: the
 // one-input leak this scenario pins shut (it fails on 87b3b06). The warmup
-// stops mid second session, so the first lazy seal is the warmup's and the
-// second one is live.
+// stops mid second session, so its first clipped bar is sealed by the next
+// session's bar, and the other two are live.
 
 NativeRunSpec clipped_hour_spec(const char* session_key) {
     NativeRunSpec spec = base_spec("15", "60", session_key);
@@ -898,26 +899,29 @@ void test_lazy_seal_precedes_the_pump() {
         return std::to_string(bars[static_cast<std::size_t>(i)].timestamp);
     };
 
-    // The sequence by hand. Per input: the input; on a session's first bar,
-    // the previous session's clipped 15:30 script bar, sealed lazily and
-    // BEFORE anything of this input is delivered; this input's own "15"
-    // bucket; on an hour's last bar (the 4th, or 15:45 at the close) the two
-    // "60" buckets and, for a full hour, that hour's own calculation.
+    // The sequence by hand. Per input: on a session's first bar, the previous
+    // session's clipped 15:30 script bar, sealed lazily and BEFORE anybody is
+    // told of this input; the input; its own "15" bucket; on an hour's last
+    // bar (the 4th, or 15:45 at the close) the two "60" buckets and, for a
+    // full hour, that hour's own calculation. Live, a clipped bar has its
+    // calculation behind its own last input, which is the same place.
+    // expectation corrected: the clipped bar behind the next session's first input -> before
+    // it, because "What it calculates sees nothing of input i+1" (docs/pages/native-engine.md,
+    // "Chronology against the script interval").
     std::vector<std::string> want_log;
     std::vector<NativeCompletionKind> want_completions;
     for (int i = 0; i < static_cast<int>(bars.size()); ++i) {
         const int day = i / per_session;
         const int slot = i % per_session;
         const int hour_first = day * per_session + (slot / 4) * 4;
-        want_log.push_back("input:" + std::to_string(i) + "@" + stamp(i));
         if (slot == 0 && day > 0) {
             want_log.push_back("bar@" + stamp((day - 1) * per_session + 24));
             want_completions.push_back(NativeCompletionKind::LazyComplete);
         }
+        want_log.push_back("input:" + std::to_string(i) + "@" + stamp(i));
         want_log.push_back("htf:0@" + stamp(i));
         const bool full_hour_closes = slot % 4 == 3;
-        const bool session_closes = slot == per_session - 1;
-        if (full_hour_closes || session_closes) {
+        if (full_hour_closes || slot == per_session - 1) {
             want_log.push_back("htf:1@" + stamp(hour_first));
             want_log.push_back("htf:2@" + stamp(hour_first));
         }
@@ -927,12 +931,13 @@ void test_lazy_seal_precedes_the_pump() {
         }
     }
     // Seven script bars a day. A complete batch calculates its final clipped
-    // bar at the calendar close; stream_end(false) leaves that bar pending.
+    // bar at the calendar close, a live run behind its last input.
     CHECK(want_completions.size() == 20);
-    std::vector<std::string> want_batch_log = want_log;
-    want_batch_log.push_back("bar@" + stamp(2 * per_session + 24));
+    want_log.push_back("bar@" + stamp(2 * per_session + 24));
     std::vector<NativeCompletionKind> want_batch_completions = want_completions;
     want_batch_completions.push_back(NativeCompletionKind::Confirmed);
+    // expectation corrected: 20 -> 21 live, because the last one is calculated before the end.
+    want_completions.push_back(NativeCompletionKind::LazyComplete);
 
     SeriesHost batch;
     batch.probes = 3;
@@ -965,22 +970,20 @@ void test_lazy_seal_precedes_the_pump() {
         }
     }
 
-    // The two modes share every input and series delivery; batch alone
-    // calculates the calendar-closed final script bucket at run end.
-    check_logs_equal(batch.log, want_batch_log);
+    // The two modes share every input, series delivery and calculation.
+    check_logs_equal(batch.log, want_log);
     check_logs_equal(stream.log, want_log);
     check_deliveries_equal(stream.deliveries, batch.deliveries);
     CHECK(batch.completions == want_batch_completions);
     CHECK(stream.completions == want_completions);
 
-    // What the two lazily sealed calculations read, and how many script bars
-    // had been calculated when the sealing input's own bucket arrived: the
+    // What the calculations of the three clipped bars read, and how many script
+    // bars had been calculated when the next session's first bucket arrived: the
     // clipped bar's calculation is already among them.
     for (const SeriesHost* host : {&batch, &stream}) {
-        const std::size_t expected = host == &batch ? 21 : 20;
-        CHECK(host->series_at_bar.size() == expected);
-        if (host->series_at_bar.size() != expected) continue;
-        for (int day = 0; day < 2; ++day) {
+        CHECK(host->series_at_bar.size() == 21);
+        if (host->series_at_bar.size() != 21) continue;
+        for (int day = 0; day < 3; ++day) {
             const std::size_t calc = static_cast<std::size_t>(day) * 7 + 6;
             const int last = day * per_session + 25;
             const Bar clipped_hour = hand_aggregate(
@@ -1006,22 +1009,9 @@ void test_lazy_seal_precedes_the_pump() {
         }
     }
 
-    const int last = 3 * per_session - 1;
-    const Bar final_clipped_hour = hand_aggregate(
-        bars, last - 1, 2, bars[static_cast<std::size_t>(last - 1)].timestamp);
-    const auto& final_series = batch.series_at_bar.back();
-    CHECK(final_series.size() == 3);
-    if (final_series.size() == 3) {
-        check_series(final_series[0], bars[static_cast<std::size_t>(last)],
-                     "batch final clipped bar reads 15");
-        check_series(final_series[1], final_clipped_hour,
-                     "batch final clipped bar reads 60 gaps");
-        check_series(final_series[2], final_clipped_hour,
-                     "batch final clipped bar reads 60");
-    }
-
-    // expectation corrected (#1165): stream_end(false) completes the session-closed final script bar via seal_session_tail (src/native_execution_consumer.cpp:12596, 12611), while delivering no extra subscription bars.
+    // Nothing is left for the end of the live run.
     const std::size_t deliveries_before_end = stream.deliveries.size();
+    CHECK(stream.bars_seen == 21);
     CHECK(stream.stream_end(false));
     CHECK(stream.bars_seen == 21);
     CHECK(stream.deliveries.size() == deliveries_before_end);
@@ -1105,6 +1095,11 @@ void test_bars_outside_the_hours_in_a_day() {
             CHECK(same(got.bar.close, 100.25 + last));
             CHECK(same(got.bar.volume, volume));
             CHECK(got.context.delivered_at_ms == bars[static_cast<std::size_t>(last)].timestamp);
+            // "`interval` is the bucket's own calendar interval ... located by its first
+            // contributing bar": not by a bar that came behind the close of the day before.
+            const auto opened = bars[static_cast<std::size_t>(first)].timestamp;
+            CHECK(got.context.interval.open_ms <= opened);
+            CHECK(opened < got.context.interval.next_period_open_ms);
         }
         if (failures != before)
             std::printf("  hours %s, word \"%s\", series %s, %s: %s\n", row.hours, row.word, row.tf,

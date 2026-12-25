@@ -29,17 +29,11 @@ list(APPEND TEST_SOURCES test_core_codec_retire_failure_is_atomic)
 pineforge_add_unit_test(test_core_codec_retire_failure_is_atomic)
 # A spilled NetOfSiblings close is
 # held across its sibling walk (twin _spilled_only, the AddressSanitizer
-# row); visit_group_recipients copies the applied event before a visitor reads
-# the paged journal; with a journal codec bound the plan-form execution
-# is refused, typed.
+# row).
 list(APPEND TEST_SOURCES test_native_match_spilled_net_of_siblings_close)
 pineforge_add_unit_test(test_native_match_spilled_net_of_siblings_close)
 list(APPEND TEST_SOURCES test_native_match_spilled_net_of_siblings_close_spilled_only)
 pineforge_add_unit_test(test_native_match_spilled_net_of_siblings_close_spilled_only)
-list(APPEND TEST_SOURCES test_core_visit_group_recipients_visitor_reads_paged_journal)
-pineforge_add_unit_test(test_core_visit_group_recipients_visitor_reads_paged_journal)
-list(APPEND TEST_SOURCES test_core_codec_plan_execution_refused)
-pineforge_add_unit_test(test_core_codec_plan_execution_refused)
 # A failed spilled read is never answered as the hash it
 # cut short by any reader of the fold: broker_state_hash() (the base row), a
 # host that catches its throw (_swallowed), the base engine's projection

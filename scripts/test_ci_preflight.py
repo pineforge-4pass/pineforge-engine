@@ -133,20 +133,10 @@ EXPECTED_PR_SLOW_ROWS = (
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
-    'test_market_admission_schema_mutations',
     'test_native_bar_open_hook',
-    'test_native_command_after_slice_1',
-    'test_native_command_after_slice_2',
-    'test_native_command_after_slice_3',
-    'test_native_command_after_slice_4',
-    'test_native_command_after_slice_5',
-    'test_native_command_after_slice_6',
-    'test_native_command_after_slice_7',
-    'test_native_command_after_slice_8',
     'test_native_cpp_abi',
     'test_native_cpp_versions',
     'test_native_definition_index',
-    'test_native_direct_mutation',
     'test_native_event_retention',
     'test_native_group_absorption',
     'test_native_group_keep_handle',
@@ -5309,13 +5299,12 @@ class RunnerGroupAllowlist(unittest.TestCase):
             'source-guard-native-c-surface', 'source-guard-aggregate-versions',
             'source-guard-adapter-spec-shadowing', 'source-guard-dangling-comment-names',
             'source-guard-run-failure-codes', 'source-guard-run-failure-diff',
-            'source-guard-selected-window-ownership', 'source-guard-market-admission',
-            'source-guard-cancellation', 'abi-pin-guard', 'retired-test-sources',
+            'source-guard-selected-window-ownership',
+            'abi-pin-guard',
             'source-guard-cr150-source-bounds',
             'cr150-source-gate-tests', 'rng-draw-order-tests', 'rng-draw-order', 'verifier-tests',
             'preflight-tests', 'unittest-shards-tests', 'verifier-paths-tests',
             'native-c-surface-tests', 'native-x86-release-tests', 'kernel-residuals-tests',
-            'retired-test-sources-tests',
             'corpus-parity-identity-tests',
             'seeded-risk-experiment-tests',
             'verify-corpus-metrics-tests', 'verify-corpus-money-tests', 'verify-corpus-limits-tests',
@@ -5368,9 +5357,15 @@ class RunnerGroupAllowlist(unittest.TestCase):
             # both weak strategy name stages run in the full and fast tiers.
             # expectation corrected: 85 -> 87, 78 -> 80 and 76 -> 78, because
             # both kernel registration stages run in the full and fast tiers.
-            self.assertEqual(len(expected) + 1, 87)
-            self.assertEqual(len(check_commands(ROOT, tier='fast')), 80)
-            self.assertEqual(len(check_commands(ROOT, tier='slow')), 6)
+            # expectation corrected: 87 -> 86, 80 -> 79 and 78 -> 77, because
+            # the schema check of the log of admitted orders went with that log.
+            # expectation corrected: 86 -> 85, 79 -> 78 and 77 -> 76, because
+            # the check of the cancellation receipt went with that receipt.
+            # expectation corrected: 85 -> 83, 78 -> 77, 6 -> 5 and 76 -> 75,
+            # because the guard for retired test files went with those files.
+            self.assertEqual(len(expected) + 1, 83)
+            self.assertEqual(len(check_commands(ROOT, tier='fast')), 77)
+            self.assertEqual(len(check_commands(ROOT, tier='slow')), 5)
             self.assertEqual(len(check_commands(ROOT, tier='github-only')), 9)
         for platform in ('darwin', 'win32'):
             with mock.patch.object(ci_preflight.sys, 'platform', platform):
@@ -5378,7 +5373,7 @@ class RunnerGroupAllowlist(unittest.TestCase):
                                      if name not in ('prebuilt-bookworm-tests', 'prebuilt-glibc-tests')]
                 self.assertEqual([entry[0] for entry in check_commands(ROOT, env={})],
                                  expected_platform)
-                self.assertEqual(len(check_commands(ROOT, tier='fast')), 78)
+                self.assertEqual(len(check_commands(ROOT, tier='fast')), 75)
 
 
 class PrebuiltGlibcRegistration(unittest.TestCase):
@@ -6064,7 +6059,10 @@ class PreflightFailures(unittest.TestCase):
 
     def test_measured_slow_rows_accept_exact_literal_population(self):
         # expectation corrected: 83 -> 105, because Release owns 22 more script rows.
-        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 105)
+        # expectation corrected: 105 -> 104, because the row that compared two forms of the order core went.
+        # expectation corrected: 104 -> 103, because the schema check of the log of admitted orders went with that log.
+        # expectation corrected: 103 -> 95, because the eight rows of a reader without a caller went with it.
+        self.assertEqual(len(EXPECTED_PR_SLOW_ROWS), 95)
         self.assertEqual(EXPECTED_PR_SLOW_ROWS, tuple(sorted(EXPECTED_PR_SLOW_ROWS)))
         self.assertEqual(ci_preflight.PR_SLOW_ROWS, EXPECTED_PR_SLOW_ROWS)
         actual = [
@@ -6078,8 +6076,7 @@ class PreflightFailures(unittest.TestCase):
         # re-reading and checking every workflow for every missing name.
         cmake = self.literal_slow_sources()[3]
         valid = ci_preflight.slow_row_findings(cmake)
-        for family, count in (('test_ci_verify', 48), ('test_ci_preflight', 8),
-                              ('test_native_command_after', 8)):
+        for family, count in (('test_ci_verify', 48), ('test_ci_preflight', 8)):
             for index in range(1, count + 1):
                 name = f'{family}_slice_{index}'
                 with self.subTest(missing=name):
@@ -6088,14 +6085,12 @@ class PreflightFailures(unittest.TestCase):
                                      [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_measured_slow_rows_refuse_added_name(self):
-        # The covers are already registered; adding one changes only the slow set.
-        for family in ('test_open_report_rows_flat', 'test_native_command_after'):
-            with self.subTest(family=family):
-                names = tuple(sorted((*EXPECTED_PR_SLOW_ROWS, f'{family}_slices_cover')))
-                self.assert_slow_population_refused(names)
+        # The cover is already registered; adding it changes only the slow set.
+        names = tuple(sorted((*EXPECTED_PR_SLOW_ROWS, 'test_open_report_rows_flat_slices_cover')))
+        self.assert_slow_population_refused(names)
 
     def test_measured_slow_rows_refuse_reordering_duplicates_and_substitution(self):
-        for family in ('test_ci_verify', 'test_native_command_after'):
+        for family in ('test_ci_verify', 'test_ci_preflight'):
             index = EXPECTED_PR_SLOW_ROWS.index(f'{family}_slice_1')
             reordered = list(EXPECTED_PR_SLOW_ROWS)
             reordered[index:index + 2] = reversed(reordered[index:index + 2])
@@ -6110,10 +6105,10 @@ class PreflightFailures(unittest.TestCase):
 
     def test_measured_slow_rows_refuse_variable_in_place_of_literal(self):
         sources = self.literal_slow_sources()
-        literal = '    test_native_command_after_slice_1\n'
+        literal = '    test_native_bar_open_hook\n'
         self.assertEqual(sources[3].count(literal), 1)
         changed = sources.copy()
-        changed[3] = sources[3].replace(literal, '    ${PINEFORGE_COMMAND_AFTER_SLICES}\n', 1)
+        changed[3] = sources[3].replace(literal, '    ${PINEFORGE_BAR_OPEN_ROW}\n', 1)
         self.assertEqual(
             [ci_workflow_findings(*sources), ci_workflow_findings(*changed)],
             [[], [PR_SLOW_ROWS_FINDING]])
@@ -6159,12 +6154,20 @@ class PreflightFailures(unittest.TestCase):
         # expectation corrected: 168/63 -> 169/64, because the resident map prefix gains a direct label.
         # expectation corrected: 169/64 -> 168/63, the retained sequence sweep is gone; 168/63 -> 171/66, two long-run memory rows and the map prefix.
         # expectation corrected: 171/66 -> 179/74, two memory cases of the batch outputs and six rows of the tick list.
-        # expectation corrected: 179/74 -> 180/75, the batch of a thousand orders.
-        # expectation corrected: 180/75 -> 199/94, twenty live rows of the runner join and a row that is gone leaves.
-        # expectation corrected: 199/94 -> 202/97, three more rows of the runner count a restart's work.
-        self.assertEqual(inventory, [('202', '105', '97')])
-        self.assertIn('The timing list contains 105 names, and 97 additional names', text)
-        self.assertIn('making 202 distinct pinned slow names.', text)
+        # expectation corrected: 179/74 -> 176/71, the three slow rows on the roster's opening index left together with that index.
+        # expectation corrected: 176/105 -> 175/104, because the row that compared two forms of the order core went.
+        # expectation corrected: 175/71 -> 176/72, the batch of a thousand orders.
+        # expectation corrected: 176/72 -> 175/71, because the second row that ran the 100,000 scale-outs went.
+        # expectation corrected: 175/71 -> 174/70, because the cache sweep of the second file of closed rows went with it.
+        # expectation corrected: 174/104 -> 173/103, because the schema check of the log of admitted orders went with that log.
+        # expectation corrected: 173/70 -> 177/74, two runs of the living memory and two batches of many orders.
+        # expectation corrected: 177/103 -> 169/95, because the eight rows of a reader without a caller went with it.
+        # expectation corrected: 169/74 -> 188/93, twenty live rows of the runner join and a row that is gone leaves.
+        # expectation corrected: 188/93 -> 189/94, the row that counts what saving a live run costs joins.
+        # expectation corrected: 189/94 -> 192/97, three more rows of the runner count a restart's work.
+        self.assertEqual(inventory, [('192', '95', '97')])
+        self.assertIn('The timing list contains 95 names, and 97 additional names', text)
+        self.assertIn('making 192 distinct pinned slow names.', text)
         self.assertIn('`PINNED_SLOW_TEST_ROWS` includes `test_cr559_map_capacity_cli`', text)
 
     def test_documented_slow_rows_refuse_same_size_wrong_slice(self):
@@ -6192,25 +6195,6 @@ class PreflightFailures(unittest.TestCase):
                 with self.subTest(path=path, line=number):
                     self.assertEqual(source[int(number) - 1],
                                      'PRIVATE_FIXTURE_PROFILE_FLOORS = {')
-
-    def test_command_after_slices_keep_the_exact_slow_pin(self):
-        sources = self.ci_sources()
-        cmake = sources[3]
-        block = re.search(r'^set\(PINEFORGE_PR_SLOW_TESTS\n(.*?)^\)',
-                          cmake, re.MULTILINE | re.DOTALL)
-        self.assertIsNotNone(block)
-        names = re.findall(r'^    (test_[A-Za-z0-9_]+)$', block[1], re.MULTILINE)
-        family = tuple(name for name in names if name.startswith('test_native_command_after'))
-        expected = tuple(f'test_native_command_after_slice_{index}' for index in range(1, 9))
-        self.assertEqual(family, expected)
-        self.assertEqual(tuple(names), ci_preflight.PR_SLOW_ROWS)
-        for name in expected:
-            with self.subTest(missing=name):
-                changed = sources.copy()
-                changed[3] = cmake.replace(f'    {name}\n', '', 1)
-                self.assertEqual(
-                    [ci_workflow_findings(*sources), ci_workflow_findings(*changed)],
-                    [[], [PR_SLOW_ROWS_FINDING]])
 
     def test_baseline_promotion_accepts_qualified_base_ref(self):
         sources = self.ci_sources()
@@ -7272,7 +7256,6 @@ exit "$lookup_exit"
         # Expectations are independent of SLOW_PREFLIGHT_STAGES: losing a
         # classification must not also remove its control.
         slow_names = {'verifier-tests', 'kernel-residuals-tests',
-                      'retired-test-sources-tests',
                       'unittest-shards-tests', 'run-json-harness-tests',
                       'promote-guard-lookup-tests'}
         for event in ('pull_request', 'push', 'schedule', 'workflow_dispatch'):
@@ -10115,41 +10098,37 @@ finally:
     def test_main_tip_notice_skips_only_the_named_history_stages(self):
         notice = ('NOT COMPARED: HEAD is the tip of main; '
                   'its commits were judged before the merge')
-        names = ('abi-pin-guard', 'retired-test-sources')
 
         def command(stdout, stderr, code):
             return [sys.executable, '-c',
                     'import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write(sys.argv[2]); '
                     'sys.exit(int(sys.argv[3]))', stdout, stderr, str(code)]
 
-        console = io.StringIO()
-        code, summary, logs = self.run_preflight([
-            (names[0], command(notice + '\n', '', 77)),
-            (names[1], command('checking history\n', notice + '\n', 77)),
-        ], console=console)
-        with self.subTest(notice='recognized'):
-            self.assertEqual(code, 0, console.getvalue())
-            self.assertEqual([(s['name'], s['status'], s['exitCode']) for s in summary['stages']],
-                             [(name, 'skipped', 77) for name in names])
-            for name in names:
-                self.assertIn(notice, (logs / f'{name}.log').read_text().splitlines())
-                self.assertIn(f"ci_preflight: {name}: skipped (exit 77, main's own tip "
+        for stdout, stderr in ((notice + '\n', ''), ('checking history\n', notice + '\n')):
+            with self.subTest(notice='recognized', stdout=stdout, stderr=stderr):
+                console = io.StringIO()
+                code, summary, logs = self.run_preflight(
+                    [('abi-pin-guard', command(stdout, stderr, 77))], console=console)
+                self.assertEqual(code, 0, console.getvalue())
+                self.assertEqual([(s['name'], s['status'], s['exitCode']) for s in summary['stages']],
+                                 [('abi-pin-guard', 'skipped', 77)])
+                self.assertIn(notice, (logs / 'abi-pin-guard.log').read_text().splitlines())
+                self.assertIn("ci_preflight: abi-pin-guard: skipped (exit 77, main's own tip "
                               "has nothing to compare)", console.getvalue().splitlines())
-            self.assertIn('skipped: abi-pin-guard, retired-test-sources',
-                          console.getvalue().splitlines()[-1])
+                self.assertIn('skipped: abi-pin-guard', console.getvalue().splitlines()[-1])
 
         private = 'SKIP private fixtures not present: tests/fixtures/private/witness.csv\n'
         for name, stdout, stderr, exit_code, advisory in (
                 ('abi-pin-guard', '', '', 77, False),
-                ('retired-test-sources', 'prefix: ' + notice, '', 77, False),
+                ('abi-pin-guard', 'prefix: ' + notice, '', 77, False),
                 ('abi-pin-guard', '', notice + ' extra', 77, False),
-                ('retired-test-sources', notice[:12], notice[12:], 77, False),
+                ('abi-pin-guard', notice[:12], notice[12:], 77, False),
                 ('abi-pin-guard', private, '', 77, False),
-                ('retired-test-sources-tests', notice, '', 77, False),
+                ('abi-pin-guard-tests', notice, '', 77, False),
                 ('doc-anchors', private, notice, 77, False),
                 ('doc-anchors', '', notice, 0, False),
                 ('abi-pin-guard', notice, '', 0, False),
-                ('retired-test-sources', '', notice, 2, False),
+                ('abi-pin-guard', '', notice, 2, False),
                 ('other', '', '', 77, True),
                 ('other', '', notice, 77, True)):
             with self.subTest(stage=name, stdout=stdout, stderr=stderr, exit_code=exit_code,
@@ -10174,7 +10153,7 @@ finally:
                 ('include/pineforge/pineforge.h',
                  '#define PF_ABI_VERSION 1\n#define PF_STREAM_ENGINE_LAYOUT_VERSION 1u\n'),
                 ('src/c_abi.cpp', '/* abi pins fixture */\n'),
-                ('include/pineforge/engine.hpp', 'class BacktestEngine {};\n'),
+                ('include/pineforge/native_host.hpp', 'class NativeStrategyHost {};\n'),
                 ('src/native_execution_consumer.hpp', 'class NativeExecutionConsumer {};\n'),
                 ('tests/stream_engine_layout_pins.inc',
                  'PF_STREAM_LAYOUT_STAMP(1u)\nPF_STREAM_LAYOUT_SIZE(BacktestEngine, 8)\n'),
@@ -14827,6 +14806,7 @@ class AbiPinGuardStage(unittest.TestCase):
     HEADER = 'include/pineforge/pineforge.h'
     RUNTIME = 'src/c_abi.cpp'
     ENGINE = 'include/pineforge/engine.hpp'
+    HOST = 'include/pineforge/native_host.hpp'
     CONSUMER = 'src/native_execution_consumer.hpp'
     ADAPTER_HOST = 'include/pineforge/source/pine_strategy_host.hpp'
     PROBE = 'tests/test_abi_layout_probe.cpp'
@@ -14841,9 +14821,10 @@ class AbiPinGuardStage(unittest.TestCase):
     WIDE_PIN = '               && offsetof(pf_cache_policy_v1, entries) == 16'
     # pf_version_t is returned by value and stored nowhere: a C ABI type only.
     VERSION_FIELD = '    int         patch;       /**< Patch version. */\n'
-    # pf_equity_point_t is also what BacktestEngine stores its equity curve in.
-    POINT_FIELD = ("    double  open_profit;   /**< Gross open P&L at the point's price. "
-                   'Paid entries are in net_profit. */\n')
+    # pf_equity_point_t is also what the engine stores its equity curve in.
+    POINT_FIELD = ('    double  open_profit;   /**< Mark-to-market open P&L at bar close, '
+                   "before any fees. Pine: at the point's price; "
+                   'paid entries are in net_profit. */\n')
     ENGINE_MEMBER = '    double position_qty_ = 0.0;\n'
     NOT_COMPARED = (1, 'not_compared', 2)
     _area = None
@@ -14879,8 +14860,8 @@ class AbiPinGuardStage(unittest.TestCase):
                 ['git', '-C', str(ROOT), 'ls-files', '-z', '--', 'include', 'src', 'runner',
                  'CMakeLists.txt', cls.PROBE, cls.PINS], capture_output=True, check=True).stdout
             paths = [os.fsdecode(path) for path in listed.split(b'\0') if path]
-            for needed in (cls.HEADER, cls.RUNTIME, cls.ENGINE, cls.CONSUMER, cls.ADAPTER_HOST,
-                           cls.PROBE, cls.PINS):
+            for needed in (cls.HEADER, cls.RUNTIME, cls.ENGINE, cls.HOST, cls.CONSUMER,
+                           cls.ADAPTER_HOST, cls.PROBE, cls.PINS):
                 if needed not in paths:
                     raise AssertionError(f'{needed} is not a tracked file of this checkout')
             for path in [*paths, *cls.SCRIPTS]:
@@ -15199,12 +15180,12 @@ class AbiPinGuardStage(unittest.TestCase):
     def test_abi_pin_guard_refuses_changes_to_layout_declaration_forms(self):
         cases = (
             (self.ENGINE_MEMBER, '    alignas(32) double position_qty_ = 0.0;\n',
-             'BacktestEngine'),
+             'StrategyPosition'),
             ('enum class PositionSide { FLAT, LONG, SHORT };',
              'enum class PositionSide : unsigned char { FLAT, LONG, SHORT };', 'PositionSide'),
-            ('class BacktestEngine {',
+            ('class StrategyPosition {',
              'struct MeasuredLayoutBase { int value = 0; };\n'
-             'class BacktestEngine : private MeasuredLayoutBase {', 'BacktestEngine'),
+             'class StrategyPosition : private MeasuredLayoutBase {', 'StrategyPosition'),
         )
         for old, new, name in cases:
             with self.subTest(declaration=new):
@@ -15221,13 +15202,13 @@ class AbiPinGuardStage(unittest.TestCase):
             arrange=lambda repo: self.edit(repo, self.ENGINE, member + ' = 1;\n', bit_field))
         self.assert_refused(result, 'stream-layout', self.STREAM)
         self.assertRegex(result[1], r'(?m)^abi pin guard: stream-layout change: '
-                         r'include/pineforge/engine\.hpp: (?:\w+::)*BacktestEngine: layout changed$')
+                         r'include/pineforge/engine\.hpp: (?:\w+::)*StrategyPosition: layout changed$')
 
     def test_abi_pin_guard_refuses_an_added_engine_member_without_the_stream_stamp(self):
         result = self.judge(self.add_engine_member)
         self.assert_refused(result, 'stream-layout', self.STREAM)
         self.assertRegex(result[1], r'(?m)^abi pin guard: stream-layout change: '
-                                    r'include/pineforge/engine\.hpp: (\w+::)*BacktestEngine: '
+                                    r'include/pineforge/engine\.hpp: (\w+::)*StrategyPosition: '
                                     r'layout changed$')
 
     def test_abi_pin_guard_accepts_an_added_engine_member_with_a_higher_stream_stamp(self):
@@ -15238,7 +15219,7 @@ class AbiPinGuardStage(unittest.TestCase):
         result = self.judge(lambda repo: self.edit(
             repo, self.ENGINE, '    int64_t next_position_cycle_seq_ = 1;\n', ''))
         self.assert_refused(result, 'stream-layout', self.STREAM)
-        self.assertIn('BacktestEngine: layout changed', result[1])
+        self.assertIn('StrategyPosition: layout changed', result[1])
 
     def test_abi_pin_guard_refuses_an_engine_member_retyped_across_lines(self):
         old = '    detail::LotBook pyramid_entries_;  // individual entries for trade reporting\n'
@@ -15247,14 +15228,14 @@ class AbiPinGuardStage(unittest.TestCase):
                '        pyramid_entries_;  // individual entries for trade reporting\n')
         result = self.judge(lambda repo: self.edit(repo, self.ENGINE, old, new))
         self.assert_refused(result, 'stream-layout', self.STREAM)
-        self.assertIn('BacktestEngine: layout changed', result[1])
+        self.assertIn('StrategyPosition: layout changed', result[1])
 
     def test_abi_pin_guard_refuses_an_added_virtual_function(self):
-        old = '    virtual void finalize_bar() {}\n'
+        old = '    virtual void on_native_run_begin() {}\n'
         result = self.judge(lambda repo: self.edit(
-            repo, self.ENGINE, old, old + '    virtual void finalize_bar_shadow() {}\n'))
+            repo, self.HOST, old, old + '    virtual void on_native_run_begin_shadow() {}\n'))
         self.assert_refused(result, 'stream-layout', self.STREAM)
-        self.assertIn('BacktestEngine: layout changed', result[1])
+        self.assertIn('NativeStrategyHost: layout changed', result[1])
 
     def test_abi_pin_guard_refuses_a_member_added_to_the_execution_consumer(self):
         old = '    bool run_warnings_unavailable_ = false;\n'
@@ -15269,9 +15250,9 @@ class AbiPinGuardStage(unittest.TestCase):
         def edits(repo):
             self.edit(repo, self.ENGINE, '    double net_profit() const { return net_profit_sum_; }',
                       '    double net_profit() const { return net_profit_sum_ + 0.0; }')
-            self.edit(repo, self.ENGINE, '    void guard_native_mutation(const char* operation);\n',
-                      '    void guard_native_mutation(const char* operation);\n'
-                      '    bool guard_native_mutation_armed() const { return !host_mutation_guard_inert_; }\n'
+            self.edit(repo, self.HOST, '    virtual void guard_native_mutation(const char* operation);\n',
+                      '    virtual void guard_native_mutation(const char* operation);\n'
+                      '    bool guard_native_mutation_armed() const { return !stream_warmup_mode_; }\n'
                       '    static constexpr int kGuardWitness = 3;\n')
             self.edit(repo, self.ENGINE, self.ENGINE_MEMBER,
                       '    // The signed units the position holds.\n'
@@ -15302,7 +15283,7 @@ class AbiPinGuardStage(unittest.TestCase):
         result = self.judge(lambda repo: self.edit(repo, self.ENGINE, first + second,
                                                    second + first))
         self.assert_refused(result, 'stream-layout', self.STREAM)
-        self.assertIn('BacktestEngine: layout changed', result[1])
+        self.assertIn('StrategyReport: layout changed', result[1])
 
     # -- (C) the measured pins of the stream layout ----------------------------------
     PIN_CHANGE = (r'(?m)^abi pin guard: stream-pins change: tests/stream_engine_layout_pins\.inc: '
@@ -15479,10 +15460,14 @@ class AbiPinGuardStage(unittest.TestCase):
         self.assertLessEqual({'BacktestEngine', 'TradeLedger', 'SymInfo', 'Bar', 'PyramidEntry',
                               'TimeframeAggregator', 'RuntimeContextService',
                               'IExecutionConsumer', 'NativeExecutionConsumer'}, names)
-        self.assertIn(self.ENGINE, {path for key, path in covered
-                                    if key.rsplit('::', 1)[-1] == 'BacktestEngine'})
-        self.assertIn(self.CONSUMER, {path for key, path in covered
-                                      if key.rsplit('::', 1)[-1] == 'NativeExecutionConsumer'})
+        # expectation corrected: BacktestEngine in engine.hpp -> NativeStrategyHost in
+        # native_host.hpp and StrategyPosition in engine.hpp, because the one class is
+        # split: the host has a header of its own (native_host.hpp, `class NativeStrategyHost`),
+        # and its fields stay in engine.hpp, in nine classes of which the position is the first.
+        for name, header in (('NativeStrategyHost', self.HOST), ('StrategyPosition', self.ENGINE),
+                             ('NativeExecutionConsumer', self.CONSUMER)):
+            self.assertIn(header, {path for key, path in covered
+                                   if key.rsplit('::', 1)[-1] == name}, name)
         self.assertNotIn('PineStrategyHost', names)
         self.assertNotIn('PineExecutionAdapter', names)
         for _, path in covered:

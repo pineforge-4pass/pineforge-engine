@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """A range on a daily, weekly or monthly chart, through both batch runners.
 
-docs/pages/public-contract.md: a period cut by the start is left out and the first whole
-period after it is the first that counts. The counts below follow from the rows by that rule.
+docs/pages/public-contract.md: "A range that starts inside a bar begins with the next whole bar,
+and the warm-up bars are the ones right before it, the cut bar last; without a warm-up the cut
+bar is not run". The counts below follow from the rows by that rule.
 """
 import hashlib
 import json
@@ -37,8 +38,8 @@ def night():
 
 
 CASES = {
-    # Day 0 warms up, the start cuts day 1, days 2 to 4 are the range.
-    "day": dict(rows=hourly(5), input="60", chart="1D", spelled="D", warmup=1, trimmed=0, fed=96,
+    # The start cuts day 1, which is the one bar of warm-up. Days 2 to 4 are the range.
+    "day": dict(rows=hourly(5), input="60", chart="1D", spelled="D", warmup=1, trimmed=24, fed=96,
                 start=START + DAY + 3 * HOUR, end=START + 5 * DAY, fed_start=START,
                 opens=[START + 2 * DAY, START + 3 * DAY, START + 4 * DAY]),
     # Without warm-up the first row kept is the first of day 2.
@@ -46,16 +47,17 @@ CASES = {
                           trimmed=48, fed=72, start=START + DAY + 3 * HOUR, end=START + 5 * DAY,
                           fed_start=START,
                           opens=[START + 2 * DAY, START + 3 * DAY, START + 4 * DAY]),
-    # Week 0 warms up, the start cuts week 1, weeks 2 and 3 are the range.
-    "week": dict(rows=daily(28), input="1D", chart="1W", spelled="W", warmup=1, trimmed=0, fed=21,
+    # The start cuts week 1, which is the one bar of warm-up. Weeks 2 and 3 are the range.
+    "week": dict(rows=daily(28), input="1D", chart="1W", spelled="W", warmup=1, trimmed=7, fed=21,
                  start=START + 9 * DAY, end=START + 28 * DAY, fed_start=START,
                  opens=[START + 14 * DAY, START + 21 * DAY]),
     # The start cuts January; February and March are the range.
     "month": dict(rows=daily(91), input="1D", chart="1M", spelled="1M", warmup=0, trimmed=31,
                   fed=60, start=START + 9 * DAY, end=START + 91 * DAY, fed_start=START,
                   opens=[START + 31 * DAY, START + 60 * DAY]),
-    # A night market: the start cuts the session of the 3rd, the range begins with the next one.
-    "night": dict(rows=night(), input="60", chart="1D", spelled="D", warmup=1, trimmed=0, fed=92,
+    # A night market: the start cuts the session of the 9th, which is the one bar of warm-up. The
+    # range begins with the next one.
+    "night": dict(rows=night(), input="60", chart="1D", spelled="D", warmup=1, trimmed=23, fed=92,
                   start=session_day(9) + 3 * HOUR, end=session_day(13), fed_start=session_day(8),
                   opens=[session_day(10), session_day(11), session_day(12)],
                   zone="America/Chicago", session="1700-1600"),

@@ -14,8 +14,8 @@
 // close bound to three external openings (the 4,096th row), then one more row,
 // which spills the newest resident row -- the close. Its row must read back
 // with the three openings, owner and authority; after more than 2,048 further
-// events its accepted event, now paged, must too; and an allowance refresh
-// that observes the three openings must be accepted for the spilled close.
+// events its accepted event, now paged, must too; and the spilled close must
+// still trade.
 //
 // Previous-epoch API only, so this TU compiles against the unfixed head and
 // fails there on the membership checks.
@@ -164,18 +164,29 @@ void external_openings_survive_spill() {
         CHECK(holds_openings(owner->external_openings, c.run));
     }
 
-    // The spilled close accepts an observation of its three openings.
+    // The spilled close still trades, and its receipt names the openings too.
     c.advance();
-    no::EvaluationContext evaluation;
-    evaluation.cursor.point.ordinal = c.ordinal + 16;
-    evaluation.cursor.point.effective_time_ms = 1000;
-    evaluation.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
-    evaluation.driver_class = no::DriverEligibilityClass::ObservedPrint;
-    evaluation.existing_matching_bit = true;
-    no::TargetObservation observed;
-    observed.current_position = no::PositionNonflat{7, no::Side::Long};
-    observed.external_openings = &input;
-    CHECK(c.core.refresh_allowance(handle, evaluation, observed));
+    no::ExecutionProposal proposal;
+    proposal.cursor.point.ordinal = c.ordinal++;
+    proposal.cursor.point.effective_time_ms = 1000;
+    proposal.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
+    proposal.raw_price = proposal.resolved_price = 100;
+    proposal.physical_action = pineforge::order_action::Reduce{1};
+    proposal.inspected_closed_units = 1;
+    proposal.inspected_current_ticket = 1;
+    no::CommittedExecutionFacts facts;
+    facts.result.status = pineforge::execution::Status::Applied;
+    facts.result.closed_units = 1;
+    facts.result.current_ticket = 1;
+    facts.cycle_before = facts.cycle_after = 7;
+    REQUIRE(std::holds_alternative<no::Installed>(
+        c.core.apply_execution(handle, proposal, facts, c.ordinal)));
+    CHECK(c.core.find_live(handle) == nullptr);
+    const auto* fill = std::get_if<no::ExecutionAppliedEvent>(&c.core.history().back());
+    REQUIRE(fill != nullptr && fill->handle() == handle);
+    const auto* closed = std::get_if<no::BindOpenings>(&fill->request().owner);
+    REQUIRE(closed != nullptr);
+    CHECK(holds_openings(closed->external_openings, c.run));
 }
 
 }  // namespace

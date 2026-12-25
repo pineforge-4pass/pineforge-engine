@@ -135,7 +135,8 @@ to the account's (#strategy_set_account_currency_fx_scalar, the
 `account_currency_fx` metadata
 key or #strategy_set_account_currency_fx_series); the same currency on both
 sides needs none. For a chart calculation, the evaluation time for the
-rate is the chart bar's open. Its `reason` is `rate_unavailable` when the pair's
+rate is the chart bar's open, and inside a request the open of the requested
+bar. Its `reason` is `rate_unavailable` when the pair's
 rates all begin later, or when the pair is the chart symbol's currency and the
 account's and no rate joins the two. It is `unsupported_pair` when the script asks for
 another pair and the host has supplied no rates for that one,
@@ -147,7 +148,8 @@ are the currencies the call converts between, `symbol_currency` is the currency
 of the symbol being evaluated,
 `account_currency` the account's, and `time_ms` the evaluated
 time in Unix milliseconds. `request.currency_rate` with
-`ignore_invalid_currency` returns `na` instead of stopping and reports the
+`ignore_invalid_currency`, or inside a request on a bar that opens before the
+pair's first rate, returns `na` instead of stopping and reports the
 same code and arguments as a run warning (#strategy_get_run_warnings). The text
 names the pair that is missing and how to hand it in. Its
 retryability and typed arguments are listed below.
@@ -204,13 +206,13 @@ If a path sink fails while writing or syncing its trailer, the engine reports
 If truncation also fails, a trailer may still be readable. A valid sink
 requires a successful run and a completed receipt.
 
-For `scratch_capacity_exceeded`, `resource=cohort_ids_total` identifies the
-bounded cohort table's historical distinct-ID count or aggregate ID-byte
-budget (`U/B_U`, default 65,536 IDs / 4,194,304 bytes).
-`resource=cohort_orders_live` identifies a breach of a live-order-ID limit set
+For `scratch_capacity_exceeded`, `resource=cohort_orders_live` identifies a
+breach of a live-order-ID limit set
 by the host for bounded scratch; see [Scratch tables](@ref scratch_tables).
-`resource=cohort` remains valid for the refusal of an ID longer than 64 bytes,
-generic cohort-region capacity and an explicitly finite generic Store live-object policy.
+`resource=cohort_ids_total` belongs to a table that is removed, and a run no
+longer reports it.
+`resource=cohort` remains valid for
+an explicitly finite generic Store live-object policy.
 The former default of 1,048,576 is now 0 (unbounded); Store policy honors exact native limits, and finite-limit text omits the approved-maximum clause.
 Only native embedders/tests set this policy; scripts need recompilation with new headers for the default. `report_sink_failed`'s `store=cohort` is unchanged.
 
@@ -336,7 +338,7 @@ other `strategy_create_failed` lines omit it.
 | `strategy_create_failed` | `engine_fault` | no | none | The compiled strategy could not be created. |
 | `strategy_library_incompatible` | `engine_fault` | no | `abi` (integer, optional), `missing` (vocab, 26 values, optional), `reason` (vocab, 9 values) | The compiled strategy library does not match the harness. |
 | `strategy_runtime_error` | `strategy` | no | none | The script stopped itself with runtime.error(); the message, possibly empty, is the text. |
-| `strategy_settings_rejected` | `strategy` | no | `field` (vocab, 33 values) | A strategy() declaration setting (or its override) is not a value the engine accepts. |
+| `strategy_settings_rejected` | `strategy` | no | `field` (vocab, 34 values) | A strategy() declaration setting (or its override) is not a value the engine accepts. |
 | `strategy_value_invalid` | `strategy` | no | `field` (string), `reason` (vocab, 3 values) | The strategy supplied an invalid actionable value (a non-finite number, invalid text or an overflowing finite value) to a declaration, setting or command that needs a valid one. |
 | `stream_input_rejected` | `input` | no | none | A streaming input (bar, tick or auxiliary bar) was refused. |
 | `symbol_feeds_refused` | `symbol_feeds` | no | `field` (vocab, 6 values, optional), `input_tf` (timeframe, optional), `reason` (vocab, 50 values), `script_tf` (timeframe, optional) | Other symbols' bars installed for request.security were refused. |
@@ -438,6 +440,13 @@ is memory-backed; a run with `TMPDIR` set there falls back to `/var/tmp`. To
 choose the location, set `TMPDIR` to a disk-backed directory such as
 `/var/tmp`; `PINEFORGE_COMMAND_SCRATCH_DIR` covers the command stores only, not
 the trade ledger or the report files.
+
+With `PINEFORGE_WORK_FILES=memory` a run [writes nothing to a disk](@ref memory_no_disk).
+Its scratch files lie in memory and need no directory, and a sink path on tmpfs or ramfs is
+accepted. A word other than `disk` or `memory` ends the run before the first bar with
+`setting_rejected`, `input="work_files"` and `reason="invalid_enum_option"`. So does `memory`
+where the host keeps a quota for these files, with `reason="frozen"`. `pineforge-run` and
+`run_json.py` look at the word first and refuse it with `run_request_invalid`.
 
 The English templates describe the texts a code is raised with; they are not
 a grammar or an exhaustive list of all texts a run may return. A `{name}`
@@ -549,8 +558,8 @@ catalog is not proof that the source paths it names enforce anything.
   opposed to one the script supplied).
 - **Producers in this tree.** Fifteen of the 24 have a raise site here.
   The C++ source layer raises `strategy_value_invalid` for invalid actionable
-  values supplied by the script; the engine kernel, native engine and Pine
-  adapter raise `engine_command_value_invalid` for invalid execution values.
+  values supplied by the script; the engine kernel and the native engine
+  raise `engine_command_value_invalid` for invalid execution values.
   The Python wrappers under `docker/` raise `window_mode_unsupported`; the
   selected-window request refusals `window_request_invalid`,
   `window_range_invalid`, `window_preroll_out_of_range`,
@@ -806,6 +815,13 @@ names, `RunFailureValue`, and the codes `RunFailureCode::none`,
 script is prepared, an exception that already carries a code keeps it; a
 latched failure without one reads `setting_rejected`.
 
+One refused value can have two names in `reason`. `pineforge-run` and
+`run_json.py` give the reason itself, such as `expected_finite_decimal`,
+`value_below_minimum` or `unknown_key`. A compiled strategy's own setter,
+`strategy_set_override`, gives `unparseable_value` for every key or value that it
+refuses, and a run gives it for an input from `strategy_set_input` that the
+script can't read. The text then says what was wrong.
+
 A setting of an earlier version that is no longer one is refused with
 `setting_rejected`: `input` is its name, `reason` is `removed`, and the text
 says what to give instead or that nothing is needed. The Pine source host
@@ -818,7 +834,7 @@ A name that no version took stops nothing and has no effect.
 
 The Pine source host's command admission, including selected-window replay,
 refuses IDs, entry selectors and OCA names containing NUL (0x00) or unit
-separator (0x1f) before they can enter the adapter's composite keys. After
+separator (0x1f). After
 UTF-8 validation, this raises `pine_invalid_argument` (class `strategy`) with
 `rule=unsupported_combination`, `function` naming the strategy command and
 `argument` naming its refused operand. For example, an exit ID carries
@@ -829,11 +845,11 @@ Comments retain their existing UTF-8 admission, including these two bytes.
 Invalid UTF-8 still raises `strategy_value_invalid` with
 `reason=invalid_unicode`.
 
-Two live order keys whose 64-bit hashes collide are refused with
-`engine_invariant` and `{"reason":"order_key_hash_collision"}`. The optional
-`reason` is a closed vocabulary with only `order_key_hash_collision`;
-other invariant failures keep `{}`. The English remains
-`Pine live source key collision`.
+The optional `reason` of `engine_invariant` is a closed vocabulary with only
+`order_key_hash_collision`; other invariant failures keep `{}`. Versions before
+2.0 gave it where the 64-bit hashes of two live order keys collided, with the
+English `Pine live source key collision`. From 2.0 on the whole names are
+compared, and no run gives this reason.
 
 ## Finite run quota contract {#run_failure_codes_quota}
 
@@ -880,6 +896,12 @@ that is not a positive decimal number ends the run with
 `scratch_configuration_invalid` before the first bar. `pineforge-run` and
 `run_json.py` look at the value before the engine does. They refuse a text that
 is not a number, with `run_request_invalid`.
+
+In a [container with a limit](@ref memory_container) the copy of the report that a
+report channel keeps has a share too. When the copy needs more, the program that
+watches the run ends it with this code. `limit` is then that share, `used` is what the
+copy has of it, and `requested` is 1. `stage` is `execution` and `artifact` is `sink`
+for the rows of a report sink, else `publication` and `json`.
 
 The required `stage` vocabulary is `admission`, `transpile`, `compile`,
 `execution`, `assembly`, `finalizer`, `converter`, `publication`. Resource

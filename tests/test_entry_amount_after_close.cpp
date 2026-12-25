@@ -50,12 +50,13 @@ bool check(Amount a, Close call, bool close_first) {
     Probe p(a, call, close_first);
     const bool done = p.completed({flat(0, 80), bar(1, 80, 120, 80, 120),
                                    flat(2, 80), flat(3, 80)});
-    // docs/order-machine.md, "The Pine mapping". expectation corrected for the empty
-    // id: Close position order -> strategy.close_0, because only close_all has the first.
+    // expectation corrected for an empty name: Close position order -> strategy.close_0,
+    // because docs/order-machine.md gives an order the id "`Close entry(s) order
+    // strategy.close_<k>` for a close", and only close_all is a close of all lots.
     const char* id = call == Close::All ? "Close position order"
-                                       : "Close entry(s) order strategy.close_0";
+                                        : "Close entry(s) order strategy.close_0";
     const std::string label = std::string(close_first ? "close first / " : "entry first / ") + id
-        + (call == Close::Empty ? " / empty id" : "");
+        + (call == Close::Empty ? " / empty name" : "");
     const auto* seed = p.only_fill("seed");
     const auto* close = p.only_fill(id);
     // The fill handle carries the queue place of the order that traded.
@@ -118,7 +119,6 @@ bool whole_close_leaves_the_pending_add(Amount a, bool all) {
     // Derived, not measured, for the size that comes with the call.
     const double held = 4;
     const double added = a == Amount::Cash ? 3.25 : 3.5;
-    // expectation corrected for the empty id: Close position order -> strategy.close_0, as above.
     const auto* close = p.only_fill(all ? "Close position order"
                                         : "Close entry(s) order strategy.close_0");
     const Fill* seed = nullptr;

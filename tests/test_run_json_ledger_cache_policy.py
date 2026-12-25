@@ -38,7 +38,7 @@ def test_exact_existing_c_layout(wrapper):
     assert wrapper.CachePolicyC.reserved.offset == 24
 
 
-def test_run_json_total_memory(runtime, monkeypatch):
+def test_run_json_total_memory(runtime, monkeypatch, capsys):
     wrapper = load("memory_limit_run_json", PROJECT_DIR / "docker/run_json.py")
     key = "PINEFORGE_MEMORY_LIMIT_BYTES"
     monkeypatch.delenv(key, raising=False)
@@ -76,8 +76,15 @@ def test_run_json_total_memory(runtime, monkeypatch):
         with pytest.raises(wrapper.StrategyLibraryError):
             wrapper._apply_memory_limit(MissingSetterAPINegativeFixture(), state, args=argparse.Namespace(
                 memory_limit=1000000))
-        with pytest.raises(wrapper.RunFailure, match="minimum_bytes"):
-            apply("--memory-limit=1")
+        # expectation corrected: refused -> the smallest total in its place, because
+        # docs/pages/memory-management.md now says that the programs take it and go on.
+        capsys.readouterr()
+        apply("--memory-limit=1")
+        (_, first), (kind, least) = sent[3:]
+        assert (first, kind) == (1, 32) and least > 1
+        assert capsys.readouterr().err == (
+            "run_json: the memory limit of 1 bytes for the engine's stores is below the smallest one; "
+            f"they get {least} bytes\n")
     finally:
         runtime.ledger_fixture_free(state)
 
@@ -180,11 +187,15 @@ def test_real_descriptor_presence_and_repeated_run_setup(wrapper, runtime):
             assert runtime.ledger_fixture_run(state, initial + 3) == 0
             assert runtime.ledger_fixture_rows(state) == (
                 default_rows if capacity is None else 0 if capacity == 0 else initial)
-            reads = runtime.ledger_fixture_read(state, 0)
+            # The run has read each row once. expectation corrected: without a size 0 reads -> some,
+            # because pineforge.h says of it: "The run keeps the newest rows then, and more of them
+            # up to this size when readers come back."
+            assert 0 < runtime.ledger_fixture_read(state, 0) < (1 << 64) - 1
             if capacity is None:
-                assert reads == 0
-            else:
-                assert 0 < reads < (1 << 64) - 1
+                # Who goes from page to page of 256 rows once more finds them all from then on.
+                for index in range(256, 2048, 256):
+                    runtime.ledger_fixture_read(state, index)
+                assert runtime.ledger_fixture_read(state, 0) == 0
     finally:
         runtime.ledger_fixture_free(state)
 

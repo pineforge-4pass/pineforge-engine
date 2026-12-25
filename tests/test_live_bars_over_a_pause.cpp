@@ -88,12 +88,15 @@ struct Script final : source::PineStrategyHost {
     }
 };
 
+// Its first live bar opens behind the first pause. With a declared series the time said
+// before it makes no bars, although this run asks for bars in quiet time.
 struct Program final : NativeStrategyHost {
     std::vector<double> reads;
     double day_close = 0;
 
     bool ready() {
         auto spec = spec_of(whole_day, "60", "60");
+        spec.quiet_interval_bars = true;
         NativeTimeframeSubscription days;
         days.tf = "1D";
         spec.subscriptions.push_back(days);
@@ -168,7 +171,8 @@ struct Row {
     std::vector<Step> steps;
     const char* hours = whole_day;
     bool rate_curve = false;
-    int at_end = -1;  // the chart's bars calculated when the run has ended, where the row looks
+    int at_end = -1;          // the chart's bars calculated when the run has ended, where the row looks
+    bool quiet_bars = false;  // the run asks for bars in quiet time
 };
 
 struct Counter final : NativeStrategyHost {
@@ -181,7 +185,9 @@ void follow(const Row& row) {
     std::vector<Bar> history;
     for (auto time = row.first; time <= row.last; time += 30 * minute) history.push_back(bar_at(time));
     Counter host;
-    CHECK(host.configure_native(spec_of(row.hours, "30", row.chart)).status == NativeSetupStatus::Applied);
+    auto spec = spec_of(row.hours, "30", row.chart);
+    spec.quiet_interval_bars = row.quiet_bars;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
     if (row.rate_curve) {
         CHECK(host.configure_native_fx_curve(NativeFxCurve{{row.first}, {1.25}}).status
               == NativeSetupStatus::Applied);
@@ -203,6 +209,25 @@ void follow(const Row& row) {
     CHECK(host.stream_end(false));
     if (row.at_end >= 0) CHECK(host.bars == row.at_end);
 }
+
+// Hours that name no days open a Monday on Friday's evening or on Sunday's. A time said
+// between the two leaves Sunday's: Monday's bar is still missing there.
+void a_monday_from_its_second_evening() {
+    const char* const name = "a Monday that opens on Sunday's evening";
+    Counter host;
+    auto spec = spec_of("1900-0745,0845-1330", "1D", "1D");
+    spec.quiet_interval_bars = false;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    std::vector<Bar> history;  // from Tuesday, which opens on Monday's evening, to Friday
+    for (int evening = 0; evening < 4; ++evening) history.push_back(bar_at(at(evening, 1900)));
+    CHECK(host.stream_begin(history.data(), static_cast<int>(history.size()), "1D", "1D"));
+    CHECK(host.stream_advance_time(at(6, 1200)));  // Sunday, the 11th
+    CHECK(!host.stream_push_bar(bar_at(at(7, 1900))));
+    CHECK(host.last_error().find("first missing bar opens at 2035-02-11 19:00") != std::string::npos);
+    CHECK(host.stream_advance_time(at(7, 1900)));
+    CHECK(host.stream_push_bar(bar_at(at(7, 1900))));
+    CHECK(host.stream_end(false));
+}
 }  // namespace
 
 int main() {
@@ -220,18 +245,27 @@ int main() {
          {{word, at(0, 1800)}, {bar, at(0, 1730), "out of order"}, {bar, at(0, 1800)}}},
         {"a bar missing after the next one", "30", evening, at(0, 1630),
          {{word, at(0, 1800)}, {bar, at(0, 1800)}, {bar, at(0, 1900), "first missing bar opens at 2035-02-05 18:30"}}},
+        // The history has 46 bars. A rate curve gets no quiet bar either.
         {"with a rate curve", "30", evening, at(0, 1630),
-         {{word, at(0, 1800)}, {bar, at(0, 1800)}}, whole_day, true},
-        // The bar of 16:30 has no trades. Before the first live bar the word closes the chart's
-        // bar, as it does in a run by trades. Behind one it closes none: the next bar does.
+         {{word, at(0, 1800), nullptr, 46}, {bar, at(0, 1800), nullptr, 47}}, whole_day, true, -1, true},
+        // docs/pages/native-engine.md: "With `quiet_interval_bars` the quiet intervals up to it are
+        // bars there, too, and the run then takes prints alone". Here those of 17:00 and of 17:30.
+        {"quiet time makes the first live bars", "30", evening, at(0, 1630),
+         {{word, at(0, 1800), nullptr, 48}, {bar, at(0, 1800), "cannot mix", 48}, {word, at(0, 1830), nullptr, 49}},
+         whole_day, false, -1, true},
+        // The bar of 16:30 has no trades. The word closes the chart's bar, as it does in a run by trades.
         {"a chart bar that ends in quiet time, before the first live bar", "60", evening, at(0, 1600),
          {{word, at(0, 1700), nullptr, 23}, {bar, at(0, 1700), nullptr, 23}}},
+        // expectation corrected: 22 -> 23 at the word here and 0 -> 1 in the next row, because "a chart's
+        // bar ends when the time that the run has been told reaches the end of its trading"
+        // (docs/pages/native-engine.md, "The end of a chart's bar in a live run").
         {"a chart bar that ends in quiet time, behind a live bar", "60", evening, at(0, 1530),
-         {{bar, at(0, 1600), nullptr, 22}, {word, at(0, 1700), nullptr, 22}, {bar, at(0, 1700), nullptr, 23}}},
+         {{bar, at(0, 1600), nullptr, 22}, {word, at(0, 1700), nullptr, 23}, {bar, at(0, 1700), nullptr, 23}}},
         // A run that heard no more than the word completes its last session.
-        {"the word alone, then the end", "1D", at(0, 930), at(0, 1530),
-         {{word, at(0, 1600), nullptr, 0}}, "0930-1600:23456", false, 1},
+        {"the word alone, then the end", "1D", at(0, 930), at(0, 1500),
+         {{word, at(0, 1530), nullptr, 0}, {word, at(0, 1600), nullptr, 1}}, "0930-1600:23456", false, 1},
     };
     for (const auto& row : rows) follow(row);
+    a_monday_from_its_second_evening();
     return failures ? 1 : 0;
 }

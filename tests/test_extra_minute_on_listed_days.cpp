@@ -9,8 +9,9 @@
 // Hours can go on for a moment behind their close: 0845-1345E0845-1346. time_close of the
 // day's last bar shows the end of that moment, 13:46. It does so on a date with hours of its
 // own, too, when these have the extra minute. Recorded on TradingView: 74 minutes from there to
-// an evening that opens at 15:00, on ordinary days and on the day behind a holiday. An early
-// close without that minute ends the bar. The dates and prices are made up.
+// an evening that opens at 15:00, on ordinary days and on the day behind a holiday, for bars of
+// 15, 60, 240 and 1440 minutes. An early close without that minute ends the bar. The dates and
+// prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -55,6 +56,8 @@ const std::vector<Row> rows{
     {"an early close", by_day, "0845-1200", 0, 15, "60", early, 1145, 1200},
     {"behind a day off, with a night", with_night, "1500F2-0500F,0845-1345E0845-1346", 17, 15, "60",
      nights, 1330, 1346},
+    {"a day in minutes", by_day, "", 0, 15, "1440", whole, 1330, 1346},
+    {"a day in minutes with an early close", by_day, "0845-1200", 0, 15, "1440", early, 1145, 1200},
 };
 
 class Reader final : public source::PineStrategyHost {

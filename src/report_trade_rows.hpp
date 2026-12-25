@@ -194,8 +194,11 @@ public:
     ReportArray(std::size_t count, std::size_t bytes, const std::string& directory,
                 ScratchIoPolicy policy) {
         if (!count) return;
-        if (count <= std::max<std::size_t>(1, bytes / sizeof(T))) heap_.reset(new T[count]);
-        else rows_.emplace(count, CacheCapacity{bytes}, directory, policy);
+        if (count <= std::max<std::size_t>(1, bytes / sizeof(T))) {
+            heap_.reset(new T[count]);
+            // The caller fills it from its first row to its last.
+            pineforge::detail::prefer_large_pages(heap_.get(), count * sizeof(T));
+        } else rows_.emplace(count, CacheCapacity{bytes}, directory, policy);
     }
     void append(const T& row) {
         if (heap_) heap_[written_++] = row;

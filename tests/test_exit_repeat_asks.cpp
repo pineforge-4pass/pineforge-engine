@@ -51,7 +51,7 @@ bool asks_once(Script& script, const TradeWork& work, int lots, int bars, const 
 // Without a lot the exits wait for an order that never fills.
 bool check(int lots, int bars) {
     TradeWork work;
-    Script script({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    Script script({1, 1});
     TradeWork::active = &work;
     script.start_calculation(100);
     if (!lots) script.order({"L", "L"}, Side::Buy, 10, {Price::Limit, 50});

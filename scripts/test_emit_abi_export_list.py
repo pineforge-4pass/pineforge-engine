@@ -149,8 +149,13 @@ class ExportListTests(unittest.TestCase):
         # expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
         # declares strategy_set_chart_bars: "Copy the chart's own bars for a run
         # whose input is finer than the chart."
-        self.assertEqual(len(runtime), 145)
-        self.assertEqual(len(implemented_names), 125)
+        # expectation corrected: 145 -> 147 and 125 -> 127, because memory_plan.h
+        # declares pf_heap_files_v1 and pf_heap_files_own_limit_v1: "its heap can
+        # go into files and the run goes on".
+        self.assertEqual(len(runtime), 147)
+        self.assertEqual(len(implemented_names), 127)
+        self.assertIn(["pf_heap_files_v1", "memory_plan.h", "yes"], runtime)
+        self.assertIn(["pf_heap_files_own_limit_v1", "memory_plan.h", "yes"], runtime)
         self.assertIn(["pf_bar_csv_read_v1", "bar_csv.h", "yes"], runtime)
         self.assertIn(["pf_report_rows_take_v1", "report_sink.h", "yes"], runtime)
         self.assertIn(["pf_array_elements_limit_set_checked", "pineforge.h", "yes"], runtime)
@@ -203,8 +208,10 @@ class ExportListTests(unittest.TestCase):
         # strategy_set_currency_rate_series, declared in pineforge.h.
         # expectation corrected: 124 -> 125, because the runtime also defines
         # strategy_set_chart_bars, declared in pineforge.h.
+        # expectation corrected: 125 -> 127, because the runtime also defines
+        # pf_heap_files_v1 and pf_heap_files_own_limit_v1, declared in memory_plan.h.
         # Each runtime definition gets one yes row.
-        self.assertEqual(yes_count, 125)
+        self.assertEqual(yes_count, 127)
         self.assertEqual(yes_count, len(implemented_names))
         for symbol, header, _ in runtime + native:
             with self.subTest(symbol=symbol, header=header):
@@ -212,11 +219,15 @@ class ExportListTests(unittest.TestCase):
 
         native_names = source_symbols(include_dir / "native_c_api.h")
         native_implementations = source_symbols(ROOT / "src" / "native_c_host.cpp")
-        # expectation corrected: 44 -> 43 (both counts), because on_margin_call
-        # replaces strategy_native_margin_call_v1 (CHANGELOG.md:112,
-        # docs/pages/abi-stability.md:232).
-        self.assertEqual(len(native_names), 43)
-        self.assertEqual(len(native_implementations), 43)
+        # expectation corrected: 43 -> 44 (both counts), because
+        # strategy_native_mark_report_point_v1 joins them
+        # (docs/pages/abi-stability.md:232).
+        # expectation corrected: 44 -> 45 (both counts), because
+        # strategy_native_reprice_v1 joins them (the same place).
+        # expectation corrected: 45 -> 46 (both counts), because
+        # strategy_native_margin_call_v1 is back, as in 1.16.0.
+        self.assertEqual(len(native_names), 46)
+        self.assertEqual(len(native_implementations), 46)
         self.assertEqual(set(native_names), set(native_implementations))
         self.assertTrue(set(native_names).isdisjoint(implemented))
         self.assertEqual(native, sorted(

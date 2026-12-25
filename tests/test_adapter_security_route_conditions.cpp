@@ -289,8 +289,18 @@ void test_request_registration_with_inferred_timeframe() {
     CHECK(bare.last_error().empty());
     CHECK(inferred.kernel_routed());
     CHECK(inferred.series_seen);
+    // expectation corrected: no request -> the values of the run with empty timeframes, because
+    // include/pineforge/pineforge.h says of run_backtest: "Run a backtest with auto-detected
+    // timeframe."
+    CHECK(bare.kernel_routed());
+    CHECK(bare.series_seen);
+    CHECK(bare.visible.size() == bars.size());
+    CHECK(inferred.visible.size() == bars.size());
+    CHECK(differing(bare.visible, inferred.visible).empty());
+    // One bar tells no timeframe. The run goes on without the request, as before.
+    bare.run(bars.data(), 1);
+    CHECK(bare.last_error().empty());
     CHECK(!bare.kernel_routed());
-    CHECK(!bare.series_seen);
 }
 
 // ---- 2. run-shape conditions ------------------------------------------------
@@ -365,12 +375,13 @@ void test_site_conditions() {
     second.sec_id = 1;
     condition("sec_id 1 without sec_id 0", grid_bars(64), second, Shape{}, false, true, {});
     // A chart of 18 hours has two bars a day, at 00:00 and at 18:00. Both ways put the
-    // day together. Derived, not measured.
+    // day together. Derived, not measured. expectation corrected: adapter -> kernel, because
+    // both ask the same function which bars are put together (joins_rows).
     Shape long_bars;
     long_bars.input_tf = long_bars.script_tf = "1080";
     auto four_days = grid_bars(8, 0, 720 * kMinute);
     for (std::size_t i = 1; i < four_days.size(); i += 2) four_days[i].timestamp += 360 * kMinute;
-    condition("D on 18 hours", four_days, Site{"D"}, long_bars, false, true, {});
+    condition("D on 18 hours", four_days, Site{"D"}, long_bars, true, true, {});
 }
 
 // ---- 4. the kernel's own refusal (:1584) --------------------------------------

@@ -126,9 +126,7 @@ void ScratchFile::read(std::int64_t byte_offset, void* bytes, std::size_t length
     check_span(byte_offset, length);
     check_buffer(bytes, length);
     if (length == 0) return;
-    ++read_count_;
     file_.read(static_cast<std::uint64_t>(byte_offset), bytes, length);
-    read_bytes_ += length;
 }
 
 void ScratchFile::truncate(std::int64_t byte_count) {

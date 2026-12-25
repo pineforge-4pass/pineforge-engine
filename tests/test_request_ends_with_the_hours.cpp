@@ -1,10 +1,18 @@
 // A request that the script makes while it runs shows a day, a pair of days, a week or a month first
-// on the last chart bar inside the hours, whether or not the data has bars before the open and one
-// at the close. By the clock that begins a day at the open Monday's early bars still lie in the week
-// before, but they don't keep it open. The chart has bars of its own, 15 minutes each. The same
-// timeframes written in the script stand beside them. There a week and a month take such bars in,
-// so these two are compared only without them.
-// usage: test_request_ends_with_the_hours plain|close|early|both
+// on the last chart bar inside the hours, whether or not the data has bars before the open or late
+// trading. By the clock that begins a day at the open Monday's early bars still lie in the week
+// before, but they don't keep it open. One bar alone at the close is the print there and counts for
+// its day, so then the period shows first on that bar. Data with bars before the open have no such
+// print: there that bar is late trading. The chart has bars of its own, 15 minutes each. The same
+// timeframes written in the script show the same.
+//
+// expectation corrected: with one bar at the close and none before the open the periods showed first
+// on the bar of 15:45 -> on the one of 16:00, because "a bar that opens exactly at the close of a day
+// is the print there if no other bar follows it before the next session" (docs/pages/mtf.md).
+// Version 1.16.0 shows all four there, with that bar in them, where they are written in the script.
+// TradingView has no bar at the close itself: its day closes with the price of the closing print. Data
+// that carries the print as a bar of its own has the same day only with it.
+// usage: test_request_ends_with_the_hours plain|close|early|both|late
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -33,9 +41,11 @@ constexpr int weekday(Stamp date) { return static_cast<int>((date + 3) % 7) + 1;
 
 struct Case {
     std::string_view name;
-    bool early, late;  // bars in the 90 minutes before each open, and one at each close
+    bool early;  // bars in the 90 minutes before each open
+    int late;    // how many bars from each close on
 };
-constexpr Case cases[]{{"plain", false, false}, {"close", false, true}, {"early", true, false}, {"both", true, true}};
+constexpr Case cases[]{{"plain", false, 0}, {"close", false, 1}, {"early", true, 0}, {"both", true, 1},
+                       {"late", false, 2}};
 
 const std::vector<std::string> timeframes{"W", "M", "2D", "D"};
 
@@ -88,7 +98,8 @@ bool check(const Case& c) {
     std::vector<Stamp> dates;
     for (Stamp date = on(2024, 1, 1); date <= on(2024, 2, 6); ++date)
         if (weekday(date) <= 5) dates.push_back(date);
-    const int from = c.early ? opens - 90 : opens, until = c.late ? closes + width : closes;
+    const int from = c.early ? opens - 90 : opens, until = closes + c.late * width;
+    const int last = c.late == 1 && !c.early ? closes : closes - width;  // the last chart bar that counts
     std::vector<Bar> bars;
     for (const Stamp date : dates)
         for (int at = from; at < until; at += width) {
@@ -113,7 +124,6 @@ bool check(const Case& c) {
     for (std::size_t request = 0; request < chart.shown.size(); ++request) {
         const auto& timeframe = timeframes[request % timeframes.size()];
         const bool written = request >= timeframes.size();
-        if (written && (c.early || c.late) && (timeframe == "W" || timeframe == "M")) continue;
         double running = 0, over = 0;
         bool same = true;
         for (std::size_t bar = 0; bar < bars.size() && same; ++bar) {
@@ -124,7 +134,7 @@ bool check(const Case& c) {
             running += bars[bar].volume;
             // Behind the last date only the day is over.
             const bool ends = i + 1 < dates.size() ? period(timeframe, dates, i + 1) != held : timeframe == "D";
-            if (ends && at == closes - width) over = running;
+            if (ends && at == last) over = running;
             const double got = chart.reads[bar][request];
             if (got == over) continue;
             const auto date = native_calendar::native_civil_date(dates[i]);
@@ -144,6 +154,6 @@ int main(int argc, char** argv) {
     const std::string_view row = argc == 2 ? argv[1] : "";
     for (const auto& c : cases)
         if (c.name == row) return check(c) ? 0 : 1;
-    std::cerr << "usage: test_request_ends_with_the_hours plain|close|early|both\n";
+    std::cerr << "usage: test_request_ends_with_the_hours plain|close|early|both|late\n";
     return 1;
 }

@@ -81,13 +81,9 @@ run_backtest_full(s, bars, n, "5", "60",
                   PF_MAGNIFIER_ENDPOINTS, &report);
 ```
 
-Volume-weighted sampling is a separate sticky toggle:
-
-```c
-strategy_set_magnifier_volume_weighted(s, 1);
-```
-
-See [Bar magnifier](@ref magnifier) for the sampling model.
+The sample count, its distribution and `strategy_set_magnifier_volume_weighted`
+change nothing in a compiled strategy: it walks each smaller bar by its open,
+high, low and close. See [Bar magnifier](@ref magnifier).
 
 ### Trace recording
 
@@ -120,6 +116,11 @@ currency pair: what one unit of the chart's currency is worth in the account's.
 ```c
 strategy_set_account_currency_fx_series(s, times_ms, rates, n);
 ```
+
+The chart's currency is the one that you name for its symbol (`currency`), else USD.
+The default doesn't cancel a rate: with `currency = currency.USD` in the script, the
+rate counts as long as nobody names the symbol's currency. If you name it as USD, the
+rate isn't used.
 
 A point counts from the first chart bar that opens at or after its time. A
 native C++ strategy decides for itself what its points mean. On TradingView:
@@ -172,7 +173,16 @@ Everything that needs a rate reads this one list, the account's money included:
 `account_currency_fx` is the short form for the pair from the chart's currency to
 the account's, and is read first where both are there. The points follow the rule
 above, each pair by its own days. A request with `currency =` takes the rate that
-stood when the requested bar opened.
+stood when the requested bar opened. A week or a month on a shorter chart takes that
+rate for its open, high and low, and for its close the one that stood when its last
+day opened. Inside `request.security()` the calls
+`request.currency_rate()`, `strategy.convert_to_account()` and
+`strategy.convert_to_symbol()` take the one from the requested bar's opening.
+
+Let the rates begin ahead of the first requested bar, which can open a week or a
+month before the chart does. A bar that opens before the first rate of its pair has
+na, with a warning: with `currency =` for its prices, with the three calls for the
+rate or the amount.
 
 The bundled programs take the same pairs as one list, `currency_rates`, with the
 times in Unix milliseconds:

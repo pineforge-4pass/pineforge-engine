@@ -362,12 +362,16 @@ with tempfile.TemporaryDirectory(prefix='pineforge-routing-e2e-') as directory:
         # Expectation corrected: before its first new input a run names the open lots (runner/README.md,
         # "Warmup and feeds"). One warmup bar opens none.
         held_notice = 'pineforge-live: notice: before the first new input the strategy holds nothing'
+        # expectation corrected: one notice -> two, because this strategy does not tell what it keeps, and a
+        # run that is not saved says so once (runner/README.md, "The saved state").
+        not_saved = 'pineforge-live: notice: the state of this run is not saved, '
         log_lines = process.stderr.splitlines()
         assert log_lines.count(warning) == 1, process.stderr
         assert log_lines.count(capability_warning) == 1, process.stderr
         assert log_lines.count(held_notice) == 1, process.stderr
+        assert len([line for line in log_lines if line.startswith(not_saved)]) == 1, process.stderr
         errors = [json.loads(line) for line in log_lines
-                  if line not in (warning, capability_warning, held_notice)]
+                  if line not in (warning, capability_warning, held_notice) and not line.startswith(not_saved)]
         assert len(errors) == 4 and all(row['event'] == 'webhook_delivery_error' for row in errors), process.stderr
         status = json.loads(invoke(['status', '--ledger', str(isolation_ledger)]).stdout)['targets']
         assert status['entries']['failed'] == 3 and status['exits']['failed'] == 1

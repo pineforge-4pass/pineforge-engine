@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
 #include "bar_csv.hpp"
+#include <pineforge/detail/heap_files.hpp>
 #include <cerrno>
 #include <climits>
 #include <ctime>
@@ -78,9 +79,19 @@ template<class T>
 class Array {
     T* items_ = nullptr;
     std::size_t room_ = 0;
+    bool in_file_ = false; // perhaps, and then realloc must not stretch it
     void resize(std::size_t room) {
-        const auto moved = std::realloc(static_cast<void*>(items_), room * sizeof(T));
-        if (!moved) throw std::bad_alloc();
+        const auto bytes = room * sizeof(T);
+        void* moved = in_file_ ? nullptr : std::realloc(static_cast<void*>(items_), bytes);
+        if (!moved) {
+            // A memory limit has no room for it. One array can be larger than all that a limit leaves, and then
+            // its pages come from a file at once. Rows are counted before they are read wherever a limit is
+            // small, so only an array of a file that can't be counted grows here again.
+            moved = pineforge::detail::HeapFiles::allocate(bytes);
+            in_file_ = true;
+            if (size) std::memcpy(moved, items_, size * sizeof(T));
+            std::free(items_);
+        }
         items_ = static_cast<T*>(moved);
         room_ = room;
     }
@@ -99,7 +110,10 @@ public:
         items_[size++] = item;
     }
     std::shared_ptr<void> keep() {
-        if (size && size != room_) resize(size);
+        if (size && size != room_ && !in_file_) resize(size);
+        // C code behind the bars asks malloc by itself, for the stream of the next file or for the variables that a
+        // library has for each thread. A refusal there would end the run, so the bars leave it room.
+        pineforge::detail::HeapFiles::prepare(1024 * 1024);
         return {std::exchange(items_, nullptr), [](void* items) { std::free(items); }};
     }
 };
@@ -272,14 +286,19 @@ T number(string_view token) {
     throw std::invalid_argument("invalid number");
 }
 
-void validate_feed(const Bars& bars) {
+void validate_feed(const Bars& bars, const string& path) {
     for (int i = 0; i < bars.count; ++i) {
         const auto start = bars.data()[i].timestamp, end = bars.ends()[i];
         const bool more = i + 1 < bars.count;
         if (more && bars.data()[i+1].timestamp <= start)
             throw Failure("timestamps must increase", "symbol_feeds_refused", object({{"reason","feed_not_increasing"}}));
-        if (end <= start || (more && end > bars.data()[i+1].timestamp))
+        if (end <= start)
             throw Failure("invalid close time", "symbol_feeds_refused", object({{"reason","feed_close_time_invalid"}}));
+        // So it is with the weeks and months of a market with days off, if their file gives no closes (end_time).
+        if (more && end > bars.data()[i+1].timestamp)
+            throw Failure(path + ": bar " + std::to_string(i + 1) + " closes behind the opening of the next one. If the "
+                          "timeframe is right, put the time at which each bar closes into a column time_close, in "
+                          "Unix milliseconds", "symbol_feeds_refused", object({{"reason","feed_close_time_invalid"}}));
     }
 }
 
@@ -488,7 +507,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
     bars.rows = rows.keep();
     if (aux) {
         bars.closes = closes.keep();
-        validate_feed(bars);
+        validate_feed(bars, path);
     }
     if (whole) bars.raw_digest = raw.hex_digest();
     bars.digest = hash.hex_digest();
@@ -511,7 +530,10 @@ std::shared_ptr<void> map_file(const string& path, int& count, bool close_file) 
     }
     if (!close_file) count = static_cast<int>(st.st_size / 48);
     auto size = static_cast<std::size_t>(st.st_size);
-    auto p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    void* p;
+    // A limit for the program's own memory counts this too, so the heap makes room for it where it can.
+    do p = ::mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    while (p == MAP_FAILED && errno == ENOMEM && pineforge::detail::HeapFiles::make_room());
     ::close(fd);
     if (p == MAP_FAILED)
         throw FeedInputError("cannot map " + path, close_file ? "close_file" : "feed_unreadable");
@@ -571,7 +593,7 @@ Bars binary_bars(const string& path, bool verify, bool aux) {
                 throw Failure("timestamps must increase", "chart_bars_unreadable", object({{"reason","order"}}));
         }
     }
-    if (aux) validate_feed(b);
+    if (aux) validate_feed(b, path);
     if (verify && (meta.at("sha256").value != raw.hex_digest() ||
         (aux && meta.at("close_sha256").value != closes.hex_digest()))) bad_metadata();
     b.digest = hash.hex_digest();
@@ -585,6 +607,12 @@ Bars load_bars(const string& path, bool binary, bool verify, std::size_t expecte
     if (*reinterpret_cast<const unsigned char*>(&one) != 1) throw Unsupported("big-endian bar layout");
     return binary ? binary_bars(path, verify, !frame.empty())
                   : csv_bars(path, expected, frame, raw_hash ? CsvMode::Snapshot : CsvMode::Values, extras);
+}
+
+bool lasts_as_its_frame(const Bars& bars, const string& frame) {
+    for (int i = 0; i < bars.count; ++i)
+        if (bars.ends()[i] != end_time(bars.data()[i].timestamp, frame)) return false;
+    return true;
 }
 
 Bars load_aux_security_bars(const string& path, std::size_t expected, bool finer) {

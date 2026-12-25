@@ -60,7 +60,7 @@ class CensusEvidence(unittest.TestCase):
         subscription = (
             "std::vector<long, std::allocator<long> >::_M_fill_assign(unsigned long, long const&) "
             "(vector.tcc:278) <- pineforge::engine_script_run_v23::NativeExecutionConsumer::"
-            "begin_timeframe_subscriptions(pineforge::engine_script_run_v23::BacktestEngine&, "
+            "begin_timeframe_subscriptions(pineforge::engine_script_run_v23::NativeStrategyHost&, "
             "pineforge::native_run_spec_v4::NativeRunSpec const&, pineforge::Bar const*, int, bool) "
             "(src/native_execution_consumer.cpp:9313)")
         self.assertEqual(census.owner(subscription), ("L19i (or L3/L4)", False))
@@ -74,7 +74,7 @@ class CensusEvidence(unittest.TestCase):
                 "CancelledEvent", "NotWorkingEvent", "InvalidHandleEvent", "NoEffectEvent",
                 "MatchRejectedEvent", "ExecutionAppliedEvent", "CloseBoundEvent", "ActivatedEvent",
                 "ReservationReducedEvent", "DeferredGroupAdjustmentEvent", "QuantityBoundEvent",
-                "ArmedEvent", "TermsResolvedEvent", "MarginCallReceipt", "NativeRiskEvent")) + ">"
+                "ArmedEvent", "TermsResolvedEvent", "MarginCallEvent", "NativeRiskEvent")) + ">"
         frames = (
             ("L19a", "pineforge::native_order_v9::WorkingRequestCore::index_committed("
              + command_event + " const&) (src/native_order.cpp:1206)"),
@@ -122,20 +122,20 @@ class CensusEvidence(unittest.TestCase):
              "(src/native_execution_consumer.cpp:11789)"),
             ("L8a/L8c/L18", "pineforge::source::PineExecutionAdapter::set_exit_phase(unsigned long, "
              "unsigned char) (src/source/pine_adapter.cpp:6484)"),
-            ("L6b-1/L6b-2/L17a", "pineforge::engine_script_run_v23::BacktestEngine::record_equity_point(long) "
+            ("L6b-1/L6b-2/L17a", "pineforge::engine_script_run_v23::NativeStrategyHost::record_equity_point(long) "
              "(include/pineforge/engine.hpp:1386)"),
             ("L6b-3", "pineforge::engine_script_run_v23::NativeExecutionConsumer::record_script_report_point("
-             "pineforge::engine_script_run_v23::BacktestEngine&, long) const "
+             "pineforge::engine_script_run_v23::NativeStrategyHost&, long) const "
              "(src/native_execution_consumer.cpp:8852)"),
             ("L6b-3", "pineforge::source::PineStrategyHost::scheduler_record_broker_hash() "
              "(src/source/pine_strategy_host.cpp:2794)"),
-            ("L6b-3", "pineforge::engine_script_run_v23::BacktestEngine::output_bar(long, long) "
+            ("L6b-3", "pineforge::engine_script_run_v23::NativeStrategyHost::output_bar(long, long) "
              "(src/engine_report.cpp:445)"),
-            ("L6b-3", "pineforge::engine_script_run_v23::BacktestEngine::record_output_event(int, double, "
+            ("L6b-3", "pineforge::engine_script_run_v23::NativeStrategyHost::record_output_event(int, double, "
              "std::__cxx11::basic_string<char> const*) (src/engine_report.cpp:517)"),
-            ("L6b-3", "pineforge::engine_script_run_v23::BacktestEngine::trace("
+            ("L6b-3", "pineforge::engine_script_run_v23::NativeStrategyHost::trace("
              "std::__cxx11::basic_string<char> const&, double) (src/engine_report.cpp:37)"),
-            ("L9a/L9s/L17a", "pineforge::engine_script_run_v23::BacktestEngine::fill_metrics_section("
+            ("L9a/L9s/L17a", "pineforge::engine_script_run_v23::NativeStrategyHost::fill_metrics_section("
              "pineforge::ReportC*) const (src/engine_report.cpp:196)"),
         )
         for lane, frame in frames:

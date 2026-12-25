@@ -6,7 +6,7 @@ using namespace r4_test;
 namespace {
 
 // Rules 14 and 19: an order refused at the call never joins the group.
-// Rule 20: only a refusal at the fill takes the other member with it.
+// A refusal at the fill leaves the other member alone too: only a fill ends it.
 void refused_opening_leaves_the_other_order() {
     auto setup = spec("funds at the call");
     setup.initial_capital = 1000;
@@ -15,7 +15,12 @@ void refused_opening_leaves_the_other_order() {
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations != 1) return;
-        auto first = tx(2, "first");
+        // Three units at 500, frozen here. The account pays for two.
+        // expectation corrected: a stated size of two -> a frozen size of
+        // three, because the call asks for the money of a size frozen there
+        // and of no other (docs/pages/native-engine.md, "Opening admission").
+        auto first = tx(3, "first");
+        first.intent = no::Sized{no::Side::Long, no::CashValue{1500}, no::SizeTime::AtAcceptance};
         first.trigger = no::Limit{500};
         first.group = no::Member{1, 1, no::GroupEffect::Cancel};
         const auto result = h.submit(first);
@@ -40,20 +45,24 @@ void refused_opening_leaves_the_other_order() {
     CHECK(fills.front().opened_units == 1);
 }
 
+// The order is asked about once, at its fill on the second bar.
+// expectation corrected: asked at the call, on the first bar -> asked at the
+// fill, because a stated size is asked for its money there
+// (docs/pages/native-engine.md, "Opening admission").
 struct MarginHost : Host {
     NativePrecommitVerdict answer = NativePrecommitVerdict::Refuse;
-    mutable std::vector<NativePrecommitPhase> phases;
+    double units = 1, price = 101, notional = 101;
+    mutable int asked = 0;
 
     NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& view) const override {
-        phases.push_back(view.phase);
-        if (view.phase == NativePrecommitPhase::Fill) return NativePrecommitVerdict::Admit;
-        CHECK(view.cursor.point.interval_index == 0);
-        CHECK(view.raw_price == 101 && view.resolved_price == 101);
-        CHECK(view.inspected_opened_units == 1 && view.account.would_open);
+        ++asked;
+        CHECK(view.cursor.point.interval_index == 1);
+        CHECK(view.raw_price == price && view.resolved_price == price);
+        CHECK(view.inspected_opened_units == units && view.account.would_open);
         CHECK(view.inspected_current_ticket == 0 && view.closed_row_pnl.empty());
-        CHECK(view.account.resulting_abs_units == 1 && view.account.resulting_lot_count == 1);
-        CHECK(view.account.resulting_abs_notional == 101);
-        CHECK(view.account.signed_units_after == 1);
+        CHECK(view.account.resulting_abs_units == units && view.account.resulting_lot_count == 1);
+        CHECK(view.account.resulting_abs_notional == notional);
+        CHECK(view.account.signed_units_after == units);
         return answer;
     }
 };
@@ -63,6 +72,8 @@ void begin_stream(Host& host, double funds) {
     setup.initial_capital = funds;
     setup.initial_margin_fraction = 1;
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+    // A call behind the warmup bar then has that bar's rate, not the next one's.
+    setup.account_fx_at_bar_open = true;
     REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
     REQUIRE(host.configure_native_fx_curve(NativeFxCurve{{T, T + 30000}, {1, 0.5}}).status
             == NativeSetupStatus::Applied);
@@ -70,54 +81,67 @@ void begin_stream(Host& host, double funds) {
     REQUIRE(host.stream_begin(&warmup, 1, "1", "1"));
 }
 
+// The rate is 1 where the stop is sent and a half on the bar that reaches it.
 void explicit_stop_shortfall() {
-    Host host;
-    begin_stream(host, 100);
-    const auto result = host.submit({no::Transact{1}, "buy", "", no::Stop{101}});
-    CHECK(result.status == no::SubmitStatus::Rejected);
-    CHECK(result.reason == no::RequestRejectReason::PlacementAdmission);
-    CHECK(!result.handle);
-    CHECK(host.native_working_requests().empty());
-    REQUIRE(host.stream_end(false));
-    completed(host);
+    for (const double units : {1., 2.}) {
+        Host host;
+        begin_stream(host, 100);
+        // expectation corrected: one unit refused at the call -> it stands and
+        // trades, because a stated size is asked at its fill
+        // (docs/pages/native-engine.md, and 1.16.0): 101 / 2 fits 100. Two
+        // units need 2 * 101 / 2 = 101 there and are refused.
+        const auto buy = put(host, {no::Transact{units}, "buy", "", no::Stop{101}});
+        CHECK(host.native_working_request(buy));
+        REQUIRE(host.stream_push_bar({101, 101, 101, 101, 1, T + 60000}));
+        CHECK(!host.native_working_request(buy));
+        REQUIRE(host.stream_end(false));
+        completed(host);
+        CHECK(host.physical_position().signed_units == (units == 1 ? 1 : 0));
+        const auto denied = events<no::MatchRejectedEvent>(host);
+        REQUIRE(denied.size() == (units == 1 ? 0u : 1u));
+        if (!denied.empty()) CHECK(denied.front().reason == no::MatchRejectReason::InitialMargin);
+    }
 }
 
 void host_covers_explicit_stop() {
     MarginHost host;
     host.declare_native_precommit_hook(true);
     host.answer = NativePrecommitVerdict::AdmitWithHostMargin;
+    host.units = 2;
     begin_stream(host, 100);
-    const auto result = host.submit({no::Transact{1}, "buy", "", no::Stop{101}});
-    CHECK(host.phases == std::vector{NativePrecommitPhase::Call});
+    // Two units need 2 * 101 / 2 = 101 at the fill, one more than there is.
+    const auto result = host.submit({no::Transact{2}, "buy", "", no::Stop{101}});
+    CHECK(host.asked == 0);
     REQUIRE(result.status == no::SubmitStatus::Accepted && result.handle);
     CHECK(host.native_working_request(*result.handle));
     REQUIRE(host.stream_push_bar({101, 101, 101, 101, 1, T + 60000}));
+    CHECK(host.asked == 1);
     REQUIRE(host.stream_end(false));
     completed(host);
-    CHECK(host.physical_position().signed_units == 1);
+    CHECK(host.physical_position().signed_units == 2);
 }
 
-void stop_gap_uses_call_funds() {
+void stop_gap_uses_the_fills_rate() {
     Host host;
     begin_stream(host, 101);
     const auto buy = put(host, {no::Transact{1}, "buy", "", no::Stop{101}});
+    // expectation corrected: the replacement was refused at the call, and the
+    // old stop at its fill -> the new stop stands and trades, because a stated
+    // size is asked at its fill, at the rate there (docs/pages/native-engine.md,
+    // and 1.16.0). 102 / 2 = 51 fits 101. At the call's rate 102 would not.
     const auto change = host.replace(buy, {no::Transact{1}, "buy", "", no::Stop{102}});
-    CHECK(change.status == no::ReplaceStatus::ReplaceRejected);
-    CHECK(change.reason == no::RequestRejectReason::PlacementAdmission);
-    CHECK(!change.successor);
-    CHECK(host.native_working_request(buy));
+    REQUIRE(change.status == no::ReplaceStatus::Replaced && change.successor);
     REQUIRE(host.stream_push_bar({102, 102, 102, 102, 1, T + 60000}));
-    CHECK(!host.native_working_request(buy));
+    CHECK(!host.native_working_request(*change.successor));
     REQUIRE(host.stream_end(false));
     completed(host);
-    CHECK(events<no::ExecutionAppliedEvent>(host).empty());
-    const auto denied = events<no::MatchRejectedEvent>(host);
-    REQUIRE(denied.size() == 1);
-    CHECK(denied.front().handle() == buy);
-    CHECK(denied.front().reason == no::MatchRejectReason::InitialMargin);
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 1);
+    CHECK(fills.front().handle() == *change.successor && fills.front().resolved_price == 102);
 }
 
-void deferred_stop_uses_call_funds() {
+void deferred_stop_needs_the_money_of_both() {
     Host host;
     auto setup = spec("deferred stop");
     setup.initial_capital = 204;
@@ -130,7 +154,8 @@ void deferred_stop_uses_call_funds() {
     REQUIRE(host.stream_begin(&warmup, 1, "1", "1"));
     const auto first = put(host, {no::Transact{1}, "first", "", no::Stop{102}});
     // Openings are independent. Defer conversion, not ownership: the stop
-    // books at 102 + 1, so 206 buys two but the call can pay only 204.
+    // books at 102 + 1, so 206 buys two. With the first unit that is
+    // 3 * 103 = 309, and the account has 204.
     const no::Sized buy{no::Side::Long, no::CashValue{206}, no::SizeTime::AtMatch};
     const auto second = put(host, {buy, "second", "", no::Stop{102}});
     REQUIRE(host.stream_push_bar({100, 104, 94, 100, 1, T + 60000}));
@@ -146,18 +171,22 @@ void deferred_stop_uses_call_funds() {
     CHECK(denied.front().reason == no::MatchRejectReason::InitialMargin);
 }
 
-void match_size_uses_call_funds() {
+void match_size_uses_the_fills_funds() {
     Host host;
     begin_stream(host, 100);
-    const no::Sized excess{no::Side::Long, no::CashValue{100}, no::SizeTime::AtMatch};
-    const auto unfunded = put(host, {excess, "excess", ""});
-    // The match rate halves. A budget of 100 converts to two units, but
-    // the call's 100 at rate one can pay for only one.
-    const no::Sized buy{no::Side::Long, no::CashValue{50}, no::SizeTime::AtMatch};
-    const auto funded = put(host, {buy, "buy", ""});
+    const no::Sized all{no::Side::Long, no::CashValue{100}, no::SizeTime::AtMatch};
+    const auto funded = put(host, {all, "all", ""});
+    // The match rate halves. A budget of 100 converts to two units, and
+    // 2 * 100 / 2 = 100 is all there is. Fifty more buy a third unit.
+    const no::Sized more{no::Side::Long, no::CashValue{50}, no::SizeTime::AtMatch};
+    const auto unfunded = put(host, {more, "more", ""});
     REQUIRE(host.stream_push_bar({100, 100, 100, 100, 1, T + 60000}));
     REQUIRE(host.stream_end(false));
     completed(host);
+    // expectation corrected: the first refused and the second filled -> the
+    // first fills and the second is refused, because the money is asked at the
+    // fill's rate and not at the call's (docs/pages/native-engine.md, and
+    // 1.16.0): 3 * 100 / 2 = 150 against 100.
     const auto denied = events<no::MatchRejectedEvent>(host);
     REQUIRE(denied.size() == 1);
     CHECK(denied.front().handle() == unfunded);
@@ -165,26 +194,26 @@ void match_size_uses_call_funds() {
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 1);
     CHECK(fills.front().handle() == funded);
-    // expectation corrected: 2 -> 1, because 50 / (100 * 0.5) = 1.
-    CHECK(fills.front().opened_units == 1);
+    // expectation corrected: 1 -> 2, because 100 / (100 * 0.5) = 2.
+    CHECK(fills.front().opened_units == 2);
 }
 
 void stop_at_the_next_open(bool registered, NativePrecommitVerdict answer, double next_open = 101) {
     MarginHost host;
     host.declare_native_precommit_hook(registered);
     host.answer = answer;
-    const bool admitted = registered && answer == NativePrecommitVerdict::AdmitWithHostMargin;
+    host.price = host.notional = next_open;
+    const bool filled = registered && answer == NativePrecommitVerdict::AdmitWithHostMargin;
     host.calculation = [&](Host& h) {
         if (h.calculations != 1) return;
         auto buy = tx(1);
         buy.trigger = no::Stop{101};
-        const auto result = h.submit(buy);
-        CHECK(host.phases.size() == (registered ? 1u : 0u));
-        if (registered) CHECK(host.phases == std::vector{NativePrecommitPhase::Call});
-        CHECK(result.status == (admitted ? no::SubmitStatus::Accepted : no::SubmitStatus::Rejected));
-        CHECK(result.handle.has_value() == admitted);
-        if (!admitted) CHECK(result.reason == no::RequestRejectReason::PlacementAdmission);
-        CHECK(h.native_working_requests().size() == (admitted ? 1u : 0u));
+        // expectation corrected: refused without a cover, the host asked ->
+        // accepted, the host not asked, because a stated size is asked for its
+        // money at its fill (docs/pages/native-engine.md, and 1.16.0).
+        expect_acceptance(h, buy);
+        CHECK(host.asked == 0);
+        CHECK(h.native_working_requests().size() == 1);
     };
     auto setup = spec("opening at a stop");
     setup.initial_capital = 100;
@@ -192,26 +221,23 @@ void stop_at_the_next_open(bool registered, NativePrecommitVerdict answer, doubl
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     run(host, setup, {100, next_open});
     completed(host);
-    std::vector<NativePrecommitPhase> expected;
-    if (registered) expected.push_back(NativePrecommitPhase::Call);
-    const bool filled = admitted && next_open == 101;
-    // expectation corrected: admitted -> filled, because an unfunded gap cannot settle.
-    if (filled) expected.push_back(NativePrecommitPhase::Fill);
-    CHECK(host.phases == expected);
+    CHECK(host.asked == (registered ? 1 : 0));
+    // expectation corrected: a cover at the call left a gap to 102 unfunded ->
+    // the cover at the fill covers it as well.
     CHECK(events<no::ExecutionAppliedEvent>(host).size() == (filled ? 1u : 0u));
     CHECK(host.physical_position().signed_units == (filled ? 1 : 0));
-    if (admitted && !filled) {
-        const auto denied = events<no::MatchRejectedEvent>(host);
-        REQUIRE(denied.size() == 1);
-        CHECK(denied.front().reason == no::MatchRejectReason::InitialMargin);
-    }
+    const auto denied = events<no::MatchRejectedEvent>(host);
+    REQUIRE(denied.size() == (filled ? 0u : 1u));
+    if (!filled)
+        CHECK(denied.front().reason == (registered ? no::MatchRejectReason::HostPrecommit
+                                                   : no::MatchRejectReason::InitialMargin));
 }
 
 void market_at_the_next_open(bool registered, std::uint32_t answer) {
     struct Orders {
         pf_strategy_t host{};
         std::uint32_t answer{};
-        std::vector<std::uint32_t> phases;
+        int asked = 0;
         int status = -1;
         std::uint32_t reason{};
         int pending = -1;
@@ -237,17 +263,16 @@ void market_at_the_next_open(bool registered, std::uint32_t answer) {
         table.on_precommit = [](void* user, const pf_native_precommit_view_v1* view,
                                 std::uint32_t* verdict) {
             auto& state = *static_cast<Orders*>(user);
-            state.phases.push_back(view->phase);
-            if (view->phase == PF_NATIVE_PRECOMMIT_PHASE_CALL) {
-                CHECK(view->cursor_interval_index == 0 && view->incarnation == 0);
-                CHECK(view->raw_price == 2 && view->resolved_price == 2);
-                CHECK(view->would_open == 1 && view->inspected_opened_units == 1);
-                CHECK(view->resulting_abs_notional == 2 && view->signed_units_after == 1);
-                CHECK(view->inspected_current_ticket == 0 && view->closed_row_count == 0);
-                *verdict = state.answer;
-            } else {
-                *verdict = PF_NATIVE_PRECOMMIT_ADMIT;
-            }
+            ++state.asked;
+            // expectation corrected: asked at the call, before the order has a
+            // number -> asked at the fill on the second bar, because a stated
+            // size is asked for its money there (docs/pages/native-engine.md).
+            CHECK(view->cursor_interval_index == 1 && view->incarnation != 0);
+            CHECK(view->raw_price == 2 && view->resolved_price == 2);
+            CHECK(view->would_open == 1 && view->inspected_opened_units == 1);
+            CHECK(view->resulting_abs_notional == 2 && view->signed_units_after == 1);
+            CHECK(view->inspected_current_ticket == 0 && view->closed_row_count == 0);
+            *verdict = state.answer;
             return int(PF_NATIVE_ANSWER_PROVIDED);
         };
     }
@@ -276,35 +301,33 @@ void market_at_the_next_open(bool registered, std::uint32_t answer) {
     CHECK(strategy_native_position_v1(orders.host, &position, nullptr, nullptr) == PF_NATIVE_OK);
     strategy_native_host_free(orders.host);
     const bool admitted = registered && answer == PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN;
-    std::vector<std::uint32_t> expected;
-    if (registered) expected.push_back(PF_NATIVE_PRECOMMIT_PHASE_CALL);
-    if (admitted) expected.push_back(PF_NATIVE_PRECOMMIT_PHASE_FILL);
-    CHECK(orders.phases == expected);
-    CHECK(orders.status == (admitted ? PF_NATIVE_OK : PF_NATIVE_E_REJECTED));
-    if (!admitted) CHECK(orders.reason == PF_NATIVE_REJECT_PLACEMENT_ADMISSION);
-    CHECK(orders.pending == (admitted ? 1 : 0));
+    CHECK(orders.asked == (registered ? 1 : 0));
+    // expectation corrected: refused at the call without a cover -> accepted,
+    // and without a cover no position comes of it.
+    CHECK(orders.status == PF_NATIVE_OK);
+    CHECK(orders.pending == 1);
     CHECK(position == (admitted ? 1 : 0));
 }
 
 }
 
 int main() {
-    test("an explicit stop between callbacks is refused at the call", explicit_stop_shortfall);
+    test("an explicit stop between callbacks is asked at its fill", explicit_stop_shortfall);
     test("the host can cover an explicit stop between callbacks", host_covers_explicit_stop);
-    test("a stop gap still needs the call's money", stop_gap_uses_call_funds);
-    test("a deferred stop still needs the call's money intrabar", deferred_stop_uses_call_funds);
-    test("a match-sized opening spends the call's money", match_size_uses_call_funds);
+    test("a stop gap needs the money at the rate of the fill", stop_gap_uses_the_fills_rate);
+    test("a deferred stop needs the money of both intrabar", deferred_stop_needs_the_money_of_both);
+    test("a match-sized opening spends the money of the fill", match_size_uses_the_fills_funds);
     test("a refused opening leaves the other order free to fill", refused_opening_leaves_the_other_order);
-    test("the host covers the shortfall at the call", [] {
+    test("the host covers the shortfall at the fill", [] {
         stop_at_the_next_open(true, NativePrecommitVerdict::AdmitWithHostMargin);
         stop_at_the_next_open(true, NativePrecommitVerdict::AdmitWithHostMargin, 102);
         market_at_the_next_open(true, PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN);
     });
-    test("a refusal at the call leaves no order to settle", [] {
+    test("the host's refusal leaves no position", [] {
         stop_at_the_next_open(true, NativePrecommitVerdict::Refuse);
         market_at_the_next_open(true, PF_NATIVE_PRECOMMIT_REFUSE);
     });
-    test("without a hook the shortfall ends the order at the call", [] {
+    test("without a hook the shortfall ends the order at its fill", [] {
         stop_at_the_next_open(false, NativePrecommitVerdict::AdmitWithHostMargin);
         market_at_the_next_open(false, PF_NATIVE_PRECOMMIT_ADMIT_WITH_HOST_MARGIN);
     });

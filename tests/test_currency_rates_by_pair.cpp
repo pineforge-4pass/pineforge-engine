@@ -67,6 +67,7 @@ class Host final : public source::PineStrategyHost {
 public:
     std::function<void(Host&, const Bar&)> on_chart, on_request;
     std::string requested_tf;
+    bool own_symbol = false, lookahead = false;  // of a request that names a timeframe
 
     explicit Host(const char* chart_code) {
         source::PineStrategyConfig config;
@@ -75,6 +76,10 @@ public:
         config.default_qty_value = 10.0;
         configure_pine_strategy(config);
         qty_step_ = 0.0001;
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
+        set_syminfo_mintick(0.01);
+        set_syminfo_pointvalue(1);
         CHECK(strategy_set_syminfo_string(handle(), "currency", chart_code) == 0);
     }
 
@@ -85,8 +90,10 @@ public:
         if (!on_request) return;
         if (requested_tf.empty())
             register_security_eval(0, input_tf_, input_tf_, false, false);
+        else if (own_symbol)
+            register_security_eval(0, requested_tf, input_tf_, lookahead, false);
         else
-            register_security_eval(0, "SYN:ONE", requested_tf, input_tf_, false, false, false);
+            register_security_eval(0, "SYN:ONE", requested_tf, input_tf_, lookahead, false, false);
     }
     void evaluate_security(int, const Bar& bar, bool) override { on_request(*this, bar); }
     void on_source_bar(const Bar& bar) override {
@@ -350,6 +357,91 @@ void a_request_of_a_symbol_in_a_third_currency() {
     CHECK(same(seen, {1600.0}));
     CHECK(warnings(other)
           == warning("convert_to_account", "unsupported_pair", "JPY", "EUR", "EUR", "JPY"));
+}
+
+// ---- a rate that a request's expression asks for ---------------------------------
+
+// A request of bars of two hours in yen, of the chart's symbol or of another one.
+void request_in_yen(Host& host, bool own_symbol) {
+    host.own_symbol = own_symbol;
+    if (own_symbol) host.requested_tf = "120";
+    else request(host, "JPY", 2, 2);
+}
+
+// Every hour has a rate of its own. The rate is the one in effect at the bar's time, and that is
+// the opening of the requested bar, not of the chart bar that shows it: without lookahead this is
+// the last one of the two, and with it nothing comes from the hour behind the first.
+void a_rate_in_a_request_is_that_of_the_requested_bars_opening() {
+    for (const bool own_symbol : {false, true}) {
+        for (const bool lookahead : {false, true}) {
+            declared = "EUR";
+            Host host("JPY");
+            request_in_yen(host, own_symbol);
+            host.lookahead = lookahead;
+            CHECK(hand_in(host, "JPY", "EUR", {{kStart, 0.5}, {kStart + kHour, 0.25},
+                                               {kStart + 2 * kHour, 2.0},
+                                               {kStart + 3 * kHour, 4.0}}) == 0);
+            std::vector<std::int64_t> opens;
+            host.on_request = [&opens](Host& self, const Bar& bar) {
+                opens.push_back(bar.timestamp);
+                const double rate = bar.timestamp == kStart ? 0.5 : 2.0;
+                CHECK(self.request_currency_rate("JPY", "EUR", "EUR", bar.timestamp) == rate);
+                CHECK(self.strategy_convert_identity_or_warn(10.0, Direction::to_account, 0, "EUR",
+                                                             bar.timestamp) == 10.0 * rate);
+            };
+            completes(host, 4);
+            CHECK(!opens.empty() && opens.front() == kStart
+                  && opens.back() == kStart + 2 * kHour);
+            CHECK(warnings(host) == "[]");
+        }
+    }
+}
+
+// A function can make a request while the script runs and ask for the rate beside it. Only the rate
+// in the request's expression goes by the requested bar.
+void a_rate_beside_a_request_made_during_the_run_is_the_charts() {
+    declared = "EUR";
+    Host host("JPY");
+    CHECK(hand_in(host, "JPY", "EUR", {{kStart, 0.5}, {kStart + kHour, 0.25},
+                                       {kStart + 2 * kHour, 2.0}, {kStart + 3 * kHour, 4.0}})
+          == 0);
+    std::optional<source::PineRuntimeSecurityCursor> cursor;
+    std::vector<double> inside, beside;
+    host.on_chart = [&](Host& self, const Bar& bar) {
+        if (!cursor) cursor.emplace(self.make_runtime_security_cursor("120", false, false, false));
+        const auto index = static_cast<std::uint64_t>(self.pine_bar_index());
+        const auto ask_into = [&self](std::vector<double>& rates, const Bar& asked) {
+            rates.push_back(self.request_currency_rate("JPY", "EUR", "EUR", asked.timestamp));
+        };
+        ask_into(beside, bar);
+        cursor->feed({bar, index, index + 1},
+                     [&](const Bar& requested, bool) { ask_into(inside, requested); }, [] {});
+        ask_into(beside, bar);
+    };
+    completes(host, 4);
+    CHECK(same(inside, {0.5, 2.0}));
+    CHECK(same(beside, {0.5, 0.5, 0.25, 0.25, 2.0, 2.0, 4.0, 4.0}));
+}
+
+// The rates begin with the second hour, inside the first requested bar. That bar has none, as its
+// prices have none in a request with a currency, and the run goes on.
+void a_requested_bar_that_opens_before_the_rates_has_none() {
+    for (const bool own_symbol : {false, true}) {
+        declared = "EUR";
+        Host host("JPY");
+        request_in_yen(host, own_symbol);
+        CHECK(hand_in(host, "JPY", "EUR", {{kStart + kHour, 2.0}}) == 0);
+        std::vector<std::int64_t> opens;
+        host.on_request = [&opens](Host& self, const Bar& bar) {
+            opens.push_back(bar.timestamp);
+            const double rate = self.request_currency_rate("JPY", "EUR", "EUR", bar.timestamp);
+            CHECK(bar.timestamp == kStart ? std::isnan(rate) : rate == 2.0);
+        };
+        completes(host, 4);
+        CHECK(!opens.empty() && opens.front() == kStart && opens.back() == kStart + 2 * kHour);
+        CHECK(warnings(host)
+              == warning("currency_rate", "rate_unavailable", "JPY", "EUR", "EUR", "JPY"));
+    }
 }
 
 // ---- a request in a wanted currency --------------------------------------------
@@ -757,6 +849,12 @@ int main() {
         {"a refused pair changes nothing", a_refused_pair_changes_nothing},
         {"the chart converts at its pair", the_chart_converts_at_its_pair},
         {"a request of a symbol in a third currency", a_request_of_a_symbol_in_a_third_currency},
+        {"a rate in a request is that of the requested bar's opening",
+         a_rate_in_a_request_is_that_of_the_requested_bars_opening},
+        {"a rate beside a request made during the run is the chart's",
+         a_rate_beside_a_request_made_during_the_run_is_the_charts},
+        {"a requested bar that opens before the rates has none",
+         a_requested_bar_that_opens_before_the_rates_has_none},
         {"a requested bar takes the rate of its own opening",
          a_requested_bar_takes_the_rate_of_its_own_opening},
         {"true range in a registered request", [] { converted_true_range(false, false); }},

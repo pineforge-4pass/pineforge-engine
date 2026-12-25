@@ -209,6 +209,12 @@ int main() {
     ok &= batch("missing middle", "0900-1600", "15",
                 {at(540, 10), at(570, 20), at(585, 30), at(600, 40)},
                 {missing, missing, 30, 30}, {30});
+    // The 11:00 hour ends inside the joined break. A script reads its close
+    // of 11:15 (60) with the first bar after the break, 12:30, not at 11:15.
+    ok &= batch("hour cut by a joined break", "0900-1130U1230-1500", "15",
+                {at(600, 10), at(615, 20), at(630, 30), at(645, 40), at(660, 50), at(675, 60),
+                 at(750, 70), at(765, 80), at(780, 90)},
+                {missing, missing, missing, 40, 40, 40, 60, 80, 80}, {40, 60, 80});
     ok &= uneven_hour();
     ok &= live();
     return ok ? 0 : 1;

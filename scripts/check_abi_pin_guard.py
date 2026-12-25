@@ -19,10 +19,10 @@ one of those layouts without strictly raising its stamp:
     defined in include/pineforge/pineforge.h (a member added, removed, renamed,
     retyped or reordered, or a definition added or removed).
 (B) PF_STREAM_ENGINE_LAYOUT_VERSION must rise when the change alters a
-    layout-bearing declaration of BacktestEngine, of NativeExecutionConsumer
+    layout-bearing declaration of NativeStrategyHost, of NativeExecutionConsumer
     or of a kernel type either reaches. The types are derived from the tree,
     never listed: the closure starts at the definitions of those two classes
-    (include/pineforge/engine.hpp and src/native_execution_consumer.hpp) and
+    (include/pineforge/native_host.hpp and src/native_execution_consumer.hpp) and
     follows every kernel type named by a base clause, a non-static data member
     or a virtual function of a covered type, every alias on the way, and every
     kernel class derived from a covered one. Kernel files are the C and C++
@@ -106,8 +106,8 @@ from git_main_base import MAIN_TIP_NOTICE
 ROOT = Path(__file__).resolve().parent.parent
 HEADER = 'include/pineforge/pineforge.h'
 RUNTIME = 'src/c_abi.cpp'
-ENGINE_HEADER = 'include/pineforge/engine.hpp'
-ENGINE_CLASS = 'BacktestEngine'
+ENGINE_HEADER = 'include/pineforge/native_host.hpp'
+ENGINE_CLASS = 'NativeStrategyHost'
 CONSUMER_HEADER = 'src/native_execution_consumer.hpp'
 CONSUMER_CLASS = 'NativeExecutionConsumer'
 # The two classes the live runner reads through a stamped module's handle.

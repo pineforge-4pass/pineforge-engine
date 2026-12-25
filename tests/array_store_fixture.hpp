@@ -2,6 +2,7 @@
 // An extending disk file keeps the test's backing out of the resident heap.
 #pragma once
 
+#include "plain_store_row.hpp"
 #include <pineforge/detail/o1_store.hpp>
 #include <pineforge/detail/scratch_backing.hpp>
 
@@ -131,7 +132,7 @@ struct StoreFixture {
         shape.page_bytes = page_bytes;
         shape.resident_pages = pages;
         shape.chunk_bytes = chunk_bytes;
-        store = Store::open(shape, backing);
+        store = Store::open(plain_row::in_row(shape), backing);
     }
 };
 

@@ -287,8 +287,8 @@ bool same_trade(const Trade& a, const Trade& b) {
         && a.commission == b.commission && a.entry_commission == b.entry_commission
         && a.exit_commission == b.exit_commission && a.max_runup == b.max_runup
         && a.max_drawdown == b.max_drawdown
-        && same_sample(a.sampled_max_runup, b.sampled_max_runup)
-        && same_sample(a.sampled_max_drawdown, b.sampled_max_drawdown)
+        && same_sample(a.sampled_max_runup_pct, b.sampled_max_runup_pct)
+        && same_sample(a.sampled_max_drawdown_pct, b.sampled_max_drawdown_pct)
         && a.entry_incarnation == b.entry_incarnation && a.closes_before_entry == b.closes_before_entry
         && a.exit_from_bracket == b.exit_from_bracket && a.open_at_end == b.open_at_end
         && a.close_cause == b.close_cause && a.exit_intent == b.exit_intent;

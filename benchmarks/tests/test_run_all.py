@@ -34,11 +34,17 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_ALL = REPO_ROOT / "benchmarks" / "run_all.sh"
 
 STUB_RUN_STRATEGY = """\
+import os
 import sys
 from pathlib import Path
 slot = Path(sys.argv[1])
 if slot.name.endswith("-fails"):
     sys.exit("RuntimeError: scripted PineForge failure")
+(slot / "told.txt").write_text(" ".join((
+    os.environ.get("PINEFORGE_VERIFY_QTY_STEP", "no step"), str("--old-library" in sys.argv),
+    Path(sys.argv[sys.argv.index("--ohlcv") + 1]).name)))
+if "--inputs-json" in sys.argv:
+    (slot / "told.json").write_text(Path(sys.argv[sys.argv.index("--inputs-json") + 1]).read_text())
 Path(sys.argv[sys.argv.index("--output") + 1]).write_text("fresh\\n")
 """
 STUB_RUN_PYNECORE = """\
@@ -153,6 +159,30 @@ class RunAllFailures(unittest.TestCase):
                              f"{path.read_text().strip() if path.exists() else ''}")
         else:
             self.assertEqual(path.read_text(), content, f"{slot.name}/{csv}")
+
+    def test_a_run_is_told_its_first_bar_and_the_smallest_quantity_only_on_request(self) -> None:
+        bars = {"001-ok": "ETHUSDT_15-from-1743379200000.csv",
+                "069-ok": "ETHUSDT_15-from-1743811200000.csv",
+                "169-ok": "ETHUSDT_15.csv"}
+        slots = [self.slot(name) for name in bars]
+        bare = {"SKIP_PYNE": "1", "PINEFORGE_VERIFY_QTY_STEP": None, "TELL_MARKET": None}
+        self.assertEqual(self.run_all(**bare).returncode, 0)
+        for slot in slots:
+            self.assertEqual((slot / "told.txt").read_text(), "no step True ETHUSDT_15.csv")
+        self.assertEqual(self.run_all(**{**bare, "TELL_MARKET": "1"}).returncode, 0)
+        for slot in slots:
+            self.assertEqual((slot / "told.txt").read_text(), f"0.0001 True {bars[slot.name]}")
+
+    def test_a_slots_own_first_bar_counts_only_on_request_and_a_gone_setting_never(self) -> None:
+        slot, plain = self.slot("023-ok"), self.slot("001-ok")
+        market = {"syminfo_metadata": {"chart_ema_na_warmup": 1}}
+        (slot / "inputs.json").write_text(json.dumps(
+            {"_comment": "of 1.x", "runtime_overrides": market, "ohlcv_start_ms": 1743379200000}, indent=2))
+        rest = {"_comment": "of 1.x", "runtime_overrides": {"syminfo_metadata": {}}}
+        for tell, word in ((None, "tv_ohlcv_start_ms"), ("1", "ohlcv_start_ms")):
+            self.assertEqual(self.run_all(SKIP_PYNE="1", TELL_MARKET=tell).returncode, 0)
+            self.assertEqual(json.loads((slot / "told.json").read_text()), {**rest, word: 1743379200000})
+        self.assertFalse((plain / "told.json").exists())
 
     def test_pineforge_run_error_exits_nonzero(self) -> None:
         ok, bad = self.slot("001-ok"), self.slot("002-fails")
@@ -437,6 +467,26 @@ class RunAllFailures(unittest.TestCase):
                 self.assertEqual((bench / "results" / "speed.md").read_text(), "SPY TABLE\n")
                 self.assertTrue((bench / "_workdir" / "trade_report.called").exists())
                 self.assertTrue((bench / "_workdir" / "indicator_report.called").exists())
+
+    @unittest.skipUnless(shutil.which("c++") and shutil.which("ar"), "needs a C++ compiler")
+    def test_the_indicator_program_is_built_here_with_the_whole_library(self) -> None:
+        """Apple's linker and GNU's each have a flag of their own for taking in a whole library.
+
+        The library's one part is named nowhere, so it is in the program only if the flag was right.
+        """
+        self.slot("001-ok")
+        bench, library = self.root / "benchmarks", self.root / "build" / "lib"
+        library.mkdir(parents=True)
+        (self.root / "include").mkdir()
+        (self.strategies / "_indicators").mkdir()
+        part = library / "part.cpp"
+        part.write_text('#include <cstdlib>\nstatic int told = setenv("PART", "in", 1);\n')
+        subprocess.run(["c++", "-c", str(part), "-o", str(library / "part.o")], check=True)
+        subprocess.run(["ar", "rcs", str(library / "libpineforge.a"), str(library / "part.o")], check=True)
+        (bench / "runners" / "run_pineforge_canonical.cpp").write_text(
+            '#include <cstdlib>\nint main() { return std::getenv("PART") ? 0 : 3; }\n')
+        res = self.run_all(SKIP_PYNE="1", SKIP_INDICATORS="0")
+        self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":

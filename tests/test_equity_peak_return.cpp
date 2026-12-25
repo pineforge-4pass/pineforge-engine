@@ -1,5 +1,5 @@
 #include <pineforge/metrics_stream.hpp>
-#include <pineforge/engine.hpp>
+#include <pineforge/native_host.hpp>
 
 #include <cassert>
 #include <cstdint>
@@ -8,13 +8,13 @@
 namespace {
 using namespace pineforge;
 
-struct Curve final : BacktestEngine {
-    Curve() : BacktestEngine(NativeConsumerBindTag{}) {}
-    void on_bar(const Bar&) override {}
+struct Curve final : NativeStrategyHost {
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
 
     void check() {
         active_equity_report_mode_ = ReportMode::SUMMARY_ONLY;
-        initial_capital_ = max_equity_ = min_equity_ = 100;
+        initial_capital_ = 100;
+        keep_extremes({}, 100, 100);
         std::int64_t time = 0;
         pf_equity_point_t points[6]{};
         int count = 0;

@@ -147,9 +147,6 @@ if [[ "${SKIP_RUN:-0}" != "1" ]]; then
             fi
             run_cmd=("$PY" scripts/run_strategy.py "$strat_dir" --so-name "$so_name")
         fi
-        # This corpus doesn't say where its recorded runs began. A run that enters
-        # before the first recorded trade is made again from the bar before it.
-        run_cmd+=(--disable-trading-before-window)
 
         # A case whose notes set the magnifier's samples gets no finer bars:
         # it is filled on samples of its chart's own bars.
@@ -203,7 +200,7 @@ fi
 if [[ "${SKIP_VERIFY:-0}" != "1" ]]; then
     log "printing corpus parity inspection summary"
     if ! "$PY" scripts/verify_corpus.py --all --quiet; then
-        warn "corpus inspection reported drift above this helper's strict thresholds."
+        warn "corpus inspection reported drift above the limits of scripts/verify_corpus.py."
         warn "This helper is not the canonical parity sweep; see corpus/README.md."
     fi
 fi

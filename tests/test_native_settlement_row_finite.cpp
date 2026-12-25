@@ -381,7 +381,7 @@ void run_row(const Row& row, bool emit_snapshot) {
 
 // Round b: separate fixtures leave every round-a row and assertion intact.
 // One Transact{1}, then a whole-book Flatten: one lot, no survivor, no selected
-// opening set and no lifecycle effects. OneLot::stage admits exactly this
+// opening set and no lifecycle effects. OneLot::read takes exactly this
 // shape; the excursion owner does not disqualify the fused settlement.
 std::vector<Row> one_lot_rows() {
     const double nan = std::numeric_limits<double>::quiet_NaN();

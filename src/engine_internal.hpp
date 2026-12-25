@@ -3,15 +3,12 @@
  * engine_internal.hpp — RUNTIME-PRIVATE header. Lives in src/, not in
  * include/pineforge/, so external consumers cannot reach these symbols.
  *
- * Declares the path-resolution + lower-TF emulation helpers shared
- * between the runtime's translation units after the phase-7 split:
+ * Declares the path-resolution helpers shared between the runtime's
+ * translation units after the phase-7 split:
  *
  *   engine_path_resolve.cpp  - definitions of path::* helpers
- *   engine_lower_tf.cpp      - definitions of lower-TF helpers
  *   native_execution_consumer.cpp - request matching (uses path helpers)
  *   engine_orders.cpp        - execute_market_* (uses path helpers)
- *   engine_security.cpp      - uses lower-TF helpers
- *   engine_run.cpp           - uses lower-TF helpers
  *
  * The pineforge::internal namespace makes the helpers cross-TU visible
  * without exposing them to external consumers (-fvisibility=hidden on
@@ -21,6 +18,8 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/order_action.hpp>
 
+#include "native_feed_period.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -28,6 +27,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -40,18 +40,89 @@ inline bool same_quote(double a, double b) noexcept {
     return a == b || std::memcmp(&a, &b, sizeof a) == 0;
 }
 
+template <typename Word>
+inline Word load_word(const char* p) noexcept {
+    Word word;
+    std::memcpy(&word, p, sizeof word);
+    return word;
+}
+
+// Compares the length and every byte where the texts stand: most of them are so short that a
+// call would take longer. The last word may overlap the previous one.
+inline bool same_text(const std::string& a, const std::string& b) noexcept {
+    const std::size_t n = a.size();
+    if (n != b.size()) return false;
+    const char* x = a.data();
+    const char* y = b.data();
+    if (n >= 8) {
+        for (std::size_t i = 0; i + 8 < n; i += 8) {
+            if (load_word<std::uint64_t>(x + i) != load_word<std::uint64_t>(y + i)) return false;
+        }
+        return load_word<std::uint64_t>(x + n - 8) == load_word<std::uint64_t>(y + n - 8);
+    }
+    if (n >= 4) {
+        return load_word<std::uint32_t>(x) == load_word<std::uint32_t>(y)
+            && load_word<std::uint32_t>(x + n - 4) == load_word<std::uint32_t>(y + n - 4);
+    }
+    // Three bytes or fewer: the first, the middle and the last are all of them.
+    return n == 0 || (x[0] == y[0] && x[n / 2] == y[n / 2] && x[n - 1] == y[n - 1]);
+}
+
 PeriodStamps late_day_opens(const std::string&, const std::string&,
                             const PeriodStamps&, detail::FeedTimes, int, const std::string&);
-
-// An instant in the trading day with which an official bar of a day, a week or a month begins. Its
-// stamp is that day's opening, an evening that counts for it, or midnight of its date, at the
-// exchange or in UTC. `bars` are the run's own from the stamp on.
-int64_t official_bar_day_ms(int64_t stamp, const std::string& tz, const std::string& session,
-                            const Bar* bars, int n, const std::string& directory);
 
 // Trading date of the period boundary used by crosses_boundary (Monday for weeks).
 int64_t session_period_key(int64_t ms, const std::string& tz, const std::string& session,
                            CalendarPeriod period);
+
+// Whether each night trades right behind the last day in front of it, by a file of days with a night apart that stamps
+// them at their openings: the one of a Monday is on Friday's evening then. In front of a day off it trades, too, and
+// counts for the day behind. Not where Monday's is on Sunday's evening, nor where no Monday tells it.
+bool nights_follow_last_days(const Bar* rows, std::size_t count, const std::string& tz);
+
+// A chart bar of several days that came in begins with its first day, the date of its stamp (TradingPeriod::row_date),
+// whatever time that stamp has: midnight of the date, say, in a market that opens on the evening before. For each of
+// `bars` with a row of that day ahead of its stamp, and behind the bar before it, `found` gets the places of the bar
+// and of the first such row. `date_of` gives the date of a row. Bars, rows and dates are in order.
+// In hours with a night apart from the day the one in front of a day off counts for the day behind it. By the hours
+// alone it has the date of the day off, and nobody has to tell the run of that. The rows show it where a bar's date has
+// none ahead of the stamp and the last one there lies in such a night: rows of whole days (`whole_days`) lack that date
+// altogether then, and shorter ones have it by day. `night_of` gives the opening of the night in which a row lies. For
+// whole days it does so only where nights_follow_last_days: elsewhere the bar can carry the date of a day off itself,
+// and the last row ahead of it is a day of the bar in front.
+template <typename DateOf, typename NightOf, typename Found>
+void visit_first_days(const Bar* bars, std::size_t n_bars, const Bar* rows, std::size_t n_rows, bool whole_days,
+                      const std::string& tz, const std::string& session, const DateOf& date_of,
+                      const NightOf& night_of, const Found& found) {
+    const auto before = [](const Bar& row, int64_t ms) { return row.timestamp < ms; };
+    const auto place = [&](const Bar* row) { return static_cast<std::size_t>(row - rows); };
+    const Bar* const end = rows + n_rows;
+    const Bar *from = rows, *front = rows;  // behind the last stamp, and where the bar in front begins
+    for (std::size_t bar = 0; bar < n_bars; ++bar) {
+        const auto stamp = bars[bar].timestamp;
+        const Bar* const until = std::lower_bound(from, end, stamp, before);
+        const auto date = TradingPeriod::row_date(stamp, CalendarPeriod::DAY, tz, session);
+        const Bar* first = std::partition_point(from, until,
+            [&](const Bar& row) { return date_of(place(&row)) < date; });
+        const auto by_night = [&] {
+            const bool its_own = until != end && date_of(place(until)) == date;
+            return whole_days ? !its_own : its_own && !night_of(place(until));
+        };
+        if (first == until && until != from) {
+            const std::optional<int64_t> night = night_of(place(until - 1));
+            const Bar* const opens = night && by_night() ? std::lower_bound(from, until, *night, before) : until;
+            if (!bar || opens != front) first = opens;  // the bar in front keeps a row
+        }
+        if (first != until) found(bar, place(first));
+        from = until;
+        front = first;
+    }
+}
+// Gives each of `bars` that has such rows the opening of their day, where `rows` are shorter than a day. The hours can
+// have the night of a Monday on Friday's evening, and a market can trade it on Sunday's: there it is the first row.
+// False where no bar has any.
+bool open_with_first_days(std::vector<Bar>& bars, const Bar* rows, std::size_t n_rows, const std::string& tz,
+                          const std::string& session);
 
 // Build the chart partition from ordered calendar days, given as open and
 // exclusive close. The caller supplies a nonempty calendar.
@@ -60,11 +131,16 @@ void build_calendar_day_partition(
     const SessionDates& days,
     std::size_t projection_cache_bytes, const std::string& scratch_directory);
 
+// The same for one day alone. Few ask for its date, its week and its month, so these are
+// worked out when something first reads the day while it is the active partition.
+void set_lone_day(NativeDayPartition& out, const std::string& tz, const std::string& session,
+                  const SessionPeriod& day);
+
 // A transaction spends the booked close first. Whole steps already
 // account for the entire order. In continuous units the low part of the
 // sum belongs to the opening after the opposite book has been consumed.
 inline double transaction_opening(order_action::Transact flow, double closed,
-                                  double step) noexcept {
+                                  const order_action::SizeStep& step) noexcept {
     const double units = std::abs(flow.signed_units);
     if (closed == 0.0) return units;
     const double rest = std::max(0.0, order_action::StepBalance::difference(units, closed, step));
@@ -78,34 +154,42 @@ struct QuantityBalance {
 
 // Adjacent step counts can print as the same balance. Absorb a debit
 // only if subtracting it directly also leaves the balance unchanged.
-inline double working_remainder(double before, double amount, double step) noexcept {
+inline double working_remainder(double before, double amount,
+                                const order_action::SizeStep& step) noexcept {
     const double counted = order_action::StepBalance::difference(before, amount, step);
     return counted == before ? before - amount : counted;
+}
+
+// The book counts whole units even without a declared step. A plain
+// difference can end one last place beside the size it trades, or lose a unit.
+inline order_action::SizeStep counted_step(const order_action::SizeStep& declared) noexcept {
+    if (declared != 0.0) return declared;
+    return {order_action::quantity_unit, declared.arithmetic()};
+}
+
+// So it does for two sizes of which one lies between two declared steps.
+inline order_action::SizeStep counted_step(const order_action::SizeStep& declared,
+                                           double first, double second) noexcept {
+    if (order_action::StepBalance::count_pair(first, second, declared)) return declared;
+    return {order_action::quantity_unit, declared.arithmetic()};
 }
 
 // A plan can take at most what earlier plans left. The same
 // capped subtraction applies to a grant, a working order and a group cut.
 inline std::optional<QuantityBalance> balance_after(double before, double requested,
-                                                    double step) noexcept {
+                                                    const order_action::SizeStep& step) noexcept {
     if (!std::isfinite(before) || before < 0.0 || !std::isfinite(requested) || requested < 0.0)
         return std::nullopt;
+    // A size that nothing is taken from stays as it is, to the last bit.
+    if (requested == 0.0 && before > 0.0) return QuantityBalance{0.0, before};
     const double amount = std::min(before, requested);
-    const double left = working_remainder(before, amount, step);
+    const double left = working_remainder(before, amount, counted_step(step, before, amount));
     if (!(left >= 0.0 && left <= before)) return std::nullopt;
+    // Less than one unit left of a cut is no size.
+    if (amount > 0.0 && left < order_action::quantity_unit) return QuantityBalance{amount, 0.0};
     return QuantityBalance{left == before ? 0.0 : amount, left};
 }
 
-// Among flat pending opposite ENTRY stop-only orders, which stop price is touched
-// first on the synthesized OHLC path (exactly one long + one short, both touched).
-// Forward-declared in <pineforge/engine.hpp> with the same underlying type
-// so BacktestEngine method signatures can reference it without including
-// this private header.
-enum class DualEntryStopPathWinner : int {
-    None,
-    LongFirst,
-    ShortFirst,
-    Tie,
-};
 // ── Path-resolution helpers (defined in engine_path_resolve.cpp) ──
 // The open-proximity rule: O -> H -> L -> C when the open is nearer the high
 // (|H-O| < |O-L|), otherwise O -> L -> H -> C, ties low-first. A run that
@@ -118,28 +202,10 @@ enum class DualEntryStopPathWinner : int {
 bool bar_path_uses_high_first(const Bar& bar);
 // Return earliest path position (segment index + [0..1] interpolation) where
 // price level is crossed on OHLC path. Returns false if never crossed.
-bool first_touch_position(const Bar& bar, double level, double* out_pos);
-
-// design-stop-tick-rounding: the path helpers below also come in a form whose
-// LEG ORDER (O->H->L->C vs O->L->H->C) is chosen by the caller. The engine
-// walks the tick-quantized twin of a bar
-// with the RAW bar's order, so a path coordinate produced here — the entry
-// cursor a same-bar bracket resumes from, a sibling / opposing-order
-// tie-break — lives in the same coordinate system as the matcher's own walk
-// (src/native_matching.hpp). The single-bar forms derive the order from
-// the bar they are given (bar_path_uses_high_first) and are unchanged.
+// The caller chooses the leg order (O->H->L->C or O->L->H->C), so a position
+// found here lies on the same walk as the matcher's own (src/native_matching.hpp).
 bool first_touch_position(const Bar& bar, bool high_first, double level,
                           double* out_pos);
-// First path position where a stop ENTRY can fire, accounting for direction:
-// long stops only fire on up-segments (price rising through the stop), short
-// stops only fire on down-segments. The gap-fill shortcut uses non-strict
-// comparisons: when bar.open already sits at or beyond the stop level in the
-// firing direction the order fills at open (path position 0). When the
-// open equals both stop levels, both legs return 0.
-// As recorded on TradingView, the broker emulator breaks this tie
-// in favour of the long leg.
-bool entry_stop_first_touch(const Bar& bar, bool high_first, double stop_level,
-                            bool is_long, double* out_pos);
 // Same 4-waypoint path, but with the leg order chosen by the caller (so a
 // tick-quantized twin of a bar walks the raw bar's leg order).
 void fill_bar_path_points_ordered(const Bar& bar, bool high_first, double path[4]);
@@ -183,33 +249,23 @@ void set_direct_endpoints(bool enabled) noexcept;
 // call by the path it took; disabled, stops counting.
 void count_endpoint_paths(bool enabled) noexcept;
 EndpointPathCounts endpoint_path_counts() noexcept;
-// ── Finer-timeframe sub-bar synthesis (defined in engine_lower_tf.cpp) ──
-// Generic primitives: a fixed intraday timeframe parser, the integer
-// input : requested ratio, and sub-bars sampled evenly along one input
-// bar's path. A source language's own admission rules for such a request
-// live with its evaluator, not here.
-
-
-bool is_fixed_intraday_minute_tf(const std::string& tf);
-
-
-bool supports_lower_tf_emulation(const std::string& input_tf,
-                                        const std::string& requested_tf,
-                                        int* out_ratio,
-                                        int* out_requested_seconds);
-
-
 #ifndef NDEBUG
+// The bars that were split into finer ones (RuntimeChildren).
 extern thread_local std::uint64_t lower_tf_syntheses_for_test;
 #endif
-std::vector<Bar> synthesize_lower_tf_bars(const Bar& input_bar,
-                                                 int ratio,
-                                                 int requested_seconds);
 // Days, weeks and months are cut by the calendar, not by length. A trading day holds two bars of
 // 1440 minutes when its session has two parts, or when a holiday's trading counts for the day
 // after it. So bars in minutes are never the days themselves.
 inline bool joined_by_calendar(const std::string& requested_tf, const std::string& bar_tf) {
     return tf_is_daily_or_higher(requested_tf) && !tf_is_daily_or_higher(bar_tf);
+}
+// Is a requested bar put together from rows of `bar_tf`? Shorter rows are, also where they don't
+// divide it, such as five days and a week. A row of its own timeframe is the requested bar itself.
+inline bool joins_rows(const std::string& requested_tf, const std::string& bar_tf) {
+    const int ratio = tf_ratio(bar_tf, requested_tf), row = tf_to_seconds(bar_tf);
+    // Months have no length that tells whether they are the same.
+    if (ratio == -1) return !same_timeframe(requested_tf, bar_tf);
+    return (row > 0 && row < tf_to_seconds(requested_tf)) || (ratio == 1 && joined_by_calendar(requested_tf, bar_tf));
 }
 // ── Fused settlement (the compact context reads, defined in engine_execution.cpp) ──
 // A settlement call that a book of at most one lot settles in one pass
@@ -219,13 +275,10 @@ inline bool joined_by_calendar(const std::string& requested_tf, const std::strin
 // switch and the counts exist so tests/test_native_fused_settlement.cpp can
 // hold the two computations equal bit for bit and see which one ran. Both are
 // process-wide and a run only reads them; no host reaches either.
-// The fused-capable entries, as the counts index them: the inspection
-// (inspect_with_membership, inspect_native_reversal_v1), the projection
-// (project_with_membership, project_native_reversal_v1), the precommit
-// preview and settlement. Native orders use the allocated stage's inspect,
-// preview and commit paths; direct actions settle through settle_with_membership.
-enum class SettlementEntry : int { Inspect = 0, Project = 1, Preview = 2, Settle = 3 };
-inline constexpr int kSettlementEntries = 4;
+// The fused-capable entries, as the counts index them: the inspection of a
+// candidate, the precommit preview and the settlement of an order.
+enum class SettlementEntry : int { Inspect = 0, Preview = 1, Settle = 2 };
+inline constexpr int kSettlementEntries = 3;
 
 struct SettlementPathCounts {
     std::uint64_t fused[kSettlementEntries] = {};
@@ -240,19 +293,27 @@ SettlementPathCounts settlement_path_counts() noexcept;
 
 // The row's P&L is net of both fees. Only its entry share belongs in the
 // cost, and that share is already in account currency, even for a split lot.
-inline double closed_trade_return_percent(const Trade& row, double point_value,
-                                          double fx, double missing = 0.0) noexcept {
+template<class Row>
+double closed_trade_return_percent(const Row& row, double point_value,
+                                   double fx, double missing = 0.0) noexcept {
     const double entry_value = row.entry_price * row.qty * point_value * fx;
     return return_percent(row.pnl, entry_value + row.entry_commission, missing);
 }
 
 // READ-running-1215: a closed row shows the account's result at its
-// close. Add its profit to the signed sum, then deduct the entry fees
+// close. Add its profit to the list, then deduct the entry fees
 // still held, including the share left after a partial close.
-template<class Fold>
-void set_close_total(Trade& row, Fold& prefix, double outstanding) {
+template<class Row, class Fold>
+void set_close_total(Row& row, Fold& prefix, double outstanding, bool in_losses) {
     prefix.add(row.pnl, row.pnl_pct);
-    row.cumulative_pnl = prefix.pnl_sum - outstanding;
+    row.cumulative_pnl = close_total(prefix, outstanding, in_losses);
+}
+
+// Default only the closed row's text. A fill that also opens a lot
+// supplies that lot's original comment separately.
+inline std::string_view closed_row_comment(bool by_script, const std::string& comment,
+                                           std::string_view exit_id) {
+    return by_script && is_na(comment) ? exit_id : std::string_view(comment);
 }
 
 // Only the detached report row gets the caller's display text.
@@ -322,7 +383,9 @@ void compute_report_metrics(pf_metrics_t& result,
                             const metrics::EquityExtremes* path = nullptr,
                             std::size_t trade_window = 0,
                             const double* closing_equity = nullptr,
-                            const metrics::FirstFill* fill = nullptr);
+                            const metrics::FirstFill* fill = nullptr,
+                            bool count_open_rows = true,
+                            order_action::Arithmetic how = order_action::Arithmetic::Plain);
 
 // Several weeks or months as one period: its first and its last trading date
 // (days since 1970-01-01).
@@ -386,15 +449,36 @@ inline bool counts_agree(const std::string& timeframe) {
 // holidays touch them (session_time.cpp).
 bool writes_own_hours(const std::string& session, const std::string& tz);
 
+// A call that names a timezone and no hours reads the symbol's usual hours in that zone, as if it had written them.
+// Gives the text that it would have written, and nothing for any other call. A symbol's text can leave its Monday to
+// Friday unsaid, but hours in a call count every day, so here these days are named. None for hours with a night apart
+// in front of the day either: there such a call stays on the symbol's clock.
+std::optional<std::string> hours_beside_zone(const std::string& session, const std::string& tz,
+                                             const std::string& symbol_hours);
+
+// Whether the symbol's hours behind the word "regular" hold an instant, as time() tells a
+// script: not on a day off, nor behind an early close. Every instant from it on that lies
+// before `until` has the same answer. Where that isn't known, `until` is the instant itself.
+struct HeldHours {
+    bool held;
+    int64_t until;
+};
+HeldHours regular_hours_at(int64_t ms, const std::string& tz, const std::string& session);
+
 // The native instrument vocabulary distinguishes continuous quotes from
 // listed sessions. Compare it as ASCII without copying the run's string.
 inline bool trades_in_listed_sessions(std::string_view kind) noexcept {
+    // Every row of a request asks. A letter and its capital differ in one bit.
     const auto matches = [kind](std::string_view name) {
-        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(), [](char c, char lower) {
-            return (c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c) == lower;
-        });
+        return std::equal(kind.begin(), kind.end(), name.begin(), name.end(),
+                          [](char c, char lower) { return (c | 0x20) == lower; });
     };
-    return !matches("forex") && !matches("cfd") && !matches("crypto");
+    switch (kind.size()) {
+    case 3: return !matches("cfd");
+    case 5: return !matches("forex");
+    case 6: return !matches("crypto");
+    default: return true;
+    }
 }
 
 }  // namespace internal

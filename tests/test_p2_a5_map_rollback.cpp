@@ -1,4 +1,5 @@
 #include "p2_a5strmap_fixture.hpp"
+#include "plain_store_row.hpp"
 #include <pineforge/map.hpp>
 #include <optional>
 #include <utility>
@@ -93,7 +94,8 @@ public:
         a5_fixture::require(callbacks_ > 12 && trade_count() > 0,
                             "fixture did not execute fill recalculations");
         exact(map_); exact(alias_);
-        a5_fixture::require(capture_peak_ <= a5_fixture::operation_ceiling,
+        // In plain memory the checkpoint's copy of the entries lies on the heap.
+        a5_fixture::require(plain_row::on || capture_peak_ <= a5_fixture::operation_ceiling,
                             "calc-on-fill checkpoint copies payload-sized resident state");
     }
     void hash_host_extension(BrokerStateHashSink& sink) const override {
@@ -125,7 +127,8 @@ private:
 };
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         const auto input = a5_fixture::bars(12);
         RollbackHost host;

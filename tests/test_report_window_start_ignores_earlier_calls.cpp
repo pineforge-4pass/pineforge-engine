@@ -35,7 +35,7 @@ struct Script final : source::PineStrategyHost {
 
 int main() {
     using namespace pineforge;
-    // Source: derived: rules :251, the two earlier calls must precede 00:00 UTC.
+    // docs/order-machine.md, rule 25 (recorded on TradingView): the two earlier calls must precede 00:00 UTC.
     constexpr std::array<Bar, 5> bars{{
         {19, 20, 18, 19, 1, 1704067080000LL},
         {23, 24, 22, 23, 1, 1704067140000LL},

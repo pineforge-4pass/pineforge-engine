@@ -3193,6 +3193,11 @@ void run_webhook_native_config(const std::string& runner, const std::string& lib
         make_transport_native_5m_spec("webhook-routed-native-config", "replay-wh-routed-5m"));
 }
 
+// How long one step of a running service may take before the test gives up on
+// it. It is an upper bound, not a pause: a build with sanitizers on a slow
+// machine that is full of other tests needs more than 15 seconds for a step.
+constexpr int kServiceWaitMs = 180000;
+
 template <class Pred>
 void wait_for_condition(Pred&& pred, int timeout_ms, const std::string& label,
                         const replay_test::InteractiveRunner* runner = nullptr) {
@@ -3280,7 +3285,7 @@ void verify_service_lifecycle_case(const std::string& runner_bin, const std::str
             const auto doc = parse_json(read_file(status_path));
             return doc.at("state").text() == "running" && doc.at("ready").value == "true";
         },
-        15000, spec.name + " wait running", &proc);
+        kServiceWaitMs, spec.name + " wait running", &proc);
 
     // Feed first half of bars and wait for durable commits + 2 failed delivery_log completions.
     proc.write_stdin(join_lines(lines, cut));
@@ -3293,7 +3298,7 @@ void verify_service_lifecycle_case(const std::string& runner_bin, const std::str
                        "SELECT COUNT(*) FROM delivery_log WHERE phase='completed' AND success=0") ==
                        2;
         },
-        15000, spec.name + " wait first half committed and failed deliveries logged", &proc);
+        kServiceWaitMs, spec.name + " wait first half committed and failed deliveries logged", &proc);
 
     // Live liveness + readiness probe must succeed while running.
     const auto probe_live = run_process(
@@ -3314,7 +3319,7 @@ void verify_service_lifecycle_case(const std::string& runner_bin, const std::str
     require(rd_req.at("queued").value == "true", spec.name + " control-dir request not queued");
     const std::string request_id = rd_req.at("request_id").text();
     const fs::path ack_path = control_dir / (request_id + ".ack.json");
-    wait_for_condition([&] { return fs::exists(ack_path); }, 15000,
+    wait_for_condition([&] { return fs::exists(ack_path); }, kServiceWaitMs,
                        spec.name + " wait control-dir ack", &proc);
     const auto ack = parse_json(read_file(ack_path));
     require(ack.at("accepted").value == "true" &&
@@ -3326,7 +3331,7 @@ void verify_service_lifecycle_case(const std::string& runner_bin, const std::str
         "SELECT COUNT(*) FROM delivery_log WHERE phase='completed' AND success=1 AND request_id='" +
         request_id + "'";
     wait_for_condition([&] { return query_sqlite_u64(ledger_path, req_sql.c_str()) == 2; },
-                       15000, spec.name + " wait live redelivery completion", &proc);
+                       kServiceWaitMs, spec.name + " wait live redelivery completion", &proc);
 
     // Feed remaining bars and close stdin for clean service stop.
     std::ostringstream tail;
@@ -5576,7 +5581,7 @@ void verify_service_lifecycle_order_events_case(const std::string& runner_bin,
             const auto doc = parse_json(read_file(status_path));
             return doc.at("state").text() == "running" && doc.at("ready").value == "true";
         },
-        15000, spec.name + " wait running", &proc);
+        kServiceWaitMs, spec.name + " wait running", &proc);
 
     proc.write_stdin(join_lines(lines, cut));
     wait_for_condition(
@@ -5588,7 +5593,7 @@ void verify_service_lifecycle_order_events_case(const std::string& runner_bin,
                        "SELECT COUNT(*) FROM delivery_log WHERE phase='completed' AND success=0") ==
                        2;
         },
-        15000, spec.name + " wait first half committed and failed deliveries logged", &proc);
+        kServiceWaitMs, spec.name + " wait first half committed and failed deliveries logged", &proc);
 
     const auto probe_live = run_process(
         {runner_bin, "probe", "--status-file", status_path.string(), "--max-age", "10", "--ready"},
@@ -5606,13 +5611,13 @@ void verify_service_lifecycle_order_events_case(const std::string& runner_bin,
             spec.name + " live control-dir redeliver failed: " + live_rd.stderr_text);
     const std::string request_id = parse_json(live_rd.stdout_text).at("request_id").text();
     const fs::path ack_path = control_dir / (request_id + ".ack.json");
-    wait_for_condition([&] { return fs::exists(ack_path); }, 15000,
+    wait_for_condition([&] { return fs::exists(ack_path); }, kServiceWaitMs,
                        spec.name + " wait control-dir ack", &proc);
     const std::string req_sql =
         "SELECT COUNT(*) FROM delivery_log WHERE phase='completed' AND success=1 AND request_id='" +
         request_id + "'";
     wait_for_condition([&] { return query_sqlite_u64(ledger_path, req_sql.c_str()) == 2; },
-                       15000, spec.name + " wait live redelivery completion", &proc);
+                       kServiceWaitMs, spec.name + " wait live redelivery completion", &proc);
 
     std::ostringstream tail;
     for (std::size_t i = cut; i < lines.size(); ++i) tail << lines[i] << '\n';

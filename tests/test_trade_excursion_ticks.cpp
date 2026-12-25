@@ -280,13 +280,15 @@ int prints(int side) {
                     {{10, p(1), {1, 0}}});
     failed += !held("several bars", 11.25, 9, 11.25, 9);
 
-    // derived from the declared-tick rule: both half ticks round up.
+    // expectation corrected: 11.25 and 9 -> 11.125 and 8.875, because a program's
+    // account sees both turns as they are, under every price grid
+    // (docs/pages/native-engine.md, "Price grid"), as in version 1.16.0.
     const auto raw = NativePriceGrid::None;
     const auto corners = through(bar(2, 10, 11.125, 8.875, 10));
-    failed += !native("declared corners", side, raw, corners, {{10, 10, from_prices(11.25, 9)}});
+    failed += !native("raw corners", side, raw, corners, {{10, 10, from_prices(11.125, 8.875)}});
     failed += !native("raw open", side, raw, through(gap), {{10, p(-1), {2, 1}}}, true);
     failed += !native("native grid", side, NativePriceGrid::QuantizeFillsAndTriggers, corners,
-                      {{10, 10, from_prices(11.25, 9)}});
+                      {{10, 10, from_prices(11.125, 8.875)}});
     return failed;
 }
 
@@ -343,11 +345,15 @@ int fills(int side) {
                          {entry, 500 + side * (4 - cost), {4 - 2 * cost, loss}}});
     }
 
-    // derived from the declared-tick rule: the opening moves one point
-    // against the position, then the sale or purchase costs two more ticks.
+    // Without a price grid nothing goes on a tick: "Every booked price is the raw modeled
+    // one plus the slippage" (docs/pages/native-engine.md, "Price grid"). The opening moves
+    // 1.0625 against the position, and the sale or purchase there costs two ticks more. The
+    // unit that is left sees that fill as well.
+    // expectation corrected: closed 1.5 away with a loss of 2 -> 1.5625 and 2.0625, because
+    // of that sentence.
     failed += !native("declared reduction", side, NativePriceGrid::None,
                       {flat(0, 10), flat(1, 10), flat(2, p(-1.0625)), flat(3, p(2))},
-                      {{p(0.5), p(-1.5), {0, 2}}, {p(0.5), p(1.5), {1, 2}}},
+                      {{p(0.5), p(-1.5625), {0, 2.0625}}, {p(0.5), p(1.5), {1, 2.0625}}},
                       false, 2);
     return failed;
 }

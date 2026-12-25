@@ -4,8 +4,8 @@
 The frozen v18 pairs use complete headers. The previous release check needs
 only a member declaration. A caller binary is never executed: a successful
 link proves an accepted pair and a failed link must name the other epoch's
-``BacktestEngine::broker_state_hash`` symbol.  This keeps the test tied to the
-real archives instead of a manifest that merely describes an intended pair.
+``broker_state_hash`` symbol.  This keeps the test tied to the real archives
+instead of a manifest that merely describes an intended pair.
 """
 from __future__ import annotations
 
@@ -36,6 +36,16 @@ PREVIOUS_RELEASE_EPOCH = "engine_script_run_v21"
 # The receipt-gated pairs still use the frozen v18 provider in both directions.
 ACTIVE_FROZEN_ROLE = "v18-frozen"
 
+
+def owner_of(epoch: str) -> str:
+    """The class that answers broker_state_hash: the host now, one engine class in earlier epochs."""
+    return "NativeStrategyHost" if epoch == CURRENT_EPOCH else "BacktestEngine"
+
+
+def witness_of(epoch: str) -> str:
+    return epoch + "::" + owner_of(epoch) + "::broker_state_hash"
+
+
 # Settlement hooks required of CURRENT_EPOCH, independent of the virtuals
 # stored when the frozen providers were built.
 CURRENT_HOST_HOOKS = {
@@ -46,7 +56,7 @@ CURRENT_HOST_HOOKS = {
     "on_native_timeframe_bar": "void",
     "on_native_recalculate": "void",
     "on_native_sub_bar": "void",
-    "on_margin_call": "void",
+    "on_native_margin_call": "void",
     "resolve_anchored_level": "std::optional<double>",
 }
 
@@ -140,7 +150,7 @@ def load_frozen_provider(role: str, receipt_path: Path, destination: Path) -> Fr
     include = destination / "include"
     if epoch_from_headers(include) != epoch:
         raise PairingError("authenticated frozen header closure is not " + epoch)
-    if epoch + "::BacktestEngine::broker_state_hash" not in _archive_symbols(archive):
+    if witness_of(epoch) not in _archive_symbols(archive):
         raise PairingError(label + " archive does not export its broker-state ABI witness")
     return FrozenProvider(archive=archive, headers_tar=headers_tar,
                           receipt=receipt_path, data=data)
@@ -190,13 +200,13 @@ def _epoch_caller(epoch: str) -> str:
     # Including engine.hpp would select the live epoch for both callers.
     return f'''#include <stdint.h>
 namespace pineforge {{ inline namespace {epoch} {{
-class BacktestEngine {{
+class {owner_of(epoch)} {{
 public:
     uint64_t broker_state_hash() const;
 }};
 }} }}
 int main() {{
-    pineforge::BacktestEngine engine;
+    pineforge::{owner_of(epoch)} engine;
     return static_cast<int>(engine.broker_state_hash());
 }}
 '''
@@ -264,7 +274,7 @@ def _link(compiler: str, flags: Iterable[str], name: str, object_file: Path, arc
     elif expected == "reject":
         if result.returncode == 0:
             raise PairingError(name + " unexpectedly linked a stale ABI pair")
-        needle = caller_epoch + "::BacktestEngine::broker_state_hash"
+        needle = witness_of(caller_epoch)
         if needle not in diagnostic:
             raise PairingError(name + " rejected for the wrong reason; missing " + needle + ":\n"
                                + diagnostic)
@@ -302,7 +312,7 @@ def execute_frozen_pair(*, compiler: str, extra_flags: Iterable[str], current_li
         raise PairingError("current ABI library is missing: " + str(current_library))
     if epoch_from_headers(current_include) != CURRENT_EPOCH:
         raise PairingError("current headers are not " + CURRENT_EPOCH)
-    if CURRENT_EPOCH + "::BacktestEngine::broker_state_hash" not in _archive_symbols(current_library):
+    if witness_of(CURRENT_EPOCH) not in _archive_symbols(current_library):
         raise PairingError("current " + current_tag
                            + " archive does not export its broker-state ABI witness")
     flags = list(extra_flags)

@@ -16,11 +16,11 @@ What the rows hold apart:
   window opens on, not the loaded feed's first bar, not ``ohlcv_start_ms``;
 * the loaded feed is left as it is: bars loaded before the origin stay loaded,
   and a feed that starts after the origin is not padded;
-* unless the probe sets its own security value, the driver omits
-  ``security_range_start_ms`` when the chart starts on the declared
-  origin and runs alone (even if magnified) or with request feeds.
-  The first request bar does not affect the choice; the requested series of
-  other declared runs begin with the first loaded bar;
+* unless the probe sets its own security value, the requested series begin
+  with the chart's first loaded bar, whatever feeds them, even if a magnified
+  run reads finer bars that begin later. The driver omits
+  ``security_range_start_ms`` when the chart starts on the declared origin,
+  and gives the time of that bar when it starts elsewhere;
 * a probe's own ``security_range_start_ms`` or ``series_origin_ms`` wins.
 
 Public synthetic feeds, tapes and metrics only; the engine is stubbed out, so
@@ -48,9 +48,11 @@ DAY = 96 * MIN15
 ORIGIN_KEY = "series_origin_ms"
 RATE_KEY = "account_currency_fx"
 # expectation corrected: security_range_start_na_warmup -> security_range_start_ms,
-# and 0 after the origin -> the first loaded bar (None in the plan), because the
-# older key is no longer a setting. docs/pages/public-contract.md, "Data for Pine
+# and 0 after the origin -> the time of the first loaded bar, because the older
+# key is no longer a setting. docs/pages/public-contract.md, "Data for Pine
 # requests": the start defaults to the origin, then to the first loaded chart bar.
+# expectation corrected: None -> that time or, on the origin, absent, because the
+# plan names the chart's bar itself, whatever file the run reads.
 SECURITY_KEY = "security_range_start_ms"
 
 
@@ -221,7 +223,7 @@ class DeclaredOriginTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         metadata = _metadata(calls[0])
         # The reference's bar is declared as it is, earlier than the feed.
-        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, None)])
+        self.assertEqual(list(metadata.items())[:2], [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, first)])
         self.assertLess(metadata.get(ORIGIN_KEY, first), first)
         # The run starts on the first loaded bar after TV's first computed bar (_tv_run_start).
         self.assertEqual(calls[0]["trade_start_time_ms"], first)
@@ -400,22 +402,18 @@ class SeriesOriginPlanTests(unittest.TestCase):
 
     SOURCE = "metrics.json rangeProvenance.returnedRange.from"
 
-    def _plan(self, metadata, tv_first_bar, feed_ts, **kwargs):
+    def _plan(self, metadata, tv_first_bar, feed_ts):
         plan = getattr(run_strategy, "_series_origin_plan", None)
         self.assertIsNotNone(plan, "run_strategy._series_origin_plan is missing")
-        if not kwargs:
-            return plan(metadata, tv_first_bar, feed_ts)
-        try:
-            return plan(metadata, tv_first_bar, feed_ts, **kwargs)
-        except TypeError as err:
-            self.fail(f"run_strategy._series_origin_plan refused {kwargs}: {err}")
+        return plan(metadata, tv_first_bar, feed_ts)
 
     def test_the_declared_order(self) -> None:
         probe = {"qty_step": 0.5, RATE_KEY: 1.25, "mincontract": 0.25}
         before = dict(probe)
-        plan = self._plan(probe, (ORIGIN, self.SOURCE), _feed(ORIGIN))
+        first = ORIGIN - MIN15
+        plan = self._plan(probe, (ORIGIN, self.SOURCE), _feed(first))
         self.assertEqual(list(plan.metadata.items()), [
-            (ORIGIN_KEY, ORIGIN), (SECURITY_KEY, None),
+            (ORIGIN_KEY, ORIGIN), (SECURITY_KEY, first),
             ("qty_step", 0.5), (RATE_KEY, 1.25), ("mincontract", 0.25)])
         self.assertTrue(plan.declared)
         # The probe's own mapping is not written to.
@@ -423,7 +421,7 @@ class SeriesOriginPlanTests(unittest.TestCase):
 
     def test_no_metadata_at_all(self) -> None:
         plan = self._plan(None, (ORIGIN, self.SOURCE), _feed(ORIGIN))
-        self.assertEqual(list(plan.metadata.items()), [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, None)])
+        self.assertEqual(list(plan.metadata.items()), [(ORIGIN_KEY, ORIGIN)])
         self.assertTrue(plan.declared)
 
     def test_nothing_recorded_changes_nothing(self) -> None:
@@ -450,7 +448,7 @@ class SeriesOriginPlanTests(unittest.TestCase):
     def test_d2_chart_only_feed_at_origin_omits_security_override(self) -> None:
         probe = {"qty_step": 0.5, RATE_KEY: 1.25, "mincontract": 0.25}
         before = dict(probe)
-        plan = self._plan(probe, (ORIGIN, self.SOURCE), _feed(ORIGIN), chart_only=True)
+        plan = self._plan(probe, (ORIGIN, self.SOURCE), _feed(ORIGIN))
         self.assertEqual(list(plan.metadata.items()), [
             (ORIGIN_KEY, ORIGIN),
             ("qty_step", 0.5), (RATE_KEY, 1.25), ("mincontract", 0.25)])
@@ -494,7 +492,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertEqual(len(_FakeStrategy.calls), 1)
             metadata = _metadata(_FakeStrategy.calls[0])
             self.assertEqual(list(metadata.items())[:2],
-                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, None)])
+                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, ORIGIN - 20 * MIN15)])
             self.assertIn(f"starts with the first loaded bar ({SECURITY_KEY})", _origin_line(printed))
 
     # expectation corrected: 0 -> absent: an auxiliary request feed now uses the declared origin.
@@ -628,7 +626,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             with self.subTest(first=first):
                 metadata, _ = self._native_plan({"D": [ORIGIN]}, chart_start=first)
                 self.assertEqual(list(metadata.items())[:2],
-                                 [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, None)])
+                                 [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, first)])
 
     # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_intraday_native_and_auxiliary_feeds_keep_zero(self) -> None:
@@ -773,9 +771,9 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertEqual(len(_FakeStrategy.calls), 1)
             self.assertIsNotNone(_FakeStrategy.calls[0].get("probe_requests"))
             metadata = _metadata(_FakeStrategy.calls[0])
-            self.assertEqual(list(metadata.items())[:2],
-                             [(ORIGIN_KEY, ORIGIN), (SECURITY_KEY, None)])
-            self.assertIn(f"starts with the first loaded bar ({SECURITY_KEY})", _origin_line(printed))
+            self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
+            self.assertNotIn(SECURITY_KEY, metadata)
+            self.assertIn("from the declared origin", _origin_line(printed))
 
     # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_control_daily_declared_magnifier(self) -> None:
@@ -834,18 +832,43 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
             self.assertNotIn(SECURITY_KEY, metadata)
             self.assertIn("from the declared origin", _origin_line(printed))
 
+    def test_finer_bars_that_begin_later_do_not_date_the_requests(self) -> None:
+        # The minutes begin on the day after the chart's first bar. The requests keep
+        # that bar's date, also where they have only bars of their own.
+        requests = {"feeds": [], "recorded": [
+            {"key": "daily", "rows": 1, "open_ms": [ORIGIN], "values": [10.0]}]}
+        for first, given in ((ORIGIN, {}), (ORIGIN - DAY, {SECURITY_KEY: ORIGIN - DAY})):
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                feed, out = _probe(d, _feed(first))
+                finer = self._write_csv(d / "finer.csv", [first + DAY])
+                with mock.patch.object(run_strategy, "load_probe_requests", return_value=requests), \
+                        mock.patch.object(_FakeStrategy, "declares_bar_magnifier", True), \
+                        mock.patch.dict(run_strategy.os.environ, {
+                            run_strategy.MAGNIFIER_FEED_ENV: str(finer),
+                        }, clear=True):
+                    _run_main(d, feed, out)
+                self.assertEqual(len(_FakeStrategy.calls), 1)
+                call = _FakeStrategy.calls[0]
+                self.assertEqual(call["bars_csv"], finer.resolve())
+                self.assertIs(call["probe_requests"], requests)
+                self.assertFalse(call.get("native_security_feeds"))
+                starts = {key: value for key, value in _metadata(call).items()
+                          if key in (ORIGIN_KEY, SECURITY_KEY)}
+                self.assertEqual(starts, {ORIGIN_KEY: ORIGIN, **given})
+
     # Harness guard, no TradingView side: the runner's origin metadata and its log line.
     def test_request_warmup_by_chart_timeframe(self) -> None:
         steps = {"5": 5 * 60_000, "15": MIN15, "60": 4 * MIN15,
                  "D": DAY, "1D": DAY, "W": 7 * DAY}
         cases = (
-            ("15", "5", (), True),
-            ("15", None, ("60", "W"), True),
-            ("1D", "5", (), True),
-            ("D", None, ("60", "W"), True),
-            ("15", "1D", (), True),
+            ("15", "5", ()),
+            ("15", None, ("60", "W")),
+            ("1D", "5", ()),
+            ("D", None, ("60", "W")),
+            ("15", "1D", ()),
         )
-        for chart_tf, aux_tf, native_tfs, derived in cases:
+        for chart_tf, aux_tf, native_tfs in cases:
             with self.subTest(chart=chart_tf, auxiliary=aux_tf, native=native_tfs), \
                     tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
@@ -874,10 +897,7 @@ class ChartOnlySecurityWarmupTests(unittest.TestCase):
                 self.assertIsNone(call.get("probe_requests"))
                 metadata = _metadata(call)
                 self.assertEqual(metadata.get(ORIGIN_KEY), ORIGIN)
-                if derived:
-                    self.assertNotIn(SECURITY_KEY, metadata)
-                else:
-                    self.assertIsNone(metadata[SECURITY_KEY])
+                self.assertNotIn(SECURITY_KEY, metadata)
 
 
 if __name__ == "__main__":

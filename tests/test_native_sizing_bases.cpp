@@ -68,7 +68,10 @@ double hand_floor(double units, double step) {
     double n = std::floor(units / step);
     while ((n + 1.0) * step <= units) n += 1.0;
     while (n >= 1.0 && n * step > units) n -= 1.0;
-    return n >= 1.0 ? n * step : 0.0;
+    // expectation corrected: n * 1e-8 -> n / 1e8, because a size "reads as the
+    // `double` next to its decimal" (docs/pages/native-engine.md, "How the
+    // account reckons").
+    return step == 1e-8 ? n / 1e8 : n * step;
 }
 
 double hand_units(double cash, double price, double point_value, double fx) {
@@ -222,8 +225,7 @@ void the_percent_fee_reserve_is_spelled_in_percent() {
     CHECK(notional + fee <= 0.5 * 10000.0);
     CHECK(notional + fee + 100.0 > 0.5 * 10000.0);
 
-    // rules :206-207. A per-unit fee raises the divisor to 100.1;
-    // a per-order fee leaves 4999.9 to spend. Both buy 49 whole units.
+    // Every other fee kind stays an exact no-op.
     for (const NativeFeeKind kind : {NativeFeeKind::CashPerUnit,
                                      NativeFeeKind::CashPerExecution}) {
         auto other = spec("l3-fee-other");
@@ -236,8 +238,9 @@ void the_percent_fee_reserve_is_spelled_in_percent() {
             sized_open(no::EquityFraction{0.5}, no::Side::Long, no::SizeTime::AtMatch,
                        /*reserve_fee=*/true),
             {100.0});
-        // expectation corrected: 50 -> 49, because both cash fees are reserved on equity sizing.
-        CHECK(bits(row.opened_units) == bits(49.0));
+        // expectation corrected: 49 -> 50, because only a percent fee is kept back
+        // (docs/pages/native-engine.md, "Sizing without a host override", and 1.16.0).
+        CHECK(bits(row.opened_units) == bits(50.0));
     }
 }
 
@@ -265,15 +268,14 @@ void the_grid_floor_never_lands_above_the_quotient() {
     CHECK(no::quantity_on_grid(applied.opened_units, 1.0));
     CHECK(host.lots().size() == 1);
 
-    // "r(money) divided by price × point value, then cut down to whole steps by its decimal digits: a quotient that lies on a step is a whole one."
-    // Admission to the grid does not give the quotient another step.
+    // A quotient that misses three units by its last bit alone is three units.
     const double near_three = std::nextafter(3.0, 0.0);
     CHECK(no::quantity_on_grid(near_three, 1.0));
     TermsHost below;
     const auto cut = open_once(
         below, setup,
         sized_open(no::CashValue{near_three * 100.0}), {100.0});
-    scenario = "round cash before counting steps";
+    scenario = "a last bit costs no step";
     CHECK(cut.opened_units == 3.0);
 
     // A quotient at or above one step is never refused for being off the grid.
@@ -417,11 +419,13 @@ void uncountable_size_at_first_quote() {
     host.calculation = [&](Host& h) {
         if (reached) return;
         reached = true;
-        const auto early = h.submit(sized_open(no::CashValue{1e13}, no::Side::Long,
+        // expectation corrected: 1e11 -> 1e20 units are too many, and 5e10 -> 5e18 for a turn,
+        // because the unit of the book grows up to a whole one. It counts less than 2^63 of those.
+        const auto early = h.submit(sized_open(no::CashValue{1e22}, no::Side::Long,
                                                no::SizeTime::AtAcceptance));
         CHECK(early.status == no::SubmitStatus::Rejected && !early.handle);
         CHECK(early.reason == no::RequestRejectReason::InvalidQuantity);
-        const auto late = put(h, sized_open(no::EquityFraction{1.0}));
+        const auto late = put(h, sized_open(no::CashValue{1e22}));
         const auto preview = h.inspect_current_execution(command(late));
         CHECK(preview.terms_rejection == no::MatchRejectReason::UnrepresentableQuantity);
         const auto outcome = h.execute_current(command(late));
@@ -429,11 +433,11 @@ void uncountable_size_at_first_quote() {
         REQUIRE(refused);
         CHECK(refused->reason == no::MatchRejectReason::UnrepresentableQuantity);
         CHECK(h.physical_position().signed_units == 0);
-        CHECK(apply(h, put(h, tx(5e10))).opened_units == 5e10);
-        const auto turn = h.submit({no::ReverseTo{-5e10}, "turn", ""});
+        CHECK(apply(h, put(h, tx(5e18))).opened_units == 5e18);
+        const auto turn = h.submit({no::ReverseTo{-5e18}, "turn", ""});
         CHECK(turn.status == no::SubmitStatus::Rejected && !turn.handle);
         CHECK(turn.reason == no::RequestRejectReason::InvalidQuantity);
-        CHECK(h.physical_position().signed_units == 5e10);
+        CHECK(h.physical_position().signed_units == 5e18);
     };
     run(host, setup, {100.0});
     completed(host);
@@ -441,10 +445,12 @@ void uncountable_size_at_first_quote() {
 }
 
 // With a declared grid, ExplicitUnits keeps the literal quotient and admits
-// it only when the quotient already sits on the grid.
+// it only when the quotient already sits on the grid, whenever it was sized.
 void explicit_units_policy_keeps_the_literal_quotient() {
     auto setup = spec("l3-explicit-grid");
     setup.quantity_grid = 1.0;
+    for (const auto time : {no::SizeTime::AtMatch, no::SizeTime::AtAcceptance})
+    for (const auto side : {no::Side::Long, no::Side::Short})
     for (const double price : {250.0, 300.0}) {
         const bool on_grid = price == 250.0;   // 1000 / 250 == 4, 1000 / 300 is not
         TermsHost host;
@@ -453,13 +459,13 @@ void explicit_units_policy_keeps_the_literal_quotient() {
             auto& h = static_cast<TermsHost&>(base);
             if (reached) return;
             reached = true;
-            auto request = sized_open(no::CashValue{1000.0});
+            auto request = sized_open(no::CashValue{1000.0}, side, time);
             std::get<no::Sized>(request.intent).grid_policy = no::ExecutionGridPolicy::ExplicitUnits;
             const auto outcome = h.execute_current(command(put(h, request)));
             if (on_grid) {
                 const auto* applied = std::get_if<no::ExecutionAppliedEvent>(&outcome);
                 REQUIRE(applied);
-                CHECK(bits(applied->opened_units) == bits(1000.0 / price));
+                CHECK(bits(std::abs(applied->opened_units)) == bits(1000.0 / price));
             } else {
                 const auto* rejected = std::get_if<no::MatchRejectedEvent>(&outcome);
                 REQUIRE(rejected);
@@ -534,7 +540,7 @@ void scope_fractions_claim_gross_or_net_of_siblings() {
     CHECK(sequential_reached);
 }
 
-void a_later_plan_does_not_reserve_ahead_of_an_earlier_one() {
+void units_named_before_and_behind_are_reserved() {
     TermsHost host;
     bool reached = false;
     host.calculation = [&](Host& base) {
@@ -549,10 +555,12 @@ void a_later_plan_does_not_reserve_ahead_of_an_earlier_one() {
         const auto middle = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
         (void)put(h, resting_reduce(4.0, 1.0, "last"));
         const auto applied = apply(h, middle);
-        // Derived from rule 10 (machine play); no TradingView reading
-        CHECK(applied.closed_units == 6.0);
+        // expectation corrected: 6 -> 4, because the four units sent behind it
+        // count as well and the share that waits names none: 10 - 2 - 4
+        // (docs/pages/native-engine.md, "NetOfSiblings", and 1.16.0).
+        CHECK(applied.closed_units == 4.0);
     };
-    scenario = "claims follow placement, not match order";
+    scenario = "units named before a share and behind it are taken off";
     run(host, spec("claim-order"), {100.0});
     completed(host);
     CHECK(reached);
@@ -572,15 +580,17 @@ void repricing_does_not_resize_an_earlier_share() {
         const auto last = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
         const auto preview = h.inspect_current_execution(command(last));
         REQUIRE(preview.settlement_readiness == ex::Status::Applied);
-        // Derived from rule 10 and rule 11 (machine play); no TradingView reading
-        // The first two plans take 2 and half of 10. Moving the first
-        // price to the back of the queue still leaves 3 for the last.
-        CHECK(preview.account.closed_units == 3.0);
+        // The first close takes its 2 and the waiting half none. Moving the
+        // first price to the back of the queue still leaves 8 for the last.
+        // expectation corrected: 3 -> 8, because a share that waits names no
+        // units (docs/pages/native-engine.md, "NetOfSiblings", and 1.16.0).
+        CHECK(preview.account.closed_units == 8.0);
         no::ReplaceOptions options;
         options.keep_handle = true;
         const auto changed = h.replace(first, resting_reduce(2.0, 2.0, "first"), options);
         REQUIRE(changed.status == no::ReplaceStatus::Replaced && changed.successor == first);
-        CHECK(apply(h, last).closed_units == 3.0);
+        // expectation corrected: 3 -> 8, for the same reason.
+        CHECK(apply(h, last).closed_units == 8.0);
     };
     scenario = "price priority does not set the share basis";
     run(host, spec("claim-reprice"), {100.0});
@@ -588,7 +598,7 @@ void repricing_does_not_resize_an_earlier_share() {
     CHECK(reached);
 }
 
-void a_small_share_reserves_one_step() {
+void a_waiting_share_reserves_nothing() {
     TermsHost host;
     bool reached = false;
     host.calculation = [&](Host& h) {
@@ -599,11 +609,11 @@ void a_small_share_reserves_one_step() {
         small.trigger = no::Stop{1.0};
         (void)put(h, small);
         const auto last = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
-        // rules :116. expectation corrected: 10 -> 9, because even a
-        // 1% share claims one step before the next sibling is sized.
-        CHECK(apply(h, last).closed_units == 9.0);
+        // expectation corrected: 9 -> 10, because a share that waits names no
+        // units (docs/pages/native-engine.md, "NetOfSiblings", and 1.16.0).
+        CHECK(apply(h, last).closed_units == 10.0);
     };
-    scenario = "a percent share below one step reserves one step";
+    scenario = "a waiting share reserves nothing";
     auto setup = spec("claim-step");
     setup.quantity_grid = 1.0;
     run(host, setup, {100.0});
@@ -612,26 +622,30 @@ void a_small_share_reserves_one_step() {
 }
 
 // A sibling's claim leaves whole steps: 1 less 0.8 is two steps of 0.1 and
-// 1 less 0.9 is one, although neither binary difference is.
+// 1 less 0.9 is one, although neither binary difference is. Without a declared
+// step the book counts units of 0.00000001, and none of them is lost either.
 void a_net_share_keeps_every_step_left() {
-    for (const auto& [claimed, left] : {std::pair{0.8, 0.2}, std::pair{0.9, 0.1}}) {
-        TermsHost host;
-        bool reached = false;
-        host.calculation = [&, claimed = claimed, left = left](Host& h) {
-            if (reached) return;
-            reached = true;
-            (void)apply(h, put(h, tx(1.0, "lot")));
-            (void)put(h, resting_reduce(claimed, 1.0, "sibling"));
-            const auto last = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
-            // Derived from rule 10: the plan takes what earlier plans leave.
-            CHECK(apply(h, last).closed_units == left);
-        };
-        scenario = "a net share takes every step its sibling leaves";
-        auto setup = spec("claim-left");
-        setup.quantity_grid = 0.1;
-        run(host, setup, {100.0});
-        completed(host);
-        CHECK(reached);
+    for (const bool declared : {true, false}) {
+        for (const auto& [claimed, left] : {std::pair{0.8, 0.2}, std::pair{0.9, 0.1}}) {
+            TermsHost host;
+            bool reached = false;
+            host.calculation = [&, claimed = claimed, left = left](Host& h) {
+                if (reached) return;
+                reached = true;
+                (void)apply(h, put(h, tx(1.0, "lot")));
+                (void)put(h, resting_reduce(claimed, 1.0, "sibling"));
+                const auto last = put(h, fraction_close(1.0, no::ScopeClaim::NetOfSiblings));
+                // Derived from rule 10: the plan takes what earlier plans leave.
+                CHECK(apply(h, last).closed_units == left);
+            };
+            scenario = declared ? "a net share takes every step its sibling leaves"
+                                : "a net share takes every unit its sibling leaves";
+            auto setup = spec("claim-left");
+            if (declared) setup.quantity_grid = 0.1;
+            run(host, setup, {100.0});
+            completed(host);
+            CHECK(reached);
+        }
     }
 }
 
@@ -652,8 +666,10 @@ void a_rounded_zero_does_not_block_another_plan() {
         // Kept at the earlier value: no TradingView reading yet.
         CHECK(preview.account.closed_units == 0.25);
         (void)put(h, resting_reduce(0.125, 2.0, "later"));
-        // Derived from rule 10 (machine play); no TradingView reading
-        CHECK(apply(h, next).closed_units == preview.account.closed_units);
+        // expectation corrected: 0.25 -> 0.125, because the units sent behind the
+        // share count as well (docs/pages/native-engine.md, "NetOfSiblings", and
+        // 1.16.0).
+        CHECK(apply(h, next).closed_units == 0.125);
     };
     scenario = "an underflowing share leaves the next close executable";
     run(host, spec("claim-underflow"), {100.0});
@@ -790,7 +806,9 @@ void the_scope_basis_chooses_when_the_scope_is_measured() {
     // 100, because scope * percent / 100 is a different binary64 value.
     const double scope = 698554.2358392038;
     // derived from rule 18 and the 1e-8 unit
-    constexpr double booked = 69'855'423'583'920 * 1e-8;
+    // expectation corrected: 69'855'423'583'920 * 1e-8 -> 698554.2358392, for the
+    // reason given at hand_floor.
+    constexpr double booked = 698554.2358392;
     CHECK(bits(scope * 50.0 / 100.0) != bits(scope * (50.0 / 100.0)));
     TermsHost exact;
     bool exact_reached = false;
@@ -859,7 +877,7 @@ void book_claims_belong_to_one_position() {
             book.cycle = cycle;
             book.side = side;
             candidate.authority = book;
-            const auto left = consumer.unclaimed_units(*this, candidate, position_qty_, position_qty_);
+            const auto left = consumer.unclaimed_units(*this, candidate, position_qty_);
             REQUIRE(left);
             return position_qty_ - *left;
         }
@@ -926,93 +944,6 @@ bool names_identifier(const std::string& text, const std::string& name) {
     return false;
 }
 
-// H2-11: exempt only the body of the kernel archive field dispatcher, never
-// the surrounding source translation unit. Comments/literals cannot extend
-// the exemption past the dispatcher's actual closing brace.
-std::optional<std::string> without_payload_dispatcher(const std::string& text) {
-    const std::string signature = "void payload_fields(Archive& a, T& v)";
-    const auto function = text.find(signature);
-    if (function == std::string::npos
-            || text.find(signature, function + signature.size()) != std::string::npos) {
-        return std::nullopt;
-    }
-    const auto open = text.find_first_not_of(" \t\r\n", function + signature.size());
-    if (open == std::string::npos || text[open] != '{') return std::nullopt;
-    std::size_t depth = 0;
-    for (std::size_t at = open; at < text.size(); ++at) {
-        if (text.compare(at, 2, "//") == 0) {
-            at = text.find('\n', at + 2);
-            if (at == std::string::npos) return std::nullopt;
-            continue;
-        }
-        if (text.compare(at, 2, "/*") == 0) {
-            at = text.find("*/", at + 2);
-            if (at == std::string::npos) return std::nullopt;
-            ++at;
-            continue;
-        }
-        if (text.compare(at, 2, "R\"") == 0) {
-            const auto delimiter_end = text.find('(', at + 2);
-            if (delimiter_end == std::string::npos || delimiter_end - (at + 2) > 16) {
-                return std::nullopt;
-            }
-            const auto ending = ")" + text.substr(at + 2, delimiter_end - (at + 2)) + "\"";
-            const auto close = text.find(ending, delimiter_end + 1);
-            if (close == std::string::npos) return std::nullopt;
-            at = close + ending.size() - 1;
-            continue;
-        }
-        if (text[at] == '"' || text[at] == '\'') {
-            const char quote = text[at];
-            bool closed = false;
-            while (++at < text.size()) {
-                if (text[at] == '\\') {
-                    ++at;
-                } else if (text[at] == quote) {
-                    closed = true;
-                    break;
-                }
-            }
-            if (!closed) return std::nullopt;
-            continue;
-        }
-        if (text[at] == '{') ++depth;
-        if (text[at] == '}' && --depth == 0) {
-            return text.substr(0, open) + "{}\n" + text.substr(at + 1);
-        }
-    }
-    return std::nullopt;
-}
-
-void the_codec_exception_stops_at_the_dispatcher_body() {
-    const std::string codec = R"fixture(template<class Archive, class T>
-void payload_fields(Archive& a, T& v) {
-    // A comment brace } cannot end the body.
-    /* Nor can { or } inside a block comment. */
-    const char* quoted = "}";
-    const char* raw = R"tag({)tag";
-    if (true) { a(ScopeFraction{}, ScopeClaim{}, ScopeBasis{}, ReductionSize{}); }
-}
-)fixture";
-    const char* names[] = {"ScopeFraction", "ScopeClaim", "ScopeBasis", "ReductionSize"};
-    const auto outside = without_payload_dispatcher(codec);
-    REQUIRE(outside.has_value());
-    for (const char* name : names) {
-        CHECK(!names_identifier(*outside, name));
-        const auto before = without_payload_dispatcher(
-            std::string("using leaked = ") + name + ";\n" + codec);
-        const auto after = without_payload_dispatcher(
-            codec + "void lower() { " + name + " leaked; }\n");
-        REQUIRE(before.has_value());
-        REQUIRE(after.has_value());
-        CHECK(names_identifier(*before, name));
-        CHECK(names_identifier(*after, name));
-    }
-    CHECK(!without_payload_dispatcher("void payload_fields(Archive& a, T& v);").has_value());
-    CHECK(!without_payload_dispatcher(codec + codec).has_value());
-    CHECK(!without_payload_dispatcher(codec.substr(0, codec.size() - 2)).has_value());
-}
-
 // R5 R2 retired the first half of this witness: the Pine adapter now emits
 // native_order::Sized for its declaration-level default quantity, so the
 // source layer does name the SIZING basis (Sized, CashValue, EquityFraction,
@@ -1040,12 +971,11 @@ void the_sizing_preview_is_the_acceptance_arithmetic() {
         no::Sized order;
         order.basis = no::EquityFraction{1};
         order.reserve_percent_fee = true;
-        // The money is rounded before the fee comes off, not after. 1 - 0.90 is a
-        // hair below 0.10 in doubles, so it can't buy one whole unit; 0.11 can.
-        CHECK(!preview.native_sized_units(order, 0.10, 1, 1));
-        CHECK(preview.native_sized_units(order, 0.10, 1.01, 1) == 1);
-        CHECK(!preview.native_sized_units(order, 0.10, 0.99, 1));
-        // A cash amount or a share without a reserve spends the full 1.
+        // expectation corrected: 1 -> 10 and no units -> 9, because a fee per order is not kept back:
+        // 1 / 0.10 and 0.99 / 0.10 (docs/pages/native-engine.md, "Sizing without a host override",
+        // and 1.16.0).
+        CHECK(preview.native_sized_units(order, 0.10, 1, 1) == 10);
+        CHECK(preview.native_sized_units(order, 0.10, 0.99, 1) == 9);
         order.reserve_percent_fee = false;
         CHECK(preview.native_sized_units(order, 0.10, 1, 1) == 10);
         order.basis = no::CashValue{1};
@@ -1070,35 +1000,37 @@ void the_sizing_preview_is_the_acceptance_arithmetic() {
     const auto hash_before = host.native_continuation_hash();
     const auto events_before = host.native_events(0).size();
 
-    // rules :206. Only equity sizing reserves the fee, even with the
-    // reserve option set. Cash sizing spends the full 5000.
+    // ExplicitUnits publishes the raw quotient: 5000 / 1.001 / 100 = 49.95...
+    const double kept_back = 5000.0 / (1.0 + 0.1 / 100.0);
     const auto raw = host.native_sized_units(cash, 100.0, 10000.0, 1.0);
     REQUIRE(raw.has_value());
-    // expectation corrected: 49.95004995004995 -> 50, because the basis is cash.
-    CHECK(bits(*raw) == bits(hand_units(5000.0, 100.0, 1.0, 1.0)));
+    // expectation corrected: 50 -> 49.95004995004995, because the percent fee is kept back from a fixed
+    // amount too (docs/pages/native-engine.md, "Sizing without a host override", and 1.16.0).
+    CHECK(bits(*raw) == bits(hand_units(kept_back, 100.0, 1.0, 1.0)));
     // SnapToGrid floors it exactly as the call would.
     no::Sized snapped = cash;
     snapped.grid_policy = no::ExecutionGridPolicy::SnapToGrid;
     const auto floored = host.native_sized_units(snapped, 100.0, 10000.0, 1.0);
     REQUIRE(floored.has_value());
     CHECK(bits(*floored) == bits(hand_floor(*raw, 1.0)));
-    // rules :206-207. expectation corrected: 49 -> 50, because the quotient is an exact step.
-    CHECK(bits(*floored) == bits(50.0));
+    // expectation corrected: 50 -> 49, for the same reason.
+    CHECK(bits(*floored) == bits(49.0));
     // An equity fraction converts fraction * the equity the caller supplies,
     // and the FX rate scales the denominator.
     no::Sized half;
     half.basis = no::EquityFraction{0.5};
     half.grid_policy = no::ExecutionGridPolicy::ExplicitUnits;
-    // The same budget as a share of equity reserves the percent fee.
+    // The same money as a share of equity keeps the same fee back.
     // Keep a non-integral quotient to distinguish the two grid policies.
     half.reserve_percent_fee = true;
     const auto reserved = host.native_sized_units(half, 100.0, 10000.0, 1.0);
     REQUIRE(reserved.has_value());
-    CHECK(bits(*reserved) == bits(5000.0 / 100.1));
-    // Derived: rule 18b. FX scales the fee-inclusive unit price before division.
+    // expectation corrected: 5000 / 100.1 -> 5000 / 1.001 / 100, because the fee comes off the money
+    // and not onto the price (docs/pages/native-engine.md, "Sizing without a host override", and 1.16.0).
+    CHECK(bits(*reserved) == bits(hand_units(kept_back, 100.0, 1.0, 1.0)));
     const auto reserved_fx = host.native_sized_units(half, 100.0, 10000.0, 2.0);
     REQUIRE(reserved_fx.has_value());
-    CHECK(bits(*reserved_fx) == bits(5000.0 / (100.1 * 2.0)));
+    CHECK(bits(*reserved_fx) == bits(hand_units(kept_back, 100.0, 1.0, 2.0)));
     auto whole = half;
     whole.grid_policy = no::ExecutionGridPolicy::SnapToGrid;
     const auto reserved_whole = host.native_sized_units(whole, 100.0, 10000.0, 1.0);
@@ -1111,13 +1043,15 @@ void the_sizing_preview_is_the_acceptance_arithmetic() {
     const auto converted = host.native_sized_units(half, 100.0, 10000.0, 2.0);
     REQUIRE(converted.has_value());
     CHECK(bits(*converted) == bits(hand_units(0.5 * 10000.0, 100.0, 1.0, 2.0)));
-    // Unresolvable inputs answer nullopt exactly as acceptance refuses them: a
-    // non-positive money, a non-positive denominator, a below-one-step
-    // quotient under SnapToGrid.
+    // Inputs that buy nothing answer nullopt and never throw: a non-positive
+    // money, a non-positive denominator, a below-one-step quotient under
+    // SnapToGrid.
     no::Sized empty;
     empty.basis = no::CashValue{0.0};
     CHECK(!host.native_sized_units(empty, 100.0, 10000.0, 1.0).has_value());
     CHECK(!host.native_sized_units(cash, 0.0, 10000.0, 1.0).has_value());
+    CHECK(!host.native_sized_units(cash, -2.0, 10000.0, 1.0).has_value());
+    CHECK(!host.native_sized_units(cash, 100.0, 10000.0, 0.0).has_value());
     no::Sized dust;
     dust.basis = no::CashValue{50.0};      // half a one-unit step
     CHECK(!host.native_sized_units(dust, 100.0, 10000.0, 1.0).has_value());
@@ -1134,8 +1068,8 @@ void the_sizing_preview_is_the_acceptance_arithmetic() {
                    /*reserve_fee=*/true),
         {100.0});
     CHECK(bits(applied.opened_units) == bits(*floored));
-    // rules :206. expectation corrected: 49 -> 50, because cash books the full quotient too.
-    CHECK(bits(applied.opened_units) == bits(50.0));
+    // expectation corrected: 50 -> 49, because the fee is kept back from a fixed amount too.
+    CHECK(bits(applied.opened_units) == bits(49.0));
     std::printf("  [preview] raw=%.17g floored=%.17g booked=%.17g\n",
                 *raw, *floored, applied.opened_units);
 }
@@ -1159,32 +1093,19 @@ void the_source_layer_never_names_the_scope_reduction_bases() {
     REQUIRE(paths.size() >= 4);
     const char* names[] = {"ScopeFraction", "ScopeClaim", "ScopeBasis",
                            "ReductionSize"};
-    const std::string codec_suffix = "/src/source/exit_scratch_versions_production.cpp";
-    std::size_t codec_files = 0;
     for (const auto& path : paths) {
-        const bool codec = path.size() >= codec_suffix.size()
-            && path.compare(path.size() - codec_suffix.size(),
-                            codec_suffix.size(), codec_suffix) == 0;
         std::ifstream input(path);
         REQUIRE(input.good());
         std::ostringstream buffer;
         buffer << input.rdbuf();
         const std::string text = buffer.str();
         CHECK(!text.empty());
-        std::string inspected = text;
-        if (codec) {
-            ++codec_files;
-            const auto outside = without_payload_dispatcher(text);
-            REQUIRE(outside.has_value());
-            inspected = *outside;
-        }
         for (const char* name : names) {
-            const bool found = names_identifier(inspected, name);
+            const bool found = names_identifier(text, name);
             if (found) std::printf("  adapter names %s in %s\n", name, path.c_str());
             CHECK(!found);
         }
     }
-    CHECK(codec_files == 1);
 #else
     std::printf("  PINEFORGE_SOURCE_LAYER_FILES is undefined\n");
     CHECK(false);
@@ -1207,9 +1128,9 @@ int main() {
     test("uncountable size at first quote", uncountable_size_at_first_quote);
     test("scope fraction gross and net of siblings",
          scope_fractions_claim_gross_or_net_of_siblings);
-    test("only earlier plans reserve units", a_later_plan_does_not_reserve_ahead_of_an_earlier_one);
+    test("units named before a share and behind it", units_named_before_and_behind_are_reserved);
     test("share before and after a reprice", repricing_does_not_resize_an_earlier_share);
-    test("a share below one step", a_small_share_reserves_one_step);
+    test("a share that waits", a_waiting_share_reserves_nothing);
     test("every step a sibling leaves", a_net_share_keeps_every_step_left);
     test("a share that rounds to zero", a_rounded_zero_does_not_block_another_plan);
     test("scope basis chooses when the scope is measured",
@@ -1219,8 +1140,6 @@ int main() {
     test("waiting fraction at acceptance", waiting_fraction_at_acceptance);
     test("sizing preview is the acceptance arithmetic",
          the_sizing_preview_is_the_acceptance_arithmetic);
-    test("codec exception is confined to payload_fields",
-         the_codec_exception_stops_at_the_dispatcher_body);
     test("adapter reduction neutrality",
          the_source_layer_never_names_the_scope_reduction_bases);
     std::printf("R5 L3 sizing bases: %d checks, %d failures\n", checks, failures);

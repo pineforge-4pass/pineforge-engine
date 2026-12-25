@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -20,12 +21,12 @@ struct Reading {
 class Reader final : public source::PineStrategyHost {
 public:
     std::string target;
-    bool asks_itself = false;  // requests the chart's own symbol and timeframe
+    std::string asks_itself;  // the timeframe of a request for the chart's own symbol
     std::vector<Reading> requested, chart;
 
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        if (asks_itself) register_security_eval(0, input_tf_, input_tf_, false);
+        if (!asks_itself.empty()) register_security_eval(0, asks_itself, input_tf_, false);
         if (target.empty()) return;
         register_security_eval(0, "TEST:B", target, input_tf_, false, false, false);
     }
@@ -124,7 +125,11 @@ bool check(const char* hours, int step, const std::vector<int>& opens,
     }
     bool ok = compare(hours, "request", host.requested, request_flags);
     ok &= compare(hours, "chart", host.chart, chart_flags);
-    // Read the intraday feed as the chart too.
+    // Read the intraday feed as the chart too. Nobody calls that chart an extended one, and bars P and Q only join on
+    // to its hours, so over history its date ends with its last bar. Bar Q: expectation corrected: 0 -> 1, because
+    // release 1.16.0 has it so (update_extended_session_day there: a late bar at the end of the run is the last one),
+    // and no recording says otherwise for such a chart.
+    if (edges.back() == 'Q') request_flags.back().flags[1] = true;
     Reader direct;
     direct.set_syminfo_timezone("UTC");
     direct.set_syminfo_session(hours);
@@ -138,10 +143,11 @@ bool check(const char* hours, int step, const std::vector<int>& opens,
     return ok;
 }
 
-// Runs the chart's own bars, on hours from 09:00 to 14:00.
-bool ran(Reader& host, const char* name, const std::vector<Bar>& bars, const std::string& tf) {
+// Runs the chart's own bars.
+bool ran(Reader& host, const char* name, const std::vector<Bar>& bars, const std::string& tf,
+         const char* hours = "0900-1400") {
     host.set_syminfo_timezone("UTC");
-    host.set_syminfo_session("0900-1400");
+    host.set_syminfo_session(hours);
     host.run(bars.data(), static_cast<int>(bars.size()), tf, tf);
     if (host.last_error().empty() && host.last_run_status() == 0) return true;
     std::fprintf(stderr, "%s NOT COMPARED: status %d error '%s', want 0 and none\n",
@@ -158,9 +164,56 @@ bool request_reads_the_charts_flags() {
     for (const int date : {0, 1440})
         for (int open = 480; open < 1200; open += 60) bars.push_back(print_at(date + open));
     Reader host;
-    host.asks_itself = true;
+    host.asks_itself = "60";
     return host.set_syminfo_string("session_kind", "extended") && ran(host, name, bars, "60")
         && compare(name, "request", host.requested, host.chart);
+}
+
+// The market trades from 09:30 to 16:00, the second day has hours of its own, and the chart
+// has bars of 15 minutes. The first flag of a requested bar goes by the hours of its date.
+// Its market flag goes by the usual hours, as the chart's does, also behind an early close.
+bool a_day_with_hours_of_its_own() {
+    constexpr int next_day = 1440, no_bar = -1;
+    const struct {
+        const char *name, *own, *asked;
+        std::vector<std::pair<int, int>> held;  // from the first bar to the last one of a stretch
+        int flag;                               // its place in Reading
+        std::vector<int> set;                   // the asked bars of the second day that have it
+    } rows[]{
+        {"the first hour of a day that opens late", "1100-1600", "60", {{660, 945}}, 0, {660}},
+        // expectation corrected: bars of 30 minutes at 14:00 and 14:30 -> those of an hour at 13:30 and
+        // 14:30, because behind an early close TradingView has none of 30 (docs/pages/timeframes.md).
+        {"a late bar of a short day is in the market", "0930-1300", "60", {{570, 765}, {840, 885}}, 7,
+         {570, 630, 690, 750, 810, 870}},
+    };
+    bool ok = true;
+    for (const auto& row : rows) {
+        std::vector<Bar> bars;
+        for (int open = 570; open < 960; open += 15) bars.push_back(print_at(open));
+        for (const auto& [from, to] : row.held)
+            for (int open = from; open <= to; open += 15) bars.push_back(print_at(next_day + open));
+        bars.push_back(print_at(2 * next_day + 570));
+        Reader host;
+        host.asks_itself = row.asked;
+        if (!host.add_session_correction(20300108, row.own) || !ran(host, row.name, bars, "15", "0930-1600"))
+            return false;
+        std::vector<int> set;
+        for (const auto& bar : host.requested) {
+            const int open = static_cast<int>((bar.open - midnight) / minute) - next_day;
+            const int last = set.empty() ? no_bar : set.back();
+            if (open >= 0 && open < next_day && bar.flags[row.flag] && open != last) set.push_back(open);
+        }
+        if (set == row.set) continue;
+        const auto text = [](const std::vector<int>& opens) {
+            std::string all;
+            for (const int open : opens) all += ' ' + std::to_string(open);
+            return all;
+        };
+        std::fprintf(stderr, "%s FAIL: expected the flag on the bars of minute%s, got%s\n", row.name,
+                     text(row.set).c_str(), text(set).c_str());
+        ok = false;
+    }
+    return ok;
 }
 
 // Without a timeframe nothing tells where a single bar ends. It is in market and
@@ -291,6 +344,7 @@ int main() {
     ok &= check("0900-1400", 60, {540, 600, 660, 720, 780}, "F...L");
     ok &= check("1100-1200", 60, {600, 660, 720}, "PRQ", true);
     ok &= request_reads_the_charts_flags();
+    ok &= a_day_with_hours_of_its_own();
     ok &= one_bar_without_a_timeframe();
     ok &= flags_need_hours();
     return ok ? 0 : 1;

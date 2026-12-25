@@ -284,8 +284,9 @@ static void test_trade_stats_filters_and_nan() {
     CHECK(std::isnan(L.profit_factor));   // zero gross loss
     CHECK(std::isnan(L.avg_loss));
     CHECK(std::isnan(L.ratio_avg_win_avg_loss));
-    // expectation corrected: NaN -> 0, because an empty group has zero average bars.
-    CHECK(L.avg_bars_in_losses == 0.0);
+    // expectation corrected: 0 -> NaN, because a group without a trade has no
+    // average (this row in version 1.16.0).
+    CHECK(std::isnan(L.avg_bars_in_losses));
     pf_trade_stats_t S = pineforge::metrics::compute_trade_stats(
         ts, 4, pineforge::metrics::TradeFilter::SHORT, 1000.0);
     CHECK(S.num_trades == 1); CHECK(S.num_wins == 0);
@@ -339,29 +340,24 @@ static void test_equity_stats_sharpe_sortino_monthly() {
 }
 
 static void test_equity_stats_drawdown_walk() {
-    std::printf("equity stats: drawdown and run-up from the account path\n");
-    // 1000 -> 1200 -> 900 -> 1050 (same month is fine; dd walk is tz-free).
-    // The rises are 200 (1000 -> 1200) and 150 (900 -> 1050), so the largest
-    // run-up is unique. The drops from the peak of 1200 are 300 (to 900) and
-    // 150 (to 1050), so the largest drawdown is unique too.
-    pf_equity_point_t c[4] = { pt(1,1000), pt(2,1200), pt(3,900), pt(4,1050) };
-    metrics::EquityExtremes path;
-    double low = 1000, peak = 1000;
-    for (double balance : {1200., 900., 1050.}) path.settle(balance, 0, low, peak);
-    pf_equity_stats_t e = metrics::compute_equity_stats(
-        metrics::ArrayCurve(c, 4), 4, 1000.0, "", 100.0, 110.0, 0, 100.0, 4, &path);
-    // Drawdown: 1200 - 900 = 300, divided by the peak 1200: 300 / 1200 * 100 = 25.
+    std::printf("equity stats: drawdown and run-up from the points\n");
+    // 1000 -> 1200 -> 900 -> 1100 (same month is fine; dd walk is tz-free)
+    pf_equity_point_t c[4] = { pt(1,1000), pt(2,1200), pt(3,900), pt(4,1100) };
+    pf_equity_stats_t e = pineforge::metrics::compute_equity_stats(
+        c, 4, 1000.0, "", 100.0, 110.0, 0, 100.0);
+    // peak 1200 -> trough 900: dd 300, pct vs peak 25%.
     CHECK(std::fabs(e.max_equity_drawdown - 300.0) < 1e-12);
     CHECK(std::fabs(e.max_equity_drawdown_pct - 25.0) < 1e-12);
-    // Run-up: 1200 - 1000 = 200, divided by the high 1200 where it ends:
-    // 200 / 1200 * 100 = 16.67.
+    // expectation corrected: 200/1200 -> 200/900, because the low starts anew at
+    // each new peak and a run-up is a part of the low it left (this row in
+    // version 1.16.0). 1100 - 900 = 200; the rise to 1200 ends at a new peak.
     CHECK(std::fabs(e.max_equity_runup - 200.0) < 1e-12);
-    CHECK(std::fabs(e.max_equity_runup_pct - 200.0 / 1200.0 * 100.0) < 1e-9);
+    CHECK(std::fabs(e.max_equity_runup_pct - 200.0 / 9.0) < 1e-9);
     // Recovery factor: the net profit passed in, 100, divided by the drawdown 300.
     CHECK(std::fabs(e.recovery_factor - 100.0 / 300.0) < 1e-12);
     CHECK(!std::isnan(e.cagr));
     auto reference = equity_stats_reference::compute_equity_stats(
-        c, 4, 1000.0, "", 100.0, 110.0, 0, 100.0, path);
+        c, 4, 1000.0, "", 100.0, 110.0, 0, 100.0);
     const double span_years = static_cast<double>(c[3].time_ms - c[0].time_ms)
                            / (365.25 * 86400.0 * 1000.0);
     const double ratio = c[3].equity / 1000.0;
@@ -587,12 +583,18 @@ static void test_report_metrics_integration() {
     s.fill_report(&rep);
     const pf_metrics_t& m = rep.metrics;
     int marks = 0;
-    for (int i = 0; i < rep.trades_len; ++i)
-        if (rep.trades[i].open_at_end) ++marks;
+    double won = 0, lost = 0;
+    for (int i = 0; i < rep.trades_len; ++i) {
+        const auto& row = rep.trades[i];
+        if (row.open_at_end) ++marks;
+        else (row.pnl > 0 ? won : lost) += row.pnl;
+    }
     CHECK(m.all.num_trades == rep.trades_len - marks);
-    // Derived from the basis of the recorded reading of an open position at the end of the list; synthetic values.
     const double closed = s.raw_net_profit_sum();
-    CHECK(rep.net_profit == closed - s.open_entry_fees_paid());
+    // expectation corrected: the closed trades less the open lots' fees -> what is won less
+    // what is lost and paid, because these fees stand among the losses
+    // (docs/order-machine.md, Equity).
+    CHECK(rep.net_profit == won - (s.open_entry_fees_paid() - lost));
     // Derived from rule 25 (machine play); no TradingView reading
     CHECK(std::fabs(m.all.net_profit - (closed - s.open_entry_fees_paid())) < 1e-9);
     CHECK(m.all.num_trades == m.longs.num_trades + m.shorts.num_trades);

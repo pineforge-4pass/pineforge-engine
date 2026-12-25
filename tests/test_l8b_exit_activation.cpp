@@ -1,4 +1,3 @@
-#include <pineforge/compat/pine/exit_activation.hpp>
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -95,11 +94,10 @@ void native_route_later_same_open() {
     CHECK(std::strcmp(row.id, "X") == 0 && std::strcmp(row.from_entry, "E") == 0);
     CHECK(row.is_long == 0 && row.qty == 1.0);
     CHECK(row.limit_price == 99.0 && std::isnan(row.stop_price));
-    // Even during the fill calculation the queue only describes the working limit.
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-birth filed
-    CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::Unattributed));
-    CHECK(row.birth_bar == -1 && row.birth_cursor_index == -1 && std::isnan(row.birth_cursor_price));
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-exit-birth filed
+    // expectation corrected: unattributed, -1 -> chart, 1. The book records
+    // the script call on bar 1, without a separate fill cursor.
+    CHECK(row.birth_cause == static_cast<std::int32_t>(OrderBirthCause::ChartEvaluation));
+    CHECK(row.birth_bar == 1 && row.birth_cursor_index == -1 && std::isnan(row.birth_cursor_price));
     CHECK(row.pine_birth_reach == 0);
     CHECK(row.pine_exit_activation_present == 0U);
     CHECK(row.pine_exit_activation_limit_continuation_present == 0U);

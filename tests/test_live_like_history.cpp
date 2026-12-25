@@ -175,8 +175,8 @@ bool play(Script& script, const Row& row, const std::vector<Bar>& bars, Run run)
         script.run(bars.data(), static_cast<int>(bars.size()), row.period, row.period);
         ok = !script.last_run_status() && script.last_error().empty();
     } else {
-        const auto calendar =
-            native_calendar::parse_session(row.hours, row.zone).value().restarting_periods_each_year();
+        const auto calendar = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written)
+                                  .value().restarting_periods_each_year();
         const auto period = native_calendar::parse_timeframe(row.period).value();
         std::uint64_t number = 0;
         ok = script.stream_begin(bars.data(), static_cast<int>(warmup), row.period, row.period);

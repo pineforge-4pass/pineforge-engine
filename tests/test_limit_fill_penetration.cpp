@@ -28,17 +28,8 @@
 #ifdef PINEFORGE_HAS_LIMIT_FILL_PENETRATION_V1
 #include <pineforge/detail/scratch_store.hpp>
 #include <pineforge/run_failure.hpp>
-#include <pineforge/source/exit_payload_readback.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include "../src/native_journal_codec.hpp"
-#include "../src/source/exit_scratch_versions_production.hpp"
-
-namespace pineforge::source::detail {
-pineforge::detail::ScratchStatus freeze_request(
-    ExitScratchContext& context, std::uint64_t scope,
-    const native_order::Request& value, pineforge::detail::ScratchHandle& version);
-pineforge::detail::ScratchKeyOrder exit_payload_key_order() noexcept;
-}  // namespace pineforge::source::detail
 #endif
 
 using namespace pineforge;
@@ -380,8 +371,10 @@ void test_generic_kernel_option() {
         {"bare-buy-n3-k3",        true,  2357.29, 3u, 3, false, false, true},
         {"bare-sell-n3-k2",       false, 2393.25, 3u, 2, false, false, false},
         {"bare-sell-n3-k3",       false, 2393.25, 3u, 3, false, false, true},
-        // expectation corrected: true -> false, because rule 13 requires three ticks beyond the limit, even for a fill-through.
-        {"bare-mit-n3-k0",        true,  2357.29, 3u, 0, true,  false, false},
+        // expectation corrected: false -> true, because a fill-through needs no distance
+        // (native_run_spec.hpp, limit_fill_penetration_ticks): a touch is enough.
+        {"bare-mit-n3-k0",        true,  2357.29, 3u, 0, true,  false, true},
+        {"bare-mit-sell-n3-k0",   false, 2393.25, 3u, 0, true,  false, true},
         {"bare-ignore-pen-n3-k0", true,  2357.29, 3u, 0, false, true,  true},
     };
     for (const auto& c : cases) {
@@ -410,7 +403,10 @@ void test_generic_kernel_option() {
         }
     }
 
-    // The open is inside the limit but less than a tick through it.
+    // The open at 100.003 is less than a tick inside the bid just below 100.005. "An opening
+    // that has reached the limit trades it at that price" (native_run_spec.hpp).
+    // expectation corrected: no lot -> one at 100.003, as in version 1.16.0, because an
+    // opening is not asked for the distance.
     {
         const double half_tick_limit = std::nextafter(100.005, 0.0);
         const double open_inside = 100.003;
@@ -426,8 +422,9 @@ void test_generic_kernel_option() {
         h.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(h.native_state().kind == NativeLifecycleKind::Completed);
         const auto pos = h.physical_position();
-        CHECK(pos.lot_count == 0u);
-        CHECK(near(pos.signed_units, 0.0));
+        CHECK(pos.lot_count == 1u);
+        CHECK(near(pos.signed_units, 1.0));
+        CHECK(near(pos.average_price, open_inside));
     }
 }
 
@@ -893,7 +890,10 @@ void test_f5_intrabar_active_matrix() {
     run_bare(make_lower_spec("f5-lower-empty-k0", {}), touch_bars, false);
     run_bare(make_lower_spec("f5-lower-empty-k3", {}), pen_bars, true);
 
-    // A touch on a smaller bar also falls short.
+    // On a smaller bar and on a made path a touch is enough: it is "a run that has neither
+    // smaller bars nor a made path" that asks the distance (native_run_spec.hpp).
+    // expectation corrected, for both: no fill -> a fill at the limit, as in version
+    // 1.16.0.
     std::vector<Bar> owned_lower;
     owned_lower.reserve(30);
     for (int i = 0; i < 30; ++i) {
@@ -902,9 +902,7 @@ void test_f5_intrabar_active_matrix() {
             : away_bar(i, away, k1m));
     }
     run_bare(make_lower_spec("f5-lower-nonempty-k0", owned_lower),
-             touch_bars, false);
-
-    // The synthesized path requires the same depth.
+             touch_bars, true);
     {
         NativeRunSpec s = make_bare_spec("f5-synth-k0", 3u);
         IntrabarPath::synthesized synth;
@@ -914,7 +912,7 @@ void test_f5_intrabar_active_matrix() {
         synth.volume_weighted_min_samples = 2;
         synth.volume_weighted_max_samples = 64;
         s.intrabar.value = synth;
-        run_bare(s, touch_bars, false);
+        run_bare(s, touch_bars, true);
     }
     {
         // The same touch on a Pine chart leaves the order waiting.
@@ -1101,7 +1099,7 @@ void test_checked_overflow_at_positive_n() {
     CHECK(order_n1.physical_position().lot_count == 1u);
     CHECK(order_n0.physical_position().lot_count == 1u);
 
-    // The bare host counts a finite price without Pine's quotient admission check.
+    // The bare host compares a finite price without Pine's quotient admission check.
     BareLimitHost bare;
     bare.units_ = 1.0;
     bare.limit_ = 1e308;
@@ -1110,24 +1108,27 @@ void test_checked_overflow_at_positive_n() {
           == NativeSetupStatus::Applied);
     bare.run(bars.data(), static_cast<int>(bars.size()));
     CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
-    // expectation corrected: 0 -> 1, because of rule 12a (6), points 1 and 3: held at the largest whole number, one step per tick.
-    // This buy limit is counted once. Nothing wraps, and it stays above 100 even with one tick of penetration.
+    // expectation corrected: 0 -> 1, because without a price grid "the raw print has to reach the level itself"
+    // (docs/pages/native-engine.md, "Price grid"), and 1e308 less one tick is still 1e308.
     CHECK(bare.physical_position().lot_count == 1u);
 }
 
-// The main line's depth check for a crossing applies at the open too.
-void test_open_waits_for_depth() {
+// A limit at its level at the open trades there: the distance is for a bar's way.
+void test_open_needs_no_depth() {
     BareLimitHost host;
     host.limit_ = 100;
     const Bar bars[] = {away_bar(0, 102), mk_bar(1, 100, 101, 100, 101),
                         mk_bar(2, 99.98, 101, 99.98, 101)};
-    CHECK(host.configure_native(make_bare_spec("wait-for-depth", 2u)).status
+    CHECK(host.configure_native(make_bare_spec("no-depth-at-the-open", 2u)).status
           == NativeSetupStatus::Applied);
     host.run(bars, 3);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     const auto pos = host.physical_position();
     CHECK(pos.lot_count == 1u);
-    CHECK(near(pos.average_price, 99.98)); // 100 - 2 * 0.01 = 99.98.
+    // "An opening that has reached the limit trades it at that price"
+    // (native_run_spec.hpp, limit_fill_penetration_ticks). expectation corrected: 99.98,
+    // where bar 2 opens, -> 100, where bar 1 does, as in version 1.16.0.
+    CHECK(near(pos.average_price, 100));
 }
 
 void test_boundary_open_at_exact_limit() {
@@ -1162,8 +1163,12 @@ void test_boundary_open_at_exact_limit() {
         bare.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
         const auto pos = bare.physical_position();
-        CHECK(pos.lot_count == 0u);
-        CHECK(near(pos.signed_units, 0.0));
+        // A program's limit trades here: "An opening that has reached the limit
+        // trades it at that price" (native_run_spec.hpp). expectation corrected: no lot ->
+        // one at the limit, as in version 1.16.0.
+        CHECK(pos.lot_count == 1u);
+        CHECK(near(pos.signed_units, 1.0));
+        CHECK(near(pos.average_price, limit));
     }
     // expectation corrected: TradingView applies the setting to the open (TradingView reading, 2026-12-02)
     // Sell limit 2393.25, bar 1 opens at 2393.25 and never trades above it.
@@ -1195,8 +1200,10 @@ void test_boundary_open_at_exact_limit() {
         bare.run(bars.data(), static_cast<int>(bars.size()));
         CHECK(bare.native_state().kind == NativeLifecycleKind::Completed);
         const auto pos = bare.physical_position();
-        CHECK(pos.lot_count == 0u);
-        CHECK(near(pos.signed_units, 0.0));
+        // expectation corrected: no lot -> one at the limit, as above.
+        CHECK(pos.lot_count == 1u);
+        CHECK(near(pos.signed_units, -1.0));
+        CHECK(near(pos.average_price, limit));
     }
 }
 
@@ -1276,7 +1283,8 @@ void test_d1_non_entry_limit_keeps_price_protection() {
 
     // Bare kernel companion: N = 1, slippage = 2, buy limit at L = 99.90 with
     // ignore_penetration = true (fill_through = false), bar 1 opens 1 tick
-    // inside L at 99.89. Only fill_through adds two ticks to book 99.91.
+    // inside L at 99.89. The bound holds 99.89 + 0.02 = 99.91 at L = 99.90;
+    // fill_through = true removes it and books 99.91.
     const std::vector<Bar> bare_bars = {
         away_bar(0, 101.00),
         mk_bar(1, 99.89, 99.95, 99.85, 99.90),
@@ -1294,9 +1302,9 @@ void test_d1_non_entry_limit_keeps_price_protection() {
         const auto pos = capped.physical_position();
         CHECK(pos.lot_count == 1u);
         CHECK(near(pos.signed_units, 1.0));
-        // derived from rule 13: limits have no slippage.
-        // expectation corrected: 99.90 -> 99.89, because the open is better than the limit.
-        CHECK(near(pos.average_price, 99.89));
+        // expectation corrected: 99.89 -> 99.90, because the bound
+        // "caps the resolved fill at the level after slippage" (native-engine.md).
+        CHECK(near(pos.average_price, 99.90));
     }
     {
         BareLimitHost uncapped;
@@ -1337,8 +1345,7 @@ public:
             strategy_entry("E1", true, kNaN, kNaN, 1.0);
         } else if (!two_open_longs_ && bar_index_ == 1 && position_side_ == PositionSide::LONG) {
             // Global relative exit (profit = 100 ticks -> 101.00, loss = 200 ticks -> 98.00)
-            // followed by a later buy-stop add so order_per_entry_point_ties() reorders
-            // and round-trips the live profit leg through exit_scratch_versions_production.
+            // followed by a later buy-stop add.
             strategy_exit("X", "", kNaN, kNaN, kNaN, kNaN, kNaN, 100.0, "", kNaN, "",
                           100.0, 200.0);
             strategy_entry("E2", true, kNaN, 105.00, 1.0);
@@ -1407,103 +1414,7 @@ void test_d6_ignore_penetration_round_trip() {
         CHECK(near(main_n0.live_position_size(), 1.0));
         CHECK(near(fix_n1.live_position_size(), 2.0));
     }
-    // 2. exit_payload_codec.inc: freeze_request must emit Limit::ignore_penetration.
-    {
-        using pineforge::detail::CommandScratchStore;
-        using pineforge::detail::FixedMemoryScratchBacking;
-        using pineforge::detail::PayloadType;
-        using pineforge::detail::ScratchField;
-        using pineforge::detail::ScratchHandle;
-        using pineforge::detail::ScratchOpenMode;
-        using pineforge::detail::ScratchRecordInfo;
-        using pineforge::detail::ScratchSpanSource;
-        using pineforge::detail::ScratchStatus;
-
-        const auto decode_le64 = [](const std::byte* p) -> std::uint64_t {
-            std::uint64_t w = 0;
-            for (unsigned i = 0; i < 8u; ++i) {
-                w |= static_cast<std::uint64_t>(std::to_integer<unsigned char>(p[i])) << (i * 8u);
-            }
-            return w;
-        };
-        std::vector<std::byte> storage(1024u * 1024u);
-        FixedMemoryScratchBacking backing({storage.data(), storage.size()}, 512u);
-        CommandScratchStore store(
-            {4u, 512u, 1u, 1u, pineforge::source::detail::exit_payload_key_order(),
-             ScratchOpenMode::create_empty},
-            &backing);
-        CHECK(store.status() == ScratchStatus::ok);
-        pineforge::source::detail::ExitScratchContext ctx{store, {"d6-payload", 1}};
-
-        for (bool flag : {true, false}) {
-            const std::uint64_t scope = flag ? 1u : 2u;
-            native_order::Request req;
-            req.intent = native_order::Transact{-1.0};
-            req.label = "X";
-            req.trigger = native_order::Limit{101.00, false, flag};
-            ScratchHandle version = 0;
-            CHECK(pineforge::source::detail::freeze_request(ctx, scope, req, version)
-                  == ScratchStatus::ok);
-
-            ScratchRecordInfo root_info{};
-            CHECK(store.point(version, root_info) == ScratchStatus::ok);
-            CHECK(root_info.value_bytes == 24u);
-            std::array<std::byte, 24> root_bytes{};
-            CHECK(store.read(version, ScratchField::value, 0,
-                             {root_bytes.data(), root_bytes.size()}) == ScratchStatus::ok);
-            const std::uint64_t field_count = decode_le64(root_bytes.data() + 16);
-            CHECK(field_count > 0u);
-
-            const std::array<std::uint64_t, 4> first_probe_words{
-                scope, pineforge::detail::payload_field_kind, 0u, 0u};
-            ScratchSpanSource first_probe(
-                {reinterpret_cast<const std::byte*>(first_probe_words.data()),
-                 sizeof(first_probe_words)});
-            ScratchHandle first_handle = 0;
-            CHECK(store.lower_bound(first_probe, first_handle) == ScratchStatus::ok);
-            std::array<std::uint64_t, 4> first_key{};
-            CHECK(store.read(first_handle, ScratchField::key, 0,
-                             {reinterpret_cast<std::byte*>(first_key.data()),
-                              sizeof(first_key)}) == ScratchStatus::ok);
-            CHECK(first_key[0] == scope
-                  && first_key[1] == pineforge::detail::payload_field_kind);
-            const std::uint64_t field_ver = first_key[2];
-
-            bool found_ignore = false;
-            std::uint64_t ignore_word = 2u;
-            for (std::uint64_t i = 0; i < field_count; ++i) {
-                const std::array<std::uint64_t, 4> key_words{
-                    scope, pineforge::detail::payload_field_kind, field_ver, i};
-                ScratchSpanSource probe(
-                    {reinterpret_cast<const std::byte*>(key_words.data()), sizeof(key_words)});
-                ScratchHandle h = 0;
-                if (store.lower_bound(probe, h) != ScratchStatus::ok) break;
-                ScratchRecordInfo info{};
-                if (store.point(h, info) != ScratchStatus::ok || info.value_bytes < 16u) continue;
-                std::vector<std::byte> raw(static_cast<std::size_t>(info.value_bytes));
-                if (store.read(h, ScratchField::value, 0, {raw.data(), raw.size()})
-                    != ScratchStatus::ok) {
-                    continue;
-                }
-                const std::uint64_t type = decode_le64(raw.data());
-                const std::uint64_t name_len = decode_le64(raw.data() + 8);
-                if (16u + name_len > raw.size()) continue;
-                const std::string name(reinterpret_cast<const char*>(raw.data() + 16),
-                                       static_cast<std::size_t>(name_len));
-                if (name == "ignore_penetration") {
-                    CHECK(type == static_cast<std::uint64_t>(PayloadType::boolean));
-                    CHECK(raw.size() == 16u + static_cast<std::size_t>(name_len) + 8u);
-                    if (raw.size() == 16u + static_cast<std::size_t>(name_len) + 8u) {
-                        ignore_word = decode_le64(raw.data() + 16 + name_len);
-                    }
-                    found_ignore = true;
-                }
-            }
-            CHECK(found_ignore);
-            CHECK(ignore_word == (flag ? 1u : 0u));
-        }
-    }
-    // 3. native_journal_codec.cpp: encode/decode must preserve Limit::ignore_penetration.
+    // 2. native_journal_codec.cpp: encode/decode must preserve Limit::ignore_penetration.
     {
         std::array<std::byte, 512> page{};
         for (bool flag : {true, false}) {
@@ -1895,7 +1806,7 @@ int main() {
     test_negative_and_nonfinite_assumption_clamped();
     test_override_of_the_declared_number();
     test_checked_overflow_at_positive_n();
-    test_open_waits_for_depth();
+    test_open_needs_no_depth();
     test_boundary_open_at_exact_limit();
     test_d1_non_entry_limit_keeps_price_protection();
     test_d6_ignore_penetration_round_trip();

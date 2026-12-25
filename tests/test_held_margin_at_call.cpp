@@ -33,6 +33,24 @@ constexpr TwoLots pairs[] = {
     {"A-b", 3'000'000'001.6, 20'000'000.008, 20'000'000.012, true, 40'000'000'016},
 };
 
+struct Border {
+    const char* name;
+    Side side;
+    double equity;
+    bool refused;
+};
+
+// Recorded on TradingView: 0.5 sent against 1.0003, with a margin of 100 percent on the side that
+// is held and none on the order's own. The rows at zero and at a cent are recorded with other sizes.
+constexpr Border borders[] = {
+    {"just below zero", Side::Sell, -4.5488377509173e-13, false},
+    {"just above zero", Side::Buy, 4.5488377509173e-13, true},
+    {"at zero", Side::Sell, 0, false},
+    {"at zero", Side::Buy, 0, false},
+    {"at a cent", Side::Sell, 0.01, true},
+    {"at a cent", Side::Buy, 0.01, true},
+};
+
 double allowed_price(const Account& account, Side side, Steps held, Steps own, double mark) {
     const double funds = account.available_at_call(side, held, mark, account.equity(mark));
     return account.price_ceiling(funds, 1, side, own);
@@ -62,11 +80,28 @@ bool check(const Row& row, Side side) {
     return ok;
 }
 
+bool check(const Border& row) {
+    constexpr double price = 1; // so the lot has won nothing, to the last bit
+    const bool buy = row.side == Side::Buy;
+    Account account({0.0001, 0.01}, {row.equity, 1, buy ? 0.0 : 1.0, buy ? 1.0 : 0.0});
+    const Steps held = buy ? -10003 : 10003;
+    account.booked({1, held, price, true, 1, 10003, {}}, 0); // its margin call is not asked for here
+    const double equity = account.equity(price);
+    const auto result = account.asked({false, row.side, 5000, 5000, {}, held, price});
+    const Steps expected = row.refused ? 0 : 5000;
+    const bool ok = equity == row.equity && result.refused == row.refused && result.units == expected;
+    std::cout << (buy ? "buy " : "sell ") << row.name << (ok ? " PASS" : " FAIL")
+              << " refused " << result.refused << '/' << row.refused
+              << " steps " << result.units << '/' << expected
+              << std::scientific << " equity " << equity << '/' << row.equity << std::fixed << '\n';
+    return ok;
+}
+
 bool check(const TwoLots& row) {
     constexpr double price = 100;
     const Market market{0.001, 0.01};
     Account account(market, {row.capital, 1, 0.5, 0.5});
-    Machine book(market, [](const auto&, auto, auto) { return 0u; }, &account);
+    Machine book(market, &account);
     const Steps lot = whole_step_size(row.lot, market.step).clipped();
     const Steps own = whole_step_size(row.add, market.step).clipped();
     book.jump(price);
@@ -116,5 +151,6 @@ int main() {
         ok &= check(row, Side::Sell);
     }
     for (const auto& row : pairs) ok &= check(row);
+    for (const auto& row : borders) ok &= check(row);
     return ok ? 0 : 1;
 }

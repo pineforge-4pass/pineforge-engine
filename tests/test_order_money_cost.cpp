@@ -1,14 +1,17 @@
 #include <pineforge/order_action.hpp>
 
 #include <algorithm>
+#include <cfenv>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <random>
 #include <string>
+#include <vector>
 
 namespace {
 namespace reference {
@@ -55,6 +58,33 @@ inline double rounded_money(double value, double digits = 10) noexcept {
     std::from_chars(text, end, rounded);
     return std::copysign(rounded, value);
 }
+
+// The same cut for one to fourteen digits, its scale found by halves among
+// all exact powers of ten.
+inline double searched_money(double value, int precision) noexcept {
+    using namespace pineforge::order_action::money_detail;
+    if (value == 0.0) return value;
+    const double amount = std::abs(value);
+    if (amount >= 0x1p52) return value;
+    const double first = powers[static_cast<std::size_t>(precision - 1)];
+    if (amount >= first) return std::round(value);
+    auto low = powers.begin() + 1;
+    auto scale = powers.end();
+    double scaled = 0;
+    while (low != scale) {
+        const auto mid = low + (scale - low) / 2;
+        const double product = amount * *mid;
+        if (product < first) low = mid + 1;
+        else {
+            scale = mid;
+            scaled = product;
+        }
+    }
+    if (scale == powers.end()) return std::copysign(rounded_fraction(amount, precision), value);
+    const double units = std::floor(scaled);
+    const double up = amount >= (units + 0.5) / *scale;
+    return std::copysign((units + up) / *scale, value);
+}
 } // namespace reference
 
 std::uint64_t bits(double value) {
@@ -68,14 +98,23 @@ struct Sweep {
     int checked = 0;
     int mismatches = 0;
 
-    void check(double value) {
-        const auto expected = bits(reference::rounded_money(value));
-        const auto actual = bits(pineforge::order_action::rounded_money(value));
+    void compare(double value, std::uint64_t expected, std::uint64_t actual) {
         ++checked;
         if (expected != actual && ++mismatches == 1)
             std::cerr << "First mismatch at " << std::hexfloat << value << std::hex
                       << " (bits " << bits(value) << "): expected " << expected
                       << ", got " << actual << '\n';
+    }
+
+    void check(double value) {
+        compare(value, bits(reference::rounded_money(value)),
+                bits(pineforge::order_action::rounded_money(value)));
+    }
+
+    void search(double value, int digits) {
+        for (const double amount : {value, -value})
+            compare(amount, bits(reference::searched_money(amount, digits)),
+                    bits(pineforge::order_action::rounded_money(amount, digits)));
     }
 
     void both(double value) {
@@ -131,6 +170,51 @@ int main() {
         double value;
         std::memcpy(&value, &word, sizeof value);
         sweep.check(value);
+    }
+
+    constexpr int modes[] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
+
+    // A percentage fee as a fill asks for it: a price on its tick, a size, a rate.
+    std::vector<double> fees;
+    constexpr double ticks[] = {0.01, 0.25, 0.1, 0.00001, 0.0001, 1};
+    constexpr double lots[] = {1, 0.001, 100, 0.00000001};
+    for (int i = 0; i < 500'000; ++i) {
+        const std::uint64_t word = random();
+        const double price = double(word % 1'000'000 + 1) * ticks[(word >> 20) % 6];
+        const double units = double((word >> 24) % 5'000 + 1) * lots[(word >> 40) % 4];
+        fees.push_back(price * units * (i % 2 ? 0.0005 : double((word >> 44) % 100 + 1) * 0.00001));
+    }
+    for (const int mode : modes) {
+        if (std::fesetround(mode)) return 1;
+        for (const double fee : fees) sweep.search(fee, 10);
+    }
+    if (std::fesetround(FE_TONEAREST)) return 1;
+
+    // Try both sides of every power of two and of ten and of a tie in the
+    // last digit kept, down to amounts whose scale is no exact power of ten.
+    for (int digits = 1; digits <= 14; ++digits) {
+        std::vector<double> amounts;
+        const auto near = [&](double value) {
+            amounts.insert(amounts.end(), {std::nextafter(value, 0.0), value,
+                                           std::nextafter(value, Limits::infinity())});
+        };
+        for (int e = -90; e <= 51; ++e) near(std::ldexp(1.0, e));
+        for (int e = -28; e <= 15; ++e) {
+            near(std::strtod(("1e" + std::to_string(e)).c_str(), nullptr));
+            for (const char fill : {'0', '3', '9'}) {
+                const std::string tie = "7." + std::string(digits - 1, fill) + "5e";
+                near(std::strtod((tie + std::to_string(e)).c_str(), nullptr));
+            }
+        }
+        for (int i = 0; i < 20'000; ++i) {
+            const double digits_of_one = 1.0 + std::ldexp(double(random() >> 12), -52);
+            amounts.push_back(std::ldexp(digits_of_one, int(random() % 142) - 90));
+        }
+        for (const int mode : modes) {
+            if (std::fesetround(mode)) return 1;
+            for (const double amount : amounts) sweep.search(amount, digits);
+        }
+        if (std::fesetround(FE_TONEAREST)) return 1;
     }
     std::cout << "Values checked: " << sweep.checked << ", mismatches: " << sweep.mismatches << '\n';
     return sweep.mismatches == 0 ? 0 : 1;

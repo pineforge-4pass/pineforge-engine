@@ -415,6 +415,29 @@ static void test_shifted_week_start() {
     }
 }
 
+// Hours with a day part first and a night past midnight. A day counts for the
+// week and the month of the date it closes on, also where no window opens on that
+// date (native_calendar.hpp, "W/M: only where an evening part comes first"), so
+// Friday's day ends its week. Both open with their first trading day: the change log
+// tells a week from "Monday 08:45 to Monday 08:45, where 1.16.0 told Sunday to Sunday".
+static void test_day_part_first_keeps_its_week() {
+    std::printf("test_day_part_first_keeps_its_week\n");
+    const auto cal = must_cal("0845-1345,1500-0500:23456", "UTC");
+    const auto at = [](int days, int minute) {  // from Tuesday, June 10, 2025
+        return kUtcJun10_0000 + (days * 1440 + minute) * int64_t{60000};
+    };
+    const auto week = must_iv(cal, must_tf("W"), at(-4, 600));  // Friday, June 6
+    CHECK_EQ(week.open_ms, at(-8, 525));
+    CHECK_EQ(week.last_traded_close_ms, at(-3, 300));
+    CHECK_EQ(week.next_period_open_ms, at(-1, 525));
+    const auto month = must_iv(cal, must_tf("M"), at(-11, 600));  // Friday, May 30
+    CHECK_EQ(month.open_ms, at(-41, 525));
+    CHECK_EQ(month.last_traded_close_ms, at(-10, 300));
+    CHECK_EQ(month.next_period_open_ms, at(-8, 525));
+    CHECK(session_week_ordinal(cal, at(-4, 600)) == session_week_ordinal(cal, at(-5, 600)));
+    CHECK(session_month_ordinal(cal, at(-11, 600)) == 2025 * 12 + 4);
+}
+
 static void test_multi_window_last_close() {
     std::printf("test_multi_window_last_close\n");
     auto cal = must_cal("0930-1130,1300-1600", "America/New_York");
@@ -772,6 +795,35 @@ static void test_fixed_clip_and_lunch() {
     CHECK_EQ(last.last_traded_close_ms, kNyJun10_1600);
 }
 
+// native-engine.md: "Windows joined by a comma lie on one grid". A night part, most of
+// it before midnight, and a day part no shorter than the break between them "each
+// counts from its own start". The hours that a script writes are read as written.
+static void test_one_grid_over_a_comma() {
+    std::printf("test_one_grid_over_a_comma\n");
+    const struct {
+        const char* hours;
+        const char* text;     // what the calendar shows
+        int asked;            // a minute of June 10
+        int opens, written;   // of the bar of an hour that holds it
+    } rows[] = {
+        {"0930-1130,1300-1600", "0930-1130U1300-1600", 13 * 60 + 5, 12 * 60 + 30, 13 * 60},
+        {"1900-0745,0830-1320", "1900-0745,U0830-1320", 8 * 60 + 45, 8 * 60, 8 * 60 + 30},
+        {"0845-1345,1500-0500", "0845-1345,1500-0500", 15 * 60 + 50, 15 * 60, 15 * 60},
+        {"1500-0500,0845-1345", "1500-0500,0845-1345", 9 * 60 + 5, 8 * 60 + 45, 8 * 60 + 45},
+    };
+    const auto at = [](int minute) { return kUtcJun10_0000 + minute * int64_t{60000}; };
+    for (const auto& row : rows) {
+        const auto cal = must_cal(row.hours, "UTC");
+        CHECK(cal.literal() == row.text);
+        CHECK_EQ(must_iv(cal, must_tf("60"), at(row.asked)).open_ms, at(row.opens));
+        const auto script = parse_session(row.hours, "UTC", as_written);
+        CHECK(script.has_value());
+        if (!script) continue;
+        CHECK(script->literal() == row.hours);
+        CHECK_EQ(must_iv(*script, must_tf("60"), at(row.asked)).open_ms, at(row.written));
+    }
+}
+
 static void test_codex_audit_regressions() {
     std::printf("test_codex_audit_regressions\n");
     auto d = must_tf("D");
@@ -811,7 +863,8 @@ static void test_codex_audit_regressions() {
         CHECK(in_session(brk, before->next_input_open_ms));
     }
 
-    // The afternoon grid restarts at its own open.
+    // The next input skips the closed lunch. The hours count from 09:30 over the
+    // break, so the bar with the reopening at 13:00 has 12:30 for its opening.
     auto lunch = must_cal("0930-1130,1300-1600", "UTC");
     auto h1 = must_tf("60");
     auto at11 = must_iv(lunch, h1, kUtcJun10_1100);
@@ -820,10 +873,12 @@ static void test_codex_audit_regressions() {
     CHECK(at11.next_input_open_ms != kUtcJun10_1230);
     CHECK(!in_session(lunch, kUtcJun10_1230));
     auto at13 = must_iv(lunch, h1, kUtcJun10_1300);
-    CHECK_EQ(at13.open_ms, kUtcJun10_1300);
+    // expectation corrected: 13:00 -> 12:30, because windows joined by a comma lie on one grid
+    // (native-engine.md, "Windows joined by a comma lie on one grid"). 1.16.0 gave 12:30 as well.
+    CHECK_EQ(at13.open_ms, kUtcJun10_1230);
     CHECK_EQ(at13.eligible_open_ms, kUtcJun10_1300);
     CHECK(in_session(lunch, at13.eligible_open_ms));
-    CHECK(in_session(lunch, at13.open_ms));
+    CHECK(!in_session(lunch, at13.open_ms));
 
     // Each window uses its opening weekday. Friday afternoon and Monday
     // morning trade in one D interval; the Sunday afternoon window is closed.
@@ -1644,6 +1699,7 @@ int main() {
     test_prior_evening_start();
     test_masked_parts_before_date_change();
     test_shifted_week_start();
+    test_day_part_first_keeps_its_week();
     test_multi_window_last_close();
     test_overnight_origin_1800();
     test_full_day_and_2359();
@@ -1659,6 +1715,7 @@ int main() {
     test_stable_anchors();
     test_weeks_restart_each_year();
     test_fixed_clip_and_lunch();
+    test_one_grid_over_a_comma();
     test_codex_audit_regressions();
     test_checked_public_values();
     test_empty_cycle_identity();

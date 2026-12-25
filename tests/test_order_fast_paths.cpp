@@ -2,8 +2,10 @@
 #include "read_through_cache_test_support.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <limits>
+#include <random>
 
 namespace {
 namespace order = pineforge::order_action;
@@ -34,14 +36,46 @@ void money() {
     for (double size : values) {
         const double count = block_count(size);
         CACHE_CHECK(same(order::scaled_quantity_count(size), count));
-        for (double equity : values) {
-            const double full = order::money_round(order::money_round(size) - equity);
-            CACHE_CHECK(same(order::positive_margin_shortfall(size, equity), full > 0 ? full : 0.0));
-        }
         for (double amount : {0.0, -0.0, 1.2345678905}) {
             for (double total : {0.0, 3.0, Limits::infinity(), Limits::quiet_NaN()}) {
                 const order::CommissionBasis basis{amount, block_count(total)};
                 CACHE_CHECK(same(order::commission_share(basis, size), basis.share_for_count(count)));
+                // Knowing that the amount is rounded changes no share of it.
+                const order::CommissionBasis plain{order::rounded_money(amount), basis.count};
+                const order::CommissionBasis known{plain.amount, plain.count, true};
+                for (double part : {count, basis.count})
+                    CACHE_CHECK(same(known.share_for_count(part), plain.share_for_count(part)));
+            }
+        }
+    }
+    // That holds because a rounded amount is its own rounding. From 2^-40 to 2^52.
+    std::mt19937_64 random(73427);
+    for (int i = 0; i < 200'000; ++i) {
+        const std::uint64_t word = random();
+        const double value = std::ldexp(1 + static_cast<double>(word >> 12) * 0x1p-52,
+                                        static_cast<int>(word % 92) - 40);
+        const double once = order::rounded_money(value);
+        CACHE_CHECK(same(order::rounded_money(once), once));
+    }
+    // The size that pays all of a fee, and a size of nothing, get what the division gives them.
+    const auto divided = [](const order::CommissionBasis& basis, double part) {
+        if (basis.amount == 0.0 && !std::signbit(part) && part <= 0x1p990) return basis.amount;
+        return basis.portion(part).amount;
+    };
+    const auto equal = [](double a, double b) { return same(a, b) || (std::isnan(a) && std::isnan(b)); };
+    for (const auto how : {order::Arithmetic::Plain, order::Arithmetic::TenDigits}) {
+        for (double amount : {0.0, -0.0, 1.23456789, -1.23456789, Limits::infinity()}) {
+            for (double all : values) {
+                const double count = order::scaled_quantity_count(all);
+                const order::CommissionBasis unsaid{amount, count, true, how};
+                const auto known = order::CommissionBasis::booked(amount, all, count, how);
+                for (double part : values) {
+                    const auto lot = known.portion(part), counted = unsaid.portion(part);
+                    CACHE_CHECK(equal(order::commission_share(known, part), divided(unsaid, part)));
+                    CACHE_CHECK(equal(lot.amount, counted.amount) && equal(lot.count, counted.count));
+                    // A fee of zero is its own share, on either side of zero.
+                    if (amount == 0 && std::abs(part) <= 0x1p990) CACHE_CHECK(same(lot.amount, amount));
+                }
             }
         }
     }

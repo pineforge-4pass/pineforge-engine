@@ -263,13 +263,16 @@ int main() {
           {"M", {{0, 1443, at(31, 4, 45), at(0, 8, 45), at(31, 8, 45), at(31, 5)}}},
           {"2W", {{0, 379, at(11, 4, 45), at(-1, 8, 45), at(13, 8, 45), at(11, 5)},
                   {380, 1139, at(25, 4, 45), at(13, 8, 45), at(27, 8, 45), at(25, 5)}}}}},
+        // The first bar is a Monday's by day, so its week and its two weeks open on
+        // Sunday's evening, as in 1.16.0: "opens on Friday's evening only if that has
+        // a bar, else on Sunday's" (docs/pages/native-engine.md, "Session strings").
         {"the same bars, the night part written first", "1500-0500,0845-1345", day_night, 6, 1540,
-         {{"W", {{0, 323, at(10, 13, 30), at(3, 15), at(10, 15), at(10, 13, 45)},
+         {{"W", {{0, 323, at(10, 13, 30), at(5, 15), at(10, 15), at(10, 13, 45)},
                  {324, 703, at(17, 13, 30), at(10, 15), at(17, 15), at(17, 13, 45)},
                  {704, 1083, at(24, 13, 30), at(17, 15), at(24, 15), at(24, 13, 45)},
                  {1084, 1463, at(31, 13, 30), at(24, 15), at(31, 15), at(31, 13, 45)}}},
           {"M", {{0, 1463, at(31, 13, 30), at(0, 15), at(31, 15), at(31, 13, 45)}}},
-          {"2W", {{0, 323, at(10, 13, 30), at(-4, 15), at(10, 15), at(10, 13, 45)},
+          {"2W", {{0, 323, at(10, 13, 30), at(-2, 15), at(10, 15), at(10, 13, 45)},
                   {324, 1083, at(24, 13, 30), at(10, 15), at(24, 15), at(24, 13, 45)}}}}},
         {"begins on a Wednesday, a Friday and the Monday behind it are missing",
          "0845-1345,1500-0500", day_night, 8, 1236,

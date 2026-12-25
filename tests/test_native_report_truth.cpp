@@ -1,7 +1,8 @@
-// Every native report gets the execution extremes. KernelRecorded adds an equity
-// curve, finite equity metrics and — with report_open_position_at_end — a
-// mark-to-market row for a position the feed ended with. Source-free: it runs
-// in the kernel-only profile. The §3.1b twin (one rule through the bare host
+// A native run folds its extremes once per calculation, at the bar's close.
+// KernelRecorded adds an equity curve, equity metrics measured over that
+// curve, and, with report_open_position_at_end, a mark-to-market row for a
+// position the feed ended with. Source-free: it runs in the kernel-only
+// profile. The §3.1b twin (one rule through the bare host
 // and through the adapter) is tests/test_native_report_truth_twin.cpp.
 #include "native_report_truth_fixture.hpp"
 
@@ -21,7 +22,14 @@ namespace {
 
 // ── Pinned constants ────────────────────────────────────────────────
 // The digest of the host report as the engine in this tree prints it.
-constexpr std::uint64_t kHostReportDigest = 15797930281590892537ull;
+// expectation corrected: kHostReportDigest 15797930281590892537ull -> 12701215611174760819ull,
+// because a report takes drawdown, recovery factor and buy and hold from the recorded curve, and
+// this host records none (docs/pages/native-engine.md, "derived from that curve";
+// docs/pages/metrics.md, "buy_hold_return"). The drawdown is 0 and no longer 11, and the other two
+// are not numbers. No trade wins here, so the average bars of a win and the average win over the
+// average loss are not numbers either and no longer 0 (include/pineforge/pineforge.h, "NaN when
+// num_wins == 0"). Both trades are the same.
+constexpr std::uint64_t kHostReportDigest = 12701215611174760819ull;
 
 // The portable spec-fold pin. A raw native_continuation_hash() constant is NOT
 // pinnable: the consumer folds the resolved timezone identity, which since R5
@@ -177,6 +185,26 @@ std::uint64_t report_digest(const ReportC& report) {
     return f.h;
 }
 
+// The fold the engine keeps, written out independently here as a walk over
+// the recorded curve, so the reported drawdown and run-up are checked against
+// the curve rather than against a literal.
+struct Walk { double drawdown = 0.0; double runup = 0.0; };
+
+Walk walk_curve(const ReportC& report) {
+    Walk out;
+    if (report.equity_curve_len <= 0) return out;
+    double peak = report.equity_curve[0].equity;
+    double trough = peak;
+    for (std::int64_t i = 0; i < report.equity_curve_len; ++i) {
+        const double equity = report.equity_curve[i].equity;
+        if (equity > peak) { peak = equity; trough = equity; }
+        if (equity < trough) trough = equity;
+        if (peak - equity > out.drawdown) out.drawdown = peak - equity;
+        if (equity - trough > out.runup) out.runup = equity - trough;
+    }
+    return out;
+}
+
 // Test-only reach for the generic broker-state projection. It takes the
 // execution hash as an argument, so two runs whose continuations differ only
 // by their run spec can still be compared on their broker state alone.
@@ -188,7 +216,8 @@ struct BrokerStateHost : Host {
 
 // ── Scenarios ───────────────────────────────────────────────────────────
 
-// The host leaves the curve empty. Its account still sees the full path.
+// The host leaves the curve empty, and the report has no other curve to walk.
+// The run still knows its extremes: scenario 2b reads them.
 void host_recorded_default_is_unchanged() {
     Host host;
     host.calculation = round_trip_rule;
@@ -198,8 +227,18 @@ void host_recorded_default_is_unchanged() {
     Report report(host);
     CHECK(report.c.equity_curve_len == 0);
     CHECK(report.c.equity_curve == nullptr);
-    CHECK(report.c.metrics.equity.max_equity_drawdown == 11);
-    CHECK(report.c.metrics.equity.recovery_factor == report.c.net_profit / 11);
+    // Two units bought at 105 and sold at 104.75 lose 0.5, one unit sold at
+    // 101 and bought back at 102.5 loses 1.5, and four orders pay 2 each.
+    CHECK(report.c.net_profit == -10);
+    // expectation corrected: drawdown 11 -> 0 and recovery factor
+    // net profit / 11 -> not a number, because these figures are measured over
+    // the recorded curve, and this host records none.
+    CHECK(report.c.metrics.equity.max_equity_drawdown == 0);
+    CHECK(report.c.metrics.equity.max_equity_drawdown_pct == 0);
+    CHECK(report.c.metrics.equity.max_equity_runup == 0);
+    CHECK(report.c.metrics.equity.max_equity_runup_pct == 0);
+    CHECK(std::isnan(report.c.metrics.equity.recovery_factor));
+    CHECK(report.c.metrics.equity.open_pl == 0);
     CHECK(report.c.trades_len == 2);
     CHECK(report.c.script_bars_processed == 60);
     const auto check_digest = [](const char* label, const ReportC& value) {
@@ -233,7 +272,10 @@ void host_recorded_default_is_unchanged() {
     CHECK(restated.native_continuation_hash() == host.native_continuation_hash());
 }
 
-// One calculation mark per script bar. A path drop is independent of curve storage.
+// 2. KernelRecorded: one point per script bar, all finite, and the reported
+//    drawdown / run-up equal an independent walk of that same curve. The
+//    closed rows are bit-identical to scenario 1: recording is reporting, it
+//    moves no fill.
 void kernel_recorded_curve_and_metrics() {
     auto spec = report_spec("l2-report-truth");
     spec.report_policy = NativeReportPolicy::KernelRecorded;
@@ -252,12 +294,16 @@ void kernel_recorded_curve_and_metrics() {
         CHECK(report.c.equity_curve[i].time_ms == T + i * 60000);
     }
 
-    // Two units fall from 105 to 100.5 after a charge of 2.
-    CHECK(report.c.metrics.equity.max_equity_drawdown == 11.0);
-    // expectation corrected: positive -> 0, because the long never exceeds
-    // its 105 entry and the short never trades below its 101 entry.
-    CHECK(report.c.metrics.equity.max_equity_runup == 0.0);
-    CHECK(std::isfinite(report.c.metrics.equity.max_equity_drawdown_pct));
+    const Walk walked = walk_curve(report.c);
+    // expectation corrected: 11 and 0 -> 10 and 9, because the closes run from
+    // 10000 over 9991 and 10000 to 9990.
+    CHECK(walked.drawdown == 10.0);
+    CHECK(walked.runup == 9.0);
+    CHECK(report.c.metrics.equity.max_equity_drawdown == walked.drawdown);
+    CHECK(report.c.metrics.equity.max_equity_runup == walked.runup);
+    // Each percentage belongs to its amount: the peak 10000 and the low 9991.
+    CHECK(report.c.metrics.equity.max_equity_drawdown_pct == 10.0 / 10000 * 100);
+    CHECK(report.c.metrics.equity.max_equity_runup_pct == 9.0 / 9991 * 100);
     CHECK(std::isfinite(report.c.metrics.equity.time_in_market_pct));
     CHECK(std::isfinite(report.c.metrics.equity.open_pl));
 
@@ -271,7 +317,10 @@ void kernel_recorded_curve_and_metrics() {
 
 // 2b. The equity and position extremes are a property of the RUN, not of who
 //     records the curve. One tape, two report policies: the same extremes at
-//     every calculation and at the end. Only one policy retains the curve.
+//     every calculation and at the end, and equal to an independent walk of
+//     the curve the KernelRecorded half recorded. The curve itself stays
+//     policy-scoped: the HostRecorded half still has none, and owns its own
+//     series.
 void extremes_are_run_truth_under_every_policy() {
     const auto bars = feed(60);
 
@@ -320,14 +369,20 @@ void extremes_are_run_truth_under_every_policy() {
     }
     CHECK(same_extremes(host_end, kernel_end));
 
-    // Both policies see the same worst balance, 9989.
-    CHECK(host_end.drawdown == 11.0);
-    CHECK(host_end.runup == 0.0);
+    // The scalars the bare host reads are the walk of the curve the other half
+    // recorded. The engine seeds its peak/trough at initial capital and the
+    // walk seeds at curve[0], which agree because this tape is flat on bar 0
+    // (the first order is at bar 10).
+    const Walk walked = walk_curve(kernel_report.c);
+    CHECK(host_end.drawdown == walked.drawdown);
+    CHECK(host_end.runup == walked.runup);
     CHECK(kernel_report.c.metrics.equity.max_equity_drawdown == host_end.drawdown);
     CHECK(kernel_report.c.metrics.equity.max_equity_runup == host_end.runup);
-    // The peak stays at the starting 10000: both rules give 11/10000 * 100 and no rise.
-    CHECK(host_end.drawdown_percent == 11.0 / 10000 * 100);
-    CHECK(host_end.runup_percent == 0.0);
+    // A host reads both as parts of the first capital.
+    // expectation corrected: 11 and 0 -> 10 and 9 of 10000, because they are
+    // the walk over the closes.
+    CHECK(host_end.drawdown_percent == 10.0 / 10000 * 100);
+    CHECK(host_end.runup_percent == 9.0 / 10000 * 100);
 
     // The position extremes are this tape's: long 2 from bar 10, short 1 from
     // bar 40, and the run never held more than that.
@@ -416,6 +471,21 @@ void spec_hash_is_neutral_by_default() {
     auto kernel_row = kernel;
     kernel_row.report_open_position_at_end = true;
     CHECK(native_run_spec_digest(kernel_row) != native_run_spec_digest(kernel));
+
+    // What the report measures is part of the identity once it is asked for,
+    // whoever records the curve. A host that marks its own points folds neither
+    // setting, like its policy.
+    auto looks = report_spec("l2-report-truth");
+    looks.report_every_look = true;
+    CHECK(native_run_spec_digest(looks) != kSpecDigest);
+    auto fees = report_spec("l2-report-truth");
+    fees.report_entry_fee_when_paid = true;
+    CHECK(native_run_spec_digest(fees) != kSpecDigest);
+    CHECK(native_run_spec_digest(fees) != native_run_spec_digest(looks));
+    auto marked = looks;
+    marked.report_entry_fee_when_paid = true;
+    marked.report_policy = NativeReportPolicy::KernelRecordedAtHostMarks;
+    CHECK(native_run_spec_digest(marked) == kSpecDigest);
 
     Host implicit;
     REQUIRE(implicit.configure_native(report_spec("l2-report-truth")).status
@@ -600,7 +670,7 @@ void kernel_recorded_broker_hash_spans_a_stream() {
 // So the array is a replay check WITHIN one driving mode and deliberately not
 // across modes. Scenario 9 pins both directions; the artefact that compares a
 // stream's OUTCOME against a batch's is the outcome twin
-// (tests/test_native_margin_fx_roll.cpp section 8, tests/test_streaming.cpp),
+// (tests/test_native_margin_fx_roll.cpp section 8, tests/test_streaming_l4d.cpp),
 // and for the Pine adapter scripts/check_corpus_parity.sh over the corpus.
 
 // Samples the generic broker-state fold — the continuation factored out at a

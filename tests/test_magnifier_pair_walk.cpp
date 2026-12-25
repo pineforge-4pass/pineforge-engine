@@ -527,12 +527,13 @@ void second_feed_beside_finer_bars(bool daily) {
     CHECK(plain.get_trade(0).entry_price == 12800 * 0.01 && plain.get_trade(0).exit_price == 13500 * 0.01);
     CHECK(finer.get_trade(0).entry_price == 12800 * 0.01 && finer.get_trade(0).exit_price == 11900 * 0.01);
 
-    // Without the chart's bars nothing cuts the second feed, and the script calculates no bar.
-    // expectation corrected: status 1 -> the text alone, because "a zero status alone does not
-    // establish success" (pineforge.h, strategy_last_run_status).
+    // Without the chart's bars the run joins them from the finer ones, and these fill the second bar alone.
+    // expectation corrected: a refusal -> this bar, because the feed is cut by the chart's bars, "or, where its
+    // input is finer than the chart, the bars that the run joins from it" (docs/pages/mtf.md).
     run(without, minutes, "1");
-    CHECK(without.chart.empty());
-    CHECK(without.last_error().find("requires at least one native chart bar") != std::string::npos);
+    CHECK(without.last_error().empty());
+    if (count("chart bars that the run joins", without.chart.size(), 1))
+        CHECK(Requests::same(without.chart[0], {126, 130, 116, 121, 7, label + at[1]}));
 }
 
 // The bars of a weekly, a two-week and a two-day chart were handed in. Each one
@@ -707,11 +708,16 @@ void dated_history_walk() {
     CHECK(coverage[0].chart_open_ms == label && coverage[0].bodies == 6);
     CHECK(coverage[0].actual_points == 6 && coverage[0].required_points == 6);
     const double quotes[] = {126, 124, 121, 130, 129, 132};
+    // expectation corrected: 20 at each -> the volume so far, because the chart's own opening
+    // comes before any volume, each price of the smaller bar brings a quarter of its 8, and
+    // the last calculation reads the chart bar's 20 (recorded on TradingView).
+    const double volumes[] = {0, 2, 4, 6, 8, 20};
     for (std::size_t i = 0; i < ticks.reads.size(); ++i) {
         CHECK(ticks.reads[i].timestamp == label && ticks.reads[i].close == quotes[i]);
-        CHECK(ticks.reads[i].volume == 8);
+        CHECK(ticks.reads[i].volume == volumes[i]);
     }
-    CHECK(ticks.reads.back().low == 121 && ticks.reads.back().high == 132);
+    // The closing calculation reads the chart bar's own low and high as well.
+    CHECK(ticks.reads.back().low == 120 && ticks.reads.back().high == 133);
 }
 
 void history_and_coverage_share_the_daily_clock() {
@@ -809,7 +815,7 @@ void fill_calculation_reads_the_chart() {
     }
 }
 
-void history_order_uses_input_volume() {
+void history_order_uses_the_volume_so_far() {
     struct Buyer : ChartTicks {
         int submissions = 0;
         void on_source_bar(const Bar& bar) override {
@@ -822,12 +828,13 @@ void history_order_uses_input_volume() {
     };
     constexpr auto day = 1440 * minute;
     const Bar first{100, 102, 98, 101, 10, day};
-    const Bar second{101, 104, 99, 102, 20, 2 * day};
-    // Keep the original trigger and its price check. Change only the
-    // input volume in the control so the same order actually trades.
-    for (double volume : {8.0, 20.0}) {
+    // The second day has one minute, and the two disagree on the volume.
+    // expectation corrected: the day's own volume decides -> the volume so far decides, because
+    // the opening reads a quarter of the minute's, and only the last calculation reads the
+    // day's (recorded on TradingView). A quarter of 48 is more than 10, a quarter of 8 is not.
+    for (double volume : {8.0, 48.0}) {
         Buyer ticks;
-        ticks.set_chart({first, second});
+        ticks.set_chart({first, {101, 104, 99, 102, 20, 2 * day}});
         const Bar minutes[] = {first, {101, 104, 99, 102, volume, 2 * day}};
         ticks.run(minutes, 2, "1", "1D", true);
         CHECK(ticks.last_error().empty());
@@ -837,7 +844,8 @@ void history_order_uses_input_volume() {
             || !count("conditional buys", ticks.fills.size(), orders)) continue;
         CHECK(ticks.physical_position().lot_count == orders);
         if (orders) CHECK(ticks.fills.front() == 101);
-        for (std::size_t i = 4; i < ticks.reads.size(); ++i) CHECK(ticks.reads[i].volume == volume);
+        for (std::size_t i = 4; i < 7; ++i) CHECK(ticks.reads[i].volume == (i - 3) * volume / 4);
+        CHECK(ticks.reads[7].volume == 20);
     }
 }
 
@@ -858,7 +866,9 @@ void chart_openings_survive_a_missing_middle_row() {
         if (!count("chart calculations", ticks.reads.size(), 14)) continue;
         CHECK(ticks.reads.front().timestamp == day && ticks.reads.front().open == 99);
         CHECK(ticks.reads.back().timestamp == 3 * day && ticks.reads.back().open == 110);
-        CHECK(ticks.reads.front().volume == 1 && ticks.reads.back().volume == 3);
+        // expectation corrected: 10 -> 0, because the chart's own opening comes before any
+        // volume (recorded on TradingView).
+        CHECK(ticks.reads.front().volume == 0 && ticks.reads.back().volume == 30);
         const auto& middle = ticks.reads[8];
         CHECK(middle.timestamp == 2 * day && middle.open == 101 && middle.high == 111
               && middle.low == 99 && middle.close == 109 && middle.volume == 2);
@@ -917,7 +927,9 @@ void flat_hour_keeps_its_reply() {
     if (!count("flat hour and traded hour", ticks.reads.size(), 8)
         || !count("market order on flat open", ticks.fills.size(), 1)) return;
     CHECK(ticks.fills.front() == 100);
-    CHECK(ticks.reads.front().volume == 8);
+    // expectation corrected: 50 -> 0, because the flat hour has no volume. The first price of
+    // the next one brings a quarter of its 8 (recorded on TradingView).
+    CHECK(ticks.reads.front().volume == 0 && ticks.reads[4].volume == 2);
     CHECK(ticks.reads[3].close == 100 && ticks.reads[4].close == 105);
 }
 
@@ -957,7 +969,7 @@ int main() {
     history_and_coverage_share_the_daily_clock();
     chart_rows_do_not_redate_other_days();
     fill_calculation_reads_the_chart();
-    history_order_uses_input_volume();
+    history_order_uses_the_volume_so_far();
     chart_openings_survive_a_missing_middle_row();
     recorded_series_keep_the_input_chart();
     passthrough_reads_each_chart_stamp();

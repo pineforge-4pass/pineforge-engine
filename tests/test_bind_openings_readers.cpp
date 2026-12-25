@@ -1,7 +1,6 @@
 // #981: no stock producer gives these readers external membership. Install
-// the same accepted close in a C host's core and a source adapter's queue.
+// the accepted close in a C host's core.
 #include <pineforge/native_c_api.h>
-#include <pineforge/source/pine_strategy_host.hpp>
 
 #include "../src/native_execution_consumer.hpp"
 
@@ -15,24 +14,15 @@
 
 namespace {
 namespace no = pineforge::native_order;
-namespace source = pineforge::source;
-using Adapter = source::PineExecutionAdapter;
 using Status = pineforge::detail::ScratchStatus;
 using Handle = no::RequestHandle;
 
-// The same explicit-instantiation seam as test_origin_roster_retirement.
 // Only fixture setup and observation need private access.
 template<class Tag, auto Member> struct Access {
     friend auto access(Tag) { return Member; }
 };
 struct Core { friend auto access(Core); };
-struct Queue { friend auto access(Queue); };
 template struct Access<Core, &pineforge::NativeExecutionConsumer::requests_>;
-template struct Access<Queue, &Adapter::pending_bracket_legs_>;
-
-struct PineHost final : source::PineStrategyHost {
-    void on_source_bar(const pineforge::Bar&) override {}
-};
 
 struct NotCompared {};
 struct Checks {
@@ -59,18 +49,6 @@ Status read_pair(void* context, std::uint64_t i, Handle& out) {
     if (i >= pair.size()) return Status::not_found;
     out = pair[i];
     return Status::ok;
-}
-
-void source_readers(Checks& c, const no::Request& close, const no::RunIdentity& run) {
-    PineHost host;
-    Adapter adapter(host);
-    auto& source_core = pineforge::NativeExecutionConsumer::bound(host).*access(Core{});
-    source_core.reset(run);
-    auto& queue = adapter.*access(Queue{});
-    queue.emplace_back().request = close;
-    const auto population = adapter.retirement_population();
-    c.require("queued requests", population.pending, 1);
-    c.check("retirement owners", population.owners, 2);
 }
 
 bool compare(bool external) {
@@ -155,7 +133,6 @@ bool compare(bool external) {
         c.check("older C row length", prefix.struct_size, size);
         c.check("untouched relation tail", prefix.owner_handle, 29);
     }
-    source_readers(c, definition->request, run);
     return c.ok;
 }
 } // namespace
@@ -165,8 +142,7 @@ int main() {
         const bool inline_ok = compare(false);
         const bool external_ok = compare(true);
         if (!inline_ok || !external_ok) return 1;
-        std::cout << "PASS inline and external: C owner_n=2 owner_handle=17 cycle=7; "
-                     "queued request has two owners\n";
+        std::cout << "PASS inline and external: C owner_n=2 owner_handle=17 cycle=7\n";
         return 0;
     } catch (const NotCompared&) {
         return 2;

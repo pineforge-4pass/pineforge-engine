@@ -56,11 +56,14 @@ void check() {
         ++failures;
         return;
     }
-    // The crossing ends at 53. The high at 56 delivers both stops and
-    // the print hook's close in order, with no second print end.
-    if (book.trace != "|ABC" || book.prints != 1 || book.bar != 1 || book.price != 53
+    // Both stops are heard at 53, then the print ends, then its hook's close
+    // is heard, with no second print end. native_host.hpp, on_native_print_end:
+    // "Once after the fills at a print and their applied hooks, before the
+    // next price." expectation corrected: |ABC -> AB|C, because the applied
+    // hooks no longer wait for the high at 56.
+    if (book.trace != "AB|C" || book.prints != 1 || book.bar != 1 || book.price != 53
         || book.units != 4 || book.physical_position().signed_units != 0) {
-        std::cerr << "FAIL expected |ABC, prints 1, bar 1, price 53, units 4 then 0; got "
+        std::cerr << "FAIL expected AB|C, prints 1, bar 1, price 53, units 4 then 0; got "
                   << book.trace << ", prints " << book.prints << ", bar " << book.bar
                   << ", price " << book.price << ", units " << book.units
                   << " then " << book.physical_position().signed_units << '\n';

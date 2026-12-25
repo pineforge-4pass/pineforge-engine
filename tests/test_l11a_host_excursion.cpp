@@ -146,9 +146,11 @@ int main() {
             CHECK(near(f.fill_price, 101.0));
             CHECK(near(f.lot_qty, 2.0));
             CHECK(near(f.closed_qty, 2.0));
-            // expectation corrected: bar 2 -> bar 1, because even a fill
-            // after the closing calculation takes its bar's opening time.
-            CHECK(f.entry_time_ms == bars[1].timestamp);
+            // The lot's own booking time: an AfterCalculation fill at the close
+            // of bar 1 is stamped at that close, which is bar 2's open, and it
+            // is the time the closed row reports as its entry.
+            // expectation corrected: bar 1 -> bar 2, because the lot carries its fill's own time.
+            CHECK(f.entry_time_ms == bars[2].timestamp);
             CHECK(f.entry_time_ms == host.get_trade(0).entry_time);
             CHECK(f.entry_bar_index == 1);
             CHECK(f.carried_favorable == 0.0);

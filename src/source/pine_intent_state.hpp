@@ -21,6 +21,7 @@
 #include <pineforge/native_host.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/selected_window.h>
+#include <pineforge/source/memlink_b.hpp>
 #include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -90,6 +91,8 @@ struct IntentExitCancelBracket {
     std::string_view exit_id;
     std::string_view from_entry;
     std::string_view comment;
+    double qty_percent;
+    double qty;
 };
 struct IntentCancel {
     std::string_view id;
@@ -222,9 +225,10 @@ struct PineIntentState : NativeHostState {
                                   "selected run begin without a running spec for its intent state");
 }
 
-// Each row records the consumer's live point while the callback is active.
+// Each row records the consumer's live point while the callback is active. No quiet bar moves
+// what is read here and below, so none of it is a question to the run.
 inline const NativeCurrentPointView* intent_live_point(const NativeStrategyHost& host) noexcept {
-    return NativeExecutionConsumer::bound(host).current_point();
+    return NativeExecutionConsumer::Unmoved(host).current_point();
 }
 
 // The intent state of the selected run `host` serves, or null: the run is not
@@ -234,12 +238,12 @@ inline const NativeCurrentPointView* intent_live_point(const NativeStrategyHost&
 inline PineIntentState* selected_intents(const NativeStrategyHost& host) noexcept {
     pf_selected_window_config_v1 window{};
     if (!NativeExecutionConsumer::selected_window_admitted(host, &window)) return nullptr;
-    const NativeExecutionConsumer& consumer = NativeExecutionConsumer::bound(host);
-    if (!consumer.running()) return nullptr;
-    NativeHostState* const parked = consumer.host_state();
+    const NativeExecutionConsumer::Unmoved run(host);
+    if (!run.running()) return nullptr;
+    NativeHostState* const parked = run.host_state();
     if (parked == nullptr || parked->kind() != &kPineIntentStateKind) return nullptr;
     PineIntentState* const state = static_cast<PineIntentState*>(parked);
-    const NativeRunSpec* const spec = consumer.state_spec();
+    const NativeRunSpec* const spec = run.state_spec();
     if (spec == nullptr || state->owner != &host || state->run != spec->identity.run_number)
         return nullptr;
     return state;

@@ -31,6 +31,7 @@
 // Source-free: runs in the kernel-only profile too.
 #include <pineforge/native_host.hpp>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -54,7 +55,7 @@ struct Probe final : NativeStrategyHost {
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         if (bars++ == 0) (void)submit(order);
     }
-    void on_margin_call(const no::MarginCallEvent& e) override { calls.push_back(e); }
+    void on_native_margin_call(const no::MarginCallEvent& e) override { calls.push_back(e); }
 };
 
 const int64_t T0 = 1791190800000LL;   // Mon 5 Oct 2026 09:00 UTC
@@ -112,6 +113,21 @@ void print(const char* label, const Probe& h) {
     std::printf("  position %.6g\n", h.physical_position().signed_units);
 }
 
+// The run makes this one call. No later look asks for another.
+void one_call(const Probe& h, double units, double position) {
+    CHECK(h.calls.size() == 1);
+    if (!h.calls.empty()) CHECK(h.calls[0].units == units);
+    CHECK(h.physical_position().signed_units == position);
+}
+
+// The money behind a call, at its price. Each call here covers the shortage alone, so
+// what is left needs just what the account has (native_order.hpp, MarginCallEvent).
+void money_behind(const no::MarginCallEvent& call, double left, double equity) {
+    CHECK(std::abs(std::abs(call.position_after) - left) < 1e-9);
+    CHECK(std::abs(call.equity - equity) < 1e-9);
+    CHECK(std::abs(call.required - left * call.mark * 0.5) < 1e-9);
+}
+
 std::vector<Bar> tape(std::initializer_list<std::vector<double>> rows) {
     std::vector<Bar> out;
     int64_t t = T0;
@@ -124,53 +140,63 @@ std::vector<Bar> tape(std::initializer_list<std::vector<double>> rows) {
 
 // 1. High-first bar: O100 H101 L80 C81, a buy limit of 20 at 95 filled on the
 // way down. At 80 the book is 700 against 800; at the close, 720 against 810.
+// One unit needs 80 / 2 = 40: the call sells 100 / 40 = 2.5, and 17.5 need 700.
+// expectation corrected: required 800 -> 17.5 * 40 = 700, what the sale leaves.
 void long_limit_high_first() {
     Probe h;
     h.order = limit(20.0, 95.0);
     run(h, tape({{100, 100.5, 99.5, 100}, {100, 101, 80, 81}, {100, 100.5, 99.5, 100}}));
     print("long limit on the H->L leg (high first)", h);
-    CHECK(!h.calls.empty());
+    one_call(h, 2.5, 17.5);
     if (!h.calls.empty()) {
         CHECK(bar_of(h.calls[0]) == 1);
         CHECK(h.calls[0].fill_price == 80.0);
-        CHECK(h.calls[0].equity == 700.0 && h.calls[0].required == 800.0);
+        money_behind(h.calls[0], 17.5, 700.0);
     }
 }
 
 // 2. Low-first bar: O100 L80 H121 C100 (|O-L| 20 < |H-O| 21), the same limit
 // filled on the way down to the low. At 80: 700 against 800. The high and the
-// close after it are solvent (at 95 the book is 1000 against 950).
+// close after it are solvent (at 95 the book is 1000 against 950). The call
+// sells 100 / 40 = 2.5 units here too.
+// expectation corrected: required 800 -> 17.5 * 40 = 700 as in 1.
 void long_limit_low_first() {
     Probe h;
     h.order = limit(20.0, 95.0);
     run(h, tape({{100, 100.5, 99.5, 100}, {100, 121, 80, 100}, {100, 100.5, 99.5, 100}}));
     print("long limit on the O->L leg (low first)", h);
-    CHECK(!h.calls.empty());
+    one_call(h, 2.5, 17.5);
     if (!h.calls.empty()) {
         CHECK(bar_of(h.calls[0]) == 1);
         CHECK(h.calls[0].fill_price == 80.0);
-        CHECK(h.calls[0].equity == 700.0 && h.calls[0].required == 800.0);
+        money_behind(h.calls[0], 17.5, 700.0);
     }
 }
 
 // 3. A sell limit of 15 at 105 on a low-first bar O100 L99 H120 C101: filled
 // on the way up to the high. At 120 the short's book is 775 against 900; at
-// the fill, 1000 against 787.5.
+// the fill, 1000 against 787.5. One unit needs 120 / 2 = 60: the call sells
+// 125 / 60 = 2.08333333, cut to whole steps of 0.00000001. The 12.91666667 that
+// stay need 775.0000002. One step needs 0.0000006, so the 0.0000002 missing is
+// less than a step and makes no call of its own.
+// expectation corrected: required 900 -> 12.91666667 * 60, what the sale leaves.
 void short_limit_rising_leg() {
     Probe h;
     h.order = limit(-15.0, 105.0);
     run(h, tape({{100, 100.5, 99.5, 100}, {100, 120, 99, 101}, {100, 100.5, 99.5, 100}}));
     print("short limit on the L->H leg (low first)", h);
-    CHECK(!h.calls.empty());
+    one_call(h, 2.08333333, -12.91666667);
     if (!h.calls.empty()) {
         CHECK(bar_of(h.calls[0]) == 1);
         CHECK(h.calls[0].fill_price == 120.0);
-        CHECK(h.calls[0].equity == 775.0 && h.calls[0].required == 900.0);
+        money_behind(h.calls[0], 12.91666667, 775.0);
     }
 }
 
 // 4. A market buy of 20 at bar 1's open (O100 H101 L80 C81): the point is the
 // open's own, whose remaining path already started there -- the low, as before.
+// At 80 the book is 600 against 800: the call sells 200 / 40 = 5, and 15 need 600.
+// expectation corrected: required 800 -> 15 * 40 = 600, what the sale leaves.
 void market_at_open_unchanged() {
     Probe h;
     no::Request r;
@@ -179,10 +205,10 @@ void market_at_open_unchanged() {
     h.order = r;
     run(h, tape({{100, 100.5, 99.5, 100}, {100, 101, 80, 81}, {100, 100.5, 99.5, 100}}));
     print("market at the open (control)", h);
-    CHECK(!h.calls.empty());
+    one_call(h, 5.0, 15.0);
     if (!h.calls.empty()) {
         CHECK(h.calls[0].fill_price == 80.0);
-        CHECK(h.calls[0].equity == 600.0 && h.calls[0].required == 800.0);
+        money_behind(h.calls[0], 15.0, 600.0);
     }
 }
 

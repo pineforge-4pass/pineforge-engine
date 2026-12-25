@@ -38,7 +38,7 @@ RANGE_END_ROWS = fixtures.WS_OPEN_TAPE[2:4]
 assert [row[3] for row in RANGE_END_ROWS] == ["", "B"]
 
 
-# Form copied from ExclusiveRangeEndTests._written
+# Form copied from RangeEndRowTests._written
 # (scripts/test_run_strategy_range_end.py), with the reference's rows passed in.
 def written_trades(range_mode, reference_rows):
     with tempfile.TemporaryDirectory() as tmp:

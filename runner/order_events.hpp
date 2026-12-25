@@ -4,33 +4,33 @@
 // Timestamp and bar_index sources for every --order-events journal record kind:
 //
 // - create (order_create, AcceptedEvent):
-//     timestamp : ev.definition->birth.decision_time_lower_bound (runner/order_events.hpp:484)
-//     bar_index : drain-step fallback_bar_index (runner/order_events.hpp:483, runner/main.cpp:1081)
+//     timestamp : ev.definition->birth.decision_time_lower_bound
+//     bar_index : drain-step fallback_bar_index
 // - replace (order_replace, ReplacedEvent):
-//     timestamp : ev.successor_definition->birth.decision_time_lower_bound (runner/order_events.hpp:529)
-//     bar_index : drain-step fallback_bar_index (runner/order_events.hpp:528, runner/main.cpp:1081)
+//     timestamp : ev.successor_definition->birth.decision_time_lower_bound
+//     bar_index : drain-step fallback_bar_index
 // - cancel (order_cancel, CancelledEvent):
 //     timestamp : ev.decision_time_ms when ev.decision_bar_index >= 0, else same-drain cause
-//                 ordinal_coords or drain-step fallback_ts (runner/order_events.hpp:572-582)
+//                 ordinal_coords or drain-step fallback_ts
 //     bar_index : ev.decision_bar_index when >= 0, else same-drain cause ordinal_coords or
-//                 drain-step fallback_bar_index (runner/order_events.hpp:571-582)
+//                 drain-step fallback_bar_index
 // - reject (order_reject, submit / replace / match):
 //     submit  (RejectedEvent)        : ev.decision_time_ms & ev.decision_bar_index when >= 0,
-//                                      else fallback_ts & fallback_bar_index (runner/order_events.hpp:497-501)
+//                                      else fallback_ts & fallback_bar_index
 //     replace (ReplaceRejectedEvent) : ev.decision_time_ms & ev.decision_bar_index when >= 0,
-//                                      else fallback_ts & fallback_bar_index (runner/order_events.hpp:551-555)
-//     match   (MatchRejectedEvent)   : ev.cursor.point.effective_time_ms & interval_index (runner/order_events.hpp:610-611)
+//                                      else fallback_ts & fallback_bar_index
+//     match   (MatchRejectedEvent)   : ev.cursor.point.effective_time_ms & interval_index
 // - fill (order_action, ExecutionAppliedEvent paired with PreparedFillAction):
-//     timestamp : pf_stream_order_action_t::timestamp_ms (runner/main.cpp:1021; src/engine_stream.cpp:25,45)
-//     bar_index : pf_stream_order_action_t::bar_index (runner/main.cpp:1022; src/engine_stream.cpp:26,46)
+//     timestamp : pf_stream_order_action_t::timestamp_ms (stream_observe_entry, stream_observe_exit)
+//     bar_index : pf_stream_order_action_t::bar_index (stream_observe_entry, stream_observe_exit)
 // - arm (order_arm, ArmedEvent):
-//     EnrollmentFromApplied : e.cursor.point.effective_time_ms & interval_index (runner/order_events.hpp:812-813)
-//     EnrollmentFromCommand : drain-step fallback_ts & fallback_bar_index (runner/order_events.hpp:802-803,815-821)
+//     EnrollmentFromApplied : e.cursor.point.effective_time_ms & interval_index
+//     EnrollmentFromCommand : drain-step fallback_ts & fallback_bar_index
 // - quantity_bound (order_quantity_bound, QuantityBoundEvent):
 //     timestamp & bar_index : same-drain ExecutionAppliedEvent cursor via ordinal_coords[ev.source.ordinal],
-//                             else drain-step fallback_ts & fallback_bar_index (runner/order_events.hpp:752-758)
+//                             else drain-step fallback_ts & fallback_bar_index
 // - no_effect (order_no_effect, NoEffectEvent):
-//     timestamp & bar_index : ev.cursor.point.effective_time_ms & interval_index (runner/order_events.hpp:704-705)
+//     timestamp & bar_index : ev.cursor.point.effective_time_ms & interval_index
 
 #include "json.hpp"
 #include "store.hpp"
@@ -851,7 +851,7 @@ public:
                 [&](const no::TermsResolvedEvent&) {},
                 // The call's fill reaches `out` through the ExecutionAppliedEvent the receipt
                 // names (`applied`); the v1 order-event schema has no margin call record.
-                [&](const no::MarginCallReceipt&) {},
+                [&](const no::MarginCallEvent&) {},
                 [&](const no::NativeRiskEvent&) {},
             }, *m.command);
         }

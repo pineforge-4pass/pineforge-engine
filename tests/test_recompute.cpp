@@ -855,9 +855,11 @@ void test_pivot_fibonacci() {
 
 void test_pivot_woodie() {
     printf("Test pivot_point_levels Woodie... ");
-    auto levels = ta::pivot_point_levels("Woodie", 110, 90, 100);
+    // expectation corrected: a pivot from the close -> one from the next period's open, because
+    // the form without opens stops for Woodie and DM (include/pineforge/ta.hpp).
+    auto levels = ta::pivot_point_levels("Woodie", 95, 110, 90, 100, 105);
     CHECK(levels.size() == 11, "Woodie should return 11 levels");
-    double p = (110.0 + 90.0 + 200.0) / 4.0;
+    double p = (110.0 + 90.0 + 210.0) / 4.0;
     CHECK(near(levels[0], p), "Woodie pivot value");
     printf("OK\n");
 }
@@ -875,8 +877,8 @@ void test_pivot_classic() {
 
 void test_pivot_dm() {
     printf("Test pivot_point_levels DM... ");
-    // close != high and close != low => x = H + L + 2C
-    auto levels = ta::pivot_point_levels("DM", 110, 90, 100);
+    // open == close => x = H + L + 2C
+    auto levels = ta::pivot_point_levels("DM", 100, 110, 90, 100, 105);
     CHECK(levels.size() == 11, "DM should return 11 levels");
     double x = 110.0 + 90.0 + 200.0;
     double p = x / 4.0;

@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "global_allocation_replacement.hpp"
+#include "plain_store_row.hpp"
 
 namespace {
 
@@ -229,7 +230,7 @@ Shape default_shape() {
   shape.chunk_bytes = 1024;
   shape.journal_slots = 4;
   shape.index_slots = 4;
-  return shape;
+  return plain_row::in_row(shape);
 }
 
 // For the power-of-two resident page counts used here, metadata is one 24-byte
@@ -1128,7 +1129,7 @@ void check_lifecycle() {
   REQUIRE(store->read(growing, 70000 - 8, &marker_back, 8) == 8);
   REQUIRE(marker_back == marker);
   REQUIRE(store->stats().bytes_resident <= ceiling);
-  REQUIRE(store->stats().bytes_backing > ceiling);
+  if (!plain_row::on) REQUIRE(store->stats().bytes_backing > ceiling);
 
   REQUIRE(store->resize(growing, 50));
   REQUIRE(store->size(growing) == 50);
@@ -1803,6 +1804,7 @@ void check_flattened_transactions() {
     outer->commit();
   }
   REQUIRE(object_checksum(*store, id) != baseline);
+  if (plain_row::on) return; // what fits into memory can't overflow the backing
 
   Shape small_shape = default_shape();
   small_shape.resident_pages = 4;
@@ -2547,10 +2549,36 @@ void check_alive_failure_is_observable() {
   std::printf("O1STORE liveness lookup failures propagate and poison the outer ok\n");
 }
 
+// What holds with plain memory in front of the backing too. The other groups count
+// calls of the backing or blocks of the heap, or they break the backing.
+void check_with_plain_memory() {
+  check_lazy_chunk_creation();
+  check_sparse_chunk_straddling_read();
+  check_sparse_resize_and_release();
+  check_lifecycle();
+  check_shape_caps();
+  check_chunk_boundaries_and_rollback();
+  check_transactions();
+  check_flattened_transactions();
+  check_finished_begin_exhaustion();
+  check_joined_begin_exhaustion();
+  check_finished_handle_lifetime();
+  check_handle_high_water();
+  check_cleanup_counters();
+  check_operation_scopes();
+  check_joined_cleanup_failure();
+  std::printf("test_o1_store --plain: all groups passed\n");
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (!plain_row::read(argc, argv)) return 2;
   try {
+    if (plain_row::on) {
+      check_with_plain_memory();
+      return 0;
+    }
     check_read_cache_hits();
     check_read_cache_mutations();
     check_read_cache_rollbacks();

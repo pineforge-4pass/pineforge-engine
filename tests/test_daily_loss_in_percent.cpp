@@ -3,18 +3,23 @@
 // fills of its open. The limit in percent is reached unless less than baseline * (percent / 100)
 // is lost, the one in cash when baseline - equity >= amount, on a day whose baseline is above
 // zero. Both are asked at the same looks: at the day's first one, held or not; at one at a halt
-// with another price than the last look or fill had, while units are held; and after every lot of
-// a fill, before that lot's own result and fee have posted.
+// with another price than the last look or fill had, while the position isn't zero; and after every
+// lot of a fill, before that lot's own result and fee have posted.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -160,10 +165,11 @@ bool check(const Case& test, Limits limits, int side, bool after_fills) {
 constexpr auto by_limit = source::kIntradayLossComment;
 
 const Case cases[] = {
-    // Recorded on TradingView for days that begin at or below zero. Here 100 units lose 10 each
-    // overnight, so the second day begins at 0, and a loss of 0 is not less than 0 * 0.1. In cash
-    // nothing is reached on such a day: two ticks more take 200, and both later orders trade.
-    {"a day that begins at zero, with units held", 10, 100,
+    // Recorded on TradingView in percent, for days that begin at or below zero. Here 100 units
+    // lose 10 each overnight, so the second day begins at 0, and a loss of 0 is not less than
+    // 0 * 0.1. What a limit in cash does on a day that begins at exactly zero is not recorded, so
+    // this case and the next one set none: two ticks more take 200, and both later orders trade.
+    {"a day that begins at zero, with units held", 10, 0,
      {day1(0), day1(0), day2(-10), day2(-12), day2(-12), day3(-12), day3(-12)},
      {{0, "held", 100}, {3, "again", 1}, {5, "next", 1}},
      {{{by_limit, 100, 2, -10}}, 0, 2},
@@ -171,16 +177,16 @@ const Case cases[] = {
 
     // The same loss, but the units have gone at the first day's end. Their last look saw 1,000,
     // not the result.
-    {"a day that begins at zero, with nothing held", 10, 100,
+    {"a day that begins at zero, with nothing held", 10, 0,
      {day1(0), day1(0), day1(0), day1(-10), day2(-10), day2(-10)},
      {{0, "held", 100}, {2, "end", -100}, {4, "next", 1}},
      {{{"end", 100, 3, -10}}, 0, 2},
      {{{"end", 100, 3, -10}}, 1, 3}},
 
     // The same, below zero: the day begins at 1,000 - 100 * 12 = -200, and a loss of 0 is not less
-    // than -200 * 0.1 = -20. In cash the day goes on, 100 * 8 = 800 down from there. With the unit
-    // bought at -20 the third day begins at 1,000 + 20 = 1,020, above zero, and the next tick takes
-    // 101 from the 101 units.
+    // than -200 * 0.1 = -20. In cash, recorded as well, the day goes on, 100 * 8 = 800 down from
+    // there. With the unit bought at -20 the third day begins at 1,000 + 20 = 1,020, above zero,
+    // and the next tick takes 101 from the 101 units.
     {"a day that begins below zero, then one above", 10, 100,
      {day1(0), day1(0), day2(-12), day2(-20), day2(-20), day3(0), day3(-1), day3(-1), day3(-1)},
      {{0, "held", 100}, {3, "again", 1}, {7, "next", 1}},
@@ -242,10 +248,131 @@ const Case cases[] = {
      {{{by_limit, 100, 3, -15}}, 0, 2},
      {{{by_limit, 100, 3, -15}}, 0, 2}},
 };
+
+// Open lots that add up to nothing. An entry above the limit on the position opens units below zero,
+// and one on the barred side sells just what is held then. With that sale more is lost than the
+// limit takes. But no new price asks for it while the position is zero, so the next purchase trades.
+// The look behind its fill finds the loss, and the limit sells these units in the same bar. Recorded
+// on TradingView in three runs, from their first trade to their last. Both runs here are made up
+// after them, and the first one has all settings of one of the three.
+struct Recorded {
+    const char* name;
+    const char *type, *zone, *session;
+    std::int64_t begin;
+    double step, margin_long, margin_short;
+    double fee; // in percent
+    int slippage;
+    bool on_close, after_fills;
+    double loss, most; // the limits: of the day, in percent, and on the position
+    std::vector<std::array<int, 4>> bars; // in ticks of 0.01
+    void (*calls)(source::PineStrategyHost& book, int bar);
+    const char* trades; // the closed ones with their profits, then the units of each open one
+};
+
+constexpr std::array<int, 4> flat(int ticks) { return {ticks, ticks, ticks, ticks}; }
+
+const Recorded recorded[] = {
+    // The limit is at 1,500. S books a loss of 1,719.88 at the open of bar 3. B is called behind it.
+    {"at the next open", "stock", "America/New_York", "0930-1600:23456", 1'748'871'000'000, 1, 50, 40,
+     0.02, 12, false, false, 0.15, 4'000,
+     {flat(10'000), flat(10'000), flat(10'000), flat(9'985), flat(9'980), flat(9'980)},
+     [](source::PineStrategyHost& book, int bar) {
+         constexpr double none = std::numeric_limits<double>::quiet_NaN();
+         if (bar == 0) book.strategy_order("P", true, 6'000);
+         if (bar == 1) book.strategy_entry("A", true, none, none, 1'000);  // 4,000 - 6,000 units
+         if (bar == 2) book.strategy_entry("S", false, none, none, 1'000); // sells 4,000
+         if (bar == 3) book.strategy_order("B", true, 1'000);
+     },
+     "P 4000 in 1 at 10012, out 3 at 9973 by S: -1719.88; "
+     "P 1000 in 1 at 10012, out 4 at 9968 by the limit: -479.96; open 1000 -2000 1000"},
+
+    // The limit is at 424.90, and the two fees of T's sale are 431.46. P waits since bar 1.
+    {"at the close, calculated after fills too", "crypto", "Etc/UTC", "24x7", 1'748'822'400'000, 0.0001,
+     0, 0, 0.075, 0, true, true, 0.04249, 70,
+     {flat(410'915), flat(410'915), flat(410'915), {410'793, 410'800, 410'719, 410'800}},
+     [](source::PineStrategyHost& book, int bar) {
+         constexpr double none = std::numeric_limits<double>::quiet_NaN();
+         if (bar == 0) book.strategy_order("A", true, 106);
+         if (bar == 1) book.strategy_order("P", true, 18, 4'107.73);
+         if (bar != 2) return;
+         book.strategy_entry("A", true, none, none, 44); // 70 - 106 units
+         book.strategy_entry("T", false);                // sells 70
+     },
+     "A 70 in 0 at 410915, out 2 at 410915 by T: -431.461; "
+     "A 18 in 0 at 410915, out 3 at 410719 by the limit: -146.201; open 18 -36 18"},
+};
+
+struct RecordedBook final : source::PineStrategyHost {
+    explicit RecordedBook(const Recorded& run) : run_(run) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 1'000'000;
+        config.pyramiding = 6;
+        config.default_qty_type = static_cast<int>(QtyType::CASH);
+        config.default_qty_value = 90'000;
+        config.commission_type = static_cast<int>(CommissionType::PERCENT);
+        config.commission_value = run.fee;
+        config.slippage = run.slippage;
+        config.process_orders_on_close = run.on_close;
+        config.calc_on_order_fills = run.after_fills;
+        config.backtest_fill_limits_assumption = 2;
+        config.close_entries_rule_any = true;
+        config.margin_long = run.margin_long;
+        config.margin_short = run.margin_short;
+        configure_pine_strategy(config);
+        set_pine_risk_max_intraday_loss(run.loss, true);
+        set_pine_risk_direction(source::EntryLongOnly);
+        set_pine_risk_max_position_size(run.most);
+    }
+
+    // Only the first calculation of a bar calls anything.
+    void on_source_bar(const Bar&) override {
+        if (std::exchange(bar_, pine_bar_index()) != pine_bar_index()) run_.calls(*this, bar_);
+    }
+
+    std::string trades() const {
+        std::ostringstream text;
+        for (int i = 0; i < trade_count(); ++i) {
+            const auto trade = get_trade(i);
+            text << trade.entry_id << ' ' << trade.qty << " in " << trade.entry_bar_index << " at "
+                 << std::lround(trade.entry_price * 100) << ", out " << trade.exit_bar_index << " at "
+                 << std::lround(trade.exit_price * 100) << " by "
+                 << (trade.exit_id == by_limit ? "the limit" : trade.exit_id) << ": " << trade.pnl << "; ";
+        }
+        text << "open";
+        for (int i = 0; i < position_entry_count_; ++i) text << ' ' << open_trade_size(i);
+        return text.str();
+    }
+
+private:
+    const Recorded& run_;
+    int bar_ = -1;
+};
+
+bool check(const Recorded& run) {
+    SymInfo symbol; // a tick is 0.01 and a point worth 1
+    symbol.type = run.type;
+    symbol.timezone = run.zone;
+    symbol.session = run.session;
+    symbol.qty_step = run.step;
+    std::vector<Bar> bars;
+    for (const auto& [open, high, low, close] : run.bars)
+        bars.push_back({open / 100.0, high / 100.0, low / 100.0, close / 100.0, 1,
+                        run.begin + static_cast<std::int64_t>(bars.size()) * 900'000});
+    RecordedBook book(run);
+    book.run(bars.data(), static_cast<int>(bars.size()), "15", "15", InputsMap{}, symbol);
+    const auto got = book.trades();
+    if (!book.last_run_status() && book.last_error().empty() && got == run.trades) return true;
+    std::cerr << "FAIL lots that add up to nothing, " << run.name << "\n  expected: " << run.trades
+              << "\n  got:      " << got << "\n  status " << book.last_run_status() << "/0, error '"
+              << book.last_error() << "'\n";
+    return false;
+}
 } // namespace
 
 int main() {
     bool ok = true;
+    for (const auto& run : recorded)
+        if (!check(run)) ok = false;
     for (const auto& test : cases) {
         for (const auto limits : {Limits::Percent, Limits::Cash, Limits::Both}) {
             for (const int side : {1, -1}) {

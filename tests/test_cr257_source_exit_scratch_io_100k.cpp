@@ -1,5 +1,7 @@
 #include "cr257_io.hpp"
 
+#include <pineforge/trade_ledger.hpp>
+
 #include <algorithm>
 #include <cstdio>
 #include <limits>
@@ -69,6 +71,16 @@ void class_growth(FileClass file, const SourceRun& small, const SourceRun& large
     class_bound(file, "pread_bytes_scaled", after.bytes,
                 scaled(before.bytes + window_bytes, scale), large.context);
 }
+// The rows lie in a place of the run's file that is twice as large each time it is full, and move
+// there from the old one. Those that are no longer in memory are read for that, and for nothing
+// else. All moves of a run together take less than twice the rows, however many there are.
+// expectation corrected: one window for 10,000 bars -> this, because the memory held every row
+// before, and now it holds the newest (pineforge.h: "The run keeps the newest rows then").
+void index_moves(const SourceRun& run) {
+    const auto& reads = run.io.classes[class_index(FileClass::trade_index)].pread;
+    class_bound(FileClass::trade_index, "pread_bytes_moved", reads.bytes,
+                scaled(run.trades, 2 * pineforge::TradeLedger::kRecordBytes), run.context);
+}
 } // namespace
 
 void source_100k() {
@@ -85,19 +97,17 @@ void source_100k() {
     for (std::size_t i = 0; i < kClassNames.size(); ++i) {
         const auto file = static_cast<FileClass>(i);
         // These two have independent absolute acceptance bounds at BOTH Ns:
-        // command <= 2*extent_pages, payload == 0. Leftovers are flatness only.
-        if (file != FileClass::command && file != FileClass::trade_payload)
+        // both are 0. The rows have their own. Leftovers are flatness only.
+        if (file != FileClass::command && file != FileClass::trade_payload && file != FileClass::trade_index)
             class_growth(file, small, large, scale);
     }
+    index_moves(small);
+    index_moves(large);
     // Saturating subtraction expresses an upper bound on growth; a decrease
     // is allowed and must not become an unsigned-underflow failure.
     const Count total_growth = large.io.total.pread.calls > small.io.total.pread.calls
         ? large.io.total.pread.calls - small.io.total.pread.calls : 0;
-    const Count page_growth = large.io.pages.pread.calls > small.io.pages.pread.calls
-        ? large.io.pages.pread.calls - small.io.pages.pread.calls : 0;
     total_info("total_pread_growth_100k_minus_10k", total_growth, large.context);
-    bound("command.page_pread_growth_100k_minus_10k", page_growth,
-          large.context.extent_pages, large.context);
 }
 
 } // namespace cr257

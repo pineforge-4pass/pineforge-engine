@@ -153,7 +153,7 @@ void check_same_risk(const source::PineReplayRiskConfig& actual,
     CHECK(same_number(actual.max_intraday_loss, expected.max_intraday_loss));
     CHECK(actual.max_intraday_loss_percent == expected.max_intraday_loss_percent);
     CHECK(same_number(actual.max_position_size, expected.max_position_size));
-    CHECK(actual.cap_configuration.limit == expected.cap_configuration.limit);
+    CHECK(actual.max_intraday_filled_orders == expected.max_intraday_filled_orders);
 }
 
 void set_six_valid(Fixture& host) {
@@ -172,7 +172,7 @@ void check_six_valid(const source::PineReplayRiskConfig& risk) {
     CHECK(risk.max_drawdown_percent);
     CHECK(risk.max_intraday_loss == 10.0);
     CHECK(risk.max_intraday_loss_percent);
-    CHECK(risk.cap_configuration.limit == 4);
+    CHECK(risk.max_intraday_filled_orders == 4);
     CHECK(risk.max_position_size == 7.0);
 }
 
@@ -283,7 +283,7 @@ void six_setters_control(bool selected) {
     const auto risk = host.risk();
     CHECK(risk.direction == 1);
     CHECK(risk.max_cons_loss_days == 3);
-    CHECK(risk.cap_configuration.limit == 4);
+    CHECK(risk.max_intraday_filled_orders == 4);
     CHECK(risk.max_position_size == 7.0);
     // Both drawdown orders keep the same pair through replay.
     CHECK(risk.max_drawdown == 25.0 && risk.max_drawdown_percent == 20.0);
@@ -444,7 +444,7 @@ void repeated_counts(bool days, int first, int second, bool repeat, bool later) 
         };
         const auto limit = [days](const Fixture& host) {
             const auto risk = host.risk();
-            return days ? risk.max_cons_loss_days : risk.cap_configuration.limit;
+            return days ? risk.max_cons_loss_days : risk.max_intraday_filled_orders;
         };
         // One fill at 100 on bar 3 spends 1 of 1. For the day limit,
         // +1 * (99 - 100) = -1 or -1 * (101 - 100) = -1 by day end.
@@ -500,7 +500,7 @@ void host_and_script_limits() {
     };
     const auto check = [](const Fixture& host, int n) {
         const auto risk = host.risk();
-        CHECK(risk.max_cons_loss_days == n && risk.cap_configuration.limit == n);
+        CHECK(risk.max_cons_loss_days == n && risk.max_intraday_filled_orders == n);
         CHECK(risk.max_position_size == n);
         CHECK(risk.max_intraday_loss == n && risk.max_drawdown == n);
     };
@@ -609,7 +609,7 @@ void accepted_fill_count(int count, int expected) {
             self.set_pine_risk_max_intraday_filled_orders(na<int>());
             self.set_pine_risk_max_intraday_filled_orders(std::numeric_limits<int>::max());
         }
-        CHECK(self.risk().cap_configuration.limit == expected);
+        CHECK(self.risk().max_intraday_filled_orders == expected);
     });
     const auto bars = tape();
     host.run(bars.data(), static_cast<int>(bars.size()), "1", "1", false);

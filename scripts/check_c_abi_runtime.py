@@ -154,6 +154,7 @@ EXPECTED_RUNTIME = frozenset({
     "strategy_report_sink_summary_v1",
     "strategy_stream_engine_layout_version", "pf_output_series_limit_set_checked", "pf_output_series_limit_failure",
     "pf_map_pairs_limit_set_checked", "strategy_memory_plan_v1", "pf_bar_csv_read_v1", "pf_report_rows_take_v1",
+    "pf_heap_files_v1", "pf_heap_files_own_limit_v1",
     "pf_array_elements_limit_set_checked", "pf_matrix_elements_limit_set_checked",
     "pf_ta_lookback_limit_set_checked",
     # The host's scalar account-currency rate, beside the curve setter above.
@@ -173,7 +174,7 @@ RUNTIME_HEADERS = (
     "report_sink.h", "memory_plan.h", "bar_csv.h",
 )
 
-# Source inventory: pineforge.h 131 + observer 3 + window 3 + sink 6 + memory plan 1 + bars from CSV 1.
+# Source inventory: pineforge.h 131 + observer 3 + window 3 + sink 6 + memory plan 3 + bars from CSV 1.
 # strategy_set_account_currency_fx_scalar brought the counts to 126/106.
 # strategy_release_run_results_v1 brought the counts to 127/107.
 # expectation corrected: 127 -> 128 and 107 -> 108, because pineforge.h declares
@@ -205,9 +206,11 @@ RUNTIME_HEADERS = (
 # declares and c_abi.cpp implements strategy_set_currency_rate_series.
 # expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
 # declares and c_abi.cpp implements strategy_set_chart_bars.
-EXPECTED_PUBLIC_DECLARATIONS = 145
+# expectation corrected: 145 -> 147 and 125 -> 127, because memory_plan.h declares
+# and c_abi.cpp implements pf_heap_files_v1 and pf_heap_files_own_limit_v1.
+EXPECTED_PUBLIC_DECLARATIONS = 147
 # Twenty declarations remain generated.
-EXPECTED_RUNTIME_IMPLEMENTATIONS = 125
+EXPECTED_RUNTIME_IMPLEMENTATIONS = 127
 
 # Per-module implementations, never static-runtime implementations. The
 # capability has its own declaration in native_module.hpp; the other eight
@@ -230,12 +233,13 @@ EXPECTED_NATIVE_MODULE_IMPLEMENTATIONS = 9
 EXPECTED_OPTIONAL_MODULE_DECLARATIONS = 1
 
 # Runtime setters whose data a stream cannot take: the source host refuses
-# stream_begin() while any of them holds data (the native daily feed since its
-# lane, lane XSYM-D's five symbol-data setters, and the chart's own bars). Each
-# declaration's own doc comment in pineforge.h must say so, so the contract
-# cannot drop out of the header while the refusal stays in the host (or the
-# other way round unnoticed): the phrase is pinned below.
+# stream_begin() while any of them holds data (the exchange's own bars, the five
+# symbol-data setters, the chart's own bars and the feed beside them). Each declaration's own doc comment in pineforge.h must say so, so
+# the contract cannot drop out of the header while the refusal stays in the host
+# (or the other way round unnoticed): the phrase is pinned below.
 HISTORICAL_ONLY_RUNTIME = frozenset({
+    "strategy_set_aux_security_feed",
+    "strategy_set_aux_security_feed_borrowed_v1",
     "strategy_set_native_security_feed",
     "strategy_set_symbol_feed",
     "strategy_set_symbol_feed_borrowed_v1",
@@ -258,6 +262,7 @@ EXPECTED_NATIVE_C_API = frozenset({
     "strategy_native_submit_v1",
     "strategy_native_replace_v1",
     "strategy_native_replace_ext_v1",
+    "strategy_native_reprice_v1",
     "strategy_native_cancel_v1",
     "strategy_native_cancel_all_v1",
     "strategy_native_cancel_where_v1",
@@ -277,6 +282,7 @@ EXPECTED_NATIVE_C_API = frozenset({
     "strategy_native_marked_equity_v1",
     "strategy_native_liquidation_price_v1",
     "strategy_native_risk_state_v1",
+    "strategy_native_margin_call_v1",
     "strategy_native_continuation_hash_v1",
     "strategy_native_cohort_open_v1",
     "strategy_native_cohort_add_v1",
@@ -290,13 +296,14 @@ EXPECTED_NATIVE_C_API = frozenset({
     "strategy_native_append_auxiliary_bars_ext_v1",
     "strategy_native_sized_units_v1",
     "strategy_native_acknowledge_events_v1",
+    "strategy_native_mark_report_point_v1",
     "strategy_native_event_window_v1",
     "strategy_native_events_dropped_v1",
     "strategy_native_timeframe_bar_interval_v1",
 })
 
-EXPECTED_NATIVE_C_API_DECLARATIONS = 43
-EXPECTED_NATIVE_C_API_IMPLEMENTATIONS = 43
+EXPECTED_NATIVE_C_API_DECLARATIONS = 46
+EXPECTED_NATIVE_C_API_IMPLEMENTATIONS = 46
 
 _PF_API_DECL = re.compile(r"^\s*PF_API\b.+\b(\w+)\s*\(")
 _EXTERN_PF_API_DECL = re.compile(r'^\s*extern\s+"C"\s+PF_API\b.+\b(\w+)\s*\(')

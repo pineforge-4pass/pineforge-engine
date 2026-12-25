@@ -52,7 +52,7 @@ public:
 };
 PineSizingSnapshot snapshot() {
     PineSizingSnapshot out;
-    out.equity = out.strategy_equity = 1000.0;
+    out.equity = 1000.0;
     out.mark = out.price = 100.0;
     out.fx = 1.0;
     return out;
@@ -88,15 +88,6 @@ Result run(Probe& probe) {
     strategy_native_report_free_v1(&report);
     return out;
 }
-void failed(const Result& result, const char* field, const char* stage, const char* reason) {
-    CHECK(result.rc == -1);
-    CHECK(result.status == 1);
-    CHECK(result.code == "engine_command_value_invalid");
-    const std::string expected = std::string("{\"field\":\"") + field
-        + "\",\"reason\":\"" + reason + "\",\"stage\":\"" + stage + "\"}";
-    CHECK(result.args == expected);
-    CHECK(result.trades.empty());
-}
 void completed(const Result& result) {
     CHECK(result.rc == 0);
     CHECK(result.status == 0);
@@ -114,9 +105,12 @@ void row1_cash_arithmetic_overflow() {
         if (index) return;
         auto sizing = snapshot();
         sizing.equity = largest;
-        (void)p.fixture_units(sizing);
+        // expectation corrected: the run fails -> no answer and it goes on, because the question
+        // is no order. Recorded on TradingView: past the range of a double the answer is na.
+        CHECK(std::isnan(p.fixture_units(sizing)));
     };
-    failed(run(percent), "sizing.quantity", "sizing", "nonfinite");
+    completed(run(percent));
+    CHECK(percent.calls > 1);
 
     row = "row1_cash_fee_unit_cost_overflow";
     Probe unit_cost(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_CONTRACT, 1);
@@ -125,9 +119,12 @@ void row1_cash_arithmetic_overflow() {
         auto sizing = snapshot();
         sizing.price = largest;
         sizing.fx = 2.0;
-        (void)p.fixture_units(sizing);
+        // expectation corrected: the run fails -> 0, because "divide the money by the unit cost in
+        // double arithmetic" (docs/order-machine.md) leaves nothing at a cost past every double.
+        CHECK(p.fixture_units(sizing) == 0.0);
     };
-    failed(run(unit_cost), "sizing.quantity", "sizing", "nonfinite");
+    completed(run(unit_cost));
+    CHECK(unit_cost.calls > 1);
 
     row = "row1_finite_cash_fee_quotient";
     Probe fee_output(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_CONTRACT, 1);
@@ -166,21 +163,25 @@ void row1_cash_arithmetic_overflow() {
     divisor.script = [](Probe& p, int index) {
         if (index) return;
         auto sizing = snapshot();
-        sizing.equity = sizing.strategy_equity = 1.0;
+        sizing.equity = 1.0;
         sizing.price = largest / 2.0;
-        (void)p.fixture_units(sizing);
+        // expectation corrected: the run fails -> 0, by the same sentence of that page.
+        CHECK(p.fixture_units(sizing) == 0.0);
     };
-    failed(run(divisor), "sizing.quantity", "sizing", "nonfinite");
+    completed(run(divisor));
+    CHECK(divisor.calls > 1);
 
     row = "row1_cash_order_fee_subtraction_overflow";
     Probe subtraction(QtyType::PERCENT_OF_EQUITY, -100, CommissionType::CASH_PER_ORDER, largest);
     subtraction.script = [](Probe& p, int index) {
         if (index) return;
         auto sizing = snapshot();
-        sizing.equity = sizing.strategy_equity = largest / 2.0;
-        (void)p.fixture_units(sizing);
+        sizing.equity = largest / 2.0;
+        // expectation corrected: the run fails -> no answer, as in the first case here (recorded).
+        CHECK(std::isnan(p.fixture_units(sizing)));
     };
-    failed(run(subtraction), "sizing.quantity", "sizing", "nonfinite");
+    completed(run(subtraction));
+    CHECK(subtraction.calls > 1);
 }
 void row1_nonfinite_conversion_input() {
     for (const bool price : {false, true}) {
@@ -192,9 +193,11 @@ void row1_nonfinite_conversion_input() {
                 auto sizing = snapshot();
                 if (price) sizing.price = value;
                 else sizing.fx = value;
-                (void)p.fixture_units(sizing);
+                // expectation corrected: the run fails -> 0, as at a price of na (recorded on
+                // TradingView); a rate that is no number works the same way.
+                CHECK(p.fixture_units(sizing) == 0.0);
             };
-            failed(run(probe), "sizing.quantity", "sizing", "nonfinite");
+            completed(run(probe));
         }
     }
 }
@@ -208,10 +211,14 @@ void row3_nonfinite_equity() {
             probe.script = [equity](Probe& p, int index) {
                 if (index) return;
                 auto sizing = snapshot();
-                sizing.equity = sizing.strategy_equity = equity;
-                (void)p.fixture_units(sizing);
+                sizing.equity = equity;
+                // expectation corrected: the run fails -> it goes on, because the question is no
+                // order. An endless size has no answer, and one that is no number is 0. Both are
+                // recorded on TradingView, the second at a price of na.
+                const double units = p.fixture_units(sizing);
+                CHECK(std::isinf(equity) ? std::isnan(units) : units == 0.0);
             };
-            failed(run(probe), "sizing.basis", "sizing", "nonfinite");
+            completed(run(probe));
         }
     }
 }
@@ -261,12 +268,9 @@ void equity_size_stops_at_negative_limit() {
     probe.script = [](Probe& p, int index) {
         if (!index) p.strategy_entry("L", true, -1.0);
     };
-    const Result result = run(probe);
-    CHECK(result.rc == -1);
-    CHECK(result.status == 1);
-    CHECK(result.code == "strategy_runtime_error");
-    CHECK(probe.last_error().find("RE10024: negative price for cash sizing") != std::string::npos);
-    CHECK(result.trades.empty());
+    // expectation corrected: strategy_runtime_error -> pine_invalid_argument, because the size below
+    // zero stops the call after the cut to whole steps (recorded on TradingView), not the price.
+    size_error(run(probe));
     CHECK(probe.calls == 1);
     CHECK(probe.position_units() == 0.0);
 }
@@ -286,13 +290,15 @@ void row7_placement_requirement_overflow() {
     }
 }
 void keep_finite_explicit_placement_overflow() {
-    // expectation corrected: RE10024 -> the order is dropped and the script runs on, because
-    // TradingView does so with an order of 1e100 to 1e307 units (recorded).
+    // docs/order-machine.md: "Above `1e12` units it stops with `RE10024`."
+    // expectation corrected: the order is dropped and the script runs on -> RE10024, because
+    // the orders that TradingView drops (recorded) have steps finer than 1, whose count comes
+    // back as 0. This symbol declares no step, so its size stays the number it is.
     for (const double margin : {100.0, 200.0}) {
         for (const bool is_long : {false, true}) {
             for (const double units : {1.0e100, 1.0e307}) {
-                row = margin == 100.0 ? "keep_explicit_signal_overflow"
-                                     : "keep_explicit_affordability_overflow";
+                row = margin == 100.0 ? "keep_explicit_signal_overflow_stops"
+                                     : "keep_explicit_affordability_overflow_stops";
                 Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, margin);
                 bool continued = false;
                 probe.script = [is_long, units, &continued](Probe& p, int index) {
@@ -307,9 +313,8 @@ void keep_finite_explicit_placement_overflow() {
                     }
                 };
                 const auto result = run(probe);
-                completed(result);
-                CHECK(continued);
-                CHECK(result.trades.size() == 1);
+                size_error(result);
+                CHECK(!continued);
                 CHECK(probe.position_units() == 0.0);
             }
         }
@@ -325,7 +330,7 @@ void keep_defined_zero_equity() {
             probe.script = [equity](Probe& p, int index) {
                 if (index) return;
                 auto sizing = snapshot();
-                sizing.equity = sizing.strategy_equity = equity;
+                sizing.equity = equity;
                 const double units = p.fixture_units(sizing);
                 CHECK(same_bits(units, 0.0));
                 if (units > 0.0) p.strategy_entry("unexpected", true, nan, nan, units);
@@ -360,24 +365,49 @@ void keep_defined_zero_equity() {
     completed(result);
     CHECK(result.trades.empty());
 }
+// Recorded on TradingView with other amounts: without margin the question for a share of an equity
+// below zero goes by the price as it is. With a fee of 4 for each unit one costs -2 at a price of
+// -6, and -900 / -2 is a size above zero. At -3 it costs 1, the size is below zero, and the script
+// stops. With margin such a share is no units at any price.
+void share_of_an_equity_below_zero_at_a_price_below_zero() {
+    for (const double margin : {0.0, 100.0}) {
+        for (const double price : {-6.0, -3.0}) {
+            row = "share_of_an_equity_below_zero_at_a_price_below_zero";
+            const bool stops = margin == 0.0 && price == -3.0;
+            Probe probe(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_CONTRACT, 4.0, margin);
+            probe.script = [margin, price](Probe& p, int index) {
+                if (index) return;
+                auto sizing = snapshot();
+                sizing.equity = -900.0;
+                sizing.price = price;
+                CHECK(p.fixture_units(sizing) == (margin == 0.0 ? 450.0 : 0.0));
+            };
+            const auto result = run(probe);
+            if (!stops) {
+                completed(result);
+                continue;
+            }
+            CHECK(result.rc == -1 && result.status == 1 && result.code == "pine_invalid_argument");
+            CHECK(result.args.find("\"argument\":\"RE10141\"") != std::string::npos);
+        }
+    }
+}
+// The highest price of an opening is the money divided by the margin. A margin of zero sets
+// none. With one below zero it comes out below zero, and "Where this comes out below zero
+// there is no limit, and every price passes" (docs/order-machine.md).
+// expectation corrected: no trade -> one trade at a margin of -1, because of that sentence.
+// Version 1.16.0 trades there as well. There is no TradingView reading.
 void nonpositive_margin_price_test() {
-    struct Case { double margin; std::size_t trades; };
-    const Case cases[] = {
-        // Rule 20: no margin means no price ceiling on the opening fill.
-        {0.0, 1},
-        // Derived from rule 19c and rule 7 (machine play); no TradingView reading
-        {-1.0, 0},
-    };
-    for (const auto& test : cases) {
+    for (const double margin : {0.0, -1.0}) {
         row = "row8_keep_nonpositive_margin_model";
-        Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, test.margin);
+        Probe probe(QtyType::FIXED, 1.0, CommissionType::PERCENT, 0.0, margin);
         probe.script = [](Probe& p, int index) {
             if (!index) p.strategy_entry("L", true, nan, nan, 1.0);
             if (index == 2) p.strategy_close("L");
         };
         const auto result = run(probe);
         completed(result);
-        CHECK(result.trades.size() == test.trades);
+        CHECK(result.trades.size() == 1);
         const auto state = probe.native_state();
         CHECK(state.spec && !state.spec->margin);
     }
@@ -394,8 +424,8 @@ void finite_boundary_sized_vs_explicit() {
     Probe sized(QtyType::CASH, cash, CommissionType::PERCENT, 0.0, 100.0);
     sized.script = [](Probe& p, int index) {
         if (!index) {
-            // expectation corrected: 3 -> 2.99999, because an amount of cash counts as it is
-            // written, not rounded to ten digits (recorded on TradingView on 22 December 2026).
+            // expectation corrected: 3 -> 2.99999, because cash counts as it is written
+            // (recorded on TradingView) and is not rounded to 300 before the division.
             CHECK(same_bits(p.fixture_units(snapshot()), last_step_below_three));
             CHECK(same_bits(p.default_entry_qty(100.0), last_step_below_three));
             p.strategy_entry("L", true);
@@ -415,8 +445,8 @@ void finite_boundary_sized_vs_explicit() {
     if (actual.trades.size() != 1 || reference.trades.size() != 1) return;
     const auto& a = actual.trades[0];
     const auto& b = reference.trades[0];
-    // expectation corrected: 3 -> 2.99999 for the cash size, because the amount isn't rounded
-    // before the division. Both sizes are just below three and lose the same last step.
+    // expectation corrected: 3 -> 2.99999, because cash just below 300 buys just below three
+    // units and loses one step like the explicit size.
     CHECK(same_bits(a.qty, last_step_below_three));
     CHECK(same_bits(b.qty, last_step_below_three));
     CHECK(same_bits(a.entry_price, b.entry_price));
@@ -433,7 +463,7 @@ void finite_cash_fee_boundary_uses_the_rounded_share() {
     derived.script = [money](Probe& p, int index) {
         if (!index) {
             auto sizing = snapshot();
-            sizing.equity = sizing.strategy_equity = money;
+            sizing.equity = money;
             const double units = p.fixture_units(sizing);
             // Derived from rule 18b; no TradingView reading of these numbers
             CHECK(same_bits(units, 3.0));
@@ -476,9 +506,11 @@ void signed_query_cuts_whole_steps_after_fees() {
         auto sizing = snapshot();
         CHECK(p.fixture_units(sizing) == 4.0);
         sizing.price = -sizing.price;
-        CHECK(p.fixture_units(sizing) == -4.0);
-        // The negative price gives the whole quantity a negative sign.
-        CHECK(p.default_entry_qty(sizing.price) == -4.0);
+        // expectation corrected: -4 -> -5, because the price keeps its sign: 10 on top of -100
+        // is -90 per unit, and 500 / -90 is -5.55... (docs/order-machine.md: "The sign of the
+        // size follows by itself.").
+        CHECK(p.fixture_units(sizing) == -5.0);
+        CHECK(p.default_entry_qty(sizing.price) == -5.0);
     };
     completed(run(probe));
     CHECK(probe.calls > 0);
@@ -489,7 +521,9 @@ void signed_query_cuts_whole_steps_after_fees() {
     edge.set_syminfo_mintick(0.1);
     edge.set_syminfo_metadata("qty_step", 1.0);
     edge.script = [](Probe& p, int index) {
-        if (!index) CHECK(p.default_entry_qty(-0.1) == -1.0);
+        // expectation corrected: -1 -> 1, because 0.6 on top of -0.1 costs 0.5 per unit, and
+        // 0.7 / 0.5 buys one.
+        if (!index) CHECK(p.default_entry_qty(-0.1) == 1.0);
     };
     completed(run(edge));
     CHECK(edge.calls > 0);
@@ -568,6 +602,32 @@ void round_the_budget_before_subtracting_the_ticket() {
     completed(run(short_of_fee));
     CHECK(short_of_fee.calls > 0);
 }
+
+// Recorded on TradingView: a fee per order that takes more than the whole share leaves a size
+// below zero and stops the script, whatever the margins. One that takes exactly all of it
+// leaves a size of nothing, and the script runs on.
+void fee_as_large_as_the_share() {
+    for (const double margin : {0.0, 100.0}) {
+        for (const bool is_long : {false, true}) {
+            for (const double fee : {400.0, 600.0}) {
+                row = fee > 400.0 ? "fee_above_the_share" : "fee_of_exactly_the_share";
+                Probe probe(QtyType::PERCENT_OF_EQUITY, 100, CommissionType::CASH_PER_ORDER,
+                            fee, margin, 400.0);
+                probe.script = [is_long](Probe& p, int index) {
+                    if (!index) p.strategy_entry("L", is_long);
+                };
+                const auto result = run(probe);
+                if (fee > 400.0) {
+                    size_error(result);
+                    continue;
+                }
+                completed(result);
+                CHECK(probe.calls > 1);
+                CHECK(result.trades.empty());
+            }
+        }
+    }
+}
 } // namespace
 int main() {
     row1_cash_arithmetic_overflow();
@@ -578,6 +638,7 @@ int main() {
     row7_placement_requirement_overflow();
     keep_finite_explicit_placement_overflow();
     keep_defined_zero_equity();
+    share_of_an_equity_below_zero_at_a_price_below_zero();
     nonpositive_margin_price_test();
     finite_boundary_sized_vs_explicit();
     finite_cash_fee_boundary_uses_the_rounded_share();
@@ -585,6 +646,7 @@ int main() {
     per_contract_fee_keeps_an_exact_step();
     percentage_fee_rounds_the_price_before_division();
     round_the_budget_before_subtracting_the_ticket();
+    fee_as_large_as_the_share();
     std::printf("Sizing/margin source: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -3,10 +3,10 @@
  * runtime_ambient.hpp -- RUNTIME-PRIVATE header (src/, never installed).
  *
  * The library's per-thread runtime state, kept in one block (the per-pump state cache):
- * the TA bar context (ta::bar_context), the EMA seeding default
- * (ta::ema_na_warmup_flag) and the chart's native day partition
- * (active_native_day_partition). Their accessors keep their signatures and
- * their answers; what moved is where the state lives while a run pumps.
+ * the TA bar context (ta::bar_context), the EMA seeding default (ta::ema_na_warmup_flag),
+ * the chart's native day partition (active_native_day_partition), the bar that a full map
+ * names and the bounds of lists (detail::list_limits). Their accessors keep their signatures
+ * and their answers; what moved is where the state lives while a run pumps.
  *
  * A host sets these around each calculation it runs -- the Pine host around
  * every script bar it publishes -- and each of those writes used to be a
@@ -39,6 +39,19 @@ struct RuntimeAmbient {
     const NativeDayPartition* day_partition = nullptr;
     bool ema_na_warmup = false;
     ta::BarContext bar_context{};
+    detail::MapBarContext map_bar{};
+    const detail::ListLimits* run_limits = nullptr;  // while a call of a run is on
+    detail::ListLimits caller_limits{};              // between the calls
+
+    // Answers what was in force. A host that is called has been made, so its
+    // defaults no longer stand beside the caller's choices.
+    const detail::ListLimits* exchange_limits(const detail::ListLimits* run) noexcept {
+        if (!run_limits)
+            caller_limits.array.usual = caller_limits.matrix.usual = caller_limits.map.usual = 0;
+        const auto* const before = run_limits;
+        run_limits = run;
+        return before;
+    }
 };
 
 // The calling thread's state: the block in force, and the thread's own.
@@ -126,32 +139,37 @@ class AmbientBarContextScope {
 public:
     AmbientBarContextScope(RuntimeAmbient* block, long long bar_index, long long origin,
                            double previous_close = na<double>()) noexcept
-        : block_(block), prior_(block ? block->bar_context : ta::bar_context()),
+        : block_(block), prior_(in_force().bar_context), prior_map_(in_force().map_bar),
           close_(tl_runtime_ambient.previous_close), prior_close_(close_) {
-        ta::BarContext& context = block_ ? block_->bar_context : ta::bar_context();
-        context.installed = true;
-        context.bar_index = bar_index;
-        context.origin = origin;
+        RuntimeAmbient& ambient = in_force();
+        ambient.bar_context.installed = true;
+        ambient.bar_context.bar_index = bar_index;
+        ambient.bar_context.origin = origin;
+        ambient.map_bar.use_ambient_context = true;  // a full map names this bar
         close_ = previous_close;
     }
     ~AmbientBarContextScope() {
-        (block_ ? block_->bar_context : ta::bar_context()) = prior_;
+        RuntimeAmbient& ambient = in_force();
+        ambient.map_bar = prior_map_;
+        ambient.bar_context = prior_;
         close_ = prior_close_;
     }
     AmbientBarContextScope(const AmbientBarContextScope&) = delete;
     AmbientBarContextScope& operator=(const AmbientBarContextScope&) = delete;
 
 private:
+    RuntimeAmbient& in_force() const noexcept { return block_ ? *block_ : runtime_ambient(); }
+
     RuntimeAmbient* block_;
     ta::BarContext prior_;
+    detail::MapBarContext prior_map_;
     double& close_;       // the thread's, looked up once a scope
     double prior_close_;
-    detail::MapBarContextScope map_context_;
 };
 
 }  // namespace internal
 
-inline namespace engine_script_run_v23 { class BacktestEngine; }
+inline namespace engine_script_run_v23 { class NativeStrategyHost; }
 
 namespace internal {
 
@@ -159,12 +177,14 @@ namespace internal {
 // The expression can run another engine, so a reader checks that `engine` is
 // its own.
 struct RequestedBar {
-    const BacktestEngine& engine;
+    const NativeStrategyHost& engine;
     int sec_id;                             // -1: a request made while the script runs
     const std::string& timeframe;           // as registered; empty is the chart's
     const TimeframeAggregator& aggregator;  // cuts the request's bars from its rows
     std::int64_t index;                     // in the request's own series, from 0
     std::int64_t open_ms;
+    // Its end, where the hours in force are not those of its symbol, else na.
+    std::int64_t end_ms = na<std::int64_t>();
 };
 
 // The calling thread's requested bar, null outside every request; defined in
@@ -180,7 +200,7 @@ public:
         tl_requested_bar = &bar_;
     }
     template<class State>
-    RequestedBarScope(const BacktestEngine& engine, const State& state, std::int64_t index,
+    RequestedBarScope(const NativeStrategyHost& engine, const State& state, std::int64_t index,
                       std::int64_t open_ms) noexcept
         : RequestedBarScope(RequestedBar{engine, state.sec_id, state.tf, state.aggregator,
                                          index, open_ms}) {}

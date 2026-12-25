@@ -7,13 +7,13 @@
 // (make_book_room), and a command that names a spilled row brings it back
 // (classify -> promote_book_row), which first spills the heap's back row
 // (live_.pop_back) and then inserts the promoted row at its priority place. A
-// full scan of match_path holds its winner with book_row.hold(), which for a
-// resident row is an unowning alias of live_[cursor_.r]. When the winner lies
-// past the cursor on a continuous segment, observe_trails runs before that
-// alias is read, and a spilled trail whose running best improves at the
-// winner's price is promoted: the slot the alias names is popped and refilled
-// with the trail, so the matcher fills (or refuses) the wrong request; here it
-// throws "native nonfillable state reached matched coordinator".
+// full scan of match_path held its winner with book_row.hold(), which for a
+// resident row is an unowning alias of live_[cursor_.r]. When the winner lay
+// past the cursor on a continuous segment, the trails looked before that
+// alias was read, and a spilled trail whose running best improved at the
+// winner's price was promoted: the slot the alias named was popped and refilled
+// with the trail, so the matcher filled (or refused) the wrong request; here it
+// threw "native nonfillable state reached matched coordinator".
 //
 // Start long two units so the trail still protects one after the sale.
 // Bar 1 (flat at 100) places, in this order:
@@ -21,9 +21,9 @@
 // 50 that the tape never reaches; the trail, a sell Trail{offset 5, armed,
 // best_seed 100.25}; the limit, a sell Limit{100.5}. With R = 4,094 the book
 // is 4,097 rows, one past the bound: the trail is the row the last push
-// spilled and the limit stands at live_[4095]. Bar 2 rises 100 -> 101. Every
-// row is refreshed at the point's start in (t, priority) order (refresh_allowance
-// classifies, so the trail is promoted and the limit spilled, then the limit is
+// spilled and the limit stands at live_[4095]. Bar 2 rises 100 -> 101. At that
+// time every row was visited at the point's start in (t, priority) order (so the
+// trail was promoted and the limit spilled, then the limit
 // promoted and the trail, already tracking at best 100.25, spilled again). At
 // t = 0.25 request 1 activates (100.25 does not improve the trail's best); the
 // full scan after it picks the limit at t = 0.5 and holds live_[4095]; the
@@ -37,8 +37,8 @@
 // its running best reached bar 2's high, 101 (so the observation that
 // promotes it ran). The fill and the trail's activation take the same
 // ordinals after the last bar-1 submission as in the resident run: the rows
-// between the two runs differ only in resting buy limits, whose refreshes
-// take no ordinal (refresh_allowance, src/native_order.cpp), so every
+// between the two runs differ only in resting buy limits, which take no
+// ordinal while they wait, so every
 // expected value is the resident control run's own, read inside this test.
 //
 // `--spilled-only` runs the spilled book alone: the second ctest row, the

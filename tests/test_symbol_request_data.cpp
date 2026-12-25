@@ -15,9 +15,10 @@
 //   3. every argument refusal answers -1 without installing anything, and the
 //      validation refusals name their cause in strategy_get_last_error;
 //   4. a host with no source layer answers each setter -1;
-//   5. strategy_stream_begin fails closed while a symbol feed or a recorded
-//      series is installed (the C ABI pin in scripts/check_c_abi_runtime.py),
-//      and while a run is in progress every setter answers -1, naming it;
+//   5. strategy_stream_begin fails closed while a symbol feed, a recorded
+//      series or a feed beside the chart's bars is installed (the C ABI pin in
+//      scripts/check_c_abi_runtime.py), and while a run is in progress every
+//      setter of another symbol's data answers -1, naming it;
 //   6. the symbol overload of register_security_eval cannot be spelled with a
 //      literal input_tf in five or six arguments, where it would bind the
 //      same-symbol overload instead;
@@ -469,6 +470,24 @@ void requested_trading_hours() {
                 CHECK(std::string(strategy_get_last_error_code(s)) == "symbol_metadata_rejected");
                 CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session"})");
             }
+            // Nor are these taken, which have none behind their last date.
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", "0930-1600#20300105/") == -1);
+            CHECK(std::string(strategy_get_last_error(s)) ==
+                  "strategy_set_symbol_facts: invalid session '0930-1600#20300105/': nothing trades from the last "
+                  "date on. Leave the last date out of the hours, or write hours for it");
+            // Nor those with a typing error in one of their dates.
+            const char* const typed = "0930-1600#20300105/0930-13oo#20300108/0930-1600";
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session", typed) == -1);
+            CHECK(std::string(strategy_get_last_error(s)) ==
+                  std::string("strategy_set_symbol_facts: invalid session '") + typed
+                      + "': the part '20300105/0930-13oo' can't be read. Write a date and its hours as in "
+                        "20251128/0930-1300, and no hours behind the slash where nothing trades");
+            // Nor the hours of a single date with one.
+            CHECK(strategy_set_symbol_facts(s, "SYN:A", "session_corrections", "20300107=0930-13oo") == -1);
+            CHECK(std::string(strategy_get_last_error(s)) ==
+                  "strategy_set_symbol_facts: invalid session_corrections: the hours '0930-13oo' of 20300107 can't be "
+                  "read. Write hours as in 0930-1300");
+            CHECK(std::string(strategy_get_last_error_args(s)) == R"({"field":"session_corrections"})");
         }
 
         std::vector<pf_bar_t> bars;
@@ -860,6 +879,25 @@ void streams_refuse_request_data() {
                                     "D", "D") != 0);
         CHECK(std::string(strategy_get_last_error(s))
               == "the chart's own bars support historical runs only");
+    }
+    {
+        // A feed beside the chart's bars, here the first half hour of each day. A run
+        // over history takes it, a stream does not begin with it.
+        Reader reader;
+        prime(reader);
+        reader.read_series = false;
+        const pf_strategy_t s = handle(reader);
+        const int count = static_cast<int>(warmup.size());
+        CHECK(strategy_set_aux_security_feed(s, warmup.data(), count, "30") == 0);
+        reader.run(chart.data(), count, "D", "D", false, 4, MagnifierDistribution::ENDPOINTS);
+        CHECK(reader.last_error().empty());
+        CHECK(reader.close.size() == chart.size());
+        CHECK(strategy_stream_begin(s, warmup.data(), count, "D", "D") != 0);
+        CHECK(std::string(strategy_get_last_error(s))
+              == "auxiliary request.security feed supports historical runs only");
+        CHECK(std::string(strategy_get_last_error_code(s)) == "run_mode_unsupported");
+        CHECK(strategy_set_aux_security_feed(s, nullptr, 0, "30") == 0);
+        CHECK(strategy_stream_begin(s, warmup.data(), count, "D", "D") == 0);
     }
     {
         // With nothing installed the same stream begins; while it runs, every

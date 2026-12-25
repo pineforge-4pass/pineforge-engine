@@ -342,9 +342,9 @@ int main() {
     for (const Case& c : cases) replay(c);
 
     // A stream retains its warmup; its live bars have no bar after them, and
-    // no history in the retained input: the calendar steps both ways. On a
-    // 24x7 chart the calendar's bars are the history's, so every value past
-    // the warmup is TradingView's too.
+    // in the retained input no history but the bar right before: beyond it the
+    // calendar steps both ways. On a 24x7 chart the calendar's bars are the
+    // history's, so every value past the warmup is TradingView's too.
     for (const Probe probe : {Probe::Chart, Probe::Timeframe}) {
         const char* slug = probe == Probe::Chart ? "te-time-bb-chart-eth15" : "te-time-bb-tf-eth15";
         const Tape tape = read_tape(slug);

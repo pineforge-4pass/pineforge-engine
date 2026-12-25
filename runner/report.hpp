@@ -36,7 +36,7 @@ inline Json report_trade(const pf_trade_t& trade) {
     PF_REPORT_FIELD(max_runup); PF_REPORT_FIELD(max_drawdown);
     PF_REPORT_FIELD(qty); PF_REPORT_FIELD(commission);
     PF_REPORT_FIELD(entry_bar_index); PF_REPORT_FIELD(exit_bar_index);
-    PF_REPORT_FIELD(open_at_end);
+    PF_REPORT_FIELD(open_at_end); PF_REPORT_FIELD(entry_commission);
 #undef PF_REPORT_FIELD
     return result;
 }
@@ -342,11 +342,12 @@ public:
     // after it. A row goes to the retained document as it arrives. Only the last
     // one of each array stays here, and with the last closed trade the open ones,
     // as after any later read. The document then is the one update() leaves, and
-    // write_first() gives the bytes update() returns.
+    // write_first() gives the bytes update() returns. A run that was loaded stands
+    // behind `cursor` inputs already.
     void begin(const std::function<pineforge::report::LiveReportPatch(
                    const pineforge::report::LiveReportVisitor&)>& read,
                const std::string& deployment,
-               const std::function<std::uint64_t()>& state_hash) {
+               const std::function<std::uint64_t()>& state_hash, std::uint64_t cursor = 0) {
         if (!document_ || !array_sizes_.empty())
             throw std::logic_error("a first live report needs an empty retained document");
         std::size_t rows = 0, closed = 0, points = 0, hashes = 0;
@@ -384,7 +385,7 @@ public:
         document_->append("trades", std::move(tail));
         patch.security.rows = std::move(security);
         patch.trace_names.rows = std::move(names);
-        carry(patch, deployment, 0, state_hash(), {}, true);
+        carry(patch, deployment, cursor, state_hash(), {}, true);
         closed_trade_visits_ += closed + (rows > closed);
     }
     // The delta of the read begin() took, until the next update: its arrays

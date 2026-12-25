@@ -998,8 +998,7 @@ def kernel_source_files(root: Path, cmake_text: str, members: list[str]) -> list
 
     The archive must be exactly CMakeLists.txt's kernel list -- CMake names
     each member `<file>.o` -- so the literals read are the ones this archive
-    compiled, never a source-layer TU's (src/compat/pine/ has a
-    reservation_expansion.cpp too). A header outside src/ is either an
+    compiled, never a source-layer TU's. A header outside src/ is either an
     installed one, already its own surface, or a system header."""
     units = kernel_translation_units(cmake_text)
     expected = [Path(unit).name + ".o" for unit in units]

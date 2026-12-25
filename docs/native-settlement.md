@@ -1,18 +1,19 @@
-# Native resolved execution settlement
+# Native resolved execution settlement {#native_settlement}
 
-`BacktestEngine::settle_native_execution_at` is a protected C++ extension for
-trusted native matching adapters. It applies an already admitted, matched
-execution using a supplied `PhysicalExecutionContext` and the engine's one
-physical lot book. Scoped and selected variants use the same financial owner.
-Use `PhysicalExecutionContext{}` when zero time/index and no preceding-path
-facts are appropriate; native settlement has no implicit source chart clock.
+Settlement books what an order trades. The order machine supplies the opening
+and the cuts of existing lots. The native consumer and the source order link
+each stage those effects with the fill's time, interval and account rate.
+Settlement books them once.
 
-For orders, the order machine supplies the opening and the cuts of existing
-lots. The native consumer and the source order link each stage those effects
-with the fill's time, interval and account rate. Settlement books them once.
+A program trades through its orders: send the order (`submit`), or
+`execute_current` at the present price. No other call books an execution.
 
-The caller supplies an `execution::Action` and `execution::Fill` from
-`<pineforge/execution.hpp>`. These values describe immediate effects:
+A host class can also ask what an execution would do to the present book:
+`inspect_native_settlement` answers with the units and the fee, and
+`project_native_settlement_v1` with the account as well. These
+protected methods of `NativeStrategyHost` place no order and change no account.
+They take an `execution::Action` and an `execution::Fill` from
+`<pineforge/execution.hpp>`. The values describe immediate effects:
 
 | Action | Effect |
 | --- | --- |
@@ -26,143 +27,120 @@ are representable; the caller decides which prices its instrument permits.
 Settlement does not apply another tick rounding, slippage, lot step,
 pyramiding cap or affordability decision.
 
+The machine that holds the run's lots answers these questions, and it picks the
+same lots as for an order. The answer is the order's: a question counts its size
+in the unit that the book would take for this order, and leaves the book as it is.
+`Transact{0.123456789}` opens `0.12345678`. A size that no unit counts, such as one
+below `0.00000001`, is `UnrepresentableQuantity`, but a close takes what is held,
+however much it names. Before the first run nothing is held: a buy is quoted, and
+a close has no effect.
+
+## How a fill is booked
+
+1. **The size.** The order machine counts what the order trades: the units that
+   it names, or those worked out at its turn, less what its group has taken.
+2. **The lots.** The machine says how much of it closes what is held and how
+   much opens. A size that the book can't count is refused here, before
+   anything moves.
+3. **The program.** `validate_execution_precommit` sees this as a preview and
+   can refuse the fill.
+4. **The trade.** The machine asks the run's limits and the money. An order that
+   they refuse ends there and moves nothing. Any other takes its units off the
+   lots of its scope, the oldest first, and the account books each cut: its entry
+   price, both fees and what the balance gets.
+5. **The rows.** Settlement writes down the account's numbers. Each lot that the
+   fill took units of gives one closed trade with these units. The units left
+   stay in their lot, and what the fill opens is a new lot.
+6. **The journal.** The request journal writes down the fill
+   (`ExecutionAppliedEvent`), then what follows from it for the order's group and
+   for the exits that waited for it.
+
 ## Physical lots and quantities
 
 FIFO allocation retains surviving lot identities, entry prices, paid costs
 and proportional excursions. The surviving physical quantities determine the
 resulting position and weighted entry price. For example, reducing lots
-`{0.1, 0.2}` by `0.1` leaves the existing `0.2` lot, even when regrouping
-binary64 arithmetic as `aggregate_before - reduction` differs by one ulp.
+`{0.1, 0.2}` by `0.1` leaves the `0.2` lot as it was.
 
-Settlement starts with the admitted quantity. Without a declared grid, the
-order machine cuts explicit sizes to whole `1e-8` units on submission and
-replacement ([rule 18](order-machine.md)). A positive size smaller than one
-unit is refused before settlement.
+The order machine counts in whole units of `0.00000001`, in a signed 64-bit
+integer ([order machine](order-machine.md)). That is room for about 92.2 billion
+units. An order that needs more makes the unit larger, with a declared grid as
+without one (`docs/pages/native-engine.md`, "What a host gets from a quantity").
+Without a declared grid an explicit size is cut down to whole units of
+`0.00000001` on submission and replacement. A size within four last bits of a
+whole count is that count, and so is one within the quantity tolerance of its
+nearest count. A larger unit cuts no explicit size: one between two units is
+refused at the call. So are a size below one unit and an opening that no unit has
+room for. A request also keeps the size as asked for, with a declared grid as
+without one.
 
-A finite quantity request can leave a positive floating residual. No native
-epsilon silently discards it. `Flatten` explicitly closes all lots without
-comparing any quantity; a request is never taken for a whole-book close because
-it is near the book's aggregate, and it closes a lot whole only where its
-binary64 FIFO sum reaches the request exactly (below) -- unless the run declares
-a quantity tolerance (*Quantity tolerance*, below). A quantity whose change
-binary64 cannot represent on the book it meets is refused before settlement:
-the inspection answers `UnrepresentableQuantity`, and the execution consumer
-ends THAT request with a terminal `MatchRejectedEvent` whose reason is
+An order closes a lot whole when less than one unit, or at most the quantity
+tolerance, would stay of that lot, by the counts or by the sizes as asked for
+(`docs/pages/native-engine.md`, "What a host gets from a quantity"). Otherwise it
+ends inside the lot, at a whole unit or at the next one above. So a program that
+closes by the sizes it sent, by their sum or by the position it reads is flat.
+After open 1.5, `Reduce` 1.3 and open 2.9 the book is `{0.2, 2.9}`, and `Reduce`
+0.2 closes the first lot whole and leaves the second alone. `Flatten` closes every
+lot. It compares no quantity and is never refused for one.
+
+A quantity that can't be booked on the lots it meets is the request's refusal,
+not the run's failure: a terminal `MatchRejectedEvent` with
 `MatchRejectReason::UnrepresentableQuantity` (C:
 `PF_NATIVE_MATCH_REJECT_UNREPRESENTABLE_QUANTITY`, the `reason` of a
-`PF_NATIVE_EVENT_MATCH_REJECTED` row). Nothing moves, no fee is charged, and
-The run goes on; the host submits again if it still wants the trade (the
-representable-quantity refusal change). Until then the consumer turned the same inspection into a durable
-`SettlementFailure` of the whole run -- lifecycle `Failed`, code 6,
-discriminator 5, "native settlement inspection failed". A fill the request's
-own units cannot absorb is the same typed refusal: the request core checks,
-before anything is written, that the fill can be taken off the request's
-remaining units and point budget, and a scope of dust closed by a far larger
-request (a bound opening holding `2^-55`, reduced by 1.0) or a one-unit budget
-on a `2^60`-unit request cannot (it stopped the run with code 6,
-discriminator 2). Every other status an inspection can answer (`InvalidBook`,
-`InvalidPrice`, `InvalidAccounting`, ...) is a broken book, price or account,
-and still stops the run.
+`PF_NATIVE_EVENT_MATCH_REJECTED` row). Nothing moves, no fee is charged and the
+run goes on. The host submits again if it still wants the trade. It is the answer
+to:
 
-A close that spans lots and ends inside one of them is charged exactly its
-units. Every lot before the one it ends in closes whole, and C is the binary64
-sum of what they closed; that lot closes the rest `r = fl(units - C)` and keeps
-`fl(qty - r)`, or closes whole when `r` is its full size. The execution's
-`closed_units` is the request itself, not `fl(C + r)`. That sum can land one ulp
-either side of the request (`C + r` is then a tie on the request's grid), and
-then no binary64 quantity `x` has `fl(C + x)` equal to the request, so no choice
-of rows adds up to it. Before this rule (the exact-sum opening rule) a sum above the
-request was refused with `UnrepresentableQuantity`, and one below left a
-2^-51 rest for a second fill, for a later lot, or as an opening beside the
-survivor. For example, lots `{fl(106/84.5), 10}` reduced by `fl(277/84.5)` close
-`fl(106/84.5)` and `fl(277/84.5 - 106/84.5)`: the two rows add up one ulp above
-the request, and the execution reports `fl(277/84.5)` closed. A whole lot whose
-sum falls short of the request is not where it ends; the rest beyond it is real
-and the next lot closes it. A split that binary64 cannot hold is still refused
--- a rest below half an ulp of its lot, a rest that a whole lot's close cannot
-decrement, a running sum a lot's close cannot move, and a reduction that cannot
-move the position -- and so is an opening whose book absorbs it or whose
-surviving book it absorbs; each is that request's typed refusal above, not the
-run's failure. Ordinary decimal quantities reach them. After open 1.5, Reduce
-1.3 and open 2.9 the book is `{0.19999999999999996, 2.9}`, and `Reduce 0.2`
-needs `2^-54` of the 2.9 lot, below half its ulp (`2^-52`). A close that ends a
-few ulps short of a lot keeps those ulps as a dust lot, and a dust lot at the
-head of the book then refuses the next `Reduce` whose rest it cannot decrement
-(`fl(1.0 - 2^-55)` is 1.0) and the next opening on its side, whose aggregate
-absorbs it (`fl(2^-55 + 200)` is 200). `Flatten` closes a dust book; a close of
-the lot's own quantity closes it; the quantity tolerance below books all of
-these.
+- a size that the host first names at the match, if it is below one unit, lies
+  between two larger units or is an opening beyond the count;
+- an order that would lift the position past the count;
+- on a quantity grid, a close between two steps that doesn't end with a lot any
+  more (below).
 
-A close whose units are exactly the binary64 FIFO sum of the lots through one
-of them -- `fl(C + qty)` equals the units for that lot's full size, as a close
-of the book's own held total or of a FIFO prefix of it does -- closes that lot
-whole. Its rest `r = fl(units - C)` can come out below the lot's size: the
-units are themselves a rounded sum, and `units - C` is rounded again when `C`
-is below half of them. The lot then kept `fl(qty - r)`, at most one ulp of the
-units (2^-55 to 2^-50 for lots near one unit). Both splits add up to the units
-exactly, so neither the charge nor the rows told them apart, yet the kept part
-stayed in the book as a dust lot, and after a close of the whole book as a dust
-position (before the exact-sum closing rule). For example, lots
-`{fl(80/84.5), fl(92/84.5)}` reduced by their own sum `0x1.048b5c670183cp+1`
-closed `0x1.16b8ce030792ep+0` of the second lot and kept `2^-52` of it; now
-both lots close whole, the rows add up to the units, and the book is flat.
-Units strictly between two such sums still end inside a lot and keep its
-residual. A selection closed by its whole sum was already consumed whole, and
-`Flatten` needs no quantity at all.
+The counts alone decide. A buy of `0.00000001` beside a lot of 200 million units
+trades and is a lot of its own, although a `double` that large can't show it: the
+position reads as before.
 
-What a native host gets, then, from a quantity request on the exact settlement:
-exactly one terminal outcome, and no run stopped for its quantity -- a
-sibling's share of it included (below). A close that spans lots and ends
-inside one is one fill charged its request (K-ULP2); a close whose binary64
-FIFO sum reaches its request at a lot closes that lot whole (K-ULP3); a
-`Transact` that crosses the book is one fill charged its units (K-ULP1, in
-`docs/pages/native-engine.md`); a request the settlement cannot book exactly is
-refused, typed, as above -- the settlement's own refusal shows beforehand in
-`inspect_current_execution` as a `settlement_readiness` of
-`UnrepresentableQuantity`, while the request core's check and the grid's
-boundary re-check below are made at execution only; and `Flatten` is never
-refused for a quantity. On a quantity grid (`NativeRunSpec::quantity_grid`) the
-book's own quantities are on the grid, for a request that settles them in one
-fill (no point budget, no group deduction pending against it that takes any; a
-outstanding total its units absorb takes none, the stable group-recipient ordering): a
-`ScopeFraction` whose product is its scope's held total as it stands --
-`fraction == 1` of the gross scope -- resolves to that total, which the grid
-does not floor (a scope net of siblings' claims, or frozen at acceptance at
-another total, is floored as before); a `Reduce` whose units are a FIFO
-boundary of its scope -- the binary64 sum, in book order, of the scope's lots
-through one of them: the head lot's own size, a prefix, the whole scope -- is
-admitted at submit and closes whole lots; its candidate settles what then
-remains -- which an OCA-Reduce sibling's fill can lower -- only on the grid, at
-a boundary of the scope as it stands, or at least at the scope's held total,
-which closes every lot whole (a whole-book stop still closes the book after a
-partial close shrank it), and refuses anything else, typed, instead of
-splitting a lot off the grid; and a host-sized close answered with its scope's
-held total is admitted at the candidate (the representable-quantity refusal change). Before, such a
-fraction was floored onto the grid and closed up to a step short, left a dust
-lot, or found nothing to close, and the book's own sizes were `OffGrid`. A
-`Transact` is still gridded (it can open), and so is a `Reduce` of a quantity
-that is no boundary of its scope: a later lot's size would be taken FIFO from
-the head lot and split it off the grid.
+`inspect_current_execution` shows such a refusal beforehand, as a
+`settlement_readiness` or, for a size that the host names, as a `terms_rejection`
+of `UnrepresentableQuantity`. Only the second look of a quantity grid (below) is
+made at the fill alone. A close at a flat book ends with a `NoEffectEvent`. Any
+other answer, such as `InvalidBook` or `InvalidAccounting`, means a broken book,
+price or account and stops the run with `SettlementFailure`.
 
-A sibling's share of a fill does not stop the run either, and it is the
-request core's, not the settlement's. In an OCA group whose effect is
-`GroupEffect::Reduce` a member's fill is deducted from every live sibling --
-from its remaining units, or, while they are not known, into its pending
-total, which its terms or its owner's fill later takes off the units they bind
--- and a deduction too small to move what it is taken from (`fl(units - d)` is
-the units again: at most half an ulp of them) is absorbed. The sibling keeps
-its units, the exact binary64 result of the subtraction; the member's fill
-stands; and the event that records the deduction took nothing (the absorbed-deduction rule;
-`docs/pages/native-engine.md`, "What a host gets from a quantity"). Each
-deduction is taken on its own: a hundred fills of 1 beside a 2^60 sibling are
-a hundred absorbed deductions and leave it 2^60, where one deduction of 100
-would leave `fl(2^60 - 100)`, 2^60 - 128. It takes a
-dust-sized fill -- the close of a dust lot -- beside a far larger sibling, and
-until K-ULP5 it failed the run after the fill was booked, with code 6,
-discriminator 7 (`CoreFailure::UnrepresentableReservation`); only a pending
-total that overflows binary64 still does. A sibling's fill also lowers a
-member's remaining units without regard to the quantity grid; the grid's
-re-check above holds only the `Reduce` it admitted as a boundary.
+### On a quantity grid
+
+With `NativeRunSpec::quantity_grid` a size that lies between two steps is refused
+at the call (`OffGrid`). A lot can still end up between two steps: a `HostSized`
+close that is answered with `ExecutionGridPolicy::ExplicitUnits` takes any part of
+its scope. So that such a lot can be closed:
+
+- A `Reduce` of what is held now can end with any lot of its scope: with the
+  oldest, with the second, and so on up to the whole scope. It closes whole lots.
+  What is left of it at its turn has to end with a lot of that moment, be whole
+  steps, or be all that is held or more. Anything else would split a lot between
+  two steps and is refused as above.
+- A `ScopeFraction` that comes to all that its scope holds takes it as it stands,
+  unless its group has taken some of it. Any other share is cut down to whole
+  steps.
+- A `HostSized` close can be answered with all that its scope holds, unless its
+  group has taken some of it.
+
+A number nearer to the end of a lot, or to all that is held, than one unit of
+`0.00000001` names it. A `Transact` and a `ReverseTo` have to be whole steps,
+because they open.
+
+### In a group
+
+A fill of another order in the group doesn't stop the run either. In a group whose
+effect is `GroupEffect::Reduce` each fill takes its units off every other member.
+With `order_rules.group_ends_other_side` it takes them off the members on its own
+side and ends those on the other. The cut is
+counted in whole units as the book counts: 0.3 less 0.27 leaves 0.03. A member
+whose size comes at its turn keeps the cut until then. When less than one unit is
+left, the member ends. A cut doesn't look at the quantity grid.
+`docs/pages/native-engine.md`, "What a host gets from a quantity", says what the
+events show.
 
 ## Quantity tolerance
 
@@ -170,98 +148,32 @@ A run that declares `NativeRunSpec::quantity_tolerance = t` (C: the
 `quantity_tolerance` tail of `pf_native_run_spec_ext_v1` under
 `PF_NATIVE_SPEC_EXT_QUANTITY_TOLERANCE`; finite and positive, else
 `NotFinitePositive` on `QuantityTolerance`) makes two quantities within `t` of
-each other one quantity to the settlement. It is opt-in and absent by default:
-an absent tolerance is the exact walk above, bit for bit, and the spec digest
-folds the value only when it is present. Under it:
+each other one quantity to the settlement. It is opt-in and absent by default,
+and the spec digest folds the value only when it is present. It works with a
+declared grid as without one. Under it:
 
-- A close that comes within `t` of a FIFO boundary -- the binary64 sum of the
-  scope's lots through one of them -- ends at that boundary and is charged its
-  request, as a split its rows cannot add up to is (K-ULP2). If the lot the
-  request ends in would keep at most `t`, it closes whole; if a whole lot
-  leaves a rest above zero and at most `t` and the next member lot is larger
-  than `t`, that lot is not touched; if the next lot is itself at most `t`, it
-  closes whole instead, so dust behind a boundary is taken rather than left (a
-  request exactly at a boundary still ends there, as the exact walk does). The
-  scope's end is a boundary too: a `Reduce` or a crossing `Transact` at most
-  `t` past the book closes the book and opens nothing. `{0.19999999999999996,
-  2.9}` reduced by 0.2 closes the first lot, charged 0.2, and keeps 2.9.
-- A lot of at most `t` that a close reaches -- a dust lot at the head of the
-  book -- closes whole even where binary64 cannot take it off the rest or the
-  running sum, and the walk goes on: `{2^-55, 2.9}` reduced by 1.0 books the
-  rows `2^-55` and 1.0 and keeps 1.9. A surviving book of at most `t` beside a
-  same-side opening stays as it is, beside the new lot.
-- What no tolerance makes a quantity stays refused, typed as above: a rest
-  below half an ulp of the first lot it meets (a request of at most `t` against
-  a larger lot -- zero is not a boundary to snap to; a dust lot's own boundary
-  is one), a rest above `t` that a lot or the running sum absorbs, a reduction
-  the position absorbs, an opening the book absorbs, and a book or scope of
-  dust closed by a far larger request, whose units the dust cannot move.
+- A close that comes within `t` of a boundary, the end of one of its scope's lots,
+  ends at that boundary. A lot that would keep at most `t` closes whole. Where the
+  request goes at most `t` past the end of a lot, the next lot isn't touched. Only
+  if that lot is itself at most `t` does it close whole as well, so no dust stays
+  behind the boundary. A request exactly at a boundary ends there, as without a
+  tolerance. The scope's end is a boundary too: a `Reduce` or a crossing
+  `Transact` at most `t` past the book closes the book and opens nothing.
+- The start of a lot is no boundary.
 
-The charge is the request: a snapped close's `closed_units` and
-`filled_working` are its units, and its rows add up to the boundary, at most
-`t` away. A host picks `t` well below its smallest quantity; the Pine layer's
-own rule (next paragraph) uses 1e-10.
+For example, with `t` = 0.25 a `Reduce` of 9.75 or 10.25 closes the first of the
+lots `{10, 3}` and leaves the second alone. Of `{10, 0.25}` a `Reduce` of 10.125
+closes both lots, and one of 10 closes the first alone. A `Reduce` of 0.2 closes 0.2
+of a lot of 2.9.
 
-The source `execute_partial_exit_qty` adapter retains its existing `1e-10`
-FIFO endpoint policy. After its existing whole-book Flatten check, it may
-translate a quantity ending at an interior whole-lot prefix into one selected
-Flatten. It walks physical lots in FIFO order, stops before the next lot once
-the source endpoint is reached, and selects complete opening incarnations,
-independently of the logical order label that supplied the close quantity.
-A genuine partial lot, an unowned selected lot, or an opening with a fragment
-outside the prefix keeps the original scalar Reduce path. Selected Flatten
-closes the exact live quantities and all their remaining paid entry costs in
-one execution; it does not reproduce historical residual-cost discards.
-The native Reduce contract, entry-scoped adapters and transaction-flow requests
-retain their existing behavior. This source translation requires separate
-compatibility measurement; it does not establish that every observed extra
-trade row has the same cause.
+The fill reports the size asked for: `closed_units` and `filled_working` are the
+request's units. Its rows add up to the boundary, at most `t` away, and its fee is
+for the units that it trades. A host picks `t` well below its smallest quantity.
 
-Not every full exit reaches the kernel as a `Flatten`: a default
-`strategy.close(id)` on a pyramided id is a Book-scope `Reduce` of the id's
-quantity, and so are a bracket exit answered with the book's total, a margin
-liquidation of the whole position and an explicit-quantity order equal to
-it -- the closes the exact-sum rule above now closes lot by lot (the
-exact-sum closing rule).
-The Pine source host keeps one quantity rule of its own: after every applied
-execution, `source::PineStrategyHost::on_native_applied` erases any lot of at
-most `kQtyEpsilon` (`1e-10`) from the book it shares with the kernel, with no
-closing row or event, and resets the position when nothing is left. It is
-broader than the legacy engine's settle rule: `ab9714be` reset only a whole
-book at or under `kQtyEpsilon` and kept a dust lot beside a live one, where the
-sweep erases it inside a live book too. It is measured source-layer
-TradingView policy, not the kernel's: TradingView's decimal quantities leave no
-remnant row (tape `hm-g232-decimal-dust` of the private fixture set `g232_decimal_dust`), which the Pine host books
-row for row while a bare host books four 2.8e-17-unit dust rows beside them
-(`tests/test_pine_dust_sweep_paired.cpp`). Since K-ULP3 an exact-sum close no
-longer leaves such a lot; a bare host can still leave one when a decimal sum
-binary64 misses (0.1 + 0.2 closed by 0.3). The adapter owns two FIFO-boundary
-rules with the same `internal::kQtyEpsilon` (`1e-10`): the batched
-process-orders-on-close (POOC) path binds an interior prefix as a selected
-`Flatten`, while an ambiguous ordinary deferred `strategy.close` uses
-`HostSized` and resolves its `Reduce` to the exact physical FIFO prefix sum
-at fill time. Ordinary ambiguity is checked only at the current prefix and
-prefixes reachable after already-pending closes on that bar, not arbitrary
-suffixes; non-ambiguous closes retain their literal request and readback/hash.
-The physical roster matters because the Pine mirror can already have swept
-a sub-epsilon fragment. The same-bar market-transaction path, `immediately`
-closes and the ShortSeed placeholder are outside this ordinary normalization;
-the ANY entry rule is unchanged. The synthetic sources and TradingView tapes
-are pinned in the README of the private fixture set `fifo_lot_boundary`.
-The adapter does not declare the kernel's quantity tolerance (ADR-0001,
-"Kernel capabilities the Pine adapter does not declare"): its FIFO endpoint
-test on the batched POOC path settles a snapped prefix as a selected
-`Flatten`, charged the lots it holds, where the tolerance charges a `Reduce`
-its request. The ordinary deferred path instead authenticates the exact live
-prefix sum for its `Reduce`, preserving chained-close settlement order. Its sweep
-erases dust without a row, where the kernel books every lot it closes. R5
-lane H-THIN measured the sweep with every other quantity epsilon of the Pine
-host and adapter, 85 comparisons, each evaluated in its epsilon form and its
-exact form over 5,500 seeded runs and the 610 CTest rows that link the
-library (design §3.9): 32 decide somewhere, 50 never do, three are reached
-by nothing. Made exact, the sweep moves 30 of the runs and fails its tape
-row, as do the lot floor's, the percent-exit floor's and the margin restore's
-`+1e-6` slack on theirs. The adapter keeps all of them.
+A script's book doesn't use the tolerance. It counts whole quantity steps of its
+symbol or, where the symbol declares none, the units of a program's book, so a
+close leaves no smaller rest (ADR-0001, "Kernel capabilities the Pine adapter does
+not declare").
 
 ## Reversal to an exact exposure
 
@@ -282,7 +194,8 @@ quote it without placing an order or changing the account:
 | `inspect_native_reversal_at(reversal, fill, fx)` | The same inspection at the supplied account-currency rate. |
 
 For example, reversing a held long position of `1` unit to a short target of
-`0.1` opens the exact binary64 quantity supplied as `-0.1`. The opening quantity
+`0.1` opens exactly `-0.1`. The target is counted like every size of the book,
+in its units or in the run's step. The opening quantity
 is never reconstructed by adding the old position to the target and subtracting
 the closed position. Every existing lot closes in roster order using whole-lot
 Flatten allocation, and one new lot opens at the same resolved `Fill::price`.
@@ -293,39 +206,43 @@ A valid quote requires a nonflat book opposite to a finite, nonzero target.
 Zero or nonfinite targets return `InvalidQuantity`; a flat or same-side book
 returns `InvalidCloseTarget`; malformed physical books return `InvalidBook`.
 There is no valid no-effect reversal. Callers use `Flatten` to close without
-opening. If finite closed and opening quantities have a nonfinite gross sum,
-the call returns `UnrepresentableQuantity` before quoting fees. A tiny target
-such as `0.1` against a held quantity of `1e16` remains valid even when their
-floating-point sum absorbs the target: after all old lots close, the exact new
-quantity is representable on its own. A submitted order is also subject to
-the run's quantity grid and admission rules.
+opening. A target that no unit of the book counts returns
+`UnrepresentableQuantity` before quoting fees. A submitted order
+is also subject to the run's quantity grid and admission rules.
 
-Successful inspection `opened_units` and projected `signed_units_after` preserve
-the signed target bits. Projection includes the opening's paid cost once and
-peeks the fresh cycle; settlement consumes that cycle when it opens. Invalid
+Successful inspection `opened_units` and projected `signed_units_after` give
+the signed target as the book counts it. Projection includes the opening's paid
+cost once and peeks the fresh cycle; settlement consumes that cycle when it opens. Invalid
 projections contain no usable account quote. A quote grants no authority to
 apply an execution.
 
 ## Costs and marked equity
 
 One fee covers the entire execution, including both legs of a reversal.
-Each lot closed or opened takes its proportion by units, rounded independently
-to ten significant digits. No lot receives a rounding remainder.
+A fee in percent or per unit is worked out for each lot closed or opened and added
+up. A fee per order, or one named in `Fill::commission_account`, is one sum already.
+The lots share the sum by units, the closes in their order and then the opening, and
+the last of them takes what is left, so the shares add up to it.
 
-The new lot stores its rounded share and original quantity before its entry
-observation. Each later cut and the surviving units take independently rounded
-shares of that stored payment in proportion to the original quantity.
+The new lot keeps its share of the fee. Each later cut takes its part of what the
+lot still bears, in proportion to the units that it holds then, and the rest keeps
+what remains.
 Later fee schedule or FX changes do not rewrite a payment already made.
+
+With `NativeRunSpec::ten_digit_money` every share is worked out from the fee and the
+size of the whole execution, for a later cut from those of the opening, and rounded
+to ten significant digits by itself. No lot takes what is left over.
+`inspect_native_settlement` and `project_native_settlement_v1` answer the same way
+when they are asked before the first run.
 
 An explicit `Fill::commission_account` overrides the modeled total and can
 represent a zero-fee waiver or a negative rebate. A nonfinite quote, or a
 nonzero quote attached to a no-effect quantity, is refused.
 
-For a modeled native percent schedule, the resolved notional uses the absolute
-fill price: `abs(fill.price) × quantity × pointvalue × account FX × rate`.
-Thus a positive 1% schedule charges 2 on a two-unit execution at a resolved
-price of -100; the signed price cannot turn that modeled charge into a rebate.
-An explicit negative `Fill::commission_account` remains an observed rebate and
+For a modeled native percent schedule, the resolved notional has the sign of
+the fill price: `fill.price × quantity × pointvalue × account FX × rate`.
+Thus a positive 1% schedule credits 2 on a two-unit execution at a resolved
+price of -100. An explicit negative `Fill::commission_account` is a rebate and
 is preserved as such. Excursion fields remain nonnegative magnitudes, so a
 flat-price rebate may increase run-up but cannot produce a negative drawdown.
 
@@ -342,16 +259,14 @@ rounding of the individual shares. A rebate increases it.
 ## Selected exposure and account projection
 
 `execution::SelectedOpeningSet` selects one or more opening identities in the
-current position cycle. The separately named selected settlement methods accept
+current position cycle. The separately named selected questions accept
 it by const reference; it is not another `CloseScope` alternative or a queued
 request field. All fragments of each selected opening participate in roster FIFO
 order. Empty sets, zero or duplicate identities, missing openings and stale cycles
 are refused before effects. Source adapters construct distinct identities from
 `from_entry` or other source predicates; the native owner does not interpret them.
-For a queued native close, submit `Flatten` or `Reduce` with a
+To close them, submit `Flatten` or `Reduce` with a
 `native_order::BindOpenings` owner containing the opening handles and cycle.
-For an already matched selected action, `settle_native_execution_selected_at`
-takes the explicit physical context and selection.
 
 `project_native_settlement_v1`, `project_native_settlement_scoped_v1` and
 `project_native_settlement_selected_v1` quote the resulting physical and account
@@ -362,67 +277,40 @@ A valid no-effect action quotes the unchanged book at the supplied mark; invalid
 input supplies no usable quote. An unavailable fresh cycle throws without
 consuming it. Same-side additions retain the existing cycle.
 
-Projection and settlement share allocation and fee logic. Realized balance adds
-close-row PnL in commit order, and marked equity applies each resulting lot's mark
-and paid cost in roster order. A projection is data, not commit authority: later
-settlement revalidates against the current book. Source percent sizing can consume
-a close-only projection's equity before resolving one reversal opening quantity.
+Projection and settlement share allocation and fee logic. The account books a fill
+first. The settlement takes from it the two fees and the profit of each closing row,
+what the balance gets and the opening fees that stay open behind the cut. The size of
+the position, its average price and its open fees are the account's as well, so a lot
+that a program changes by hand in the engine's list moves none of these three.
+A projection has no booking yet and works the same numbers out from the lots.
+Realized balance adds close-row PnL in commit order, and marked equity adds to it
+what each resulting lot makes at the mark less its paid cost, in roster order. With
+`ten_digit_money` it adds the resulting position's profit from its average price
+instead, the paid costs are one sum, and each closing row takes its share out of it.
+A projection is data: an order sent later trades against the book it meets then.
 
-## Source-day observation boundary
-
-Native Book/scoped/selected/ReverseTo settlement and the generic
-`settle_with_context` seam do not read or update Pine intraday PnL or
-consecutive-loss-day counters. Their inspection and account projection methods
-are likewise independent of these source fields. An exhausted source day count
-or nonfinite cached source intraday value cannot refuse an otherwise valid
-native execution. Financial win/loss/even, entry/cycle/stream capacity and
-lifecycle checks remain generic and still run before physical effects.
+## A script's fill
 
 For a source order, `OrderLink::Run::settle` translates the machine's fill
 into the closing rows, surviving lots, opening, fee and execution context.
 A fill that only opens leaves the standing lots in place and stages none.
-The link passes that stage to `settle_source_staged_execution`. This commits the
+The stage's `commit_staged` books that stage. It commits the
 financial effects without sampling each cut again: the submitting account
 already observes the cuts as they happen. The link labels the newly committed
 rows using `first_trade_index` and `closed_trade_count` from the result.
 Source risk and day rules belong to the adapter.
 
-## Integration and limits
+## What settlement leaves to others
 
-The kernel serves native execution and the source adapters' full, partial,
-bound and percent closes, scratch fills, reversals, RAW orders and opening/add
-paths. Callers resolve source scheduling, quantity grids, price and slot policy;
-the owner applies the physical effects and accounting once. A separately matched
-scratch fill remains its own execution. Reversal closing and opening share one
-already-resolved price and one current ticket.
-The request core owns the order lifecycle. Direct actions that supply
-nonempty lifecycle effects return `InvalidLifecycle`.
+Settlement asks for no limit and no money: the machine has asked for both before
+the trade. A counter of trades, entries or position cycles that has no room for
+another one stops the run.
 
-Native requests settle through one owner. Source-specific placement and
-receipt facts remain in the adapter; they do not reintroduce a second pending
-book or a source-conditioned settlement path. Native settlement does not
-rewrite supplied window/barrier facts or install a callback/plan. Migrated
-frozen transactions and the final short-seed crossing settle their close/open
-effects in one native call.
+The order machine owns the working orders, and the request journal writes down
+what becomes of them.
 
-The shared close builder now consumes historical entry costs. This changes
-the former reconstruction that converted both commission legs at exit-time
-FX, and the former reuse of a complete entry ticket at every partial close.
-TradingView compatibility must be measured against unchanged references.
-Pine sizing and range-end reporting still have separate conventions; the
-native marked-equity helper does not replace all existing report fields.
-
-This API is synchronous. It does not place queued orders, establish matching
-or cancellation authority, reconcile external broker messages, deduplicate
-replayed fills or accept a stored plan as execution authority. Callers own
-those responsibilities and the current event context. The return status
-distinguishes application, no effect and validation failures. Allocation or
-lifecycle exceptions abort the owning run; callers must discard that failed
+Settlement is synchronous. It does not reconcile external broker messages or
+deduplicate replayed fills; the host owns those responsibilities. An
+allocation exception aborts the owning run; callers must discard that failed
 run rather than retry a partially committed execution in place. Strong
 rollback on allocation failure is not promised.
-
-L3b replaces the legacy ShortSeed role storage with a plan-derived public
-projection over live native handles. Source quota, TV-money/day-loss policy,
-and source-day observation remain adapter responsibilities, separated from the
-native financial owner; existing executable state remains represented in ABI
-projections and fingerprints.

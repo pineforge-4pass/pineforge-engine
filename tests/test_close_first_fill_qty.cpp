@@ -60,7 +60,9 @@ public:
             if (prefix == Prefix::Split) {
                 strategy_close("base", "first", 2, missing, false, 1);
                 strategy_close("base", "second", 3, missing, false, 2);
-            } else if (prefix != Prefix::Direct) strategy_close_all();
+            } else if (prefix == Prefix::CloseAll) {
+                strategy_close_all();
+            } else if (prefix != Prefix::Direct) strategy_close("", "");
             if (prefix == Prefix::CanceledFlatten) strategy_cancel_all();
             strategy_entry("turn", !held_long, missing, missing,
                            sizes.use_default ? missing : sizes.turn_request);
@@ -72,7 +74,7 @@ public:
         // Leave the remainder alone: a new close could wake the old exits.
         if (prefix == Prefix::CloseAll || prefix == Prefix::Split) return;
         if (i == 3) strategy_close("turn", "", missing, missing, false, 3);
-        if (i == 4) strategy_close_all("end");
+        if (i == 4) strategy_close("", "end");
     }
 
     OrderSizes sizes;
@@ -156,7 +158,10 @@ int check_case(const OrderSizes& sizes, bool held_long, Prefix prefix, bool retr
     };
     fill("base", 1, base, 0, sign * base);
     // Rule 5 of docs/order-machine.md: a closed trade shows the name of its close.
-    if (flatten && !all) fill("Close position order", 3, base, base, 0);
+    // expectation corrected for an empty name: Close position order -> strategy.close_0,
+    // because the same page gives an order the id "`Close entry(s) order
+    // strategy.close_<k>` for a close", and only close_all is a close of all lots.
+    if (flatten && !all) fill("Close entry(s) order strategy.close_0", 3, base, base, 0);
     if (!asleep && all) fill("Close position order", 3, base, base, 0);
     if (!asleep && split) {
         fill("Close entry(s) order strategy.close_0", 3, 2, 2, 0, "first");
@@ -218,7 +223,7 @@ public:
         if (i == 0) strategy_entry("base", held_long, missing, missing, 1.0);
         if (i == 2) {
             if (named_first) strategy_close("base", "named", missing, missing, false, 1);
-            strategy_close_all("all");
+            strategy_close("", "all");
             if (!named_first) strategy_close("base", "named", missing, missing, false, 1);
         }
         if (i == 4) strategy_entry("next", held_long, missing, missing, 1.0);
@@ -305,8 +310,7 @@ int check_empty_targets() {
     check.label("first key", host.keys[0], "Close entry(s) order strategy.close_0");
     check.label("intervening order", host.keys[1], "add");
     check.label("second key", host.keys[2], "Close entry(s) order strategy.close_1");
-    // expectation corrected, here and for the last fill: Close position order -> strategy.close_0,
-    // because only strategy.close_all has the first (docs/order-machine.md, "The Pine mapping").
+    // expectation corrected: Close position order -> strategy.close_0, as above.
     check.label("corrected close", host.keys[3], "Close entry(s) order strategy.close_0");
     check.label("next intervening order", host.keys[4], "add");
     check.number("distinct site tickets", host.tickets[0] != host.tickets[1], 1);

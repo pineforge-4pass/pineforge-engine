@@ -1,13 +1,17 @@
 #pragma once
 
 #include <pineforge/bar.hpp>
+#include <pineforge/cache_policy.hpp>
 #include <pineforge/native_bar_views.hpp>
+#include <pineforge/session_time.hpp>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace pineforge { class SessionDates; }
 
 namespace pineforge::source {
 
@@ -87,16 +91,23 @@ std::vector<HistoryTickCoverage> history_tick_window(
     const std::string& session, const std::string& timezone, bool magnified,
     const ChartLookup& lookup);
 // The same rows, handed over one after the other. Only the row being built is
-// held; the writer may change it or move it away.
+// held; the writer may change it or move it away. `own_hours` are the dates
+// with hours of their own, for the rows as for the path. On a chart of single
+// days trading on one of the `days_off` opens the next day.
+// With `nights` the rows tell for which day a night counts, as where no list of all trading days does.
+// Such a list, or null, names the dates that trade although the hours leave them out, as a Saturday.
 void visit_history_tick_window(
     const Bar* input, int n, const std::string& input_tf, const std::string& script_tf,
     const std::string& session, const std::string& timezone, bool magnified,
     const ChartLookup& lookup, const std::vector<Bar>& chart_only,
-    const std::function<void(HistoryTickCoverage&)>& write);
+    const std::function<void(HistoryTickCoverage&)>& write,
+    const SessionCorrections& own_hours = {}, const SessionHolidays& days_off = {}, bool nights = false,
+    const SessionDates* trading_days = nullptr);
 std::unique_ptr<NativeLowerPathSource> make_magnifier_path_source(
     const Bar* bars, int n, const std::string& input_tf,
     const std::string& script_tf, const std::string& session,
-    const std::string& timezone, const ChartLookup& lookup);
+    const std::string& timezone, const ChartLookup& lookup,
+    const SessionCorrections& own_hours = {});
 
 /// The coverage of one run, a row for each chart bar, in the run's scratch
 /// store. Memory holds a fixed window of the rows and the one row that is

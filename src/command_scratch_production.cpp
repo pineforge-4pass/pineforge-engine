@@ -236,9 +236,10 @@ public:
     CommandScratchFile(std::size_t size, ScratchIoObserver observer)
         : ScratchBacking(ScratchBackingKind::disk, size, observer) {
         const auto run = ScratchRun::current();
+        const bool in_memory = work_files_in_memory();
         std::string refusal;
         std::string path;
-        if (!run || !run->has_directory()) {
+        if (!in_memory && (!run || !run->has_directory())) {
             const char* selected = tz_util::environment_value("PINEFORGE_COMMAND_SCRATCH_DIR");
             int directory_error = 0;
             path = resolve_scratch_directory(selected ? selected : "", refusal, directory_error);
@@ -254,13 +255,13 @@ public:
             return;
         }
         const auto create_message = scratch_create_message("command scratch create", path, refusal);
-        if (path.back() != '/') path += '/';
+        if (!in_memory && path.back() != '/') path += '/';
         path += "pineforge-command-XXXXXX";
         if (mode() == QuotaMode::managed)
             quota_ = std::make_unique<ScratchFileQuota>(QuotaArtifact::table);
         else if (auto files = WorkFiles::next())
             counted_ = std::make_unique<WorkFiles::File>(std::move(files));
-        const int opened = ::mkstemp(path.data());
+        const int opened = in_memory ? open_memory_file() : ::mkstemp(path.data());
         if (opened < 0) {
             const int error = errno;
             if (quota_) quota_->create_failed();
@@ -282,7 +283,7 @@ public:
 
         int result;
         do {
-            result = ::unlink(path.c_str());
+            result = in_memory ? 0 : ::unlink(path.c_str());
         } while (result < 0 && errno == EINTR);
         if (result < 0) {
             const int error = errno;

@@ -160,7 +160,8 @@ public:
 };
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         array_test::StoreFixture fixture;
         {

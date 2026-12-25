@@ -52,47 +52,65 @@
 // expectation corrected: 33u -> 34u, because up to 1,024 values of a series or of an indicator's
 // window lie in one block, the consumer stores how far a run has come on its calendar in place of
 // its interval cache, and the scratch stores, the lot totals, the aggregator and an order's
-// binding each keep one member more. The trail price that no run set left BacktestEngine, one
-// double: the class shrinks from 7584 to 7576 bytes, and trades_ and every member behind it sit
-// 8 bytes earlier.
-PF_STREAM_LAYOUT_STAMP(34u)
-PF_STREAM_LAYOUT_SIZE(BacktestEngine, 7576)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 1480, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 3208, 1)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bars_in_market_, 1400, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, broker_state_hashes_, 1424, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, chart_timezone_, 848, 32)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, current_bar_.close, 1016, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_input_bars_processed_, 6480, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_magnifier_sample_ticks_processed_, 6504, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_magnifier_sub_bars_processed_, 6496, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_needs_aggregation_, 6516, 1)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_script_bars_processed_, 6488, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_script_tf_ratio_, 6512, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, equity_curve_, 1376, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, execution_consumer_slot_.ptr, 6560, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, first_bar_open_, 1408, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, initial_capital_, 152, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, input_tf_, 3232, 32)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, last_error_, 6520, 32)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, last_run_status_, 6364, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, optional_report_mode_, 7425, 1)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, range_end_trades_, 1064, 184)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_mode_, 7368, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.enabled, 6904, 1)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.receipt.complete, 7208, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.selected_equity_stream, 7328, 8)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, script_tf_seconds_, 3296, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, security_eval_states_, 4664, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, stream_phase_, 4496, 4)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_buffer_, 6376, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_names_, 6400, 24)
-PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trades_, 1056, 8)
-PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 11712)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, consumed_high_water_, 2296, 8)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, rows_current_, 2304, 1)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, running_spec_, 1744, 8)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.admitted_selected, 11144, 1)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.generation_counter, 11160, 8)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.phase_observed, 11145, 1)
-PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, state_, 448, 1288)
+// binding each keep one member more. No size and no offset below moves.
+// expectation corrected: 34u -> 35u, because the consumer loses the switch between two forms of a
+// journal step, a list nobody filled and four members nobody read: it is 80 bytes smaller and
+// selected_epoch_ sits 80 bytes earlier.
+// NativeMarginModel also gains the bool margin_call_covers_cost: state_ is 8 bytes larger, and the
+// consumer's members after it and its size move by 8.
+// Members that nobody read any more leave both classes. BacktestEngine is 64 bytes smaller: the
+// members from chart_timezone_ on sit 8 bytes earlier, those from input_tf_ on 16, and
+// optional_report_mode_ 64. The consumer is 392 bytes smaller: state_ and the members after it sit
+// 32 bytes earlier, selected_epoch_ 304.
+// expectation corrected: 35u -> 36u, because the engine class is made of a handle and nine parts now,
+// and the fields of one part stand together, so every member below has another place. Members that
+// left both classes since the last stamp make BacktestEngine 1344 bytes smaller (7520 to 6176) and
+// the consumer 2824 (11248 to 8424). equity_curve_ and state_ hold more than before.
+// expectation corrected: 36u -> 37u, because the consumer keeps the rows that a joined chart reads where
+// others lie outside the hours: it is 64 bytes larger, and selected_epoch_ sits 64 bytes later.
+// The consumer also keeps how the run's own bars of days are stamped, the dates that they show, the rows
+// as its requests read them and on which evening a Monday opens: 216 bytes more. state_ and the members
+// after it sit 16 bytes later, selected_epoch_ 216.
+// BacktestEngine's list of all trading days also says whether the run has rows from ahead of it: the class is
+// 8 bytes larger, and the members from trades_ on sit 8 bytes later.
+PF_STREAM_LAYOUT_STAMP(37u)
+PF_STREAM_LAYOUT_SIZE(BacktestEngine, 6184)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, active_equity_report_mode_, 3324, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bar_magnifier_enabled_, 1077, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, bars_in_market_, 3280, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, broker_state_hashes_, 3296, 24)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, chart_timezone_, 928, 32)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, current_bar_.close, 1296, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_input_bars_processed_, 5080, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_magnifier_sample_ticks_processed_, 5104, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_magnifier_sub_bars_processed_, 5096, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_needs_aggregation_, 5116, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_script_bars_processed_, 5088, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, diag_script_tf_ratio_, 5112, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, equity_curve_, 3248, 32)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, execution_consumer_slot_.ptr, 6176, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, first_bar_open_, 5712, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, initial_capital_, 264, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, input_tf_, 1080, 32)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, last_error_, 16, 32)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, last_run_status_, 8, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, optional_report_mode_, 5588, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, range_end_trades_, 2992, 184)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_mode_, 5584, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.enabled, 5120, 1)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.receipt.complete, 5424, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, report_sink_state_.selected_equity_stream, 5544, 8)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, script_tf_seconds_, 1324, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, security_eval_states_, 5824, 24)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, stream_phase_, 5784, 4)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_buffer_, 4976, 24)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trace_names_, 5000, 24)
+PF_STREAM_LAYOUT_MEMBER(BacktestEngine, trades_, 2984, 8)
+PF_STREAM_LAYOUT_SIZE(NativeExecutionConsumer, 8704)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, consumed_high_water_, 2176, 8)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, rows_current_, 2184, 1)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, running_spec_, 1624, 8)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.admitted_selected, 8104, 1)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.generation_counter, 8120, 8)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, selected_epoch_.phase_observed, 8105, 1)
+PF_STREAM_LAYOUT_MEMBER(NativeExecutionConsumer, state_, 224, 1392)

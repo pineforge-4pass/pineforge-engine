@@ -241,12 +241,13 @@ void test_coof_scratch() {
             CHECK(near(t->entry_price, tv.entry));
             CHECK(near(t->exit_price, tv.exit));
         }
-        // Both hosts date historical fills at the chart bar's open (rule 25).
-        // The bare host's decision floor has already advanced to the next bar.
-        // expectation corrected: tv.exit_ms + 900000 -> tv.exit_ms, because
-        // the exit belongs to the same opening print as the entry.
+        // Same fill, same price. The Pine row is dated at the chart bar's open,
+        // as TradingView dates it; the bare host's current execution is dated
+        // at its own time, the end of that bar.
+        // expectation corrected: tv.exit_ms -> tv.exit_ms + 900000, because
+        // the bare host's trade carries the time of its own fill.
         CHECK(a.exit_time == tv.exit_ms);
-        CHECK(x.exit_time == tv.exit_ms);
+        CHECK(x.exit_time == tv.exit_ms + 900000);
         const bool a_is_tv = near(a.max_runup, tv.favorable) && near(a.max_drawdown, -tv.adverse);
         const bool k_is_tv = near(x.max_runup, tv.favorable) && near(x.max_drawdown, -tv.adverse);
         adapter_tv += a_is_tv;

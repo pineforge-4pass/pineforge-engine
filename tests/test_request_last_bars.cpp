@@ -8,12 +8,11 @@
 // where one request gives no count. The last bar of a range can open where the range ends.
 // These requests have no bar from there on.
 //
-// The openings and numbers in `alone` and `shared` were recorded on TradingView, on a chart
-// of 15 minutes over a range that ends with a Tuesday. In `alone` the chart's last bar opens
-// at that midnight. In `shared` the script also asks for the chart's own last five bars, and
-// it runs on 22:45 to 23:45. The prices are made up, and so are the numbers of a request
-// that reads all bars: they depend on the chart's first bar. The other rows have the same
-// rule and no recording.
+// The rule was recorded on TradingView. The dates and the prices here are made up, and the
+// openings and numbers follow from the rule. The chart is one of 15 minutes, over a range that
+// ends with a Tuesday. In `alone` its last bar opens at that midnight. In `shared` the script
+// also asks for the chart's own last five bars, and it runs on 22:45 to 23:45. The numbers of
+// a request that reads all bars depend on the chart's first bar.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -29,7 +28,7 @@ using namespace pineforge;
 
 constexpr std::int64_t minute = 60'000;
 constexpr std::int64_t day = 1440 * minute;
-constexpr std::int64_t monday = 20'367 * day;  // 6 October 2025, the chart's first day
+constexpr std::int64_t monday = 22'194 * day;  // 7 October 2030, the chart's first day
 constexpr int days = 16;
 constexpr std::int64_t midnight = monday + days * day;  // behind the last day
 constexpr char other[] = "TEST:OTHER";
@@ -57,7 +56,7 @@ std::string named(const Bar& bar, const std::string& timeframe, std::int64_t num
     const auto since = bar.timestamp - monday;
     const auto clock = since % day / minute;
     const bool dated = timeframe == "1D" || timeframe == "1W";
-    return std::to_string(dated ? 1006 + since / day : clock / 60 * 100 + clock % 60) + "/"
+    return std::to_string(dated ? 1007 + since / day : clock / 60 * 100 + clock % 60) + "/"
         + std::to_string(number);
 }
 
@@ -218,8 +217,8 @@ int main() {
         {"60", 6, Kind::Off, six_hours},
         {"30", 3, Kind::Off, all_halves},
         {"30", 0, Kind::Off, all_halves},
-        {"1W", 2, Kind::Off, {{0, "1013/0"}}},
-        {"1W", 2, Kind::On, {{0, "1020/1"}}},
+        {"1W", 2, Kind::Off, {{0, "1014/0"}}},
+        {"1W", 2, Kind::On, {{0, "1021/1"}}},
         {"5", 7, Kind::Array, seven},
         {"3", 8, Kind::Array, {{0, ""}, {2330, "2336/0 to 2342/2"}, {2345, "2345/3 to 2357/7"}, {2400, ""}}},
         {"1", 20, Kind::Array, thirty_five},
@@ -270,7 +269,7 @@ int main() {
 
     const std::vector<Request> longer{
         {"60", 4, Kind::Chosen, four_hours},
-        {"1D", 3, Kind::Off, {{0, "1020/1"}, {2345, "1021/2"}}}};
+        {"1D", 3, Kind::Off, {{0, "1021/1"}, {2345, "1022/2"}}}};
     ok &= matches("longer than the chart's bars", longer, false);
     ok &= matches("longer than the chart's bars", longer, true);
     // The first bar opens inside a chart bar. With lookahead a chart bar reads the

@@ -19,13 +19,12 @@ bool bits(double a, double b) { return std::memcmp(&a, &b, sizeof(a)) == 0; }
 struct Inputs : no::OpeningObservationReadback {
     no::RunIdentity run{"o1s2-openings", 1};
     std::uint64_t size = 17;
-    bool alive = true;
     bool poisoned = false;
     bool duplicate = false;
     std::uint64_t count() const noexcept override { return size; }
     Status observation_at(std::uint64_t i, no::OpeningObservation& out) const noexcept override {
         if (i >= size) return Status::not_found;
-        out = {{run, i + 1}, 7, no::PositionNonflat{7, no::Side::Long}, alive};
+        out = {{run, i + 1}, 7, no::PositionNonflat{7, no::Side::Long}, true};
         return Status::ok;
     }
     static Status read(void* context, std::uint64_t i, no::RequestHandle& out) {
@@ -68,33 +67,21 @@ void openings_and_observations() {
         }
         request.owner = no::Independent{};
         cursor.reset();
-        no::TargetObservation observed;
-        observed.current_position = no::PositionNonflat{7, no::Side::Long};
-        observed.external_openings = &input;
         {
             NoAlloc guard;
-            CHECK(no::opening_observation_count(observed) == n);
             for (std::uint64_t i = 0; i != n; ++i) {
                 no::RequestHandle got;
                 CHECK(no::opening_at(owner.openings, owner.external_openings.get(), i, got) == Status::ok);
                 CHECK(got == (no::RequestHandle{input.run, i + 1}));
-                no::OpeningObservation observation;
-                CHECK(no::opening_observation_at(observed, i, observation) == Status::ok);
-                CHECK(observation.queried_opening == got && observation.has_live_matching_lot);
             }
             no::RequestHandle unchanged{input.run, 999};
             CHECK(authority.external_openings->opening_at(n, unchanged) == Status::not_found);
             CHECK(unchanged.incarnation == 999);
         }
-        // The real evaluator must use the borrowed observations, including a
-        // later completely retired scope, rather than the empty vector.
-        input.alive = false;
-        no::EvaluationContext evaluation;
-        evaluation.cursor.point.ordinal = 5000;
-        evaluation.existing_matching_bit = true;
+        // The order's end asks the program for none of them again.
         ordinal += installed.events.count;
-        auto result = core.apply_evaluation(*installed.result.handle, evaluation, observed, ordinal);
-        CHECK(std::holds_alternative<no::Installed>(result));
+        const auto ended = core.apply_cancel(*installed.result.handle, ordinal);
+        CHECK(ended.result.status == no::CancelStatus::Cancelled);
         CHECK(!core.find_live(*installed.result.handle));
 
         std::shared_ptr<const no::OpeningReadback> frozen = owner.external_openings;
@@ -106,111 +93,6 @@ void openings_and_observations() {
         input.duplicate = true;
         CHECK(no::freeze_openings(input.run, broken, frozen) == Status::programming_error);
         CHECK(frozen == previous);
-    }
-}
-
-no::SubmitResult submit_core(no::WorkingRequestCore& core, const no::Request& request,
-        const no::CommandContext& context, std::uint64_t& incarnation, std::uint64_t& ordinal) {
-    auto result = core.apply_submit(request, context, incarnation, ordinal);
-    ordinal += result.events.count;
-    if (result.result.handle) ++incarnation;
-    return result.result;
-}
-
-void core_handle_visitors() {
-    const no::RunIdentity run{"o1s2-core-visitors", 1};
-    no::WorkingRequestCore core(run);
-    std::uint64_t incarnation = 1, ordinal = 1;
-    const auto parent = submit_core(core, tx(1), {}, incarnation, ordinal);
-    REQUIRE(parent.handle);
-    for (unsigned i = 0; i != 33; ++i) {
-        auto child = reduce(1);
-        child.owner = no::WaitForApplied{*parent.handle};
-        REQUIRE(submit_core(core, child, {}, incarnation, ordinal).handle);
-    }
-    no::CommandContext observed;
-    observed.opening = no::OpeningObservation{{run, 999}, 7, no::PositionNonflat{7, no::Side::Long}, true};
-    auto close = reduce(1);
-    close.owner = no::BindOpening{{run, 999}, 7};
-    REQUIRE(submit_core(core, close, observed, incarnation, ordinal).handle);
-    auto repriced_child = reduce(1);
-    repriced_child.owner = no::WaitForApplied{*parent.handle};
-    auto repriced = core.apply_replace({run, 2}, repriced_child, {}, incarnation, ordinal,
-                                      no::ReplaceOptions{false, true});
-    REQUIRE(repriced.result.status == no::ReplaceStatus::Replaced);
-    ordinal += repriced.events.count;
-    ++incarnation;
-    const auto expected_children = core.waiting_children(*parent.handle);
-    const auto expected_bound = core.bound_close_handles();
-    REQUIRE(expected_children.size() == 33 && expected_bound.size() == 1);
-    for (unsigned i = 0; i != 32; ++i) CHECK(expected_children[i].incarnation == i + 3);
-    CHECK(expected_children.back().incarnation == 2);
-    struct Compare {
-        const std::vector<no::RequestHandle>& expected;
-        std::size_t index = 0;
-        static void read(void* context, const no::RequestHandle& handle) {
-            auto& c = *static_cast<Compare*>(context);
-            REQUIRE(c.index < c.expected.size());
-            CHECK(handle == c.expected[c.index++]);
-        }
-    };
-    {
-        NoAlloc guard;
-        Compare children{expected_children}, bound{expected_bound};
-        core.visit_waiting_children(*parent.handle, &children, Compare::read);
-        core.visit_bound_close_handles(&bound, Compare::read);
-        CHECK(children.index == 33 && bound.index == 1);
-    }
-
-    // Produce a real applied cause. Its own group has two other cohorts, in
-    // queue order, while an unrelated group and same-cohort member are absent.
-    no::WorkingRequestCore grouped(run);
-    incarnation = ordinal = 1;
-    auto cause_request = tx(1);
-    // Only priced orders join a group (rules :179). The cause fills at
-    // 100 while the other bids rest below it, including the controls.
-    cause_request.trigger = no::Limit{100};
-    cause_request.group = no::Member{41, 1, no::GroupEffect::Reduce};
-    const auto cause = submit_core(grouped, cause_request, {}, incarnation, ordinal);
-    REQUIRE(cause.handle);
-    for (unsigned i = 0; i != 4; ++i) {
-        auto sibling = tx(5);
-        sibling.trigger = no::Limit{99};
-        sibling.group = no::Member{i == 3 ? 42U : 41U, i == 2 ? 1 : int(i + 2), no::GroupEffect::Reduce};
-        REQUIRE(submit_core(grouped, sibling, {}, incarnation, ordinal).handle);
-    }
-    no::EvaluationContext evaluation;
-    evaluation.cursor.point.ordinal = 100;
-    evaluation.existing_matching_bit = true;
-    grouped.apply_evaluation(*cause.handle, evaluation, {}, ordinal);
-    ordinal += 1000;
-    no::ExecutionProposal proposal;
-    proposal.cursor = evaluation.cursor;
-    proposal.raw_price = proposal.resolved_price = 100;
-    proposal.physical_action = no::Transact{1};
-    proposal.inspected_opened_units = 1;
-    proposal.inspected_current_ticket = 1;
-    auto preparation = grouped.prepare_execution(*cause.handle, proposal, ordinal);
-    REQUIRE(std::holds_alternative<no::PreparedExecution>(preparation));
-    no::CommittedExecutionFacts facts;
-    facts.result.status = ex::Status::Applied;
-    facts.result.opened_units = 1;
-    facts.result.current_ticket = 1;
-    facts.cycle_after = 1;
-    facts.post_target.current_position = no::PositionNonflat{1, no::Side::Long};
-    facts.committed_action = no::Transact{1};
-    auto installed = grouped.install_execution(std::get<no::PreparedExecution>(std::move(preparation)), facts);
-    REQUIRE(std::holds_alternative<no::Installed>(installed));
-    const auto& applied = std::get<no::ExecutionAppliedEvent>(grouped.history().back());
-    const no::EventId event{run, applied.ordinal};
-    const auto expected_group = grouped.group_recipients(event);
-    REQUIRE(expected_group.size() == 2);
-    CHECK(expected_group[0].incarnation == 2 && expected_group[1].incarnation == 3);
-    {
-        NoAlloc guard;
-        Compare group{expected_group};
-        grouped.visit_group_recipients(event, &group, Compare::read);
-        CHECK(group.index == 2);
     }
 }
 
@@ -344,7 +226,6 @@ void ordinary_run_visitors() {
 
 int main() {
     test("opening_input_and_readback_and_observations", openings_and_observations);
-    test("core_group_children_and_bound_visitors", core_handle_visitors);
     test("ordinary_working_point_and_lot_visitors", ordinary_run_visitors);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

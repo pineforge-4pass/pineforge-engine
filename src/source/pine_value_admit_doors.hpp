@@ -11,6 +11,7 @@ namespace pineforge::source {
 
 struct ExitAlertTexts;
 
+void admit_text(const std::string& text, const char* field);
 void admit_comment(const std::string& text, const char* field);
 void admit_exit_leg_comments(const std::optional<std::string>& profit,
                              const std::optional<std::string>& loss,
@@ -38,7 +39,7 @@ void admit_strategy_exit(const std::string& id, const std::string& from_entry,
                          const ExitAlertTexts* alerts = nullptr);
 void admit_strategy_exit_cancel_bracket(const std::string& exit_id,
                                         const std::string& from_entry,
-                                        const std::string& comment);
+                                        const std::string& comment, double qty_percent, double qty);
 void admit_strategy_cancel(const std::string& id);
 void admit_strategy_cancel_all() noexcept;
 void admit_strategy_order(const std::string& id, bool is_long, double qty,

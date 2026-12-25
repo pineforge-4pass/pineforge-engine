@@ -240,6 +240,35 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     }
     return result;
 }
+// The warnings that a day or its hours are wrong or were not told. The screen has them, too, in the
+// engine's own words (docs/pages/report-schema.md). docker/run_json.py has the same list.
+void say_day_warnings(const Value& warnings) {
+    for (const auto& warning : warnings.items) {
+        const auto& code = warning.at("code").value;
+        const auto& args = warning.at("args");
+        if ((code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
+             && code != "bars_stamped_at_their_end" && code != "chart_bars_stamped_ahead"
+             && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
+             && code != "exchange_bars_stamped_at_a_close" && code != "other_symbol_beside_daily_bars"
+             && code != "other_symbol_beside_unlisted_day" && code != "other_symbol_stamped_early"
+             && code != "other_symbol_stamped_late" && code != "weekday_without_bars_counted"
+             && code != "whole_session_on_day_off")
+            || args.get("hint").kind != Value::Kind::String) continue;
+        string facts;
+        for (std::size_t i = 0; i < args.items.size(); ++i) {
+            const auto& fact = args.items[i];
+            const bool words = fact.kind == Value::Kind::String;
+            if (args.keys[i] == "hint" || (!words && !fact.integral())) continue;
+            const auto shown = fact.dump();
+            facts += (facts.empty() ? " (" : ", ") + args.keys[i] + ": "
+                + (words ? shown.substr(1, shown.size() - 2) : shown);
+        }
+        if (!facts.empty()) facts += ')';
+        try {
+            write_all(2, "warning: " + code + ": " + args.at("hint").value + facts + "\n");
+        } catch (const std::runtime_error&) {} // a closed screen does not end the run
+    }
+}
 Value diagnostics(const Options& o, const Bars& chart, const Run& run, const Rows& rows, const Value& samples,
                   const string& directory, const Value& price_step) {
     const auto& r = run.report;
@@ -267,8 +296,10 @@ Value diagnostics(const Options& o, const Bars& chart, const Run& run, const Row
             d["allocation_bypass_count"] = bypasses;
         }
     }
-    if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty())
+    if (auto warnings = run_warnings(run, directory, rows.report.warnings); !warnings.items.empty()) {
+        say_day_warnings(warnings);
         d["warnings"] = std::move(warnings);
+    }
     // What the reader has to know about the chart, in plain words.
     if (chart.count && std::all_of(chart.data(), chart.data() + chart.count,
                                    [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))
@@ -302,7 +333,7 @@ void allow_files(std::size_t lists) {
 } // namespace
 
 Outputs::Outputs(const Run& run, const string& directory, bool lists)
-    : run_(run), lists_(lists), opens_(directory), closes_(directory), events_(directory) {
+    : run_(run), lists_(lists), directory_(directory), opens_(directory), closes_(directory), events_(directory) {
     try {
         const auto manifest = PF_BATCH_API(run.lib,strategy_outputs_manifest);
         char error[512]{};
@@ -348,6 +379,46 @@ void Outputs::read(char tag, Value&& row) {
     } catch (const std::bad_alloc&) {
         throw;
     } catch (...) { fault_ = std::current_exception(); }
+}
+
+vector<pf_report_list_v1> Outputs::lists(string& places) const {
+    vector<pf_report_list_v1> lists;
+    const auto ask = [&](int64_t value, bool whole) {
+        lists.push_back({static_cast<std::uint32_t>(value), whole, nullptr, 0, 0});
+    };
+    if (lists_) {
+        ask(1,false);
+        ask(2,false);
+        for (const auto& s : series_) ask(3+s.slot,s.entry.get("encoding").value == "rgba-u32");
+    } else ask(0,false); // the rows are only counted
+    const auto room = std::max<std::size_t>(64*1024/lists.size(),64);
+    places.resize(room*lists.size());
+    for (std::size_t i = 0; i < lists.size(); ++i) {
+        lists[i].text = places.data()+i*room;
+        lists[i].text_room = room;
+    }
+    return lists;
+}
+
+void Outputs::take(const vector<pf_report_list_v1>& lists, std::uint64_t rows) {
+    rows_ += static_cast<int64_t>(rows);
+    if (!rows || !lists_ || fault_) return;
+    auto list = lists.begin();
+    const auto append = [&](Column& column) {
+        column.append_rows({list->text,list->text_size},rows);
+        ++list;
+    };
+    append(opens_);
+    append(closes_);
+    for (auto& s : series_) append(s.values);
+}
+
+void Outputs::restart() {
+    rows_ = 0;
+    record_ = Value{};
+    fault_ = nullptr;
+    for (auto* list : {&opens_,&closes_,&events_}) *list = Column(directory_);
+    for (auto& s : series_) s.values = Column(directory_);
 }
 
 void Outputs::event(const Value& event) {
@@ -490,10 +561,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
     const string directory = o.sink_fd >= 0 || o.jailed ? "" : o.directory;
     Report result(directory);
     std::unique_ptr<Replay> replay;
-    if (o.replay) {
-        replay = std::make_unique<Replay>(o.directory);
-        replay->verify(run.capture.companion, o, run.lib, run.state);
-    }
+    if (o.replay) replay = std::make_unique<Replay>(o.directory);
     std::optional<Outputs> outputs;
     if (o.outputs) {
         const bool lists = o.sink.empty() && o.sink_fd < 0;

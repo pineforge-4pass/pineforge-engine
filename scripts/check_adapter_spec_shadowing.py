@@ -32,13 +32,13 @@ ADAPTER = ROOT / "src/source/pine_adapter.cpp"
 # hook override -> spec fields (as assigned inside project()) that the kernel
 # consumes only through the value this hook may replace.
 #   resolve_margin_call_units: the kernel computes `units` from
-#   NativeMarginModel::sizing / shortfall_multiple / liquidation_min_units and
+#   NativeMarginModel::sizing / margin_call_multiple / liquidation_min_units and
 #   then lets the hook's answer replace it (native_execution_consumer.cpp
 #   "The host sees the kernel's own facts and has the last word on the size").
 SHADOW_RULES: dict[str, tuple[str, ...]] = {
     "resolve_margin_call_units": (
         "margin.sizing",
-        "margin.shortfall_multiple",
+        "margin.margin_call_multiple",
         "margin.liquidation_min_units",
     ),
 }

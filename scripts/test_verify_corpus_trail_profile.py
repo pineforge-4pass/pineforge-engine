@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for the trail_* production parity profile."""
+"""A strategy with a trailing stop is named "production", and has the limits of every other one."""
 
 from __future__ import annotations
 
@@ -114,13 +114,12 @@ def _analyze(
 
 
 class TrailProductionProfileTests(unittest.TestCase):
-    def test_trail_exit_at_three_basis_points_fails_new_production_exit_gate(self):
+    def test_trail_exit_at_three_basis_points_fails(self):
         """TV exit 100.0 vs engine 100.03 is about 0.03% by relative_max.
 
         The TV P&L is 10.0 and the engine P&L is 10.05, so the real grader
         reports a 0.5% P&L delta after its exit-coupling check. The exit p90
-        is above the new 0.0002 fraction while the P&L p90 remains below
-        0.01. This assertion is red on the old 0.0005 production limit.
+        is above the 0.0001 fraction while the P&L p90 remains below 0.01.
         """
         result = _analyze(
             "trail-exit-0030pct",
@@ -137,11 +136,11 @@ class TrailProductionProfileTests(unittest.TestCase):
         self.assertEqual(result.tier, "strong")
         self.assertIn("exit p90", result.notes)
 
-    def test_trail_exit_at_one_and_a_half_basis_points_passes_new_limits(self):
-        """TV exit 100.0 vs engine 100.015 is about 0.015%.
+    def test_trail_exit_at_one_and_a_half_basis_points_fails_as_without_a_trail(self):
+        """TV exit 100.0 vs engine 100.015 is about 0.015%, above 0.0001.
 
-        The same 10.0 to 10.05 P&L pair produces a 0.5% P&L p90, so both
-        production gates are below the new fractions 0.0002 and 0.01.
+        Up to 1.16.0 a trailing exit had twice the room, and this one passed.
+        The same 10.0 to 10.05 P&L pair produces a 0.5% P&L p90, below 0.01.
         """
         result = _analyze(
             "trail-exit-0015pct",
@@ -153,15 +152,15 @@ class TrailProductionProfileTests(unittest.TestCase):
         )
 
         self.assertEqual(result.profile, "production")
-        self.assertTrue(result.exit_ok)
+        self.assertFalse(result.exit_ok)
         self.assertTrue(result.pnl_ok)
-        self.assertEqual(result.tier, "excellent")
+        self.assertEqual(result.tier, "strong")
+        self.assertIn("exit p90", result.notes)
 
-    def test_trail_two_percent_pnl_fails_new_production_pnl_gate(self):
+    def test_trail_two_percent_pnl_fails(self):
         """Exact exits with TV P&L 10.0 and engine P&L 10.2 produce 2%.
 
-        The exit p90 is zero, while the P&L p90 is 0.02. The old production
-        P&L limit of 1.0 lets this pass; the new 0.01 fraction must fail it.
+        The exit p90 is zero, while the P&L p90 is 0.02, above 0.01.
         """
         result = _analyze(
             "trail-pnl-0020",
@@ -185,7 +184,7 @@ class TrailProductionProfileTests(unittest.TestCase):
         100.05002501250625 on the engine side; with the grader's
         max-price denominator this is a 0.0005 exit delta. The sorted p90
         interpolation lands between the 89th and 90th zero-valued entries,
-        so the real grader must pass both old and new production profiles.
+        so the real grader must pass it.
         """
         tv_exit_prices = [100.0] * 100
         engine_exit_prices = [100.0] * 100
@@ -226,7 +225,7 @@ class TrailProductionProfileTests(unittest.TestCase):
         self.assertTrue(result.pnl_ok)
         self.assertEqual(result.tier, "strong")
 
-    def test_profile_thresholds_return_new_production_and_unchanged_strict_values(self):
+    def test_both_profiles_have_the_same_thresholds(self):
         """The direct threshold pin is a constant check, not grade evidence."""
         result = _analyze(
             "threshold-direct-pin",
@@ -240,7 +239,7 @@ class TrailProductionProfileTests(unittest.TestCase):
         self.assertEqual(result.profile, "production")
         self.assertEqual(
             parity_for_profile("production"),
-            {"count": 0.01, "entry": 0.0001, "exit": 0.0002, "pnl": 0.01},
+            {"count": 0.01, "entry": 0.0001, "exit": 0.0001, "pnl": 0.01},
         )
         self.assertEqual(
             parity_for_profile("strict"),
@@ -300,7 +299,7 @@ class GradingPolicyReportTests(unittest.TestCase):
 
     def test_report_records_auto_and_forced_profiles_with_real_exit_grades(self):
         cases = (
-            ("auto-trail", TRAIL_STRATEGY, {}, "production", 0.0002, "excellent"),
+            ("auto-trail", TRAIL_STRATEGY, {}, "production", 0.0001, "strong"),
             ("auto-fixed", STRICT_STRATEGY, {}, "strict", 0.0001, "strong"),
             (
                 "forced-strict", TRAIL_STRATEGY, {"parity_profile": "strict"},
@@ -309,12 +308,12 @@ class GradingPolicyReportTests(unittest.TestCase):
             (
                 "forced-production", STRICT_STRATEGY,
                 {"parity_profile": "production"},
-                "production", 0.0002, "excellent",
+                "production", 0.0001, "strong",
             ),
             (
                 "explicit-auto-trail", TRAIL_STRATEGY,
                 {"parity_profile": "auto"},
-                "production", 0.0002, "excellent",
+                "production", 0.0001, "strong",
             ),
             (
                 "explicit-auto-fixed", STRICT_STRATEGY,
@@ -324,7 +323,7 @@ class GradingPolicyReportTests(unittest.TestCase):
             (
                 "unknown-falls-back-to-source", TRAIL_STRATEGY,
                 {"parity_profile": "unknown"},
-                "production", 0.0002, "excellent",
+                "production", 0.0001, "strong",
             ),
         )
         for name, source, metadata, profile, exit_limit, tier in cases:
@@ -386,7 +385,7 @@ class GradingPolicyReportTests(unittest.TestCase):
                 self.assert_policy(result, thresholds)
 
     def test_report_policy_cannot_be_changed_by_a_report_consumer(self):
-        thresholds = {"count": 0.01, "entry": 0.0001, "exit": 0.0002, "pnl": 0.01}
+        thresholds = {"count": 0.01, "entry": 0.0001, "exit": 0.0001, "pnl": 0.01}
         result = _analyze(
             "report-consumer", TRAIL_STRATEGY,
             tv_exit_prices=[100.0],
@@ -417,13 +416,13 @@ class GradingPolicyReportTests(unittest.TestCase):
             tv_pnls=[10.0] * 100,
             engine_pnls=engine_pnls,
         )
-        self.assertGreater(result.exit_p100, 0.0002)
+        self.assertGreater(result.exit_p100, 0.0001)
         self.assertGreater(result.pnl_p100, 0.01)
         self.assertEqual((result.exit_p90, result.pnl_p90), (0.0, 0.0))
         self.assertEqual(result.tier, "excellent")
         row = self.assert_policy(
             result,
-            {"count": 0.01, "entry": 0.0001, "exit": 0.0002, "pnl": 0.01},
+            {"count": 0.01, "entry": 0.0001, "exit": 0.0001, "pnl": 0.01},
         )
         self.assertEqual(
             row["metric_observations"], {"entry": 100, "exit": 100, "pnl": 100}
@@ -507,7 +506,7 @@ class GradingPolicyReportTests(unittest.TestCase):
                     result,
                     {
                         "count": 0.01, "entry": 0.0001,
-                        "exit": 0.0002, "pnl": 0.01,
+                        "exit": 0.0001, "pnl": 0.01,
                     },
                 )
                 self.assertEqual(row["metric_observations"]["pnl"], observations)

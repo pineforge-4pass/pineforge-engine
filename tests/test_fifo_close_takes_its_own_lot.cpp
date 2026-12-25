@@ -37,7 +37,7 @@ struct Book {
     om::Market market{1, 1};
     // The close rule is FIFO: the account books a close on the oldest lots.
     om::Account account{market, {1'000'000, 1, 0, 0, om::Terms::Percent, 0, true}};
-    orders::Desk desk{market, order_words::lot_rank, &account};
+    orders::Desk desk{market, &account};
     orders::Settings settings{1, 1, 1};
     std::map<std::string, Ticket> lot; // the lot each id opened
 
@@ -60,7 +60,7 @@ struct Book {
     // link sends it (src/source/order_link_calls.cpp:291-297).
     void close_c() {
         const orders::CloseCall call{"C"};
-        orders::send_close(desk, settings, call, orders::close_event(call, false));
+        orders::send_close(desk, settings, call, orders::close_event(call));
     }
 };
 

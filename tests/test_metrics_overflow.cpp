@@ -109,14 +109,15 @@ void report_trade_assembly() {
         BacktestEngine::free_report(&out);
     }
     {
-        row = "terminal_mark_outside_realized_sum";
+        row = "terminal_row_in_the_sum";
         ReportRowsHost host;
         host.append(trade(1e308));
         host.append(trade(1e308), true);
         ReportC out{};
         host.read(out);
-        // Derived from rule 25 (machine play); no TradingView reading
-        CHECK(out.net_profit == 1e308);
+        // expectation corrected: 1e308 -> absent, because a program's terminal
+        // rows count with its closed ones, and twice 1e308 overflows.
+        CHECK(std::isnan(report::number(out.net_profit)));
         CHECK(out.total_trades == 2 && out.trades_len == 2);
         CHECK(out.trades && out.trades[0].pnl == 1e308 && out.trades[1].pnl == 1e308);
         BacktestEngine::free_report(&out);
@@ -137,7 +138,8 @@ void report_trade_assembly() {
     ReportC partial{};
     prefix.read(partial);
     CHECK(partial.total_trades == 2 && partial.trades_len == 2); // moved: an overflow carries on and prints absent
-    CHECK(partial.net_profit == 3 && partial.trades);
+    // expectation corrected: 3 -> 4, because the terminal row's 1 counts too.
+    CHECK(partial.net_profit == 4 && partial.trades);
     if (partial.trades && partial.trades_len == 2) {
         CHECK(partial.trades[0].pnl == 3 && partial.trades[0].qty == 0.5);
         CHECK(std::isnan(partial.trades[1].max_runup));
@@ -149,8 +151,8 @@ void report_trade_assembly() {
     finite.append(trade(-1), true);
     ReportC out{};
     finite.read(out);
-    // Derived from rule 25 (machine play); no TradingView reading
-    CHECK(out.trades_len == 2 && out.total_trades == 2 && out.net_profit == 3);
+    // expectation corrected: 3 -> 2, because the terminal row's -1 counts too.
+    CHECK(out.trades_len == 2 && out.total_trades == 2 && out.net_profit == 2);
     CHECK(out.trades[0].pnl == 3 && out.trades[1].pnl == -1);
     BacktestEngine::free_report(&out);
 }
@@ -209,6 +211,8 @@ void trade_arithmetic() {
         {"net_sum", "net_profit", {trade(1e308), trade(1e308)}},
         {"commission_sum", "commission_paid", {trade(1, 1, 1e308), trade(1, 1, 1e308)}},
         {"pct_sum", "avg_trade_pct", {trade(1, 1e308), trade(1, 1e308)}},
+        // A program's average has no value with such a trade; only a script's leaves it out.
+        {"loss_beyond_a_double", "avg_trade_pct", {trade(-kInf, -kInf), trade(-1, -1)}},
         {"gross_profit_sum", "gross_profit", {trade(1e308), trade(-1e308), trade(1e308)}},
         {"gross_loss_sum", "gross_loss", {trade(-1e308), trade(1e308), trade(-1e308)}},
         {"win_pct_sum", "avg_win_pct",
@@ -409,11 +413,12 @@ void annualization_span_rule() {
     };
     // The frozen walk supplies all thirteen unchanged fields. The two
     // proportional expectations come from the input curve independently.
-    // The 900 rise ends at 9900 + 900 = 10800.
-    // The only dip is 100 from 10000, followed by 9900 to 10800.
-    const metrics::EquityExtremes path{900, 100, 900.0 / 10800 * 100, 1};
+    // expectation corrected: run-up 900 -> 0, because 10800 is a new peak and
+    // the low starts anew there (this row in version 1.16.0). The only dip is
+    // 100 from 10000.
     const auto want = equity_stats_reference::compute_equity_stats(
-        curve, 3, 10000, "UTC", 100, 108, 1, 800, path);
+        curve, 3, 10000, "UTC", 100, 108, 1, 800);
+    CHECK(want.max_equity_runup == 0 && want.max_equity_drawdown == 100);
     CHECK(std::isfinite(want.sharpe_bar) && std::isfinite(want.sortino_bar));
     const double span_years = static_cast<double>(curve[2].time_ms - curve[0].time_ms)
                            / (365.25 * 86400.0 * 1000.0);
@@ -428,7 +433,7 @@ void annualization_span_rule() {
     CHECK(same_bits(want.calmar, simple / drawdown_pct));
     try {
         const auto got = metrics::compute_equity_stats(
-            metrics::ArrayCurve(curve, 3), 3, 10000, "UTC", 100, 108, 1, 800, 3, &path);
+            curve, 3, 10000, "UTC", 100, 108, 1, 800);
         CHECK(same_bits(got.cagr, want.cagr) && same_bits(got.calmar, want.calmar));
         CHECK(equity_stats_reference::first_difference(got, want) == nullptr);
         CHECK(std::isfinite(got.sharpe_bar) && std::isfinite(got.sortino_bar));
@@ -530,12 +535,11 @@ void compounded_overflow_fallback() {
     const pf_equity_point_t drawdown[] = {
         {kTime, 1, 0}, {kTime + kDay / 2, 0.99, 0}, {kTime + kDay, 10, 0},
     };
-    // The rise from 0.99 to 10 uses 10 as its high.
-    // The single recovery ends at 10 and the loss starts at 1.
-    const metrics::EquityExtremes path{10 - 0.99, 1 - 0.99,
-                                      (10 - 0.99) / 10 * 100, (1 - 0.99) * 100};
+    // expectation corrected: run-up 10 - 0.99 -> 0, because 10 is a new peak
+    // (this row in version 1.16.0). The loss starts at 1.
     const auto want = equity_stats_reference::compute_equity_stats(
-        drawdown, 3, 1, "UTC", 1, 1, 0, 9, path);
+        drawdown, 3, 1, "UTC", 1, 1, 0, 9);
+    CHECK(want.max_equity_runup == 0);
     CHECK(want.max_equity_drawdown_pct > 0.0);
     CHECK(std::isfinite(want.sharpe_bar) && std::isfinite(want.sortino_bar));
     const double years = static_cast<double>(kDay) / (365.25 * 86400.0 * 1000.0);
@@ -550,7 +554,7 @@ void compounded_overflow_fallback() {
     CHECK(same_bits(want.calmar, simple / drawdown_pct));
     try {
         const auto got = metrics::compute_equity_stats(
-            metrics::ArrayCurve(drawdown, 3), 3, 1, "UTC", 1, 1, 0, 9, 3, &path);
+            drawdown, 3, 1, "UTC", 1, 1, 0, 9);
         CHECK(std::isfinite(got.cagr) && std::isfinite(got.calmar));
         CHECK(same_bits(got.cagr, want.cagr) && same_bits(got.calmar, want.calmar));
         CHECK(equity_stats_reference::first_difference(got, want) == nullptr);
@@ -575,11 +579,11 @@ void bar_ratio_span_boundary() {
             {kTime, 10000, 0}, {kTime + span / 2, 9900, 0},
             {kTime + span, 10020, 0},
         };
-        // The 120 rise ends at 9900 + 120 = 10020.
-        // A 1% dip from 10000, then a rise of 120 to 10020.
-        const metrics::EquityExtremes ratio_path{120, 100, 120.0 / 10020 * 100, 1};
+        // expectation corrected: run-up 120 -> 0, because 10020 is a new peak
+        // (this row in version 1.16.0). The dip is 1% from 10000.
         const auto want = equity_stats_reference::compute_equity_stats(
-            curve, 3, 10000, "UTC", 1, 1, 0, 20, ratio_path);
+            curve, 3, 10000, "UTC", 1, 1, 0, 20);
+        CHECK(want.max_equity_runup == 0 && want.max_equity_drawdown == 100);
         CHECK(std::isfinite(want.cagr) && std::isfinite(want.calmar));
         CHECK(std::isfinite(want.sharpe_bar) && std::isfinite(want.sortino_bar));
         const double years = static_cast<double>(span) / (365.25 * 86400.0 * 1000.0);
@@ -598,7 +602,7 @@ void bar_ratio_span_boundary() {
         }
         try {
             const auto got = metrics::compute_equity_stats(
-                metrics::ArrayCurve(curve, 3), 3, 10000, "UTC", 1, 1, 0, 20, 3, &ratio_path);
+                curve, 3, 10000, "UTC", 1, 1, 0, 20);
             CHECK(equity_stats_reference::first_difference(got, want) == nullptr);
             CHECK(std::isfinite(got.cagr) && std::isfinite(got.calmar));
             CHECK(std::isfinite(got.sharpe_bar) && std::isfinite(got.sortino_bar));
@@ -662,12 +666,11 @@ void short_span_real_report() {
                 CHECK(same_bits(report.equity_curve[i].equity, expected_curve[i].equity));
             }
         }
-        // Derived from rule 25 (machine play); no TradingView reading
-        // expectation corrected: 800 -> 0, because 900 - 100 remains open.
-        CHECK(report.net_profit == 0 && report.metrics.all.net_profit == 0);
-        // The two units gain (900 - 100) + (900 - 900) = 800, taking equity to 10800.
+        // expectation corrected: 0 -> 800, because the run asked for the rows of
+        // its open position, and a program's rows count: 900 - 100 and 900 - 900.
+        CHECK(report.net_profit == 800 && report.metrics.all.net_profit == 800);
         auto reference = equity_stats_reference::compute_equity_stats(
-            expected_curve, 8, spec.initial_capital, "UTC", 100, 900, 0, 0, {800, 0, 10800, 0});
+            expected_curve, 8, spec.initial_capital, "UTC", 100, 900, 0, 800);
         CHECK(std::isfinite(reference.sharpe_bar) && std::isfinite(reference.sortino_bar));
         // Expected return and span come from the input tape, not ReportC.
         const double final_equity = spec.initial_capital
@@ -777,8 +780,9 @@ void defined_absences_and_finite_values() {
     CHECK(std::isnan(empty.avg_trade) && std::isnan(empty.avg_trade_pct));
     CHECK(std::isnan(empty.avg_win) && std::isnan(empty.avg_loss));
     CHECK(std::isnan(empty.largest_win) && std::isnan(empty.largest_loss));
-    // expectation corrected: NaN -> 0, because there are no bars in an empty group.
-    CHECK(std::isnan(empty.expectancy) && empty.avg_bars_in_trade == 0.0);
+    // expectation corrected: 0 -> NaN, because a group without a trade has no
+    // average (this row in version 1.16.0).
+    CHECK(std::isnan(empty.expectancy) && std::isnan(empty.avg_bars_in_trade));
     const auto no_losses = stats({trade(1)}, 0);
     CHECK(std::isnan(no_losses.profit_factor) && std::isnan(no_losses.avg_loss));
     CHECK(std::isnan(no_losses.ratio_avg_win_avg_loss));

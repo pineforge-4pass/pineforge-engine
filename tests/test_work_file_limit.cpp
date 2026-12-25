@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // The files that a run writes stop at PINEFORGE_WORK_FILE_LIMIT_BYTES, and the run ends with
-// that as its reason. A run below the limit gives the same report as one without it.
+// that as its reason. A run below the limit gives the same report as one without it. With
+// PINEFORGE_WORK_FILES=memory these files are memory, and nothing of them goes to a disk.
 #include "command_scratch_arena_fixture.hpp"
 #include "work_file_limit_fixture.hpp"
 
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/native_host.hpp>
+#include <pineforge/runtime_context.hpp>
 
 #include <algorithm>
 #include <array>
@@ -18,10 +20,12 @@
 #include <iostream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
@@ -36,6 +40,7 @@ using pineforge::RunFailureCode;
 using pineforge::RunFailureValue;
 namespace detail = pineforge::detail;
 
+constexpr const char* place_variable = "PINEFORGE_WORK_FILES";
 constexpr std::uint64_t mib = 1024 * 1024;
 // A file system hands out its blocks in groups.
 constexpr std::uint64_t block_group = 64 * 1024;
@@ -286,6 +291,71 @@ void malformed() {
         BacktestEngine::free_report(&rows);
         require(empty, std::string("a refused run has trades with the limit ") + value);
     }
+    // Neither does a run guess what another word than disk or memory means.
+    const Environment place(place_variable, "Memory");
+    const Trial trial(folder, 4, nullptr);
+    require(trial.host.bar == 0, "a bar was read with files in an unknown place");
+    cr150_w1::expect_failure(pineforge::run_failure_value_of(trial.host),
+        "{\"input\":\"work_files\",\"reason\":\"invalid_enum_option\"}",
+        RunFailureCode::setting_rejected, RunFailureClass::input);
+    require(trial.host.last_error() == std::string(place_variable) + " is neither disk nor memory",
+            "wrong text: " + trial.host.last_error());
+}
+
+// Every kind of file that the engine opens, with no folder in which it could make one.
+void memory() {
+    constexpr int count = 20000;
+    constexpr const char* nowhere = "/nowhere";
+    const Folder folder;
+    // The system counts the blocks that a process gives to a disk, and none of a file in memory.
+    const auto written = [] {
+        struct rusage use{};
+        require(::getrusage(RUSAGE_SELF, &use) == 0, "NOT COMPARED: the system counts no blocks");
+        return use.ru_oublock;
+    };
+    const auto start = written();
+    const Trial plain(folder, count, out_of_reach);
+    plain.must_end_well("NOT COMPARED: the run on a disk failed");
+    const auto usual = written();
+    require(usual > start, "NOT COMPARED: the run on a disk gives it no block");
+
+    const Environment place(place_variable, "memory");
+    const Environment temporary("TMPDIR", nowhere), commands("PINEFORGE_COMMAND_SCRATCH_DIR", nowhere);
+    const Trial trial(folder, count, out_of_reach);
+    trial.must_end_well("a run with its files in memory failed");
+    require(trial.report == plain.report, "files in memory change the report");
+    // They count like files on a disk, also against the limit.
+    const auto counted = trial.files->peak();
+    std::cout << "highest sum: " << counted << " in memory, " << plain.files->peak() << " on a disk\n";
+    require(counted > 2 * mib, "the files in memory are not counted");
+    const Trial refused(folder, count, std::to_string(counted / 2).c_str());
+    expect_refusal(refused.host, counted / 2, "table", refused.ended);
+
+    // The other three do not lie in the one file of a run.
+    const auto store = detail::make_command_scratch_backing(512, std::size_t{0});
+    const std::array<std::byte, 512> page{};
+    require(store->write_page(0, {page.data(), page.size()}) == detail::ScratchStatus::ok,
+            "a command store outside a run is not in memory");
+
+    pineforge::RuntimeContextService history;
+    history.configure({0, std::nullopt, nowhere});
+    history.enable_history();
+    history.begin_live();
+    for (const auto& bar : cr150_w1::tape(100)) history.append_live(bar);
+    require(history.usage().spool_bytes == 100 * sizeof(Bar), "the bars of a live run are not in memory");
+
+    const int file = detail::open_memory_file();
+    require(file >= 0, "NOT COMPARED: the system refuses a file in memory");
+    Recording host;
+    cr150_w1::install_path(host, "/proc/self/fd/" + std::to_string(file), nowhere);
+    cr150_w1::run(host, cr150_w1::tape(40));
+    require(host.last_run_status() == 0 && host.last_error().empty(),
+            "a sink in memory is refused: " + host.last_error());
+    struct stat info{};
+    require(::fstat(file, &info) == 0 && info.st_size > 0, "the sink in memory is empty");
+    ::close(file);
+
+    require(written() == usual, std::to_string(written() - usual) + " blocks went to a disk");
 }
 
 // A command store only answers that a write failed. The limit is still found as the reason.
@@ -323,6 +393,11 @@ void quota() {
     const Environment variable(limit_variable, "1");
     require(detail::mode() == detail::QuotaMode::managed, "NOT COMPARED: the host keeps no quota");
     require(!detail::WorkFiles::start() && !detail::WorkFiles::next(), "the limit counts beside a quota");
+    // A file in memory would be missing there.
+    const Environment place(place_variable, "memory");
+    bool refused = false;
+    try { (void)detail::work_files_in_memory(); } catch (const std::invalid_argument&) { refused = true; }
+    require(refused, "the files go past the count of the host");
 }
 
 // Started by hand: it states a time and checks none.
@@ -343,8 +418,8 @@ void speed() {
 
 int main(int argc, char** argv) {
     const std::pair<std::string_view, void (*)()> rows[] = {
-        {"trades", trades}, {"sink", sink}, {"malformed", malformed}, {"reason", reason},
-        {"arena", arena}, {"quota", quota}, {"speed", speed}};
+        {"trades", trades}, {"sink", sink}, {"malformed", malformed}, {"memory", memory},
+        {"reason", reason}, {"arena", arena}, {"quota", quota}, {"speed", speed}};
     const std::string_view wanted = argc == 2 ? argv[1] : "";
     try {
         for (const auto& [name, check] : rows)

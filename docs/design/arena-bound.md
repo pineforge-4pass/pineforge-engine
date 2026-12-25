@@ -1,14 +1,14 @@
 # Pre-start arena and invocation bounds
-
-This is the scratch-storage sizing interface for COMPUTE and APP. Its implementation is
+A working record for the project's maintainers; the pages for users are in `docs/pages`.
+This is the interface that sizes a run's scratch storage before it starts. Its implementation is
 `scripts/arena_bound.py`; its hand-derived cross-language vectors are
 `tests/data/arena_bound_vectors.json`. All sizes are bytes, all arithmetic is
 integer arithmetic, and no completed-run count is an input.
 
-**Status:** arithmetic, facts interface, source inventory and lab harness
+**Status:** arithmetic, facts interface, source inventory and test harness
 authored; not executed or certified on the corpus. A trusted compiler/lowering
 FACTS producer is still required for general Pine strategies. The engine does
-not currently emit that record. The local corpus checkout is empty. See
+not currently emit that record. See
 [the census](arena-bound-corpus-census.md) for the exact known population and
 the distinction between unbounded and unclassified.
 Today no run has the facts needed for certified tightening; the bound
@@ -16,7 +16,7 @@ tightens nothing yet.
 
 ## One function and its exact result
 
-The latest A5-WIDER interface supersedes the earlier arena-only return:
+The function returns one bound for each kind of storage, and one verdict:
 
 ```text
 arena_bound(facts) -> {
@@ -63,8 +63,8 @@ when all three sizing terms have certified finite values.
 `terms.childPrivate.unbounded` is computed and reported independently as an
 informational flag. It never enters `unboundedTerms`, the top-level verdict
 or its reason, even when private RSS/AS is unknown.
-The arena retains A5's `arenaBytes` and `inputs` names inside `terms.arena`;
-`bytes` is an equal alias to accommodate the wider interface's spelling.
+The arena's bound is `terms.arena.arenaBytes`, with its `inputs` beside it;
+`bytes` is the same number under the name that the other terms use.
 Each derivation names the formula and the pre-start evidence supplied with
 its facts. `per_user_bytes(result["terms"]["arena"]["inputs"])` exposes ten
 storage contributions and the explicit stock-source `openings=0` exclusion
@@ -79,7 +79,7 @@ machine's memory. A source with a computed ID is not automatically
 mathematically unbounded: finite bars and a proved formatting/loop bound can
 make both its population and byte lengths finite.
 
-For 1.7.0, COMPUTE starts attempt 0 with its default arena. A certified bound
+The hosting layer starts attempt 0 with its default arena. A certified bound
 only tightens attempt 0 where the required facts exist. A true top-level
 `unbounded` means **no tightening available**: retain the named unresolved
 sizing terms and use the default attempt-0 arena.
@@ -87,14 +87,14 @@ This applies equally to missing proofs, proved unbounded growth and finite
 bounds outside the representation range.
 
 A typed `arena_exhausted` is a failure that a hosting layer MAY answer by
-re-placing the run on a larger arena. The current development service does
-not: it makes one attempt on its fixed template arena, never retries, and
-returns the typed failure as `engine_failed`. COMPUTE's policy is that arena
-exhaustion is not charged to the user and raises an alert; the development
-service's behaviour is the one stated above. The child's private allocations
-are capped by its `RLIMIT_AS`; exceeding that cap is the strategy's own typed
-`memory_limit`, charged to the user. The calculator reports facts and
-verdicts; COMPUTE owns the default arena and any re-placement policy.
+re-placing the run on a larger arena.
+
+The child's private allocations are capped by its `RLIMIT_AS`; exceeding
+that cap is the strategy's own typed `memory_limit`.
+
+The calculator reports facts and verdicts. Which arena is the default, and
+whether a run is placed again on a larger one, is the hosting layer's
+decision.
 
 ## Facts and the producer's proof obligations
 
@@ -154,16 +154,16 @@ overrides or imported libraries, its receipt must bind those inputs too.
 ### Declaration facts do not replace compiled program facts
 
 The carried declaration fields are visible in `PineStrategyConfig` at
-`include/pineforge/source/pine_adapter.hpp:86`. Their `project` projection starts at
-`src/source/pine_adapter.cpp:833`. The relevant rules are:
+`include/pineforge/source/pine_adapter.hpp:63`. Their `project` projection starts at
+`src/source/pine_adapter.cpp:410`. The relevant rules are:
 
 | Declaration / native fact | Sizing consequence and evidence |
 | --- | --- |
-| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:591`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:724`). Do not assume this caps strategy.order or use it as an unconditional H. |
-| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EveryModeledPoint` at `src/source/pine_adapter.cpp:1124-1126` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:1128-1130`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:259`; `Run::point` at `src/order_run.cpp:21-32` decides when to calculate. |
-| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:612-619` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:9435-9448`. |
-| first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:34-38` delivers the opening fills before calling the point logic. |
-| process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:260`; `closing_print` at `src/order_run.cpp:179-189` adds a matching opportunity after calculation. It does not impose an order or trade count. |
+| pyramiding | Source entry admission policy, including pending/same-point rules. The optional generic cap is `max_open_lots` at `include/pineforge/native_run_spec.hpp:808`; the Pine projection deliberately leaves it unset (the `max_open_lots` setting spelling is at `src/source/pine_adapter.cpp:276`). Do not assume this caps strategy.order or use it as an unconditional H. |
+| calc_on_order_fills | The adapter sets the recalculation budget to zero for `EachPointBeforeClose` at `src/source/pine_adapter.cpp:770-771` and uses `kCoofLoopGuard` for the fill-triggered branch at `src/source/pine_adapter.cpp:774-777`. The link passes `calc_on_order_fills` at `src/source/order_link.cpp:198`; `Run::point` at `src/order_run.cpp:58-64` decides when to calculate. |
+| max_recalculations_per_point | Once the budget runs out, the engine still applies and delivers executions but stops recalculating on those fills. See the cadence comment and `max_recalculations_per_point` declaration at `include/pineforge/native_run_spec.hpp:854-861` and the counter check in `claim_recalculation` at `src/native_execution_consumer.cpp:10859-10872`. |
+| first-open COOF chain | The separate first-open loop guard was removed. `Run::open` at `src/order_run.cpp:66-69` delivers the opening fills before calling the point logic. |
+| process_orders_on_close | The link passes `process_orders_on_close` at `src/source/order_link.cpp:199`; `closing_print` at `src/order_run.cpp:486-522` adds a matching opportunity after calculation. It does not impose an order or trade count. |
 | default_qty, margin, initial capital | Admission/sizing predicates can tighten a separately proved schedule. They provide no universal positive minimum close quantity or minimum loss, hence no universal T. Margin can create additional reductions. |
 | max_bars_back | Series-history setting, not a run/trade limit. The native mapping explicitly rules it out at `docs/pages/pine-to-native.md:142`. |
 | timeframe, input sessions, magnifier | Determine script buckets, path/sub-bar matching opportunities and callbacks. A magnifier with many sub-bars must enter the fill/root proof even if S is unchanged. |
@@ -230,7 +230,7 @@ integration remain with the maintainers for a decision.**
 
 ## Compiler facts the bound needs
 
-This is the precise sidecar handoff for the codegen lane. Emit
+This is what the code generator has to write for the bound. Emit
 `arena-facts.json` beside the final `generated.cpp`, after typed effect
 analysis and source-to-native lowering. The transpiler is outside this
 engine checkout; the emitting stages below name responsibilities for that
@@ -337,14 +337,14 @@ indexPeak(k) = 24 * slots(k)                       # k > 32
 ```
 
 Version 2.0.0 removed the adapter tables for cohorts, entry ranks, erased
-minima and consumed cycles. The bound keeps their data, index and ordered
-fold terms, including `ordered_fold_bytes` (`scripts/arena_bound.py:188-201`), so its value did not change.
+minima and consumed cycles, and the file of the position tail. The bound keeps their
+terms, including `ordered_fold_bytes` (`scripts/arena_bound.py:188-201`), so its value did not change.
 These terms are allowances, not storage allocated by the adapter.
 
 | Storage term | Logical peak bytes | Code evidence |
 | --- | --- | --- |
-| Equity writer / selected hold-back / SpillCurve | 24*E | `pf_equity_point_t` size assertion `include/pineforge/metrics_stream.hpp:17`; `src/report_scratch.cpp:238` |
-| Position tail | (30+L)*T | `src/source/pine_position_tail.hpp:28`; footer packing at `src/source/pine_position_tail.cpp:95` |
+| Equity writer / selected hold-back / SpillCurve | 24*E | `pf_equity_point_t` size assertion `include/pineforge/metrics_stream.hpp:16`; `src/report_scratch.cpp:236` |
+| Position tail | (30+L)*T | `scripts/arena_bound.py:194` |
 | Cohort AVL and five-word summary | (96+L)*D + 1[D>0] | `scripts/arena_bound.py:195` |
 | Entry-rank AVL | (60+L)*J + 1[J>0] | `scripts/arena_bound.py:196` |
 | Erased minima data | (40+L)*D + (40+2*L)*Q | `pair_data` at `scripts/arena_bound.py:189-190` |
@@ -352,8 +352,8 @@ These terms are allowances, not storage allocated by the adapter.
 | Consumed partial-cycle data | (41+2*L)*Q | `scripts/arena_bound.py:199` |
 | Consumed partial-cycle index | indexPeak(Q) | `scripts/arena_bound.py:200` |
 | Ordered consumed-cycle fold | 136*leaves + 2088*branches + 2096*savedPath | `scripts/arena_bound.py:201` |
-| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:8667`, size assertion for `Row` at `:8668`, 64-row tail bound `kTailRows` at `:8673` |
-| Frozen external openings | **0 in this certified profile** | The bound excludes external owners. `freeze_openings` at `src/source/exit_scratch_versions_production.cpp:1015-1031` uses a vector only when the handles fit the byte budget. |
+| Successor-root rows | 16*R | `SuccessorRootIndex` at `src/native_order.cpp:6775`, size assertion for `Row` at `:6779`, a tail of 64 rows by default (`TailWindowConfig::successor_root_rows`) |
+| Frozen external openings | **0 in this certified profile** | The bound excludes external owners. A `StoredOpeningRange` (`include/pineforge/native_order.hpp:451`) keeps one handle in memory and writes the rest to scratch. |
 
 Each AVL node used seven uint64 words (56 bytes), its value and the exact
 key bytes. The cohort summary used five words (40 bytes). Rank values used
@@ -374,37 +374,38 @@ There is no sequence-minima store in this tree. `ScratchManifest` reserves
 `compute_layout` rejects a nonzero q (`include/pineforge/detail/scratch_slab.hpp:75`).
 The former `sequenceData` and `sequenceIndex` allowances are removed.
 
-`src/source/pine_position_tail.hpp:28` specifies a 30-byte footer.
-`src/source/pine_position_tail.cpp:97` packs
+A row of the position tail was the bytes of the entry ID and a 30-byte
+footer after them:
 exit_time (8), qty (8), entry_incarnation (8), side (1), margin flag (1)
-and ID length (4), after the ID bytes. This is not sizeof(Row).
+and ID length (4).
 
 Successor rows are two uint64 values. The WorkingRequestCore method `index_committed`
-defined at `src/native_order.cpp:4010` omits kept-handle replacements and appends a
+defined at `src/native_order.cpp:4187` omits kept-handle replacements and appends a
 root only when a newly issued definition has one. The 64-row RAM tail makes
 charging every issued row conservative. Partial closes create one trade
-row per affected lot: `src/engine_execution.cpp:1126`. Bracket definitions
+row per affected lot: `src/engine_execution.cpp:459`. Bracket definitions
 have limit, stop and trailing families. The old `submit_per_entry_child` was removed.
-The machine's `open` at `src/order_machine.cpp:2785-2816` attaches matching cover to each new lot.
+The machine's `open` at `src/order_machine.cpp:5767-5814` attaches matching cover to each new lot.
 A closed-trade count cannot bound
 unfilled placement history or the replacement-root history.
 
-The ordered fold retains distinct-ever keys, including erased keys.
-A binary split reuses its old leaf and appends at most one leaf and one
-branch (`include/pineforge/detail/id_pair_ordered_fold.hpp:284`, `:325`).
+The ordered fold is removed; the bound keeps its allowance. It retained
+distinct-ever keys, including erased keys.
+A binary split reused its old leaf and appended at most one leaf and one
+branch.
 Thus `leaves <= Q`, `branches <= max(Q-1,0)`. Updates, erase and resurrection
-do not allocate a new key. Staged appends before publication obey the same
-bounds when Q includes the prospective distinct key; retry overwrites those
-unpublished rows. The 16-key leaf bucket needs no resident fold map. Each
-branch holds a 2056-byte map plus 32 bytes of pivot/children = 2088 bytes.
-The before-image journal holds an 8-byte reference and a complete branch
-image = 2096 bytes, and is reused after each mutation.
+did not allocate a new key. Staged appends before publication obeyed the same
+bounds when Q includes the prospective distinct key; retry overwrote those
+unpublished rows. The 16-key leaf bucket needed no resident fold map. Each
+branch held a 2056-byte map plus 32 bytes of pivot/children = 2088 bytes.
+The before-image journal held an 8-byte reference and a complete branch
+image = 2096 bytes, and was reused after each mutation.
 
-Pivots strictly increase through 9-bit symbols, including the terminating
-symbol (`include/pineforge/detail/id_pair_ordered_fold.hpp:115`). For a
-joined key of at most `maxKeyLength=2L+1` bytes the path has at most
-`9*(maxKeyLength+1)=9*(2L+2)` branches. The journal also saves the final
-leaf (`:247` through `:255`), so use:
+Pivots strictly increased through 9-bit symbols, including the terminating
+symbol. For a
+joined key of at most `maxKeyLength=2L+1` bytes the path had at most
+`9*(maxKeyLength+1)=9*(2L+2)` branches. The journal also saved the final
+leaf, so use:
 
 ```text
 savedPath = 0                                      # Q = 0
@@ -412,7 +413,7 @@ savedPath = 1 + min(Q-1, 9*(2L+2))                 # Q > 0
 orderedFold = 136*Q + 2088*max(Q-1,0) + 2096*savedPath
 ```
 
-Each fold file is independently segmented, with lazy opens. For record
+Each fold file was independently segmented, with lazy opens. For record
 size s in {136,2088,2096} and a physical row high-water mark n:
 
 ```text
@@ -420,18 +421,15 @@ rowsPerSegment(s) = floor(OFF_MAX / s)
 openedSegments(s,n) = ceil(n / rowsPerSegment(s))  # zero for n = 0
 ```
 
-This follows `IdPairFoldFile` at
-`include/pineforge/detail/id_pair_ordered_fold.hpp:59` through `:59`.
 Use Q, max(Q-1,0), and savedPath as conservative high-water marks.
-On signed 64-bit off_t the arrays have 3 leaf, 33 branch and 33 undo
-slots; slots are not opened files. The 4095-byte fixture opens 3/64/64
-segments for 64 records at those respective sizes. All segments now
-delegate through `IdPairScratchFile` to `ScratchFile`.
+On signed 64-bit off_t the arrays had 3 leaf, 33 branch and 33 undo
+slots; slots are not opened files. A 4095-byte ceiling opens 3/64/64
+segments for 64 records at those respective sizes.
 
 External opening freezes have a separate lifetime envelope. Each retained
 frozen owner holds exactly `8*N` bytes; an active merge sort for N>=2 uses
-`16*N` bytes across retained/work regions (`src/native_order.cpp:62`,
-`:136`, `:162`). N=1 retains 8 bytes and opens a zero-length work region.
+`16*N` bytes across retained/work regions (`src/native_order.cpp:101`,
+`:219`, `:222`). N=1 retains 8 bytes and opens a zero-length work region.
 For simultaneous retained owners N_i and an active freeze of size N, the
 generic logical peak is `8*sum(N_i) + (16*N if N>=2 else 8*N)`.
 The sum excludes the active owner, counted by the latter term.
@@ -442,18 +440,10 @@ and its authority. Duplicate input and failed reads publish no new owner.
 The certified **stock-source EngineRecorded** profile excludes external
 `OpeningReadback` owners. Its `per_user_bytes` (`scripts/arena_bound.py:173`)
 sets `openings` to zero (`scripts/arena_bound.py:209`).
-`ExitScratchVersionsProduction::freeze_openings`
-(`src/source/exit_scratch_versions_production.cpp:1015`) uses a vector when
-the handles fit `owner_bytes_` (`src/source/exit_scratch_versions_production.cpp:1027-1031`).
-Larger sets use a `StoredOpeningRange` (`include/pineforge/native_order.hpp:448`)
-in `external_openings` (`src/source/exit_scratch_versions_production.cpp:1040`).
-The C translator also builds a `StoredOpeningRange` (`src/native_c_host.cpp:2501-2502`)
-and passes it to `BindOpenings` (`src/native_c_host.cpp:2505`).
-The zero does not cover either external case. Account for the number of
+The C translator builds a `StoredOpeningRange` (`src/native_c_host.cpp:2655-2656`)
+and passes it to `BindOpenings` (`src/native_c_host.cpp:2659`).
+The zero does not cover that case. Account for the number of
 handles and the lifetimes of their owners separately.
-If a C++ host saves such a request in exit scratch, the writer temporarily
-copies one handle per opening. Both request and pending versions restore those
-handles in the request's own vector.
 Both descriptors of a generic freeze now use `ScratchFile`: a configured
 core directory is honored, standalone freezes use TMPDIR then the common
 fallback, and an attached arena creates no private file.
@@ -484,8 +474,9 @@ even when their real peak times differ. This covers chunk fragmentation, not
 unlisted stores or a missing population proof. Fourteen is not a universal
 file-count ceiling or a proof covering unlisted arena users.
 
-The three command stores (`RunCommandScratch`, `source::CommandScratchRun`,
-and `SourceExitScratchRun`) share that same arena. Each opens a bounded
+The three command stores of a run shared that same arena. Version 2.0.0
+opens none of them, and the bound still
+keeps their shares. Each store opens a bounded
 region of capacity `K = max(C, floor_to_chunk(f*A))`, fixed at open, where
 `A=arenaBytes`, C=1,048,576 bytes and
 `f=kCommandScratchArenaShare=1/16`. The share constants and capacity
@@ -567,9 +558,9 @@ non-command certificates exactly.
 
 These formulas apply to the EngineRecorded streamed invocation. The
 selected recorder appends its anchor and selected observations in one
-writer (`equity_scratch` at `src/engine_report.cpp:1885` and `:2122`),
+writer (`equity_scratch` at `src/engine_report.cpp:2013` and `:2252`),
 and capture transfers that writer as `metric_curve` instead of copying
-its prefix (`src/native_execution_consumer.cpp:15970`).
+its prefix (`src/native_execution_consumer.cpp:19865`).
 HostRecorded array presentation and a second full curve are outside this
 profile. Adding another persistent scratch user requires another term and
 rounding region.
@@ -580,8 +571,8 @@ rounding region.
 timestamp: 48 bytes/bar. Borrowed feed views retain pointers and counts,
 not another history (`include/pineforge/native_bar_views.hpp:30`).
 Instrument columns are double arrays
-(`include/pineforge/native_run_spec.hpp:538`); instrument close timestamps
-are int64 arrays (`include/pineforge/native_run_spec.hpp:588`).
+(`include/pineforge/native_run_spec.hpp:673`); instrument close timestamps
+are int64 arrays (`include/pineforge/native_run_spec.hpp:725`).
 Before page rounding the terms are 48*N for primary input, 48 times every
 actually allocated script-bar or magnifier-bar capacity, and
 (48+8*closeTimes+8*columns)*feedBars for each extra feed copy. Borrowing
@@ -621,7 +612,7 @@ feed/copy inventory makes the entire OHLCV term unbounded/unknown.
 The finalizer receives the sink, not the arena. Its spool bound includes
 the header, all records, trailer and LF bytes. It is not its private heap
 bound. The hard successful-line ceiling is 1,048,576 including LF:
-`src/report_sink_writer.cpp:28` and `src/report_sink_writer.cpp:24`.
+`src/report_sink_writer.cpp:21` and `src/report_sink_writer.cpp:25`.
 The ceiling is already enforced by the writer; this calculator adds no
 new run-capacity gate.
 
@@ -648,20 +639,20 @@ or trace calls made inside an unknown loop.
 
 Safe signed JSON integers use <=17 characters, hash64 is 18 quoted
 characters, and f64 conservatively uses <=64 characters: the formatter
-`f64` at `src/report_sink_writer.cpp:197` (its worker `real` at `src/report_sink_writer.cpp:43`) builds scientific output with a fixed
-buffer then performs bounded exponent relayout. Each input string byte
+`f64` at `src/report_sink_writer.cpp:302` (its worker `real` at `src/report_sink_writer.cpp:168`) builds a number in a fixed buffer of
+40 characters, written out in full or in scientific form. Each input string byte
 becomes at most six JSON bytes, plus two quotes; see
-`src/report_sink_writer.cpp:126`. Counting delimiters and the LF gives:
+`src/report_sink_format.hpp:248`. Counting delimiters and the LF gives:
 
 | Tag | Maximum line bytes, before taking the hard ceiling | Builder |
 | --- | --- | --- |
-| E | 154 | `src/report_sink_writer.cpp:377` |
-| T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:393` |
-| O | 60 + 65*seriesSlots | `src/report_sink_writer.cpp:420` |
-| V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:432` |
-| K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:551` |
-| X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:561` |
-| H | 25 | `src/report_sink_writer.cpp:570` |
+| E | 154 | `src/report_sink_writer.cpp:488` |
+| T | 675 + 12*L + 6*commentBytes | `src/report_sink_writer.cpp:532` |
+| O | 60 + 65*seriesSlots | `src/report_sink_writer.cpp:612` |
+| V | 239 + 6*messageBytes | `src/report_sink_writer.cpp:625` |
+| K | 6 + 65*constantSlots | `src/report_sink_writer.cpp:646` |
+| X | 110 + 6*traceNameBytes | `src/report_sink_writer.cpp:656` |
+| H | 25 | `src/report_sink_writer.cpp:668` |
 
 For variable-width rows use min(expression,1048576). Missing comment,
 message or trace-name byte proofs use the existing full-line ceiling,
@@ -695,12 +686,8 @@ It spills while an append would exceed the 2,048-event cap and more than 128
 events remain resident. The last spill can leave fewer than 128. Each transfer
 carries up to 32,768 bytes of events plus an 8-byte seal. A larger event
 occupies one page spanning multiple transfers. The decoded cache has four slots.
-A bar exceeding the cap spills before retirement. The short waiting-child
-parent-terminal fixture's 4,096-row book cap and this journal cap give the plateau
-`456*(2048 + (4096/2+2) + (32+1)) + 6720 + 524 = 1890980` bytes on GNU 13.4 x86-64,
-independent of symbols, window and trades.
-The [scratch-store derivation](../scratch-store.md#resident-bound-of-the-parent-terminal-drain-native-order) separates
-the growth-time 6,936-byte fixed term from writer overlap and lists excluded event slots, buffers and arbitrary payloads.
+A bar exceeding the cap spills before retirement.
+The [scratch-store contract](../scratch-store.md#resident-journal-of-the-native-order-core) names the test that measures the cap.
 `scripts/arena_bound.py` has no `kMaxResident` input or native journal-page term;
 the resident-cap change changes no per-user storage term, command share, closed form or hand vector.
 The unbound journal's `ExtFile` uses `ScratchFile`, which can claim arena regions; earlier spill
@@ -716,8 +703,8 @@ For another representable build default C = `kCacheBytes`, the same bound is `K 
 No capacity-sized array lives inline: `std::size_t` cache capacities and 64-bit page ids leave only fixed control under the object-size assertion.
 The former 337,920-byte term counted the smaller private tags and must not
 be used for shared-cache storage.
-The bound still counts five stores. The retained sequence index was removed;
-trade, dependency, exit and dormant book storage still use the cache.
+The bound still counts five stores, and all five were removed: the retained sequence index,
+the dependency store, the index of sleeping orders, the trade store and the exit store.
 Each disk store reuses one optional slab for its resident prefix, then its
 shared read cache; crossing the selected prefix capacity spills once. No shared
 tag is constructed until every prefix page has landed. Attached arenas retain direct mapped admission.
@@ -826,7 +813,7 @@ min(D*D,K) without requiring a representable D*D when K is the tighter
 uint64 value. Deduplicate literal strings by value and count their UTF-8
 bytes, not UTF-16 code units.
 
-For the current three stores and f=1/16, the checked BigInt expressions
+For three shares and f=1/16, the checked BigInt expressions
 are the same as the Python implementation. B is the unchanged sum of
 non-command logical contributions:
 
@@ -881,7 +868,7 @@ the platform comparison is on final A, after all three shares.
 
 ScratchArena's current representation limit is
 (2^32-1)*1048576 = 4503599626321920 bytes, from its uint32 chunk-table
-check at `src/scratch_arena.cpp:141`. This is not a supported allocation
+check at `src/scratch_arena.cpp:167`. This is not a supported allocation
 promise or a size for an unknown strategy. A bound outside it returns
 null with PLATFORM_RANGE. It must not be clamped to the cap.
 At that cap M=2^32-1=16*268435455+15 chunks, K/C=268435455,
@@ -890,17 +877,13 @@ For b=3489660930 the minimum is M exactly. For b=3489660931,
 q=268435456 and n=4294967299=M+4; it must return PLATFORM_RANGE
 although b alone still fits the chunk table.
 
-Exit-family consumption is retained independently of member history,
-including percentage exits with NaN requested quantity. Per-origin
-reservation totals use call-scoped `ExitScratchIndex` storage. The existing
-materialized reservation lists still need their allocation bounds reviewed;
-preserving economic rows and using scratch storage do not establish a bound
-on those lists. Both scratch codecs serialize the fresh-origin placement
-flag, and the adapter hash includes it.
+The order link holds a script's exits and what each of them has used. Its
+lists still need their allocation bounds reviewed; storing them in scratch
+does not establish a bound.
 
 ## Lab verification and remaining integration
 
-The lab harness links the bridge and generated code into the same module
+The test harness links the bridge and generated code into the same module
 as the static engine, then explicitly attaches a preallocated regular-file
 arena. It reads the existing high_water/bytes_used stats after each run.
 The bridge adds no runtime PF_API export.
@@ -915,22 +898,15 @@ and growth counters must remain zero during the real run. A raw-fd scratch
 consumer therefore fails instead of producing an artificially low
 high-water measurement.
 
-The `test_privmoves_compare_{tables,fold,roots,openings}` rows compare real
+The `test_privmoves_compare_{tables,roots,openings}` rows compare real
 file/arena/slab contents with map/vector oracles and seven incoming-seed
-digests. The four corresponding `test_privmoves_jail_*` rows fork/exec
+digests. The id tables have no slab form. The three corresponding
+`test_privmoves_jail_*` rows fork/exec
 themselves with a pre-sized regular or sealed arena, effective non-writable
 directories, ignored SIGXFSZ and soft/hard RLIMIT_FSIZE=0. Complete binary
-transcripts return over a pipe to the ordinary parent oracle. The fold
-witness also exercises all three record sizes at the 4095-byte segment
-ceiling and repeated partial-write journal recovery. The directory row
+transcripts return over a pipe to the ordinary parent oracle. The directory row
 records creation paths as well as listing /tmp before/after; immediate
 unlink cannot hide the combined-arena regression.
-
-These changes are static read only on the Mac. The supervisor must execute
-set A on the old implementation (compare matches; jail/directory fail for
-their named reasons), then the complete tree on NTU/NTU2. The combined
-command-share formula and integration require supervisor lab verification
-before claiming corpus proof.
 
 Fixtures submit order bursts/brackets, hit the entry pyramid limit, vary
 computed IDs, use 4096-byte prefixes, partially close entries, issue
@@ -959,7 +935,7 @@ fourteen-region allowance, so carving out the command shares cannot
 invalidate the non-command proof at supplied=certified. The large-curve
 half-size witness remains below its real curve alone, as worked above.
 These are static calculations; runtime success and typed failure still
-require the supervisor's lab job.
+require an actual run.
 
 The generated-code fixture's w is 1, 4 or 8 from the selected static
 schedule, and it never enables COOF. Its bounded input has prices 99..102,
@@ -975,7 +951,7 @@ overcounts terminal/report rows. Fresh component count is overcharged at
 8*w*S+8, component bytes at 64 or 4160, and key opportunities at
 16*w*w*S; roots are overcharged at four times the fill coefficient.
 The separate unfilled-root profile has exactly R=512*S.
-These static schedule/lowering arguments still require the lab review and
+These static schedule/lowering arguments still require a review and
 actual runs; their coefficients were not fitted to observed output.
 
 The activation guards require eight entry calls every script bar in the
@@ -989,7 +965,7 @@ every parity-baseline probe, uses the same manifest reader before each
 run, and drives the canonical run_strategy CLI. Missing proofs are printed
 and cause incomplete proof coverage to fail. The
 `RETURN TO MAINTAINERS: no corpus probe has a certified FACTS record` guard is
-retained: this lab harness must not pass without any certified arena to
+retained: this test harness must not pass without any certified arena to
 compare with actual usage. It is a certification failure, not a production
 admission or sizing decision. Production still uses the default attempt-0
 arena without a bound. Every measured run prints actual,
@@ -999,8 +975,7 @@ curve can be 18x over actual; the fixture's deliberately loose fill/lot
 product can be thousands of times over actual. There is no finite universal
 worst ratio: an inactive strategy may use zero arena.
 
-Exact Linux lab sequence, after the supervisor's proof commit and merged
-owning ports (never execute this on the Mac):
+The commands, on Linux:
 
 ```bash
 python3 scripts/ci_preflight.py

@@ -260,6 +260,8 @@ def _f64_from_be_hex(hex64: str) -> float:
 
 
 def _load(path: Path, name: str):
+    # A program that reads a file imports the module for it from its own folder.
+    sys.path.insert(0, str(path.parent))
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

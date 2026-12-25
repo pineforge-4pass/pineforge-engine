@@ -11,6 +11,7 @@
 // #pragma once makes the program's own line inside the namespace a no-op.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/source/pine_ta_length.hpp>
+#include <pineforge/source/save_ta.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/color.hpp>
 #include <pineforge/generic_matrix.hpp>
@@ -19,6 +20,9 @@
 #include <pineforge/matrix.hpp>
 #include <pineforge/na.hpp>
 #include <pineforge/run_failure.hpp>
+#include <pineforge/save/matrix.hpp>
+#include <pineforge/save/strategy.hpp>
+#include <pineforge/save/ta.hpp>
 #include <pineforge/series.hpp>
 #include <pineforge/session_time.hpp>
 #include <pineforge/str_utils.hpp>

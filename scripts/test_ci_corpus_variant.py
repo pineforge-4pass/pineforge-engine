@@ -75,8 +75,6 @@ COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_example_runner.py', 'unnamed before this change'),
     ('scripts/test_issue_1226_native_feed_range_start_warmup.py',
      'runs as the CTest row test_issue_1226_native_feed_range_start_warmup'),
-    ('scripts/test_market_admission_schema.py', 'unnamed before this change'),
-    ('scripts/test_native_command_after_split.py', 'unnamed before this change'),
     ('scripts/test_native_cpp_versions.py', 'unnamed before this change'),
     ('scripts/test_native_feature_rulings.py', 'unnamed before this change'),
     ('scripts/test_native_include_independence.py', 'unnamed before this change'),
@@ -123,6 +121,7 @@ COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_verify_corpus_reading_rules.py', 'runs as the CTest row test_verify_corpus_reading_rules'),
     ('scripts/test_verify_corpus_same_bar.py', 'runs as the CTest row test_verify_corpus_same_bar'),
     ('scripts/test_verify_corpus_trail_profile.py', 'unnamed before this change'),
+    ('scripts/test_verify_corpus_units.py', 'runs as the CTest row test_verify_corpus_units'),
 )
 NON_LINUX_COMMAND_CENSUS_EXEMPTIONS = (
     ('scripts/test_build_prebuilt_bookworm.py', 'existing command row requires Linux'),

@@ -356,6 +356,78 @@ void outside_callers_keep_their_requests_apart() {
     CHECK(throws<std::invalid_argument>([&] { RuntimeCallerScope none(service, 0, false); }));
 }
 
+// One bar of a caller can end ahead of a row that an earlier one has read. The context stays
+// where it is then, and the bar gets its event without a row as ever. Without a caller a
+// context is never asked to go back.
+void a_row_that_was_read_stays_read() {
+    RuntimeContextService service;
+    std::array<Bar, 9> bars;
+    for (std::size_t i = 0; i < bars.size(); ++i) bars[i] = bar(i);
+    RuntimeBatchLease lease(bars.data(), bars.size());
+    service.bind_batch(lease);
+    service.accept_batch(4);
+    const auto make = [] { return std::make_unique<Asked>(); };
+    RuntimeContextHandle asked;
+    {
+        const RuntimeCallerScope ahead(service, 1, true);
+        asked = service.get_or_create({51, "of a caller", service.active_context()}, make);
+        service.advance(asked, 7);
+    }
+    {
+        const RuntimeCallerScope later(service, 1, false);
+        CHECK(!throws<std::out_of_range>([&] { service.advance(asked, 2); }));
+    }
+    const auto& read = dynamic_cast<const Asked&>(service.published(asked));
+    CHECK(read.total == 28);  // 1 + 2 + ... + 7
+    CHECK((read.without_row == std::vector<std::uint64_t>{7, 7}));
+    const auto alone = service.get_or_create({52, "of none", {}}, make);
+    service.advance(alone, 4);
+    CHECK(throws<std::out_of_range>([&] { service.advance(alone, 3); }));
+}
+
+// A context can give a bar out on its first row, or only on the first row of the next bar. A
+// scope in its replay stands for that bar. What the bar asks for belongs to the context as ever,
+// but reads the rows of the bar, and one event without a row follows them.
+struct GivesBars final : RuntimeContextEvaluator {
+    std::vector<double> totals;  // of the rows read when each bar has asked
+    std::vector<std::uint64_t> without_row;
+    void consume(RuntimeContextService& service, RuntimeContextHandle self,
+                 const RuntimeContextEvent& event) override {
+        // Rows 1 to 3 come with the first of them, rows 4 to 6 with the seventh one.
+        const bool early = event.index == 0;
+        if (!early && event.index != 6) return;
+        RuntimeContextHandle asked;
+        {
+            const RuntimeCallerScope given(service, 5, early);
+            CHECK(service.active_context() == self && service.callback_frontier() == event.frontier);
+            const auto end = service.frontier_before(early ? 180000 : 360000);
+            CHECK(end == (early ? 3u : 6u));
+            asked = service.get_or_create({41, "inside", self}, [] { return std::make_unique<Asked>(); });
+            service.advance(asked, end);
+        }
+        const auto& read = dynamic_cast<const Asked&>(service.published(asked));
+        totals.push_back(read.total);
+        without_row = read.without_row;
+        // Behind the scope the context reads no further than its own event.
+        CHECK(throws<std::out_of_range>([&] { service.advance(asked, event.frontier + 1); }));
+    }
+    std::uint64_t storage_bytes() const noexcept override { return sizeof(*this); }
+};
+void a_bar_given_out_reads_its_own_rows() {
+    RuntimeContextService service;
+    std::array<Bar, 9> bars;
+    for (std::size_t i = 0; i < bars.size(); ++i) bars[i] = bar(i);
+    RuntimeBatchLease lease(bars.data(), bars.size());
+    service.bind_batch(lease);
+    service.accept_batch(7);
+    const auto outer = service.get_or_create({40, "gives bars", {}}, [] { return std::make_unique<GivesBars>(); });
+    service.advance(outer, 7);
+    const auto& given = dynamic_cast<const GivesBars&>(service.published(outer));
+    // Row k closes at k: 1 + 2 + 3 = 6, and with 4 + 5 + 6 = 15 more it is 21.
+    CHECK((given.totals == std::vector<double>{6, 21}));
+    CHECK((given.without_row == std::vector<std::uint64_t>{3, 6}));
+}
+
 void seed_live(RuntimeContextService& service, std::size_t n,
                std::optional<std::uint64_t> budget, std::size_t resident = 0) {
     service.configure({resident, budget});
@@ -613,7 +685,11 @@ void warm_symbol_clock(int64_t first, const std::string& tz, const std::string& 
     // A daily aggregator binds the session-day memo that native_calendar.cpp's
     // thread-local calendar cache keeps for a multi-window weekday mask. Bind
     // it here too, so that it is not attributed to an aggregator allocation.
-    (void)TimeframeAggregator("D", "1", tz, session);
+    (void)TimeframeAggregator("D", "1", tz, session, native_calendar::as_written);
+    // A partition reads the last daily stamp by its date, and a trading date is asked of the
+    // hours without a zone. These are one more entry in the calendar cache, for the text and
+    // not for the day.
+    (void)internal::TradingPeriod::labelled(first, CalendarPeriod::DAY, tz, session);
 }
 
 void aggregator_native_capacity_copy_and_release_census() {
@@ -626,8 +702,8 @@ void aggregator_native_capacity_copy_and_release_census() {
     for (const std::size_t count : {3u, 29u, 113u}) {
         AllocationCensus census;
         {
-            TimeframeAggregator calendar("D", "1", tz, session);
-            TimeframeAggregator ratio("60", "1", tz, session);
+            TimeframeAggregator calendar("D", "1", tz, session, native_calendar::as_written);
+            TimeframeAggregator ratio("60", "1", tz, session, native_calendar::as_written);
             std::vector<int64_t> stamps, trade, late;
             stamps.reserve(3 * count + 7); // unused capacity must be charged
             trade.reserve(2 * count + 1);  // temporary input, not a retained owner
@@ -685,7 +761,7 @@ void multi_day_shared_params_and_sources_census() {
     namespace md = source::multi_day_detail;
     const std::string tz = "America/Argentina/Buenos_Aires";
     const std::string session = "0900-1100,1200-1400,1500-1600:23456";
-    const auto parsed = native_calendar::parse_session(session, tz);
+    const auto parsed = native_calendar::parse_session(session, tz, native_calendar::as_written);
     CHECK(parsed.has_value());
     if (!parsed) return;
     std::array<Bar, 4> borrowed;
@@ -713,9 +789,9 @@ void multi_day_shared_params_and_sources_census() {
             auto a = md::make_owned<md::Source>(params, first, borrowed.back().timestamp);
             auto b = md::make_owned<md::Source>(params, first, borrowed.back().timestamp);
             auto c = md::make_owned<md::RescannedSource>(params, first, borrowed.back().timestamp);
-            TimeframeAggregator one("D", "1", tz, session);
-            TimeframeAggregator two("D", "1", tz, session);
-            TimeframeAggregator three("D", "1", tz, session);
+            TimeframeAggregator one("D", "1", tz, session, native_calendar::as_written);
+            TimeframeAggregator two("D", "1", tz, session, native_calendar::as_written);
+            TimeframeAggregator three("D", "1", tz, session, native_calendar::as_written);
             CHECK(one.set_native_period_source(a));
             CHECK(two.set_native_period_source(b));
             CHECK(three.set_native_period_source(c));
@@ -2561,6 +2637,8 @@ int main(int argc, char** argv) {
         factory_cycles_do_not_publish_a_partial_context();
         nested_discovery_keeps_references_and_keys_separate();
         outside_callers_keep_their_requests_apart();
+        a_row_that_was_read_stays_read();
+        a_bar_given_out_reads_its_own_rows();
         exact_budget_and_default_none();
         service_copy_keeps_the_policy_and_drops_the_run();
         spill_and_fixed_resident_bookkeeping();

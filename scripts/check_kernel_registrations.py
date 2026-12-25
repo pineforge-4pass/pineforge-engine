@@ -26,7 +26,7 @@ import re
 import sys
 
 from check_abi_pin_guard import NotCompared
-from check_retired_test_sources import parse_cmake_commands
+from check_test_registration import parse_cmake_commands
 
 ROOT = Path(__file__).resolve().parent.parent
 PREFIX = 'kernel registrations: '

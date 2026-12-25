@@ -20,7 +20,7 @@ struct Chart final : source::PineStrategyHost {
         opens.push_back(bar.timestamp);
         if (opens.size() == 1) {
             next = pine_time_offset(bar.timestamp, -1, "", "", "", 0, false);
-            direct = scheduler_.next_source_bar(0).has_value();
+            direct = scheduler_.retained_input_is_chart();
         } else {
             prior = pine_time_offset(bar.timestamp, 1, "", "", "", 0, false);
         }

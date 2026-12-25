@@ -44,16 +44,15 @@ struct Counter {
 };
 
 using Account = order_machine::Account;
-using Ask = order_machine::Allowed (Account::*)(const order_machine::Asked&, order_machine::Steps);
 Counter counters[] = {
-    {"book_units", address(&order_machine::book_units)},
-    {"step_units", address(&order_action::step_units)},
+    {"book_units", address(&order_machine::book_units<order_machine::Steps>)},
+    {"step_units", address(&order_action::step_units<order_machine::Steps>)},
     {"entry_value_add", address(&order_machine::EntryValue::add)},
     {"entry_fee", address(&Account::Lot::entry_fee)},
     {"commission_share", address(&order_action::commission_share)},
     {"rounded_money", address(&order_action::rounded_money)},
     {"fill_commission", address(&order_action::fill_commission), true},
-    {"asked", address(static_cast<Ask>(&Account::asked))},
+    {"asked", address(&Account::asked)},
     {"equity", address(&Account::equity), true},
     {"balance", address(&Account::balance), true},
     {"look_with_balance", address(&Account::look_with_balance), true},

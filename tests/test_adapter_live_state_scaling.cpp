@@ -53,8 +53,8 @@
 //   - the straddle WITH recording (INT21's residual, finding (c)): each read
 //     folded every bracket family's working tail, and the cycle's first legs
 //     kept every later member in it, erased or not -- 0.15 / 1.67 / 23.5 s at
-//     1k / 4k / 16k bars. BracketRoster now parks the erased members behind a
-//     retained one, so the fold reads what is retained;
+//     1k / 4k / 16k bars. The roster then parked the erased members behind a
+//     retained one, so the fold read what was retained; the roster has gone since;
 //   - a position held all run whose exit is cancelled and re-placed every bar
 //     at a moving level (INT21's finding (b)): a cancelled leg keeps its
 //     lifecycle target, so K1 held one row per bar for the whole cycle and
@@ -314,7 +314,7 @@ public:
     // The origins the kernel's cohort rosters still hold (R5 lane V19-FIX).
     std::size_t roster_members() const {
         std::size_t members = 0;
-        for (const auto& roster : as_native_consumer(execution_consumer()).request_core().cohorts())
+        for (const auto& roster : as_native_consumer(execution_consumer()).request_core().cohort_lookup())
             members += roster.origins.size();
         return members;
     }
@@ -348,7 +348,9 @@ void spaced_id_note_work() {
             ScalingHost::on_source_bar(bar);
             if (pine_bar_index() % 10 != 1) return;
             const auto& bytes = source::OrderLinkTest::active(link_).borrowed;
-            if (!bytes.resident_bytes() && bytes.*member(Extent{})) ++spilled;
+            // Behind a close nothing uses the words any more, so the notes can have been written anew without any.
+            const bool none_used = live_position_size() == 0.0;
+            if (!bytes.resident_bytes() && (bytes.*member(Extent{}) || none_used)) ++spilled;
             if (bytes.*member(View{})) mapped_bytes += bytes.*member(Extent{});
         }
     };

@@ -531,6 +531,39 @@ def test_native_csv_binary_report_bytes(tmp_path):
     assert json.dumps(documents[0], separators=(",", ":")) == json.dumps(documents[1], separators=(",", ":"))
 
 
+def test_a_right_bar_of_the_chart_costs_no_call(tmp_path):
+    """Whole columns are checked at once. Bar by bar it was more than ten calls for each."""
+    def calls(count):
+        path, _ = binary_file(tmp_path, values=[(1, 2, .5, 1.5, 3, T0 + i) for i in range(count)])
+        seen = 0
+
+        def look(_frame, event, _argument):
+            nonlocal seen
+            seen += event in ("call", "c_call")
+
+        before = sys.getprofile()
+        sys.setprofile(look)
+        try:
+            run_json.load_bars_bin(path).close()
+        finally:
+            sys.setprofile(before)
+        return seen
+
+    assert calls(20_000) - calls(10_000) < 1_000
+
+
+@pytest.mark.parametrize("field,bad", [(1, float("nan")), (2, float("-inf")), (4, -1.0), (5, None)])
+def test_a_wrong_bar_is_found_at_every_place(tmp_path, monkeypatch, field, bad):
+    monkeypatch.setattr(pf_bars, "BUFFER_SIZE", 8 * 48 * 4)  # chunks of four bars
+    for place in range(field == 5, 9):
+        values = [[1, 2, .5, 1.5, 3, T0 + 60000 * i] for i in range(9)]
+        values[place][field] = values[place - 1][5] if field == 5 else bad
+        path, _ = binary_file(tmp_path, values=values)
+        with pytest.raises(run_json.RunFailure) as caught:
+            run_json.load_bars_bin(path)
+        assert caught.value.code_args == {"reason": "order" if field == 5 else "value"}, place
+
+
 def check_strategy_module_abi_epoch(first_current, previous_path, current_path, stamp_4_path,
                                     stamp_5_path, stamp_6_path, stamp_7_path):
     """Check refusal of old stamps and acceptance of the current stamp."""

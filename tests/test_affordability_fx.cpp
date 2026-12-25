@@ -84,6 +84,37 @@ public:
     Trade trade(int index) const { return get_trade(index); }
 };
 
+// An order for the whole equity in an account of another currency, at a price
+// that never moves. TradingView asks for its money in the account's currency
+// and holds the rate the other way round: r(r(equity / margin) / units) has to
+// reach price / (1 / rate), r cutting to ten digits (recorded; the numbers here
+// are our own). At a billion the tenth digit is a whole unit of money.
+class WholeEquityProbe : public pineforge::source::PineStrategyHost {
+public:
+    WholeEquityProbe(double rate, bool is_long) : is_long_(is_long) {
+        initial_capital_ = 1e9;
+        default_qty_type_ = QtyType::PERCENT_OF_EQUITY;
+        default_qty_value_ = 100.0;
+        commission_value_ = 0.0;
+        margin_long_ = 100.0;
+        margin_short_ = 100.0;
+        qty_step_ = 0.0001;
+        process_orders_on_close_ = false;
+        set_syminfo_mintick(0.01);
+        set_syminfo_metadata("account_currency_fx", rate);
+    }
+    void on_source_bar(const Bar& /*bar*/) override {
+        if (bar_index_ == 0) strategy_entry("W", is_long_);
+    }
+    int trades() const { return trade_count(); }
+    double held() const {
+        return position_side_ == PositionSide::FLAT ? 0.0 : position_qty_;
+    }
+
+private:
+    bool is_long_;
+};
+
 // A default 100%-of-equity order is placed under FX=1.0 and fills on the
 // next bar after FX rolls to 1.001. TV admits the frozen signal snapshot, then
 // revalues the live fill and emits a broker margin trim at the new rate.
@@ -1087,6 +1118,34 @@ int main() {
         CHECK(!stream.stream_begin(bars.data(), (int)bars.size(), "1", "1"));
         CHECK(stream.last_error().find("streaming") != std::string::npos);
         CHECK(stream.on_bar_calls() == 0);
+    }
+
+    // I. The tenth digit decides whether the money pays for the whole equity.
+    {
+        struct Row {
+            const char* name;
+            double price, rate, units;
+        };
+        const Row rows[] = {
+            {"taken, though it would be refused in the chart's currency", 4000.0, 0.75, 333333.3333},
+            {"refused, though it would be taken in the chart's currency", 2000.0, 1.3, 0.0},
+            {"taken in either", 4000.0, 0.8, 312500.0},
+            {"an account of the chart's currency", 4000.0, 1.0, 250000.0},
+        };
+        for (const bool is_long : {true, false}) {
+            for (const auto& row : rows) {
+                const std::vector<Bar> bars = {mk_bar(1000, row.price), mk_bar(2000, row.price)};
+                WholeEquityProbe eng(row.rate, is_long);
+                eng.run(bars.data(), (int)bars.size());
+                CHECK(eng.last_error().empty());
+                CHECK(eng.trades() == 0);
+                const bool ok = std::abs(eng.held() - row.units) < 1e-9;
+                if (!ok)
+                    std::printf("  %s, %s: held %.10g, expected %.10g\n", row.name,
+                                is_long ? "long" : "short", eng.held(), row.units);
+                CHECK(ok);
+            }
+        }
     }
 
     std::printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);

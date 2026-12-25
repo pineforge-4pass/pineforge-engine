@@ -69,7 +69,7 @@ public:
         if (calls_ == Calls::BothEntries) strategy_entry("S", false);
         const auto events = native_events(0);
         const auto cursor = events.empty() ? 0 : events.back().ordinal;
-        const auto rows = adapter_.fixture_pending_snapshots().size();
+        const auto rows = pending_order_count();
         if (calls_ == Calls::EntryThenClose) strategy_close(held);
         if (calls_ == Calls::EntryThenHalf) half("after", 1);
         if (calls_ == Calls::AcrossTurn) half("second", 1);
@@ -77,8 +77,7 @@ public:
             strategy_close("L");
             strategy_close("S");
         }
-        changed_book = rows != adapter_.fixture_pending_snapshots().size()
-            || !native_events(cursor).empty();
+        changed_book = rows != pending_order_count() || !native_events(cursor).empty();
     }
 
     double before = 0, before_price = 0;

@@ -18,8 +18,10 @@
 //      the seed the best is the bar-2 high 100.70, the stop 100.20, and that
 //      bar never reaches it.
 //   B  armed on a crossing (arm_price 100.995, half a tick under a 101.00
-//      activation on a 0.01 ladder): the 100.999 high reaches 101.00 in
-//      whole ticks. The first best is 101.00 with or without the seed.
+//      activation on a 0.01 ladder): the best would start at the threshold
+//      itself and then ride the bar's raw high 100.999. Seeded at 101.00 the
+//      stop is 100.50 instead of 100.499, and the next bar's low of exactly
+//      100.50 books it.
 //
 // Each is pinned three ways: the control (no seed) keeps its behaviour, the
 // seeded run books the exit, and the same pair runs through the streaming
@@ -150,7 +152,9 @@ Case case_a() {
 }
 
 // ── B. armed on a crossing ──────────────────────────────────────────────
-// The high reaches the start tick and bar 2's low is exactly 100.50.
+// The arm threshold is half a tick under the host's activation. Bar 1's raw
+// high stops one thousandth short of the activation, so the kernel's own best
+// is 100.999 and its stop 100.499; bar 2's low is exactly 100.50.
 Case case_b() {
     Case c;
     c.bars = {
@@ -216,10 +220,10 @@ void b_armed_on_a_crossing() {
     Case control = case_b();
     const auto without = run_batch("e14-b-control", control);
     report("B control", without);
-    // derived from the declared-tick rule: the start itself supplies 101.
-    CHECK(without.rows == 1);
-    CHECK(without.position == 0.0);
-    near(without.exit_price, 100.50);
+    // expectation corrected: one exit at 100.50 -> none, because NativePriceGrid::None
+    // "rounds nothing" (native_run_spec.hpp), as in version 1.16.0.
+    CHECK(without.rows == 0);
+    CHECK(without.position == 1.0);
 
     Case seeded = case_b();
     seeded.best_seed = 101.00;
@@ -228,8 +232,7 @@ void b_armed_on_a_crossing() {
     CHECK(with.rows == 1);
     CHECK(with.position == 0.0);
     if (with.rows == 1) near(with.exit_price, 100.50);
-    // derived from the declared-tick rule: both legs ended at the same stop.
-    CHECK(with.continuation == without.continuation);
+    CHECK(with.continuation != without.continuation);
 }
 
 // ── an absent seed folds nothing ────────────────────────────────────────
@@ -291,8 +294,10 @@ void streamed_pair() {
         CHECK(stream_seeded.rows == 1);
         if (stream_seeded.rows == 1) near(stream_seeded.exit_price, 100.50);
         CHECK(stream_seeded.position == batch_seeded.position);
-        // derived from the declared-tick rule: only A needs the seed to exit.
-        CHECK((stream_seeded.continuation == stream_control.continuation) == (which == 1));
+        // The continuation digest folds the driving mode, so a stream never
+        // answers its batch's value; what it must do is separate the two
+        // trails exactly as the batch did.
+        CHECK(stream_seeded.continuation != stream_control.continuation);
     }
 }
 
@@ -326,8 +331,11 @@ void buy_trail_mirrors_the_min() {
 }
 
 // ── the seed on a price grid ────────────────────────────────────────────
-// The first best of 101.00 is already better than the seed at 100.9951.
-void the_start_can_improve_the_seed() {
+// Under QuantizeFillsAndTriggers the running best lives on the ladder (L8b),
+// so an off-ladder seed is put on it exactly like an observed print: half-up
+// by default. 100.9951 reads 101.00 as a tick, and the stop it produces is
+// 100.50, not 100.4951.
+void the_seed_goes_on_the_ladder() {
     Case c = case_b();
     c.grid = NativePriceGrid::QuantizeFillsAndTriggers;
     c.best_seed = 100.9951;
@@ -353,15 +361,13 @@ void a_seed_is_a_price_level() {
             leg.trigger = trail;
             return h.submit(leg);
         };
+        // expectation corrected: a seed of zero or below refused -> taken, because
+        // the level of an order is any finite number, below zero too
+        // (docs/pages/native-engine.md, "Acceptance is not a fill").
         const auto zero = attempt(0.0);
-        CHECK(zero.status == no::SubmitStatus::Rejected);
-        REQUIRE(zero.reason.has_value());
-        CHECK(*zero.reason == no::RequestRejectReason::InvalidTrigger);
-
+        CHECK(zero.status == no::SubmitStatus::Accepted);
         const auto negative = attempt(-1.0);
-        CHECK(negative.status == no::SubmitStatus::Rejected);
-        REQUIRE(negative.reason.has_value());
-        CHECK(*negative.reason == no::RequestRejectReason::InvalidTrigger);
+        CHECK(negative.status == no::SubmitStatus::Accepted);
 
         const auto nan_seed = attempt(std::numeric_limits<double>::quiet_NaN());
         CHECK(nan_seed.status == no::SubmitStatus::Rejected);
@@ -403,7 +409,7 @@ int main() {
     test("an absent seed folds nothing", an_absent_seed_folds_nothing);
     test("streamed pair", streamed_pair);
     test("buy trail mirrors the min", buy_trail_mirrors_the_min);
-    test("the start can improve the seed", the_start_can_improve_the_seed);
+    test("the seed goes on the ladder", the_seed_goes_on_the_ladder);
     test("a seed is a price level", a_seed_is_a_price_level);
     std::printf("%s trail best seed: %d checks, %d failures\n",
                 failures ? "FAIL" : "PASS", checks, failures);

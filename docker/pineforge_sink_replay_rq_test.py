@@ -41,6 +41,21 @@ def emit_mutation(path, values):
     return path
 
 
+def older_capture(tmp_path, monkeypatch, shape="fifo"):
+    """A real capture with its R rows as 1.16.0 wrote them. From 2.0.0 on every cut is a row
+    of its own (docs/pages/report-replay-rq.md, R2), but the reader still takes such a file."""
+    result = capture(tmp_path, monkeypatch, shape)
+    values = objects(result.companion)
+    for row in values[1:-1]:
+        if row[0] == "R":
+            row[2:] = rq.divided(shape)[row[1] - 1]
+        elif row[0] == "Q" and row[3]:
+            row[3] = 2  # the two lots, each closed whole
+    emit_mutation(result.companion, values)
+    rq.joined(result)
+    return result
+
+
 def first(values, tag):
     return next(row for row in values[1:-1] if row[0] == tag)
 
@@ -75,11 +90,14 @@ def test_companion_rq_descriptors_rows_receipt_and_primary_binding_from_real_run
     assert descriptors["R"]["types"] == [
         "i64", "i64?", "str?", "i64?", "i64?", "str[]?", "i64?",
         "f64?", "f64?", "f64?", "f64?", "f64?", "f64?", "f64?", "f64?"]
-    assert descriptors["Q"]["types"] == ["i64", "i64", "i64?", "f64?", "str", "f64"]
+    # expectation corrected: six -> seven members of a point, because it also says what the
+    # open lots have paid at their entries (docs/pages/report-replay-rq.md).
+    assert descriptors["Q"]["types"] == ["i64", "i64", "i64?", "f64?", "str", "f64", "f64"]
     assert descriptors["R"]["units"] == [
         "", "", "", "", "", "", "", "qty", "qty", "account_ccy", "account_ccy",
         "account_ccy", "account_ccy", "account_ccy", "account_ccy"]
-    assert descriptors["Q"]["units"] == ["", "unix_ms", "", "account_ccy", "", "account_ccy"]
+    assert descriptors["Q"]["units"] == [
+        "", "unix_ms", "", "account_ccy", "", "account_ccy", "account_ccy"]
     assert reader.counts == {"S": 1, "Q": 8, "R": 3}
     assert reader.trailer["counts"] == reader.counts
     raw = result.companion.read_bytes().splitlines(keepends=True)
@@ -136,7 +154,7 @@ def test_rq_arity_errors_are_typed_after_an_authentic_capture(
 def test_r_record_types_bounds_branch_field_list_and_applicable_operands(
         tmp_path, monkeypatch, position, bad):
     """ANSWER:175-177,202-214; DELTA:62-66,203."""
-    result = capture(tmp_path, monkeypatch)
+    result = older_capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     first(values, "R")[position] = bad
     emit_mutation(result.companion, values)
@@ -151,6 +169,7 @@ def test_r_record_types_bounds_branch_field_list_and_applicable_operands(
     (1, -1), (1, True), (1, 0.5), (2, None), (2, "0"),
     (3, None), (3, -1), (3, True), (3, 0.5), (3, (1 << 53)),
     (4, None), (4, "0"), (5, "invented"), (5, False), (6, None), (6, "0"),
+    (7, None), (7, "0"),
 ])
 def test_q_record_types_bounds_closed_basis_set_and_nonanchor_null_refusal(
         tmp_path, monkeypatch, position, bad):
@@ -159,7 +178,7 @@ def test_q_record_types_bounds_closed_basis_set_and_nonanchor_null_refusal(
     values = objects(result.companion)
     first(values, "Q")[position] = bad
     emit_mutation(result.companion, values)
-    if bad is None and position in (4, 6):  # moved: an overflow carries on and prints absent
+    if bad is None and position in (4, 6, 7):  # moved: an overflow carries on and prints absent
         records, _ = rq.replay_records(result.companion)
         assert next(r for r in records if r.tag == "Q").values[position - 1] is None
     else:
@@ -167,11 +186,11 @@ def test_q_record_types_bounds_closed_basis_set_and_nonanchor_null_refusal(
 
 
 @pytest.mark.parametrize("tag,position", [("R", index) for index in range(8, 16)]
-                         + [("Q", 4), ("Q", 6)])
+                         + [("Q", 4), ("Q", 6), ("Q", 7)])
 @pytest.mark.parametrize("token", [b"null", b"1e400", b"-1e400", b"NaN", b"Infinity"])
 def test_rq_wire_absence_and_non_json_numbers(tmp_path, monkeypatch, tag, position, token):
-    """ANSWER:177,184-186. Mutate only a real record's numeric token."""
-    result = capture(tmp_path, monkeypatch)
+    """ANSWER:177,184-186. Mutate only one record's numeric token."""
+    result = older_capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     row = first(values, tag)
     # A string sentinel safely identifies one token; no synthetic native value.
@@ -193,7 +212,7 @@ def test_rq_wire_absence_and_non_json_numbers(tmp_path, monkeypatch, tag, positi
 def test_parent_id_full_uint64_decimal_string_survives_writer_reader_seam(
         tmp_path, monkeypatch, ordinal):
     """DELTA:62,203; ANSWER:177. Explicit permitted ordinal injection seam."""
-    result = capture(tmp_path, monkeypatch)
+    result = older_capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     for row in values[1:-1]:
         if row[0] == "R":
@@ -275,7 +294,7 @@ def test_other_runs_companion_cannot_bind_to_a_verified_primary(tmp_path, monkey
 def test_bound_companion_checks_global_and_parent_coverage_and_shared_operands(
         tmp_path, monkeypatch, fault, reason):
     """DELTA:62,66,106,108; ANSWER:246."""
-    result = capture(tmp_path, monkeypatch)
+    result = older_capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     rs = [row for row in values[1:-1] if row[0] == "R"]
     qs = [row for row in values[1:-1] if row[0] == "Q"]
@@ -316,14 +335,14 @@ def test_negative_zero_s3_or_q4_is_rejected_before_canonical_encoding(
     unavailable(result, "replay_mismatch")
 
 
-@pytest.mark.parametrize("tag", ["S", "Q"])
+@pytest.mark.parametrize("tag,position", [("S", 3), ("Q", 4), ("Q", 7)])
 def test_exact_validator_rejects_wrong_sum_or_wrong_prefix_even_with_valid_receipt(
-        tmp_path, monkeypatch, tag):
+        tmp_path, monkeypatch, tag, position):
     """DELTA:106-110. Typed exact failure, never report-row reconciliation."""
     result = capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     row = first(values, tag)
-    row[3 if tag == "S" else 4] += 1.0
+    row[position] += 1.0
     emit_mutation(result.companion, values)
     unavailable(result, "replay_mismatch")
 
@@ -331,7 +350,7 @@ def test_exact_validator_rejects_wrong_sum_or_wrong_prefix_even_with_valid_recei
 @pytest.mark.parametrize("position", [14, 15])
 def test_any_marker_must_have_null_fee_operands(tmp_path, monkeypatch, position):
     """DELTA:64: even enabled commission does not make ANY fee operands applicable."""
-    result = capture(tmp_path, monkeypatch, "any")
+    result = older_capture(tmp_path, monkeypatch, "any")
     values = objects(result.companion)
     row = first(values, "R")
     assert row[6] == [] and row[position] is None
@@ -343,21 +362,22 @@ def test_any_marker_must_have_null_fee_operands(tmp_path, monkeypatch, position)
 @pytest.mark.parametrize("position", [14, 15])
 def test_fifo_fee_operands_are_both_applicable_or_both_null(tmp_path, monkeypatch, position):
     """One missing operand cannot describe the fee pair."""
-    result = capture(tmp_path, monkeypatch)
+    result = older_capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     first(values, "R")[position] = None
     emit_mutation(result.companion, values)
     typed_error(result.companion, "r_record_invalid")
 
 
-@pytest.mark.parametrize("position,bad", [(3, 0), (4, 0.0), (5, "kernel_open"), (6, 1.0)])
+@pytest.mark.parametrize("position,bad", [
+    (3, 0), (4, 0.0), (5, "kernel_open"), (6, 1.0), (7, 1.0)])
 def test_selected_anchor_q_fields_cannot_be_fabricated_history(
         tmp_path, monkeypatch, position, bad):
     """DELTA:108,115; ANSWER:198-201. Anchor applicability is cross-field."""
     result = capture(tmp_path, monkeypatch, "zero", selected=True)
     values = objects(result.companion)
     row = first(values, "Q")
-    assert row[3:7] == [None, None, "anchor", 0.0]
+    assert row[3:] == [None, None, "anchor", 0.0, 0.0]
     row[position] = bad
     emit_mutation(result.companion, values)
     typed_error(result.companion, "q_record_invalid")
@@ -376,7 +396,7 @@ def test_r2_nullability_is_checked_against_the_primary_trade_kind(tmp_path, monk
 
 def test_parser_keeps_an_individual_negative_zero_whole_pnl_operand(tmp_path, monkeypatch):
     """DELTA-2:35,60. Only S3/Q4 forbid -0.0; individual P[j] may carry it."""
-    result = capture(tmp_path, monkeypatch)
+    result = older_capture(tmp_path, monkeypatch)
     values = objects(result.companion)
     for row in values[1:-1]:
         if row[0] == "R" and row[2] == 0:

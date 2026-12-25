@@ -444,10 +444,10 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/kw-lane.cmake")
         self.assertEqual({'kw_fixture_two': 'test_kw_fixture'}, present.twins)
         self.assertEqual({}, absent.twins)
 
-    def test_deleted_unit_slice_registration_names_the_missing_row(self):
-        row = 'test_native_command_after_slice_4'
-        registration = (f'        add_test(NAME {row}\n'
-                        '            COMMAND ${test_name} --slice 4/8)\n')
+    def test_deleted_slow_registration_names_the_missing_row(self):
+        row = 'test_cmake_version_source'
+        registration = (f'add_test(NAME {row}\n    COMMAND ${{Python3_EXECUTABLE}} '
+                        f'${{PROJECT_SOURCE_DIR}}/scripts/{row}.py)\n')
         self.tree.edit(TREES_DIR, registration, '')
         result = self.run_check('--cmakelists', TREES_DIR, '--profile', 'debug')
         output = result.stdout + result.stderr

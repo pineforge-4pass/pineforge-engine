@@ -363,7 +363,7 @@ inline void set_stop_margin(NativeRunSpec& spec) {
     NativeMarginModel margin;
     margin.initial_long = margin.initial_short = .01;
     margin.maintenance_long = margin.maintenance_short = .5;
-    margin.shortfall_multiple = 1000.;
+    margin.margin_call_multiple = 1000.;
     spec.initial_capital = 8000.;
     spec.margin = margin;
 }
@@ -517,7 +517,7 @@ public:
             inject(MetricsStopBoundaryKindV1::CompletedMark);
         }
     }
-    void on_margin_call(const native_order::MarginCallEvent&) override {
+    void on_native_margin_call(const native_order::MarginCallEvent&) override {
         ++margins;
         if (stop.injection == Injection::MarginCallback)
             inject(MetricsStopBoundaryKindV1::MarginCallback);

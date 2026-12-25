@@ -17,7 +17,7 @@
 //     nothing;
 //   * compute_equity_stats equals the 6c081f5d walk field for field, bit for
 //     bit, over curves of every bar width, UTC spelling and length, and over
-//     two chart timezones whose walk the memo does not touch.
+//     four chart timezones, two of them as far from UTC as a zone can lie.
 #include <pineforge/metrics.hpp>
 
 #include "../src/metrics_month_memo.hpp"
@@ -307,9 +307,9 @@ void equity_stats_equal_the_base_walk() {
             }
         }
     }
-    // A chart timezone keeps its per-point localtime_r walk; the memo is not
-    // on its path, and it answers what it always did.
-    for (const char* tz : {"America/New_York", "Asia/Tokyo"}) {
+    // A chart timezone answers a point near a month's border by localtime_r and
+    // every other one from the memo, and it answers what it always did.
+    for (const char* tz : {"America/New_York", "Asia/Tokyo", "FAR-24:59:59SUN", "LOW24:59:59"}) {
         for (std::int64_t step : {kHour, kDay}) {
             const Curve c = curve(++seed, 1672531200LL * kSecond, step, 3000 / kStride, true, false);
             compare(c, 10000.0, tz);

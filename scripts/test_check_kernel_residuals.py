@@ -1456,8 +1456,6 @@ class KernelSourceSurfaceTests(unittest.TestCase):
         cmake = guard.CMAKE_LISTS.read_text(encoding="utf-8")
         units = guard.kernel_translation_units(cmake)
         self.assertIn("src/native_execution_consumer.cpp", units)
-        self.assertIn("src/reservation_expansion.cpp", units)
-        self.assertNotIn("src/compat/pine/reservation_expansion.cpp", units)
         members = [Path(unit).name + ".o" for unit in units]
         files = [guard.repository_path(path, guard.ROOT)
                  for path in guard.kernel_source_files(guard.ROOT, cmake, members)]

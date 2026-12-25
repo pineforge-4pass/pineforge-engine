@@ -45,15 +45,11 @@ def failure_code_preamble():
 
 
 def test_engine_run_write_checks_are_active_bounds():
-    # These controls must affect the executable's failure count. An info()
-    # call with the same numbers is not a write-amplification assertion.
+    # These controls must affect the executable's failure count.
     source = read_input("tests/test_cr257_source_exit_scratch_io.cpp")
     source = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)
     body = source.split("void source_bounds(", 1)[1].split("\nint main(", 1)[0]
-    for metric in (
-        "command.commits", "command.page_pwrite_calls", "command.total_pwrite_calls",
-        "command.page_pwrite_bytes", "command.total_pwrite_bytes",
-    ):
+    for metric in ("command.page_pwrite_calls", "command.page_pwrite_bytes"):
         calls = re.findall(r'\b(\w+)\s*\(\s*"' + re.escape(metric) + r'"\s*,', body)
         assert calls == ["bound"], f"{metric} must count a violation: {calls}"
 

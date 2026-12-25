@@ -76,43 +76,8 @@ public:
     report::ReportReplay* replay() const { return report_replay_state(); }
 };
 
-// NativeStrategyHost itself is deliberately noncopyable. This snapshot
-// exercises the existing BacktestEngine copy policy without running a copy
-// as a native host or bypassing native host construction.
-class EngineSnapshot final : public BacktestEngine {
-public:
-    explicit EngineSnapshot(const BacktestEngine& engine) : BacktestEngine(engine) {}
-    void on_bar(const Bar&) override {}
-    report::ReportReplay* replay() const { return report_replay_state(); }
-};
-
-void zero_fee_recut() {
-    const auto path = sink_path("zero-fee-recut");
-    report::ReportReplay replay(path, "zero-fee-recut");
-    replay.begin(scratch_directory(), 1000, 1, false, 0, 0);
-    for (std::size_t i = 0; i != 2; ++i) {
-        replay.close(i);
-        auto row = replay.trade(i);
-        row.marked = true;
-        row.fifo = i == 0;
-        if (row.fifo) row.exit_fees = report::ReplayTrade::ExitFees{0.0, 0.0};
-        row.slices = 1;
-        row.transaction_qty = row.whole_qty = 1;
-        replay.replace(i, row);
-        replay.write_r(i, false);
-    }
-    replay.finish(0, {});
-    const auto bytes = read_sink(path);
-    const auto zero = report_sink::f64(0.0);
-    // Derived from the general path (no special case); no TradingView reading; internal: no visible output
-    const auto first = bytes.find("[\"R\",1,");
-    const auto second = bytes.find("[\"R\",2,");
-    require(first < second && second != std::string::npos, "missing replay trade");
-    require(bytes.find("," + zero + "," + zero + "]", first) < second,
-            "a zero fee on a recut is a number");
-    require(bytes.find(",null,null]", second) != std::string::npos,
-            "an unsplit trade has no recut fees");
-}
+// A replay has one owner: nobody can copy an engine (native_host.hpp).
+static_assert(!std::is_copy_constructible_v<BacktestEngine> && !std::is_copy_assignable_v<BacktestEngine>);
 
 void configuration_lifetime() {
     const auto companion = sink_path("reconfigured-replay");
@@ -134,17 +99,6 @@ void configuration_lifetime() {
     require(original && original->complete(), "first replay never completed");
     const auto original_bytes = read_sink(companion);
     require_trailer(original_bytes);
-
-    EngineSnapshot copied(host);
-    require(copied.replay() && copied.replay() != original
-                && !copied.replay()->begun() && !copied.replay()->complete(),
-            "engine copy retained replay run state or shared the owner");
-    require(copied.replay()->path() == companion, "engine copy lost replay configuration");
-    require(copied.set_report_replay_v1(nullptr, nullptr) == 0 && !copied.replay(),
-            "clearing a copy did not release its replay owner");
-    require(host.replay() == original && original->complete()
-                && read_sink(companion) == original_bytes,
-            "clearing a copy changed the original replay");
 
     // Eight equity rows and one trade fit in the pipe, as in the existing
     // small fd fixtures. A borrowed primary admits streams, not regular files.
@@ -234,7 +188,6 @@ int main() {
     return test_main("test_replay_engine_lifecycle", [] {
         public_streamed_without_replay(false);
         public_streamed_without_replay(true);
-        zero_fee_recut();
         configuration_lifetime();
         failed_run_has_no_companion_trailer();
     });

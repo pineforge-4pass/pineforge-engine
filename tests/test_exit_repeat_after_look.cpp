@@ -18,7 +18,7 @@ void expect(const char* what, T actual, U expected) {
 }
 
 void repeat_after_look() {
-    pine::orders::Desk desk({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    pine::orders::Desk desk({1, 1});
     const Group group{Group::Reduce, "pair"};
     const auto call_x = [&] {
         desk.exit({"X", "X", 0, 0, From::NextPoint, group}, {"L"}, QuantityIntent::units(6),

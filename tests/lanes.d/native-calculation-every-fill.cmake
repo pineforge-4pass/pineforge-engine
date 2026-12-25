@@ -1,0 +1,6 @@
+list(APPEND TEST_SOURCES test_native_calculation_every_fill)
+pineforge_add_unit_test(test_native_calculation_every_fill)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_script_keeps_its_calculations)
+    pineforge_add_unit_test(test_script_keeps_its_calculations)
+endif()

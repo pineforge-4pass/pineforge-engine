@@ -129,13 +129,6 @@ void cursors_match_the_stored_flags() {
                     CHECK(flags.complete == complete[i]);
                     CHECK(flags.boundary == boundary[i]);
                 }
-                NativeProbe host;
-                CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
-                std::vector<unsigned char> got_complete, got_boundary;
-                CHECK(NativeExecutionConsumer::bound(host).script_bucket_completions(
-                    bars.data(), bars.size(), got_complete, got_boundary));
-                CHECK(got_complete == complete);
-                CHECK(got_boundary == boundary);
             }
         }
     }
@@ -247,9 +240,13 @@ void a_run_merges_the_inputs_between() {
                     TimeframeAggregator each(spec.script_tf, spec.input_tf, zone, session);
                     const bool hinted = told && each.supports_fixed_completion();
                     if (hinted) each.set_early_close_completes(false);
+                    // A run's last bar of the hours takes a known input behind their close.
+                    NativeCloseConfirmation confirmation;
+                    confirmation.waits_behind_the_close = true;
                     std::vector<unsigned char> complete, boundary;
                     for (std::size_t i = 0; i < bars.size(); ++i) {
-                        const auto bar = each.feed(bars[i], hinted ? next_open(&bars, i) : std::nullopt);
+                        const auto bar = each.feed(bars[i], hinted ? next_open(&bars, i) : std::nullopt,
+                                                   std::nullopt, confirmation);
                         complete.push_back(bar.is_complete ? 1U : 0U);
                         boundary.push_back(bar.is_complete && tf_change(bar.bar.timestamp,
                             bars[i].timestamp, spec.script_tf, zone, session) ? 1U : 0U);

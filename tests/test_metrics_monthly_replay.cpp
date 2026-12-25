@@ -777,14 +777,18 @@ void numeric_rows() {
     const double absent = std::numeric_limits<double>::quiet_NaN();
     const Case cases[] = {
         {"monthly-overflow", 1e100, 0.0, 1e100, 0.0, &pf_equity_stats_t::sharpe_monthly},
-        {"earlier-point", inf, 0.0, absent, 0.0, &pf_equity_stats_t::max_equity_runup},
+        // expectation corrected: max_equity_runup -> max_equity_drawdown, because
+        // the infinite point is a new peak and the low starts anew there
+        // (docs/pages/metrics.md, equity statistics): the drop from it is
+        // infinite, and no rise follows.
+        {"earlier-point", inf, 0.0, absent, 0.0, &pf_equity_stats_t::max_equity_drawdown},
         {"final-open-first", inf, inf, absent, absent, &pf_equity_stats_t::open_pl},
     };
     for (const auto& test : cases) {
         const auto* kind = test.kind;
         row(std::string("numeric-order-") + kind, [=](const std::string& name) {
             // The first monthly ratio exceeds binary64. A non-finite second
-            // mark also overflows the rise from the low on the first point.
+            // mark also overflows the drop to the points behind it.
             const std::vector<pf_equity_point_t> points{
                 {month_start(0), 1e-300, 1e-300}, {month_start(1), test.second_equity, 0.0},
                 {month_start(2), 1e300, 0.0}, {month_start(3), 100.0, test.final_open}};

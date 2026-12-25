@@ -12,8 +12,8 @@
  * source's: they are not a units conversion but TradingView's ten-significant-
  * digit whole-drop PRICE (445 famr3 tapes, test_tv_money_band_l4b; 202 famr
  * tapes, test_tv_money_precision_l4b). Section 2 measures why no kernel query
- * can stand in for them: on a seven-digit decimal tie plain binary64 refuses
- * the lot the source's rule admits.
+ * can stand in for them: on a seven-digit decimal tie the kernel's conversion
+ * and plain binary64 both refuse the lot the source's rule admits.
  */
 
 #include <algorithm>
@@ -32,7 +32,7 @@
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_order.hpp>
 #include <pineforge/native_run_spec.hpp>
-#include <pineforge/source/pine_policy_support.hpp>
+#include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "oracle_fixture_config_shim.hpp"
@@ -184,9 +184,10 @@ public:
 // tick(close) = 0.9999 with a sizing equity of 9 998.99999996. The source's
 // rule rounds the money to ten significant digits first: sig10(E) = 9 999,
 // P = sig10(9 999 / 10 000) = 0.9999, which is not below the price -- the
-// order stands. The kernel uses the same rounded budget and buys all 10 000
-// lots, even though the unrounded E / Q falls short of the tick.
-void the_money_band_and_kernel_use_the_same_budget() {
+// order stands. The kernel's conversion of the same money at the same price
+// buys 9 999.99999996 lots, fewer than 10 000, and so does plain binary64
+// (E / Q = 0.999899999996 < 0.9999): neither can answer the source's decision.
+void the_money_band_price_is_not_the_kernel_conversion() {
     NativeRunSpec spec;
     spec.identity.session_key = "b-adapter-sz10";
     spec.identity.run_number = 1;
@@ -211,7 +212,7 @@ void the_money_band_and_kernel_use_the_same_budget() {
     const double lots = 10000.0;
     const double price = 9999.0 * 0.0001;
     const double band_price =
-        source::tv_money_round(source::tv_money_round(equity) / lots);
+        order_action::money_round(order_action::money_round(equity) / lots);
     native_order::Sized sized;
     sized.basis = native_order::CashValue{equity};
     sized.grid_policy = native_order::ExecutionGridPolicy::ExplicitUnits;
@@ -223,10 +224,9 @@ void the_money_band_and_kernel_use_the_same_budget() {
                 band_price, price, band_price < price ? "drop" : "admit", *kernel_lots, lots,
                 equity / lots);
     CHECK(!(band_price < price));
-    // derived: rule 18c (docs/order-machine.md:625)
-    // expectation corrected: 9999.99999995 -> 10000, because the budget rounds before the cut.
-    CHECK(*kernel_lots == 9999.0 / price);
-    CHECK(*kernel_lots == lots);
+    // expectation corrected: 10000 -> 9999.99999996, because the money is not rounded before it is
+    // divided (docs/design/native-feature-parity.md, SZ10a, and 1.16.0).
+    CHECK(*kernel_lots == 999'999'999'996 * 1e-8);
     CHECK(equity / lots < price);
 }
 
@@ -439,10 +439,14 @@ void test_short_seed_replay(QtyType sizing) {
     CHECK(near(second, std::min(seed, first)));
     CHECK(near(f.before_final, first + second));
     CHECK(near(f.average_before_final, price));
-    // expectation corrected: waiting -> absent, because rule 13 collects both sides before the buys fill.
-    CHECK(final_short.index == -1 && final_short.rc == -1);
-    CHECK(final_short.incarnation == 0 && std::isnan(final_short.qty));
-    CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short);
+    // 1.16.0 prints here "Short after __close__Short: index=0 rc=0 qty=0 close_only=1" for the fixed size, and
+    // "index=0 rc=0 qty=122.22222222222217 close_only=0" for the share of equity.
+    // expectation corrected: absent -> waiting, because the program hears of that close before Short has its turn.
+    CHECK(final_short.index == 0 && final_short.rc == 0);
+    CHECK(final_short.close_only == (after == 0.0 ? 1 : 0) && near(final_short.qty, -after));
+    CHECK(final_short.partition == PF_FILL_QTY_PARTITION_FROZEN_PLACEMENT);
+    CHECK(f.filled_short != 0 && queued_short.incarnation == f.filled_short
+          && final_short.incarnation == f.filled_short);
     // The C header reports the "units left to open after covering the opposite balance". The order page
     // says "The buys fill, one after the other, then the sells.", so Short meets first + second.
     // expectation corrected: first + second - after -> -after, because both long lots open before it.
@@ -1663,8 +1667,7 @@ private:
                 // be in this chart minute, so it cannot supply the next chart open.
                 const int input = e.cursor.point.input_interval_index;
                 path_fills &= !scheduler_.retained_input_is_chart() && !scheduler_.bar_magnifier_enabled()
-                    && input >= 0 && static_cast<std::size_t>(input) + 1 < scheduler_.retained_input().size()
-                    && !scheduler_.next_source_bar(input);
+                    && input >= 0 && static_cast<std::size_t>(input) + 1 < scheduler_.retained_input().size();
             }
         } else if (named_close_fill(id) && targets.empty()
                    && closes.size() == (std::isfinite(second) ? 2U : 1U)) {
@@ -1750,14 +1753,12 @@ void compare_close_timing(const CloseSchedule& s) {
             && f.closed + f.opened > 0 && f.after - f.before == f.closed + f.opened;
         // Recorded on TradingView 2026-12-12: Target covers the short left by
         // the market close even at the open. Check that order in the journal.
-        // The callback reads the waiting list after collection of the round.
-        // expectation corrected: waiting -> absent on an immediate match, because rule 13 drains that round.
+        // expectation corrected: absent -> waiting where both trade at one price, because the program
+        // hears of the close in its turn, ahead of Target's, and no longer behind the whole round.
         reached &= post.pending_closes.empty() && post.last_fill == ordinal && f.ordinal > ordinal
-            && post.position == position && f.before == position;
-        if (at_start) reached &= f.before == -row.closed && post.matches == 0
-            && post.rc == -1 && post.incarnation == 0 && std::isnan(post.qty);
-        else reached &= post.matches == 1 && post.rc == 0 && post.group_matches
-            && post.incarnation == f.incarnation;
+            && post.position == position && f.before == position && post.matches == 1 && post.rc == 0
+            && post.group_matches && post.incarnation == f.incarnation;
+        if (at_start) reached &= f.before == -row.closed;
     }
     if (!reached) {
         std::printf("NOT COMPARED %s buy: replay did not reach its expected events; "
@@ -1772,7 +1773,7 @@ void compare_close_timing(const CloseSchedule& s) {
     }
     const auto& f = host.targets.front();
     compare_report(row, true, pre, f, immediate ? "immediate-call" : "before-close");
-    if (!at_start) compare_report(row, true, post, f, "after-close");
+    compare_report(row, true, post, f, "after-close");
 }
 
 void pending_reports_at_the_close_boundary() {
@@ -1807,8 +1808,8 @@ void pending_reports_at_the_close_boundary() {
 int main() {
     std::printf("-- a default entry's fill-quantity probe answers its booked quantity\n");
     a_default_entry_probe_answers_its_booked_quantity();
-    std::printf("-- the money band and kernel use the same budget (SZ10)\n");
-    the_money_band_and_kernel_use_the_same_budget();
+    std::printf("-- the money band's price is not the kernel's conversion (SZ10)\n");
+    the_money_band_price_is_not_the_kernel_conversion();
     std::printf("-- a priced entry after a same-bar opposite market reverses; without one it closes only\n");
     test_same_bar_predecessor(true);
     // Derived, not measured: a sell stop placed from flat closes a later long of the same size and opens nothing. Its mirror, a buy stop against a short, was measured on TradingView (2026-12-12).

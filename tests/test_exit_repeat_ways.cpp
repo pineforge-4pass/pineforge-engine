@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// An exit call that says what already stands is not worked out again. Two desks
-// get the same random script. On the second every exit carries another price
-// limit than the call before, so high that no fill meets it: none of its calls
-// repeats the last one, and each goes the whole way. Both must show the same
-// answers, fills, places, labels and book after every step.
+// An exit call that says what already stands is not worked out again, and one with
+// other prices alone writes these where they stand. Two desks get the same random
+// script. On the second every exit carries another price limit than the call
+// before, so high that no fill meets it: none of its calls repeats the last one,
+// and each goes the whole way. Both must show the same answers, fills, places,
+// labels and book after every step.
 #include <orders/call.hpp>
 
 #include <cstdint>
@@ -78,18 +79,19 @@ struct Played : pine::orders::Desk {
         for (const auto& o : orders()) {
             const auto label = placement(o);
             t << "\norder" << o.terms << int(o.side) << o.steps << o.price << o.place << o.armed << o.margin
-              << o.team << int(o.first_leg) << o.lowered << label.sender << label.origin.bar;
+              << o.team << int(o.first_leg) << o.no_side << o.lowered << o.sent << o.seed << label.sender
+              << label.origin.bar;
             if (o.close) t << "closes" << o.close->id;
         }
         for (const auto& c : cover()) {
             const auto label = placement(c);
-            t << "\ncover" << c.terms << c.scope.id << c.wish << c.waiting << c.number << c.sender
+            t << "\ncover" << c.terms << c.terms.call << c.scope.id << c.wish << c.waiting << c.number
               << label.sender << label.origin.bar;
             for (const auto& leg : c.legs) t << leg;
         }
         for (const auto& lot : lots()) {
             t << "\nlot" << lot.number << lot.id << lot.steps << lot.size << lot.opened_at << lot.below
-              << sender(lot);
+              << lot.arrival << sender(lot);
             for (const auto ticket : lot.spent) t << "spent" << ticket;
             for (const auto& key : done(lot)) t << "done" << key;
             for (const auto& x : lot.exits) show(t, x);
@@ -99,8 +101,8 @@ struct Played : pine::orders::Desk {
 private:
     void show(Text& t, const Exit& x) const {
         const auto label = placement(x);
-        t << "\nexit" << x.number << x.terms << x.plan << x.made << x.asleep << x.team << x.cover
-          << x.scope.id << x.wish << x.sender << label.sender << label.origin.bar;
+        t << "\nexit" << x.number << x.terms << x.terms.call << x.plan << x.made << x.asleep << x.team << x.cover
+          << x.scope.id << x.wish << label.sender << label.origin.bar;
         for (const auto& leg : x.legs) t << leg;
         for (const auto& p : x.work)
             t << "price" << int(p.kind) << p.level << p.leg << p.place << p.steps << p.reservation
@@ -111,15 +113,22 @@ private:
     }
 };
 
+// A limit that is reached from the start and leaves so many units to the script's calls.
+Limits::Terms leaving(Steps room) {
+    Limits::Terms terms;
+    terms.day_fills = 0;
+    terms.left_to_calls = room;
+    return terms;
+}
+
 // A desk and what belongs to the script that plays on it.
 struct Seat {
     Steps room = no_limit; // what the script's calls may trade
+    Limits limits{leaving(no_limit)};
     int calls = 0;
     Played desk;
-    std::optional<Played::Snapshot> saved;
 
-    Seat() : desk({1, 1}, [](const auto&, auto, auto younger) { return younger; }, nullptr,
-                  [this] { return room; }) {
+    Seat() : desk({1, 1}, nullptr, &limits) {
         // Each call has an origin of its own, so a label that stays behind shows.
         desk.call_origin = [this](Sender, double, double) {
             CallOrigin origin;
@@ -156,6 +165,9 @@ struct Said {
 struct Met {
     int calls = 0, repeated = 0, same_book = 0, waiting = 0, several = 0, unnamed = 0, in_group = 0,
         without_units = 0, used_up = 0, fills = 0;
+    // The same of those that only had other prices, and those where one price of two has moved.
+    int moved = 0, moved_several = 0, moved_unnamed = 0, moved_in_group = 0, moved_without_units = 0,
+        one_of_two = 0;
 };
 
 class Game {
@@ -200,9 +212,10 @@ class Game {
         for (const auto& f : fills) {
             ++met_.fills;
             t << "fill" << f.terms << int(f.side) << f.steps << f.price << f.opened << f.lot << f.owner << f.leg
-              << f.margin << f.refused << f.place << f.left << f.price_order << f.general_cover << f.team
+              << f.margin << int(f.refused) << f.place << f.left << f.price_order << f.general_cover << f.team
               << f.trigger << f.raw_price << desk.sender(f);
-            for (const auto& cut : f.taken) t << cut.lot << cut.steps << cut.index << cut.remaining << cut.opened_at;
+            for (const auto& cut : f.taken)
+                t << cut.lot << cut.steps << cut.index << cut.remaining << cut.opened_at << cut.opening;
             for (const auto& arm : f.arms) t << arm.cover << arm.index << arm.leg << arm.level << arm.id << arm.place;
         }
     }
@@ -210,7 +223,13 @@ class Game {
     double price() { return static_cast<double>(92 + under(17)); }
     Group group() {
         if (in(60)) return {};
-        return {in(70) ? Group::Reduce : Group::Cancel, one_of({"G", "H"})};
+        return {in(70) ? Group::Reduce : in(70) ? Group::Cancel : Group::ReduceAll, one_of({"G", "H"})};
+    }
+    // "An exit's group always reduces." (docs/order-machine.md, rule 14.)
+    Group group_of_an_exit() {
+        auto made = group();
+        if (made.kind != Group::None) made.kind = Group::Reduce;
+        return made;
     }
     QuantityIntent wish() {
         if (in(50)) return QuantityIntent::all();
@@ -241,7 +260,7 @@ class Game {
         next.call.key = next.call.lot_id = one_of({"X", "Y", "Z"});
         next.call.function = pine::orders::Exit;
         next.call.ref = 1 + under(3);
-        next.call.group = group();
+        next.call.group = group_of_an_exit();
         if (in(2)) next.call.from = From::ThisPoint;
         next.scope.id = one_of({"", "A", "B"});
         next.wish = wish();
@@ -252,7 +271,7 @@ class Game {
     void change(Said& next) {
         const auto what = under(6);
         if (what == 0) next.wish = wish();
-        else if (what == 1) next.call.group = group();
+        else if (what == 1) next.call.group = group_of_an_exit();
         else if (what == 2 || next.legs.empty()) next.legs = legs();
         else {
             auto& one = next.legs.at(under(next.legs.size()));
@@ -260,6 +279,13 @@ class Game {
             else if (what == 4) one.client_terms = (one.client_terms + 1) % 3;
             else one = leg(one.kind == Price::Market ? Price::Stop : one.kind);
         }
+    }
+    // The script follows the market: all its prices go along, or one of them.
+    void move(Said& next) {
+        const double by = one_of({-2., -1., 1., 2.});
+        const auto alone = in(70) ? next.legs.size() : under(next.legs.size() + 1);
+        for (std::size_t i = 0; i < next.legs.size(); ++i)
+            if (alone == next.legs.size() || i == alone) next.legs[i].level += by;
     }
 
     void exit() {
@@ -272,8 +298,9 @@ class Game {
             next = it->second;
             if (in(40)) next.call.ref = 1 + under(3); // another line of the script can send the same exit
             if (in(20)) change(next);
+            else if (in(40)) move(next);
         }
-        said_[std::pair(next.call.key, next.scope.id)] = next;
+        said_[{next.call.key, next.scope.id.text()}] = next;
         ++met_.calls;
         both("exit", [&](Seat& seat, Text& text) {
             auto call = next.call;
@@ -282,10 +309,35 @@ class Game {
             const auto revision = seat.desk.book_revision();
             const auto tail = seat.desk.state().tail;
             answer(text, seat.desk.exit(call, next.scope, next.wish, next.legs));
-            if (revision != seat.desk.book_revision() || tail == seat.desk.state().tail) return;
+            if (tail == seat.desk.state().tail) return;
+            // Each exit that is made anew changes the book, and so does its call.
+            const auto changes = seat.desk.book_revision() - revision;
+            if (changes > 1 || (changes && !moves(seat.desk, tail))) return;
             if (&seat == &whole_) throw std::logic_error("NOT COMPARED: this desk must go the whole way");
-            count(next);
+            if (changes) count_moved(next, tail);
+            else count(next);
         });
+    }
+    // Does an exit belong to the call that came behind this ticket? It has got the next one.
+    static bool moves(const Played& desk, Ticket tail) {
+        for (const auto& lot : desk.lots())
+            for (const auto& x : lot.exits)
+                if (x.cover == tail + 1) return true;
+        return false;
+    }
+    void count_moved(const Said& next, Ticket tail) {
+        ++met_.moved;
+        int exits = 0;
+        for (const auto& lot : repeating_.desk.lots())
+            for (const auto& x : lot.exits) {
+                if (x.cover != tail + 1) continue;
+                ++exits;
+                met_.moved_in_group += x.team != 0;
+                met_.moved_without_units += !x.made;
+                met_.one_of_two += x.work.size() == 2 && (x.work[0].place > tail) != (x.work[1].place > tail);
+            }
+        met_.moved_several += exits > 1;
+        met_.moved_unnamed += next.scope.id.empty();
     }
     void count(const Said& next) {
         ++met_.repeated;
@@ -310,7 +362,7 @@ class Game {
         met_.unnamed += next.scope.id.empty();
         const auto& desk = repeating_.desk;
         const std::tuple now(desk.book_revision(), desk.projected(), repeating_.room);
-        auto& before = stood_[std::pair(next.call.key, next.scope.id)];
+        auto& before = stood_[{next.call.key, next.scope.id.text()}];
         met_.same_book += std::exchange(before, now) == now;
     }
 
@@ -344,7 +396,6 @@ class Game {
         both("print", [&](Seat& s, Text& t) {
             auto& desk = s.desk;
             if (kind == 0) answer(t, desk, desk.jump(at));
-            else if (kind == 1) answer(t, desk, desk.extreme(at));
             else if (kind == 2) answer(t, desk, desk.observed(at));
             else if (kind == 3) answer(t, desk, desk.after_close());
             else if (kind == 4) desk.look(at);
@@ -368,14 +419,9 @@ public:
                 if (in(30)) both("cancel all", [](Seat& s, Text& t) { answer(t, s.desk.cancel_all()); });
             } else if (what < 61) {
                 const Steps room = one_of<Steps>({0, 5, no_limit, no_limit});
-                both("room", [&](Seat& s, Text&) { s.room = room; });
-            } else if (what < 62) {
-                both("save", [](Seat& s, Text&) { s.saved = s.desk.snapshot(); });
-            } else if (what < 63) {
-                both("restore", [](Seat& s, Text&) {
-                    if (!s.saved) return;
-                    s.desk.restore(*s.saved);
-                    s.labels.clear(); // the numbers of the calls count on from the saved ones
+                both("room", [&](Seat& s, Text&) {
+                    s.room = room;
+                    s.limits.declare(leaving(room));
                 });
             } else if (what < 80) {
                 const double at = price();
@@ -401,9 +447,13 @@ int main() {
     std::cout << "exit calls " << met.calls << ", repeated " << met.repeated << ": on the same book "
               << met.same_book << ", waiting " << met.waiting << ", several lots " << met.several
               << ", unnamed " << met.unnamed << ", in a group " << met.in_group << ", without units "
-              << met.without_units << ", lots already used " << met.used_up << "; fills " << met.fills / 2 << '\n';
+              << met.without_units << ", lots already used " << met.used_up << "; with other prices " << met.moved
+              << ": several lots " << met.moved_several << ", unnamed " << met.moved_unnamed << ", in a group "
+              << met.moved_in_group << ", without units " << met.moved_without_units << ", one price of two "
+              << met.one_of_two << "; fills " << met.fills / 2 << '\n';
     for (int cases : {met.repeated, met.same_book, met.waiting, met.several, met.unnamed, met.in_group,
-                      met.without_units, met.used_up}) {
+                      met.without_units, met.used_up, met.moved, met.moved_several, met.moved_unnamed,
+                      met.moved_in_group, met.moved_without_units, met.one_of_two}) {
         if (cases) continue;
         std::cerr << "NOT COMPARED: a case of the repeated call never came up\n";
         return 1;

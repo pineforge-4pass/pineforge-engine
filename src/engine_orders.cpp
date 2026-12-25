@@ -26,6 +26,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -34,42 +35,21 @@
 #include <new>
 #include <stdexcept>
 #include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace pineforge {
 using namespace internal;
 
-namespace {
-#if defined(__GNUC__) || defined(__clang__)
-// Sixteen visits at about 7 ns each give about 112 ns of lead time,
-// roughly two cache-miss latencies.
-constexpr std::size_t kPrefetchAhead = 16;
-#endif
-
-// Source predicates are resolved here, never retained by native settlement.
-// Every fragment of an opening must agree with the selected source predicate.
-template<class Predicate>
-std::vector<uint64_t> source_opening_membership(
-        const std::vector<PyramidEntry>& lots, Predicate selected) {
-    std::unordered_map<uint64_t, bool> membership;
-    std::vector<uint64_t> incarnations;
-    for (const auto& lot : lots) {
-        const bool matches = selected(lot);
-        if (lot.entry_incarnation == 0) {
-            if (matches)
-                throw std::runtime_error("invalid resolved bound-close settlement: unowned opening");
-            continue;
-        }
-        const auto [it, inserted] = membership.emplace(lot.entry_incarnation, matches);
-        if (!inserted && it->second != matches)
-            throw std::runtime_error("invalid resolved bound-close settlement: heterogeneous opening");
-        if (inserted && matches) incarnations.push_back(lot.entry_incarnation);
-    }
-    return incarnations;
+// Every step from a price to what a lot is worth there keeps the order of two prices, or
+// turns it. So the two ends of the range say what all prices between them would have said.
+void detail::LotBook::look_at_waiting() const noexcept {
+    const double low = step_.mark(waiting_.low), high = step_.mark(waiting_.high);
+    order_action::count_work(&order_action::TradeWork::lot_values, lots_.size());
+    for (auto& lot : lots_) lot.look(low, high, is_long_);
+    waiting_ = {};
+    waits_ = false;
 }
-} // namespace
 
 void BacktestEngine::count_filled_position() {
     const auto* consumer = execution_consumer_slot_.ptr.get();
@@ -77,6 +57,8 @@ void BacktestEngine::count_filled_position() {
         update_equity_extremes();
 }
 
+// A settlement brings the position's size and average price from the account that has booked
+// the fill. Behind both of these openings it sets the sum of the open entry fees as well.
 void BacktestEngine::append_quoted_lot(PyramidEntry lot, double total_qty,
                                       double average_price) {
     if (position_entry_count_ == std::numeric_limits<int>::max())
@@ -87,7 +69,6 @@ void BacktestEngine::append_quoted_lot(PyramidEntry lot, double total_qty,
     lot.closes_before_entry = trades_.size();
     pyramid_entries_.push_back(std::move(lot));
     count_filled_position();
-    open_entry_fee_total_ += open_entry_commission(pyramid_entries_.back());
     if (stream_observe_actions_) stream_observe_entry(pyramid_entries_.back());
 }
 
@@ -110,6 +91,19 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
         double exit_commission,
         const execution::PhysicalExecutionContext& context,
         const ClosedLotExcursion* retained_excursion, bool consult_excursion_hook) const {
+    Trade trade = TradeLedger::trade_of(build_close_numbers(pe, pe.price, close_qty, fill_price,
+        was_long, entry_commission, exit_commission, context, {}, retained_excursion,
+        consult_excursion_hook));
+    trade.entry_id = pe.entry_id;
+    trade.entry_comment = pe.entry_comment;
+    return trade;
+}
+
+TradeLedger::Numbers BacktestEngine::build_close_numbers(const PyramidEntry& pe, double entry_price,
+        double close_qty, double fill_price, bool was_long, double entry_commission,
+        double exit_commission,
+        const execution::PhysicalExecutionContext& context, std::optional<double> profit,
+        const ClosedLotExcursion* retained_excursion, bool consult_excursion_hook) const {
     // Scale the price difference by quantity and point value, then convert
     // to account currency. Both commissions are already in account currency.
     const double pv = syminfo_.pointvalue;
@@ -117,34 +111,40 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
     // clock's when it names none (PhysicalExecutionContext::account_fx).
     const double fx = context.account_fx ? *context.account_fx
                                          : active_account_currency_fx();
-    const double gross = lot_profit(pe.price, fill_price, close_qty, was_long, fx);
-    const double pnl = order_action::after_fees(gross, entry_commission, exit_commission);
+    const auto how = arithmetic();
+    const double pnl = profit ? *profit : order_action::after_fees(
+        lot_profit(entry_price, fill_price, close_qty, was_long, fx), entry_commission, exit_commission, how);
 
-    Trade trade;
+    TradeLedger::Numbers trade{};
     trade.entry_time = pe.time;
     trade.exit_time = context.effective_time_ms;
-    trade.entry_price = pe.price;
+    trade.entry_price = entry_price;
     trade.exit_price = fill_price;
     trade.qty = close_qty;
     trade.pnl = pnl;
-    trade.is_long = was_long;
     trade.entry_bar_index = pe.entry_bar_index;
     trade.exit_bar_index = context.interval_index;
-    trade.entry_id = pe.entry_id;
     trade.entry_incarnation = pe.entry_incarnation;
-    trade.closes_before_entry = pe.closes_before_entry;
-    trade.entry_comment = pe.entry_comment;
+    // The facts share one word. Written in parts, whoever reads it next would wait for them.
+    TradeLedger::CloseFacts close{};
+    close.closes_before_entry = pe.closes_before_entry;
+    close.is_long = was_long;
+    trade.close = close;
     trade.commission = entry_commission + exit_commission;
     trade.entry_commission = entry_commission;
     trade.exit_commission = exit_commission;
-    trade.pnl_pct = internal::closed_trade_return_percent(trade, pv, fx);
+    // In ten digits the return starts from the two values, not from the profit.
+    trade.pnl_pct = how == order_action::Arithmetic::TenDigits
+        ? order_action::trade_return_percent(accounting_price(entry_price), accounting_price(fill_price), close_qty,
+                                             was_long, entry_commission, exit_commission, pv, fx, 0.0)
+        : internal::closed_trade_return_percent(trade, pv, fx);
     const auto move = [&](double price) {
-        return was_long ? price - pe.price : pe.price - price;
+        return was_long ? price - entry_price : entry_price - price;
     };
     // Percentages belong to the lot. Its owner supplies the final look
     // when the slice settles; neither the cut nor its rate rescales them.
-    trade.sampled_max_runup = pe.sampled_max_runup;
-    trade.sampled_max_drawdown = pe.sampled_max_drawdown;
+    trade.sampled_max_runup_pct = pe.sampled_max_runup_pct;
+    trade.sampled_max_drawdown_pct = pe.sampled_max_drawdown_pct;
     if (retained_excursion != nullptr) {
         trade.max_runup = retained_excursion->favorable;
         trade.max_drawdown = retained_excursion->adverse;
@@ -159,7 +159,7 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
         ClosedLotExcursionFacts facts;
         facts.entry_incarnation = pe.entry_incarnation;
         facts.entry_time_ms = pe.time;
-        facts.entry_price = pe.price;
+        facts.entry_price = entry_price;
         facts.lot_qty = pe.qty;
         facts.closed_qty = close_qty;
         facts.fill_price = fill_price;
@@ -177,96 +177,55 @@ Trade BacktestEngine::build_close_trade_with_costs(const PyramidEntry& pe, doubl
         trade.max_drawdown = owned.adverse;
         return trade;
     }
-    const NativeExecutionConsumer::FeeMarks* marks = nullptr;
-    if (entry_commission > 0 && execution_consumer_slot_.ptr && !pyramid_entries_.empty())
-        marks = as_native_consumer(*execution_consumer_slot_.ptr).fee_marks(
-            static_cast<std::size_t>(&pe - pyramid_entries_.data()));
-    // Every slice comes from a live lot with positive units. Its closing
-    // fill leaves the book before the next path sample can see it.
-    double runup = pe.max_runup / pe.qty;
-    double drawdown = marks ? -marks->least_gain : pe.max_drawdown / pe.qty;
-    if (!marks || marks->last != fill_price) {
-        const double fill = move(fill_price);
-        runup = std::max(runup, fill);
-        drawdown = std::max(drawdown, -fill);
-    }
+    // Every slice comes from a live lot with positive units and takes its
+    // share of what that lot has seen. Its closing fill leaves the book
+    // before the next path sample can see it. The lot's best and worst begin
+    // with the price it was booked at, as 0.
+    const double share = close_qty / pe.qty;
+    const double fill = move(fill_price) * close_qty;
+    double runup = std::max(pe.max_runup * share, fill);
+    const double drawdown = std::max(pe.max_drawdown * share, -fill);
     if (context.preceding_exit_trail_peak)
-        runup = std::max(runup, move(*context.preceding_exit_trail_peak));
-    // Convert before applying the entry fee. The exit fee affects P&L only.
-    const double per_unit = pe.unit_fee();
-    trade.max_runup = order_action::runup_after_fee(runup * pv * fx, per_unit, close_qty);
-    trade.max_drawdown = order_action::drawdown_after_fee(drawdown * pv * fx, per_unit, close_qty);
+        runup = std::max(runup, move(*context.preceding_exit_trail_peak) * close_qty);
+    // Convert before applying the entry fee, the one that the row shows.
+    // The exit fee affects P&L only.
+    trade.max_runup = order_action::runup_after_fee(runup * pv * fx, entry_commission, 1, how);
+    trade.max_drawdown = order_action::drawdown_after_fee(drawdown * pv * fx, entry_commission, 1, how);
     return trade;
 }
 
-void BacktestEngine::append_closed_trade(Trade&& trade, double booked_profit, double outstanding,
+void BacktestEngine::append_closed_trade(const TradeLedger::Numbers& numbers,
+                                         const TradeLedger::Texts& texts, double booked_profit,
                                          const std::string& order_id) {
-    validate_close_trade_counters(&trade, 1);
-    // Default only the closed row's text. A fill that also opens a lot
-    // supplies that lot's original comment separately.
-    if ((trade.exit_from_bracket || trade.exit_intent != Trade::ExitIntent::Unspecified)
-        && is_na(trade.exit_comment))
-        trade.exit_comment = trade.exit_id;
-    const double trade_pnl = trade.pnl;
+    const bool won = numbers.pnl > 0, lost = numbers.pnl < 0;
+    check_closed_counts(won, lost, !won && !lost);
     if (report_replay_state()) record_report_replay_close(trades_.size());
-    trades_.push_back(trade, outstanding);
+    trades_.append(numbers, texts);
     if (stream_observe_actions_) stream_observe_exit(trades_.size() - 1, order_id);
     add_closed_profit(booked_profit);
-    if (trade_pnl > 0) ++win_trades_count_;
-    else if (trade_pnl < 0) ++loss_trades_count_;
-    else ++eventrades_count_;
 }
 
-void BacktestEngine::add_closed_profit(double trade_pnl) {
+void StrategyTrades::add_closed_profit(double trade_pnl) {
     auto sums = closed_profit_sums();
     sums.add(trade_pnl);
     set_closed_profit_sums(sums);
 }
-
-void BacktestEngine::validate_close_trade_counters(const Trade* rows, size_t count) const {
-    const int maximum = std::numeric_limits<int>::max();
-    // In an ordinary run each counter can advance at most once per row.
-    // Only an exhausted/near-exhausted counter needs the exact financial walk.
-    if (count <= static_cast<size_t>(maximum)) {
-        const int room = maximum - static_cast<int>(count);
-        if (win_trades_count_ <= room && loss_trades_count_ <= room
-            && eventrades_count_ <= room)
-            return;
-    }
-    int64_t wins = win_trades_count_, losses = loss_trades_count_;
-    int64_t evens = eventrades_count_;
-    for (size_t i = 0; i < count; ++i) {
-        const double pnl = rows[i].pnl;
-        if (pnl > 0.0) {
-            ++wins;
-        } else if (pnl < 0.0) {
-            ++losses;
-        } else {
-            ++evens;
-        }
-        if (wins > maximum || losses > maximum || evens > maximum)
-            throw std::overflow_error("closed trade counter exhausted");
-    }
-}
-
 
 // Reset all per-position state after the position is fully closed: the native
 // settlement commit calls it when a close leaves no surviving lot
 // (commit_prepared_native_settlement_stage, engine_execution.cpp), and
 // reset_run_state starts every run from it.
 void BacktestEngine::reset_position_state_to_flat() {
-    if (execution_consumer_slot_.ptr)
-        as_native_consumer(*execution_consumer_slot_.ptr).clear_fee_marks();
     position_side_ = PositionSide::FLAT;
     position_cycle_seq_ = 0;
     position_entry_price_ = 0.0;
-    opening_obligations_.invalidate();
     position_entry_time_ = 0;
     position_qty_ = 0.0;
     position_entry_count_ = 0;
     position_open_bar_ = -1;
     pyramid_entries_.clear();
-    open_entry_fee_total_ = 0.0;
+    // The rounded shares of a lot's trades can leave a rest in the losses.
+    if (!losses_hold_open_fees()) open_entry_fee_total_ = 0.0;
 }
 
 // Establish a fresh position at fill_price/qty after a transition from FLAT
@@ -274,27 +233,22 @@ void BacktestEngine::reset_position_state_to_flat() {
 // pyramid entry. Used by every entry path that opens a brand-new position
 // (FLAT entry, close-only-opposite remainder, opposite flip).
 void BacktestEngine::open_quoted_position(
-        PositionSide requested, PyramidEntry lot, double average_price, double fx) {
+        PositionSide requested, PyramidEntry lot, double average_price,
+        std::optional<double> total_qty) {
     if (next_position_cycle_seq_ <= 0
         || next_position_cycle_seq_ == std::numeric_limits<int64_t>::max())
         throw std::overflow_error("position cycle sequence exhausted");
     position_side_ = requested;
     position_cycle_seq_ = next_position_cycle_seq_++;
     position_entry_price_ = average_price;
-    // The shared post-dispatch lifecycle hook queues the new fill's event.
-    // Clear prior-cycle provenance now so reversals cannot expose it even
-    // transiently.
-    opening_obligations_.invalidate();
     position_entry_time_ = lot.time;
-    position_qty_ = lot.qty;
+    position_qty_ = total_qty.value_or(lot.qty);
     position_entry_count_ = 1;
     position_open_bar_ = lot.entry_bar_index;
     pyramid_entries_.clear();
     lot.closes_before_entry = trades_.size();
     pyramid_entries_.push_back(std::move(lot));
     count_filled_position();
-    open_entry_fee_total_ = open_entry_commission(pyramid_entries_.back());
-    if (position_cycle_seq_ == 1) record_first_fill(pyramid_entries_.back().price, fx);
     if (stream_observe_actions_) stream_observe_entry(pyramid_entries_.back());
 }
 
@@ -306,39 +260,22 @@ void BacktestEngine::open_quoted_position(
 
 inline namespace engine_script_run_v23 {
 
-struct TradeLedger::State {
-    metrics::FirstFill first_fill;
-
+struct TradeLedger::State : Front {
     // The directory is itself external: fixed-width row descriptors are
     // addressed by global index; variable strings live in the payload file.
     // Updating an old mutable row replaces its descriptor after its new
     // payload has been written. No in-memory vector of offsets is needed.
-    struct StringExtent { std::uint64_t offset = 0, length = 0; };
+    using StringExtent = TradeLedger::StringExtent;
+    using Record = TradeLedger::Record;
+    using CacheEntry = TradeLedger::CacheEntry;
+
+    metrics::FirstFill first_fill;
+
     // The global row index bounds the close count even after retiring a prefix.
     static constexpr std::uint64_t kMaxRowIndex = (std::uint64_t{1} << 56) - 1;
     static_assert(static_cast<unsigned>(execution::CloseCause::RangeEnd) < 8);
     static_assert(static_cast<unsigned>(Trade::ExitIntent::ClosePosition) < 4);
-    struct CloseFacts {
-        std::uint64_t closes_before_entry : 56;
-        std::uint64_t cause : 3;
-        std::uint64_t exit_intent : 2;
-        std::uint64_t is_long : 1;
-        std::uint64_t exit_from_bracket : 1;
-        std::uint64_t open_at_end : 1;
-    };
-    struct Record {
-        std::int64_t entry_time = 0, exit_time = 0;
-        double entry_price = 0, exit_price = 0, qty = 0, pnl = 0, pnl_pct = 0;
-        std::int32_t entry_bar_index = -1, exit_bar_index = -1;
-        StringExtent entry_id, entry_comment, exit_comment, exit_id;
-        double max_runup = 0, max_drawdown = 0, commission = 0;
-        std::uint64_t entry_incarnation = 0;
-        CloseFacts close{};
-        double entry_commission = 0, exit_commission = 0;
-        double cumulative_pnl = 0.0, outstanding = 0.0;
-        double sampled_max_runup = std::numeric_limits<double>::quiet_NaN();
-        double sampled_max_drawdown = std::numeric_limits<double>::quiet_NaN();
-    };
+    static_assert(sizeof(CloseFacts) == sizeof(std::uint64_t));
     static_assert(std::is_trivially_copyable_v<Record>);
     static_assert(TradeLedger::kRecordBytes == sizeof(Record));
     static_assert(kMaxRowIndex <= std::numeric_limits<std::uint64_t>::max() / sizeof(Record));
@@ -519,8 +456,8 @@ struct TradeLedger::State {
             legacy.release_prefix(bytes);
         }
     };
-    // The row window holds fixed descriptors; even the newest row's four
-    // payloads already live in scratch. Cache only a fixed byte tail below.
+    // The row window holds fixed descriptors, and a fixed byte tail keeps the
+    // newest text. Inside a run both are also where the newest rows wait.
     static constexpr size_type kPayloadTailBytes = kResidentRows * sizeof(Record);
     class Window {
     public:
@@ -531,9 +468,15 @@ struct TradeLedger::State {
     // A copied ledger needs the same nonthrowing commit ring. Once the
     // run's ring allowance is taken the next one has stable mapped slots.
     detail::ScratchArray<Window> window{1, sizeof(Window), {}, {}, detail::Store::descriptors};
-    size_type first = 0, end = 0, resident_first = 0, count = 0, head = 0;
+    size_type first = 0, resident_first = 0, count = 0;
+    // The first row goes to its file alone. It takes the last place, so the
+    // 64 rows that wait behind it lie in one piece.
+    size_type head = kResidentRows - 1;
     File index{history, false}, payload{history, true};
     std::uint64_t payload_end = 0;
+    // Rows and text from these marks on lie only in the window so far.
+    size_type stored = 0;
+    std::uint64_t text_stored = 0;
     // Physical origins only. Record keys, text extents, size/base, all money
     // folds and every hash remain in the original global coordinate space.
     std::uint64_t index_origin = 0, payload_origin = 0, payload_retired = 0;
@@ -545,6 +488,7 @@ struct TradeLedger::State {
     bool cache_auto = true;
     mutable bool cache_allocation_failed = false;
     bool cache_direct = true; // one cache slot per row while all rows fit
+    mutable std::uint64_t at_hand_reads = 0;
     std::exception_ptr rollback_failure;
     std::string directory;
     // A report may display different text from the stored row. Both views
@@ -651,29 +595,6 @@ struct TradeLedger::State {
     mutable BorrowedRows materialized;
     ProjectText project_text = nullptr;
 
-    static Record numeric_record(const Trade& row, double outstanding = 0) noexcept {
-        Record record{};
-        record.entry_time = row.entry_time; record.exit_time = row.exit_time;
-        record.entry_price = row.entry_price; record.exit_price = row.exit_price;
-        record.qty = row.qty; record.pnl = row.pnl; record.pnl_pct = row.pnl_pct;
-        record.entry_bar_index = row.entry_bar_index; record.exit_bar_index = row.exit_bar_index;
-        record.max_runup = row.max_runup; record.max_drawdown = row.max_drawdown;
-        record.sampled_max_runup = row.sampled_max_runup;
-        record.sampled_max_drawdown = row.sampled_max_drawdown;
-        record.entry_commission = row.entry_commission;
-        record.exit_commission = row.exit_commission;
-        record.cumulative_pnl = row.cumulative_pnl;
-        record.outstanding = outstanding;
-        record.close.closes_before_entry = row.closes_before_entry;
-        record.commission = row.commission; record.entry_incarnation = row.entry_incarnation;
-        record.close.cause = static_cast<std::uint64_t>(row.close_cause);
-        record.close.exit_intent = static_cast<std::uint64_t>(row.exit_intent);
-        record.close.is_long = row.is_long;
-        record.close.exit_from_bracket = row.exit_from_bracket;
-        record.close.open_at_end = row.open_at_end;
-        return record;
-    }
-
     // Once a C pointer escapes we cannot move its bytes. Geometric scratch
     // extents keep the number of mappings bounded by the index width, even
     // when callers visit every trade with the row cache disabled.
@@ -688,7 +609,7 @@ struct TradeLedger::State {
         const Trade* recent(size_type index, const Trade& row) const {
             if (pinned.empty() || pinned.back().global != index) return nullptr;
             const auto& prior = pinned.back().slot.row;
-            const auto a = numeric_record(prior), b = numeric_record(row);
+            const auto a = numbers_of(prior), b = numbers_of(row);
             return std::memcmp(&a, &b, sizeof(a)) == 0
                 && prior.entry_id == row.entry_id && prior.exit_id == row.exit_id
                 && prior.entry_comment == row.entry_comment && prior.exit_comment == row.exit_comment
@@ -750,17 +671,6 @@ struct TradeLedger::State {
         if (found != materialized.rows.end()) return found->slot.row;
         return materialized.insert(global, view, read(global), borrowed_charge());
     }
-    // Packed owning string bytes, rather than std::strings whose capacities
-    // could exceed the advertised bound. Record retains exact numeric bits
-    // and four string lengths; offsets remain scratch-only metadata.
-    struct CacheEntry {
-        Record record{};
-        size_type global = 0, generation = 0;
-        std::array<char, kCacheStringBytes> strings{};
-        // Bits 0..7: strings_valid and min(entry_id.length,127) << 1.
-        // Bits 8..9: bounded replacement rank. Generations step by 1024.
-        [[gnu::always_inline]] bool strings_valid() const { return (generation & size_type{1}) != 0; }
-    };
     static_assert(sizeof(CacheEntry) == kLedgerEntryBytes);
     static_assert(std::is_trivially_copyable_v<CacheEntry>);
     static_assert(std::is_trivially_destructible_v<CacheEntry>);
@@ -773,8 +683,23 @@ struct TradeLedger::State {
     size_type cache_max_bytes = kDefaultLedgerCacheMaxBytes;
     size_type cache_rows = TradeLedger::cache_rows_for_capacity(
         CacheCapacity{kDefaultLedgerCacheMaxBytes});
-    mutable CachePage* cache = nullptr;
     mutable size_type cache_count = 0, cache_allocated_slots = 0;
+    // A run whose ledger nobody has given a size keeps the newest pages of rows, a few at first. Two
+    // older pages have room beside them. So a reader who passes by once needs no more, however far it
+    // goes, and only one who comes back makes the ledger keep more: see visit(). Each kept page has
+    // the place of its number in the table. The table goes round, but not while a row is at hand.
+    static constexpr size_type kFewPages = 3;
+    // So many whole pages fit into the ledger's size.
+    size_type most_pages() const noexcept { return cache_rows / kCachePageSlots; }
+    static constexpr size_type kNowhere = std::numeric_limits<size_type>::max() - 1;
+    struct OldPage { CachePage rows; size_type page; };
+    bool cache_grows = false;
+    mutable size_type kept_pages = kFewPages;
+    // The one that somebody came to last stands first.
+    mutable std::array<OldPage, 2> old_pages{{{nullptr, kNowhere}, {nullptr, kNowhere}}};
+    mutable size_type visited = kNowhere; // the page that a reader came to last
+    mutable size_type crossings = 0, crossed_at = 0, lost = 0;
+    mutable size_type gone_first = kNowhere, gone_last = 0; // the older pages that had to go lie between these
     static constexpr size_type kCacheGenerationStep = 1024;
     mutable size_type cache_generation = kCacheGenerationStep;
     mutable size_type cache_failed_population = 0;
@@ -831,7 +756,7 @@ struct TradeLedger::State {
     // Called after the number of rows changed: the mapping from rows to slots depends on whether
     // the ledger still fits the cache, so every flip drops the cached rows (a generation bump).
     void sync_cache_mode() {
-        const bool direct = end <= cache_rows;
+        const bool direct = grows() || end <= cache_rows;
         if (direct != cache_direct) {
             cache_direct = direct;
             invalidate_cache();
@@ -843,8 +768,28 @@ struct TradeLedger::State {
     size_type cache_page_slots(size_type page_index) const {
         return std::min(kCachePageSlots, cache_rows - page_index * kCachePageSlots);
     }
+    // Where rows are given up the pages go with them, whoever set their number.
+    bool grows() const noexcept { return cache_grows && !retiring; }
+    size_type last_page() const noexcept { return (end - 1) / kCachePageSlots; }
+    bool keeps(size_type page) const noexcept { return last_page() - page < kept_pages; }
+    // From this page on all stay while one more page of rows is booked. The one before it goes then.
+    size_type first_safe_page() const noexcept {
+        const auto pages = last_page() + 2;
+        return pages > kept_pages ? pages - kept_pages : 0;
+    }
+    size_type place_of(size_type page) const noexcept { return page < most_pages() ? page : page % most_pages(); }
+    CachePage page_here(size_type page) const noexcept {
+        if (keeps(page)) return cache[place_of(page)];
+        for (const auto& old : old_pages)
+            if (old.rows && old.page == page) return old.rows;
+        return nullptr;
+    }
     [[gnu::always_inline]] CacheEntry* cache_entry(size_type global) const {
         if (!cache || cache_rows == 0) return nullptr;
+        if (grows()) {
+            const auto rows = page_here(global / kCachePageSlots);
+            return rows ? rows + global % kCachePageSlots : nullptr;
+        }
         const auto slot = cache_slot(global);
         const auto& page = cache[slot >> 8];
         return page ? &page[slot & (kCachePageSlots - 1)] : nullptr;
@@ -899,8 +844,54 @@ struct TradeLedger::State {
             --cache_count;
         }
     }
+    // Whether a row lies in the cache at its own number, and will while a page of further rows is
+    // booked: they all fit there one for one, and its page is one of those that stay.
+    bool in_place(size_type global) const {
+        if (retiring || end + kCachePageSlots > cache_rows) return false;
+        if (cache_grows && global / kCachePageSlots < first_safe_page()) return false;
+        const auto* entry = cache_entry(global);
+        return entry && current(*entry) && entry->global == global;
+    }
+    // Keep so many of the newest pages from now on, as far as the ledger's size goes.
+    void keep(size_type pages) const noexcept {
+        kept_pages = std::min(pages, most_pages() - old_pages.size());
+        crossings = lost = 0;
+        gone_first = kNowhere;
+        gone_last = 0;
+        for (auto& old : old_pages) {
+            if (!old.rows || !keeps(old.page)) continue;
+            if (auto& place = cache[place_of(old.page)]; !place) place = std::exchange(old.rows, nullptr);
+        }
+    }
+    // A reader comes to a row. What is kept is too little for it
+    // - when it goes from page to page where these had to go: it walks there once more, and all
+    //   pages from the first of them on are kept;
+    // - when readers cross the border of what stays again and again, or ask for pages that had to go
+    //   again and again: then twice as many are kept.
+    // Programs read the rows at hand without a word to the ledger. So it counts those who cross the
+    // border at the last row in front of it, and each number of rows once: that is one walk.
+    static constexpr size_type kOftenCrossed = 4, kOftenLost = 64;
+    [[gnu::always_inline]] void visit(size_type global) const noexcept {
+        if (!cache_grows || retiring) return;
+        const auto page = global / kCachePageSlots;
+        if (page != visited) enter(page);
+        if (global % kCachePageSlots == kCachePageSlots - 1 && page + 1 == first_safe_page()) cross();
+    }
+    [[gnu::noinline]] void enter(size_type page) const noexcept {
+        const auto from = std::exchange(visited, page);
+        if (gone_first <= page && page <= gone_last && !page_here(page)) {
+            if (from == page + 1 || page == from + 1) keep(std::max(2 * kept_pages, last_page() - gone_first + 3));
+            else if (++lost == kOftenLost) keep(2 * kept_pages);
+        } else if (old_pages[1].page == page) {
+            std::swap(old_pages[0], old_pages[1]);
+        }
+    }
+    [[gnu::noinline]] void cross() const noexcept {
+        if (std::exchange(crossed_at, end) != end && ++crossings == kOftenCrossed) keep(2 * kept_pages);
+    }
     void invalidate_cache() const {
-        cache_count = 0;
+        cache_count = at_hand = 0;
+        visited = kNowhere;
         // Generations make publication/rewind invalidation O(1).
         // Even the wraparound fallback touches at most the configured budget.
         if (cache_generation > std::numeric_limits<size_type>::max() - kCacheGenerationStep) {
@@ -909,6 +900,9 @@ struct TradeLedger::State {
                     if (cache[page])
                         for (size_type i = 0; i < cache_page_slots(page); ++i)
                             cache[page][i].generation = 0;
+            for (auto& old : old_pages)
+                if (old.rows)
+                    for (size_type i = 0; i < kCachePageSlots; ++i) old.rows[i].generation = 0;
             cache_generation = kCacheGenerationStep;
         } else {
             cache_generation += kCacheGenerationStep;
@@ -966,23 +960,67 @@ struct TradeLedger::State {
         }
         return true;
     }
+    // Null where there is no memory for one.
+    CachePage new_page(size_type slots) const noexcept {
+        auto* storage = static_cast<CachePage>(allocate_cache_storage(slots * sizeof(CacheEntry)));
+        if (!storage) return nullptr;
+        for (size_type i = 0; i < slots; ++i)
+            ::new (static_cast<void*>(storage + i)) CacheEntry{};
+        cache_allocated_slots += slots;
+#ifdef PINEFORGE_READ_COUNTERS
+        observe_cache_size();
+#endif
+        return storage;
+    }
+    // Other rows take this page over.
+    void clear_page(CachePage rows) const noexcept {
+        for (size_type i = 0; i < kCachePageSlots; ++i) {
+            if (current(rows[i])) --cache_count;
+            rows[i].generation = 0;
+        }
+    }
+    // The page of a row that comes in, for a ledger that grows.
+    CachePage open_page(size_type page) const noexcept {
+        if (const auto here = page_here(page)) return here;
+        if (keeps(page)) return cache[place_of(page)] = new_page(kCachePageSlots);
+        // An older one drives out the one that somebody came to before the last.
+        std::swap(old_pages[0], old_pages[1]);
+        auto& old = old_pages[0];
+        if (old.rows) {
+            gone_first = std::min(gone_first, old.page);
+            gone_last = std::max(gone_last, old.page);
+            clear_page(old.rows);
+        } else {
+            old.rows = new_page(kCachePageSlots);
+        }
+        old.page = page;
+        return old.rows;
+    }
+    // The newest row is the first of its page. The oldest page that is kept makes way for it, unless
+    // readers crossed the border of what stays since the last page began: they would want it back.
+    void begin_page() noexcept {
+        if (crossings != 0) keep(2 * kept_pages);
+        visited = kNowhere;
+        if (const auto page = last_page(); page >= kept_pages) {
+            auto& oldest = cache[place_of(page - kept_pages)];
+            auto& place = cache[place_of(page)];
+            if (oldest && !place) {
+                clear_page(oldest);
+                place = std::exchange(oldest, nullptr);
+            }
+        }
+        // The rows of the page that goes next are at hand no more.
+        at_hand = std::min(at_hand, end - 1 - first_safe_page() * kCachePageSlots);
+    }
     CacheEntry* ensure_cache_entry(size_type global) const noexcept {
         if (!ensure_cache()) return nullptr;
+        if (grows()) {
+            const auto rows = open_page(global / kCachePageSlots);
+            return rows ? rows + global % kCachePageSlots : nullptr;
+        }
         const auto slot = cache_slot(global);
         auto& page = cache[slot >> 8];
-        if (!page) {
-            const auto slots = cache_page_slots(slot >> 8);
-            auto* storage = static_cast<CacheEntry*>(
-                allocate_cache_storage(slots * sizeof(CacheEntry)));
-            if (!storage) return nullptr;
-            for (size_type i = 0; i < slots; ++i)
-                ::new (static_cast<void*>(storage + i)) CacheEntry{};
-            page = storage;
-            cache_allocated_slots += slots;
-#ifdef PINEFORGE_READ_COUNTERS
-            observe_cache_size();
-#endif
-        }
+        if (!page && !(page = new_page(cache_page_slots(slot >> 8)))) return nullptr;
         auto* entries = page + (slot & (kCachePageSlots - 1));
         const auto ways = cache_ways(slot);
         CacheEntry* victim = entries;
@@ -1003,6 +1041,12 @@ struct TradeLedger::State {
             ::operator delete(static_cast<void*>(cache[page]));
             cache[page] = nullptr;
         }
+        for (auto& old : old_pages) {
+            ::operator delete(static_cast<void*>(old.rows));
+            old = {nullptr, kNowhere};
+        }
+        gone_first = kNowhere;
+        gone_last = 0;
         cache_allocated_slots = 0;
         if (published) published->decoded.resize(detail::Store::ledger, cache_table_size() * sizeof(CachePage));
 #ifdef PINEFORGE_READ_COUNTERS
@@ -1017,10 +1061,16 @@ struct TradeLedger::State {
         ::operator delete(static_cast<void*>(cache));
         if (published) published->decoded.reset();
         cache = nullptr;
-        cache_count = 0;
+        cache_count = at_hand = 0;
+        kept_pages = kFewPages;
+        crossings = crossed_at = lost = 0;
+        visited = kNowhere;
+    }
+    static Texts texts_of(const Trade& row) noexcept {
+        return {row.entry_id, row.entry_comment, row.exit_comment, row.exit_id};
     }
     CacheEntry& remember(size_type global, const Record& record,
-                         const Trade* row = nullptr) const {
+                         const Texts* row = nullptr) const {
         auto* destination = ensure_cache_entry(global);
         if (!destination) {
             uncached.record = record;
@@ -1041,7 +1091,7 @@ struct TradeLedger::State {
         ++cache_count;
         return entry;
     }
-    bool pack_strings(CacheEntry& entry, const Trade* row) const {
+    bool pack_strings(CacheEntry& entry, const Texts* row) const {
         const auto& record = entry.record;
         const std::array<StringExtent, 4> texts{{
             record.entry_id, record.entry_comment, record.exit_comment, record.exit_id}};
@@ -1052,13 +1102,8 @@ struct TradeLedger::State {
         }
         size_type offset = 0;
         if (row) {
-            std::memcpy(entry.strings.data() + offset, row->entry_id.data(), row->entry_id.size());
-            offset += row->entry_id.size();
-            std::memcpy(entry.strings.data() + offset, row->entry_comment.data(), row->entry_comment.size());
-            offset += row->entry_comment.size();
-            std::memcpy(entry.strings.data() + offset, row->exit_comment.data(), row->exit_comment.size());
-            offset += row->exit_comment.size();
-            std::memcpy(entry.strings.data() + offset, row->exit_id.data(), row->exit_id.size());
+            for (const auto text : {row->entry_id, row->entry_comment, row->exit_comment, row->exit_id})
+                offset += text.copy(entry.strings.data() + offset, text.size());
         } else {
             for (const auto text : texts) {
                 read_string(text, entry.strings.data() + offset);
@@ -1073,11 +1118,9 @@ struct TradeLedger::State {
         return entry.strings_valid() || (&entry != &uncached && pack_strings(entry, nullptr));
     }
     const CacheEntry& load(size_type global) const {
-        auto* entry = cached(global);
-        if (entry) add_counter(cache_stats.hot_hit_count);
-        else entry = &load_miss(global);
-        ensure_strings(*entry);
-        return *entry;
+        auto& entry = entry_at(global);
+        ensure_strings(entry);
+        return entry;
     }
     // The part of load() after a failed lookup. A caller that has probed already
     // calls it directly, so that a miss is neither probed nor counted twice.
@@ -1091,22 +1134,35 @@ struct TradeLedger::State {
         }
         return remember(global, uncached_descriptor(global));
     }
+    // The private entry of a row that may be read. The next read of the ledger may put
+    // another row there. Only load() makes sure of the texts in it.
+    [[gnu::always_inline]]
+    CacheEntry& entry_at(size_type global) const {
+        if (end - 1 - global >= at_hand) return find_entry(global);
+        ++at_hand_reads;
+        return cache[global >> 8][global & (kCachePageSlots - 1)];
+    }
+    [[gnu::noinline]] CacheEntry& find_entry(size_type global) const {
+        check(global);
+        visit(global);
+        auto* entry = cached(global);
+        if (entry) add_counter(cache_stats.hot_hit_count);
+        else entry = &load_miss(global);
+        // This row may be the one that the rows before it waited for.
+        if (global + 1 + at_hand == end)
+            while (at_hand != end && in_place(end - 1 - at_hand)) ++at_hand;
+        return *entry;
+    }
     template<auto Member>
     [[gnu::always_inline]]
     auto numeric_field(size_type global) const {
-        check(global);
-        if (const auto* entry = cached(global)) {
-            add_counter(cache_stats.hot_hit_count);
-            return entry->record.*Member;
-        }
         // Read the private entry directly; no Trade or owning string is
         // constructed for a numeric field.
-        return load_miss(global).record.*Member;
+        return entry_at(global).record.*Member;
     }
     template<StringExtent Record::*Member>
     // Owning read; the compiler decides inlining of its string construction.
     std::string string_field(size_type global) const {
-        check(global);
         const auto& entry = load(global);
         const auto text = entry.record.*Member;
         if (!entry.strings_valid()) return get_string(text);
@@ -1118,6 +1174,20 @@ struct TradeLedger::State {
         if constexpr (Member == &Record::exit_id)
             offset += static_cast<size_type>(entry.record.exit_comment.length);
         return std::string(entry.strings.data() + offset, static_cast<size_type>(text.length));
+    }
+    LentText lend(size_type global, ReportText field) const {
+        const auto& entry = load(global);
+        if (entry.strings_valid()) {
+            const auto text = text_in(entry, field);
+            return end - 1 - global < at_hand ? LentText(text) : LentText::copy_of(text);
+        }
+        const auto& row = entry.record;
+        const auto text = field == ReportText::EntryId ? row.entry_id
+            : field == ReportText::EntryComment ? row.entry_comment
+            : field == ReportText::ExitComment ? row.exit_comment : row.exit_id;
+        validate_string(text);
+        return LentText::copy_of(static_cast<size_type>(text.length),
+                                 [&](char* room) { read_string(text, room); });
     }
     [[gnu::always_inline]]
     static bool packed_equals(const char* lhs, size_type n, std::string_view rhs) {
@@ -1152,8 +1222,9 @@ struct TradeLedger::State {
     [[gnu::always_inline]]
     bool string_equals(size_type global, std::string_view rhs) const {
         check(global);
+        visit(global);
 #if defined(__GNUC__) || defined(__clang__)
-        if (const auto* ahead = cache_entry(global + kPrefetchAhead)) {
+        if (const auto* ahead = cache_entry(global + kSendAhead)) {
             __builtin_prefetch(&ahead->generation, 0, 3);
             __builtin_prefetch(&ahead->record.entry_id.length, 0, 3);
             __builtin_prefetch(ahead->strings.data(), 0, 3);
@@ -1181,9 +1252,12 @@ struct TradeLedger::State {
         return packed_equals(entry.strings.data() + offset,
                              static_cast<size_type>(text.length), rhs);
     }
+    [[noreturn, gnu::cold, gnu::noinline]]
+    static void throw_row_limit() {
+        throw detail::ScratchIoError(EFBIG, "trade ledger offset");
+    }
     static std::uint64_t absolute_record_offset(size_type global) {
-        if (global > kMaxRowIndex)
-            throw detail::ScratchIoError(EFBIG, "trade ledger offset");
+        if (global > kMaxRowIndex) throw_row_limit();
         return static_cast<std::uint64_t>(global) * sizeof(Record);
     }
     std::uint64_t record_offset(size_type global) const {
@@ -1218,7 +1292,7 @@ struct TradeLedger::State {
         const auto slot = static_cast<size_type>(offset % kPayloadTailBytes);
         return {slot, std::min(length, kPayloadTailBytes - slot)};
     }
-    void remember_payload(std::uint64_t offset, const std::string& text) noexcept {
+    void remember_payload(std::uint64_t offset, std::string_view text) noexcept {
         auto& payload_tail = window[0].text;
         const auto retained = std::min(text.size(), kPayloadTailBytes);
         const auto skip = text.size() - retained;
@@ -1226,7 +1300,7 @@ struct TradeLedger::State {
         std::copy_n(text.data() + skip, span.first, payload_tail.data() + span.slot);
         std::copy_n(text.data() + skip + span.first, retained - span.first, payload_tail.data());
     }
-    StringExtent put_string(const std::string& text) {
+    StringExtent put_string(std::string_view text) {
         detail::ScratchFile::check_extent(payload_end, text.size());
         const StringExtent result{payload_end, static_cast<std::uint64_t>(text.size())};
         if (!text.empty()) {
@@ -1292,11 +1366,11 @@ struct TradeLedger::State {
         read_string(text, result.data());
         return result;
     }
-    StringExtent reuse_string(const std::string& text, StringExtent old) {
+    StringExtent reuse_string(std::string_view text, StringExtent old) {
         if (text.size() == old.length && string_equals_chunks(old, text)) return old;
         return put_string(text);
     }
-    bool put_append_strings(Record& record, const Trade& row) {
+    bool put_append_strings(Record& record, const Texts& row) {
         const auto& entry_id = row.entry_id;
         const auto& entry_comment = row.entry_comment;
         const auto& exit_comment = row.exit_comment;
@@ -1365,9 +1439,111 @@ struct TradeLedger::State {
         }
         return true;
     }
-    Record store(size_type global, const Trade& row, double outstanding,
+    void reserve_index(std::uint64_t stop) {
+        index.legacy.reserve_from_cache(stop,
+            [this](auto at, auto* out, auto bytes) { return copy_cached_index(at, out, bytes); });
+    }
+    // The marks move only behind a completed write. After a failure the same
+    // rows are still in the window, and a later call writes them again.
+    void flush() {
+        flush_text();
+        flush_rows();
+    }
+    // Text can wait here longer than its row: a reader looks for it in the
+    // tail before the file.
+    void flush_text() {
+        if (text_stored == payload_end) return;
+        const auto bytes = static_cast<size_type>(payload_end - text_stored);
+        const auto text = tail_span(text_stored, bytes);
+        const auto text_at = text_stored - payload_origin;
+        payload.write(text_at, window[0].text.data() + text.slot, text.first);
+        payload.write(text_at + text.first, window[0].text.data(), bytes - text.first);
+        text_stored = payload_end;
+        if (order_action::TradeWork::active) ++order_action::TradeWork::active->row_text_writes;
+    }
+    // The rows go in one piece: 64 of them are more than a page, so a run that
+    // has its file sends them straight there and keeps its pages for others.
+    void flush_rows() {
+        if (stored == end) return;
+        const auto from = slot(stored);
+        const auto rows = std::min(end - stored, kResidentRows - from);
+        const auto rest = end - stored - rows;
+        reserve_index(record_offset(end));
+        index.write(record_offset(stored), &window[0].rows[from], rows * sizeof(Record));
+        index.write(record_offset(end - rest), window[0].rows.data(), rest * sizeof(Record));
+        stored = end;
+        if (order_action::TradeWork::active) ++order_action::TradeWork::active->row_writes;
+    }
+    // Make room in the window for one more row. Rows wait there until there are
+    // 64 of them, and their text until it fills the tail. False when this row
+    // has to go straight to its files. Nothing can refuse the row after this.
+    bool admits(const Texts& row) {
+        if (rollback_failure) std::rethrow_exception(rollback_failure);
+        // A run writes its pages later anyway. The first row opens its files.
+        if (retiring || !payload.legacy.shared_disk()) return false;
+        const size_type in = row.entry_id.size(), note_in = row.entry_comment.size(),
+                        note_out = row.exit_comment.size(), out = row.exit_id.size();
+        // Sizes that all fit by themselves can be added without wrapping.
+        if ((in | note_in | note_out | out) > kPayloadTailBytes) return false;
+        const size_type bytes = in + note_in + note_out + out;
+        if (bytes > kPayloadTailBytes) return false;
+        // A row and its texts fit behind every place in the lower half of a file's range.
+        const auto at = record_offset(end);
+        if (std::max(at, payload_end) > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max() / 2)) {
+            detail::ScratchFile::check_extent(at, sizeof(Record));
+            detail::ScratchFile::check_extent(payload_end, bytes);
+        }
+        if (bytes > kPayloadTailBytes - static_cast<size_type>(payload_end - text_stored)) flush_text();
+        if (end - stored == kResidentRows) flush_rows();
+        return true;
+    }
+    template<class Word>
+    static void copy_ends(char* to, const char* from, size_type n) noexcept {
+        const auto front = internal::load_word<Word>(from), back = internal::load_word<Word>(from + n - sizeof(Word));
+        std::memcpy(to, &front, sizeof(Word));
+        std::memcpy(to + n - sizeof(Word), &back, sizeof(Word));
+    }
+    // Most names are so short that a call would take longer. The two words may overlap.
+    [[gnu::always_inline]] static void copy_text(char* to, const char* from, size_type n) noexcept {
+        if (n < sizeof(std::uint32_t)) {
+            if (n >= sizeof(std::uint16_t)) copy_ends<std::uint16_t>(to, from, n);
+            else if (n != 0) *to = *from;
+        } else if (n < sizeof(std::uint64_t)) copy_ends<std::uint32_t>(to, from, n);
+        else if (n <= 2 * sizeof(std::uint64_t)) copy_ends<std::uint64_t>(to, from, n);
+        else std::memcpy(to, from, n);
+    }
+    // Put a row's next text into the tail. `at` is the end of all text so far, and `slot` is
+    // its place there. A text that passes the tail's end goes on at its front.
+    [[gnu::always_inline]] StringExtent keep_text(std::string_view text, char* tail, std::uint64_t& at,
+                                                  size_type& slot) noexcept {
+        const StringExtent extent{at, static_cast<std::uint64_t>(text.size())};
+        at += text.size();
+        if (text.size() <= kPayloadTailBytes - slot) {
+            copy_text(tail + slot, text.data(), text.size());
+            slot += text.size();
+        } else {
+            remember_payload(extent.offset, text);
+            slot = static_cast<size_type>(at % kPayloadTailBytes);
+        }
+        return extent;
+    }
+    // Pack an admitted row in the place where it stays. Its texts lie one behind the other.
+    // Every closed trade comes by here, so all of it is written into the one caller.
+    [[gnu::always_inline]] void keep(Record& place, const Numbers& numbers, const Texts& row) noexcept {
+        if (&place != &numbers) static_cast<Numbers&>(place) = numbers;
+        char* const tail = window[0].text.data();
+        auto at = payload_end;
+        auto slot = static_cast<size_type>(at % kPayloadTailBytes);
+        place.entry_id = keep_text(row.entry_id, tail, at, slot);
+        place.entry_comment = keep_text(row.entry_comment, tail, at, slot);
+        place.exit_comment = keep_text(row.exit_comment, tail, at, slot);
+        place.exit_id = keep_text(row.exit_id, tail, at, slot);
+        payload_end = at;
+    }
+    Record store(size_type global, const Numbers& numbers, const Texts& row,
                  const Record* previous = nullptr) {
         if (rollback_failure) std::rethrow_exception(rollback_failure);
+        flush();
         index.open("pineforge-trade-index");
         payload.open("pineforge-trade-payload");
         const auto saved_payload_end = payload_end;
@@ -1379,7 +1555,7 @@ struct TradeLedger::State {
             // Reserve the complete transaction before the first write,
             // including changed text while its old extents remain live.
             auto pending = payload_end;
-            const std::array<const std::string*, 4> values{{
+            const std::array<const std::string_view*, 4> values{{
                 &row.entry_id, &row.entry_comment, &row.exit_comment, &row.exit_id}};
             const std::array<StringExtent, 4> old = previous
                 ? std::array<StringExtent, 4>{{previous->entry_id, previous->entry_comment,
@@ -1394,7 +1570,7 @@ struct TradeLedger::State {
             history.reserve(std::max(saved_index_bytes, offset + sizeof(Record)), pending);
         }
         bool descriptor_attempted = false;
-        Record record = numeric_record(row, outstanding);
+        Record record{numbers, {}, {}, {}, {}};
         try {
             // Replacements retain equal extents, including embedded NULs.
             // Payload growth follows actual string changes, not numeric updates.
@@ -1410,8 +1586,7 @@ struct TradeLedger::State {
             }
             // Skip only a descriptor whose whole representation already matches.
             if (!previous || std::memcmp(previous, &record, sizeof(record)) != 0) {
-                index.legacy.reserve_from_cache(offset + sizeof(record),
-                    [this](auto at, auto* out, auto bytes) { return copy_cached_index(at, out, bytes); });
+                reserve_index(offset + sizeof(record));
                 descriptor_attempted = true;
                 index.write(offset, &record, sizeof(record));
             }
@@ -1443,6 +1618,9 @@ struct TradeLedger::State {
             remember_payload(record.exit_comment.offset, row.exit_comment);
         if (record.exit_id.offset >= saved_payload_end)
             remember_payload(record.exit_id.offset, row.exit_id);
+        if (!previous) stored = global + 1;
+        text_stored = payload_end;
+        if (order_action::TradeWork::active) ++order_action::TradeWork::active->row_writes;
         return record;
     }
     static constexpr std::uint64_t kZeroBlock = 4096;
@@ -1559,14 +1737,14 @@ struct TradeLedger::State {
         release_cache_pages(first, global_end, global_end, end);
         materialized.discard([&](const Copy& copy) { return copy.global < global_end; }, borrowed_charge());
     }
-    static void decode_numeric(const Record& record, Trade& row) {
+    static void decode_numeric(const Numbers& record, Trade& row) {
         row.entry_time = record.entry_time; row.exit_time = record.exit_time;
         row.entry_price = record.entry_price; row.exit_price = record.exit_price;
         row.qty = record.qty; row.pnl = record.pnl; row.pnl_pct = record.pnl_pct;
         row.entry_bar_index = record.entry_bar_index; row.exit_bar_index = record.exit_bar_index;
         row.max_runup = record.max_runup; row.max_drawdown = record.max_drawdown;
-        row.sampled_max_runup = record.sampled_max_runup;
-        row.sampled_max_drawdown = record.sampled_max_drawdown;
+        row.sampled_max_runup_pct = record.sampled_max_runup_pct;
+        row.sampled_max_drawdown_pct = record.sampled_max_drawdown_pct;
         row.entry_commission = record.entry_commission;
         row.exit_commission = record.exit_commission;
         row.cumulative_pnl = record.cumulative_pnl;
@@ -1577,11 +1755,6 @@ struct TradeLedger::State {
         row.is_long = record.close.is_long;
         row.exit_from_bracket = record.close.exit_from_bracket;
         row.open_at_end = record.close.open_at_end;
-    }
-    static Trade decode_numeric(const Record& record) {
-        Trade row{};
-        decode_numeric(record, row);
-        return row;
     }
     detail::TradeSlot decode(const Record& record) const {
         return detail::TradeSlot(std::in_place, [&](Trade& row) {
@@ -1627,9 +1800,35 @@ struct TradeLedger::State {
     }
     void evict() {
         window[0].rows[head] = Record{};
+        leave();
+    }
+    // The oldest row's place is free for the next row.
+    void leave() {
         head = (head + 1) % kResidentRows;
         ++resident_first;
         --count;
+    }
+    // In a full window the oldest row, which lies in its file by now, makes way.
+    void free_place() {
+        if (count != kResidentRows) return;
+        const auto& oldest = window[0].rows[head];
+        before_resident_percent.add(oldest);
+        // The report has yet to read this row. It must not come back from the file for that.
+        if (retiring) remember(resident_first, oldest);
+        leave();
+    }
+    Record& next_place() { return window[0].rows[(head + count) % kResidentRows]; }
+    // Make way for a row that was built elsewhere. False when it went straight to its files:
+    // then it stands in its place already.
+    [[gnu::noinline]] bool let_in(const Numbers& numbers, const Texts& texts) {
+        if (admits(texts)) {
+            free_place();
+            return true;
+        }
+        const auto written = store(end, numbers, texts);
+        free_place();
+        next_place() = written;
+        return false;
     }
 
     // Exact left folds at first, resident_first and end. They are derived
@@ -1644,10 +1843,8 @@ struct TradeLedger::State {
     }
 
     PercentFold fold_percent_rows(PercentFold prefix, size_type from, size_type to) const {
-        for (auto i = from; i < to; ++i) {
-            const auto row = uncached_descriptor(i);
-            prefix.add(row.pnl, row.pnl_pct);
-        }
+        for (auto i = from; i < to; ++i)
+            prefix.add(uncached_descriptor(i));
         return prefix;
     }
 
@@ -1658,35 +1855,64 @@ struct TradeLedger::State {
         return fold_percent_rows(sealed_percent, first, stop);
     }
 
-    // Rows the host booked itself. Their count travels with the rows. The
-    // account belongs to the run that receives them, never to a copy.
-    size_type direct_trades = 0;
+    bool profit_rewritten = false; // since it was booked, in any row; travels with the rows
+    // The account and the machine belong to the run that receives the rows, never to a copy.
     order_machine::Account* account = nullptr;
+    const order_machine::Machine* book = nullptr;
+    bool leads = false; // the account can have fills that no row says yet
+    bool even_at_zero = false; // the report shows no profit for a trade that closed at 0 exactly
+
+    bool losses_hold_open_fees() const noexcept {
+        return account && account->arithmetic() == order_action::Arithmetic::TenDigits;
+    }
 };
+
+inline TradeLedger::State& TradeLedger::Hidden::operator*() const noexcept {
+    return static_cast<State&>(*front_);
+}
+inline TradeLedger::State* TradeLedger::Hidden::operator->() const noexcept { return &**this; }
+TradeLedger::Hidden::Hidden(std::unique_ptr<State> state) noexcept : front_(state.release()) {}
+TradeLedger::Hidden::~Hidden() { delete &**this; }
 
 void BacktestEngine::record_first_fill(double price, double fx) {
     const auto* consumer = execution_consumer_slot_.ptr.get();
     const auto* spec = consumer ? as_native_consumer(*consumer).state_spec() : nullptr;
     trades_.state_->first_fill = {price, syminfo_.pointvalue, fx,
-                                  spec ? spec->quantity_grid.value_or(0.0) : qty_step_};
+        spec ? spec->quantity_grid.value_or(0.0) : qty_step_, mark_step().tick, mark_step().unit};
 }
 
-const metrics::FirstFill* BacktestEngine::first_fill() const {
+const metrics::FirstFill* StrategyTrades::first_fill() const {
     const auto& fill = trades_.state_->first_fill;
     return std::isnan(fill.price) ? nullptr : &fill;
 }
 
-TradeLedger::StagedRecord TradeLedger::stage_numeric(const Trade& row) noexcept {
-    const auto record = State::numeric_record(row);
-    StagedRecord bytes;
-    std::memcpy(bytes.data(), &record, sizeof(record));
-    return bytes;
+TradeLedger::Numbers TradeLedger::numbers_of(const Trade& row, double outstanding) noexcept {
+    Numbers numbers{};
+    numbers.entry_time = row.entry_time; numbers.exit_time = row.exit_time;
+    numbers.entry_price = row.entry_price; numbers.exit_price = row.exit_price;
+    numbers.qty = row.qty; numbers.pnl = row.pnl; numbers.pnl_pct = row.pnl_pct;
+    numbers.entry_bar_index = row.entry_bar_index; numbers.exit_bar_index = row.exit_bar_index;
+    numbers.max_runup = row.max_runup; numbers.max_drawdown = row.max_drawdown;
+    numbers.sampled_max_runup_pct = row.sampled_max_runup_pct;
+    numbers.sampled_max_drawdown_pct = row.sampled_max_drawdown_pct;
+    numbers.entry_commission = row.entry_commission;
+    numbers.exit_commission = row.exit_commission;
+    numbers.cumulative_pnl = row.cumulative_pnl;
+    numbers.outstanding = outstanding;
+    numbers.close.closes_before_entry = row.closes_before_entry;
+    numbers.commission = row.commission; numbers.entry_incarnation = row.entry_incarnation;
+    numbers.close.cause = static_cast<std::uint64_t>(row.close_cause);
+    numbers.close.exit_intent = static_cast<std::uint64_t>(row.exit_intent);
+    numbers.close.is_long = row.is_long;
+    numbers.close.exit_from_bracket = row.exit_from_bracket;
+    numbers.close.open_at_end = row.open_at_end;
+    return numbers;
 }
 
-Trade TradeLedger::read_staged_numeric(const StagedRecord& bytes) {
-    State::Record record;
-    std::memcpy(&record, bytes.data(), sizeof(record));
-    return State::decode_numeric(record);
+Trade TradeLedger::trade_of(const Numbers& numbers) {
+    Trade row{};
+    State::decode_numeric(numbers, row);
+    return row;
 }
 
 TradeLedger::TradeLedger() : state_(std::make_unique<State>()) {}
@@ -1702,11 +1928,14 @@ TradeLedger::TradeLedger(const TradeLedger& other)
     other.state_->check_percent_replacements_finished();
     state_->first_fill = other.state_->first_fill;
     state_->direct_trades = other.state_->direct_trades;
+    state_->profit_rewritten = other.state_->profit_rewritten;
+    state_->even_at_zero = other.state_->even_at_zero;
     // The byte-policy path may exceed the legacy row setter's ceiling.
     // This fresh State copies an already validated physical allowance.
     state_->cache_rows = other.state_->cache_rows;
     state_->cache_max_bytes = other.state_->cache_max_bytes;
     state_->cache_auto = other.state_->cache_auto;
+    state_->cache_grows = other.state_->cache_grows;
     state_->materialized.limit = other.state_->materialized.limit;
     state_->project_text = other.state_->project_text;
     set_scratch_directory(other.state_->directory);
@@ -1730,7 +1959,7 @@ TradeLedger::TradeLedger(const TradeLedger& other)
         // A copy owns the same logical window, without trying to resurrect an
         // intentionally retired prefix. Rebuild only the retained payload.
         state_->retiring = true;
-        state_->first = state_->end = state_->resident_first = other.base();
+        state_->first = state_->end = state_->resident_first = state_->stored = other.base();
         state_->total_percent = state_->before_resident_percent
             = state_->sealed_percent = other.state_->sealed_percent;
         state_->sync_cache_mode();
@@ -1759,12 +1988,14 @@ TradeLedger& TradeLedger::operator=(const TradeLedger& other) {
 TradeLedger::TradeLedger(TradeLedger&& other) : TradeLedger() {
     // Leave an empty, usable owner with the same declared physical policy.
     state_->cache_auto = other.state_->cache_auto;
+    state_->cache_grows = other.state_->cache_grows;
     state_->cache_rows = other.state_->cache_rows;
     state_->cache_max_bytes = other.state_->cache_max_bytes;
     state_->materialized.limit = other.state_->materialized.limit;
     state_->project_text = other.state_->project_text;
     state_.swap(other.state_);
     state_->account = nullptr;
+    state_->book = nullptr;
 }
 
 TradeLedger& TradeLedger::operator=(TradeLedger&& other) {
@@ -1776,8 +2007,9 @@ TradeLedger& TradeLedger::operator=(TradeLedger&& other) {
 }
 
 void TradeLedger::clear() {
-    auto next = std::make_unique<State>();
+    Hidden next(std::make_unique<State>());
     next->cache_auto = state_->cache_auto;
+    next->cache_grows = state_->cache_grows;
     next->cache_rows = state_->cache_rows;
     next->cache_max_bytes = state_->cache_max_bytes;
     next->materialized.limit = state_->materialized.limit;
@@ -1829,8 +2061,6 @@ void TradeLedger::set_history_retirement(bool enabled) {
     state_->retiring = enabled && !state_->history.bound();
 }
 
-void TradeLedger::check_history_read(size_type global) const { state_->check(global); }
-
 std::array<std::uint64_t, 2> TradeLedger::scratch_storage_bytes() const {
     if (state_->history.bound()) {
         struct stat info{};
@@ -1878,7 +2108,7 @@ void TradeLedger::set_cache_capacity(CacheCapacity capacity) {
     state_->reset_cache();
     state_->cache_max_bytes = capacity.capacity_bytes;
     state_->cache_rows = cache_rows_for_capacity(capacity);
-    state_->cache_auto = false;
+    state_->cache_auto = state_->cache_grows = false;
 }
 
 TradeLedger::size_type TradeLedger::cache_rows_for_capacity(CacheCapacity capacity) noexcept {
@@ -1893,8 +2123,9 @@ TradeLedger::size_type TradeLedger::cache_rows_for_capacity(CacheCapacity capaci
     return complete_pages * kCachePageSlots + partial_rows;
 }
 
-void TradeLedger::set_cache_auto() {
-    set_ledger_cache_max_bytes(kDefaultLedgerCacheMaxBytes);
+void TradeLedger::set_cache_auto(size_type most) {
+    set_ledger_cache_max_bytes(most);
+    state_->cache_grows = state_->most_pages() >= State::kFewPages + state_->old_pages.size();
 }
 
 void TradeLedger::set_ledger_cache_max_bytes(size_type bytes) {
@@ -1906,6 +2137,7 @@ void TradeLedger::set_ledger_cache_max_bytes(size_type bytes) {
     state_->cache_max_bytes = bytes;
     state_->cache_rows = cache_rows_for_capacity(CacheCapacity{bytes});
     state_->cache_auto = true;
+    state_->cache_grows = false;
 }
 
 TradeLedger::size_type TradeLedger::ledger_cache_max_bytes() const {
@@ -1929,7 +2161,7 @@ void TradeLedger::set_cache_rows(size_type rows) {
     state_->reset_cache();
     state_->cache_max_bytes = cache_capacity_bytes(rows);
     state_->cache_rows = rows;
-    state_->cache_auto = false;
+    state_->cache_auto = state_->cache_grows = false;
 }
 TradeLedger::size_type TradeLedger::cache_rows() const { return state_->cache_rows; }
 TradeLedger::size_type TradeLedger::resident_cache_bytes(size_type rows) {
@@ -1945,6 +2177,9 @@ bool TradeLedger::cache_allocation_failed() const noexcept {
 }
 TradeLedger::CacheStats TradeLedger::read_cache_stats() const noexcept {
     auto stats = state_->cache_stats;
+    // A row at hand is a hit at the first look.
+    State::add_counter(stats.lookup_probe_count, state_->at_hand_reads);
+    State::add_counter(stats.hot_hit_count, state_->at_hand_reads);
     stats.bypass_reason = state_->cache_allocation_failed
         ? CacheBypassReason::allocation_failed : CacheBypassReason::none;
     stats.failed_population = state_->cache_failed_population;
@@ -1954,7 +2189,6 @@ TradeLedger::CacheStats TradeLedger::read_cache_stats() const noexcept {
 
 void TradeLedger::reserve(size_type) {}
 
-TradeLedger::size_type TradeLedger::size() const { return state_->end; }
 TradeLedger::size_type TradeLedger::base() const { return state_->first; }
 TradeLedger::size_type TradeLedger::resident_size() const {
     const auto& cache = state_->materialized;
@@ -1962,7 +2196,6 @@ TradeLedger::size_type TradeLedger::resident_size() const {
         + (state_->published ? state_->published->pinned.size() : 0);
 }
 TradeLedger::size_type TradeLedger::resident_base() const { return state_->resident_first; }
-bool TradeLedger::empty() const { return size() == 0; }
 
 Trade TradeLedger::read(size_type global) const {
     // The temporary slot releases its charge as ownership passes to the caller.
@@ -1973,11 +2206,6 @@ Trade TradeLedger::operator[](size_type global) const { return at(global); }
 Trade TradeLedger::at(size_type global) const {
     state_->check(global);
     return read(global);
-}
-Trade TradeLedger::read_once(size_type global) const {
-    if (!state_->retiring) return at(global);
-    state_->check(global);
-    return state_->decode(state_->descriptor(global)).row;
 }
 
 Trade TradeLedger::back() const {
@@ -1990,14 +2218,20 @@ Trade TradeLedger::back() const {
 
 Trade TradeLedger::numeric_at(size_type global) const {
     state_->check(global);
-    return State::decode_numeric(state_->descriptor(global));
+    return trade_of(state_->descriptor(global));
 }
 
-TradeLedger::SealFields TradeLedger::seal_fields(size_type global) const {
+std::int64_t TradeLedger::seal_time(size_type global) const {
     state_->check(global);
-    // Keep the numeric lookup and copy both fields before the next probe.
-    const auto row = state_->descriptor(global);
-    return {row.exit_time, row.entry_incarnation};
+    return state_->descriptor(global).exit_time;
+}
+
+Trade TradeLedger::report_row(size_type global) const {
+    if (!state_->retiring && !state_->grows()) return shown(at(global));
+    state_->check(global);
+    const auto* entry = state_->cached(global);
+    if (entry && entry->strings_valid()) return shown(State::decode_cached(*entry).row);
+    return shown(state_->decode(entry ? entry->record : state_->uncached_descriptor(global)).row);
 }
 
 std::string TradeLedger::entry_id_at(size_type global) const {
@@ -2012,6 +2246,7 @@ std::string TradeLedger::exit_comment_at(size_type global) const {
 std::string TradeLedger::exit_id_at(size_type global) const {
     return state_->string_field<&State::Record::exit_id>(global);
 }
+LentText TradeLedger::lend(size_type global, ReportText field) const { return state_->lend(global, field); }
 bool TradeLedger::entry_id_equals(size_type global, std::string_view rhs) const {
     return state_->string_equals<&State::Record::entry_id>(global, rhs);
 }
@@ -2037,30 +2272,6 @@ bool TradeLedger::exit_id_matches(int index, std::string_view rhs) const {
         return rhs.empty();
     }
     return state_->string_equals<&State::Record::exit_id>(static_cast<size_type>(index), rhs);
-}
-std::optional<bool> TradeLedger::exit_id_suffix_matches(
-        int index, std::string_view prefix, std::string_view rhs) const {
-    if (index < 0 || static_cast<size_type>(index) >= state_->end) return std::nullopt;
-    const auto global = static_cast<size_type>(index);
-    state_->check(global);
-    auto* entry = state_->cached(global);
-    const auto text = entry ? entry->record.exit_id : state_->uncached_descriptor(global).exit_id;
-    if (text.length <= prefix.size()) return std::nullopt;
-
-    if (entry && state_->ensure_strings(*entry)) {
-        const auto offset = static_cast<size_type>(entry->record.entry_id.length
-            + entry->record.entry_comment.length + entry->record.exit_comment.length);
-        const std::string_view raw(entry->strings.data() + offset,
-                                   static_cast<size_type>(text.length));
-        if (raw.compare(0, prefix.size(), prefix) != 0) return std::nullopt;
-        return raw.substr(prefix.size()) == rhs;
-    }
-
-    state_->validate_string(text);
-    if (!state_->string_equals_chunks({text.offset, prefix.size()}, prefix))
-        return std::nullopt;
-    return state_->string_equals_chunks(
-        {text.offset + prefix.size(), text.length - prefix.size()}, rhs);
 }
 bool TradeLedger::entry_comment_matches(int index, std::string_view rhs) const {
     if (index < 0 || static_cast<size_type>(index) >= state_->end) {
@@ -2118,6 +2329,17 @@ double TradeLedger::max_drawdown_at(size_type global) const {
 bool TradeLedger::is_long_at(size_type global) const {
     return state_->numeric_field<&State::Record::close>(global).is_long;
 }
+const TradeLedger::Numbers* TradeLedger::numbers(int index) const {
+    // Below zero it lies far behind the last row.
+    const auto global = static_cast<size_type>(index);
+    if (global < state_->end) {
+        const auto& row = state_->entry_at(global).record;
+        send_for_next(&row);
+        return &row;
+    }
+    state_->check_not_released();
+    return nullptr;
+}
 
 void TradeLedger::replace(size_type global, const Trade& row) {
     replace_deferred(global, row);
@@ -2127,13 +2349,15 @@ void TradeLedger::replace(size_type global, const Trade& row) {
 void TradeLedger::replace_deferred(size_type global, const Trade& row) {
     state_->check(global, true);
     const auto previous = state_->descriptor(global);
-    const auto record = state_->store(global, row, previous.outstanding, &previous);
+    const auto texts = State::texts_of(row);
+    const auto record = state_->store(global, numbers_of(row, previous.outstanding), texts, &previous);
     if (order_action::TradeWork::active) ++order_action::TradeWork::active->replacements;
     // Even a change between profits of the same sign affects the list sum.
     // Metadata edits do not change either fold.
-    if (std::memcmp(&previous.pnl_pct, &record.pnl_pct, sizeof(double)) != 0
-        || std::memcmp(&previous.pnl, &record.pnl, sizeof(double)) != 0)
+    const bool other_profit = std::memcmp(&previous.pnl, &record.pnl, sizeof(double)) != 0;
+    if (other_profit || std::memcmp(&previous.pnl_pct, &record.pnl_pct, sizeof(double)) != 0)
         state_->first_percent_replacement = std::min(state_->first_percent_replacement, global);
+    state_->profit_rewritten |= other_profit;
     state_->invalidate(global);
     if (state_->retiring) {
         const State::StringExtent old_texts[]{previous.entry_id, previous.entry_comment,
@@ -2146,7 +2370,11 @@ void TradeLedger::replace_deferred(size_type global, const Trade& row) {
                 state_->erase_payload(old_texts[i]);
     }
     if (global >= state_->resident_first) state_->window[0].rows[state_->slot(global)] = record;
-    if (state_->cache) state_->remember(global, record, &row);
+    // A row that nobody reads needs no page for that.
+    if (state_->cache && (!state_->grows() || state_->page_here(global / kCachePageSlots)))
+        state_->remember(global, record, &texts);
+    // Where the cache has no room for the new row, only the ones behind it are still at hand.
+    if (!state_->in_place(global)) state_->at_hand = std::min(state_->at_hand, state_->end - 1 - global);
     state_->materialized.replace(global, row, state_->borrowed_charge());
 }
 
@@ -2168,9 +2396,10 @@ void TradeLedger::rebuild_close_totals(size_type first_row) {
     // The displayed balance already deducts fees. Resume the signed profit
     // fold, including any sealed prefix, then charge each close's own fees.
     auto prefix = state_->percent_through(first_row);
+    const bool in_losses = state_->losses_hold_open_fees();
     for (auto i = first_row; i < size(); ++i) {
         const double outstanding = state_->numeric_field<&State::Record::outstanding>(i);
-        modify(i, [&](Trade& row) { internal::set_close_total(row, prefix, outstanding); });
+        modify(i, [&](Trade& row) { internal::set_close_total(row, prefix, outstanding, in_losses); });
     }
 }
 
@@ -2192,28 +2421,41 @@ void TradeLedger::modify(size_type global, const std::function<void(Trade&)>& ed
 void TradeLedger::push_back(const Trade& trade) { push_back(trade, 0.0); }
 
 void TradeLedger::push_back(const Trade& trade, double outstanding) {
+    append(numbers_of(trade, outstanding), State::texts_of(trade));
+}
+
+TradeLedger::Numbers* TradeLedger::room(const Texts& texts) {
+    auto& state = *state_;
+    // append() says what is wrong with a ledger that can't take a row.
+    if (state.released || state.first_percent_replacement < state.end || !state.admits(texts)) return nullptr;
+    state.free_place();
+    return &state.next_place();
+}
+
+void TradeLedger::append(const Numbers& numbers, const Texts& texts) {
     state_->check_not_released();
     state_->check_percent_replacements_finished();
     if (size() == std::numeric_limits<size_type>::max())
         throw std::length_error("trade ledger: logical end exhausted");
+    auto& state = *state_;
     // Copies and write-only runs keep a cold cache unallocated. Optional
     // cache fills follow backing publication and cannot refuse the append.
-    const auto record = state_->store(size(), trade, outstanding);
-    if (state_->count == kResidentRows) {
-        const auto& oldest = state_->window[0].rows[state_->head];
-        state_->before_resident_percent.add(oldest.pnl, oldest.pnl_pct);
-        // The report has yet to read this row. It must not come back from the file for that.
-        if (state_->retiring) state_->remember(state_->resident_first, oldest);
-        state_->evict();
-    }
-    state_->window[0].rows[(state_->head + state_->count) % kResidentRows] = record;
-    ++state_->count;
-    ++state_->end;
-    state_->total_percent.add(record.pnl, record.pnl_pct);
-    state_->sync_cache_mode();
+    // A row that was built in its room is let in already.
+    const bool waits = (state.count != kResidentRows && &numbers == &state.next_place())
+        || state.let_in(numbers, texts);
+    auto& record = state.next_place();
+    if (waits) state.keep(record, numbers, texts);
+    ++state.count;
+    ++state.end;
+    state.total_percent.add(record);
+    state.sync_cache_mode();
     // The window holds the new row. Where rows are given up, the next of them would take
     // a second copy along, with its whole page.
-    if (state_->cache && !state_->retiring) state_->remember(state_->end - 1, record, &trade);
+    if (state.cache && !state.retiring) {
+        if (state.cache_grows && (state.end - 1) % kCachePageSlots == 0) state.begin_page();
+        state.remember(state.end - 1, record, &texts);
+        state.at_hand = state.in_place(state.end - 1) ? state.at_hand + 1 : 0;
+    }
 }
 
 void TradeLedger::push_back(Trade&& trade) { push_back(static_cast<const Trade&>(trade)); }
@@ -2227,13 +2469,17 @@ void TradeLedger::resize(size_type global_end) {
                                        "trade ledger: rewind below resident window");
     state_->invalidate_cache();
     if (global_end < size()) {
+        state_->flush();
         const auto percent = state_->percent_through(global_end);
-        if (state_->retiring)
+        // Which pages are kept goes by the last one. No row in them is good any more.
+        const bool other_last_page = global_end == 0
+            || (global_end - 1) / kCachePageSlots != state_->last_page();
+        if (state_->retiring || (state_->cache_grows && other_last_page))
             state_->release_cache_pages(global_end, size(), state_->first, global_end);
         // Re-cuts may rewind far below the descriptor window. All row bytes
         // are already external; discard the bounded descriptor cache.
         while (state_->count != 0) state_->evict();
-        state_->end = state_->resident_first = global_end;
+        state_->end = state_->resident_first = state_->stored = global_end;
         state_->total_percent = state_->before_resident_percent = percent;
         state_->sync_cache_mode();
         state_->materialized.discard([&](const State::Copy& copy) { return copy.global >= global_end; },
@@ -2267,6 +2513,17 @@ bool TradeLedger::previous(size_type& cursor, Trade& value) const {
     value = read(cursor - 1);
     --cursor;
     return true;
+}
+
+Trade TradeLedger::shown(Trade row) const {
+    if (state_->even_at_zero && row.exit_price == 0.0) row.pnl = row.pnl_pct = 0.0;
+    return row;
+}
+
+Trade TradeLedger::shown_at(size_type global) const { return shown(numeric_at(global)); }
+
+bool TradeLedger::hides_a_profit() const noexcept {
+    return state_->even_at_zero && state_->total_percent.zero_closes != 0;
 }
 
 const Trade& TradeLedger::materialize(size_type global) const {
@@ -2326,6 +2583,8 @@ const char* TradeLedger::report_text(const BacktestEngine& engine, int index, Re
     }
     Trade row;
     if (i < ledger.size()) {
+        // Who asks for one text of a row asks for its others next. The row alone keeps no page.
+        if (state.grows()) (void)state.load(i);
         row = (engine.*Access::present())(i);
     } else {
         row = engine.get_report_trade(index);
@@ -2354,6 +2613,7 @@ void TradeLedger::seal(size_type global_end) {
         throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
                                        "trade ledger: seal outside resident window");
     if (global_end == state_->first) return;
+    state_->flush();
     const auto percent = state_->percent_through(global_end);
     // The consumer has already emitted T and folded all logical identities.
     // Only an explicitly admitted sink run drops its physical history.
@@ -2370,7 +2630,7 @@ void TradeLedger::seal(size_type global_end) {
 // Both the live accessor and retained pages expose this native report value.
 // A terminal mark describes an open lot. For a settled row the closer's
 // stored cause takes precedence over the order family.
-int BacktestEngine::classify_report_close_cause(const Trade& value) {
+int StrategyTrades::classify_report_close_cause(const Trade& value) {
     const auto cause = value.open_at_end ? execution::CloseCause::RangeEnd
         : value.close_cause != execution::CloseCause::Unspecified ? value.close_cause
         : value.exit_from_bracket ? execution::CloseCause::Bracket
@@ -2428,7 +2688,7 @@ public:
     Row at(Index index) const override {
         ledger_.check_not_released();
         if (index >= size()) throw std::out_of_range("trade source index");
-        const Trade value = ledger_.numeric_at(static_cast<size_type>(index));
+        const Trade value = ledger_.shown_at(static_cast<size_type>(index));
         Row row{};
         auto& out = row.value;
         out.entry_time = value.entry_time; out.exit_time = value.exit_time;
@@ -2441,7 +2701,7 @@ public:
         out.open_at_end = value.open_at_end ? 1 : 0;
         out.entry_commission = value.entry_commission;
         row.entry_incarnation = value.entry_incarnation;
-        row.close_cause = BacktestEngine::classify_report_close_cause(value);
+        row.close_cause = StrategyTrades::classify_report_close_cause(value);
         row.exit_from_bracket = value.exit_from_bracket ? 1u : 0u;
         return row;
     }
@@ -2484,17 +2744,94 @@ std::unique_ptr<report::TradeSourceV1> TradeLedger::retained_trade_source() cons
     return std::make_unique<Source>(*this);
 }
 
-void BacktestEngine::bind_trade_account(order_machine::Account& account) noexcept {
+void StrategyTrades::bind_trade_account(order_machine::Account& account,
+                                        const order_machine::Machine& book, bool leads,
+                                        bool even_at_zero) noexcept {
     trades_.state_->account = &account;
+    trades_.state_->book = &book;
+    trades_.state_->leads = leads;
+    trades_.state_->even_at_zero = even_at_zero;
 }
 
-void BacktestEngine::unbind_trade_account(order_machine::Account& account) noexcept {
-    auto& active = trades_.state_->account;
-    if (active == &account) active = nullptr;
+void StrategyTrades::unbind_trade_account(order_machine::Account& account) noexcept {
+    auto& run = *trades_.state_;
+    if (run.account != &account) return;
+    run.account = nullptr;
+    run.book = nullptr;
 }
 
-std::size_t BacktestEngine::direct_trade_count() const noexcept {
-    return std::min(trades_.state_->direct_trades, trades_.size());
+const order_machine::Machine* StrategyTrades::trade_book() const noexcept {
+    return trades_.state_->book;
+}
+
+const order_machine::Account* StrategyTrades::trade_account() const noexcept {
+    return trades_.state_->account;
+}
+
+order_action::Arithmetic StrategyTrades::arithmetic() const noexcept {
+    const auto* account = trades_.state_->account;
+    return account ? account->arithmetic() : order_action::Arithmetic::TenDigits;
+}
+
+bool StrategyTrades::losses_hold_open_fees() const noexcept {
+    return trades_.state_->losses_hold_open_fees();
+}
+
+bool StrategyTrades::account_leads() const noexcept {
+    return trades_.state_->leads;
+}
+
+detail::MarkStep BacktestEngine::mark_step() const {
+    const auto& run = *trades_.state_;
+    if (run.account && !run.account->marks_on_tick()) return {};
+    return {syminfo_.mintick, run.book ? run.book->price_steps().unit : 0};
+}
+
+auto BacktestEngine::closing_mark(bool fee_when_paid, double rate) const -> ClosingMark {
+    const auto step = mark_step();
+    ClosingMark mark;
+    mark.average = position_entry_price_;
+    mark.signed_units = position_side_ == PositionSide::SHORT ? -position_qty_ : position_qty_;
+    mark.point_value = syminfo_.pointvalue;
+    mark.rate = rate;
+    mark.tick = step.tick;
+    mark.unit = step.unit;
+    // The parts of reported_equity(). Losses that hold these fees have them in the base.
+    mark.base = fee_when_paid ? closed_equity() : current_equity();
+    mark.fees = fee_when_paid && !losses_hold_open_fees() ? open_entry_fee_total_ : 0.0;
+    mark.held = position_side_ != PositionSide::FLAT;
+    return mark;
+}
+
+// Every bar in which the program does something asks this once. So all of it stands here in
+// one piece, with no call on the usual way.
+[[gnu::flatten]] auto BacktestEngine::closing_value() const -> ClosingValue {
+    const auto& driver = NativeExecutionConsumer::bound(*this);
+    // A flat book has no use for the rate.
+    const double rate = position_side_ == PositionSide::FLAT ? 1.0 : active_account_currency_fx();
+    return closing_mark(driver.report_entry_fee_when_paid(), rate)
+        .at(driver.calculation_price(current_bar_.close));
+}
+
+// A script may ask for every lot on every bar. So this stands here in one piece, too.
+[[gnu::flatten]] auto BacktestEngine::marked_lot(const PyramidEntry& lot) const -> MarkedLot {
+    const auto step = mark_step();
+    // A fill reply publishes its own point while the chart retains its close.
+    const double mark = step.mark(NativeExecutionConsumer::Unmoved(*this).calculation_price(current_bar_.close));
+    // Where a tick is not several price units, a mark up to 2^50 ticks is written already.
+    const bool stands = !(step.unit > 0.0 && step.unit < step.tick) && std::abs(mark) < 0x1p50 * step.tick;
+    assert(!stands || step.written(mark) == mark);
+    const double units = position_side_ == PositionSide::LONG ? lot.qty : -lot.qty;
+    const double gross = order_machine::position_profit(
+        step.written(lot.price), stands ? mark : step.written(mark), units, syminfo_.pointvalue,
+        active_account_currency_fx());
+    return {mark, gross - open_entry_commission(lot)};
+}
+
+double BacktestEngine::accounting_price(double price) const { return mark_step().written(price); }
+
+bool StrategyTrades::closed_profit_rewritten() const noexcept {
+    return trades_.state_->profit_rewritten;
 }
 
 void BacktestEngine::record_close_trade(Trade trade) {
@@ -2502,9 +2839,14 @@ void BacktestEngine::record_close_trade(Trade trade) {
     // The running total bears the entry fees of the lots still open.
     const double outstanding = open_entry_fee_total_;
     auto prefix = trade_list_fold();
-    internal::set_close_total(trade, prefix, outstanding);
+    internal::set_close_total(trade, prefix, outstanding, losses_hold_open_fees());
+    const bool by_script = trade.exit_from_bracket
+        || trade.exit_intent != Trade::ExitIntent::Unspecified;
     // No order of the run closed this row, so its stream action names none.
-    append_closed_trade(std::move(trade), result, outstanding, {});
+    append_closed_trade(TradeLedger::numbers_of(trade, outstanding),
+                        {trade.entry_id, trade.entry_comment,
+                         internal::closed_row_comment(by_script, trade.exit_comment, trade.exit_id),
+                         trade.exit_id}, result, {});
     auto& ledger = *trades_.state_;
     if (ledger.account) ledger.account->book_result(result);
     ++ledger.direct_trades;
@@ -2513,3 +2855,6 @@ void BacktestEngine::record_close_trade(Trade trade) {
 } // inline namespace engine_script_run_v23
 
 }  // namespace pineforge
+
+// How the closed trades of a run are saved: the ledger's state is known here only.
+#include "save_trades.hpp"

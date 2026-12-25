@@ -18,27 +18,15 @@ using pineforge::QuantityIntent;
 #define CHECK(test) \
     do { if (!(test)) throw std::runtime_error(std::to_string(__LINE__) + ": " #test); } while (false)
 
-struct ScriptMoney final : Money {
-    Account account;
-
-    ScriptMoney(const Market& prices, const Terms& terms) : account(prices, terms) {}
-    std::string margin_call_id(Ticket number) const override {
-        return "Margin call " + std::to_string(number);
-    }
-    Allowed asked(const Asked& call) override { return account.asked(call); }
-    Due booked(const Booked& lot, Steps waiting) override { return account.booked(lot, waiting); }
-    Due look(double price, Steps waiting) override { return account.look(price, waiting); }
-};
-
 // The rule is recorded on TradingView; the prices here are our own.
 struct Desk {
     Market market;
-    ScriptMoney account;
+    Account account;
     Machine machine;
 
     explicit Desk(bool fifo, double slip = 0)
         : market{1, 1, slip}, account(market, {1024, 1, 0.5, 0.5, Terms::Percent, 0, fifo}),
-          machine(market, order_words::lot_rank, &account) {
+          machine(market, &account) {
         machine.jump(128);
         machine.start();
         machine.order({"held", "held"}, Side::Sell, 16, {Price::Limit, 128});
@@ -97,7 +85,7 @@ struct ClosingDesk : Desk, Host {
         CHECK(fills.empty() && machine.held() == -16);
         CHECK(machine.orders().size() == 1 && machine.orders().front().margin);
         waiting = machine.orders().front().place;
-        const Call now{"close", "close", 0, 0, pine::orders::close_start(true, closing)};
+        const Call now{"close", "close", 0, 0, From::ThisPoint};
         machine.close(now, {}, QuantityIntent::all(), !oldest_first);
     }
 };
@@ -161,8 +149,8 @@ void call_names() {
 // call's own size, or all it has, and the lots go by name.
 void split_call_names() {
     Market market{1, 1};
-    ScriptMoney account(market, {816, 1, 0.5, 0.5, Terms::Percent, 0, false});
-    Machine m(market, order_words::lot_rank, &account);
+    Account account(market, {816, 1, 0.5, 0.5, Terms::Percent, 0, false});
+    Machine m(market, &account);
     m.jump(96);
     m.start();
     m.entry({"A", "A"}, Side::Sell, 2, 3);

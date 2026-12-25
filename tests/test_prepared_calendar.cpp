@@ -1,15 +1,15 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 #include "../src/source/pine_host_reads.hpp"
 #include "../src/timezone.hpp"
-#include "kept_pages.hpp"
 
-#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace pineforge::source {
@@ -45,8 +45,7 @@ template<class T>
 struct DayLookup<T, std::void_t<typename T::DayCursor>> {
     typename T::DayCursor day;
     std::int64_t get(std::int64_t ms, const std::string& session, const std::string& zone) {
-        // The daily limits ask like this, with the bar's own date.
-        return T::session_day_key(ms, session, zone, &day, true);
+        return T::session_day_key(ms, session, zone, &day);
     }
 };
 
@@ -96,7 +95,6 @@ void count_callers(bool source_host) {
     if (source_host) host.first_id = 1;
     const auto before = detail::request_caller_insertions_for_test;
     const auto lookups = detail::request_caller_lookups_for_test;
-    const auto attempts = detail::static_caller_appends_for_test;
     host.run(prices.data(), bars, "1", "1");
     if (!host.last_error().empty() || host.seen != bars ||
         host.sent[0] != bars / 20 || host.sent[1] != bars / 40) {
@@ -107,15 +105,12 @@ void count_callers(bool source_host) {
     }
     const auto rows = detail::request_caller_insertions_for_test - before;
     const auto searches = detail::request_caller_lookups_for_test - lookups;
-    const auto appends = detail::static_caller_appends_for_test - attempts;
-    // A delivery takes an id and so ends a stretch of chart bars. Without
-    // one, all the bars are a single stretch.
-    const std::uint64_t deliveries = source_host ? bars / 20 + bars / 40 : 0;
-    const std::uint64_t stretches = source_host ? bars / 20 : 1;
+    // One row for the input, and one for each request whose deliveries take a number.
+    const std::uint64_t places = source_host ? 3 : 1;
     const std::uint64_t allowed_searches = source_host ? 4 : 0;
     std::cout << (source_host ? "source host" : "kernel") << " bars=" << bars << " inserts=" << rows
-              << " searches=" << searches << " append attempts=" << appends << std::endl;
-    if (appends != deliveries || !rows || rows > stretches + deliveries || searches > allowed_searches)
+              << " searches=" << searches << std::endl;
+    if (rows != places || searches > allowed_searches)
         throw std::runtime_error("caller work grew between period ends");
 }
 
@@ -217,7 +212,7 @@ void calendars() {
         auto direct = c.feed;
         for (const auto& bar : tape) {
             const auto t = bar.timestamp;
-            c.answers.push_back({c.push(direct, bar), Cap::session_day_key(t, c.hours, c.zone, nullptr, true),
+            c.answers.push_back({c.push(direct, bar), Cap::session_day_key(t, c.hours, c.zone),
                                  direct.bucket_open_ms(t), direct.bar_label_ms(t)});
         }
     }
@@ -269,65 +264,43 @@ void continue_live() {
 
 struct ReportSinkEquityTestAccess {
     using Key = PineStrategyHost::RequestCallerKey;
-    using Dictionary = std::map<Key, std::uint64_t>;
 
-    static void fold(BrokerStateHashSink& sink, const Key& key, std::uint64_t caller) {
-        sink.i(key.kind);
-        sink.i(key.first);
-        sink.i(key.second);
-        sink.i(key.third);
-        sink.u(key.occurrence);
-        sink.s(key.text);
-        sink.u(caller);
-    }
-
-    static void compare_ids(Host& host, Host& ordinary, const Dictionary& expected) {
-        const auto& ids = host.request_caller_ids_;
-        if (ids.size() != expected.size() || host.request_next_caller_ != expected.size() + 1) {
-            std::cerr << "NOT COMPARED keys=" << ids.size() << '/' << expected.size()
-                      << " next=" << host.request_next_caller_ << '/' << expected.size() + 1 << '\n';
-            throw std::runtime_error("caller population");
-        }
-        BrokerStateHashSink ordered, observed;
-        ordered.u(expected.size());
-        observed.u(ids.size());
-        for (const auto& entry : expected) {
-            if (ids.find(entry.first) != entry.second) throw std::runtime_error("lost key");
-            fold(ordered, entry.first, entry.second);
-        }
-        auto it = expected.begin();
-        ids.for_each([&](Key key, std::int64_t second, std::uint64_t id) {
-            key.second = second;
-            if (it == expected.end() || key < it->first || it->first < key || id != it->second)
-                throw std::runtime_error("caller order");
-            fold(observed, key, id);
-            ++it;
-        });
-        if (it != expected.end() || observed.h != ordered.h)
-            throw std::runtime_error("ordered caller hash");
-        BrokerStateHashSink a, b;
-        host.hash_host_extension(a);
-        ordinary.hash_host_extension(b);
-        if (a.h != b.h) throw std::runtime_error("chart history hash");
-    }
-
+    // Every new key takes the next number. The table keeps the newest key of each place, and
+    // when that one is asked for again it gives the same number.
     static void callers() {
-        Host host, ordinary;
-        CacheDefaults::NativeWindows windows;
-        windows.caller_window_runs = 17;
-        for (auto* owner : {&host, &ordinary}) {
-            CacheDefaults{}.apply_native(*owner, windows);
-            owner->pine_security_states_.try_emplace(0);
-            owner->reset_request_delivery_state();
-        }
-        Dictionary expected;
-        const auto id = [&](Key key) {
-            return expected.try_emplace(key, expected.size() + 1).first->second;
+        Host host;
+        host.pine_security_states_.try_emplace(0);
+        host.reset_request_delivery_state();
+        std::map<std::pair<int, std::int64_t>, std::pair<Key, std::uint64_t>> expected;
+        std::set<std::uint64_t> hashes;
+        std::uint64_t next = 1;
+        const auto id = [&](const Key& key) {
+            auto& newest = expected[{key.kind, key.first}];
+            if (newest.second == 0 || !(newest.first == key)) newest = {key, next++};
+            return newest.second;
         };
-        const auto add = [&](Key key) {
-            const auto next = id(key);
-            if (host.request_caller_id(key) != next || ordinary.request_caller_id(key) != next)
+        const auto add = [&](const Key& key) {
+            const auto number = id(key);
+            if (host.request_caller_id(key) != number || host.request_caller_id(key) != number)
                 throw std::runtime_error("site identity");
+        };
+        const auto compare_ids = [&] {
+            const auto& ids = host.request_caller_ids_;
+            if (ids.rows().size() != expected.size() || host.request_next_caller_ != next) {
+                std::cerr << "NOT COMPARED rows=" << ids.rows().size() << '/' << expected.size()
+                          << " next=" << host.request_next_caller_ << '/' << next << '\n';
+                throw std::runtime_error("caller population");
+            }
+            auto row = ids.rows().begin();
+            for (const auto& entry : expected) {
+                const auto& [key, number] = entry.second;
+                if (!(row->key == key) || row->caller != number) throw std::runtime_error("caller order");
+                if (ids.find(key) != number) throw std::runtime_error("lost key");
+                ++row;
+            }
+            BrokerStateHashSink sink;
+            host.hash_host_extension(sink);
+            if (!hashes.insert(sink.h).second) throw std::runtime_error("state hash without the callers");
         };
         for (int i = 0; i < 400; ++i) {
             const auto t = start + (i + 7 * (i / 83)) * minute;
@@ -337,20 +310,15 @@ struct ReportSinkEquityTestAccess {
             decision.script_interval.open_ms = decision.input_interval.open_ms = t;
             decision.script_interval.last_traded_close_ms = t + minute;
             const bool tick = i >= 217;
-            const Key chart{2, t, i, tick ? i : t};
-            const Key input{1, i, t, tick ? i : t};
-            const auto chart_id = id(chart), input_id = id(input);
-            // Build the other history one key at a time in encounter order.
-            ordinary.record_chart_caller(chart, tick ? i : -1, i, t + minute);
-            if (ordinary.request_caller_id(input) != input_id) throw std::runtime_error("input id");
+            const auto chart_id = next++;
+            const auto input_id = id({1, 0, i, t, static_cast<std::uint64_t>(tick ? i : t)});
             NativeInputContext bar{};
             bar.input_index = i;
             bar.input_interval = decision.input_interval;
             bar.script_interval = decision.script_interval;
             for (int revision = 0; revision < 2; ++revision) {
                 const auto actual = tick ? host.request_input_caller(decision) : host.request_input_caller(bar);
-                if (actual != input_id || host.request_body_caller(decision) != chart_id ||
-                    ordinary.request_body_caller(decision) != chart_id)
+                if (actual != input_id || host.request_body_caller(decision) != chart_id)
                     throw std::runtime_error("repeated chart or input id");
             }
             if (i % 5 == 4) add({5, 2, i / 5, 0});
@@ -358,160 +326,11 @@ struct ReportSinkEquityTestAccess {
             // Three slots inside each chart and a separate phase at the same slot.
             for (int child = 0; child < 3; ++child) add({5, 1, 3 * i + child, 0});
             if (i % 19 == 0) add({5, 1, 3 * i + 1, 1});
-            if (i == 0 || i == 163 || i == 217) compare_ids(host, ordinary, expected);
+            if (i == 0 || i == 163 || i == 217) compare_ids();
         }
-        compare_ids(host, ordinary, expected);
-        add({1, 5, start + 5 * minute - 1, start + 5 * minute});
-        add({2, start + 7 * minute, 7, -1});
-        add({5, 0, 3, 0, 1, "later"});
-        NativeDecisionContext earlier{};
-        earlier.script_interval.open_ms = start + 7 * minute;
-        earlier.script_interval.last_traded_close_ms = start + 9 * minute;
-        earlier.coordinate.input_interval_index = 9;
-        earlier.coordinate.interval_index = 7;
-        const auto prior = id({2, start + 7 * minute, 7, start + 7 * minute});
-        if (host.request_body_caller(earlier) != prior || ordinary.request_body_caller(earlier) != prior)
-            throw std::runtime_error("earlier chart id");
-        for (int i : {2, 14, 3, 14}) {
-            const auto t = start + i * minute + 1;
-            earlier.script_interval.open_ms = t;
-            earlier.script_interval.last_traded_close_ms = t + minute;
-            const auto inserted = id({2, t, 7, 9});
-            if (host.request_body_caller(earlier) != inserted ||
-                ordinary.request_body_caller(earlier) != inserted ||
-                host.request_chart_caller_for(start + 7 * minute) != prior)
-                throw std::runtime_error("late insert or revised neighbour");
-        }
-        compare_ids(host, ordinary, expected);
-    }
-
-    // The caller window bounds both tables of the shared history: up to the
-    // window they stay in memory and open no file, above it their pages are
-    // released once per window of new rows.
-    static void memory_window() {
-        constexpr std::size_t window = 17, changes = 60 * window;
-        int failures = 0;
-        const auto check = [&](bool ok, const char* what, std::size_t rows, std::size_t bytes) {
-            if (ok) return;
-            if (++failures <= 12)
-                std::cerr << "FAIL " << what << " rows=" << rows << " bytes=" << bytes << '\n';
-        };
-        const auto prepare = [&](Host& host) {
-            CacheDefaults::NativeWindows windows;
-            windows.caller_window_runs = window;
-            CacheDefaults{}.apply_native(host, windows);
-            host.pine_security_states_.try_emplace(0);
-            host.reset_request_delivery_state();
-        };
-        const auto input = [](Host& host, int index, std::int64_t input_ms, std::int64_t open, std::int64_t end) {
-            NativeInputContext bar{};
-            bar.input_index = index;
-            bar.input_interval.open_ms = input_ms;
-            bar.script_interval.open_ms = open;
-            bar.script_interval.last_traded_close_ms = end;
-            return host.request_input_caller(bar);
-        };
-
-        // Daily charts from hourly prices with holes: few days continue the
-        // stretch before them, so the stretches grow with the days.
-        constexpr std::int64_t hour = 60 * minute, day = 24 * hour;
-        Host daily;
-        prepare(daily);
-        std::uint32_t random = 4711;
-        std::vector<std::uint64_t> chart_ids, input_ids;
-        std::vector<int> firsts;
-        std::size_t checked = 0, memory_rows = 0, used = 0;
-        // The most that each table still held right after a window.
-        std::size_t stretch_bytes = 0, edit_bytes = 0;
-        int index = 0;
-        for (std::int64_t d = 0; checked < 60; ++d) {
-            if (d > 100'000) throw std::runtime_error("NOT COMPARED too few stretches");
-            random = random * 1664525u + 1013904223u;
-            const auto open = start + d * day;
-            const int hours = 1 + (random >> 24) % 23;
-            firsts.push_back(index);
-            for (int h = 0; h < hours; ++h, ++index) {
-                const auto id = input(daily, index, open + h * hour, open, open + (h + 1) * hour);
-                if (h) continue;
-                input_ids.push_back(id);
-                chart_ids.push_back(id - 1);
-                const auto& bars = daily.request_caller_ids_.bars();
-                if (!bars) throw std::runtime_error("NOT COMPARED shared history absent/present");
-                const auto& runs = bars->runs;
-                if (!runs.size()) continue;
-                if (runs.size() <= window) {
-                    check(runs.resident_bytes(), "a stretch table inside the window opened a file", bars->used, 0);
-                    memory_rows = runs.size();
-                } else {
-                    check(!runs.resident_bytes(), "a stretch table above the window is in memory",
-                          bars->used, runs.resident_bytes());
-                    if (!runs.resident_bytes() && bars->used != used && bars->used % window == 0) {
-                        stretch_bytes = std::max(stretch_bytes, kept_pages::held(runs.data()));
-                        ++checked;
-                    }
-                }
-                used = bars->used;
-            }
-        }
-        if (!memory_rows) throw std::runtime_error("NOT COMPARED no table inside the window");
-        for (std::size_t d = 0; d < chart_ids.size(); ++d) {
-            const auto open = start + static_cast<std::int64_t>(d) * day;
-            if (daily.request_chart_caller_for(open) != chart_ids[d]
-                || daily.request_caller_ids_.find({1, firsts[d], open, open}) != input_ids[d])
-                throw std::runtime_error("daily id after release at " + std::to_string(d));
-        }
-
-        // Late opens in front of the newest chart are edits of the history.
-        Host late;
-        prepare(late);
-        for (int i = 0; i < static_cast<int>(changes) + 2; ++i) {
-            const auto t = start + i * minute;
-            input(late, i, t, t, t + minute);
-        }
-        std::vector<std::uint64_t> ids;
-        const auto& prefix = late.request_chart_prefix_;
-        for (std::size_t i = 0; i < changes; ++i) {
-            const auto t = start + static_cast<std::int64_t>(i) * minute + 1;
-            const bool last_of_window = (i + 1) % window == 0;
-            if (last_of_window) {
-                // The run's own step without its final write to the row, so
-                // that the pages counted below are the table's alone.
-                const auto position = late.chart_caller_position(t);
-                const auto id = late.request_caller_id({2, t, 7, 9});
-                late.request_chart_prefix_.edit(late, position, {t, id, 7, 9, t + minute}, false);
-                ids.push_back(id);
-            } else {
-                NativeDecisionContext decision{};
-                decision.script_interval.open_ms = t;
-                decision.script_interval.last_traded_close_ms = t + minute;
-                decision.coordinate.interval_index = 7;
-                decision.coordinate.input_interval_index = 9;
-                ids.push_back(late.request_body_caller(decision));
-            }
-            if (prefix.changed != i + 1) throw std::runtime_error("NOT COMPARED edits");
-            if (prefix.edits.size() <= window) {
-                check(prefix.edits.resident_bytes(), "an edit table inside the window opened a file", i + 1, 0);
-            } else {
-                check(!prefix.edits.resident_bytes(), "an edit table above the window is in memory",
-                      i + 1, prefix.edits.resident_bytes());
-                if (!prefix.edits.resident_bytes() && last_of_window)
-                    edit_bytes = std::max(edit_bytes, kept_pages::held(prefix.edits.data()));
-            }
-        }
-        for (std::size_t i = 0; i < changes; ++i) {
-            if (late.request_chart_caller_for(start + static_cast<std::int64_t>(i) * minute + 1) != ids[i])
-                throw std::runtime_error("late id after release at " + std::to_string(i));
-        }
-        if (kept_pages::compares_memory("after a window the stretch table holds at most "
-                + std::to_string(stretch_bytes) + " bytes and the edit table " + std::to_string(edit_bytes)
-                + ", allowed 0")) {
-            check(!stretch_bytes, "stretch pages kept after a window",
-                  daily.request_caller_ids_.bars()->used, stretch_bytes);
-            check(!edit_bytes, "edit pages kept after a window", prefix.changed, edit_bytes);
-        }
-        std::cout << "window=" << window << " stretches=" << daily.request_caller_ids_.bars()->used
-                  << " edits=" << prefix.changed << " failures=" << failures << std::endl;
-        if (failures) throw std::runtime_error("the history ignores the caller window");
+        // A request that asks first at the end takes its place between two others.
+        add({5, 4, 0, 0});
+        compare_ids();
     }
 };
 } // namespace pineforge::source
@@ -532,7 +351,6 @@ int main() {
     part("callers of source host requests", [] { count_callers(true); });
     part("calendar lookups", count_calendar);
     part("caller ids", ReportSinkEquityTestAccess::callers);
-    part("memory window", ReportSinkEquityTestAccess::memory_window);
     part("calendars", calendars);
     part("live", continue_live);
     return failed != 0;

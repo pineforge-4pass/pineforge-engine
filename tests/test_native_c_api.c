@@ -128,6 +128,7 @@ typedef struct twin_state {
     int           command_error;  /* first non-zero status a command returned. */
     uint64_t      entry;
     uint64_t      exit;
+    pf_twin_sizing sizing;
 } twin_state;
 
 static int twin_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
@@ -250,6 +251,8 @@ static int sizing_defaults_on_bar(void* user, const pf_bar_t* bar, const pf_nati
         request.intent = PF_NATIVE_INTENT_SIZED;
         request.size_basis = PF_NATIVE_SIZE_BASIS_EQUITY_FRACTION;
         request.intent_value = 0.5;
+        if (state->sizing == PF_TWIN_SIZE_AT_CALL) request.size_time = PF_NATIVE_SIZE_AT_ACCEPTANCE;
+        if (state->sizing == PF_TWIN_RESERVE_FEE) request.reserve_percent_fee = 1;
     } else if (at->interval_index == 1) {
         request.intent = PF_NATIVE_INTENT_FLATTEN;
     } else {
@@ -260,10 +263,11 @@ static int sizing_defaults_on_bar(void* user, const pf_bar_t* bar, const pf_nati
 }
 
 int pf_twin_run_c_sizing_defaults(pf_twin_result* out, const pf_bar_t* bars, int n,
-                                  uint32_t fee_kind, double fee_value) {
+                                  uint32_t fee_kind, double fee_value, pf_twin_sizing sizing) {
     twin_state state = {0};
     pf_native_callbacks_v1 table = blank_callbacks(&state);
     pf_native_run_spec_v1 spec = twin_spec();
+    state.sizing = sizing;
     table.on_bar = sizing_defaults_on_bar;
     spec.fee_kind = fee_kind;
     spec.fee_value = fee_value;
@@ -727,11 +731,14 @@ static void check_spec_extension(void) {
     CHECK_EQ_INT(strategy_configure_native_ext_v1(host, &spec, &ext), PF_NATIVE_E_TAG,
                  "an unknown block is judged before the missing tail");
 
-    /* expectation corrected: 0 -> -1 for capital refusals, because zero is
-     * valid. A negative value must leave the host free to configure. */
+    /* expectation corrected: a capital of 0 accepted -> refused, here and at every
+     * other door below, because a run says now whether it may start with no money.
+     * Source: these rows in 1.16.0, and docs/pages/native-engine.md:
+     * "`initial_capital`, `point_value`, `account_fx`: finite, strictly positive."
+     * The refusal must leave the host free to configure. */
     {
         pf_native_run_spec_v1 invalid = spec;
-        invalid.initial_capital = -1.0;
+        invalid.initial_capital = 0.0;
         memset(&ext, 0, sizeof(ext));
         ext.struct_size = (uint32_t)sizeof(ext);
         ext.version = PF_NATIVE_API_VERSION;
@@ -746,7 +753,8 @@ static void check_spec_extension(void) {
     CHECK_EQ_INT(state.lifecycle, PF_NATIVE_LIFECYCLE_UNCONFIGURED,
                  "a refused extension configured or failed the host");
 
-    /* A zero-capital run can request the kernel-recorded report. */
+    /* A run that may start with no money can request the kernel-recorded report. */
+    spec.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_ZERO_CAPITAL;
     spec.initial_capital = 0.0;
     memset(&ext, 0, sizeof(ext));
     ext.struct_size = (uint32_t)sizeof(ext);
@@ -755,7 +763,6 @@ static void check_spec_extension(void) {
     ext.report_policy = 1u;   /* KernelRecorded */
     ext.calculation = 1u;     /* BarCloseAndFills */
     ext.max_recalculations_per_point = 4u;
-    spec.initial_capital = 0.0;
     CHECK_EQ_INT(strategy_configure_native_ext_v1(host, &spec, &ext), PF_NATIVE_OK,
                  "the spec extension refused zero capital");
 
@@ -916,18 +923,18 @@ static int lifecycle_on_bar(void* user, const pf_bar_t* bar, const pf_native_dec
            "a rejected replace wrote a successor handle");
 
     /* A second reason, so the value is the reason and not a zeroing: a limit
-     * below zero is InvalidTrigger. */
+     * that is no finite number is InvalidTrigger. */
     request = blank_request();
     request.intent = PF_NATIVE_INTENT_TRANSACT;
     request.intent_value = 1.0;
     request.trigger = PF_NATIVE_TRIGGER_LIMIT;
-    request.p1 = -1.0;
+    request.p1 = INFINITY;
     request.label = "rejected-trigger";
     replace_reject = 0xffffffffu;
     LCHECK(state, strategy_native_replace_ext_v1(state->host, state->successor, &request,
                                                  NULL, &replace_reject)
                   == PF_NATIVE_E_REJECTED,
-           "a negative limit was not a rejected replace");
+           "a limit at infinity was not a rejected replace");
     LCHECK(state, replace_reject == 2u, "the rejected replace named another reason");
 
     /* Neither refusal touched the book: the named order is still working and
@@ -973,6 +980,39 @@ static int lifecycle_on_bar(void* user, const pf_bar_t* bar, const pf_native_dec
                                                  NULL)
                   == PF_NATIVE_E_ARGUMENT,
            "the extended replace accepted a NULL request");
+
+    /* reprice: another level under the same incarnation, and nothing else. */
+    replace_reject = 0xffffffffu;
+    LCHECK(state, strategy_native_reprice_v1(state->host, state->successor, 4.0, &replace_reject)
+                  == PF_NATIVE_OK,
+           "the new price was refused");
+    LCHECK(state, replace_reject == 0xffffffffu, "an accepted price wrote a rejection reason");
+    LCHECK(state, strategy_native_reprice_v1(state->host, state->successor, INFINITY,
+                                             &replace_reject)
+                  == PF_NATIVE_E_REJECTED,
+           "a price at infinity was not rejected");
+    LCHECK(state, replace_reject == PF_NATIVE_REJECT_INVALID_TRIGGER,
+           "the rejected price named another reason");
+    LCHECK(state, strategy_native_reprice_v1(state->host, state->successor, INFINITY, NULL)
+                  == PF_NATIVE_E_REJECTED,
+           "a rejected price needs somewhere to write its reason");
+    memset(&working, 0, sizeof(working));
+    working.struct_size = (uint32_t)sizeof(working);
+    LCHECK(state, strategy_native_working_len_v1(state->host) == 1
+                  && strategy_native_working_get_v1(state->host, 0, &working) == PF_NATIVE_OK,
+           "the new price did not leave exactly one live request");
+    LCHECK(state, working.incarnation == state->successor && working.p1 == 4.0
+                  && working.label != NULL && strcmp(working.label, "replaced-ext") == 0,
+           "the request differs in more than its price");
+    LCHECK(state, strategy_native_reprice_v1(state->host, state->resting, 4.0, NULL)
+                  == PF_NATIVE_E_NOT_WORKING,
+           "a retired incarnation got a new price");
+    LCHECK(state, strategy_native_reprice_v1(state->host, 0u, 4.0, NULL)
+                  == PF_NATIVE_E_INVALID_TARGET,
+           "a handle this run never issued got a new price");
+    LCHECK(state, strategy_native_reprice_v1(NULL, state->successor, 4.0, NULL)
+                  == PF_NATIVE_E_HANDLE,
+           "a new price was accepted for a NULL host");
 
     /* cancel round-trip. */
     LCHECK(state, strategy_native_cancel_v1(state->host, state->successor) == PF_NATIVE_OK,
@@ -1297,6 +1337,7 @@ typedef struct retention_run {
     uint64_t dropped_commands;
     uint64_t dropped_drivers;
     uint64_t dropped_accounts;
+    int below_window_margin; /* strategy_native_margin_call_v1 at window - 1 */
 } retention_run;
 
 static int retention_poll_begin(void* user) {
@@ -1385,6 +1426,14 @@ static retention_run retention_case(uint32_t size, uint32_t mask, uint32_t word,
         CHECK_EQ_INT(strategy_native_events_dropped_v1(state.host, PF_NATIVE_EVENT_ACCOUNT,
                                                        &out.dropped_accounts),
                      PF_NATIVE_OK, "dropped account count read");
+        out.below_window_margin = PF_NATIVE_ABSENT;
+        if (out.window > 1u) {
+            pf_native_margin_call_v1 call;
+            memset(&call, 0, sizeof(call));
+            call.struct_size = (uint32_t)sizeof(call);
+            out.below_window_margin =
+                strategy_native_margin_call_v1(state.host, out.window - 1u, &call);
+        }
     }
     strategy_native_host_free(state.host);
     return out;
@@ -1492,6 +1541,11 @@ static void check_event_retention(void) {
     CHECK(mid.dropped_drivers == (uint64_t)v1.drivers
               && mid.dropped_accounts == (uint64_t)v1.accounts,
           "a mid-run acknowledgement changed the driver or account drop count");
+    /* The margin-call read answers PF_NATIVE_ABSENT for an ordinal below the
+     * window; "dropped" is reported only by strategy_native_events_dropped_v1
+     * above. */
+    CHECK_EQ_INT(window.below_window_margin, PF_NATIVE_ABSENT,
+                 "a retired ordinal changed the v1 margin-call answer");
     {
         uint64_t count = 7u;
         CHECK_EQ_INT(strategy_native_events_dropped_v1(NULL, PF_NATIVE_EVENT_ACCOUNT, &count),
@@ -1730,6 +1784,59 @@ static void check_unfilled_order_cap_tail(void) {
                  PF_NATIVE_E_STRUCT, "the cap bit was accepted from the sixth layout");
 }
 
+/* The quiet-interval word. Bars 0 to 3 warm the run up, then only the time
+ * moves, from the end of bar 3 to the opening of bar 6: two periods without a
+ * print. Answers the configure status and the calculations of the run. */
+static int quiet_interval_case(uint32_t size, uint32_t mask, uint32_t word, int* calculations) {
+    twin_state state = {0};
+    pf_native_callbacks_v1 table = blank_callbacks(&state);
+    pf_native_run_spec_v1 spec = twin_spec();
+    pf_native_run_spec_ext_v1 ext = {0};
+    const pf_bar_t* bars = pf_twin_bars(NULL);
+    int configure;
+
+    table.on_bar = twin_on_bar;
+    state.host = strategy_native_host_create_v1(&table);
+    CHECK(state.host != NULL, "quiet-interval host create failed");
+    if (!state.host) return -100;
+    ext.struct_size = size;
+    ext.version = PF_NATIVE_API_VERSION;
+    ext.present_mask = mask;
+    ext.quiet_interval_bars = word;
+    configure = strategy_configure_native_ext_v1(state.host, &spec, &ext);
+    if (configure == PF_NATIVE_OK) {
+        CHECK_EQ_INT(strategy_stream_begin(state.host, bars, 4, "5", "5"), 0,
+                     "the quiet-interval warmup did not begin");
+        CHECK_EQ_INT(strategy_stream_advance_time(state.host, bars[6].timestamp), 0,
+                     "the time did not move");
+        CHECK_EQ_INT(strategy_stream_end(state.host, 0), 0, "the quiet stream did not end");
+    }
+    *calculations = state.calculations;
+    strategy_native_host_free(state.host);
+    return configure;
+}
+
+static void check_quiet_interval_word(void) {
+    const uint32_t current = (uint32_t)sizeof(pf_native_run_spec_ext_v1);
+    const uint32_t bit = PF_NATIVE_SPEC_EXT_QUIET_INTERVAL_BARS;
+    int calculations = 0;
+
+    CHECK_EQ_INT(quiet_interval_case(current, 0u, 0u, &calculations), PF_NATIVE_OK,
+                 "the full layout without the quiet-interval bit was refused");
+    CHECK_EQ_INT(calculations, 4 + 2, "a period without a print is no bar without the bit");
+    CHECK_EQ_INT(quiet_interval_case(current, bit, 1u, &calculations), PF_NATIVE_OK,
+                 "a quiet-interval word of 1 was refused");
+    CHECK_EQ_INT(calculations, 4 + 2, "a period without a print is no bar with 1");
+    CHECK_EQ_INT(quiet_interval_case(current, bit, 0u, &calculations), PF_NATIVE_OK,
+                 "a quiet-interval word of 0 was refused");
+    CHECK_EQ_INT(calculations, 4, "a period without a print is a bar with 0");
+    CHECK_EQ_INT(quiet_interval_case(current, bit, 2u, &calculations), PF_NATIVE_E_TAG,
+                 "a quiet-interval word of 2 was accepted");
+    CHECK_EQ_INT(quiet_interval_case(PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE, bit, 0u,
+                                     &calculations),
+                 PF_NATIVE_E_STRUCT, "the quiet-interval bit was accepted from the sixth layout");
+}
+
 static int capped_bids(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
     twin_state* state = (twin_state*)user;
     pf_native_request_v1 bid = blank_request();
@@ -1775,8 +1882,8 @@ static void check_unfilled_order_cap_enforced(void) {
     strategy_native_host_free(state.host);
 }
 
-/* Rule 14 through the C surface: market fills do not reduce a resting
- * member. A sub-step host close fails at match; 2^60 overflows at submit. */
+/* A market order in a reduce group through the C surface: its fill lowers the
+ * others. A sub-step host close fails at match; 2^60 overflows at submit. */
 typedef struct kulp5_state {
     pf_strategy_t host;
     int bar;
@@ -1835,7 +1942,11 @@ static int kulp5_on_bar(void* user, const pf_bar_t* bar, const pf_native_decisio
             request.owner_n = 1u;
             request.owner_incarnations = &owner;
             state->child = kulp5_submit(state, &request);
-            request = kulp5_request(PF_NATIVE_INTENT_TRANSACT, 0u, 0x1p60, 1);
+            /* expectation corrected: 2^60 units -> 2^64, and cash of 1e13 -> 1e22
+             * below, because the unit of the book grows with an order and only
+             * 2^63 whole units are too many for it (docs/pages/native-engine.md,
+             * "What a host gets from a quantity"). */
+            request = kulp5_request(PF_NATIVE_INTENT_TRANSACT, 0u, 0x1p64, 1);
             uint64_t incarnation = 0;
             uint32_t reject = UINT32_MAX;
             CHECK_EQ_INT(strategy_native_submit_v1(state->host, &request, &incarnation, &reject),
@@ -1852,7 +1963,7 @@ static int kulp5_on_bar(void* user, const pf_bar_t* bar, const pf_native_decisio
             request = kulp5_request(PF_NATIVE_INTENT_TRANSACT, 0u, 1.0, 0);
             state->resting = kulp5_submit(state, &request);
             CHECK(state->resting == state->child + 1, "refusal consumed an incarnation");
-            request = kulp5_request(PF_NATIVE_INTENT_SIZED, 0u, 1e13, 0);
+            request = kulp5_request(PF_NATIVE_INTENT_SIZED, 0u, 1e22, 0);
             request.side = PF_NATIVE_SIDE_LONG;
             request.size_basis = PF_NATIVE_SIZE_BASIS_CASH;
             request.size_time = PF_NATIVE_SIZE_AT_MATCH;
@@ -1909,7 +2020,8 @@ static int kulp5_substep(void* user, const pf_bar_t* bar, const pf_native_decisi
     kulp5_state* state = (kulp5_state*)user;
     kulp5_on_bar(user, bar, at);
     if (state->bar == 7) {
-        pf_native_request_v1 request = kulp5_request(PF_NATIVE_INTENT_HOST_SIZED, 0u, 0.0, 2);
+        /* In no group: the other close's 0.3 would take all of it first. */
+        pf_native_request_v1 request = kulp5_request(PF_NATIVE_INTENT_HOST_SIZED, 0u, 0.0, 0);
         request.owner = PF_NATIVE_OWNER_BIND_COHORT;
         request.cohort = state->cohort;
         state->target = kulp5_submit(state, &request);
@@ -1986,27 +2098,29 @@ static uint32_t kulp5_run(kulp5_state* state, int pending_case,
     return run_state.lifecycle;
 }
 
-static void kulp5_check_resting(kulp5_state state, const pf_native_event_v1* rows, int got) {
+/* `deferrals`: 1 for a target of the group, 0 for one that is in no group. */
+static void kulp5_check_resting(kulp5_state state, const pf_native_event_v1* rows, int got,
+                                int deferrals) {
     pf_native_working_v1 working;
-    const double resting_units = 1000.0;
+    const double resting_units = 1000.0 - 0.3;
     int i, n;
-    int reduced = 0, deferred = 0, found = 0, ended = 0;
+    int reduced = 0, deferred = 0, found = 0;
     for (i = 0; i < got; ++i) {
         if (rows[i].kind == PF_NATIVE_EVENT_RESERVATION_REDUCED
             && rows[i].incarnation == state.resting) {
+            CHECK(rows[i].closed_units == 0.3, "the 0.3 fill was not deducted");
             ++reduced;
         }
         if (rows[i].kind == PF_NATIVE_EVENT_DEFERRED_GROUP && rows[i].incarnation == state.target) {
+            CHECK(rows[i].closed_units == 0.3, "the target deferred another deduction");
             ++deferred;
         }
-        if (rows[i].kind == PF_NATIVE_EVENT_CANCELLED && rows[i].incarnation == state.resting) {
-            CHECK_EQ_INT(rows[i].reason, PF_NATIVE_CANCEL_OWNER_GONE, "unexpected cancellation reason");
-            ++ended;
-        }
     }
-    /* expectation corrected: 2 reductions and 1 deferral -> none, because market orders have no group. */
-    CHECK_EQ_INT(reduced, 0, "the market fill reduced a resting member");
-    CHECK_EQ_INT(deferred, 0, "the market fill deferred a deduction");
+    /* expectation corrected: no reduction and no deferral -> one of each, and
+     * 1000 -> 999.7 units left, because "a market order is a member of its
+     * group like any other order" (include/pineforge/native_order.hpp, Member). */
+    CHECK_EQ_INT(reduced, 1, "the resting member saw another number of reductions");
+    CHECK_EQ_INT(deferred, deferrals, "the target saw another number of deferred deductions");
     n = strategy_native_working_len_v1(state.host);
     for (i = 0; i < n; ++i) {
         memset(&working, 0, sizeof(working));
@@ -2017,14 +2131,12 @@ static void kulp5_check_resting(kulp5_state state, const pf_native_event_v1* row
         CHECK_EQ_INT(working.remaining_kind, PF_NATIVE_REMAINING_UNITS,
                      "the resting member lost its units");
         CHECK(working.remaining_units == resting_units,
-              "the absorbed deduction moved the resting member's units");
+              "the resting member has another number of units left");
         ++found;
     }
-    /* expectation corrected: 1 working -> 0 when flat, because a bound exit
-     * ends with the last lot of its position. */
-    CHECK_EQ_INT(found, strategy_native_open_lot_count_v1(state.host, NAN) > 0,
-                 "the resting member did not follow its position");
-    CHECK_EQ_INT(found + ended, 1, "expected one working member or one owner cancellation");
+    /* expectation corrected: 0 working -> 1 after the fraction, because the
+     * position stays open. */
+    CHECK_EQ_INT(found, 1, "the resting member is no longer working");
 }
 
 static void check_reservation_absorbed(void) {
@@ -2035,24 +2147,32 @@ static void check_reservation_absorbed(void) {
     uint32_t lifecycle = kulp5_run(&state, 0, kulp5_fraction, rows, 256, &got);
     CHECK_EQ_INT(lifecycle, PF_NATIVE_LIFECYCLE_COMPLETED, "the absorbed deduction stopped the run");
     CHECK(got >= 0, "the fraction event read failed");
-    kulp5_check_resting(state, rows, got);
-    /* 20,000,000 and 10,000,000 steps remain after the first market cut. */
+    kulp5_check_resting(state, rows, got, 1);
+    /* 20,000,000 and 10,000,000 steps remain after the first market cut: 0.3,
+     * less the 0.3 of that fill, is nothing.
+     * expectation corrected: one fill of 0.3 -> none, and 0 lots -> 2, because
+     * "when its group has taken all of it, the request ends with
+     * CancelReason::Group" (docs/pages/native-engine.md). */
     applied = 0;
+    refused = 0;
     for (i = 0; i < got; ++i) {
-        if (rows[i].kind == PF_NATIVE_EVENT_APPLIED && rows[i].incarnation == state.target) {
-            CHECK(rows[i].closed_units == 0.3, "the fraction closed another quantity");
-            ++applied;
+        if (rows[i].incarnation != state.target) continue;
+        if (rows[i].kind == PF_NATIVE_EVENT_APPLIED) ++applied;
+        if (rows[i].kind == PF_NATIVE_EVENT_CANCELLED) {
+            CHECK_EQ_INT(rows[i].reason, PF_NATIVE_CANCEL_GROUP, "the fraction ended for another reason");
+            ++refused;
         }
     }
-    CHECK_EQ_INT(applied, 1, "the fraction's fill did not stand");
-    CHECK_EQ_INT(strategy_native_open_lot_count_v1(state.host, NAN), 0,
+    CHECK_EQ_INT(applied, 0, "the fraction closed what its group had taken");
+    CHECK_EQ_INT(refused, 1, "the fraction did not end by its group");
+    CHECK_EQ_INT(strategy_native_open_lot_count_v1(state.host, NAN), 2,
                  "the book holds another number of lots");
     strategy_native_host_free(state.host);
 
     lifecycle = kulp5_run(&state, 0, kulp5_substep, rows, 256, &got);
     CHECK_EQ_INT(lifecycle, PF_NATIVE_LIFECYCLE_COMPLETED, "the sub-step refusal stopped the run");
     CHECK(got >= 0, "the sub-step event read failed");
-    kulp5_check_resting(state, rows, got);
+    kulp5_check_resting(state, rows, got, 0);
     refused = 0;
     for (i = 0; i < got; ++i) {
         CHECK(rows[i].incarnation != state.target || rows[i].kind != PF_NATIVE_EVENT_APPLIED,
@@ -2130,8 +2250,8 @@ static int risk_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision
     request.intent_value = 1.0;
     request.label = state->calculations == 1 ? "risk-enter" : "risk-probe";
     rc = strategy_native_submit_v1(state->host, &request, NULL, NULL);
-    /* The first fill reaches the daily cap. The block refuses both later
-     * probes at the submit call. */
+    /* The kernel accepts every one of them: a risk block refuses the MATCH,
+     * not the command. */
     if (rc != PF_NATIVE_OK && state->submit_error == 0) state->submit_error = rc;
     return 0;
 }
@@ -2170,8 +2290,9 @@ static void check_risk_event(void) {
     bars = pf_twin_bars(&n);
     CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, n, NULL), PF_NATIVE_OK,
                  "the risk run did not complete");
-    /* expectation corrected: OK -> rejected, because the block refuses the submit call. */
-    CHECK_EQ_INT(state.submit_error, PF_NATIVE_E_REJECTED, "expected a blocked probe at submission");
+    /* expectation corrected: rejected -> OK, because the block of a risk limit is asked at the
+     * match alone (docs/pages/native-engine.md, "Risk limits"). */
+    CHECK_EQ_INT(state.submit_error, PF_NATIVE_OK, "a command was refused during the risk run");
 
     memset(events, 0, sizeof(events));
     written = strategy_native_events_v1(state.host, 0, events, PF_TWIN_MAX_EVENTS);
@@ -2552,7 +2673,7 @@ static void check_live_accessors(void) {
     ext.margin_maintenance_short = PROBE_MAINTENANCE;
     /* Every field of a PRESENT block is read, so the multiple carries the
      * kernel's own 1.0. */
-    ext.margin_shortfall_multiple = 1.0;
+    ext.margin_call_multiple = 1.0;
     ext.risk_has_max_fills_per_day = 1u;
     ext.risk_max_fills_per_day = 1u;
     ext.risk_day_basis = 0u;  /* SessionDay */
@@ -3439,7 +3560,7 @@ typedef struct tail_state {
     int      calculations;
     int      failures;
     uint32_t size_price;
-    double   limit_price;
+    double   signal_reference;
     double   filled_units;
     int      sub_bars;
     int      sub_bar_partial_ok;
@@ -3459,8 +3580,9 @@ static int sized_on_bar(void* user, const pf_bar_t* bar, const pf_native_decisio
     (void)at;
     ++state->calculations;
     if (state->calculations != SIZED_SUBMIT_BAR) return 0;
-    /* The buy limit is better than the call price and carries no slippage. */
-    state->limit_price = bar->close - 20.0;
+    /* The decision price the Signal rule freezes, carried to the expected
+     * market fill by the side's own tick slippage. */
+    state->signal_reference = bar->close + (double)SIZED_SLIPPAGE * SIZED_TICK;
     request = blank_request();
     request.intent = PF_NATIVE_INTENT_SIZED;
     request.side = PF_NATIVE_SIDE_LONG;
@@ -3469,7 +3591,7 @@ static int sized_on_bar(void* user, const pf_bar_t* bar, const pf_native_decisio
     request.size_time = PF_NATIVE_SIZE_AT_MATCH;
     request.size_price = state->size_price;   /* the arm under test */
     request.trigger = PF_NATIVE_TRIGGER_LIMIT;
-    request.p1 = state->limit_price;
+    request.p1 = bar->close - 20.0;   /* reached several bars down the fall */
     request.label = "sized-entry";
     LCHECK(state, strategy_native_submit_v1(state->host, &request, NULL, NULL) == PF_NATIVE_OK,
            "the sized entry was refused");
@@ -3548,10 +3670,10 @@ static void print_request_sizes(void) {
         uint32_t arm_scope;
     };
 
-    printf("pf_native_request_v1 current: BASE=%zu ANCHOR=%zu SIZING=%zu SEED=%zu sizeof=%zu\n",
+    printf("pf_native_request_v1 current: BASE=%zu ANCHOR=%zu SIZING=%zu SEED=%zu ARM=%zu sizeof=%zu\n",
            (size_t)PF_NATIVE_REQUEST_V1_BASE_SIZE, (size_t)PF_NATIVE_REQUEST_V1_ANCHOR_SIZE,
            (size_t)PF_NATIVE_REQUEST_V1_SIZING_SIZE, (size_t)PF_NATIVE_REQUEST_V1_SEED_SIZE,
-           sizeof(pf_native_request_v1));
+           (size_t)PF_NATIVE_REQUEST_V1_ARM_SIZE, sizeof(pf_native_request_v1));
     printf("pf_native_request_v1 1.16.0: BASE=%zu ANCHOR=%zu SIZING=%zu SEED=%zu sizeof=%zu\n",
            offsetof(struct request_v1160, anchor_rounding), offsetof(struct request_v1160, size_price),
            offsetof(struct request_v1160, trail_best_seed), offsetof(struct request_v1160, arm_first_match),
@@ -3611,19 +3733,20 @@ static void check_request_sizing_tail(void) {
                  "an anchored-layout caller was judged on a tail it does not carry");
     strategy_native_host_free(host);
 
-    /* Both price choices size the resting buy at its limit at the call. */
+    /* The two sizing prices resolve different unit counts on a falling feed,
+     * where the signal the request was born on is not the price it fills at. */
     run_sized_price(PF_NATIVE_SIZE_PRICE_RESOLVED, &resolved);
     run_sized_price(PF_NATIVE_SIZE_PRICE_SIGNAL, &signal);
     if (!resolved.host || !signal.host) return;
     CHECK(resolved.filled_units > 0.0, "the RESOLVED arm never filled");
     CHECK(signal.filled_units > 0.0, "the SIGNAL arm never filled");
-    CHECK(resolved.filled_units == signal.filled_units,
-          "the two price choices disagree on the buy limit");
-    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
-    // expectation corrected: 5.113636363636363 -> 5.11363636, because 900 / (196 - 20) buys 511363636 units.
-    const double count = floor(SIZED_CASH * 1e8 / signal.limit_price);
-    CHECK(fabs(signal.filled_units - count * 1e-8) < 1e-9,
-          "the SIGNAL arm did not size at the limit");
+    CHECK(resolved.filled_units != signal.filled_units,
+          "size_price did not change what the basis converted at");
+    /* expectation corrected: 4.58949515553 -> 4.58949515, because a size without
+     * a declared step is cut down to whole 1e-8 units. 900 / 196.1 buys 458949515. */
+    CHECK(fabs(signal.filled_units
+               - floor(SIZED_CASH * 1e8 / signal.signal_reference) * 1e-8) < 1e-9,
+          "the SIGNAL arm did not size against the frozen decision price");
     strategy_native_host_free(resolved.host);
     strategy_native_host_free(signal.host);
 }
@@ -3757,9 +3880,9 @@ static void check_trail_best_seed_tail(void) {
     CHECK_EQ_INT(strategy_native_submit_v1(host, &request, NULL, NULL), PF_NATIVE_E_TAG,
                  "an out-of-range trail_has_best_seed was accepted");
     request.trail_has_best_seed = 1;
-    request.trail_best_seed = 0.0;
+    request.trail_best_seed = NAN;
     CHECK_EQ_INT(strategy_native_submit_v1(host, &request, NULL, NULL), PF_NATIVE_E_STATE,
-                 "a nonpositive trail seed was judged before the command legality rule");
+                 "a trail seed that is no number was judged before the command legality rule");
     strategy_native_host_free(host);
 
     run_seeded_trail(0, &without);
@@ -4080,6 +4203,340 @@ static void check_intrabar_and_policies(void) {
     }
     CHECK_EQ_INT(state.sub_bars, 0, "a synthesized path delivered a sub-bar");
     strategy_native_host_free(state.host);
+}
+
+/* Two of the five smaller bars of each chart bar stand at one price, and here
+ * they traded nothing. Each is one point, or four with the base spec's bit. The
+ * other three always have four: 3 * 4 + 2 * 1 = 14 points, or 5 * 4 = 20. */
+static void check_walk_still_sub_bars_bit(void) {
+    pf_bar_t still[TWIN_BARS * SUB_PER_BAR];
+    const pf_bar_t* bars;
+    int n = 0;
+    int lower_n = 0;
+    int i;
+    int with_bit;
+
+    bars = pf_twin_bars(&n);
+    memcpy(still, lower_feed(&lower_n), sizeof(still));
+    for (i = 0; i < lower_n; ++i) {
+        if (still[i].high == still[i].low) still[i].volume = 0.0;
+    }
+    for (with_bit = 0; with_bit < 2; ++with_bit) {
+        pf_native_run_spec_v1 spec = twin_spec();
+        pf_native_run_spec_ext_v1 ext;
+        pf_native_callbacks_v1 table;
+        pf_report_t report;
+        tail_state state;
+
+        memset(&state, 0, sizeof(state));
+        table = blank_callbacks(&state);
+        table.on_bar = intrabar_on_bar;
+        state.host = strategy_native_host_create_v1(&table);
+        CHECK(state.host != NULL, "still sub-bar host create failed");
+        if (!state.host) return;
+        if (with_bit) spec.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_WALK_STILL_SUB_BARS;
+        memset(&ext, 0, sizeof(ext));
+        ext.struct_size = (uint32_t)sizeof(ext);
+        ext.version = PF_NATIVE_API_VERSION;
+        ext.present_mask = PF_NATIVE_SPEC_EXT_INTRABAR;
+        ext.intrabar_kind = PF_NATIVE_INTRABAR_LOWER_TF;
+        ext.intrabar_tf = "1";
+        ext.intrabar_bars = still;
+        ext.intrabar_n = lower_n;
+        ext.intrabar_samples = 4;
+        ext.intrabar_distribution = PF_MAGNIFIER_ENDPOINTS;
+        ext.intrabar_volume_weighted_min_samples = 2;
+        ext.intrabar_volume_weighted_max_samples = 64;
+        CHECK_EQ_INT(strategy_configure_native_ext_v1(state.host, &spec, &ext), PF_NATIVE_OK,
+                     "a path with still sub-bars was refused");
+        memset(&report, 0, sizeof(report));
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, n, &report), PF_NATIVE_OK,
+                     "the run with still sub-bars did not complete");
+        CHECK_EQ_INT(report.magnifier_sample_ticks_total, (int64_t)n * (with_bit ? 20 : 14),
+                     with_bit ? "with the bit a still sub-bar does not have four points"
+                              : "without the bit a still sub-bar is not one point");
+        strategy_native_report_free_v1(&report);
+        strategy_native_host_free(state.host);
+    }
+}
+
+typedef struct period_state {
+    pf_strategy_t host;
+    int     calculations;
+    double  volume; /* of the hour that opens at 01:00 */
+    int64_t delivered_at_ms;
+} period_state;
+
+static int period_on_run_begin(void* user) {
+    period_state* state = (period_state*)user;
+    pf_native_subscription_v1 row;
+    memset(&row, 0, sizeof(row));
+    row.struct_size = (uint32_t)sizeof(row);
+    row.tf = "60";
+    CHECK_EQ_INT(strategy_native_declare_subscriptions_v1(state->host, &row, 1), PF_NATIVE_OK,
+                 "the hourly series was refused");
+    return 0;
+}
+
+static int period_on_timeframe_bar(void* user, const pf_bar_t* bar, uint32_t subscription,
+                                   uint32_t completion, int64_t delivered_at_ms) {
+    period_state* state = (period_state*)user;
+    (void)subscription;
+    (void)completion;
+    if (bar->timestamp == 3600000) {
+        state->volume = bar->volume;
+        state->delivered_at_ms = delivered_at_ms;
+    }
+    return 0;
+}
+
+static int period_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
+    (void)bar;
+    (void)at;
+    ++((period_state*)user)->calculations;
+    return 0;
+}
+
+/* The two bits on the bounds of a period, through both ways to configure.
+ * Hours that end at 01:30 cut the hour of 01:00 to six bars of five minutes
+ * (5 each), or with the bit it has all twelve and comes with the last of them.
+ * The 40 bars are 13 quarters of an hour and one bar more: 13 calculations, or
+ * with the bit 14. */
+static void check_period_bits(void) {
+    int extended;
+    int with_bit;
+
+    for (extended = 0; extended < 2; ++extended) {
+        for (with_bit = 0; with_bit < 2; ++with_bit) {
+            int quarters;
+            for (quarters = 0; quarters < 2; ++quarters) {
+                pf_native_run_spec_v1 spec = twin_spec();
+                pf_native_run_spec_ext_v1 ext;
+                pf_native_callbacks_v1 table;
+                period_state state;
+                const pf_bar_t* bars;
+                int n = 0;
+
+                memset(&state, 0, sizeof(state));
+                table = blank_callbacks(&state);
+                table.on_bar = period_on_bar;
+                if (!quarters) table.on_run_begin = period_on_run_begin;
+                if (!quarters) table.on_timeframe_bar = period_on_timeframe_bar;
+                state.host = strategy_native_host_create_v1(&table);
+                CHECK(state.host != NULL, "period host create failed");
+                if (!state.host) return;
+                if (quarters) spec.script_tf = "15";
+                else spec.session = "0000-0130";
+                if (with_bit) {
+                    spec.optional_mask |= quarters
+                        ? PF_NATIVE_SPEC_OPTIONAL_CALCULATE_UNFINISHED_PERIOD
+                        : PF_NATIVE_SPEC_OPTIONAL_SERIES_ON_CHART_GRID;
+                }
+                memset(&ext, 0, sizeof(ext));
+                ext.struct_size = (uint32_t)sizeof(ext);
+                ext.version = PF_NATIVE_API_VERSION;
+                CHECK_EQ_INT(extended ? strategy_configure_native_ext_v1(state.host, &spec, &ext)
+                                      : strategy_configure_native_v1(state.host, &spec),
+                             0, "a run spec with a period bit was refused");
+                bars = pf_twin_bars(&n);
+                CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, n, NULL), PF_NATIVE_OK,
+                             "the run with a period bit did not complete");
+                if (quarters) {
+                    CHECK_EQ_INT(state.calculations, with_bit ? 14 : 13,
+                                 "the bit on an unfinished period was not read");
+                } else {
+                    CHECK(state.volume == (with_bit ? 60.0 : 30.0),
+                          "the bit on the grid of a series was not read");
+                    CHECK_EQ_INT(state.delivered_at_ms, with_bit ? 6900000 : 5100000,
+                                 "the hour of 01:00 came with another bar");
+                }
+                strategy_native_host_free(state.host);
+            }
+        }
+    }
+}
+
+typedef struct corner_state {
+    pf_strategy_t host;
+    int    calculations;
+    int    fills;
+    double price[2];
+} corner_state;
+
+static void corner_buy(corner_state* state) {
+    pf_native_request_v1 request = blank_request();
+    uint64_t order = 0;
+    request.intent = PF_NATIVE_INTENT_TRANSACT;
+    request.intent_value = 1.0;
+    CHECK_EQ_INT(strategy_native_submit_v1(state->host, &request, &order, NULL), PF_NATIVE_OK,
+                 "a market order was refused");
+}
+
+static int corner_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
+    corner_state* state = (corner_state*)user;
+    (void)bar;
+    (void)at;
+    if (++state->calculations == 1) corner_buy(state);
+    return 0;
+}
+
+static int corner_on_applied(void* user, const pf_native_applied_v1* applied,
+                             const pf_native_decision_v1* at) {
+    corner_state* state = (corner_state*)user;
+    (void)at;
+    if (state->fills < 2) state->price[state->fills] = applied->raw_price;
+    if (++state->fills == 1) corner_buy(state);
+    return 0;
+}
+
+/* The bit on market orders inside a bar, through both ways to configure. The
+ * second bar opens at 100, where the first order trades, and goes to 95 before
+ * 110, because 95 is nearer. The order that is sent at that fill trades "at the
+ * next of a bar's four prices" (docs/order-machine.md) with the bit: 95. Without
+ * it, it waits for the next opening (docs/pages/native-engine.md): 104. */
+static void check_exact_waypoint_bit(void) {
+    static const pf_bar_t bars[3] = {
+        {100.0, 100.0, 100.0, 100.0, 1.0, 0},
+        {100.0, 110.0, 95.0, 105.0, 1.0, 300000},
+        {104.0, 104.0, 104.0, 104.0, 1.0, 600000},
+    };
+    int extended;
+    int with_bit;
+
+    for (extended = 0; extended < 2; ++extended) {
+        for (with_bit = 0; with_bit < 2; ++with_bit) {
+            pf_native_run_spec_v1 spec = twin_spec();
+            pf_native_run_spec_ext_v1 ext;
+            pf_native_callbacks_v1 table;
+            corner_state state;
+
+            memset(&state, 0, sizeof(state));
+            table = blank_callbacks(&state);
+            table.on_bar = corner_on_bar;
+            table.on_applied = corner_on_applied;
+            state.host = strategy_native_host_create_v1(&table);
+            CHECK(state.host != NULL, "corner host create failed");
+            if (!state.host) return;
+            if (with_bit) spec.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_EXACT_WAYPOINT_EXECUTION;
+            memset(&ext, 0, sizeof(ext));
+            ext.struct_size = (uint32_t)sizeof(ext);
+            ext.version = PF_NATIVE_API_VERSION;
+            CHECK_EQ_INT(extended ? strategy_configure_native_ext_v1(state.host, &spec, &ext)
+                                  : strategy_configure_native_v1(state.host, &spec),
+                         0, "a run spec with the corner bit was refused");
+            CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 3, NULL), PF_NATIVE_OK,
+                         "the run with the corner bit did not complete");
+            CHECK_EQ_INT(state.fills, 2, "two market orders do not give two fills");
+            CHECK(state.price[0] == 100.0, "the first order did not trade at the opening");
+            CHECK(state.price[1] == (with_bit ? 95.0 : 104.0),
+                  "the bit on market orders inside a bar was not read");
+            strategy_native_host_free(state.host);
+        }
+    }
+}
+
+/* The bit on a day whose data stop early, through both ways to configure. A stock
+ * trades from 00:00 to 02:00, and the first day's last bar of five minutes is the
+ * one of 01:40. The hour of 01:00 comes with it, or with the bit it waits for the
+ * first bar of the next day. */
+static void check_series_wait_for_close_bit(void) {
+    pf_bar_t bars[22];
+    int extended;
+    int with_bit;
+    int i;
+
+    for (i = 0; i < 22; ++i) {
+        bars[i].open = bars[i].high = bars[i].low = bars[i].close = 100.0;
+        bars[i].volume = 1.0;
+        bars[i].timestamp = i < 21 ? (int64_t)i * 300000 : 86400000;
+    }
+    for (extended = 0; extended < 2; ++extended) {
+        for (with_bit = 0; with_bit < 2; ++with_bit) {
+            pf_native_run_spec_v1 spec = twin_spec();
+            pf_native_run_spec_ext_v1 ext;
+            pf_native_callbacks_v1 table;
+            period_state state;
+
+            memset(&state, 0, sizeof(state));
+            table = blank_callbacks(&state);
+            table.on_run_begin = period_on_run_begin;
+            table.on_timeframe_bar = period_on_timeframe_bar;
+            state.host = strategy_native_host_create_v1(&table);
+            CHECK(state.host != NULL, "short-day host create failed");
+            if (!state.host) return;
+            spec.type = "stock";
+            spec.session = "0000-0200";
+            if (with_bit) spec.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_SERIES_WAIT_FOR_CLOSE;
+            memset(&ext, 0, sizeof(ext));
+            ext.struct_size = (uint32_t)sizeof(ext);
+            ext.version = PF_NATIVE_API_VERSION;
+            CHECK_EQ_INT(extended ? strategy_configure_native_ext_v1(state.host, &spec, &ext)
+                                  : strategy_configure_native_v1(state.host, &spec),
+                         0, "a run spec with the bit on short days was refused");
+            CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 22, NULL), PF_NATIVE_OK,
+                         "the run with a short day did not complete");
+            CHECK_EQ_INT(state.delivered_at_ms, with_bit ? 86400000 : 6000000,
+                         "the hour that a short day left open came with another bar");
+            strategy_native_host_free(state.host);
+        }
+    }
+}
+
+/* The bit on a live hour that the close cuts, through both ways to configure. The
+ * hours end at 01:30, and the first live bar is the one of 01:25. It ends the hour
+ * of 01:00, or with the bit that hour waits for the print at 01:30. Without the bit
+ * the print is refused, and the text names the setting. */
+static void check_closing_prints_bit(void) {
+    pf_bar_t bars[19];
+    int extended;
+    int with_bit;
+    int i;
+
+    for (i = 0; i < 19; ++i) {
+        bars[i].open = bars[i].high = bars[i].low = bars[i].close = 100.0;
+        bars[i].volume = 1.0;
+        bars[i].timestamp = (int64_t)i * 300000;
+    }
+    for (extended = 0; extended < 2; ++extended) {
+        for (with_bit = 0; with_bit < 2; ++with_bit) {
+            pf_native_run_spec_v1 spec = twin_spec();
+            pf_native_run_spec_ext_v1 ext;
+            pf_native_callbacks_v1 table;
+            twin_state state;
+            int taken;
+
+            memset(&state, 0, sizeof(state));
+            table = blank_callbacks(&state);
+            table.on_bar = twin_on_bar;
+            state.host = strategy_native_host_create_v1(&table);
+            CHECK(state.host != NULL, "closing-print host create failed");
+            if (!state.host) return;
+            spec.script_tf = "60";
+            spec.session = "0000-0130";
+            if (with_bit) spec.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
+            memset(&ext, 0, sizeof(ext));
+            ext.struct_size = (uint32_t)sizeof(ext);
+            ext.version = PF_NATIVE_API_VERSION;
+            CHECK_EQ_INT(extended ? strategy_configure_native_ext_v1(state.host, &spec, &ext)
+                                  : strategy_configure_native_v1(state.host, &spec),
+                         0, "a run spec with the bit on closing prints was refused");
+            CHECK_EQ_INT(strategy_stream_begin(state.host, bars, 17, "5", "60"), 0,
+                         "the live run up to the close did not begin");
+            CHECK_EQ_INT(strategy_stream_push_bar(state.host, &bars[17]), 0,
+                         "the last bar before the close was refused");
+            CHECK_EQ_INT(state.calculations, with_bit ? 1 : 2,
+                         "the hour that the close cuts did not wait for the print as the bit says");
+            taken = strategy_stream_push_bar(state.host, &bars[18]) == 0;
+            CHECK_EQ_INT(taken, with_bit, "a closing print was not taken as the bit says");
+            if (!taken) {
+                CHECK(strstr(strategy_get_last_error(state.host), "closing_prints") != NULL,
+                      "the refusal of a closing print does not name the setting");
+            }
+            CHECK_EQ_INT(state.calculations, 2, "the hour that the close cuts has not ended");
+            CHECK_EQ_INT(strategy_stream_end(state.host, 0), 0, "the live run up to the close did not end");
+            strategy_native_host_free(state.host);
+        }
+    }
 }
 
 /* The four feed-shape and presentation policies. They are declarations, not
@@ -4606,23 +5063,23 @@ static void check_auxiliary_feed(void) {
 /* Audit lane P4. The scenario below is the C spelling of the kernel test's
  * own acceptance row (tests/test_native_margin_fx_roll.cpp), with the same
  * hand arithmetic -- four flat bars at 100 and a long 10 opened at bar 1's
- * open, under a curve whose single step to 2.5 takes effect at bar 2's open:
+ * open, under a curve whose single step to 2.5 takes effect at bar 1's close:
  *
  *     equity(100, fx)   = 1000                       (no price ever moves)
  *     required(100, fx) = 10 * 100 * fx * 0.5        = 500 at 1.0, 1250 at 2.5
  *
- * The second round at bar 2's open restores the minimum:
+ * The call at bar 1's close restores the minimum:
  * (1250 - 1000) / (100 * 2.5 * 0.5) = 2 units.
  *
  * The entry keeps its fill rate even when its callback presents
- * 600000. Bar 1 closes at 1.0; bar 2 opens at 2.5 at that same time.
+ * 600000. Bar 1 opens at 1.0; its close has the moment 600000, so it is at 2.5.
  *
- * The notice delivered to on_margin_call carries the decision's two numbers
- * (equity and required, at the new rate and the unchanged price), the
- * liquidated units and the fill. The second half reads the TICKET that slice
+ * on_margin_call is handed the call's event row, and
+ * strategy_native_margin_call_v1 reads the call whole by its ordinal: what the
+ * sale left, at its price. The second half reads the TICKET that slice
  * is booked under. A C host has no pf_trade_t::exit_id -- that struct is the
  * codegen ABI's and grows only with PF_ABI_VERSION -- but it does not need
- * one: the machine's own id (the notice's `id`, "Margin call <n>") is read
+ * one: the machine's own id ("Margin call <n>") is read
  * back per report row with strategy_closed_trade_exit_id, a kernel-archive
  * PF_API symbol that takes any handle, this header's included. That is the
  * route the COVERAGE block names, and this is its executed proof. */
@@ -4656,13 +5113,13 @@ typedef struct fx_roll_state {
     int calculations;
     int margin_calls;
     double called_units;
-    int64_t call_time_ms;     /* the bar time the notice names */
-    /* The notice's whole record, copied inside on_margin_call. */
-    char call_id[32];
-    double call_fill_price;
-    double call_equity;
-    double call_required;
-    uint64_t call_ticket;
+    int64_t call_time_ms;     /* the cursor the call was made at */
+    /* The call's whole economics, read back by its ordinal from inside
+     * on_margin_call. */
+    uint64_t call_ordinal;
+    uint64_t call_incarnation;
+    int economics_rc;
+    pf_native_margin_call_v1 economics;
     double position_in_call;
     int margin_command_rc;
 } fx_roll_state;
@@ -4683,19 +5140,21 @@ static int fx_roll_on_bar(void* user, const pf_bar_t* bar, const pf_native_decis
     return 0;
 }
 
-static void fx_roll_on_margin_call(void* user, const pf_margin_call_event_v1* call) {
+static int fx_roll_on_margin_call(void* user, const pf_native_event_v1* call) {
     fx_roll_state* state = (fx_roll_state*)user;
     ++state->margin_calls;
-    state->called_units = call->units;
-    state->call_time_ms = call->bar_time_ms;
-    state->call_fill_price = call->fill_price;
-    state->call_equity = call->equity;
-    state->call_required = call->required;
-    state->call_ticket = call->ticket;
-    /* The id is borrowed for this callback only: copy it. */
-    snprintf(state->call_id, sizeof(state->call_id), "%s", call->id ? call->id : "");
+    state->called_units = call->closed_units;
+    state->call_time_ms = call->effective_time_ms;
+    state->call_ordinal = call->ordinal;
+    state->call_incarnation = call->incarnation;
+    memset(&state->economics, 0, sizeof(state->economics));
+    state->economics.struct_size = (uint32_t)sizeof(state->economics);
+    state->economics.version = PF_NATIVE_API_VERSION;
+    state->economics_rc =
+        strategy_native_margin_call_v1(state->host, call->ordinal, &state->economics);
     strategy_native_position_v1(state->host, &state->position_in_call, NULL, NULL);
     state->margin_command_rc = strategy_native_cancel_all_v1(state->host);
+    return 0;
 }
 
 static void check_fx_roll_margin_point(void) {
@@ -4733,7 +5192,7 @@ static void check_fx_roll_margin_point(void) {
     ext.margin_maintenance_long = FX_ROLL_MAINTENANCE;
     ext.margin_has_maintenance_short = 1u;
     ext.margin_maintenance_short = FX_ROLL_MAINTENANCE;
-    ext.margin_shortfall_multiple = 1.0;
+    ext.margin_call_multiple = 1.0;
     CHECK_EQ_INT(strategy_configure_native_ext_v1(state.host, &spec, &ext), PF_NATIVE_OK,
                  "the fx-roll margin extension was refused");
 
@@ -4776,61 +5235,116 @@ static void check_fx_roll_margin_point(void) {
      * applied check stands at 300000, where the curve still says 1.0 and the
      * requirement is 500 against equity 1000 -- quiet. The engine is
      * presenting 600000 while that check is drained, and converting there is
-     * what used to breach at the entry. */
+     * what used to breach at the entry.
+     * expectation corrected: 300000 -> 600000, because the notice is the call's event again
+     * (native_c_api.h, on_margin_call) and has the instant, not the opening of its bar. */
     CHECK(state.call_time_ms == (int64_t)FX_ROLL_STEP_MS,
           "the margin call was not made at the roll's own instant");
 
-    /* The call's economics, as the notice carries them to a C
-     * host. The roll's two numbers are the new rate's at the unchanged price:
-     * equity 1000 -- nothing moved but the rate -- against 10 * 100 * 2.5 * 0.5
-     * = 1250 required. The kernel sold the 2-unit restore at the open
-     * at 100, out of the long 10, and the surviving 8 are what the book holds
-     * when the notice arrives. */
-    CHECK(fabs(state.call_fill_price - FX_ROLL_MARK) < 1e-9, "the call was booked at another price");
-    CHECK(fabs(state.position_in_call + state.called_units - FX_ROLL_UNITS) < 1e-9,
+    /* The call's economics, as MarginCallEvent carries them to a C++ host. The
+     * kernel sold the 2-unit restore at bar 1's close, at 100, out of the long
+     * 10: the surviving 8 are marked at 100 against equity 1000 -- nothing moved
+     * but the rate -- and require 8 * 100 * 2.5 * 0.5 = 1000, which is exactly
+     * the minimum restored.
+     * expectation corrected: 1250 -> 1000 required, because the call is read with what the
+     * sale leaves (native_c_api.h, pf_native_margin_call_v1). */
+    CHECK_EQ_INT(state.economics_rc, PF_NATIVE_OK,
+                 "the margin call's economics were not readable inside on_margin_call");
+    CHECK(state.economics.ordinal == state.call_ordinal
+              && state.economics.incarnation == state.call_incarnation,
+          "the economics named another margin call");
+    CHECK(state.economics.applied_ordinal != 0u
+              && state.economics.applied_ordinal <= state.call_ordinal,
+          "the economics named no applied execution before the call");
+    CHECK_EQ_INT(state.economics.side, PF_NATIVE_SIDE_LONG, "the liquidated side is not long");
+    CHECK(fabs(state.economics.mark - FX_ROLL_MARK) < 1e-9, "the call was booked at another mark");
+    CHECK(fabs(state.economics.units - FX_ROLL_SLICE) < 1e-9, "the call liquidated another size");
+    CHECK(fabs(state.economics.position_before - FX_ROLL_UNITS) < 1e-9,
           "the position before the call is not the long 10");
-    CHECK(fabs(state.position_in_call - (FX_ROLL_UNITS - FX_ROLL_SLICE)) < 1e-9,
+    CHECK(fabs(state.economics.position_after - (FX_ROLL_UNITS - FX_ROLL_SLICE)) < 1e-9
+              && fabs(state.position_in_call - state.economics.position_after) < 1e-9,
           "the position after the call is not what the book holds");
-    CHECK(fabs(state.call_equity - FX_ROLL_CAPITAL) < 1e-9,
-          "the roll's equity is not the untouched capital");
-    CHECK(fabs(state.call_required
-               - FX_ROLL_UNITS * FX_ROLL_MARK * FX_ROLL_RATE * FX_ROLL_MAINTENANCE) < 1e-9,
-          "the roll's requirement is not the new rate at the unchanged price");
+    CHECK(fabs(state.economics.equity - FX_ROLL_CAPITAL) < 1e-9,
+          "the surviving book's equity is not the untouched capital");
+    CHECK(fabs(state.economics.required
+               - (FX_ROLL_UNITS - FX_ROLL_SLICE) * FX_ROLL_MARK * FX_ROLL_RATE
+                     * FX_ROLL_MAINTENANCE) < 1e-9,
+          "the surviving book's requirement is not the hand-derived 1000");
+    CHECK(state.economics.cursor_effective_time_ms == state.call_time_ms,
+          "the economics carry another cursor than the call row");
+    // expectation corrected: MODELED_OHLC_OPEN / OPEN -> CONFIRMED / CLOSE, because a
+    // margin call trades where it is found, and the look at bar 1's close finds it.
+    CHECK(state.economics.cursor_provenance == PF_NATIVE_PROVENANCE_CONFIRMED
+              && state.economics.cursor_path_phase == PF_NATIVE_PATH_PHASE_CLOSE,
+          "the call was not taken at bar 1's close");
+    /* Bar 1 opens at 300000. */
+    CHECK(state.economics.number == 0u && state.economics.bar_time_ms == 300000
+              && state.economics.ticket != 0u,
+          "the first call has another number, another bar or no key of its order");
     {
-        /* The history row carries the cursor of the forced sale. */
-        static pf_native_event_v1 events[PF_TWIN_MAX_EVENTS];
-        int written;
-        int call_rows = 0;
-        memset(events, 0, sizeof(events));
-        written = strategy_native_events_v1(state.host, 0, events, PF_TWIN_MAX_EVENTS);
-        CHECK(written > 0, "the fx-roll run recorded no events");
-        for (i = 0; i < written; ++i) {
-            if (events[i].kind != PF_NATIVE_EVENT_MARGIN_CALL) continue;
-            ++call_rows;
-            CHECK(events[i].effective_time_ms == (int64_t)FX_ROLL_STEP_MS,
-                  "the history row carries another cursor than the call row");
-            // expectation corrected: CONFIRMED / LOW -> MODELED_OHLC_OPEN / OPEN, because
-            // a shortfall found at the open trades in the second round at that open.
-            CHECK(events[i].provenance == PF_NATIVE_PROVENANCE_MODELED_OHLC_OPEN
-                      && events[i].path_phase == PF_NATIVE_PATH_PHASE_OPEN,
-                  "the call was not taken at bar 2's open");
-        }
-        CHECK_EQ_INT(call_rows, 1, "the history holds another number of margin call rows");
+        /* The same row after the run, from the event history's ordinal; an
+         * ordinal that is no margin call is the documented empty; a
+         * mis-sized struct is refused and written nothing. */
+        pf_native_margin_call_v1 after;
+        pf_native_margin_call_v1 untouched;
+        pf_native_margin_call_v1 reference;
+        memset(&after, 0, sizeof(after));
+        after.struct_size = (uint32_t)sizeof(after);
+        CHECK_EQ_INT(strategy_native_margin_call_v1(state.host, state.call_ordinal, &after),
+                     PF_NATIVE_OK, "the margin call was not readable after the run");
+        CHECK(memcmp(&after, &state.economics, sizeof(after)) == 0,
+              "the economics read after the run differ from the in-call read");
+        memset(&untouched, 0x5a, sizeof(untouched));
+        untouched.struct_size = (uint32_t)sizeof(untouched);
+        reference = untouched;
+        CHECK_EQ_INT(strategy_native_margin_call_v1(state.host, state.call_ordinal + 1000u,
+                                                    &untouched),
+                     PF_NATIVE_ABSENT, "an ordinal that is no margin call answered one");
+        CHECK(memcmp(&untouched, &reference, sizeof(untouched)) == 0,
+              "the empty answer wrote the row");
+        CHECK_EQ_INT(strategy_native_margin_call_v1(state.host, 0u, &untouched),
+                     PF_NATIVE_ABSENT, "ordinal 0 answered a margin call");
+        untouched.struct_size = (uint32_t)sizeof(untouched) - 8u;
+        CHECK_EQ_INT(strategy_native_margin_call_v1(state.host, state.call_ordinal, &untouched),
+                     PF_NATIVE_E_STRUCT, "a mis-sized economics row was accepted");
+        CHECK_EQ_INT(strategy_native_margin_call_v1(state.host, state.call_ordinal, NULL),
+                     PF_NATIVE_E_ARGUMENT, "a NULL economics row was accepted");
+        CHECK_EQ_INT(strategy_native_margin_call_v1(NULL, state.call_ordinal, &after),
+                     PF_NATIVE_E_HANDLE, "a NULL handle answered a margin call");
+    }
+    {
+        /* A caller with the size of 1.16.0 gets the fields of 1.16.0. */
+        const size_t old_size = PF_NATIVE_MARGIN_CALL_V1_BASE_SIZE;
+        const size_t head = sizeof(uint32_t);
+        pf_native_margin_call_v1 old;
+        pf_native_margin_call_v1 reference;
+        memset(&old, 0x5a, sizeof(old));
+        old.struct_size = PF_NATIVE_MARGIN_CALL_V1_BASE_SIZE;
+        reference = old;
+        CHECK_EQ_INT(strategy_native_margin_call_v1(state.host, state.call_ordinal, &old),
+                     PF_NATIVE_OK, "the size of 1.16.0 was refused");
+        CHECK(old.struct_size == PF_NATIVE_MARGIN_CALL_V1_BASE_SIZE
+                  && memcmp((const char*)&old + head, (const char*)&state.economics + head,
+                            old_size - head) == 0,
+              "a caller with the size of 1.16.0 got other fields");
+        CHECK(memcmp((const char*)&old + old_size, (const char*)&reference + old_size,
+                     sizeof(old) - old_size) == 0,
+              "a caller with the size of 1.16.0 was written past it");
     }
 
-    /* And the closed row it books carries the id the notice named. */
+    /* And the closed row it books carries the call's id. */
     CHECK(report.trades_len > 0, "the fx-roll run booked no closed row");
     for (i = 0; i < report.trades_len; ++i) {
         const char* exit_id = strategy_closed_trade_exit_id(state.host, i);
         CHECK(exit_id != NULL, "a report row answered no exit ticket");
         if (strategy_closed_trade_close_cause(state.host, i) != FX_ROLL_CAUSE_MARGIN_CALL) {
-            CHECK(exit_id && strcmp(exit_id, state.call_id) != 0, "another trade carries the margin order id");
+            CHECK(exit_id && strcmp(exit_id, "Margin call 0") != 0, "another trade carries the margin order id");
             continue;
         }
         ++ticket_rows;
-        // expectation corrected: "Close position order" -> the notice's id,
+        // expectation corrected: "Close position order" -> the call's id,
         // because a native trade carries the order's numbered id.
-        CHECK(exit_id && strcmp(exit_id, state.call_id) == 0 && strcmp(state.call_id, "Margin call 0") == 0,
+        CHECK(exit_id && strcmp(exit_id, "Margin call 0") == 0,
               "expected the first margin order's id on its trade");
         CHECK_EQ_INT(strategy_closed_trade_close_cause(state.host, i),
                      FX_ROLL_CAUSE_MARGIN_CALL,
@@ -4847,6 +5361,211 @@ static void check_fx_roll_margin_point(void) {
 
     strategy_native_report_free_v1(&report);
     strategy_native_host_free(state.host);
+}
+
+/* The word that says which moment's account rate counts, on the scenario
+ * above. Answers the configure status and the index of the bar that called. */
+static int account_fx_word_case(uint32_t size, uint32_t mask, uint32_t word, int* called) {
+    const int64_t step_ms = (int64_t)FX_ROLL_STEP_MS;
+    const double step_rate = FX_ROLL_RATE;
+    fx_roll_state state = {0};
+    pf_native_callbacks_v1 table = blank_callbacks(&state);
+    pf_native_run_spec_v1 spec = twin_spec();
+    pf_native_run_spec_ext_v1 ext = {0};
+    pf_native_fx_curve_v1 curve = {0};
+    int configure;
+
+    fx_roll_fill();
+    table.on_bar = fx_roll_on_bar;
+    table.on_margin_call = fx_roll_on_margin_call;
+    state.host = strategy_native_host_create_v1(&table);
+    CHECK(state.host != NULL, "account-rate host create failed");
+    if (!state.host) return -100;
+    spec.session_key = "native-c-api-account-rate";
+    spec.initial_capital = FX_ROLL_CAPITAL;
+    spec.account_fx = 1.0;
+    ext.struct_size = size;
+    ext.version = PF_NATIVE_API_VERSION;
+    ext.present_mask = PF_NATIVE_SPEC_EXT_MARGIN | mask;
+    ext.margin_has_maintenance_long = 1u;
+    ext.margin_maintenance_long = FX_ROLL_MAINTENANCE;
+    ext.margin_has_maintenance_short = 1u;
+    ext.margin_maintenance_short = FX_ROLL_MAINTENANCE;
+    ext.margin_call_multiple = 1.0;
+    ext.account_fx_at_bar_open = word;
+    configure = strategy_configure_native_ext_v1(state.host, &spec, &ext);
+    if (configure == PF_NATIVE_OK) {
+        curve.struct_size = (uint32_t)sizeof(curve);
+        curve.n = 1u;
+        curve.effective_from_ms = &step_ms;
+        curve.account_per_quote = &step_rate;
+        CHECK_EQ_INT(strategy_configure_native_fx_curve_v1(state.host, &curve), 0,
+                     "the account-rate curve was refused");
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, fx_roll_bars, FX_ROLL_N, NULL),
+                     PF_NATIVE_OK, "the account-rate run did not complete");
+        CHECK_EQ_INT(state.margin_calls, 1, "the step called no margin");
+    }
+    *called = state.economics.cursor_interval_index;
+    strategy_native_host_free(state.host);
+    return configure;
+}
+
+static void check_account_fx_at_bar_open_word(void) {
+    const uint32_t current = (uint32_t)sizeof(pf_native_run_spec_ext_v1);
+    const uint32_t bit = PF_NATIVE_SPEC_EXT_ACCOUNT_FX_AT_BAR_OPEN;
+    int called = 0;
+
+    /* The step's moment is bar 1's close and bar 2's opening, so the bar tells
+     * the two apart.
+     * expectation corrected: the openings 300000, 300000 and 600000 -> their bars 1, 1 and 2,
+     * because a call is read with the place of its fill (native_c_api.h,
+     * pf_native_margin_call_v1) and not with the opening of its bar. */
+    CHECK_EQ_INT(bit, 1u << 15, "the account-rate word's mask bit moved");
+    CHECK_EQ_INT(account_fx_word_case(current, 0u, 0u, &called), PF_NATIVE_OK,
+                 "the full layout without the account-rate bit was refused");
+    CHECK_EQ_INT(called, 1, "without the bit the close has another rate");
+    CHECK_EQ_INT(account_fx_word_case(current, bit, 0u, &called), PF_NATIVE_OK,
+                 "an account-rate word of 0 was refused");
+    CHECK_EQ_INT(called, 1, "with 0 the close has another rate");
+    CHECK_EQ_INT(account_fx_word_case(current, bit, 1u, &called), PF_NATIVE_OK,
+                 "an account-rate word of 1 was refused");
+    CHECK_EQ_INT(called, 2, "with 1 the step counts before the next opening");
+    CHECK_EQ_INT(account_fx_word_case(current, bit, 2u, &called), PF_NATIVE_E_TAG,
+                 "an account-rate word of 2 was accepted");
+    CHECK_EQ_INT(account_fx_word_case(PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE, bit, 1u, &called),
+                 PF_NATIVE_E_STRUCT, "the account-rate bit was accepted from the sixth layout");
+}
+
+/* --- what a margin call's row in the history says about the position, and what
+ * stands right before it --- */
+
+/* 20 units at 100 from 1200, half of the position's value to hold them, no
+ * fee. The price then goes to `price` and stays there. The call trades what is
+ * short, times the multiple, and at most what is held. Behind it the money
+ * ends where what is left of it is half of the value of what is left.
+ *
+ *   long at 64: 480 for 640, 160 short at 32 a unit, 5 units times 1.6 = 8.
+ *     1200 - 8 * 36 = 912 and 12 units: 912 + 12 * (p - 100) = 6 * p, p = 48.
+ *   short at 128: 640 for 1280, 640 short at 64 a unit, 10 times 1.6 = 16.
+ *     1200 - 16 * 28 = 752 and 4 units: 752 + 4 * (100 - p) = 2 * p, p = 192.
+ *   short at 128, times 4: 40 asked, 20 held. Nothing is left, and there is
+ *     no price at which the money ends: 0. */
+typedef struct call_row_case {
+    const char* name;
+    double      units;     /* the program's order; below zero it sells */
+    double      price;
+    double      multiple;
+    double      closed;
+    uint32_t    side;
+    double      left;
+    double      ends_at;
+} call_row_case;
+
+typedef struct call_row_state {
+    pf_strategy_t host;
+    double        units;
+    int           failures;
+    int           calculations;
+} call_row_state;
+
+static int call_row_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
+    call_row_state* state = (call_row_state*)user;
+    pf_native_request_v1 request;
+    (void)bar;
+    (void)at;
+    if (state->calculations++ != 0) return 0;
+    request = blank_request();
+    request.intent = PF_NATIVE_INTENT_TRANSACT;
+    request.intent_value = state->units;
+    request.trigger = PF_NATIVE_TRIGGER_MARKET;
+    request.label = "call-row-entry";
+    LCHECK(state, strategy_native_submit_v1(state->host, &request, NULL, NULL) == PF_NATIVE_OK,
+           "the call-row entry was refused");
+    return 0;
+}
+
+static void check_margin_call_row(void) {
+    static const call_row_case cases[] = {
+        {"a long, cut", 20.0, 64.0, 1.6, 8.0, PF_NATIVE_SIDE_LONG, 12.0, 48.0},
+        {"a short, cut", -20.0, 128.0, 1.6, 16.0, PF_NATIVE_SIDE_SHORT, -4.0, 192.0},
+        {"a short, all of it", -20.0, 128.0, 4.0, 20.0, PF_NATIVE_SIDE_SHORT, 0.0, 0.0},
+    };
+    static pf_native_event_v1 events[PF_TWIN_MAX_EVENTS];
+    size_t c;
+
+    for (c = 0; c < sizeof(cases) / sizeof(cases[0]); ++c) {
+        const call_row_case* row = &cases[c];
+        const int before = failures;
+        pf_native_run_spec_v1 spec = twin_spec();
+        pf_native_run_spec_ext_v1 ext;
+        pf_native_callbacks_v1 table;
+        call_row_state state;
+        pf_bar_t bars[4];
+        int written, i, k, fills;
+        int call_rows = 0;
+
+        for (i = 0; i < 4; ++i) {
+            const double price = i < 2 ? 100.0 : row->price;
+            bars[i].open = bars[i].high = bars[i].low = bars[i].close = price;
+            bars[i].volume = 1.0;
+            bars[i].timestamp = (int64_t)i * 300000;
+        }
+        memset(&state, 0, sizeof(state));
+        state.units = row->units;
+        table = blank_callbacks(&state);
+        table.on_bar = call_row_on_bar;
+        state.host = strategy_native_host_create_v1(&table);
+        CHECK(state.host != NULL, "call-row host create failed");
+        if (!state.host) return;
+
+        spec.session_key = "native-c-api-call-row";
+        spec.initial_capital = 1200.0;
+        memset(&ext, 0, sizeof(ext));
+        ext.struct_size = (uint32_t)sizeof(ext);
+        ext.version = PF_NATIVE_API_VERSION;
+        ext.present_mask = PF_NATIVE_SPEC_EXT_MARGIN;
+        ext.margin_has_maintenance_long = 1u;
+        ext.margin_maintenance_long = 0.5;
+        ext.margin_has_maintenance_short = 1u;
+        ext.margin_maintenance_short = 0.5;
+        ext.margin_call_multiple = row->multiple;
+        CHECK_EQ_INT(strategy_configure_native_ext_v1(state.host, &spec, &ext), PF_NATIVE_OK,
+                     "the call-row margin extension was refused");
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 4, NULL), PF_NATIVE_OK,
+                     "the call-row run did not complete");
+        CHECK_EQ_INT(state.failures, 0, "in-callback call-row rows failed");
+
+        memset(events, 0, sizeof(events));
+        written = strategy_native_events_v1(state.host, 0, events, PF_TWIN_MAX_EVENTS);
+        for (i = 0; i < written; ++i) {
+            if (events[i].kind != PF_NATIVE_EVENT_MARGIN_CALL) continue;
+            ++call_rows;
+            CHECK(events[i].price == row->price, "the call's row names another price");
+            CHECK(fabs(events[i].closed_units - row->closed) < 1e-9,
+                  "the call's row names another number of units");
+            CHECK_EQ_INT(events[i].reason, row->side, "the call's row names another side");
+            CHECK(fabs(events[i].opened_units - row->left) < 1e-9,
+                  "the call's row does not say what is left");
+            CHECK(fabs(events[i].raw_price - row->ends_at) < 1e-9,
+                  "the call's row does not say where the money ends");
+            /* Like every order it was accepted first, and between that and this
+             * row stands one fill, its own. */
+            fills = 0;
+            for (k = i; k > 0 && events[k].kind != PF_NATIVE_EVENT_ACCEPTED; --k) {
+                if (events[k].kind != PF_NATIVE_EVENT_APPLIED) continue;
+                ++fills;
+                CHECK(events[k].incarnation == events[i].incarnation,
+                      "another order traded behind the acceptance of the call");
+            }
+            CHECK_EQ_INT(fills, 1, "the call has another number of fills");
+            CHECK(events[k].kind == PF_NATIVE_EVENT_ACCEPTED
+                      && events[k].incarnation == events[i].incarnation,
+                  "the call was not accepted right before it traded");
+        }
+        CHECK_EQ_INT(call_rows, 1, "the run made another number of margin calls");
+        if (failures != before) fprintf(stderr, "  in the row of %s\n", row->name);
+        strategy_native_host_free(state.host);
+    }
 }
 
 /* ── A subscription row's two delivery words (lane E7) ──────────────
@@ -5269,6 +5988,138 @@ static void check_working_arm_presence(void) {
     strategy_native_host_free(state.host);
 }
 
+/* Two units open at 100. The stop and limit are ordinary orders for two
+ * units each: a guard left too large can open the opposite position. */
+typedef struct market_group_state {
+    pf_strategy_t host;
+    double side;
+    uint32_t effect;
+    uint64_t entry, stop, limit, close;
+    int fills, failures;
+} market_group_state;
+
+static void check_group_guards(market_group_state* state, double units) {
+    pf_native_working_v1 row;
+    LCHECK(state, strategy_native_working_len_v1(state->host) == (units ? 2 : 0),
+           "wrong number of guards");
+    if (units == 0) return;
+    LCHECK(state, presence_row(state->host, state->stop, &row) == PF_NATIVE_OK
+                  && row.trigger == PF_NATIVE_TRIGGER_STOP
+                  && row.remaining_kind == PF_NATIVE_REMAINING_UNITS
+                  && row.remaining_units == units, "wrong size on the stop");
+    LCHECK(state, presence_row(state->host, state->limit, &row) == PF_NATIVE_OK
+                  && row.trigger == PF_NATIVE_TRIGGER_LIMIT
+                  && row.remaining_kind == PF_NATIVE_REMAINING_UNITS
+                  && row.remaining_units == units, "wrong size on the limit");
+}
+
+static int market_group_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
+    market_group_state* state = (market_group_state*)user;
+    const int reduce = state->effect == PF_NATIVE_GROUP_REDUCE;
+    const double side = state->side;
+    pf_native_request_v1 request = blank_request();
+    (void)bar;
+    if (at->interval_index == 0) {
+        request.intent = PF_NATIVE_INTENT_TRANSACT;
+        request.intent_value = 2 * side;
+        return strategy_native_submit_v1(state->host, &request, &state->entry, NULL);
+    }
+    if (at->interval_index != 1) return 0;
+
+    /* Each member has its own cohort so the close acts on both guards. */
+    request.group_kind = PF_NATIVE_GROUP_MEMBER;
+    request.group_id = 7;
+    request.group_effect = state->effect;
+    request.group_cohort = 1;
+    request.intent = PF_NATIVE_INTENT_TRANSACT;
+    request.intent_value = -2 * side;
+    request.trigger = PF_NATIVE_TRIGGER_STOP;
+    request.p1 = 100 - 4 * side;
+    LCHECK(state, strategy_native_submit_v1(state->host, &request, &state->stop, NULL)
+                  == PF_NATIVE_OK, "the group stop was refused");
+    request.group_cohort = 2;
+    request.trigger = PF_NATIVE_TRIGGER_LIMIT;
+    request.p1 = 100 + 4 * side;
+    LCHECK(state, strategy_native_submit_v1(state->host, &request, &state->limit, NULL)
+                  == PF_NATIVE_OK, "the group limit was refused");
+    check_group_guards(state, 2);
+
+    request.group_cohort = 3;
+    request.trigger = PF_NATIVE_TRIGGER_MARKET;
+    request.p1 = 0;
+    request.intent = reduce ? PF_NATIVE_INTENT_REDUCE : PF_NATIVE_INTENT_FLATTEN;
+    request.reduce_size = PF_NATIVE_REDUCE_EXPLICIT_UNITS;
+    request.intent_value = reduce ? 1 : 0;
+    return strategy_native_submit_v1(state->host, &request, &state->close, NULL);
+}
+
+static int market_group_on_applied(void* user, const pf_native_applied_v1* fill,
+                                   const pf_native_decision_v1* at) {
+    market_group_state* state = (market_group_state*)user;
+    const int reduce = state->effect == PF_NATIVE_GROUP_REDUCE;
+    ++state->fills;
+    if (state->fills == 1) {
+        LCHECK(state, fill->incarnation == state->entry && fill->resolved_price == 100
+                      && fill->opened_units == 2 * state->side, "expected two units at 100");
+    } else if (state->fills == 2) {
+        /* Both openings are 100. Cancel closes both units and removes both
+         * guards. Reduce closes one, leaving 2 - 1 = 1 on each guard. */
+        LCHECK(state, fill->incarnation == state->close && at->interval_index == 2
+                      && fill->resolved_price == 100 && fill->opened_units == 0
+                      && fill->closed_units == (reduce ? 1 : 2), "wrong market close");
+        check_group_guards(state, reduce ? 1 : 0);
+    } else {
+        /* The stop four points away closes the last unit, leaving 1 - 1 = 0. */
+        LCHECK(state, reduce && fill->incarnation == state->stop && at->interval_index == 3
+                      && fill->resolved_price == 100 - 4 * state->side
+                      && fill->closed_units == 1 && fill->opened_units == 0,
+               "only the reduced stop should trade, without reversing");
+    }
+    return 0;
+}
+
+static void check_market_group_close(void) {
+    static const uint32_t effects[] = {PF_NATIVE_GROUP_CANCEL, PF_NATIVE_GROUP_REDUCE};
+    int side, i;
+    for (side = 1; side >= -1; side -= 2) {
+        for (i = 0; i < 2; ++i) {
+            market_group_state state = {0};
+            pf_native_callbacks_v1 table = blank_callbacks(&state);
+            pf_native_run_spec_v1 spec = twin_spec();
+            /* After the close, open at the stop, go one point beyond it,
+             * then open at the limit. Mirror both prices for a short. */
+            const double stop = 100 - 4 * side, limit = 100 + 4 * side;
+            const pf_bar_t bars[] = {
+                {100, 100, 100, 100, 1, 0},
+                {100, 100, 100, 100, 1, 300000},
+                {100, 100, 100, 100, 1, 600000},
+                {stop, side > 0 ? stop : stop + 1, side > 0 ? stop - 1 : stop, stop, 1, 900000},
+                {limit, limit, limit, limit, 1, 1200000},
+            };
+            double units = NAN;
+            state.side = side;
+            state.effect = effects[i];
+            table.on_bar = market_group_on_bar;
+            table.on_applied = market_group_on_applied;
+            state.host = strategy_native_host_create_v1(&table);
+            CHECK(state.host != NULL, "could not create the group host");
+            if (!state.host) return;
+            CHECK_EQ_INT(strategy_configure_native_v1(state.host, &spec), PF_NATIVE_OK,
+                         "could not configure the group host");
+            CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 5, NULL), PF_NATIVE_OK,
+                         "the group run did not complete");
+            CHECK_EQ_INT(state.failures, 0, "the market close left the wrong guards");
+            /* Entry and close, plus the stop only after a partial close. */
+            CHECK_EQ_INT(state.fills, state.effect == PF_NATIVE_GROUP_REDUCE ? 3 : 2,
+                         "unexpected number of group fills");
+            CHECK(strategy_native_position_v1(state.host, &units, NULL, NULL) == PF_NATIVE_OK
+                  && units == 0, "a guard opened the opposite position");
+            CHECK_EQ_INT(strategy_native_working_len_v1(state.host), 0, "a guard survived");
+            strategy_native_host_free(state.host);
+        }
+    }
+}
+
 /* ── The run specifications' enum-valued words (lane E22) ───────────
  *
  * Eight words of the two run specifications hold a value of a C enumeration
@@ -5307,6 +6158,9 @@ typedef struct word_state {
     int              complete_opens;    /* on_bar_open was handed the whole script bar */
     int              open_only_opens;   /* on_bar_open was handed H = L = C = open, no volume */
     int              recalculations[4]; /* on_recalculate calls, by pf_native_calc_reason_t */
+    int              marks_every;       /* a report point behind every n-th calculation; 0: none */
+    int              mark_status;       /* what the last of those calls answered */
+    int              margin_calls;      /* notices of a margin call */
 } word_state;
 
 static pf_native_run_spec_ext_v1 word_ext(uint32_t present_mask) {
@@ -5374,9 +6228,11 @@ static void word_run_steps(word_state* state) {
 }
 
 static int word_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
-    (void)bar;
+    word_state* state = (word_state*)user;
     (void)at;
-    word_run_steps((word_state*)user);
+    word_run_steps(state);
+    if (state->marks_every && state->calculations % state->marks_every == 0)
+        state->mark_status = strategy_native_mark_report_point_v1(state->host, bar->timestamp);
     return 0;
 }
 
@@ -5386,6 +6242,21 @@ static int word_on_applied(void* user, const pf_native_applied_v1* applied,
     if (state->fills++ == 0) state->first_fill_interval = at->interval_index;
     if (applied->opened_units > 0.0) ++state->long_openings;
     if (applied->opened_units < 0.0) ++state->short_openings;
+    return 0;
+}
+
+static int word_on_margin_call(void* user, const pf_native_event_v1* call) {
+    word_state* state = (word_state*)user;
+    pf_native_margin_call_v1 whole;
+    LCHECK(state, call->kind == PF_NATIVE_EVENT_MARGIN_CALL,
+           "the notice of a margin call has another event's row");
+    /* The calls count from 0, also where the program gives them a label of its own. */
+    memset(&whole, 0, sizeof(whole));
+    whole.struct_size = (uint32_t)sizeof(whole);
+    LCHECK(state, strategy_native_margin_call_v1(state->host, call->ordinal, &whole) == PF_NATIVE_OK
+                      && whole.number == (uint64_t)state->margin_calls,
+           "a margin call has another number");
+    ++state->margin_calls;
     return 0;
 }
 
@@ -5399,6 +6270,7 @@ static pf_strategy_t word_host(word_state* state, const word_step* steps, int n_
     table = blank_callbacks(state);
     table.on_bar = word_on_bar;
     table.on_applied = word_on_applied;
+    table.on_margin_call = word_on_margin_call;
     state->host = strategy_native_host_create_v1(&table);
     CHECK(state->host != NULL, "word host create failed");
     return state->host;
@@ -5593,24 +6465,30 @@ static void check_open_directions_word(void) {
 
 static void check_report_policy_word(void) {
     static const pf_native_report_policy_t policies[] = {
-        PF_NATIVE_REPORT_HOST_RECORDED, PF_NATIVE_REPORT_KERNEL_RECORDED};
+        PF_NATIVE_REPORT_HOST_RECORDED, PF_NATIVE_REPORT_KERNEL_RECORDED,
+        PF_NATIVE_REPORT_KERNEL_RECORDED_AT_HOST_MARKS};
+    /* Two units bought at 103 and sold at 106. The points stand behind bars 2,
+     * 4, 6 and 8, which close at 102, 104, 106 and 108. */
+    static const double equity[] = {10000.0, 10002.0, 10006.0, 10006.0};
+    static const double open_profit[] = {0.0, 2.0, 6.0, 0.0};
+    const pf_bar_t* bars = pf_twin_bars(NULL);
     word_state state;
     pf_report_t report;
     int rc;
     int k;
+    int i;
 
-    for (k = 0; k < 2; ++k) {
+    for (k = 0; k < 3; ++k) {
+        const int at_marks = policies[k] == PF_NATIVE_REPORT_KERNEL_RECORDED_AT_HOST_MARKS;
         pf_native_run_spec_v1 spec = twin_spec();
         pf_native_run_spec_ext_v1 ext = word_ext(PF_NATIVE_SPEC_EXT_REPORT);
         spec.session_key = "native-c-api-word-report-policy";
         ext.report_policy = policies[k];
         if (!word_host(&state, fee_steps, 2)) return;
+        state.marks_every = 2;
         if (k == 0) {
-            /* One past the end is also the kernel's third policy,
-             * KernelRecordedAtHostMarks, which has no C name: its host marks
-             * the report points, and no C callback can mark one. */
             rc = configure_past_refusal(state.host, &spec, &ext, &ext.report_policy,
-                                        PF_NATIVE_REPORT_KERNEL_RECORDED + 1u, 0,
+                                        PF_NATIVE_REPORT_KERNEL_RECORDED_AT_HOST_MARKS + 1u, 0,
                                         "a report policy past its enumeration was accepted");
         } else {
             rc = strategy_configure_native_ext_v1(state.host, &spec, &ext);
@@ -5623,10 +6501,351 @@ static void check_report_policy_word(void) {
         CHECK_EQ_INT(report.script_bars_processed, TWIN_BARS,
                      "the report-policy run calculated another bar count");
         /* HOST_RECORDED leaves the series to the host, which records nothing
-         * here; KERNEL_RECORDED marks one point per script calculation. */
+         * here; KERNEL_RECORDED marks one point per script calculation; the
+         * third policy marks where the host asks, here at every second one. */
         CHECK_EQ_INT(report.equity_curve_len,
-                     policies[k] == PF_NATIVE_REPORT_KERNEL_RECORDED ? TWIN_BARS : 0,
+                     at_marks ? TWIN_BARS / 2
+                     : policies[k] == PF_NATIVE_REPORT_KERNEL_RECORDED ? TWIN_BARS : 0,
                      "a report policy recorded another rule's series");
+        CHECK_EQ_INT(state.mark_status, at_marks ? PF_NATIVE_OK : PF_NATIVE_E_STATE,
+                     "a host's report point met another policy's answer");
+        if (at_marks && report.equity_curve_len == TWIN_BARS / 2) {
+            for (i = 0; i < 4; ++i) {
+                CHECK(report.equity_curve[i].time_ms == bars[2 * i + 1].timestamp
+                          && report.equity_curve[i].equity == equity[i]
+                          && report.equity_curve[i].open_profit == open_profit[i],
+                      "a host's report point is not the account at its bar's close");
+            }
+        }
+        strategy_native_report_free_v1(&report);
+        CHECK_EQ_INT(strategy_native_mark_report_point_v1(state.host, bars[0].timestamp),
+                     PF_NATIVE_E_STATE, "a report point was marked behind the run");
+        strategy_native_host_free(state.host);
+    }
+    CHECK_EQ_INT(strategy_native_mark_report_point_v1(NULL, 0), PF_NATIVE_E_HANDLE,
+                 "a report point was marked on a NULL handle");
+}
+
+/* --- report_options: when the report measures the equity, and when an entry's
+ * fee counts in it --- */
+
+/* Ten units bought at the second open for a fee of 10 and held to the end. That
+ * bar falls from 100 to 90 and closes at 100 again. */
+static void check_report_options_word(void) {
+    static const word_step buy[] = {{1, PF_NATIVE_INTENT_TRANSACT, 10.0}};
+    static const pf_bar_t tape[] = {
+        {100.0, 100.0, 100.0, 100.0, 1.0, 0},
+        {100.0, 100.0,  90.0, 100.0, 1.0, 300000},
+        {100.0, 100.0, 100.0, 100.0, 1.0, 600000}};
+    static const struct {
+        uint32_t options;
+        double   drawdown;
+        double   paid;      /* what the report takes off for the fee */
+    } rows[] = {
+        {0u, 0.0, 0.0},
+        {PF_NATIVE_REPORT_EVERY_LOOK, 10.0 * 10.0, 0.0},
+        {PF_NATIVE_REPORT_ENTRY_FEE_WHEN_PAID, 10.0, 10.0},
+        {PF_NATIVE_REPORT_EVERY_LOOK | PF_NATIVE_REPORT_ENTRY_FEE_WHEN_PAID,
+         10.0 + 10.0 * 10.0, 10.0}};
+    word_state state;
+    pf_report_t report;
+    int rc;
+    int k;
+
+    CHECK_EQ_INT(PF_NATIVE_SPEC_EXT_REPORT_OPTIONS, 1u << 14,
+                 "the report options' mask bit moved");
+    for (k = 0; k < 4; ++k) {
+        pf_native_run_spec_v1 spec = twin_spec();
+        pf_native_run_spec_ext_v1 ext =
+            word_ext(PF_NATIVE_SPEC_EXT_REPORT | PF_NATIVE_SPEC_EXT_REPORT_OPTIONS);
+        spec.session_key = "native-c-api-word-report-options";
+        spec.fee_kind = PF_NATIVE_FEE_CASH_PER_EXECUTION;
+        spec.fee_value = 10.0;
+        ext.report_policy = PF_NATIVE_REPORT_KERNEL_RECORDED;
+        ext.report_options = rows[k].options;
+        if (!word_host(&state, buy, 1)) return;
+        if (k == 0) {
+            ext.struct_size = PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE;
+            CHECK_EQ_INT(strategy_configure_native_ext_v1(state.host, &spec, &ext),
+                         PF_NATIVE_E_STRUCT,
+                         "report options were accepted from an earlier layout");
+            ext.struct_size = (uint32_t)sizeof(ext);
+            rc = configure_past_refusal(state.host, &spec, &ext, &ext.report_options,
+                                        PF_NATIVE_REPORT_ENTRY_FEE_WHEN_PAID << 1, 0,
+                                        "an unknown report option was accepted");
+        } else {
+            rc = strategy_configure_native_ext_v1(state.host, &spec, &ext);
+        }
+        CHECK_EQ_INT(rc, PF_NATIVE_OK, "typed report options were refused");
+        memset(&report, 0, sizeof(report));
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, tape, 3, &report), PF_NATIVE_OK,
+                     "the report-options run did not complete");
+        CHECK_EQ_INT(state.failures, 0, "in-callback report-options rows failed");
+        CHECK(report.metrics.equity.max_equity_drawdown == rows[k].drawdown,
+              "a report option measured another drawdown");
+        CHECK(report.net_profit == -rows[k].paid
+                  && report.metrics.all.net_profit == -rows[k].paid
+                  && report.metrics.all.commission_paid == rows[k].paid,
+              "a report option counted another fee in the totals");
+        CHECK_EQ_INT(report.equity_curve_len, 3, "a report option changed the points' number");
+        if (report.equity_curve_len == 3) {
+            CHECK(report.equity_curve[0].equity == 10000.0
+                      && report.equity_curve[1].equity == 10000.0 - rows[k].paid
+                      && report.equity_curve[2].equity == 10000.0 - rows[k].paid,
+                  "a report option counted another fee in the points");
+        }
+        strategy_native_report_free_v1(&report);
+        strategy_native_host_free(state.host);
+    }
+}
+
+/* --- ten_digit_money: whether money is rounded --- */
+
+/* One unit bought at the second open and sold at the third, both at 100. Each of
+ * the two fills costs 1.23456789012. */
+static void check_ten_digit_money_word(void) {
+    static const word_step trade[] = {{1, PF_NATIVE_INTENT_TRANSACT, 1.0},
+                                      {2, PF_NATIVE_INTENT_TRANSACT, -1.0}};
+    static const pf_bar_t tape[] = {
+        {100.0, 100.0, 100.0, 100.0, 1.0, 0},
+        {100.0, 100.0, 100.0, 100.0, 1.0, 300000},
+        {100.0, 100.0, 100.0, 100.0, 1.0, 600000}};
+    static const struct {
+        uint32_t mask;
+        uint32_t word;
+        double   fee;       /* what one fill is booked with */
+    } rows[] = {
+        {0u, 1u, 1.23456789012},  /* without the bit nobody reads the word */
+        {PF_NATIVE_SPEC_EXT_TEN_DIGIT_MONEY, 0u, 1.23456789012},
+        {PF_NATIVE_SPEC_EXT_TEN_DIGIT_MONEY, 1u, 1.23456789}};
+    word_state state;
+    pf_report_t report;
+    int rc;
+    int k;
+
+    CHECK_EQ_INT(PF_NATIVE_SPEC_EXT_TEN_DIGIT_MONEY, 1u << 16, "the money word's mask bit moved");
+    for (k = 0; k < 3; ++k) {
+        pf_native_run_spec_v1 spec = twin_spec();
+        pf_native_run_spec_ext_v1 ext = word_ext(rows[k].mask);
+        spec.session_key = "native-c-api-word-ten-digit-money";
+        spec.fee_kind = PF_NATIVE_FEE_CASH_PER_EXECUTION;
+        spec.fee_value = 1.23456789012;
+        ext.ten_digit_money = rows[k].word;
+        if (!word_host(&state, trade, 2)) return;
+        if (rows[k].mask) {
+            ext.struct_size = PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE;
+            CHECK_EQ_INT(strategy_configure_native_ext_v1(state.host, &spec, &ext),
+                         PF_NATIVE_E_STRUCT, "the money word was accepted from an earlier layout");
+            ext.struct_size = (uint32_t)sizeof(ext);
+            rc = configure_past_refusal(state.host, &spec, &ext, &ext.ten_digit_money, 2u, 0,
+                                        "a money word of 2 was accepted");
+        } else {
+            rc = strategy_configure_native_ext_v1(state.host, &spec, &ext);
+        }
+        CHECK_EQ_INT(rc, PF_NATIVE_OK, "a money word was refused");
+        memset(&report, 0, sizeof(report));
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, tape, 3, &report), PF_NATIVE_OK,
+                     "the money run did not complete");
+        CHECK_EQ_INT(state.failures, 0, "in-callback money rows failed");
+        CHECK_EQ_INT(report.total_trades, 1, "the money run closed another number of trades");
+        if (report.total_trades == 1) {
+            CHECK(report.trades[0].entry_commission == rows[k].fee
+                      && report.trades[0].commission == 2.0 * rows[k].fee
+                      && report.trades[0].pnl == -2.0 * rows[k].fee,
+                  "a trade carries a fee of other digits");
+        }
+        strategy_native_report_free_v1(&report);
+        strategy_native_host_free(state.host);
+    }
+}
+
+/* --- margin_call_covers_cost: whether a margin call also covers what it costs --- */
+
+/* Twenty units bought at 100 from 1200. Half of their worth is required and every
+ * fill costs 8. At 64 the money is 1200 - 8 - 20 * 36 = 472 against 640, and a unit
+ * gives back 32.
+ *   (168 + 8) / 32 = 5.5, and nothing is missing behind it.
+ *   168 / 32 = 5.25, and the next look finds the fee of 8 missing. */
+static void check_margin_call_cost_word(void) {
+    static const word_step buy[] = {{1, PF_NATIVE_INTENT_TRANSACT, 20.0}};
+    static const pf_bar_t tape[] = {
+        {100.0, 100.0, 100.0, 100.0, 1.0, 0},
+        {100.0, 100.0, 100.0, 100.0, 1.0, 300000},
+        { 64.0,  64.0,  64.0,  64.0, 1.0, 600000},
+        { 64.0,  64.0,  64.0,  64.0, 1.0, 900000}};
+    static const struct {
+        uint32_t mask;
+        uint32_t word;
+        double   units;     /* what the first call sells */
+        int      alone;     /* no second call behind it */
+    } rows[] = {
+        {0u, 0u, 5.5, 1},  /* without the bit nobody reads the word */
+        {PF_NATIVE_SPEC_EXT_MARGIN_CALL_COVERS_COST, 1u, 5.5, 1},
+        {PF_NATIVE_SPEC_EXT_MARGIN_CALL_COVERS_COST, 0u, 5.25, 0}};
+    word_state state;
+    pf_report_t report;
+    int rc;
+    int k;
+
+    CHECK_EQ_INT(PF_NATIVE_SPEC_EXT_MARGIN_CALL_COVERS_COST, 1u << 17,
+                 "the call-cost word's mask bit moved");
+    for (k = 0; k < 3; ++k) {
+        pf_native_run_spec_v1 spec = twin_spec();
+        pf_native_run_spec_ext_v1 ext = word_ext(PF_NATIVE_SPEC_EXT_MARGIN | rows[k].mask);
+        spec.session_key = "native-c-api-word-margin-call-cost";
+        spec.initial_capital = 1200.0;
+        spec.fee_kind = PF_NATIVE_FEE_CASH_PER_EXECUTION;
+        spec.fee_value = 8.0;
+        ext.margin_has_maintenance_long = ext.margin_has_maintenance_short = 1u;
+        ext.margin_maintenance_long = ext.margin_maintenance_short = 0.5;
+        ext.margin_call_multiple = 1.0;
+        ext.margin_call_covers_cost = rows[k].word;
+        if (!word_host(&state, buy, 1)) return;
+        if (rows[k].mask) {
+            ext.struct_size = PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE;
+            CHECK_EQ_INT(strategy_configure_native_ext_v1(state.host, &spec, &ext),
+                         PF_NATIVE_E_STRUCT, "the call-cost word was accepted from an earlier layout");
+            ext.struct_size = (uint32_t)sizeof(ext);
+            rc = configure_past_refusal(state.host, &spec, &ext, &ext.margin_call_covers_cost, 2u, 0,
+                                        "a call-cost word of 2 was accepted");
+        } else {
+            rc = strategy_configure_native_ext_v1(state.host, &spec, &ext);
+        }
+        CHECK_EQ_INT(rc, PF_NATIVE_OK, "a call-cost word was refused");
+        memset(&report, 0, sizeof(report));
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, tape, 4, &report), PF_NATIVE_OK,
+                     "the call-cost run did not complete");
+        CHECK_EQ_INT(state.failures, 0, "in-callback call-cost rows failed");
+        /* The entry is the first fill. */
+        CHECK((state.fills == 2) == rows[k].alone, "the run made another number of margin calls");
+        CHECK(report.trades_len > 0 && report.trades[0].qty == rows[k].units,
+              "the first margin call sold another number of units");
+        strategy_native_report_free_v1(&report);
+        strategy_native_host_free(state.host);
+    }
+}
+
+/* --- order_rules: one bit for each rule that differs between brokers --- */
+
+/* A long needs half of its worth as margin. A short has none: its opening fraction is 0, and so
+ * is its maintenance, which is set. One unit is sold at the second open. Only
+ * PF_NATIVE_ORDER_RULE_FREE_SIDE_SHUT refuses that fill. */
+static void check_order_rules_word(void) {
+    static const word_step sell[] = {{1, PF_NATIVE_INTENT_TRANSACT, -1.0}};
+    static const pf_bar_t tape[] = {
+        {100.0, 100.0, 100.0, 100.0, 1.0, 0},
+        {100.0, 100.0, 100.0, 100.0, 1.0, 300000},
+        {100.0, 100.0, 100.0, 100.0, 1.0, 600000}};
+    /* The last word of pf_native_order_rule_e in native_c_api.h. */
+    static const uint32_t beyond = PF_NATIVE_ORDER_RULE_FILLS_TOLD_AT_NEXT_PRICE << 1;
+    static const struct {
+        uint32_t mask;
+        uint32_t rules;
+        int      fills;
+    } rows[] = {
+        {0u, PF_NATIVE_ORDER_RULE_FREE_SIDE_SHUT, 1},  /* without the bit nobody reads the word */
+        {PF_NATIVE_SPEC_EXT_ORDER_RULES, 0u, 1},
+        {PF_NATIVE_SPEC_EXT_ORDER_RULES, PF_NATIVE_ORDER_RULE_FREE_SIDE_SHUT, 0},
+        {PF_NATIVE_SPEC_EXT_ORDER_RULES,
+         (PF_NATIVE_ORDER_RULE_FILLS_TOLD_AT_NEXT_PRICE << 1) - 1u - PF_NATIVE_ORDER_RULE_FREE_SIDE_SHUT, 1}};
+    word_state state;
+    int rc;
+    int k;
+
+    CHECK_EQ_INT(PF_NATIVE_SPEC_EXT_ORDER_RULES, 1u << 18, "the order rules' mask bit moved");
+    for (k = 0; k < 4; ++k) {
+        pf_native_run_spec_v1 spec = twin_spec();
+        pf_native_run_spec_ext_v1 ext = word_ext(PF_NATIVE_SPEC_EXT_MARGIN | rows[k].mask);
+        spec.session_key = "native-c-api-word-order-rules";
+        ext.margin_initial_long = 0.5;
+        ext.margin_has_maintenance_short = 1u;
+        ext.margin_maintenance_short = 0.0;
+        ext.margin_call_multiple = 1.0;
+        ext.order_rules = rows[k].rules;
+        if (!word_host(&state, sell, 1)) return;
+        if (rows[k].mask) {
+            ext.struct_size = PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE;
+            CHECK_EQ_INT(strategy_configure_native_ext_v1(state.host, &spec, &ext),
+                         PF_NATIVE_E_STRUCT, "order rules were accepted from an earlier layout");
+            ext.struct_size = (uint32_t)sizeof(ext);
+            rc = configure_past_refusal(state.host, &spec, &ext, &ext.order_rules, beyond, 0,
+                                        "an unknown order rule was accepted");
+        } else {
+            rc = strategy_configure_native_ext_v1(state.host, &spec, &ext);
+        }
+        CHECK_EQ_INT(rc, PF_NATIVE_OK, "order rules were refused");
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, tape, 3, NULL), PF_NATIVE_OK,
+                     "the order-rules run did not complete");
+        CHECK_EQ_INT(state.failures, 0, "in-callback order-rules rows failed");
+        CHECK_EQ_INT(state.fills, rows[k].fills, "the order rules let another number of orders fill");
+        strategy_native_host_free(state.host);
+    }
+}
+
+/* --- margin_liquidation_label / margin_liquidation_comment: a margin call's own names --- */
+
+/* Twenty units bought at 100 from 1000. Half of their worth is required. At 95 the money
+ * is 900 against 950 and at 90 805 against 853: two calls sell a part. At 40 no money is
+ * left, and the third sells the rest. */
+static void check_margin_call_names(void) {
+    static const word_step buy[] = {{1, PF_NATIVE_INTENT_TRANSACT, 20.0}};
+    static const pf_bar_t tape[] = {
+        {100.0, 100.0, 100.0, 100.0, 1.0, 0},
+        {100.0, 100.0, 100.0, 100.0, 1.0, 300000},
+        { 95.0,  95.0,  95.0,  95.0, 1.0, 600000},
+        { 90.0,  90.0,  90.0,  90.0, 1.0, 900000},
+        { 40.0,  40.0,  40.0,  40.0, 1.0, 1200000}};
+    static const struct {
+        uint32_t    struct_size;
+        const char* label;
+        const char* comment;
+        const char* exit_id;       /* NULL: the call's number */
+        const char* exit_comment;
+    } rows[] = {
+        {sizeof(pf_native_run_spec_ext_v1), NULL, NULL, NULL, "Margin call"},
+        {sizeof(pf_native_run_spec_ext_v1), "", "", NULL, "Margin call"},
+        {sizeof(pf_native_run_spec_ext_v1), "forced sale", NULL, "forced sale", "Margin call"},
+        {sizeof(pf_native_run_spec_ext_v1), NULL, "too little money", NULL, "too little money"},
+        {sizeof(pf_native_run_spec_ext_v1), "forced sale", "too little money",
+         "forced sale", "too little money"},
+        /* A struct that ends before the names has none. */
+        {PF_NATIVE_RUN_SPEC_EXT_V1_RISK_SIZE, "forced sale", "too little money",
+         NULL, "Margin call"}};
+    word_state state;
+    pf_report_t report;
+    int k;
+    int i;
+
+    for (k = 0; k < 6; ++k) {
+        pf_native_run_spec_v1 spec = twin_spec();
+        pf_native_run_spec_ext_v1 ext = word_ext(PF_NATIVE_SPEC_EXT_MARGIN);
+        spec.session_key = "native-c-api-margin-call-names";
+        spec.initial_capital = 1000.0;
+        ext.struct_size = rows[k].struct_size;
+        ext.margin_has_maintenance_long = ext.margin_has_maintenance_short = 1u;
+        ext.margin_maintenance_long = ext.margin_maintenance_short = 0.5;
+        ext.margin_call_multiple = 1.0;
+        ext.margin_liquidation_label = rows[k].label;
+        ext.margin_liquidation_comment = rows[k].comment;
+        if (!word_host(&state, buy, 1)) return;
+        CHECK_EQ_INT(strategy_configure_native_ext_v1(state.host, &spec, &ext), PF_NATIVE_OK,
+                     "a name for the margin calls was refused");
+        memset(&report, 0, sizeof(report));
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, tape, 5, &report), PF_NATIVE_OK,
+                     "the run with named margin calls did not complete");
+        CHECK_EQ_INT(state.failures, 0, "a notice had another event's row or another number");
+        CHECK_EQ_INT(state.margin_calls, 3, "the run made another number of margin calls");
+        CHECK_EQ_INT(report.trades_len, 3, "the margin calls closed another number of parts");
+        for (i = 0; i < report.trades_len; ++i) {
+            const char* exit_id = strategy_closed_trade_exit_id(state.host, i);
+            const char* comment = strategy_closed_trade_exit_comment(state.host, i);
+            char number[32];
+            snprintf(number, sizeof(number), "Margin call %d", i);
+            CHECK(exit_id && strcmp(exit_id, rows[k].exit_id ? rows[k].exit_id : number) == 0,
+                  "a margin call's trade has another exit id");
+            CHECK(comment && strcmp(comment, rows[k].exit_comment) == 0,
+                  "a margin call's trade has another exit comment");
+        }
         strategy_native_report_free_v1(&report);
         strategy_native_host_free(state.host);
     }
@@ -5682,7 +6901,7 @@ static int grid_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision
         grid_submit(state, PF_NATIVE_INTENT_REDUCE, 1.0, PF_NATIVE_TRIGGER_LIMIT, 100.75);
         grid_submit(state, PF_NATIVE_INTENT_REDUCE, 1.0, PF_NATIVE_TRIGGER_STOP, 99.50);
     } else if (state->calculations == 4) {
-        /* the 99.65 high reaches the stop at 99.75 on a quarter tick */
+        /* a stop at 99.75 only the quantized path reaches: the raw high is 99.65 */
         grid_submit(state, PF_NATIVE_INTENT_TRANSACT, 1.0, PF_NATIVE_TRIGGER_STOP, 99.75);
     } else if (state->calculations == 5) {
         if (strategy_native_position_v1(state->host, &units, NULL, NULL) == PF_NATIVE_OK
@@ -5774,15 +6993,22 @@ static void check_grid_fills(int fills, const double* raw, const double* booked,
     }
 }
 
-/* derived from the declared-tick rule: the 99.65 high reaches 99.75.
- * The stop gap and the final market exit both book at 99.50. */
+/* The market entry at 100.10, the limit at the ladder price 100.75, the stop
+ * gapped through at 99.40, then -- on the quantized path only -- the stop at
+ * 99.75 and its exit at 99.60. */
 static const double grid_raw[GRID_FILLS] = {100.10, 100.75, 99.40, 99.75, 99.60};
-static const double grid_booked[GRID_FILLS] = {100.00, 100.75, 99.50, 99.75, 99.50};
 
 static void check_price_grid_word(void) {
+    /* expectation corrected: the same five fills for all three grids -> those of
+     * version 1.16.0's own test, because NONE rounds nothing and only
+     * QUANTIZE_FILLS_AND_TRIGGERS lets the high of 99.65 reach 99.75
+     * (docs/pages/native-engine.md, "Price grid"). All under HALF_UP. */
     static const pf_native_price_grid_t grids[] = {
         PF_NATIVE_PRICE_GRID_NONE, PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS,
         PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS};
+    static const int want_fills[] = {3, 3, GRID_FILLS};
+    static const double want_booked[3][GRID_FILLS] = {
+        {100.10, 100.75, 99.40}, {100.00, 100.75, 99.50}, {100.00, 100.75, 99.50, 99.75, 99.50}};
     double raw[GRID_FILLS];
     double booked[GRID_FILLS];
     int fills;
@@ -5793,14 +7019,20 @@ static void check_price_grid_word(void) {
         memset(booked, 0, sizeof(booked));
         fills = run_grid_tape(grids[k], PF_NATIVE_GRID_ROUNDING_HALF_UP, k == 0 ? 1 : 0, raw,
                               booked);
-        check_grid_fills(fills, raw, booked, GRID_FILLS, grid_raw, grid_booked);
+        check_grid_fills(fills, raw, booked, want_fills[k], grid_raw, want_booked[k]);
     }
 }
 
 static void check_grid_rounding_word(void) {
-    /* derived from the declared-tick rule: the same five prices for both words. */
+    /* The market buy at 100.10 books the nearest tick or the adverse buy tick,
+     * the gapped sell stop at 99.40 the nearest or the adverse sell tick; the
+     * ladder limit is a fixed point.
+     * expectation corrected: the same five prices for both words -> two apart,
+     * as in version 1.16.0's own test. */
     static const pf_native_grid_rounding_t roundings[] = {
         PF_NATIVE_GRID_ROUNDING_HALF_UP, PF_NATIVE_GRID_ROUNDING_DIRECTIONAL};
+    static const double want_booked[2][GRID_FILLS] = {
+        {100.00, 100.75, 99.50, 99.75, 99.50}, {100.25, 100.75, 99.25, 99.75, 99.50}};
     double raw[GRID_FILLS];
     double booked[GRID_FILLS];
     int fills;
@@ -5811,14 +7043,14 @@ static void check_grid_rounding_word(void) {
         memset(booked, 0, sizeof(booked));
         fills = run_grid_tape(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS, roundings[k],
                               k == 0 ? 2 : 0, raw, booked);
-        check_grid_fills(fills, raw, booked, GRID_FILLS, grid_raw, grid_booked);
+        check_grid_fills(fills, raw, booked, 3, grid_raw, want_booked[k]);
         fills = run_grid_tape(PF_NATIVE_PRICE_GRID_QUANTIZE_FILLS_AND_TRIGGERS, roundings[k],
                               0, raw, booked);
-        check_grid_fills(fills, raw, booked, GRID_FILLS, grid_raw, grid_booked);
+        check_grid_fills(fills, raw, booked, GRID_FILLS, grid_raw, want_booked[k]);
     }
 }
 
-/* --- calculation: when the kernel asks the host to calculate --- */
+/* --- calculation: what a run calculates on --- */
 
 static const word_step calc_steps[] = {{4, PF_NATIVE_INTENT_TRANSACT, 1.0}};
 
@@ -5835,16 +7067,28 @@ static int word_on_recalculate(void* user, const pf_bar_t* bar, const pf_native_
 }
 
 static void check_calc_trigger_word(void) {
-    static const pf_native_calc_trigger_t triggers[] = {
-        PF_NATIVE_CALC_TRIGGER_BAR_CLOSE, PF_NATIVE_CALC_TRIGGER_BAR_CLOSE_AND_FILLS,
-        PF_NATIVE_CALC_TRIGGER_EVERY_MODELED_POINT};
+    /* The one fill lies at an opening, and an opening is a stop: one calculation
+     * behind the fill, one for the stop, or both. */
+    static const struct {
+        uint32_t word;
+        int      order_fills;
+        int      at_points;
+    } rows[] = {
+        {PF_NATIVE_CALC_TRIGGER_BAR_CLOSE, 0, 0},
+        {PF_NATIVE_CALC_TRIGGER_BAR_CLOSE_AND_FILLS, 1, 0},
+        {PF_NATIVE_CALC_TRIGGER_EVERY_MODELED_POINT, 1, 1},
+        {PF_NATIVE_CALC_TRIGGER_EACH_STOP_WITH_FILLS, 1, 0},
+        {PF_NATIVE_CALC_TRIGGER_EACH_POINT, 0, 1},
+        {PF_NATIVE_CALC_TRIGGER_EACH_POINT_BEFORE_CLOSE, 0, 1},
+        {PF_NATIVE_CALC_TRIGGER_EACH_FILL | PF_NATIVE_CALC_TRIGGER_EACH_STOP_WITH_FILLS, 2, 0},
+        {PF_NATIVE_CALC_TRIGGER_EACH_FILL | PF_NATIVE_CALC_TRIGGER_EACH_POINT, 1, 1}};
     word_state state;
     pf_native_callbacks_v1 table;
     uint64_t driven;
     int rc;
     int k;
 
-    for (k = 0; k < 3; ++k) {
+    for (k = 0; k < (int)(sizeof(rows) / sizeof(rows[0])); ++k) {
         pf_native_run_spec_v1 spec = twin_spec();
         pf_native_run_spec_ext_v1 ext = word_ext(PF_NATIVE_SPEC_EXT_CALCULATION);
         memset(&state, 0, sizeof(state));
@@ -5857,7 +7101,7 @@ static void check_calc_trigger_word(void) {
         CHECK(state.host != NULL, "calculation-word host create failed");
         if (!state.host) return;
         spec.session_key = "native-c-api-word-calculation";
-        ext.calculation = triggers[k];
+        ext.calculation = rows[k].word;
         ext.max_recalculations_per_point = 4u;
         if (k == 0) {
             rc = configure_past_refusal(state.host, &spec, &ext, &ext.calculation,
@@ -5876,14 +7120,14 @@ static void check_calc_trigger_word(void) {
                      "calculation-word recalculation counters");
         CHECK_EQ_INT(state.recalculations[PF_NATIVE_CALC_BAR_CLOSE], TWIN_BARS,
                      "a calculation trigger lost the close calculation");
-        // Source: derived: rules :74,249, one opening fill adds one call in fills mode and zero otherwise.
-        CHECK_EQ_INT(state.recalculations[PF_NATIVE_CALC_ORDER_FILL],
-                     triggers[k] == PF_NATIVE_CALC_TRIGGER_BAR_CLOSE_AND_FILLS,
+        /* expectation corrected: 0 -> 1 under EVERY_MODELED_POINT, because it is
+         * "EACH_FILL | EACH_POINT" (native_c_api.h), as in version 1.16.0's text
+         * of this row. */
+        CHECK_EQ_INT(state.recalculations[PF_NATIVE_CALC_ORDER_FILL], rows[k].order_fills,
                      "a fill was recalculated against its calculation trigger");
-        CHECK_EQ_INT(state.recalculations[PF_NATIVE_CALC_TICK] > 0,
-                     triggers[k] == PF_NATIVE_CALC_TRIGGER_EVERY_MODELED_POINT,
+        CHECK_EQ_INT(state.recalculations[PF_NATIVE_CALC_TICK] > 0, rows[k].at_points,
                      "a modeled point was recalculated against its calculation trigger");
-        CHECK_EQ_INT(driven > 0, triggers[k] != PF_NATIVE_CALC_TRIGGER_BAR_CLOSE,
+        CHECK_EQ_INT(driven > 0, rows[k].word != PF_NATIVE_CALC_TRIGGER_BAR_CLOSE,
                      "the driven recalculation count contradicts the calculation trigger");
         strategy_native_host_free(state.host);
     }
@@ -6002,26 +7246,37 @@ static void check_spec_word_layout(void) {
         CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, calculation), 28, "calculation moved");
         CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, open_bar_view), 36,
                      "open_bar_view moved");
-        /* expectation corrected: every offset below moves down 48 bytes, the removed margin
+        /* expectation corrected: every offset below moves down 32 bytes, the removed margin
          * fields before them: margin_sizing, margin_check, margin_has_min_units and its
-         * padding (16), margin_min_units (8), margin_equity_basis, margin_level_base (8),
-         * margin_liquidation_label, margin_liquidation_comment (16). */
-        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, event_retention), 256,
+         * padding (16), margin_min_units (8), margin_equity_basis, margin_level_base (8). */
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, event_retention), 272,
                      "the event-retention tail does not start where the auxiliary layout ended");
-        CHECK_EQ_INT(PF_NATIVE_RUN_SPEC_EXT_V1_AUXILIARY_SIZE, 256,
+        CHECK_EQ_INT(PF_NATIVE_RUN_SPEC_EXT_V1_AUXILIARY_SIZE, 272,
                      "the auxiliary layout's length moved");
         /* K-ULP4 appends the quantity-tolerance tail: one double where the
-         * retention layout ended, 264 -> 272. */
-        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, quantity_tolerance), 264,
+         * retention layout ended, 280 -> 288. */
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, quantity_tolerance), 280,
                      "the quantity-tolerance tail does not start where the retention layout ended");
-        CHECK_EQ_INT(PF_NATIVE_RUN_SPEC_EXT_V1_RETENTION_SIZE, 264,
+        CHECK_EQ_INT(PF_NATIVE_RUN_SPEC_EXT_V1_RETENTION_SIZE, 280,
                      "the retention layout's length moved");
-        /* The unfilled-order cap tail grows the struct by one word, 272 -> 280. */
-        CHECK_EQ_INT(PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE, 272,
+        /* The last tail holds the unfilled-order cap (8), then six words of 4: the quiet
+         * intervals, the report options, the account rate, the rounding of money, the cost of a
+         * margin call and the order rules, 288 -> 320. */
+        CHECK_EQ_INT(PF_NATIVE_RUN_SPEC_EXT_V1_TOLERANCE_SIZE, 288,
                      "the quantity-tolerance layout's length moved");
-        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, max_unfilled_orders), 272,
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, max_unfilled_orders), 288,
                      "the unfilled-order cap tail does not start where the tolerance layout ended");
-        CHECK_EQ_INT(sizeof(pf_native_run_spec_ext_v1), 280, "pf_native_run_spec_ext_v1 resized");
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, report_options), 300,
+                     "report_options moved");
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, account_fx_at_bar_open), 304,
+                     "account_fx_at_bar_open moved");
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, ten_digit_money), 308,
+                     "ten_digit_money moved");
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, margin_call_covers_cost), 312,
+                     "margin_call_covers_cost moved");
+        CHECK_EQ_INT(offsetof(pf_native_run_spec_ext_v1, order_rules), 316, "order_rules moved");
+        /* That tail is as long as the removed margin fields, so the size is the old one. */
+        CHECK_EQ_INT(sizeof(pf_native_run_spec_ext_v1), 320, "pf_native_run_spec_ext_v1 resized");
     }
 }
 
@@ -6350,7 +7605,7 @@ static int words_on_bar(void* user, const pf_bar_t* bar, const pf_native_decisio
         words_submit(state, &request, PF_NATIVE_REJECT_INVALID_QUANTITY);
         request = words_order(PF_NATIVE_TRIGGER_MARKET, 1.5, 0.0);  /* grid 1.0 */
         words_submit(state, &request, PF_NATIVE_REJECT_OFF_GRID);
-        request = words_order(PF_NATIVE_TRIGGER_LIMIT, 1.0, -1.0);
+        request = words_order(PF_NATIVE_TRIGGER_LIMIT, 1.0, INFINITY);
         words_submit(state, &request, PF_NATIVE_REJECT_INVALID_TRIGGER);
         {
             uint64_t nobody = 4242u;
@@ -6433,11 +7688,11 @@ static int words_on_bar(void* user, const pf_bar_t* bar, const pf_native_decisio
         {
             uint64_t successor = 0;
             uint32_t reject = 0xffffffffu;
-            request = words_order(PF_NATIVE_TRIGGER_LIMIT, 1.0, -3.0);
+            request = words_order(PF_NATIVE_TRIGGER_LIMIT, 1.0, INFINITY);
             LCHECK(state, strategy_native_replace_ext_v1(state->host, state->resting, &request,
                                                          &successor, &reject)
                               == PF_NATIVE_E_REJECTED,
-                   "a replace with a negative level was not rejected");
+                   "a replace with a level at infinity was not rejected");
             if (!reject_reason_named(reject)) ++state->unnamed;
             state->rejects |= WORD_BIT(reject);
             LCHECK(state, reject == PF_NATIVE_REJECT_INVALID_TRIGGER,
@@ -7243,7 +8498,7 @@ static void check_typed_configure_refusals(void) {
     if (!host) return;
     {
         pf_native_run_spec_v1 invalid = spec;
-        invalid.initial_capital = -1.0;
+        invalid.initial_capital = 0.0;
         error = field = TYPED_UNTOUCHED;
         CHECK_EQ_INT(strategy_configure_native_ext_result_v1(host, &invalid, &ext, &error, &field),
                      PF_NATIVE_E_ARGUMENT, "typed configure accepted an invalid capital");
@@ -7257,15 +8512,13 @@ static void check_typed_configure_refusals(void) {
                      "typed configure state read after value refusal");
         CHECK_EQ_INT(state.lifecycle, PF_NATIVE_LIFECYCLE_UNCONFIGURED,
                      "typed configure value refusal changed the lifecycle");
-        pf_native_run_spec_v1 zero = spec;
-        zero.initial_capital = 0.0;
         error = field = TYPED_UNTOUCHED;
-        CHECK_EQ_INT(strategy_configure_native_ext_result_v1(host, &zero, &ext, &error, &field),
+        CHECK_EQ_INT(strategy_configure_native_ext_result_v1(host, &spec, &ext, &error, &field),
                      PF_NATIVE_OK, "typed configure could not apply after a value refusal");
         CHECK(error == PF_NATIVE_SPEC_ERROR_NONE && field == PF_NATIVE_SPEC_FIELD_NONE,
               "typed configure success did not clear its typed pair");
         CHECK_EQ_INT(configure_lifecycle(host, NULL), PF_NATIVE_LIFECYCLE_READY,
-                     "typed zero-capital retry did not leave the host Ready");
+                     "typed retry did not leave the host Ready");
     }
     strategy_native_host_free(host);
 
@@ -7274,7 +8527,7 @@ static void check_typed_configure_refusals(void) {
     CHECK(host != NULL, "legacy configure host create failed");
     if (host) {
         pf_native_run_spec_v1 invalid = spec;
-        invalid.initial_capital = -1.0;
+        invalid.initial_capital = 0.0;
         CHECK_EQ_INT(strategy_configure_native_v1(host, &invalid), -1,
                      "legacy configure accepted an invalid capital");
         memset(&state, 0, sizeof(state));
@@ -7665,6 +8918,100 @@ static void check_arm_relation_tail(void) {
     }
 }
 
+/* ── The batch tail ────────────────────────────────────────────────
+ *
+ * The second bar opens at 101 and reaches three orders: a sale at a limit of
+ * 100, a purchase at a stop of 100.5 and one at a stop of 100.25. The last one
+ * names the number of the sale's call. So it trades with the sale, and before
+ * it, for it is a stop. A caller that sends the layout before this tail names
+ * nothing, and the three go by their calls. */
+
+typedef struct batch_state {
+    pf_strategy_t host;
+    int           failures;
+    uint32_t      struct_size;
+    uint64_t      ids[3];
+    int           fills;
+    int           turns[3];         /* which of the three each fill was */
+} batch_state;
+
+static int batch_on_bar(void* user, const pf_bar_t* bar, const pf_native_decision_v1* at) {
+    static const double levels[3] = {100.0, 100.5, 100.25};
+    batch_state* state = (batch_state*)user;
+    uint64_t number = 0;
+    int i;
+    (void)bar;
+    if (at->interval_index != 0) return 0;
+    for (i = 0; i < 3; ++i) {
+        pf_native_request_v1 request = blank_request();
+        pf_native_event_v1 row;
+        request.struct_size = state->struct_size;
+        request.intent = PF_NATIVE_INTENT_TRANSACT;
+        request.intent_value = i == 0 ? -1.0 : 1.0;
+        request.trigger = i == 0 ? PF_NATIVE_TRIGGER_LIMIT : PF_NATIVE_TRIGGER_STOP;
+        request.p1 = levels[i];
+        request.batch = i == 2 ? number : 0u;
+        LCHECK(state, strategy_native_submit_v1(state->host, &request, &state->ids[i], NULL)
+                          == PF_NATIVE_OK,
+               "one of the three orders was refused");
+        if (i != 0) continue;
+        memset(&row, 0, sizeof(row));
+        LCHECK(state, strategy_native_events_v1(state->host, at->ordinal, &row, 1) == 1
+                          && row.kind == PF_NATIVE_EVENT_ACCEPTED
+                          && row.incarnation == state->ids[0],
+               "the first call's ACCEPTED event was not the next row");
+        number = row.ordinal;
+    }
+    return 0;
+}
+
+static int batch_on_applied(void* user, const pf_native_applied_v1* applied,
+                            const pf_native_decision_v1* at) {
+    batch_state* state = (batch_state*)user;
+    int i;
+    (void)at;
+    for (i = 0; i < 3; ++i) {
+        if (applied->incarnation == state->ids[i] && state->fills < 3) {
+            state->turns[state->fills++] = i;
+        }
+    }
+    return 0;
+}
+
+static void check_batch_tail(void) {
+    static const int wanted[2][3] = {{2, 0, 1}, {0, 1, 2}};
+    int layout;
+    for (layout = 0; layout < 2; ++layout) {
+        pf_native_run_spec_v1 spec = twin_spec();
+        pf_native_callbacks_v1 table;
+        batch_state state;
+        const pf_bar_t* bars;
+        int n = 0;
+        int i;
+
+        memset(&state, 0, sizeof(state));
+        state.struct_size = layout == 0 ? (uint32_t)sizeof(pf_native_request_v1)
+                                        : PF_NATIVE_REQUEST_V1_ARM_SIZE;
+        table = blank_callbacks(&state);
+        table.on_bar = batch_on_bar;
+        table.on_applied = batch_on_applied;
+        state.host = strategy_native_host_create_v1(&table);
+        CHECK(state.host != NULL, "batch host create failed");
+        if (!state.host) return;
+        spec.session_key = "native-c-api-batch-tail";
+        CHECK_EQ_INT(strategy_configure_native_v1(state.host, &spec), 0, "the batch spec was refused");
+        bars = pf_twin_bars(&n);
+        CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 3, NULL), PF_NATIVE_OK,
+                     "the batch run did not complete");
+        CHECK_EQ_INT(state.failures, 0, "in-callback batch rows failed");
+        CHECK_EQ_INT(state.fills, 3, "the opening did not trade all three orders");
+        for (i = 0; i < 3; ++i) {
+            CHECK_EQ_INT(state.turns[i], wanted[layout][i], "an order did not have its turn");
+        }
+        strategy_native_host_free(state.host);
+    }
+}
+
 /* strategy_native_sized_units_v1: the kernel's own sizing, before a submit. */
 typedef struct sized_query_state {
     pf_strategy_t host;
@@ -7970,9 +9317,11 @@ static int submit_margin_entry(void* user, const pf_bar_t* bar, const pf_native_
     if (at->interval_index != 0) return 0;
     request.intent = PF_NATIVE_INTENT_TRANSACT;
     request.intent_value = 2.0;
+    /* expectation corrected: refused at the call -> accepted, and refused at
+     * its fill, because a stated size is asked for its money there
+     * (docs/pages/native-engine.md, "Opening admission", and 1.16.0). */
     LCHECK(state, strategy_native_submit_v1(state->host, &request, &state->entry, &reason)
-                    == PF_NATIVE_E_REJECTED, "the entry was not refused at the call");
-    LCHECK(state, reason == PF_NATIVE_REJECT_PLACEMENT_ADMISSION, "wrong reason at the call");
+                    == PF_NATIVE_OK, "the entry was refused at the call");
     return 0;
 }
 
@@ -7994,13 +9343,14 @@ static void check_initial_margin(void) {
     CHECK_EQ_INT(strategy_configure_native_v1(state.host, &spec), 0, "margin configure");
     CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 6, NULL), PF_NATIVE_OK, "margin run");
     CHECK_EQ_INT(state.failures, 0, "margin entry failed in callback");
-    CHECK(state.entry == 0, "the refused entry received a handle");
+    CHECK(state.entry != 0, "the accepted entry received no handle");
     written = strategy_native_events_v1(state.host, 0, events, PF_TWIN_MAX_EVENTS);
     for (i = 0; i < written; ++i) {
-        if (events[i].kind == PF_NATIVE_EVENT_REJECTED
-            && events[i].reason == PF_NATIVE_REJECT_PLACEMENT_ADMISSION) ++refused;
+        if (events[i].kind == PF_NATIVE_EVENT_MATCH_REJECTED
+            && events[i].incarnation == state.entry
+            && events[i].reason == PF_NATIVE_MATCH_REJECT_INITIAL_MARGIN) ++refused;
         CHECK(events[i].kind != PF_NATIVE_EVENT_APPLIED, "a refused entry filled");
-        CHECK(events[i].kind != PF_NATIVE_EVENT_MATCH_REJECTED, "the entry reached a fill attempt");
+        CHECK(events[i].kind != PF_NATIVE_EVENT_REJECTED, "the entry was refused at the call");
     }
     CHECK_EQ_INT(strategy_native_position_v1(state.host, &units, NULL, NULL), PF_NATIVE_OK,
                  "margin position read");
@@ -9050,18 +10400,10 @@ typedef struct csurface_failure_state {
     uint64_t leg;
 } csurface_failure_state;
 
-/* R5 lane K-ULP4 made a quantity the settlement cannot book that request's
- * typed MatchRejected refusal, so this row takes its settlement failure from
- * a level the kernel's representability check refuses instead: the host
- * answers an anchored leg's arm with a negative level (INT25). */
-static int csurface_nonrepresentable_level(void* user, const pf_native_anchored_level_view_v1* view,
-                                           double* level) {
-    (void)user;
-    (void)view;
-    *level = -1.0;
-    return PF_NATIVE_ANSWER_PROVIDED;
-}
-
+/* A quantity the settlement cannot book is a typed refusal of its order, and a
+ * leg whose level is no finite number ends alone. So this row takes its
+ * settlement failure from a trail with a stop beyond every double: the short
+ * opens at 2^1023, and the trail follows 2^1023 above its best price. */
 static int csurface_nonrepresentable_on_bar(void* user, const pf_bar_t* bar,
                                             const pf_native_decision_v1* at) {
     csurface_failure_state* state = (csurface_failure_state*)user;
@@ -9071,15 +10413,14 @@ static int csurface_nonrepresentable_on_bar(void* user, const pf_bar_t* bar,
     if (state->calculations++ != 0) return 0;
     request = blank_request();
     request.intent = PF_NATIVE_INTENT_TRANSACT;
-    request.intent_value = 2.0;
+    request.intent_value = -1.0;
     request.trigger = PF_NATIVE_TRIGGER_MARKET;
     state->submit_rc = strategy_native_submit_v1(state->host, &request, &state->parent, NULL);
     request = blank_request();
     request.intent = PF_NATIVE_INTENT_REDUCE;
     request.reduce_size = PF_NATIVE_REDUCE_OWNER_OPENED;
-    request.trigger = PF_NATIVE_TRIGGER_LIMIT;
-    request.anchor = PF_NATIVE_ANCHOR_FROM_OWNER_FILL;
-    request.anchor_offset = 2.0;
+    request.trigger = PF_NATIVE_TRIGGER_TRAIL;
+    request.p1 = 0x1p1023;
     request.owner = PF_NATIVE_OWNER_WAIT_FOR_APPLIED;
     request.owner_n = 1u;
     request.owner_incarnations = &state->parent;
@@ -9092,25 +10433,29 @@ static void check_csurface_failure_discriminator(void) {
     pf_native_callbacks_v1 table;
     pf_native_run_spec_v1 spec = twin_spec();
     pf_native_state_v1 result;
-    const pf_bar_t* bars;
+    pf_bar_t bars[3];
     int n = 0;
+    int i;
     memset(&state, 0, sizeof(state));
     table = blank_callbacks(&state);
     table.on_bar = csurface_nonrepresentable_on_bar;
-    table.on_anchored_level = csurface_nonrepresentable_level;
     state.host = strategy_native_host_create_v1(&table);
     CHECK(state.host != NULL, "discriminator host create failed");
     if (!state.host) return;
     spec.session_key = "csurface-discriminator";
+    spec.price_tick = 1.0;
     CHECK_EQ_INT(strategy_configure_native_v1(state.host, &spec), 0,
                  "discriminator host configure failed");
-    bars = pf_twin_bars(&n);
-    CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, n, NULL), PF_NATIVE_E_RUN_FAILED,
-                 "nonrepresentable level did not fail settlement");
+    for (i = 0; i < 3; ++i) {
+        bars[i] = pf_twin_bars(&n)[i];
+        bars[i].open = bars[i].high = bars[i].low = bars[i].close = 0x1p1023;
+    }
+    CHECK_EQ_INT(strategy_native_run_v1(state.host, bars, 3, NULL), PF_NATIVE_E_RUN_FAILED,
+                 "nonrepresentable stop did not fail settlement");
     CHECK_EQ_INT(state.submit_rc, PF_NATIVE_OK,
-                 "the anchored leg's owner was rejected at submission");
+                 "the trail's owner was rejected at submission");
     CHECK_EQ_INT(state.leg_rc, PF_NATIVE_OK,
-                 "the anchored leg was rejected at submission");
+                 "the trail was rejected at submission");
     memset(&result, 0, sizeof(result));
     result.struct_size = (uint32_t)sizeof(result);
     CHECK_EQ_INT(strategy_native_state_v1(state.host, &result), PF_NATIVE_OK,
@@ -9204,7 +10549,10 @@ static void check_csurface_create_and_configure_refusals(void) {
     if (host) {
         pf_native_run_spec_v1 ready_spec = twin_spec();
         ready_spec.session_key = "csurface-ready-contract";
-        /* expectation corrected: Failed -> Ready, because zero capital is valid. */
+        /* The base entry point reads the word on a start with no money too, and
+         * it takes the one on still sub-bars. */
+        ready_spec.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_ZERO_CAPITAL
+                                    | PF_NATIVE_SPEC_OPTIONAL_WALK_STILL_SUB_BARS;
         ready_spec.initial_capital = 0.0;
         CHECK_EQ_INT(strategy_configure_native_v1(host, &ready_spec), 0,
                      "legacy configure refused zero capital");
@@ -9874,23 +11222,6 @@ static void px_refused_lifecycle(void) {
     strategy_native_host_free(f.host);
 }
 
-static void px_run_zero(px_fixture* f, const char* scenario) {
-    pf_report_t out;
-    int rc;
-    f->cb.calculations = 0;
-    px_sentinel(&out);
-    rc = strategy_native_run_v1(f->host, f->bars, f->n, &out);
-    px_observe(&f->first, "zero-capital.second-run", f->host, rc, &out);
-    px_release(&out);
-    px_print(&f->first);
-    px_expect(f->first.rc == PF_NATIVE_OK && f->first.last_status == 0
-                  && f->first.error[0] == '\0' && strategy_initial_capital(f->host) == 0.0,
-              scenario, "a re-armed run is not a clean success");
-    px_expect(f->first.st.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED
-                  && f->first.st.consumed_high_water == 2u && f->first.rep.trades_copied >= 1,
-              scenario, "a re-armed run did not complete as run 2");
-}
-
 static void px_refused_settings_typed(void) {
     const char* scenario = "refused-bad-settings-typed-refusal";
     px_fixture f;
@@ -9911,14 +11242,6 @@ static void px_refused_settings_typed(void) {
     ext.struct_size = (uint32_t)sizeof(ext);
     ext.version = PF_NATIVE_API_VERSION;
     cfg = strategy_configure_native_ext_result_v1(f.host, &bad, &ext, &error, &field);
-    px_read_state(&st, f.host);
-    px_expect(cfg == PF_NATIVE_OK && error == PF_NATIVE_SPEC_ERROR_NONE
-              && field == PF_NATIVE_SPEC_FIELD_NONE && st.lifecycle == PF_NATIVE_LIFECYCLE_READY,
-              scenario, "a typed reuse did not leave the handle Ready");
-    px_run_zero(&f, scenario);
-    bad.run_number = 3;
-    bad.initial_capital = -1.0;
-    cfg = strategy_configure_native_ext_result_v1(f.host, &bad, &ext, &error, &field);
     px_print_configure("bad-settings-typed.configure", f.host, cfg, error, field);
     px_read_state(&st, f.host);
     if (!px_cause(cfg == PF_NATIVE_E_ARGUMENT && error == PF_NATIVE_SPEC_ERROR_NOT_FINITE_POSITIVE
@@ -9930,7 +11253,7 @@ static void px_refused_settings_typed(void) {
     }
     px_sentinel(&out);
     rc = strategy_native_run_v1(f.host, f.bars, f.n, &out);
-    px_observe(&a, "bad-settings-typed.third-call", f.host, rc, &out);
+    px_observe(&a, "bad-settings-typed.second-call", f.host, rc, &out);
     px_release(&out);
     px_print(&a);
     px_check_refused(scenario, &f, &a, PX_NOT_READY_TEXT, 0, PF_NATIVE_LIFECYCLE_COMPLETED,
@@ -9952,13 +11275,6 @@ static void px_refused_settings_latch(void) {
     bad.run_number = 2;
     bad.initial_capital = 0.0;
     cfg = strategy_configure_native_v1(f.host, &bad);
-    px_read_state(&st, f.host);
-    px_expect(cfg == PF_NATIVE_OK && st.lifecycle == PF_NATIVE_LIFECYCLE_READY
-              && st.failure_code == PF_NATIVE_FAILURE_NONE, scenario, "configured host is not Ready");
-    px_run_zero(&f, scenario);
-    bad.run_number = 3;
-    bad.initial_capital = -1.0;
-    cfg = strategy_configure_native_v1(f.host, &bad);
     px_print_configure("bad-settings-latch.configure", f.host, cfg, 0u, 0u);
     px_read_state(&st, f.host);
     if (!px_cause(cfg == -1 && st.lifecycle == PF_NATIVE_LIFECYCLE_FAILED
@@ -9969,7 +11285,7 @@ static void px_refused_settings_latch(void) {
     }
     px_sentinel(&out);
     rc = strategy_native_run_v1(f.host, f.bars, f.n, &out);
-    px_observe(&a, "bad-settings-latch.third-call", f.host, rc, &out);
+    px_observe(&a, "bad-settings-latch.second-call", f.host, rc, &out);
     px_release(&out);
     px_print(&a);
     px_check_refused(scenario, &f, &a, PX_SPEC_REJECTED_TEXT, 0, PF_NATIVE_LIFECYCLE_FAILED,
@@ -10316,6 +11632,7 @@ int pf_native_c_api_checks(void) {
     check_spec_extension();
     check_lifecycle_round_trips();
     check_moved_full_close();
+    check_market_group_close();
     check_callback_failure_latch();
     check_started_then_failed_report();
     check_nested_run_report_ownership();
@@ -10323,6 +11640,7 @@ int pf_native_c_api_checks(void) {
     check_event_retention();
     check_unrepresentable_quantity();
     check_unfilled_order_cap_tail();
+    check_quiet_interval_word();
     check_unfilled_order_cap_enforced();
     check_reservation_absorbed();
     check_risk_event();
@@ -10337,10 +11655,17 @@ int pf_native_c_api_checks(void) {
     check_trail_best_seed_tail();
     check_scope_basis_tail();
     check_intrabar_and_policies();
+    check_walk_still_sub_bars_bit();
+    check_period_bits();
+    check_exact_waypoint_bit();
+    check_series_wait_for_close_bit();
+    check_closing_prints_bit();
     check_feed_policies();
     check_cohort_roster();
     check_auxiliary_feed();
     check_fx_roll_margin_point();
+    check_account_fx_at_bar_open_word();
+    check_margin_call_row();
     check_subscription_delivery_words();
     check_working_arm_presence();
     check_spec_word_layout();
@@ -10348,6 +11673,11 @@ int pf_native_c_api_checks(void) {
     check_close_execution_word();
     check_open_directions_word();
     check_report_policy_word();
+    check_report_options_word();
+    check_ten_digit_money_word();
+    check_margin_call_cost_word();
+    check_order_rules_word();
+    check_margin_call_names();
     check_unknown_price_grid();
     check_price_grid_word();
     check_grid_rounding_word();
@@ -10357,6 +11687,7 @@ int pf_native_c_api_checks(void) {
     check_typed_setup_refusals();
     check_typed_configure_refusals();
     check_arm_relation_tail();
+    check_batch_tail();
     check_sized_units_query();
     check_policy_hooks();
     check_decision_session_facts();

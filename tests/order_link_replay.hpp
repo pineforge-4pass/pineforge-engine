@@ -2,6 +2,7 @@
 #pragma once
 
 #include "order_words.hpp"
+#include "planted_lots.hpp"
 #include "trade_print.hpp"
 #include "../src/source/order_link_run.hpp"
 
@@ -616,8 +617,8 @@ class FillPlayer : public Player {
     }
 
     // Count issues independently of the broker, before cancellation or refusal.
-    std::string margin_call_id(std::uint64_t number) const override {
-        const auto actual = Player::margin_call_id(number);
+    void margin_call_issued(std::uint64_t number) override {
+        const auto actual = call_id(number);
         const auto expected = call_id(program().next_call + issued_.size() + spent_numbers_);
         check_number(expected, actual);
         const auto& orders = source::OrderLinkTest::active(link_).machine.orders();
@@ -633,7 +634,6 @@ class FillPlayer : public Player {
         check_number("", label); // The waiting row has no id until its call is issued.
         if (!issued_.emplace(first->place, Issue{actual, label}).second)
             throw NotPlayed("second issue at place " + std::to_string(first->place));
-        return actual;
     }
 
     // Split lots get later places, all before the next issue.
@@ -867,8 +867,7 @@ class AccountPlayer : public FillPlayer {
     // books at their booked prices. No new order, admission or entry fee.
     void restore_holdings(const Bar& bar) {
         auto& active = source::OrderLinkTest::active(link_);
-        auto saved = active.machine.snapshot();
-        auto& orders = saved.broker;
+        auto orders = active.machine.state();
         auto money = active.account.state();
         orders.seen = p_.seen;
         orders.margin_calls = p_.next_call;
@@ -878,7 +877,7 @@ class AccountPlayer : public FillPlayer {
             const auto size = std::abs(lot.steps);
             const double units = pineforge::order_action::step_units(lot.steps, p_.quantity_step);
             const pineforge::execution::Fill fill{lot.price, lot.id, {}, opening, 0.0};
-            const auto result = settle_native_execution_at(
+            const auto result = planted::settle(*this,
                 pineforge::order_action::Transact{units}, fill,
                 {bar.timestamp, 0, std::nullopt, active.rate});
             if (result.status != pineforge::execution::Status::Applied ||
@@ -891,7 +890,7 @@ class AccountPlayer : public FillPlayer {
             active.entry_lots.push_back({ticket, opening, size, place});
             active.openings.set(ticket, {opening, place, true});
         }
-        active.machine.restore(std::move(saved));
+        active.machine.restore(std::move(orders));
         active.account.restore(std::move(money));
         active.machine.start();
         const auto actual = native_open_lots(bar.close);

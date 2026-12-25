@@ -65,7 +65,7 @@ constexpr const char* kHookNames[] = {
     "prepare_native_begin", "on_native_run_begin", "on_native_input", "on_native_tick",
     "on_native_timeframe_bar", "on_native_bar_open", "on_native_bar", "on_native_recalculate",
     "on_native_sub_bar", "on_native_applied", "resolve_execution_terms",
-    "validate_execution_precommit", "on_margin_call", "resolve_anchored_level",
+    "validate_execution_precommit", "on_native_margin_call", "resolve_anchored_level",
     "owns_lot_excursions", "closed_lot_excursion", "hash_host_extension"};
 constexpr int kHooks = static_cast<int>(Hook::Count);
 static_assert(sizeof(kHookNames) / sizeof(kHookNames[0]) == kHooks, "one name per hook");
@@ -293,7 +293,7 @@ struct WitnessHost final : NativeStrategyHost {
         poke(Hook::Precommit);
         return NativeStrategyHost::validate_execution_precommit(view);
     }
-    void on_margin_call(const no::MarginCallEvent&) override {
+    void on_native_margin_call(const no::MarginCallEvent&) override {
         poke(Hook::MarginCall);
     }
     std::optional<double> resolve_anchored_level(
@@ -370,9 +370,8 @@ NativeRunSpec profile_spec(Profile profile) {
         m.maintenance_long = 0.5;
         m.maintenance_short = 0.5;
         // The notice follows a fill, not a breach. At 95 the shortfall is
-        // 50; rounding 50 / 47.5 down to the 1e-8 grid leaves
-        // the FIFO price ceiling below 95. Use the multiple in rules :220,223.
-        m.shortfall_multiple = 4.0;
+        // 50; the call sells four times 50 / 47.5 units.
+        m.margin_call_multiple = 4.0;
         s.margin = m;
         break;
     }

@@ -329,7 +329,7 @@ class ManifestCheckerTests(unittest.TestCase):
              "double BacktestEngine::execution_ticket(",
              "execution_ticket", "order_ticket", "other_ticket"),
             ("engine.src/engine_report.cpp.risk", "src/engine_report.cpp",
-             "pf_equity_point_t BacktestEngine::sample_equity_point(",
+             "pf_equity_point_t StrategyReport::sample_equity_point(",
              "sample_equity_point", "set_curve_marks", "forget_marks"),
             ("engine.src/engine_execution.cpp.settlement", "src/engine_execution.cpp",
              "execution::Status BacktestEngine::prepare_native_settlement_commit(",
@@ -338,8 +338,8 @@ class ManifestCheckerTests(unittest.TestCase):
              "void BacktestEngine::append_closed_trade(",
              "append_closed_trade", "add_closed_profit", "skip_profit"),
             ("engine.src/native_order.cpp.relative_price", "src/native_order.cpp",
-             "Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(",
-             "prepare_owner_applied", "NonrepresentableQuantity", "InvalidCause"),
+             "Preparation<Installed> WorkingRequestCore::arm_child(",
+             "arm_child", "NonrepresentableQuantity", "InvalidCause"),
         )
         for name, file, signature, function, literal, replacement in cases:
             with self.subTest(branch=name):
@@ -365,7 +365,7 @@ class ManifestCheckerTests(unittest.TestCase):
         cases = (
             ("src/engine_execution.cpp", "double BacktestEngine::execution_ticket(",
              "fee", "fee.commission"),
-            ("src/engine_report.cpp", "pf_equity_point_t BacktestEngine::sample_equity_point(",
+            ("src/engine_report.cpp", "pf_equity_point_t StrategyReport::sample_equity_point(",
              "risk", "risk.equity"),
             ("src/engine_execution.cpp", "execution::Status BacktestEngine::prepare_native_settlement_commit(",
              "settlement", "settlement.row"),
@@ -379,9 +379,9 @@ class ManifestCheckerTests(unittest.TestCase):
              "settlement", "fee.commission"),
             ("src/engine_orders.cpp", "Trade BacktestEngine::build_close_trade_with_costs(",
              "fee", "settlement.row"),
-            ("src/native_order.cpp", "Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(",
+            ("src/native_order.cpp", "Preparation<Installed> WorkingRequestCore::arm_child(",
              "relative_price", "relative_price.level"),
-            ("src/native_order.cpp", "Preparation<PreparedMutation> WorkingRequestCore::prepare_owner_applied(",
+            ("src/native_order.cpp", "Preparation<Installed> WorkingRequestCore::arm_child(",
              "sizing", "relative_price.level"),
         )
         for file, signature, stage, field in cases:
@@ -491,7 +491,7 @@ class ManifestCheckerTests(unittest.TestCase):
     def test_unknown_producer_field_is_rejected_by_vocabulary(self):
         # Killer for vocabulary-check-disabled, even if another check also fails.
         self.copy_tree()
-        path = self.root / "src/native_order_link.cpp"
+        path = self.root / "src/order_money.cpp"
         text = path.read_text(encoding="utf-8")
         self.assertIn('engine_command_value_invalid_or_count("sizing.basis"', text)
         path.write_text(text.replace('engine_command_value_invalid_or_count("sizing.basis"',
@@ -500,7 +500,7 @@ class ManifestCheckerTests(unittest.TestCase):
 
     def test_unknown_stage_is_rejected_by_vocabulary(self):
         self.copy_tree()
-        path = self.root / "src/native_order_link.cpp"
+        path = self.root / "src/order_money.cpp"
         text = path.read_text(encoding="utf-8")
         self.assertIn("EngineValueStage::sizing", text)
         path.write_text(text.replace("EngineValueStage::sizing", "EngineValueStage::unknown", 1), encoding="utf-8")
@@ -596,7 +596,7 @@ class ManifestCheckerTests(unittest.TestCase):
 
     def test_run_applies_risk_after_starting_the_link(self):
         self.copy_tree()
-        apply = "apply_link_risk(link_, adapter_.capture_replay_risk_config());"
+        apply = "apply_link_risk(link_, adapter_.host_risk_config());"
         for before, after, route in (
                 (apply, "", "on_native_run_begin/0"),
                 ("link_.begin();\n    " + apply, apply + "\n    link_.begin();", "on_native_run_begin/0"),

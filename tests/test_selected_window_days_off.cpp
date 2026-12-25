@@ -179,16 +179,16 @@ int main() {
     constexpr auto close = friday + 4 * hour;
     constexpr auto early = friday + 3 * hour + 35 * minute;
     for (const char* tf : {"15", "60", "240"}) {
-        // expectation corrected: "correction only" 1 -> 2, "after close" 1 -> 2 and "two prints" 0 -> 1,
-        // because the plan now knows the listed days as the run does.
+        // expectation corrected: "correction only" 1 -> 2, because the plan now knows the
+        // listed days as the run does.
         // A date's own 13:00 close makes 13:00 a closing print, whether a correction or
         // the session string says it.
         ok &= both(tf, {"correction only", regular, {close - minute, close}, 2});
         ok &= both(tf, {"closing print", dated, {close - minute, close}, 2});
-        // Told the listed days, a late print and a pair of prints behind a listed 13:00
-        // end each count one bar more than the hours alone would give.
-        ok &= both(tf, {"after close", dated, {close - minute, close + minute}, 2});
-        ok &= both(tf, {"two prints", dated, {close, close + minute}, 1});
+        // A row behind that close is no print at it, and none of the date's own hours are left
+        // for it to end: its bar is never complete.
+        ok &= both(tf, {"after close", dated, {close - minute, close + minute}, 1});
+        ok &= both(tf, {"two prints", dated, {close, close + minute}, 0});
         // 12:35 falls inside a bar. Both inputs belong to that one bar.
         ok &= both(tf, {"clipped bar", clipped, {early - minute, early}, 1});
         // The same cut from the date's own hours alone, with no mark in the session string.

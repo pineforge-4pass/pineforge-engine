@@ -290,6 +290,29 @@ void native_identity_changes() {
     CHECK(dump.find("\"chart_timezone_dependency\":null") != std::string::npos);
 }
 
+// The setting of a feed that sends closing prints. A file without it, or with false, reads and is
+// named as before: its ledger goes on.
+void closing_prints_setting() {
+    const auto with = [](const char* value) {
+        auto text = native_json(complete_native());
+        return text.insert(text.size() - 2, std::string(",\"closing_prints\":") + value);
+    };
+    const auto named = [](const NativeConfigValues& n) {
+        return native_identity_document(n, "bars", "strategy", "", "warmup", "library");
+    };
+    const auto without = parse_native_config(native_json(complete_native()));
+    const auto no = parse_native_config(with("false"));
+    const auto yes = parse_native_config(with("true"));
+    CHECK(!native_run_spec(without).closing_prints);
+    CHECK(!native_run_spec(no).closing_prints);
+    CHECK(native_run_spec(yes).closing_prints);
+    CHECK(named(without).find("closing_prints") == std::string::npos);
+    CHECK(named(no) == named(without));
+    CHECK(named(yes) != named(without));
+    for (const char* wrong : {"1", "null", "\"true\""})
+        CHECK(throws_containing([&] { parse_native_config(with(wrong)); }, "closing_prints must be true or false"));
+}
+
 constexpr std::int64_t kDayMs = 86400000;
 
 // 00:00 UTC of a civil date, in Unix milliseconds.
@@ -324,7 +347,11 @@ void warmup_refusal_reasons() {
                std::to_string(timestamp) + ". A ledger begun with such a bar cannot go on: begin a new one";
     };
 
-    CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)));
+    // expectation corrected: the text as before -> with the setting for such a feed behind it, because
+    // a bar at the close itself is refused by naming it (runner/README.md, "Pine strategies use
+    // chart-timeframe input").
+    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config";
+    CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + print);
     CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));
     const auto gap = [](const char* missing, const std::string& advice) {
         return std::string("native warmup has an in-session gap: the first missing bar opens at ") + missing +
@@ -343,7 +370,15 @@ void warmup_refusal_reasons() {
     // With the short day in the session itself, 13:00 is outside trading hours.
     n.session_corrections.clear();
     n.session = "0930-1600:23456#20250307/0930-1300:23456#20250308/0930-1600:23456";
-    CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)));
+    // expectation corrected: as above, with the setting behind it.
+    CHECK(reason(at(12, 45), at(13, 0)) == closed(at(13, 0)) + print);
+
+    // A feed that says so has them in its history, too. A bar can still be missing before one.
+    n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
+    CHECK(reason(at(12, 45), at(13, 0)).empty());
+    CHECK(reason(at(12, 30), at(13, 0)) == gap("2025-03-07 12:45", ""));
+    CHECK(reason(at(12, 45), at(13, 15)) == closed(at(13, 15)));
+    n.optional_mask = complete_native().optional_mask;
 
     // The hours end within the bar of 13:45, and Monday, at UTC-4, opens behind it.
     n.session = "0845-1346:23456";
@@ -438,8 +473,10 @@ void start(const Chart& chart, bool native = true) {
 // The calendar says where each bar begins, for every period, count and market,
 // and a warmup of such bars starts a live run. The openings come from
 // include/pineforge/native_calendar.hpp: bars of minutes "add elapsed UTC
-// seconds/minutes from the session-day origin". "A comma starts a new grid at
-// its window's open." Several days "restart on January 1", and a bar is named
+// seconds/minutes from the session-day origin". On a script's chart "every comma
+// starts a new grid". With a native configuration a comma joins "a window to the
+// grid before it", and "S stops the count: a bar that the break cuts goes on
+// behind it". Several days "restart on January 1", and a bar is named
 // by the "first in-session instant of this interval". Weeks count from "Monday
 // 1969-12-29", and on a script's chart "in each year from its first Monday"
 // (include/pineforge/native_run_spec.hpp).
@@ -471,17 +508,25 @@ void warmup_opens_where_the_calendar_does() {
          {"2025-10-05 00:00", "2025-10-05 01:00", "2025-10-05 02:30", "2025-10-05 03:30"}},
         {"60", "Australia/Lord_Howe", "24x7",
          {"2025-10-05 22:30", "2025-10-05 23:30", "2025-10-06 00:00", "2025-10-06 01:00"}},
-        // A break at noon: the count starts again behind it.
+        // A break at noon. On a script's chart the count starts again behind it.
         {"60", "UTC", "0930-1130,1300-1500:23456",
-         {"2025-01-06 09:30", "2025-01-06 10:30", "2025-01-06 13:00", "2025-01-06 14:00", "2025-01-07 09:30"}},
+         {"2025-01-06 09:30", "2025-01-06 10:30", "2025-01-06 13:00", "2025-01-06 14:00", "2025-01-07 09:30"}, true},
         {"45", "Asia/Tokyo", "0900-1130,1230-1500:23456",
          {"2025-01-06 09:00", "2025-01-06 09:45", "2025-01-06 10:30", "2025-01-06 11:15", "2025-01-06 12:30",
-          "2025-01-06 13:15", "2025-01-06 14:00", "2025-01-06 14:45", "2025-01-07 09:00"}},
+          "2025-01-06 13:15", "2025-01-06 14:00", "2025-01-06 14:45", "2025-01-07 09:00"}, true},
         {"120", "Asia/Tokyo", "0900-1130,1230-1500:23456",
-         {"2025-01-06 09:00", "2025-01-06 11:00", "2025-01-06 12:30", "2025-01-06 14:30", "2025-01-07 09:00"}},
+         {"2025-01-06 09:00", "2025-01-06 11:00", "2025-01-06 12:30", "2025-01-06 14:30", "2025-01-07 09:00"}, true},
         {"60", "Asia/Hong_Kong", "0930-1200,1300-1600:23456",
          {"2025-01-06 09:30", "2025-01-06 10:30", "2025-01-06 11:30", "2025-01-06 13:00", "2025-01-06 14:00",
-          "2025-01-06 15:00", "2025-01-07 09:30"}},
+          "2025-01-06 15:00", "2025-01-07 09:30"}, true},
+        // With a native configuration it goes on over the break: a bar opens at 12:00 and has its
+        // first trade at 12:30. With an S it stands still there, and the bar of 11:15 lasts until 13:00.
+        {"45", "Asia/Tokyo", "0900-1130,1230-1500:23456",
+         {"2025-01-06 09:00", "2025-01-06 09:45", "2025-01-06 10:30", "2025-01-06 11:15", "2025-01-06 12:30",
+          "2025-01-06 12:45", "2025-01-06 13:30", "2025-01-06 14:15", "2025-01-07 09:00"}},
+        {"45", "Asia/Tokyo", "0900-1130S1230-1500:23456",
+         {"2025-01-06 09:00", "2025-01-06 09:45", "2025-01-06 10:30", "2025-01-06 11:15", "2025-01-06 13:00",
+          "2025-01-06 13:45", "2025-01-06 14:30", "2025-01-07 09:00"}},
         // A day has 205 bars of 7 minutes and a last one of 5.
         {"7", "UTC", "24x7",
          {"2025-01-06 23:41", "2025-01-06 23:48", "2025-01-06 23:55", "2025-01-07 00:00", "2025-01-07 00:07"}},
@@ -569,6 +614,7 @@ int main() {
     daily_dst_continuity();
     timezone_identity();
     native_identity_changes();
+    closing_prints_setting();
     warmup_opens_where_the_calendar_does();
     if (failures) {
         std::cerr << "test_native_live_startup failures: " << failures << '\n';

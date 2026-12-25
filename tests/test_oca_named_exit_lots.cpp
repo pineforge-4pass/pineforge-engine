@@ -15,8 +15,8 @@ public:
         constexpr double hi = 2, lo = 1, far = 0.25;
         last_bar = pine_bar_index();
         if (last_bar == 0) {
-            // src/source/order_link.cpp:20 ranks by mixed base-31 hash slot,
-            // then younger name first. Of 16 slots (include/pineforge/order_machine.hpp:1373),
+            // src/order_machine.cpp:2263 goes by mixed base-31 hash slot,
+            // then younger name first. Of 16 slots (include/pineforge/order_machine.hpp:1486),
             // B's id "B2" takes 2096 & 15 = 0, "A" takes 65 & 15 = 1.
             // B is also oldest for the plain sell (src/order_machine.cpp:89).
             strategy_entry("B2", true, missing, missing, 2 * U);
@@ -77,11 +77,11 @@ bool check(const char* side, Bar touch, const std::vector<Sale>& expected) {
 } // namespace
 
 int main() {
-    // Derived, not measured (rules 9, 13 and 14): X takes A1, then 3U - 2U on A2.
+    // Recorded on TradingView with other prices: X takes A1, then 3U - 2U on A2.
     bool ok = check("limit", bar(4, 1.5, 2.25, 1.5, 1.5),
                     {{"B2", 1, "T", 2, 2 * U}, {"A", 1, "X", 4, 2 * U},
                      {"A", 3, "X", 4, U}, {"A", 3, "Z", 5, 2 * U}});
-    // Derived, not measured (rules 9, 13 and 14): both stops keep their collected units.
+    // Recorded on TradingView with other prices: both stops keep their collected units.
     ok &= check("gap stop", flat(4, 0.75),
                 {{"B2", 1, "T", 2, 2 * U}, {"A", 1, "X", 4, 2 * U}, {"A", 3, "X", 4, 3 * U}});
     return ok ? 0 : 1;

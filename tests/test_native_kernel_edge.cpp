@@ -60,7 +60,7 @@ struct RollHost final : NativeStrategyHost {
             if (accepted.handle) (void)execute_current({*accepted.handle});
         }
     }
-    void on_margin_call(const no::MarginCallEvent&) override { ++calls; }
+    void on_native_margin_call(const no::MarginCallEvent&) override { ++calls; }
 };
 
 void fx_roll_witness() {
@@ -79,7 +79,7 @@ void fx_roll_witness() {
     margin.initial_long = 0;
     margin.maintenance_long = 0.1;
     margin.initial_short = 0.5;
-    margin.shortfall_multiple = 1.0e9;  // a call closes the whole book
+    margin.margin_call_multiple = 1.0e9;  // a call closes the whole book
     spec.margin = margin;
     for (bool sync : {false, true}) {
         // 15 of capital per unit held: the book covers maintenance at rate 1

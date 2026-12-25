@@ -84,13 +84,10 @@ struct Book final : source::PineStrategyHost {
         }
     }
 
-    std::string margin_call_id(std::uint64_t number) const override {
-        ++margin_calls;
-        return PineStrategyHost::margin_call_id(number);
-    }
+    void margin_call_issued(std::uint64_t) override { ++margin_calls; }
 
     std::size_t calls = 0;
-    mutable int margin_calls = 0;
+    int margin_calls = 0;
 
 private:
     const Case& row_;
@@ -220,6 +217,10 @@ const Case cases[] = {
     {"the daily loss and the count at one fill", 1'000, {flat(0), flat(0), flat(-11), flat(-11)},
      {{0, "held", true, 10}, {1, "cut", false, 8}, {1, "next", false, 1}},
      {{"cut", 8, 2, -11}, {"next", 1, 2, -11}, {fill_count, 1, 2, -11}}, 0, 0, 0, 3, 80},
+    // The daily loss sees 8 * 11 = 88 at the cut, and the drawdown is 10 * 11 = 110 there.
+    {"the daily loss and the drawdown at one fill", 100, {flat(0), flat(0), flat(-11), flat(-11)},
+     {{0, "held", true, 10}, {1, "cut", false, 2}},
+     {{"cut", 2, 2, -11}, {drawdown, 8, 2, -11}}, 0, 0, 0, 0, 80},
     // The first cut is down 10 * 11 = 110, and the second is the day's third fill.
     {"the drawdown, then the count", 100, {flat(0), flat(0), flat(-11), flat(-11)},
      {{0, "held", true, 10}, {1, "cut", false, 2}, {1, "next", false, 2}},

@@ -2,12 +2,12 @@
 // Which chart bars a range calculates, by the instants at which it starts and
 // ends.
 //
-// docs/pages/public-contract.md: "a start inside a period that still trades
-// runs from the first whole period after it", "A period whose trading has
-// ended by T is whole and can warm up the script", and "The last bar of a range
-// is the one that opens last before E, and it is whole". docs/pages/streaming.md:
-// "A bar of days, weeks or months carries the opening of its first day with
-// trading by session and lists".
+// docs/pages/public-contract.md: "a bar that opens before T is a warm-up bar, and
+// a bar that opens at T or later is in the range", "Input rows are counted by
+// their own time, so the bar that T cuts can have rows on both sides", and "The
+// last bar of a range is the one that opens last before E, and it is whole".
+// docs/pages/streaming.md: "A bar of days, weeks or months carries the opening of
+// its first day with trading by session and lists".
 //
 // Each case runs the engine over all of its rows, with one calculation a bar and
 // with one at every tick of the history. The planner's counts have to be the
@@ -80,6 +80,7 @@ struct Case {
     bool sub_bars, every_tick;
     std::vector<std::int64_t> chart = {};  // the opens of the chart's own bars
     std::vector<std::int32_t> off = {};    // the days off, as YYYYMMDD
+    bool planned = true;                   // whether a plan can know all of these bars
 };
 
 std::vector<Bar> bars_at(const std::vector<std::int64_t>& stamps) {
@@ -133,8 +134,9 @@ void run(const Case& c, bool every_tick) {
 void check(const Case& c) {
     run(c, false);
     if (c.every_tick) run(c, true);
-    // Without a timeframe there is no plan.
-    if (!*c.chart_tf) return;
+    // Without a timeframe there is no plan. A plan counts the bars that have rows, so
+    // it doesn't know of one that the chart alone has.
+    if (!*c.chart_tf || !c.planned) return;
 
     // More warm-up is asked for than there is.
     const auto rows = bars_at(c.rows);
@@ -297,6 +299,91 @@ void times_of_two_weeks(const char* name, const std::vector<std::int64_t>& stamp
     same(name, "time of the bar ahead", host.ahead[0], opens[1]);
 }
 
+// What the opening of a chart bar decides for its requests. With lookahead it is the last hour
+// that has opened by then: of another symbol, asked for before the run and during it, and of the
+// chart's own. An array holds the hours of that other symbol that close inside the chart bar.
+class Requests final : public source::PineStrategyHost {
+public:
+    struct Read {
+        std::int64_t time = 0, other = 0, during = 0, elements = 0, own = 0;
+    };
+    std::vector<Read> reads;
+    explicit Requests(const std::vector<Bar>& rows) : rows_(rows) {}
+    void configure_security_evaluators() override {
+        security_eval_states_.clear();
+        register_security_eval(0, "TEST:OTHER", "60", input_tf_, true, false, false);
+        register_security_lower_tf_eval(1, "TEST:OTHER", "60", input_tf_);
+        register_security_eval(2, "60", input_tf_, true, false);
+    }
+    void evaluate_security(int id, const Bar& bar, bool complete) override {
+        if (id == 0) now_.other = bar.timestamp;
+        if (id == 1 && complete) now_.elements = security_lower_tf_sub_bar_index(id) + 1;
+        if (id == 2) now_.own = bar.timestamp;
+    }
+    void on_source_bar(const Bar& bar) override {
+        if (!request_) request_.emplace(make_runtime_security_cursor("TEST:OTHER", "60", true, false, false));
+        for (; next_ < rows_.size() && rows_[next_].timestamp < chart_time_close(); ++next_)
+            request_->feed({rows_[next_], next_, next_ + 1},
+                           [&](const Bar& value, bool) { now_.during = value.timestamp; }, [] {});
+        now_.time = bar.timestamp;
+        reads.push_back(now_);
+    }
+
+private:
+    const std::vector<Bar>& rows_;
+    std::optional<source::PineRuntimeSecurityCursor> request_;
+    std::uint64_t next_ = 0;
+    Read now_{};
+};
+
+// The chart's own days are stamped at midnight and trade from 09:30 to 16:00. The other symbol
+// never closes. A range that begins on Wednesday at 08:00 leaves Wednesday's stamp out: that day
+// shows 09:30, and its requests go by that time. So the hour of 09:00 is the last one that has
+// opened, seven hours close in the day from 10:00 on, and the chart's own hour of 09:30 opens
+// with it. On the other days the chart's own hour is the last one of the day before. The other
+// symbol's is that of 09:00 there, too, and the array has the same seven hours: with lookahead it is an
+// hour that has begun when the chart bar opens, an array holds those that close inside the chart
+// bar, and a bar "stamped at midnight carries only a date" (docs/pages/timeframes.md), here one that
+// opens at 09:30.
+// expectation corrected in the array: 16 hours -> 7, because 16 counted from midnight on. As recorded on
+// TradingView, an array on the days of a US share has nothing from ahead of their opening.
+void requests_of_stamped_days() {
+    const char* const name = "the requests of a day stamped before the start";
+    const auto rows = bars_at(half_hours(4)), own = bars_at(each_day(4, 0));
+    std::vector<Bar> hours;
+    std::vector<std::int64_t> closes;
+    for (int i = 0; i < 4 * 24; ++i) {
+        hours.push_back({10.0, 10.0, 10.0, 10.0, 1.0, monday + i * 60 * minute});
+        closes.push_back(hours.back().timestamp + 60 * minute);
+    }
+    Requests host(rows);
+    auto handle = static_cast<pf_strategy_t>(&host);
+    strategy_set_syminfo_timezone(handle, "UTC");
+    strategy_set_syminfo_session(handle, "0930-1600");
+    same(name, "chart's own bars", host.set_chart_bars(own.data(), static_cast<int>(own.size())), true);
+    same(name, "the other symbol's bars", host.set_symbol_feed("TEST:OTHER", "60", hours.data(), closes.data(),
+                                                               static_cast<int>(hours.size())), true);
+    const pf_selected_window_config_v1 window{sizeof window, 1, monday + 2 * day + 480 * minute, monday + 4 * day};
+    same(name, "range", strategy_set_selected_window_v1(handle, &window), 0);
+    host.run(rows.data(), static_cast<int>(rows.size()), "30", "1D");
+    if (!host.last_error().empty()) std::printf("%s: %s\n", name, host.last_error().c_str());
+    same(name, "run status", host.last_run_status(), 0);
+    same(name, "chart bars", static_cast<std::int64_t>(host.reads.size()), 4);
+    if (host.reads.size() != 4) return;
+    for (int d = 0; d < 4; ++d) {
+        const auto& got = host.reads[static_cast<std::size_t>(d)];
+        const auto midnight = monday + d * day;
+        const bool cut = d == 2;
+        same(name, "time", got.time, cut ? midnight + half_past_nine : midnight);
+        same(name, "the other symbol's hour", got.other, midnight + 540 * minute);
+        same(name, "the other symbol's hour, asked for during the run", got.during, got.other);
+        same(name, "hours in the array", got.elements, 7);
+        // The first day has none before it.
+        same(name, "the chart's own hour", got.own,
+             cut ? midnight + half_past_nine : d == 0 ? 0 : midnight - 510 * minute);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -327,36 +414,48 @@ int main() {
            each_day(3, 0), monday + half_past_nine, monday + 3 * day + half_past_nine,
            each_day(3, half_past_nine), 0, 0, 39, 3, false, true, each_day(3, half_past_nine)});
 
-    // Rows of 2 minutes, chart bars of 15, a start at 00:20. The bar of 00:15 is
-    // cut. It begins with the row of 00:14, which trades until 00:16, so 7 rows
-    // stay before the start and 15 follow from 00:30 on.
+    // Rows of 2 minutes, chart bars of 15, a start at 00:20. It cuts the bar of
+    // 00:15, the last one before the range. 10 rows come before the start, up to
+    // 00:18, and 20 from there on.
     check({"rows that cross a chart bar's end", "2", "15", "24x7", monday_rows(2, 0, 60), {},
-           monday + 20 * minute, monday + 60 * minute,
-           {monday, monday + 30 * minute, monday + 45 * minute}, 7, 1, 15, 2, true, true});
+           monday + 20 * minute, monday + 60 * minute, monday_rows(15, 0, 60), 10, 2, 20, 2, true, true});
 
     // Rows of 1 minute walk a chart bar of 15 in steps of 2 minutes. The step
     // from 00:14 to 00:16 belongs to the bar of 00:15, so that bar's walk begins
-    // before its open. A start at 00:20 cuts it: 15 rows before, 30 after.
+    // before its open. A start at 00:20 cuts it: 20 rows before, 40 after.
     check({"a cut bar whose walk begins before its open", "1", "15", "24x7", monday_rows(1, 0, 60), {},
-           monday + 20 * minute, monday + 60 * minute,
-           {monday, monday + 30 * minute, monday + 45 * minute}, 15, 1, 30, 2, true, true});
+           monday + 20 * minute, monday + 60 * minute, monday_rows(15, 0, 60), 20, 2, 40, 2, true, true});
 
-    // The same for the bar of 00:45, whose walk begins at 00:44. A start at
-    // 00:35 cuts the bar of 00:30 and leaves this one whole: 30 rows, then 15.
+    // The same for the bar of 00:45, whose walk begins at 00:44. A start at 00:35
+    // cuts the bar of 00:30, so this one alone is in the range: 35 rows, then 25.
     check({"a whole bar whose walk begins in the cut one", "1", "15", "24x7", monday_rows(1, 0, 60), {},
-           monday + 35 * minute, monday + 60 * minute,
-           {monday, monday + 15 * minute, monday + 45 * minute}, 30, 2, 15, 1, true, true});
+           monday + 35 * minute, monday + 60 * minute, monday_rows(15, 0, 60), 35, 3, 25, 1, true, true});
 
     // The chart's own bars are handed in, and the one of 00:30 has no rows. A start
-    // at 00:40 cuts it: 30 rows stay before the start, and 60 follow from 01:00 on.
-    // The bars of 02:00 and 02:30 have none either. The range ends at 02:00, so they
-    // are not part of it.
+    // at 00:40 cuts it, so it is the second bar before the range. 30 rows stay before
+    // the start, and 60 follow from 01:00 on. The bars of 02:00 and 02:30 have none
+    // either. The range ends at 02:00, so they are not part of it.
     auto half_an_hour_missing = monday_rows(1, 0, 120);
     half_an_hour_missing.erase(half_an_hour_missing.begin() + 30, half_an_hour_missing.begin() + 60);
     check({"a cut bar without rows", "1", "30", "24x7", half_an_hour_missing, {},
-           monday + 40 * minute, monday + 120 * minute,
-           {monday, monday + 60 * minute, monday + 90 * minute}, 30, 1, 60, 2, true, true,
-           monday_rows(30, 0, 180)});
+           monday + 40 * minute, monday + 120 * minute, monday_rows(30, 0, 120), 30, 2, 60, 2, true, true,
+           monday_rows(30, 0, 180), {}, false});
+
+    // The chart's own days are stamped at midnight and trade from 09:30 on. The range goes
+    // from Wednesday, 08:00, to Friday, 08:00. Both lie between the two times of a day, so
+    // Wednesday opens in the range, at 09:30, and Friday behind it. Friday has no rows. It
+    // is the same where Wednesday has none.
+    auto without_wednesday = half_hours(4);
+    without_wednesday.erase(without_wednesday.begin() + 26, without_wednesday.begin() + 39);
+    const std::vector<std::int64_t> four_days{monday, monday + day, monday + 2 * day + half_past_nine,
+                                              monday + 3 * day};
+    check({"a day stamped before the start", "30", "1D", "0930-1600", half_hours(4), {},
+           monday + 2 * day + 480 * minute, monday + 4 * day + 480 * minute, four_days, 26, 2, 26, 2,
+           true, true, each_day(5, 0)});
+    check({"a day without rows, stamped before the start", "30", "1D", "0930-1600", without_wednesday, {},
+           monday + 2 * day + 480 * minute, monday + 4 * day + 480 * minute, four_days, 26, 2, 13, 2,
+           true, true, each_day(5, 0), {}, false});
+    requests_of_stamped_days();
 
     // The unit bought at 100 falls to 90 and rises to 105. The capital of 1000 buys
     // ten at 100 and holds them to 104. Without a purchase it goes from 80 to 104.
@@ -425,8 +524,9 @@ int main() {
             monday + 14 * day + half_past_nine}, 5, 1, 10, 2, false, false});
 
     // Six weeks from 6 January 2025, the first Monday of its year, where bars of
-    // two weeks begin anew. The start on the fourth Monday cuts the second bar.
-    // The other two have 10 days of 13 rows each.
+    // two weeks begin anew. The start on the fourth Monday cuts the second bar, the
+    // last one before the range. Each week has 5 days of 13 rows: three weeks come
+    // before the start and three after it.
     const auto first_monday = monday + 371 * day;
     std::vector<std::int64_t> six_weeks;
     for (int d = 0; d < 42; ++d)
@@ -434,8 +534,9 @@ int main() {
             six_weeks.push_back(first_monday + d * day + half_past_nine + i * 30 * minute);
     check({"a start inside a bar of two weeks", "30", "2W", "0930-1600", six_weeks, {},
            first_monday + 21 * day + half_past_nine, first_monday + 42 * day,
-           {first_monday + half_past_nine, first_monday + 28 * day + half_past_nine},
-           130, 1, 130, 1, false, true});
+           {first_monday + half_past_nine, first_monday + 14 * day + half_past_nine,
+            first_monday + 28 * day + half_past_nine},
+           195, 2, 195, 1, false, true});
 
     // An end on Saturday at midnight, when Friday has closed.
     check({"an end at midnight after a day that closed", "30", "1D", "0930-1600", half_hours(5), {},
@@ -453,10 +554,18 @@ int main() {
            monday + day + half_past_nine, monday + 2 * day, bars_with_print,
            27, 14, 27, 14, false, false});
 
-    // A start and an end inside the bar of 00:15, which opened before the start.
-    // The range has no bar.
+    // A start and an end inside the bar of 00:15, which opened before the start, so
+    // the range has no bar. The rows stop at the end. The bar has only 5 of them, and
+    // as the last one before a range it runs all the same. A calculation at every tick
+    // needs all 15.
     check({"a range inside one bar", "1", "15", "24x7", monday_rows(1, 0, 20), {},
-           monday + 16 * minute, monday + 20 * minute, {monday}, 15, 1, 0, 0, false, true});
+           monday + 16 * minute, monday + 20 * minute, {monday, monday + 15 * minute},
+           16, 2, 4, 0, false, false});
+
+    // With all 15 it runs at every tick, too. The range ends where the bar does.
+    check({"a range that ends with the bar that it cuts", "1", "15", "24x7", monday_rows(1, 0, 30), {},
+           monday + 16 * minute, monday + 30 * minute, {monday, monday + 15 * minute},
+           16, 2, 14, 0, false, true});
 
     // The rows begin at 00:05. The bar of 00:00 has the 10 that are there, as in
     // a run without a range. A calculation at every tick needs all 15.
@@ -492,6 +601,12 @@ int main() {
     check({"a chart's own bar stamped on the day off", "30", "1W", "0930-1600", three_weeks, {},
            monday + 15 * day, monday + 26 * day, opens, 65, 1, 117, 2, false, true,
            {opens[0], monday + 14 * day + half_past_nine, opens[2]}, {20240115}});
+    // Without rows that week's bar opens with Tuesday all the same.
+    auto week_missing = three_weeks;
+    week_missing.erase(week_missing.begin() + 65, week_missing.begin() + 117);
+    check({"a week without rows, stamped on the day off", "30", "1W", "0930-1600", week_missing, {},
+           monday + 15 * day, monday + 26 * day, opens, 65, 1, 65, 2, true, false,
+           {opens[0], monday + 14 * day + half_past_nine, opens[2]}, {20240115}, false});
     times_of_two_weeks("the times of a bar stamped on the day off",
                        {three_weeks.begin(), three_weeks.begin() + 117},
                        {opens[0], monday + 14 * day + half_past_nine}, 20240115, monday + 15 * day,
@@ -501,6 +616,18 @@ int main() {
     check({"a range of one week whose Monday is off", "30", "1W", "0930-1600",
            {three_weeks.begin() + 65, three_weeks.begin() + 117}, {},
            opens[1], monday + 19 * day, {opens[1]}, 0, 0, 52, 1, false, true, {}, {20240115}});
+
+    // Friday, the 12th, is off and trades. docs/pages/timeframes.md: "Trading on any other
+    // date that is off belongs to the next trading date", so it opens the second week. A
+    // start on Monday cuts that week, the last one before the range: 4 days, then Friday's,
+    // before the start, and 5 and 5 after it.
+    std::vector<std::int64_t> with_friday;
+    for (int d = 7; d < 26; ++d)
+        for (int i = 0; d % 7 < 5 && i < 13; ++i)
+            with_friday.push_back(monday + d * day + half_past_nine + i * 30 * minute);
+    check({"a start inside a week that trading on a day off has opened", "30", "1W", "0930-1600", with_friday, {},
+           monday + 14 * day, monday + 26 * day, {opens[0], monday + 11 * day + half_past_nine, opens[2]},
+           65, 2, 130, 1, false, true, {}, {20240112}});
 
     if (failures == 0) std::printf("test_range_start: all cases passed\n");
     return failures == 0 ? 0 : 1;

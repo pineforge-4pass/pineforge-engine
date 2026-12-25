@@ -440,7 +440,8 @@ double percentile_model(const std::vector<Row>& seen, std::size_t length) {
         ranked.insert(at, value);
     }
     const double n = static_cast<double>(length);
-    const double k = std::min(std::max(seen.back().pct / 100.0 * n - 0.5, 0.0), n - 1.0);
+    // expectation corrected: pct / 100 * n -> pct * n / 100 (recorded on TradingView).
+    const double k = std::min(std::max(seen.back().pct * n / 100.0 - 0.5, 0.0), n - 1.0);
     const std::size_t lower = static_cast<std::size_t>(std::floor(k));
     if (lower + 1 >= length) return ranked[length - 1];
     const double fraction = k - static_cast<double>(lower);

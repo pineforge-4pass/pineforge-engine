@@ -32,7 +32,7 @@ Pine v6 script
 GeneratedStrategy ── indicator math + strategy.* calls
    │  attach_pine_execution_adapter()
    ▼
-Pine adapter        src/source/, src/compat/pine/     ← TradingView parity lives here
+Pine adapter        src/source/     ← TradingView parity lives here
    │  generic orders, handles, callbacks
    ▼
 Kernel              src/engine_*, src/native_*, src/ta_*, …   ← knows nothing about Pine
@@ -61,7 +61,7 @@ Two consequences that are easy to miss:
 
 | You want to… | It goes in | And you must also |
 |---|---|---|
-| Fix a TradingView-parity difference | `src/source/` or `src/compat/pine/` | add a replay test on recorded bars; run the parity gate |
+| Fix a TradingView-parity difference | `src/source/` | add a replay test on recorded bars; run the parity gate |
 | Add a generic broker/matching capability | the kernel (`src/engine_*`, `src/native_*`) | make it opt-in, add its ADR 0001 ruling row, add a kernel-only test, and add an `examples/native/` host if the ruling is *native-only* |
 | Add or change a TA class | the right `ta_*.cpp` partition + its declaration in `<pineforge/ta.hpp>` | add a unit test against a hand-computed series |
 | Change what codegen may emit | the contract, not this repo's runtime | say so in the PR; the transpiler lives in `pineforge-codegen-oss` |
@@ -76,9 +76,9 @@ git clone https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
 git submodule update --init corpus benchmarks/assets
 
-cmake -B build -S . -DCMAKE_BUILD_TYPE=Release
+cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build -j 4
-ctest --test-dir build --output-on-failure
+ctest --test-dir build -j 4 --output-on-failure
 ```
 
 You need CMake ≥ 3.16 (3.20 for `ctest --test-dir`), a C++17 compiler whose standard
@@ -89,10 +89,13 @@ feed is a Git LFS object, so install Git LFS (`git lfs install`) before the
 submodule update; `ci_preflight.py` needs actionlint 1.7.12 and ShellCheck;
 the `kernel` profile of `ci_verify.py` also builds the native live runner,
 which needs SQLite3, libcurl 8.14.1 or later and OpenSSL. On Debian/Ubuntu also
-install `tzdata-legacy` (`sudo apt-get install -y tzdata-legacy`): noble split
+install `ninja-build`, `python3-pytest`, `jq`, `strace` and `tzdata-legacy`
+(`sudo apt-get install -y ninja-build python3-pytest jq strace tzdata-legacy`): noble split
 the backward zone links out of `tzdata`, and `test_native_calendar` resolves
-`US/Eastern`, `Japan` and `GB`.
-Linux hosts running `test_run_json_jailed_nofile_e2e` require `strace` with permission to trace child processes (ptrace).
+`US/Eastern`, `Japan` and `GB`. Without `ninja` some rows of `test_ci_verify` are skipped.
+Without `pytest` about a hundred rows of the runner fail, and without `jq` two of the preflight.
+`test_arena_bound_runtime` reads the build's `compile_commands.json`.
+Linux hosts running `test_entrypoint_compile_limits` or `test_run_json_jailed_nofile_e2e` require `strace` with permission to trace child processes (ptrace).
 
 > **The stale-test-binary trap.** `cmake --build build --target pineforge`
 > rebuilds only the static library. Test executables are separate targets that
@@ -146,12 +149,13 @@ What each gate refuses:
 | Gate | Refuses |
 |---|---|
 | `check_c_abi_runtime.py` | a `PF_API` runtime export added or removed without its inventory row |
-| `check_native_c_api_surface.py` | a public `NativeStrategyHost` member with no C spelling and no recorded reason; a 1.0 C boundary row whose gap closed, or that `docs/pages/native-engine.md` stopped listing |
+| `check_native_c_api_surface.py` | a public `NativeStrategyHost` member or a `NativeRunSpec` field with no C spelling and no recorded reason; a 1.0 C boundary row whose gap closed, or that `docs/pages/native-engine.md` stopped listing |
 | `check_native_feature_rulings.py` | a `NativeRunSpec` field the adapter does not declare and the ADR does not rule |
 | `check_kernel_residuals.py` | a TradingView-shaped name reaching the kernel archive or its installed headers without an ADR 0001 row |
 | `check_kernel_seam_rows.py` | a kernel `virtual source_*` seam, or a kernel member or row field the source layer writes, that no ADR 0001 row names in its first cell, or a row's `max_runup` / `max_drawdown` written, in the forms the script's docstring reads, outside the functions `EXCURSION_WRITERS` names for its struct |
 | `check_native_cpp_versions.py`, `check_aggregate_cpp_versions.py` | an internal C++ epoch moved without its consumers |
 | `check_adapter_spec_shadowing.py` | the adapter setting a kernel field it is ruled not to set |
+| `check_saved_members.py` | a class that a saved live run holds with a data member that is neither named in its line (`include/pineforge/save/line.hpp`) nor left out with a reason; a loaded run would go on without it |
 | `check_rng_draw_order.py` | two random draws in one call's arguments or one operator's operands, whose order the compiler picks (x86-64 GCC and AppleClang would test different batteries) |
 | `check_doc_anchors.py` | a `path:line` citation that no longer points at the symbol it claims |
 | `check_doc_lint.py` | a stale epoch, a roadmap label or a "there is no … yet" claim the tree has falsified | <!-- verified HEAD -->
@@ -162,7 +166,7 @@ What each gate refuses:
 
 `ci_verify.py` counts the CTest rows that actually **ran** and fails below a
 floor. The floors' numbers live in one place, the
-`PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:826 table: per profile, `full`
+`PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:830 table: per profile, `full`
 is its overlay-present registered population and `pinned` is how many rows of
 `tests/private_fixture_rows.txt` that registry registers, so with the private
 fixtures absent the floor is `full` minus `pinned`; every other profile
@@ -188,18 +192,18 @@ fails if any probe's `engine_trades.csv` no longer hashes to what
 first differing rows — or if `scripts/verify_corpus.py` no longer prints its
 pinned tier headline.
 
-**"Moved" means any byte changed**: a one-tick slippage difference moves a
-probe's baseline hash while the tier headline stays `excellent=311`. Both
-matter. The baseline, not the corpus's committed trades, is the oracle: the
-tapes `pineforge-corpus` committed were written by an older harness and no
-longer reproduce.
+**"Moved" means any byte changed**: a price one tick off in one trade of twenty
+moves a probe's baseline hash while the tier headline stays `excellent=312`. Both
+matter. The baseline, not the corpus's committed trades, is the oracle:
+`pineforge-corpus` holds the tapes of the run that its `run_manifest.json` names,
+and an engine change can move a tape before the corpus has its next commit.
 
 An `excellent` grade also requires distinct-entry identity parity wherever
 TradingView has two or more distinct, non-empty entry Signals at one exact
 time, price and direction. Compare engine incarnation counts, not fragment
 row counts. Use every TradingView entry key to resolve prices: an exact
 match keeps its own key, even if that key has only one Signal or none; a
-non-exact price must be within the strict entry tolerance of only one key
+non-exact price must be less than 0.01% away from one key alone
 to count there. Overlap with another key, missing identities and count
 mismatches refuse `excellent`. Fragment consolidation and all other gates
 remain unchanged. See `scripts/verify_corpus.py` for the rule itself,

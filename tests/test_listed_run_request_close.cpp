@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // A chart bar shows the latest requested bar whose end isn't later than the chart
@@ -268,6 +269,47 @@ bool few(const char* name, const char* period, const char* tf, const char* hours
     return same;
 }
 
+// The exchange's own daily bars beside a list of all trading days. These bars tell no close, and the
+// list gives the last date of a period other hours than the usual ones. The period shows with that date's
+// last bar. Before it, it would show the exchange's close from later on that date. The chart begins with
+// the period.
+struct Ends {
+    const char* period;
+    int begins, last;  // January's dates
+};
+bool beside_own_days(const Ends& row, int opens, int closes) {
+    const auto& [period, begins, last] = row;
+    constexpr const char* hours = "0800-1000:23456";
+    std::vector<std::pair<Stamp, Stamp>> listed;
+    std::vector<Bar> chart, days;
+    std::size_t end = 0;  // the place of that date's last bar
+    for (int date = begins; date <= 66; ++date) {
+        if (date % 7 > 4) continue;  // a weekend
+        const Stamp from = at(date, date == last ? opens : 800), until = at(date, date == last ? closes : 1000);
+        listed.emplace_back(from, until);
+        const double first = static_cast<double>(chart.size() + 1), second = first + 1;
+        chart.push_back({first, first, first, first, 1, from});
+        chart.push_back({second, second, second, second, 1, until - quarter});
+        days.push_back({first, second, first, second, 2, from});
+        if (date == last) end = chart.size() - 1;
+    }
+    Reader host;
+    host.periods = {period};
+    set_symbol(host, hours, "stock");
+    bool ok = host.set_symbol_calendar(listed)
+        && host.set_native_security_feed("D", days.data(), static_cast<int>(days.size()))
+        && play(host, chart, "15");
+    if (!ran(host, "beside the exchange's days", hours, "stock", ok, chart.size())) return false;
+    for (const std::size_t i : {end - 1, end, end + 1}) {
+        const double want = i < end ? 0 : chart[end].close, got = host.reads.at(chart[i].timestamp)[0];
+        if (got == want) continue;
+        std::cerr << "FAIL " << period << " beside the exchange's days, its last date open from " << opens << " to "
+                  << closes << ": on bar " << i + 1 << " expected " << want << ", got " << got << '\n';
+        ok = false;
+    }
+    return ok;
+}
+
 // A bar of an aggregator that is told no next input, and what the symbol lists.
 struct Single {
     const char *target, *hours;
@@ -284,7 +326,7 @@ bool ends_alone(const Single& row) {
     symbol.session_holidays = row.off;
     if (row.short_day) symbol.session_corrections.emplace_back(20300116, row.short_day);
     const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
-    TimeframeAggregator bars(row.target, "15", symbol.timezone, symbol.session);
+    TimeframeAggregator bars(row.target, "15", symbol.timezone, symbol.session, native_calendar::as_written);
     bool ok = true;
     for (const Stamp open : {row.last - quarter, row.last}) {
         const Bar input{1, 1, 1, 1, 1, open};
@@ -393,6 +435,12 @@ int main() {
               {at(7, 800), at(11, 945), at(22, 800), at(23, 800)}, {0, 0, 2, 2});
     ok &= few("no bar in the third month", "3M", "15", whole, 20300121,
               {at(2, 800), at(59, 945), at(91, 800)}, {0, 0, 2});
+    // The rule at the top beside the exchange's own days: Friday, the 18th, ends a pair of weeks, and the 59th,
+    // 28 February, a pair of months. They close early, or trade in the evening alone.
+    for (const Ends& row : {Ends{"2W", 7, 18}, Ends{"2M", 1, 59}}) {
+        ok &= beside_own_days(row, 800, 900);
+        ok &= beside_own_days(row, 1800, 1900);
+    }
     // Without a next input as well. timeframe.hpp: "when the calendar closes Friday, Thursday
     // completes the week", and an early close on the list "is that day's close". Weeks are
     // counted from the 7th, and 29 March is the last trading day of its quarter.

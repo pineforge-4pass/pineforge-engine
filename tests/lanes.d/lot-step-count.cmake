@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_lot_step_count)
+pineforge_add_unit_test(test_lot_step_count)

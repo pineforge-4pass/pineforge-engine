@@ -4,8 +4,8 @@
 // The settlement closes the opposite book and opens the rest on the request's
 // side, computed in binary64 as units - closed (next_close_split's
 // `requested - closed`, taken as the opening). closed + |opened| need not
-// recombine to the units. When the sum rounded one ulp above them,
-// prepare_execution and its direct twin execution_values refused the fill as
+// recombine to the units. When the sum rounded one ulp above them, the request
+// core (WorkingRequestCore::execution_values) refused the fill as
 // larger than the working units, and the run stopped with "native
 // working-request preparation failed" (code 6, discriminator 9). When it
 // rounded one ulp below, the request kept a 2^-49-unit remainder, and a second
@@ -13,8 +13,7 @@
 //
 // Every case crosses once and must complete with one lot, whose units are the
 // settlement's own opening, and one fill of the crossing request: terminal,
-// filled_working equal to the units, remaining_after 0. The C++ cases run on
-// the staged path and on the direct one, which must agree bit for bit.
+// filled_working equal to the units, remaining_after 0.
 //
 // The original up/down names describe the inputs before admission. With
 // whole 1e-8 units those crossings recombine exactly; sized-up-after-cut
@@ -22,7 +21,7 @@
 //
 //   up-explicit     short c = fl(800/80.25) - 5 met by Transact{+fl(1990/84.5)}
 //   up-sized        the same short met by 1990 cash at 84.5 (2355029585 units of 1e-8)
-//   sized-up-after-cut  1351 cash at 84.5 against that short (1598816568 units of 1e-8)
+//   sized-up-after-cut  1342 cash at 84.5 against that short (1588165680 units of 1e-8)
 //   down-explicit   short 2.896242212933992 met by Transact{+15.864594529433946}
 //   exact-control   the short c met by Transact{+fl(1990/85.25)}, which
 //                   recombines exactly (it passed before the fix)
@@ -33,10 +32,13 @@
 //   mirrored-up     the up case from long to short
 //   c-host-up       the up and down cases through strategy_native_submit_v1
 //   c-host-down
+//   declared-step-up    0.15 of a lot of 0.5, left by a close between two steps
+//   declared-step-down  of 0.1, met by 0.7
 //
 // Fail-before: on 8cf3be58 the up cases stop Failed with code 6 and
 // discriminator 9, and the down cases complete with two lots and a second fill
 // of 2^-49 units; the lane report records the first failing check.
+// The cases with a declared step were charged 0.7000000000000001.
 // Source-free: the kernel-only profile registers the row.
 #include "../src/native_execution_consumer.hpp"
 
@@ -47,6 +49,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -83,13 +86,18 @@ struct Case {
     std::vector<std::uint64_t> lot_counts;
     std::uint64_t cross_count; // Whole units of 1e-8, including the host's answer.
     double cash = 0.0;         // Cash basis for either sizing path.
+    double cut = 0.0;          // What a close takes of the lots before the cross.
+    std::optional<double> step = {};
 };
 
 // derived from rule 18 and the 1e-8 unit
+// expectation corrected, here and in every size below: the count times 1e-8 -> the count
+// divided by 1e8, because a size reads as the double next to its decimal
+// (docs/pages/native-engine.md, "How the account reckons").
 Case admitted(Case c) {
     for (std::size_t i = 0; i < c.lots.size(); ++i)
-        c.lots[i] = c.lot_counts.at(i) * 1e-8;
-    c.units = c.cross_count * 1e-8;
+        c.lots[i] = c.lot_counts.at(i) / 1e8;
+    c.units = c.cross_count / 1e8;
     return c;
 }
 
@@ -110,7 +118,7 @@ std::uint64_t closed_steps(const Case& c) {
 }
 
 double booked_opening(const Case& c) {
-    return (c.cross_count - closed_steps(c)) * 1e-8;
+    return (c.cross_count - closed_steps(c)) / 1e8;
 }
 
 const char* recombination(const Case& c) {
@@ -149,10 +157,6 @@ std::vector<Bar> flat_bars() {
 struct Fill {
     double closed = 0.0, opened = 0.0, filled_working = 0.0, remaining_after = -1.0;
     bool terminal = false;
-    bool operator==(const Fill& o) const {
-        return closed == o.closed && opened == o.opened && filled_working == o.filled_working
-            && remaining_after == o.remaining_after && terminal == o.terminal;
-    }
 };
 struct Outcome {
     bool completed = false;
@@ -162,20 +166,11 @@ struct Outcome {
     int trades = 0;
     std::size_t working = 0;
     std::vector<Fill> fills;
-    std::uint64_t continuation = 0, broker = 0;
-    bool operator==(const Outcome& o) const {
-        return completed == o.completed && failure_code == o.failure_code
-            && discriminator == o.discriminator && signed_units == o.signed_units
-            && lots == o.lots && trades == o.trades && working == o.working
-            && fills == o.fills && continuation == o.continuation && broker == o.broker;
-    }
 };
 
 class Host final : public NativeStrategyHost {
 public:
-    Host(const Case& c, bool direct) : case_(c) {
-        as_native_consumer(execution_consumer()).set_direct_mutation(direct);
-    }
+    explicit Host(const Case& c) : case_(c) {}
 
     void on_native_run_begin() override {
         bar_ = 0;
@@ -186,7 +181,9 @@ public:
     }
 
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
-        if (bar_++ != 0) return;
+        const int bar = bar_++, crosses = case_.cut > 0.0 ? 1 : 0;
+        if (bar < crosses) submit({no::HostSized{no::HostSizedKind::Close, std::nullopt}, "cut", ""});
+        if (bar != crosses) return;
         const no::Side side = case_.buys ? no::Side::Long : no::Side::Short;
         if (case_.cross == Cross::Explicit) {
             no::Request cross{no::Transact{case_.buys ? case_.units : -case_.units}, "cross", ""};
@@ -208,6 +205,11 @@ public:
         no::ExecutionTerms terms{facts.default_resolved_price, std::nullopt,
                                  no::OpeningShape::Transact};
         if (const auto* host = std::get_if<no::HostSized>(&facts.definition->request.intent)) {
+            if (host->kind == no::HostSizedKind::Close) {
+                terms.units = case_.cut;
+                terms.grid_policy = no::ExecutionGridPolicy::ExplicitUnits;
+                return terms;
+            }
             const no::Sized sized{*host->side, no::CashValue{case_.cash}, no::SizeTime::AtMatch};
             const double price = facts.default_resolved_price;
             terms.units = native_sized_units(sized, price, native_marked_equity(price), facts.active_fx);
@@ -220,10 +222,12 @@ private:
     int bar_ = 0;
 };
 
-Outcome run_cpp(const Case& c, bool direct) {
-    Host host(c, direct);
+Outcome run_cpp(const Case& c) {
+    Host host(c);
     Outcome out;
-    const auto setup = host.configure_native(spec_for(c.name));
+    auto spec = spec_for(c.name);
+    spec.quantity_grid = c.step;
+    const auto setup = host.configure_native(spec);
     CHECK(setup.status == NativeSetupStatus::Applied);
     const auto bars = flat_bars();
     host.run(bars.data(), static_cast<int>(bars.size()));
@@ -250,14 +254,12 @@ Outcome run_cpp(const Case& c, bool direct) {
         }
         out.fills.push_back(f);
     }
-    out.continuation = host.native_continuation_hash();
-    out.broker = host.broker_state_hash();
     return out;
 }
 
-void print_outcome(const char* path, const Outcome& o) {
-    std::printf("  %-6s completed=%d code=%u discriminator=%u position=%a lots=%zu trades=%d "
-                "working=%zu\n", path, o.completed ? 1 : 0, o.failure_code, o.discriminator,
+void print_outcome(const Outcome& o) {
+    std::printf("  completed=%d code=%u discriminator=%u position=%a lots=%zu trades=%d "
+                "working=%zu\n", o.completed ? 1 : 0, o.failure_code, o.discriminator,
                 o.signed_units, o.lots, o.trades, o.working);
     for (const auto& f : o.fills) {
         std::printf("         cross fill: closed=%a opened=%a filled_working=%a terminal=%d "
@@ -273,12 +275,12 @@ void judge(const Case& c, const Outcome& o) {
     CHECK(o.failure_code == 0);
     CHECK(o.lots == 1);
     CHECK(o.signed_units == (c.buys ? opened : -opened));
-    CHECK(o.trades == static_cast<int>(c.lots.size()));
+    CHECK(o.trades == static_cast<int>(c.lots.size() + (c.cut > 0.0)));
     CHECK(o.working == 0);
     CHECK(o.fills.size() == 1);
     if (o.fills.size() != 1) return;
     const Fill& f = o.fills.front();
-    CHECK(f.closed == closed_steps(c) * 1e-8);
+    CHECK(f.closed == closed_steps(c) / 1e8);
     CHECK(f.opened == (c.buys ? opened : -opened));
     CHECK(f.filled_working == c.units);
     CHECK(f.terminal);
@@ -297,13 +299,9 @@ void run_cpp_case(const Case& c) {
     // derived from rule 18 and the 1e-8 unit
     const Case expected = admitted(c);
     print_case(expected);
-    const Outcome staged = run_cpp(c, false);
-    const Outcome direct = run_cpp(c, true);
-    print_outcome("staged", staged);
-    print_outcome("direct", direct);
-    judge(expected, staged);
-    judge(expected, direct);
-    CHECK(staged == direct);
+    const Outcome outcome = run_cpp(c);
+    print_outcome(outcome);
+    judge(expected, outcome);
 }
 
 // ---- The C host ------------------------------------------------------------
@@ -427,7 +425,7 @@ void run_c_case(const Case& c) {
     CHECK(s.fills.size() == 1);
     if (s.fills.size() == 1) {
         // derived from rule 18 and the 1e-8 unit
-        CHECK(s.fills.front().closed_units == closed_steps(expected) * 1e-8);
+        CHECK(s.fills.front().closed_units == closed_steps(expected) / 1e8);
         CHECK(s.fills.front().filled_working == expected.units);
         CHECK(s.fills.front().terminal == 1);
     }
@@ -462,17 +460,23 @@ int main() {
         // Lots of 100 and 133 (103 and 100) cash at 84.5: their closed sum
         // rounds, and so does the crossing that follows it.
         // derived from rule 18 and the 1e-8 unit
+        // expectation corrected: 3486390532 -> 3486390531 units traded, because a turn "opens what it goes
+        // beyond the larger sum, of the counts or of the sizes asked for, cut down"
+        // (docs/pages/native-engine.md): 2946 - 100 - 133 of cash at 84.5 is 3210650887.57 units.
         {"two-lot-up", {100.0 / kPrice, 133.0 / kPrice}, 2946.0 / kPrice, Cross::Explicit, true,
-         {118'343'195, 157'396'449}, 3'486'390'532},
+         {118'343'195, 157'396'449}, 3'486'390'531},
         // derived from rule 18 and the 1e-8 unit
+        // expectation corrected: 1043786982 -> 1043786981 units traded, because of the same sentence:
+        // 882 - 103 - 100 of cash at 84.5 is 803550295.86 units.
         {"two-lot-down", {103.0 / kPrice, 100.0 / kPrice}, 882.0 / kPrice, Cross::Explicit, true,
-         {121'893'491, 118'343'195}, 1'043'786'982},
+         {121'893'491, 118'343'195}, 1'043'786'981},
         // derived from rule 18 and the 1e-8 unit
         {"mirrored-up", {c_up}, u_up, Cross::Explicit, false,
          {496'884'735}, 2'355'029'585},
-        // 1351 / 84.5 buys 15.98816568; adding the close back gives 15.988165680000002.
-        {"sized-up-after-cut", {c_up}, 1351.0 / kPrice, Cross::Sized, true,
-         {496'884'735}, 1'598'816'568, 1351.0},
+        // 1342 / 84.5 buys 15.8816568; adding the close back gives 15.881656800000002. (1351 of cash opens
+        // one unit less by the same sentence, and its two sides add up exactly.)
+        {"sized-up-after-cut", {c_up}, 1342.0 / kPrice, Cross::Sized, true,
+         {496'884'735}, 1'588'165'680, 1342.0},
     };
     for (const auto& c : cpp_cases) run_cpp_case(c);
     CHECK(std::string(recombination(admitted(cpp_cases[1]))) == "exact");
@@ -497,6 +501,13 @@ int main() {
          {289'624'221}, 1'586'459'452},
     };
     for (const auto& c : c_cases) run_c_case(c);
+
+    // A close of 0.35 leaves 0.15 of the lot, and a cross of 0.7 then opens 0.55. As doubles
+    // these two add up to one ulp more than 0.7.
+    for (const bool buys : {true, false})
+        run_cpp_case({buys ? "declared-step-up" : "declared-step-down", {0.5}, 0.7, Cross::Explicit, buys,
+                      {15'000'000}, 70'000'000, 0.0, 0.35, 0.1});
+    CHECK(0.15 + 0.55 == std::nextafter(0.7, 1.0));
 
     std::printf("test_native_crossing_transact: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

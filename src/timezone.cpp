@@ -1,4 +1,5 @@
 #include "timezone.hpp"
+#include <pineforge/detail/heap_files.hpp>
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/run_failure.hpp>
 #include <atomic>
@@ -77,10 +78,16 @@ thread_local bool tl_restore_owed = false;
 // lock held.
 int live_guards = 0;
 
+// libc asks malloc for all that it reads of a zone. When it gets nothing it says so to
+// nobody, and local time is UTC from there on. So a run at its memory limit has more room
+// than any zone takes before TZ changes.
+constexpr std::size_t kZoneRoom = 64 * 1024;
+
 // Puts TZ back to `zone` (null: unset) and has libc read it, with the
 // environment lock held. A failure leaves TZ switched and says so on
 // standard error.
 void restore_zone(const char* zone) noexcept {
+    detail::HeapFiles::prepare(kZoneRoom);
     const int restored = zone != nullptr ? ::setenv("TZ", zone, 1) : ::unsetenv("TZ");
     if (restored == 0) {
         ::tzset();
@@ -306,6 +313,7 @@ ScopedTimezone::ScopedTimezone(const std::string& tz)
     if (active_tz != nullptr) {
         previous_tz_.emplace(active_tz);
     }
+    detail::HeapFiles::prepare(kZoneRoom);
     settle_libc_zone_state();
     // POSIX setenv leaves the environment unchanged on failure. In particular,
     // ENOMEM would otherwise make the caller read the previous zone.

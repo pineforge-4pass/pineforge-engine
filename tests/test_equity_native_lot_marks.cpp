@@ -1,4 +1,4 @@
-// Derived from rule 25's lot comparisons, rule 15's closes and rule 17's commissions.
+// A program's extremes over several lots: one look at each bar's close.
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_toolkit.hpp>
 
@@ -31,6 +31,8 @@ int main() {
     spec.price_tick = 0.01;
     spec.fee_kind = NativeFeeKind::CashPerUnit;
     spec.fee_value = 1;
+    // The report measures its extremes over the recorded points.
+    spec.report_policy = NativeReportPolicy::KernelRecorded;
     LotMarks host;
     if (host.configure_native(spec).status != NativeSetupStatus::Applied) return 1;
     Bar bars[6]{};
@@ -41,14 +43,18 @@ int main() {
     }
     host.run(bars, 6);
     if (!host.last_error().empty() || host.closed_trade_count() != 2) return 1;
-    // The first cut leaves 986 and two offsetting lots. The next leaves
-    // 995 with an open loss of 10. At 125 the last lot lifts equity to 1010.
+    // The lots cost 110, 90 and 110. The closes give 1000, 1000, 980 and 1020.
+    // The cut at 100 books -10 and +10 less two charges on each lot, 996 in
+    // all, and the third lot is 10 down: 986. At 125 it is 15 up: 1011.
     ReportC report{};
     host.fill_report(&report);
     const auto e = report.metrics.equity;
     BacktestEngine::free_report(&report);
-    return host.rise == 24 && e.max_equity_runup == 24
-        // expectation corrected: empty curve -> 24/1010, because 1010 - 986 = 24.
-        && e.max_equity_runup_pct == 24.0 / 1010 * 100
-        && host.drop == 22 && e.max_equity_drawdown == 22 ? 0 : 1;
+    // expectation corrected: 24 and 22 -> 25 and 34, because the extremes are
+    // measured at the closes and an entry's charge is booked with its close.
+    // The host's last look comes before the last close: no rise from 986 yet.
+    return host.rise == 0 && e.max_equity_runup == 25
+        && e.max_equity_runup_pct == 25.0 / 986 * 100
+        && host.drop == 34 && e.max_equity_drawdown == 34
+        && e.max_equity_drawdown_pct == 34.0 / 1020 * 100 ? 0 : 1;
 }

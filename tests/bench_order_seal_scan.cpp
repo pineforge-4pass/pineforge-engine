@@ -1,4 +1,4 @@
-// The seal boundary needs two numbers from each visited trade and no text.
+// The seal boundary needs one number from each visited trade and no text.
 #include "../src/native_execution_consumer.hpp"
 #include "global_allocation_replacement.hpp"
 
@@ -6,7 +6,6 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
-#include <optional>
 
 namespace pineforge {
 inline namespace engine_script_run_v23 {
@@ -25,7 +24,6 @@ int main() {
     pineforge::Trade trade{};
     trade.entry_id.assign(64, 'b');
     for (const auto time : {10, 20, 30, 40, 50, 50}) {
-        trade.entry_incarnation = rows.size() + 1;
         trade.exit_time = time;
         rows.push_back(trade);
     }
@@ -36,22 +34,18 @@ int main() {
         return 1;
     }
     pineforge::NativeExecutionConsumerProbe::finalize(*consumer, rows.size());
-    const auto boundary = [&](std::int64_t open, std::optional<std::uint64_t> mutable_entry) {
-        return consumer->closed_rows_sealable(rows, rows.size(), rows.size(), open, mutable_entry);
-    };
-    const auto by_time = boundary(30, {});
-    const auto by_entry = boundary(60, 2);
-    const auto by_tail = boundary(60, {});
-    if (by_time != 2 || by_entry != 1 || by_tail != 3) {
-        std::cerr << "NOT COMPARED seal boundaries=" << by_time << ',' << by_entry << ',' << by_tail
-                  << " expected=2,1,3\n";
+    const auto boundary = [&](std::int64_t open) { return consumer->closed_rows_sealable(rows, open); };
+    const auto by_time = boundary(30);
+    const auto by_tail = boundary(60);
+    if (by_time != 2 || by_tail != 3) {
+        std::cerr << "NOT COMPARED seal boundaries=" << by_time << ',' << by_tail << " expected=2,3\n";
         return 1;
     }
     const auto before = rows.read_cache_stats();
     const auto start = std::chrono::steady_clock::now();
     const auto initial = global_allocation::allocations;
     int correct = 0;
-    for (int i = 0; i < bars; ++i) correct += boundary(60, {}) == 3;
+    for (int i = 0; i < bars; ++i) correct += boundary(60) == 3;
     const auto allocations = global_allocation::allocations - initial;
     const auto elapsed = std::chrono::steady_clock::now() - start;
     const auto after = rows.read_cache_stats();

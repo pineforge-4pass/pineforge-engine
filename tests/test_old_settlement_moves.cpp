@@ -16,26 +16,10 @@ void count(const char* what, std::size_t actual, std::size_t expected) {
 }
 
 struct Book : Host {
-    void prepare_native_begin(const NativeBeginArgs&) override {
-        as_native_consumer(execution_consumer()).request_core().stage_close_order(no::CloseOrder::OldestFirst);
-    }
     const order_machine::Account& account() {
         const auto& link = NativeExecutionConsumer::bound(*this).orders_;
         REQUIRE(link);
         return link->account();
-    }
-    void cut() {
-        const ex::Action action = order_action::Reduce{.3};
-        const ex::Fill fill{102, "sale", "", 903, 0};
-        const auto preview = inspect_native_settlement(action, fill);
-        CHECK(preview.status == ex::Status::Applied && preview.resulting_lot_count == 0);
-        const auto result = settle_native_execution_at(action, fill, {current_bar_.timestamp, bar_index_, {}});
-        CHECK(result.status == ex::Status::Applied);
-    }
-    double target(double units) {
-        const auto preview = inspect_native_reversal_v1(ex::ReverseTo{units}, {102, "turn", "", 903, 0});
-        REQUIRE(preview.status == ex::Status::Applied);
-        return preview.opened_units;
     }
 };
 
@@ -67,10 +51,10 @@ void one_order_ticket() {
 
 void decimal_close() {
     Book host;
-    host.calculation = [&](Host& h) {
+    host.calculation = [](Host& h) {
         h.seed(.1, 100, 901);
         h.seed(.2, 101, 902);
-        host.cut();
+        apply(h, put(h, reduce(.3, "sale")));
     };
     run(host, spec("decimal close"), {102});
     completed(host);
@@ -102,9 +86,7 @@ void reversal_steps() {
         if (h.calculations == 1) put(h, tx(1, "first"));
         if (h.calculations == 2) put(h, tx(1, "second"));
         if (h.calculations == 3) {
-            constexpr double units = -.30000000000000004;
-            CHECK(host.target(units) == -.3);
-            put(h, {no::ReverseTo{units}, "turn", ""});
+            put(h, {no::ReverseTo{-.30000000000000004}, "turn", ""});
         }
     };
     run(host, setup, {100, 101, 102});

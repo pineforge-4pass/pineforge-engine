@@ -137,7 +137,7 @@ def test_subset_defaults_to_two_passes_and_reports_exact_artifacts(
     for row in runs:
         assert row["args"] == [
             "scripts/run_strategy.py", f"corpus/validation/{row['probe']}",
-            "--so-name", "strategy.so", "--disable-trading-before-window",
+            "--so-name", "strategy.so",
         ]
         if row["phase"] == "0":
             assert row["log_before"] == STALE_LOG

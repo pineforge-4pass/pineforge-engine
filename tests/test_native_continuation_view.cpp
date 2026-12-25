@@ -18,6 +18,11 @@
 // refused before it resets anything; and the next begin of a reused host.
 // Each scenario runs twice, and both runs read the pins.
 //
+// The report points the kernel records itself keep their words again: a run
+// makes one a bar and mostly nobody reads it. late_readers() asks for the
+// first time at each moment a program or a caller can, and both_folds() holds
+// the words kept against the fold taken at once.
+//
 // Portability. The spec's zone is the fixed offset "UTC+0", which the
 // resolver answers from its definition alone, so no tzdata file enters the
 // digest (E23) and the pins hold on every host.
@@ -32,12 +37,25 @@
 // switch, kept as the row's history:
 //   tests/test_native_continuation_view.cpp:102:20: error: no member named
 //   'defer_continuation_views' in 'pineforge::NativeExecutionConsumer'
+#include "../src/native_execution_consumer.hpp"
 #include <pineforge/native_host.hpp>
+#include <pineforge/pineforge.h>
 
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
 #include <vector>
+
+namespace pineforge {
+inline namespace engine_script_run_v23 {
+struct NativeExecutionConsumerProbe {
+    static void report_point(NativeExecutionConsumer& consumer, NativeStrategyHost& host,
+                             std::int64_t open_ms) {
+        consumer.record_script_report_point(host, open_ms);
+    }
+};
+}
+}
 
 namespace {
 using namespace pineforge;
@@ -283,6 +301,108 @@ std::vector<std::uint64_t> refused() {
     return host.reads;
 }
 
+// The moments at which somebody can ask for a report point's digest first.
+enum Moment { kAtInput, kInCalculation, kAfterCall, kAfterFill, kBetweenPushes, kAtTheEnd };
+
+struct AskingHost final : NativeStrategyHost {
+    int first = kAtTheEnd;      // ask at this moment of every bar
+    bool everywhere = false;    // ask at all of them
+    int waiting = 0;            // orders that wait through the whole run
+    bool compare_folds = false;
+    std::vector<std::uint64_t> reads[kAtTheEnd];
+    int bar = 0;
+
+    pf_strategy_t handle() { return static_cast<BacktestEngine*>(this); }
+    bool asks(int moment) const { return everywhere || moment == first; }
+    void ask(int moment) {
+        if (asks(moment)) reads[moment].push_back(broker_state_hash());
+    }
+
+    void on_native_input(const Bar&, const NativeInputContext&) override { ask(kAtInput); }
+    void on_native_applied(const no::ExecutionAppliedEvent&,
+                           const NativeDecisionContext&) override { ask(kAfterFill); }
+    void on_native_bar(const Bar& now, const NativeDecisionContext&) override {
+        ask(kInCalculation);
+        for (int i = 0; bar == 0 && i < waiting; ++i) {
+            auto rest = no::Request{no::Transact{1.0}, "rest", ""};
+            rest.trigger = no::Limit{1.0};
+            submit(rest);
+        }
+        // Each fill comes at the next opening, behind this bar's point: two
+        // openings, a close that takes the first lot, a close of the rest.
+        const int step = bar % 10;
+        if (step == 1) submit(no::Request{no::Transact{1.0}, "first", ""});
+        if (step == 3) submit(no::Request{no::Transact{2.0}, "second", ""});
+        if (step == 6) submit(no::Request{no::Transact{-1.0}, "cut", ""});
+        if (step == 8) submit(no::Request{no::Flatten{}, "flat", ""});
+        ask(kAfterCall);
+        if (compare_folds) {
+            auto& consumer = as_native_consumer(execution_consumer());
+            NativeExecutionConsumerProbe::report_point(consumer, *this, now.timestamp);
+            CHECK(broker_state_hash()
+                  == broker_state_hash_from_execution_hash(consumer.continuation_hash()));
+        }
+        ++bar;
+    }
+};
+
+void drive(AskingHost& host, bool live) {
+    auto spec = view_spec(1, NativeReportPolicy::KernelRecorded);
+    spec.close_execution = NativeCloseExecution::NextEligiblePoint;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    const auto bars = tape(kBars);
+    if (live) {
+        CHECK(host.stream_begin(bars.data(), 20, "1"));
+        for (std::size_t i = 20; i < bars.size(); ++i) {
+            CHECK(host.stream_push_bar(bars[i]));
+            if (host.asks(kBetweenPushes))
+                host.reads[kBetweenPushes].push_back(strategy_stream_state_hash(host.handle()));
+        }
+        CHECK(host.stream_end());
+    } else {
+        host.run(bars.data(), kBars);
+    }
+    CHECK(host.last_error().empty());
+}
+
+// The reference records a row a bar, so each of its values is taken at the
+// point itself. Every other run asks first at one moment, the last only when
+// it has ended.
+void late_readers() {
+    for (const bool live : {false, true}) {
+        AskingHost reference;
+        reference.everywhere = true;
+        reference.set_broker_state_hash_recording(true);
+        drive(reference, live);
+        for (int first = 0; first <= kAtTheEnd; ++first) {
+            if (first == kBetweenPushes && !live) continue;
+            AskingHost late;
+            late.first = first;
+            drive(late, live);
+            if (first < kAtTheEnd) {
+                CHECK(!late.reads[first].empty());
+                CHECK(late.reads[first] == reference.reads[first]);
+            }
+            CHECK(late.broker_state_hash() == reference.broker_state_hash());
+            CHECK(strategy_broker_state_hash(late.handle()) == reference.broker_state_hash());
+            CHECK(strategy_stream_state_hash(late.handle())
+                  == strategy_stream_state_hash(reference.handle()));
+        }
+    }
+}
+
+// The words kept and the fold taken at once read one state. The orders that
+// wait in the second run have more words than a page has room for.
+void both_folds() {
+    for (const int waiting : {0, 40}) {
+        AskingHost host;
+        host.waiting = waiting;
+        host.compare_folds = true;
+        drive(host, false);
+        CHECK(host.bar == kBars);
+    }
+}
+
 struct Scenario {
     const char* name;
     std::vector<std::uint64_t> (*run)();
@@ -326,15 +446,20 @@ void emit(const char* name, const std::vector<std::uint64_t>& reads) {
 //   17267207790075143748ull -> 7544642359910818577ull
 //   18082735004372283363ull -> 11923209062534746467ull
 // expectation corrected: state hashes only; the native state hash steps to version 11, which also folds the declared tick, move and scale (own record of the layout)
+// expectation corrected (k_batch, 8 of 8 values), because the state of a run folds its settings,
+// its journal, its waiting orders and its open lots in another form (docs/pages/abi-stability.md,
+// "Broker v22, consumer v14"). The account's highest and lowest equity are taken at its
+// calculations alone (docs/pages/native-engine.md, "The scalar extremes"), and a program's first
+// fill is no longer in it.
 constexpr std::uint64_t k_batch[] = {
-    9748872085344733928ull,
-    14199469685955142831ull,
-    11259466003558594092ull,
-    14251075580192377307ull,
-    1505730877128848098ull,
-    3615674724619128669ull,
-    5330963358995613594ull,
-    3615674724619128669ull,
+    6193121951707670371ull,
+    4680599506264758350ull,
+    17523971767054808266ull,
+    13996486199201664537ull,
+    11285509642427910779ull,
+    11013954108396364444ull,
+    3167744074002690982ull,
+    11013954108396364444ull,
 };
 // expectation corrected (k_kernel_recorded, 9 of 9 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   5614733036278399145ull -> 11312775735583565012ull
@@ -357,16 +482,17 @@ constexpr std::uint64_t k_batch[] = {
 //   14571142726868795127ull -> 10212661705762251373ull
 //   616537690244417935ull -> 10309678382194518868ull
 // expectation corrected: state hashes only, as in k_batch
+// expectation corrected (k_kernel_recorded, 9 of 9 values), for the reason given at k_batch.
 constexpr std::uint64_t k_kernel_recorded[] = {
-    13126505161743664571ull,
-    5019352875222472188ull,
-    12650538898343148603ull,
-    8927515161936655405ull,
-    14947402768390006194ull,
-    12289122843993622638ull,
-    9975920158922156086ull,
-    12358999941011474542ull,
-    9975920158922156086ull,
+    4918025739984437610ull,
+    7787968144612746735ull,
+    13910642718694793739ull,
+    16094714107468066791ull,
+    3835133090582800932ull,
+    4660420313701768488ull,
+    3098228207694510194ull,
+    14299172345472650148ull,
+    3098228207694510194ull,
 };
 // expectation corrected (k_aborted, 4 of 4 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   16067046753788442231ull -> 14046605782901906062ull
@@ -379,11 +505,16 @@ constexpr std::uint64_t k_kernel_recorded[] = {
 //   7516043338442549931ull -> 1641725102580827074ull
 //   2777208674932158338ull -> 7018183468313519376ull
 // expectation corrected: state hashes only, as in k_batch
+// expectation corrected (k_aborted, 4 of 4 values), for the reason given at k_batch.
+//   2284985244954911453ull -> 15472796905652129156ull
+//   17883699570143059087ull -> 4152345242598372236ull
+//   4054464166316958848ull -> 4722705418088830639ull
+//   17883699570143059087ull -> 4152345242598372236ull
 constexpr std::uint64_t k_aborted[] = {
-    2284985244954911453ull,
-    17883699570143059087ull,
-    4054464166316958848ull,
-    17883699570143059087ull,
+    15472796905652129156ull,
+    4152345242598372236ull,
+    4722705418088830639ull,
+    4152345242598372236ull,
 };
 // expectation corrected (k_stream, 28 of 28 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   16275711105144533401ull -> 15937882828208296805ull
@@ -444,35 +575,36 @@ constexpr std::uint64_t k_aborted[] = {
 //   15555197184326437069ull -> 12012347670838520134ull
 //   1342907117657859650ull -> 12579220057913723498ull
 // expectation corrected: state hashes only, as in k_batch
+// expectation corrected (k_stream, 28 of 28 values), for the reason given at k_batch.
 constexpr std::uint64_t k_stream[] = {
-    9436386676414741793ull,
-    9172252682813962556ull,
-    2847784145860367249ull,
-    3068515044846806086ull,
-    2425402525928946122ull,
-    12428372973021837253ull,
-    4496917250658556206ull,
-    12109671387394905908ull,
-    17853915968972113520ull,
-    8989808925480741987ull,
-    12750402284215056347ull,
-    2444446182178956855ull,
-    13769868418862815974ull,
-    10956544110934717202ull,
-    2593518778528175665ull,
-    7904542230574066128ull,
-    14798503487651401420ull,
-    14798503487651401420ull,
-    6317505237018553934ull,
-    16942123660218705020ull,
-    5552908843208160470ull,
-    12049147837986411533ull,
-    12112660563567669165ull,
-    17661246856527459334ull,
-    1563755240880831903ull,
-    17661246856527459334ull,
-    9783217124649948884ull,
-    17661246856527459334ull,
+    14788105914549593729ull,
+    9977875337012643036ull,
+    3416459761714783364ull,
+    14792216119159483481ull,
+    16983477384454044734ull,
+    3360652333552998343ull,
+    8353972273906258788ull,
+    17504131446350097139ull,
+    13344223417621551560ull,
+    6403451702238662441ull,
+    17833862646638381390ull,
+    17929843055434611188ull,
+    18443537891106386877ull,
+    7710457459403301706ull,
+    10832109889422800204ull,
+    13796017827539465426ull,
+    15442372657518356775ull,
+    15442372657518356775ull,
+    13750988727876457905ull,
+    14041786953184964402ull,
+    10392254781052516722ull,
+    7226556425495517530ull,
+    17787227084993243ull,
+    2428952292069876186ull,
+    6077476852196931308ull,
+    2428952292069876186ull,
+    17046122985906550950ull,
+    2428952292069876186ull,
 };
 // expectation corrected (k_reused, 17 of 17 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   16707671882135373688ull -> 3874706988099123825ull
@@ -511,24 +643,25 @@ constexpr std::uint64_t k_stream[] = {
 //   17267207790075143748ull -> 7544642359910818577ull
 //   18082735004372283363ull -> 11923209062534746467ull
 // expectation corrected: state hashes only, as in k_batch
+// expectation corrected (k_reused, 17 of 17 values), for the reason given at k_batch.
 constexpr std::uint64_t k_reused[] = {
-    9748872085344733928ull,
-    14199469685955142831ull,
-    11259466003558594092ull,
-    14251075580192377307ull,
-    1505730877128848098ull,
-    16333161111875439964ull,
-    4072373480820276168ull,
-    975603599935390143ull,
-    3615674724619128669ull,
-    5330963358995613594ull,
-    3615674724619128669ull,
-    16333161111875439964ull,
-    4072373480820276168ull,
-    975603599935390143ull,
-    3615674724619128669ull,
-    5330963358995613594ull,
-    3615674724619128669ull,
+    6193121951707670371ull,
+    4680599506264758350ull,
+    17523971767054808266ull,
+    13996486199201664537ull,
+    11285509642427910779ull,
+    6174775715497601260ull,
+    9016735952058787401ull,
+    9048236223259172626ull,
+    11013954108396364444ull,
+    3167744074002690982ull,
+    11013954108396364444ull,
+    6174775715497601260ull,
+    9016735952058787401ull,
+    9048236223259172626ull,
+    11013954108396364444ull,
+    3167744074002690982ull,
+    11013954108396364444ull,
 };
 // expectation corrected (k_refused, 7 of 7 values), because v19 folds the continuation over live state word-wise (native-consumer/v9) and the broker-state hash folds a running closed-row digest (pineforge-broker-state/v19):
 //   16363529955321928359ull -> 9631061672234698124ull
@@ -547,14 +680,15 @@ constexpr std::uint64_t k_reused[] = {
 //   17267207790075143748ull -> 7544642359910818577ull
 //   18082735004372283363ull -> 11923209062534746467ull
 // expectation corrected: state hashes only, as in k_batch
+// expectation corrected (k_refused, 7 of 7 values), for the reason given at k_batch.
 constexpr std::uint64_t k_refused[] = {
-    9700163300121498270ull,
-    3615674724619128669ull,
-    9700163300121498270ull,
-    3615674724619128669ull,
-    3615674724619128669ull,
-    5330963358995613594ull,
-    3615674724619128669ull,
+    13107573750900112149ull,
+    11013954108396364444ull,
+    13107573750900112149ull,
+    11013954108396364444ull,
+    11013954108396364444ull,
+    3167744074002690982ull,
+    11013954108396364444ull,
 };
 // P1_PINNED_DATA_END
 
@@ -611,6 +745,8 @@ int main() {
     }
     // The pins are non-trivial: each scenario reads at least three values.
     for (const auto& pinned : kPinned) CHECK(distinct(pinned) >= 3);
+    late_readers();
+    both_folds();
     if (failures == 0)
         std::printf("test_native_continuation_view: %d checks, 0 failures\n", checks);
     return failures == 0 ? 0 : 1;

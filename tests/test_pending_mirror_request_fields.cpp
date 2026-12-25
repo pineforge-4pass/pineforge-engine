@@ -48,8 +48,8 @@ void restaged_entry_reports_the_new_amount() {
     CHECK(1458, cancelled->is_long == 1 && cancelled->qty == 2.0);
     CHECK(1458, fresh->is_long == 1 && fresh->qty == 3.0);
     CHECK(1458, cancelled->sbmt_tx_qty == cancelled->qty && fresh->sbmt_tx_qty == fresh->qty);
-    CHECK(1458, cancelled->incarnation == 0 && fresh->incarnation == 0);
-    // Derived from the general path (no special case); no TradingView reading; probe P-LL-restage filed
+    // expectation corrected: 0 -> each order's ticket, read when the call placed it.
+    CHECK(1458, cancelled->incarnation == script.before && fresh->incarnation == script.after);
     CHECK(1458, cancelled->created_seq == 0 && fresh->created_seq == 0);
     CHECK(1458, script.before != 0);
     CHECK(1458, script.after != 0);
@@ -83,14 +83,17 @@ void held_reissue_reports_its_side() {
     const auto* row = find(script.rows, "R");
     CHECK(1459, row != nullptr);
     if (!row) return;
-    CHECK(1459, row->incarnation == 0);
+    // expectation corrected: 0 -> a live ticket, because the second sale replaced the first.
+    CHECK(1459, row->incarnation != 0);
     // Derived from rule 4 (machine play): the first sale turns the book short, so the second sale needs only its own five units.
     CHECK(1459, row->is_long == 0 && row->qty == 5.0 && row->sbmt_tx_qty == row->qty);
     // Derived from rule 3 (machine play): the three units bought at the open remain held until the queued sale fills.
     CHECK(1459, script.held == 3.0);
     CHECK(1459, std::isnan(row->limit_price) && std::isnan(row->stop_price));
+    // expectation corrected: NaN -> 5, the quantity requested by the second sale.
+    CHECK(1459, row->sbmt_own_qty == 5.0 && row->pine_frozen_market_instruction_own_units == 5.0);
     // expectation corrected: LONG -> SHORT, because the reissue sees the first sale's projected -2.
-    CHECK(1459, std::isnan(row->sbmt_own_qty) && row->created_position_side == static_cast<std::int32_t>(PositionSide::SHORT));
+    CHECK(1459, row->created_position_side == static_cast<std::int32_t>(PositionSide::SHORT));
 }
 
 // Each price of the bracket works for a quarter of the four units.

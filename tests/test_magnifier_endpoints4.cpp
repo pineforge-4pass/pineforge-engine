@@ -59,7 +59,8 @@ void short_legs_keep_their_place() {
     // strictly after the high, so the entry cannot see that extreme.
     const auto tiny = base::make_bar(7e-16, 8e-16, 0.0, 4e-16);
     double position = 0.0;
-    CHECK(internal::first_touch_position(tiny, tiny.close, &position));
+    CHECK(internal::first_touch_position(tiny, internal::bar_path_uses_high_first(tiny), tiny.close,
+                                         &position));
     CHECK(position == 1.5);
 
     // The first turn is a little under one trillionth of the path.

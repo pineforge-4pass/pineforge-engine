@@ -2,7 +2,8 @@
 // with the old fixed-cap message, before reaching the requested 120,000.
 #include "cr559_map_capacity_fixture.hpp"
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         cr559::Session session;
         {

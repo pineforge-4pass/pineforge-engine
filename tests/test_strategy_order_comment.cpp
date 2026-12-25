@@ -431,7 +431,7 @@ std::uint64_t retained_state_hash(int form) {
             default: p.strategy_order("pre", true, 1.0, kNaN, kNaN, "", 0, "note-b"); break;
         }
     });
-    // Source: derived: rules :251, keep the three warmup minutes before the selected day.
+    // docs/order-machine.md, rule 25 (recorded on TradingView): keep the three warmup minutes before the selected day.
     select_from(probe, 1440, 1445);
     const std::vector<Bar> warmup = flat_bars(3);
     const bool started = probe.stream_begin(warmup.data(), 3, "1", "1");

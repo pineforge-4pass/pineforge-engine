@@ -58,7 +58,7 @@ struct NativeExecutionConsumerProbe {
     static Point fresh_point(const NativeExecutionConsumer& c, std::int64_t ms) {
         const auto day = native_calendar::session_day_at(c.calendar_, ms);
         if (!day) return {};
-        return {day->in_session_at(ms), day->ordinal};
+        return {day->in_session_at(ms), day->origin_ms};
     }
     static Interval input(const NativeExecutionConsumer& c, std::int64_t ts) {
         return c.input_interval_at(ts);
@@ -130,7 +130,7 @@ bool same_interval(const Probe::Interval& a, const Probe::Interval& b) {
 }
 
 bool same_point(const Probe::Point& a, const Probe::Point& b) {
-    return a.in_session == b.in_session && a.ordinal == b.ordinal;
+    return a.in_session == b.in_session && a.origin_ms == b.origin_ms;
 }
 
 constexpr std::int64_t kMinute = 60000;

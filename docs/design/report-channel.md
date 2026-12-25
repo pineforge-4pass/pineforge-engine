@@ -1,6 +1,6 @@
 # Report channel contract, revision 1
 
-Status: PROPOSED for engine 1.8.0, covering the report channel contract and gaps 4 and 5 in the resource-control audit of the engine at 95f4fd1f. This document specifies engine and hosting work; it does not declare that work implemented.
+A working record for the project's maintainers; the pages for users are in `docs/pages`.
 
 `EM:path:line` identifies engine commit `95f4fd1f408bf0ded941ecc4144b278a026a677f`, with a one-based source line. All descriptions of existing implementation below refer to that commit. The design follows the separation of transport negotiation, native modes and compatibility used by `docs/design/o1-report-contract.md`.
 
@@ -101,6 +101,7 @@ S **MUST** open or validate the following channels, remove every external writin
 | Candidate JSON C | S-created private stream at a dynamically allocated U fd | U report owner → S | Untrusted candidate, never public stdout |
 | Native sink K | S-created private streams at dynamically allocated fds | Native writer in U → S's bounded relay → V | Frozen sink bytes, counted by S before retention by V |
 | Snapshot handoff | S-created private SOCK_SEQPACKET control pair | S → U, read-only fd via SCM_RIGHTS | At most one snapshot response for an internal full-report projection |
+| Share of a container | S-created private pipe at a dynamically allocated U fd | U → S | With one memory limit for the whole container, two numbers in one write before the first byte of K or C: the bytes that K and C together may take in S and V, and the size of the container. Else nothing |
 
 There are no new fixed fd numbers. R/D use the existing stdout/stderr convention. M, C, K and private control descriptors are allocated, passed explicitly and collision-checked. M follows the existing sink-number range of 3..INT_MAX excluding reserved arena fd 5; N retains its existing validation. The range/reservation comes from `docker/run_json.py`; the assignment of M is proposed.
 
@@ -358,6 +359,7 @@ This table is normative detail of R08, R14–R20. `1/4` means direct/entrypoint 
 | Peer trickles bytes or repeated EINTR prevents completion | W remains absolute | `run_deadline_exceeded{stage:publish}` | 1/4; T18, T30 |
 | Native sink crosses B | At most B approved, B+1 observed; no accepted artifact | Existing `report_sink_failed{reason:sink_exhausted,sink_bytes:B+1,cap_bytes:B}` | 1/4, F8 when V completes its overflow path; T12 |
 | Combined representations/candidate crosses R | At most R charged; overflow probe discarded | `report_budget_exceeded{channel:json/aggregate,cap_bytes,used_bytes,requested_bytes}` | 1/4; T11, T13 |
+| K and C together cross their share of a container | At most the share charged; overflow probe discarded | Existing `run_resource_quota_exceeded{resource:scratch_bytes,limit,used,requested:1}`, also where B or R ends at the same byte. Its text names the share and the container | 1/4 |
 | Diagnostics cross D | At most D retained/forwarded, D+1 observed, truncated flag | `diagnostic_budget_exceeded{cap_bytes,used_bytes,requested_bytes:1}` | 1/4; T14–T16 |
 | Sink fragment, missing trailer, wrong counts/hash, bytes after trailer | Strict V refusal; no completion | `report_channel_failed{channel:sink,reason:protocol}`; preserve V's independently typed canonical-value refusal when applicable | 1/4, F3/4/6; T17, T35 |
 | U dup2/closes candidate or sink fd | Only private transport damaged; no authority acquired | Protocol failure above, or `run_producer_failed` for resulting exit/signal | 1/4; T8, T9, T17 |
@@ -603,7 +605,3 @@ a transfer quantum, never an admission limit or truncation threshold. Both
 runners pass 4096 bytes. Text can span arbitrarily many reads, and the
 writer carries incomplete UTF-8 sequences between them. The primary sink's
 existing limits and bytes remain frozen.
-
-## Refusals and authoring verification
-
-No hook/guard refusal occurred during authoring. The supplied audits and pinned engine sources were read; no build, test, strategy, compiler, deployment, network or repository mutation was run. The acceptance tests above remain implementation/release obligations, not claimed results.

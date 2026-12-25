@@ -17,11 +17,14 @@ struct Chart final : source::PineStrategyHost {
         std::int64_t open;
         double close, position;
         bool first, last, last_regular;
+        bool opens, closes;  // the day, as a C++ program reads it
     };
     std::vector<Read> bars;
     void on_source_bar(const Bar& bar) override {
+        const auto facts = current_execution_point().value().decision;
         bars.push_back({bar.timestamp, bar.close, live_position_size(), session_isfirstbar_,
-                        session_islastbar_, session_islastbar_regular_});
+                        session_islastbar_, session_islastbar_regular_, facts.opens_session_day,
+                        facts.closes_session_day});
         const auto at = (bar.timestamp - origin) / minute % day;
         if (at == 15 || at == 255) strategy_entry("quota", true);
         if (at == 45 || at == 285) strategy_close_all();
@@ -73,20 +76,23 @@ bool check(const std::vector<Bar>& feed, const char* tf, const std::vector<int>&
     return ok;
 }
 
-// The chart's own bars were handed in, and the orders are filled on minutes. One
-// bar of each day has no minutes: the day's last one, one in between, and again
-// the last one. The last bar of the chart ends the day all the same. The chart
-// begins at 08:00, with a bar that has none either. That one is the first bar of
-// its day: "session.isfirstbar is the first bar that came" (pineforge.h).
+// The chart's own bars were handed in, and the orders are filled on minutes. Some
+// bars have no minutes: the first day's first and last one, the second day's first
+// one and one in between, and the last one of all. The last bar of the chart ends
+// the day all the same. The chart begins at 08:00. The bar there is the first one of
+// its day: "session.isfirstbar is the first bar that came" (pineforge.h). A C++
+// program reads the same of the day: each bar opens or closes it by the bar before
+// and the bar after it (native_c_api.h), with minutes or without.
 bool bars_without_minutes() {
     constexpr int step = 30, bars_a_day = 7;  // 06:30 to 10:00
-    constexpr int bare[days] = {6, 2, 6}, begin = 3;
+    constexpr int begin = 3;
+    constexpr int bare[days] = {(1 << begin) | (1 << 6), (1 << 0) | (1 << 2), 1 << 6};
     std::vector<Bar> own, minutes;
     for (int d = 0; d < days; ++d) {
         for (int at = d ? 0 : begin * step; at < bars_a_day * step; ++at) {
             const Bar bar{50, 50, 50, 50, 1.0, origin + (d * day + at) * minute};
             if (at % step == 0) own.push_back(bar);
-            if (at / step != bare[d] && (d || at / step != begin)) minutes.push_back(bar);
+            if (!(bare[d] & (1 << (at / step)))) minutes.push_back(bar);
         }
     }
     Chart host;
@@ -105,6 +111,12 @@ bool bars_without_minutes() {
         const auto& bar = host.bars[i];
         const auto at = (own[i].timestamp - origin) / minute % day;
         const bool first = i == 0 || at == 0, last = at == (bars_a_day - 1) * step;
+        if (bar.opens != first || bar.closes != last) {
+            std::cerr << "FAIL bars without minutes, bar " << i << ", for a C++ program: opens/closes the "
+                      << "day, expected " << first << '/' << last << ", got " << bar.opens << '/'
+                      << bar.closes << '\n';
+            ok = false;
+        }
         if (bar.open == own[i].timestamp && bar.first == first && bar.last == last && bar.last_regular == last)
             continue;
         std::cerr << "FAIL bars without minutes, bar " << i << ": expected open " << own[i].timestamp

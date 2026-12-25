@@ -29,7 +29,7 @@ almost every rule below exists to keep a change from quietly moving a byte.
 | `include/pineforge/` | the kernel and native API headers, plus the two public C headers | `scripts/check_native_cpp_versions.py`, `scripts/check_native_c_api_surface.py` |
 | `include/pineforge/source/`, `include/pineforge/compat/pine/` | the Pine adapter's headers | `scripts/check_adapter_spec_shadowing.py` |
 | `src/engine_*.cpp`, `src/native_*.cpp`, `src/ta_*.cpp`, `src/market_*.cpp` | the kernel | `scripts/check_kernel_residuals.py`, `scripts/test_native_source_guard.py` |
-| `src/source/`, `src/compat/pine/` | the Pine adapter | `scripts/check_adapter_spec_shadowing.py` |
+| `src/source/` | the Pine adapter | `scripts/check_adapter_spec_shadowing.py` |
 | `src/c_abi.cpp`, `src/native_c_host.cpp` | the two C surfaces | `scripts/check_c_abi_runtime.py`, `scripts/check_native_c_api_surface.py` |
 | `tests/` | unit, replay and pure-C tests | the CTest row floors in `scripts/ci_verify.py` |
 | `examples/native/` | Pine-free native hosts, each a CTest row | `scripts/check_native_include_independence.py`, `scripts/test_example_runner.py` |
@@ -49,7 +49,7 @@ finding to report, not a step to take.
 1. **The kernel must not encode a platform rule.** A generic mechanism may stay
    in the kernel when the ADR-0001 rule-2(a)/(b) test records why it is generic
    and what opt-in choice keeps adapter bytes unchanged. TradingView-specific
-   policy belongs in `src/source/`, `src/compat/pine/` or codegen. *Ruled:* ADR 0001, "Boundary rules",
+   policy belongs in `src/source/` or codegen. *Ruled:* ADR 0001, "Boundary rules",
    rule 1. *Enforced:* `scripts/check_kernel_residuals.py` runs `strings` and
    `nm` over the built `libpineforge_kernel.a`, reads the headers the kernel
    profile installs and the string literals of the kernel's own translation
@@ -110,8 +110,8 @@ finding to report, not a step to take.
    same number of fragment rows. The identity check resolves prices against
    every TradingView entry key, including one-Signal and empty-Signal keys.
    Exact equality keeps its own key. Otherwise, an engine price can count
-   at a multi-Signal key only if it is the sole TradingView key within the
-   strict relative entry tolerance, less than 0.01%, with time and direction
+   at a multi-Signal key only if it is the sole TradingView key less than
+   0.01% away from it, with time and direction
    exact. Overlapping neighborhoods, missing identities and count mismatches
    refuse `Excellent`. Fragment consolidation, trade matching and all
    thresholds stay unchanged; a nearby extra entry must still fail the count
@@ -131,8 +131,13 @@ finding to report, not a step to take.
 
 10. **A test row never silently disappears.** Each profile counts the rows that
     *ran* against a floor: the `PRIVATE_FIXTURE_PROFILE_FLOORS`
-    ci_verify.py:826 table. When rows land, re-measure the profile's own
+    ci_verify.py:830 table. When rows land, re-measure the profile's own
     overlay-present run and edit that table in the same commit.
+
+11. **Every member of a class that a saved run holds is named or left out with a
+    reason.** The line of a class (`include/pineforge/save/line.hpp`) is the only list
+    of what a run brings back when it is loaded. *Enforced:*
+    `scripts/check_saved_members.py`.
 
 ## The recipe for a lane
 
@@ -257,21 +262,21 @@ decision, and removing one is a regression:
 | `NativeRunSpec::report_open_position_at_end` and the adapter's range-end rows | A range-end report can re-mark the last curve point. Both account extremes come from execution. | ADR 0001 ruling table, row `report_open_position_at_end`; design `native-feature-parity.md` §3.7 |
 | `subscriptions` in the spec and the adapter's begin-time declaration | the adapter declares the same kernel subscriptions through a hook instead of the field, so a plain `request.security` site really is a kernel subscription. | ADR 0001 ruling table, row `subscriptions` |
 | the kernel's auxiliary feed and the adapter's auxiliary drive | the adapter's chart slice leaves pre-range coverage inert where the kernel folds by time, and evaluates after the bar's matching pass where the kernel delivers before it. | ADR 0001 ruling table, row `auxiliary_feed` |
-| `FeedTolerant` / `LegacyTolerant`, `NativeFeedTolerance` / `NativeLegacyTolerance` | deprecated spellings kept as exact aliases so existing hosts and the adapter compile unchanged; same value, same hash. | `LegacyTolerant` native_run_spec.hpp:247 and `NativeLegacyTolerance` native_run_spec.hpp:276 |
+| `FeedTolerant` / `LegacyTolerant`, `NativeFeedTolerance` / `NativeLegacyTolerance` | deprecated spellings kept as exact aliases so existing hosts and the adapter compile unchanged; same value, same hash. | `LegacyTolerant` native_run_spec.hpp:461 and `NativeLegacyTolerance` native_run_spec.hpp:490 |
 
 ## Glossary
 
 **kernel** — the Pine-agnostic half of the engine: matching, fills, sizing,
 margin, settlement, indicators, calendars. Buildable alone as
-`PineForge::kernel` CMakeLists.txt:196 with `PINEFORGE_BUILD_SOURCE_LAYER`
+`PineForge::kernel` CMakeLists.txt:201 with `PINEFORGE_BUILD_SOURCE_LAYER`
 CMakeLists.txt:43 off.
 
-**adapter** — `src/source/` and `src/compat/pine/`: the TradingView-parity
+**adapter** — `src/source/`: the TradingView-parity
 policy layer that *uses* kernel features. Where every TradingView rule lives.
 
 **front door** — one of the three ways in: PineScript through codegen, C++
-through `NativeStrategyHost` native_host.hpp:797, or C through the
-`strategy_native_*` surface (`strategy_native_host_create_v1` native_c_api.h:2575).
+through `NativeStrategyHost` native_host.hpp:776, or C through the
+`strategy_native_*` surface (`strategy_native_host_create_v1` native_c_api.h:2858).
 
 **twin** — a test unit compiled twice, once against a frozen historical header
 closure and once against the current one, so a behaviour change has to be
@@ -282,7 +287,7 @@ measurement that produced it, so a later change to it is visible as a change to
 the record, not as an edit to a literal.
 
 **floor** — the minimum number of CTest rows a profile must actually run
-(the `PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:826 table: with the private
+(the `PRIVATE_FIXTURE_PROFILE_FLOORS` ci_verify.py:830 table: with the private
 overlay present, the profile's full registered population; without it, that
 population minus the pinned private-fixture rows it registers as SKIP
 placeholders). It counts rows that ran, so a skipped row does not pad it.

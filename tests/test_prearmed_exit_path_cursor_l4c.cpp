@@ -399,12 +399,11 @@ static void check_explicit_attachment_boundary() {
     }
 
     FreshParentProbe source(Cell::LongPost, BookVariant::ExactPair, false);
-    const auto native_hash = source.broker_state_hash();
+    // The call stays for older strategies and does nothing.
+    // expectation corrected: another number -> the same, because the host has its order layer from the start.
+    const auto fresh_hash = source.broker_state_hash();
     source.attach_pine_execution_adapter();
-    const auto attached_hash = source.broker_state_hash();
-    CHECK(native_hash != attached_hash);
-    source.attach_pine_execution_adapter(); // idempotent
-    CHECK(source.broker_state_hash() == attached_hash);
+    CHECK(source.broker_state_hash() == fresh_hash);
     source.run(bars, 4);
     FreshParentProbe copy(Cell::LongPost, BookVariant::ExactPair, false);
     copy.attach_pine_execution_adapter();

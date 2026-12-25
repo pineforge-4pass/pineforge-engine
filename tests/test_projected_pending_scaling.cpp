@@ -58,9 +58,9 @@ void check_row(const pf_pending_order_v1_t& got, const Expected& want) {
     CHECK(got.id == want.id);
     CHECK(got.from_entry == want.from_entry);
     CHECK(got.comment == want.comment);
-    // derived from the rule; the old value had no TradingView reading
-    // 5, 11b. A retained place cannot identify a new call or its birth.
-    CHECK(got.incarnation == 0 && got.created_seq == 0);
+    // expectation corrected: 0 -> a ticket, even for a cover waiting for its entry.
+    CHECK(got.incarnation != 0 && got.created_seq == 0);
+    CHECK(got.birth_bar == got.created_bar && got.birth_bar >= 0);
     CHECK(same_double(got.qty, want.units));
     CHECK(same_double(got.limit_price, want.limit));
     CHECK(same_double(got.stop_price, want.stop));

@@ -39,7 +39,7 @@ const std::vector<std::string> widths{"7", "25", "45", "100", "240", "390", "720
 int main() {
     long asked = 0, wrong = 0;
     for (const auto& [text, zone] : calendars) {
-        const auto calendar = native_calendar::parse_session(text, zone);
+        const auto calendar = native_calendar::parse_session(text, zone, native_calendar::as_written);
         if (!calendar) {
             std::cerr << "FAIL the hours " << text << " of " << zone << " are not read\n";
             return 1;
@@ -48,7 +48,7 @@ int main() {
             const auto period = native_calendar::parse_timeframe(width).value();
             const bool seconds = period.unit() == native_calendar::TimeframeUnit::Second;
             const Stamp length = period.count() * (seconds ? 1 : 60);
-            const TimeframeAggregator series(width, seconds ? "1S" : "1", zone, text);
+            const TimeframeAggregator series(width, seconds ? "1S" : "1", zone, text, native_calendar::as_written);
             for (const auto& span : spans) {
                 const Stamp from = native_calendar::native_civil_days(2024, span.month, span.first) * day;
                 std::optional<Stamp> last;

@@ -18,7 +18,7 @@ from test_verify_corpus_trail_profile import (
 # TRAIL_STRATEGY declares the production policy. Keep this fixture oracle
 # independent of both the resolver and the returned report-row snapshot.
 PERCENTILE_FIXTURE_THRESHOLDS = {
-    "count": 0.01, "entry": 0.0001, "exit": 0.0002, "pnl": 0.01,
+    "count": 0.01, "entry": 0.0001, "exit": 0.0001, "pnl": 0.01,
 }
 
 
@@ -240,6 +240,26 @@ class ValidationReportTests(unittest.TestCase):
             details[0]["Applied grading policy"], details[2]["Applied grading policy"]
         )
         self.assertNotIn("detected trailing", markdown.lower())
+
+    def test_a_market_with_known_steps_shows_the_limits_that_judged(self):
+        steps = {"mintick": 0.01, "point_value": 1, "qty_step": 1}
+        for name, source in (("strict", STRICT_STRATEGY), ("trail", TRAIL_STRATEGY)):
+            for units, limits in (
+                (steps, "entry<=0.005, exit<=0.005, pnl<=0.5 price steps"),
+                ({"mintick": 0.01}, "entry<=0.005, exit<=0.005, pnl=1.0000%"),
+                ({}, "entry=0.0100%, exit=0.0100%, pnl=1.0000%"),
+            ):
+                with self.subTest(strategy=name, units=sorted(units)):
+                    result = _analyze(
+                        f"synthetic-render-steps-{name}", source,
+                        tv_exit_prices=[100.0], engine_exit_prices=[100.0],
+                        tv_pnls=[10.0], engine_pnls=[10.0], metadata=units,
+                    )
+                    detail, = self.table(self.render(result), "Per-Strategy Detail")
+                    self.assertTrue(
+                        detail["Applied grading policy"].endswith(limits),
+                        detail["Applied grading policy"],
+                    )
 
     def test_invalid_recorded_percentile_is_not_recorded(self):
         result = _analyze(

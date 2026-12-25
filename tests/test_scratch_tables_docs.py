@@ -22,22 +22,24 @@ def test_scratch_page_is_named_in_the_site_index_and_doxygen_navigation():
 
 def test_published_page_keeps_hand_derived_reservations_and_honest_scope():
     page = (ROOT / "docs/pages/scratch-tables.md").read_text()
+    # expectation corrected: each slab was 14,924 pages (61,128,704 bytes) larger, for tables that no
+    # run writes. The page says: "A run writes only the roots, so only they take room."
     for row in (
-        "| 1,000 | 32,000 | 8 | 14,932 | 61,161,472 |",
-        "| 100,000 | 3,200,000 | 782 | 15,706 | 64,331,776 |",
-        "| 1,000,000 | 32,000,000 | 7,813 | 22,737 | 93,130,752 |",
-        "| 100,000,000 | 3,200,000,000 | 781,250 | 796,174 | 3,261,128,704 |",
+        "| 1,000 | 32,000 | 8 | 32,768 |",
+        "| 100,000 | 3,200,000 | 782 | 3,203,072 |",
+        "| 1,000,000 | 32,000,000 | 7,813 | 32,002,048 |",
+        "| 100,000,000 | 3,200,000,000 | 781,250 | 3,200,000,000 |",
     ):
         assert row in page
     assert "not measured bounds" in page
     assert "**planned**" in page
     for term in ("PINEFORGE_RUN_JSON_PROFILE", "scratch_capacity_exceeded", "scratch_io_failed",
-                 "SIGXFSZ", "SIG_IGN", "RLIMIT_FSIZE", "sink-ON", "position-tail spill (L18)",
-                 "durable runner"):
+                 "SIGXFSZ", "SIG_IGN", "RLIMIT_FSIZE", "sink-ON", "durable runner"):
         assert term in page
-    assert ("Scratch tables use a single allocation before the run, with enforced count and byte "
-            "capacities and typed failure on exhaustion. Historical distinct IDs, ID pairs, "
-            "consumed-exit combinations and replacement successors consume that budget; the "
+    # expectation corrected: the IDs, ID pairs and consumed exits are out of this sentence, for the
+    # same reason.
+    assert ("Scratch tables use a single allocation before the run, with an enforced capacity and "
+            "typed failure on exhaustion. Replacement successors consume that budget; the "
             "default replacement reserve depends on input-bar count. This is not a guarantee "
             "that only OHLCV memory scales.") in page
 

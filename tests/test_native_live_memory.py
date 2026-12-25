@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from kept_pages import compares_memory
+from kept_pages import compares_memory, on_one_processor
 
 START = 1_577_836_800_000
 MINUTE = 60_000
@@ -21,7 +21,8 @@ MIB = 1 << 20
 FLAG = "--memory-limit"
 VARIABLE = "PINEFORGE_MEMORY_LIMIT_BYTES"
 # The number docs/pages/memory-management.md gives its readers.
-SMALLEST = 437_888
+# expectation corrected: 437,888 -> 437,664, because the numbers of requests need no store any more.
+SMALLEST = 437_664
 # What one more bar of history and one more closed trade may add to the peak of
 # a start. A bar has 48 bytes. The engine makes its own copy of the history for
 # a Pine strategy, so both are there while such a run starts.
@@ -81,8 +82,9 @@ def live(command, inputs, settings):
     """The digest of every line of a run, and the most memory it had used when
     its last input was committed. A report line follows the commit."""
     with tempfile.TemporaryFile() as errors:
-        child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                 stderr=errors, env=clean(settings))
+        with on_one_processor():
+            child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=errors, env=clean(settings))
         try:
             lines = []
             for text in inputs:
@@ -202,19 +204,24 @@ def limited(host, base, work):
         assert peaks[SMALLEST] < peaks[None], peaks
 
 
-def refused(base, work):
-    ledger = work / "ledger.sqlite3"
-    base = [*base, "--warmup", history(work / "history.csv", 10), "--ledger", ledger]
-    below = str(SMALLEST - 1)
-    for options, settings in (([FLAG, below], {}), ([], {VARIABLE: below})):
-        result = subprocess.run([*base, *options], stdin=subprocess.DEVNULL, capture_output=True,
-                                env=clean(settings))
+def too_small(base, work):
+    """A total below the smallest one gives way to it: the run says so, and it is the same run.
+    Expectation corrected: refused before it makes a ledger -> it goes on, because
+    docs/pages/memory-management.md now says that the programs take the smallest total then."""
+    base = [*base, "--warmup", history(work / "history.csv", 10), "--report-jsonl"]
+    below, found = str(SMALLEST - 1), {}
+    said = (f"pineforge-live: warning: the memory limit of {below} bytes for the engine's stores is below the "
+            f"smallest one; they get {SMALLEST} bytes\n")
+    for name, options, settings in (("smallest", [FLAG, str(SMALLEST)], {}), ("flag", [FLAG, below], {}),
+                                    ("variable", [], {VARIABLE: below})):
+        ledger = work / f"{name}.sqlite3"
+        result = subprocess.run([*base, "--ledger", ledger, *options], capture_output=True, env=clean(settings),
+                                input="".join(bar_input(10 + index) for index in range(3)).encode())
         text = result.stderr.decode()
-        answer = text.partition("pineforge-live: memory limit rejected: ")[2]
-        assert result.returncode == 1 and answer, (result.returncode, text)
-        assert json.loads(answer) == {"input": "cache_policy", "reason": "value_below_minimum",
-                                      "minimum_bytes": str(SMALLEST)}, text
-        assert not ledger.exists(), "a refused run made a ledger"
+        assert result.returncode == 0 and text.count(said) == (name != "smallest"), (name, result.returncode, text)
+        found[name] = result.stdout, rows(ledger)
+    assert found["smallest"][0].count(b"\n") > 3, f"NOT COMPARED: {found['smallest'][0][:2000]!r}"
+    assert found["flag"] == found["variable"] == found["smallest"], "another run"
 
 
 def run(case, host, runner, module, work):
@@ -224,7 +231,7 @@ def run(case, host, runner, module, work):
     elif case == "limited":
         limited(host, base, work)
     elif case == "refused":
-        refused(base, work)
+        too_small(base, work)
     else:
         raise ValueError(case)
 

@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 #include <pineforge/engine.hpp>
-#include <pineforge/runtime_context.hpp>
+#include <pineforge/runtime_children.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/series.hpp>
 #include <pineforge/ta.hpp>
@@ -87,7 +87,7 @@ private:
 static std::vector<Bar> finer_bars(const std::vector<Bar>& chart, int count, int seconds) {
     std::vector<Bar> out;
     for (const Bar& bar : chart) {
-        for (const Bar& finer : runtime_subdivide(bar, {count, seconds})) out.push_back(finer);
+        for (const Bar& finer : runtime_children(bar, {count, seconds})) out.push_back(finer);
     }
     return out;
 }
@@ -675,22 +675,20 @@ void test_request_security_finer_tf_publishes_on_shortened_calling_bar() {
 }
 
 void test_request_security_finer_tf_sparse_boundary_keeps_the_callers_apart() {
-    // Day 0 deliberately omits hour 23. The first day-1 input therefore makes
-    // the 1D chart aggregator complete day 0 through its boundary fallback
-    // while retaining day1 00:00 as the first child of the next caller. Day 0
-    // must read its own first hour, never the retained bar, and every hour
+    // Day 0 deliberately omits hour 23, so only the first input of day 1 shows
+    // that its bar is over. That bar is calculated before anything of the
+    // input is known. Each day must read its own first hour, and every hour
     // enters the requested history once.
     constexpr int64_t day0 = 1'704'067'200'000;  // 2024-01-01 00:00 UTC
     constexpr int64_t hour = 3'600'000;
     std::vector<Bar> input_bars;
-    input_bars.reserve(24);
-    for (int i = 0; i <= 22; ++i) {
+    input_bars.reserve(47);
+    for (int i = 0; i < 48; ++i) {
+        if (i == 23) continue;
         const double px = 100.0 + i;
         input_bars.push_back(
             {px, px, px, px, 1.0, day0 + static_cast<int64_t>(i) * hour});
     }
-    input_bars.push_back(
-        {200.0, 200.0, 200.0, 200.0, 1.0, day0 + 24 * hour});
     std::vector<int64_t> every_hour;
     for (const Bar& bar : input_bars) every_hour.push_back(bar.timestamp);
 
@@ -707,13 +705,8 @@ void test_request_security_finer_tf_sparse_boundary_keeps_the_callers_apart() {
         // second feed (test_ltf_lookahead_first_bucket.cpp).
         require(harness.published_ts == every_hour,
                 path + " must publish every hour once and in order");
-        // expectation corrected: two -> one callbacks, because day 1 has one
-        // of its hours and an unfinished bar is not calculated, on every
-        // timeframe (docs/pages/lifecycle.md). Day 0 still sees only its own
-        // first child.
-        require(harness.chart_last_eval_ts == std::vector<int64_t>{day0},
-                path + " the chart dispatch must precede retained day1 "
-                    "input visibility");
+        require(harness.chart_last_eval_ts == std::vector<int64_t>{day0, day0 + 24 * hour},
+                path + " must let each day read its own first hour");
         require(harness.evaluated_ts == every_hour,
                 path + " must evaluate every input once");
     };
@@ -737,7 +730,7 @@ void test_request_security_finer_tf_sparse_boundary_keeps_the_callers_apart() {
     require(stream.stream_begin(input_bars.data(), 23, "60", "1D"),
             "stream sparse-boundary warmup should succeed: "
                 + stream.last_error());
-    require(!stream.stream_push_bar(input_bars.back()),
+    require(!stream.stream_push_bar(input_bars[23]),
             "stream must refuse the missing confirmed 23:00 interval");
     require(stream.last_error().find("in-session gap") != std::string::npos,
             "stream must name the missing confirmed input: " + stream.last_error());

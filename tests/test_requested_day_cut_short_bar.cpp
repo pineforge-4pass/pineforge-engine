@@ -15,10 +15,13 @@
 // A requested day ends on the last chart bar that opens in it, however short that bar is.
 // The next day can open before the bar's usual length is over: on a chart of four hours
 // when a day ends at 13:45 and the next one begins at 15:00, and round the clock on every
-// chart whose bars don't divide the day evenly. A closing price inside that bar still
-// belongs to the day. A chart bar of its own that opens after the close doesn't, and it
-// doesn't keep the day open either. All bars are given at once. The dates and prices are
-// made up.
+// chart whose bars don't divide the day evenly. A closing price belongs to the day, inside
+// that bar and as a chart bar of its own at the close. All bars are given at once. The dates
+// and prices are made up.
+// expectation corrected: out of the day -> in it, for the chart bar at the close, because "a
+// bar that opens exactly at the usual close is the print there if no other bar follows it
+// before the next session. It belongs to the day that ends" (docs/pages/mtf.md). Version
+// 1.16.0 had it so.
 
 namespace {
 using namespace pineforge;
@@ -118,32 +121,30 @@ std::vector<std::pair<Stamp, int>> pieces(const std::string& hours, Stamp date) 
 struct Input {
     Bar bar;
     Stamp date, chart;  // its trading date and the opening of its chart bar
-    bool counts;        // false for a chart bar of its own after the close
 };
 
 std::vector<Input> inputs_of(const Form& form) {
     const auto price = [](std::size_t i) { return 100 + static_cast<double>(i * 37 % 101) / 4; };
     std::vector<Input> inputs;
-    const auto add = [&](Stamp date, Stamp chart, Stamp time, bool counts) {
+    const auto add = [&](Stamp date, Stamp chart, Stamp time) {
         const auto i = inputs.size();
         const double open = price(i), close = price(i + 1);
         inputs.push_back({{open, std::max(open, close) + 0.5, std::min(open, close) - 0.5, close,
-                           static_cast<double>(1 + i % 7), time}, date, chart, counts});
+                           static_cast<double>(1 + i % 7), time}, date, chart});
     };
     for (auto date = first; date <= last; ++date) {
         Stamp close = 0;
         for (const auto& [opens, length] : pieces(form.hours, date)) {
             for (int at = 0; at < length; at += form.step)
-                add(date, opens + at / form.width * form.width * minute, opens + at * minute, true);
+                add(date, opens + at / form.width * form.width * minute, opens + at * minute);
             close = opens + length * minute;
         }
-        if (form.closing_price && close)
-            add(date, form.finer() ? inputs.back().chart : close, close, form.finer());
+        if (form.closing_price && close) add(date, form.finer() ? inputs.back().chart : close, close);
     }
     // A short chart bar made of finer ones is calculated with the bar after it.
     if (form.finer()) {
         const auto next = pieces(form.hours, last + 1).front().first;
-        add(last + 1, next, next, true);
+        add(last + 1, next, next);
     }
     return inputs;
 }
@@ -158,10 +159,9 @@ std::vector<Row> expected_rows(const std::vector<Input>& inputs, const Form& for
     Row held{};
     std::array<std::optional<Bar>, request_count> open;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        const auto& [bar, date, chart, counts] = inputs[i];
-        auto next = i + 1;
-        while (next < inputs.size() && !inputs[next].counts) ++next;
-        for (std::size_t k = 0; counts && k < request_count; ++k) {
+        const auto& [bar, date, chart] = inputs[i];
+        const auto next = i + 1;
+        for (std::size_t k = 0; k < request_count; ++k) {
             auto& merged = open[k];
             if (merged) {
                 merged->high = std::max(merged->high, bar.high);

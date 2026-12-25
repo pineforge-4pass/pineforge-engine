@@ -48,6 +48,10 @@ constexpr Row rows[] = {
          host.strategy_exit("", "A", price + (buy ? 10 : -10), omitted, omitted, omitted, omitted, 150);
      },
      "strategy.exit", "RE10130", "unsupported_combination"},
+    // Derived: an exit left without a price is the same call.
+    {"exit without a price and an id, 150 percent", true,
+     [](Host& host, bool) { host.strategy_exit_cancel_bracket("", "A", "", 150); },
+     "strategy.exit", "RE10130", "unsupported_combination"},
     {"entry on the other side, too large", false,
      [](Host& host, bool buy) { host.strategy_entry("A", !buy, omitted, omitted, too_large); },
      "strategy.entry", "RE10024", "must_be_positive"},

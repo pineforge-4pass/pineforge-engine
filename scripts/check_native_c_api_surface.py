@@ -6,7 +6,7 @@ C spelling and that the header's own exclusion list named three unrelated ones,
 so a reader could not tell "not exposed" from "nobody looked".  This guard
 removes that possibility mechanically:
 
-  * the public surface of `class NativeStrategyHost`
+  * the first public section of `class NativeStrategyHost`
     (include/pineforge/native_host.hpp) is the authority for WHAT exists;
   * the COVERAGE block in include/pineforge/native_c_api.h is the authority for
     what each member's C spelling is, or why it has none;
@@ -18,11 +18,12 @@ headers, so a spelling cannot be claimed for something that was never added.
 Exclusion rows carry their reason in the same line and are free text.
 
 R5 lane E15 adds the members that census cannot see: a protected member of
-the base, `class BacktestEngine` (include/pineforge/engine.hpp), that a host
+the host, or of one of the parts it is made of (`class Strategy...` in
+include/pineforge/engine.hpp), that a host
 is documented to call or override from its callbacks. Those are opt-in: a
 `// @host-seam` line marks each one's declaration, and the block's
 BASE-CLASS SEAMS list must name exactly the marked set, under the same row
-rules. A marker outside the class, or one that does not precede a member
+rules. A marker outside these classes, or one that does not precede a member
 function, fails too, so a marker cannot quietly mark nothing.
 
 R5 lane F4 adds the enumerations (audit P4-b). Every `typedef enum` in the two
@@ -49,6 +50,11 @@ suffixed or prefixed spelling (`strategy_closed_trade_get_v1`,
 `request_origin`) closes the gap as visibly as the plain one. The boundary
 table of docs/pages/native-engine.md cites every row exactly once, and cites no
 row this checker does not have.
+
+The fields of `struct NativeRunSpec` are counted from the C++ side. A field that
+src/native_c_host.cpp never sets can't be set from C: it needs a C_V1_EXCLUSIONS
+row under its own name, so a new field without a C word fails here. A row whose
+field is set from C fails, too.
 """
 from __future__ import annotations
 
@@ -62,6 +68,7 @@ HOST = INCLUDE / "native_host.hpp"
 ENGINE = INCLUDE / "engine.hpp"
 C_API = INCLUDE / "native_c_api.h"
 PUBLIC_C = INCLUDE / "pineforge.h"
+C_HOST = ROOT / "src" / "native_c_host.cpp"
 DOC_C_BOUNDARY = ROOT / "docs" / "pages" / "native-engine.md"
 
 # Members that are not part of the host's own surface: the copy/move deletions
@@ -95,13 +102,7 @@ ENUM_TWINS: dict[str, tuple[str, str, dict[str, str]]] = {
     "pf_native_fee_kind_e": ("native_run_spec.hpp", "NativeFeeKind", {}),
     "pf_native_close_execution_e": ("native_run_spec.hpp", "NativeCloseExecution", {}),
     "pf_native_open_directions_e": ("native_run_spec.hpp", "NativeOpenDirections", {}),
-    "pf_native_report_policy_e": ("native_run_spec.hpp", "NativeReportPolicy", {
-        "KernelRecordedAtHostMarks":
-            "under it the host marks each report point, and the kernel's mark is "
-            "reached only by the Pine source host (not installed API); a C host has "
-            "no call that marks one and could only declare a series nobody records "
-            "(lane E22; the 1.0 C boundary table)",
-    }),
+    "pf_native_report_policy_e": ("native_run_spec.hpp", "NativeReportPolicy", {}),
     "pf_native_price_grid_e": ("native_run_spec.hpp", "NativePriceGrid", {}),
     "pf_native_grid_rounding_e": ("native_run_spec.hpp", "NativeGridRounding", {}),
     "pf_native_calc_trigger_e": ("native_run_spec.hpp", "NativeCalculationTrigger", {}),
@@ -144,7 +145,6 @@ ENUM_TWINS: dict[str, tuple[str, str, dict[str, str]]] = {
     "pf_native_opening_shape_e": ("native_order.hpp", "OpeningShape", {}),
     "pf_native_candidate_price_e": ("native_order.hpp", "NativeCandidatePriceKind", {}),
     "pf_native_driver_class_e": ("native_order.hpp", "DriverEligibilityClass", {}),
-    "pf_native_precommit_phase_e": ("native_host.hpp", "NativePrecommitPhase", {}),
     "pf_native_precommit_verdict_e": ("native_host.hpp", "NativePrecommitVerdict", {}),
     "pf_native_anchored_trigger_e": ("native_host.hpp", "NativeAnchoredTrigger", {}),
     "pf_native_fx_curve_error_e": ("native_fx_curve.hpp", "NativeFxCurveError", {}),
@@ -161,7 +161,10 @@ C_ONLY: dict[str, str] = {
     "pf_scratch_table_backend_e": "the compiled-strategy scratch-table setup C protocol; "
                                   "not a native run-spec enumeration",
     "pf_native_spec_optional_e": "bit mask of optional_mask; each bit gates one std::optional "
-                                 "field of NativeRunSpec",
+                                 "field of NativeRunSpec, the last seven are its allow_zero_capital, "
+                                 "its walk_still_sub_bars, its series_on_chart_grid, its "
+                                 "calculate_unfinished_period, its exact_waypoint_execution, its "
+                                 "series_wait_for_close and its closing_prints",
     "pf_fill_qty_partition_e": "the Pine source host's pending-order probe writes an int; "
                                "no kernel enumeration exists",
     "pf_native_intent_e": "alternative index of the std::variant native_order::OrderIntent",
@@ -180,6 +183,9 @@ C_ONLY: dict[str, str] = {
                              "native_order::RemainingProjection",
     "pf_native_trigger_state_e": "alternative index of the std::variant native_order::TriggerState",
     "pf_native_spec_ext_mask_e": "bit mask of the present blocks of pf_native_run_spec_ext_v1",
+    "pf_native_report_option_e": "bit mask of report_options; each bit is one bool of "
+                                 "NativeRunSpec",
+    "pf_native_order_rule_e": "bit mask of order_rules; each bit is one bool of NativeOrderRules",
     "pf_native_lookahead_e": "NativeTimeframeSubscription::lookahead is a bool",
     "pf_native_gaps_e": "NativeTimeframeSubscription::gaps is a bool",
     "pf_native_intrabar_kind_e": "alternative index of the std::variant IntrabarPath::value",
@@ -206,7 +212,7 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
     "working_definition": ("native_order.hpp", "std::optional<double> best_seed", (
         ("pf_native_working_v1", r"\b(?:reduce_\w+|size_\w+|side|grid_policy|reserve_percent_fee"
                                  r"|fill_through|\w*best_seed\w*|predecessor\w*|root\w*|priority\w*"
-                                 r"|kept_binding\w*|host_sized\w*)\b"),)),
+                                 r"|batch\w*|kept_binding\w*|host_sized\w*)\b"),)),
     "open_ended_session_day": ("market_driver.hpp", "bool closes_session_day_open_ended", (
         ("pf_native_decision_v1", r"\b\w*open_ended\w*"),)),
     "callback_contexts": ("market_driver.hpp", "native_calendar::NativeInterval input_interval", (
@@ -214,19 +220,31 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
                                   r"|sub_bars_processed|quote_origin)\w*"),)),
     "host_sized_opening": ("native_order.hpp", "enum class HostSizedKind", (
         ("pf_native_request_v1", r"\b\w*(?:host_sized|sized_kind)\w*"),)),
+    "limit_penetration": ("native_order.hpp", "bool ignore_penetration = false;", (
+        ("pf_native_request_v1", r"\b\w*penetration\w*"),)),
+    "fill_priority": ("native_order.hpp", "struct FillPointPriority", (
+        ("pf_native_request_v1", r"\b\w*priority\w*"),)),
     "terms_units": ("native_order.hpp", "struct ExecutionTerms", (
         ("pf_native_terms_v1", r"\b\w*units\w*"),)),
     "excursion_fx": ("engine.hpp", "double account_fx = 1.0;", (
         ("pf_native_lot_excursion_v1", r"\b\w*fx\w*"),)),
     "hash_sink": ("engine.hpp", "class BrokerStateHashSink", (
         ("@declarations", r"\b\w*hash_sink\w*|\bpf_native_hash\w*"),)),
-    "entry_bar_mask_phase": ("engine.hpp", "void declare_opened_lot_entry_bar_mask(", (
+    "entry_bar_mask_phase": ("native_host.hpp", "void declare_opened_lot_entry_bar_mask(", (
         ("@declarations", r"\bstrategy_native_declare_opened_lot_entry_bar_mask_(?!v1\b)\w+"),)),
     "timeframe_undetected": ("native_run_spec.hpp", "bool timeframe_undetected", (
         ("@declarations", r"\b\w*undetected\w*"),)),
     "instrument_feeds": ("native_run_spec.hpp", "struct NativeInstrumentFeed", (
         ("@declarations", r"\bpf_native_instrument\w*|\b\w*instrument_feed\w*"),
         ("pf_native_subscription_v1", r"\b\w*instrument\w*"))),
+    "restart_periods_each_year": ("native_run_spec.hpp", "bool restart_periods_each_year", (
+        ("@declarations", r"\b\w*restart_periods\w*"),)),
+    "session_kind": ("native_run_spec.hpp", "std::string session_kind", (
+        ("@declarations", r"\b\w*session_kind\w*"),)),
+    "regular_hours": ("native_run_spec.hpp", "std::string regular_hours", (
+        ("@declarations", r"\b\w*regular_hours\w*"),)),
+    "extended_hours": ("native_run_spec.hpp", "std::string extended_hours", (
+        ("@declarations", r"\b\w*extended_hours\w*"),)),
     "inherited_statistics": ("engine.hpp", "double max_contracts_held_all() const", (
         ("@declarations", r"\bstrategy_(?!net_profit_sum\b)\w*(?:max_contracts_held|capital_held|open_profit"
                           r"|gross_profit|gross_loss|net_profit|runup|drawdown)\w*"),)),
@@ -240,7 +258,7 @@ C_V1_EXCLUSIONS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
                           r"|\b\w*event_ordinal\w*"),)),
     "state_view": ("native_host.hpp", "struct NativeStateView", (
         ("pf_native_state_v1", r"\b\w*(?:spec|context|recipient|cause)\w*"),)),
-    "host_minor": ("engine.hpp", "void trace(const std::string& name, double value);", (
+    "host_minor": ("native_host.hpp", "void trace(const std::string& name, double value);", (
         ("@declarations", r"\bstrategy_(?:native_)?(?:trace|declare_\w*hook)\w*"),)),
     "library_facilities": ("native_run_spec.hpp", "std::uint64_t native_run_spec_digest(", (
         ("@declarations", r"\b\w*(?:spec_digest|fx_curve_digest|validate_native|preflight_native"
@@ -303,6 +321,37 @@ def c_v1_exclusion_failures(c_api_text: str, public_text: str) -> list[str]:
                                 f"in {region}: the gap has closed, so retire or narrow the row "
                                 "and its boundary-table entry")
     return failures
+
+
+# The functions of src/native_c_host.cpp that make a NativeRunSpec of the two C
+# structs. They name a field that they set as `out.<field>` or `spec.<field>`.
+_SPEC_WRITERS = ("copy_native_symbol_metadata", "translate_base_spec", "apply_spec_ext",
+                 "strategy_configure_native_ext_result_v1")
+
+
+def run_spec_failures(spec_text: str, c_host_text: str) -> tuple[list[str], int]:
+    """(failures, fields of NativeRunSpec). Each field is set from C or has a
+    C_V1_EXCLUSIONS row under its own name, never both."""
+    struct = re.search(r"\bstruct\s+NativeRunSpec\s*\{(.*?)\n\};", _strip_comments(spec_text),
+                       re.DOTALL)
+    names = [re.search(r"(\w+)\s*(?:=.*|\{.*\})?\s*$", declaration, re.DOTALL)
+             for declaration in (struct.group(1) if struct else "").split(";")]
+    fields = [name.group(1) for name in names if name]
+    if not fields:
+        return ["native_run_spec.hpp: no fields of struct NativeRunSpec found"], 0
+    code = _strip_comments(c_host_text)
+    written: set[str] = set()
+    for function in _SPEC_WRITERS:
+        body = re.search(r"^\w[^;{}]*\b" + function + r"\([^;{}]*\)\s*\{(.*?)^\}", code,
+                         re.DOTALL | re.MULTILINE)
+        written.update(re.findall(r"\b(?:out|spec)\.(\w+)", body.group(1) if body else ""))
+    failures = [f"NativeRunSpec::{field} can't be set from C: set it in src/native_c_host.cpp, or "
+                "give it a C_V1_EXCLUSIONS row under its own name and a boundary-table entry"
+                for field in fields if field not in written and field not in C_V1_EXCLUSIONS]
+    failures += [f'C_V1_EXCLUSIONS["{field}"]: src/native_c_host.cpp sets NativeRunSpec::{field}: '
+                 "the gap has closed, so retire the row and its boundary-table entry"
+                 for field in fields if field in written and field in C_V1_EXCLUSIONS]
+    return failures, len(fields)
 
 
 def _value(expr: str, known: dict[str, int]) -> int:
@@ -407,14 +456,17 @@ def enum_twin_failures(c_texts: tuple[str, ...]) -> tuple[list[str], int, int]:
 # The opt-in marker for a base-class seam, and the heading of its list.
 _SEAM_MARK = re.compile(r"^\s*//\s*@host-seam\b")
 _SEAMS_HEADING = "BASE-CLASS SEAMS"
+# The host's head, with the parts it is made of, and the heads of all of these classes.
+_HOST_HEAD = re.compile(r"\bclass NativeStrategyHost\s*:[^{;]*\{")
+_PART_HEAD = re.compile(r"^class (?:Strategy[A-Z]\w*|NativeStrategyHost)\b[^{;]*\{", re.MULTILINE)
 
 
 def host_members(text: str) -> set[str]:
-    header = "class NativeStrategyHost : public BacktestEngine {"
-    start = text.index(header)
-    end = text.index("\n};", start)
-    body = text[start + len(header):end]
-    # Only the public section: the class has one, ending at `friend class`.
+    head = _HOST_HEAD.search(text)
+    if head is None:
+        raise ValueError("no class NativeStrategyHost that names its parts")
+    body = text[head.end():text.index("\n};", head.end())]
+    # Only the first public section, which ends at the first `friend class`.
     body = body.split("friend class", 1)[0]
     names: set[str] = set()
     # A declaration is read whole, from its first line to the `;` or `{` that
@@ -446,21 +498,20 @@ def host_members(text: str) -> set[str]:
     return names
 
 
-def base_seams(text: str) -> tuple[set[str], list[str]]:
-    """The BacktestEngine members engine.hpp marks `@host-seam`, and misuses."""
-    start = text.index("class BacktestEngine {")
-    end = text.index("\n};", start)
-    first = text.count("\n", 0, start)
-    last = text.count("\n", 0, end)
+def base_seams(header: str, text: str) -> tuple[set[str], list[str]]:
+    """The members that a header marks `@host-seam` in the host or in a part of it, and misuses."""
+    classes = [(text.count("\n", 0, head.start()), text.count("\n", 0, text.index("\n};", head.end())))
+               for head in _PART_HEAD.finditer(text)]
     lines = text.splitlines()
     names: set[str] = set()
     errors: list[str] = []
     for number, line in enumerate(lines):
         if not _SEAM_MARK.match(line):
             continue
-        if not first < number <= last:
-            errors.append(f"engine.hpp:{number + 1}: a @host-seam marker outside class "
-                          "BacktestEngine")
+        last = next((last for first, last in classes if first < number <= last), None)
+        if last is None:
+            errors.append(f"{header}:{number + 1}: a @host-seam marker outside the host and its "
+                          "parts")
             continue
         name = None
         for follow in lines[number + 1:last + 1]:
@@ -471,7 +522,7 @@ def base_seams(text: str) -> tuple[set[str], list[str]]:
             name = match.group(1) if match else None
             break
         if name is None:
-            errors.append(f"engine.hpp:{number + 1}: a @host-seam marker is not followed by a "
+            errors.append(f"{header}:{number + 1}: a @host-seam marker is not followed by a "
                           "member function declaration")
             continue
         names.add(name)
@@ -525,7 +576,10 @@ def main() -> int:
     engine_text = ENGINE.read_text(encoding="utf-8")
 
     members = host_members(host_text)
-    seams, marker_errors = base_seams(engine_text)
+    seams, marker_errors = base_seams(ENGINE.name, engine_text)
+    host_seams, host_errors = base_seams(HOST.name, host_text)
+    seams |= host_seams
+    marker_errors += host_errors
     (spelled, excluded), (seam_spelled, seam_excluded) = coverage_rows(c_api_text)
     listed = set(spelled) | set(excluded)
     seams_listed = set(seam_spelled) | set(seam_excluded)
@@ -548,16 +602,20 @@ def main() -> int:
     failures.extend(marker_errors)
     missing_seams = sorted(seams - seams_listed)
     if missing_seams:
-        failures.append("marked BacktestEngine seams with neither a C spelling nor an "
+        failures.append("marked seams with neither a C spelling nor an "
                         "exclusion: " + ", ".join(missing_seams))
     stale_seams = sorted(seams_listed - seams)
     if stale_seams:
-        failures.append(f"{_SEAMS_HEADING} rows naming members engine.hpp does not mark "
+        failures.append(f"{_SEAMS_HEADING} rows naming members that no header marks "
                         "@host-seam: " + ", ".join(stale_seams))
 
     enum_failures, twinned, covered = enum_twin_failures((c_api_text, public_text))
     failures.extend(enum_failures)
     failures.extend(c_v1_exclusion_failures(c_api_text, public_text))
+    spec_failures, spec_fields = run_spec_failures(
+        (INCLUDE / "native_run_spec.hpp").read_text(encoding="utf-8"),
+        C_HOST.read_text(encoding="utf-8"))
+    failures.extend(spec_failures)
 
     # Every claimed spelling must name something the C headers declare.
     for name, detail in sorted({**spelled, **seam_spelled}.items()):
@@ -573,11 +631,12 @@ def main() -> int:
 
     print(f"check_native_c_api_surface: {len(members)} NativeStrategyHost members, "
           f"{len(spelled)} with a C spelling, {len(excluded)} excluded with a reason; "
-          f"{len(seams)} marked BacktestEngine seams, {len(seam_spelled)} with a C spelling, "
+          f"{len(seams)} marked seams, {len(seam_spelled)} with a C spelling, "
           f"{len(seam_excluded)} excluded with a reason; {twinned + len(C_ONLY)} C enumerations, "
           f"{twinned} twinned to a kernel enumeration ({covered} enumerators, each with a C "
           f"name), {len(C_ONLY)} C-only with a reason; {len(C_V1_EXCLUSIONS)} C++ capabilities "
-          "outside the 1.0 C surface, each pinned and in the boundary table")
+          "outside the 1.0 C surface, each pinned and in the boundary table; "
+          f"{spec_fields} NativeRunSpec fields, each set from C or in that table")
     return 0
 
 

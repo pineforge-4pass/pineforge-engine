@@ -10,6 +10,7 @@
 #include "../src/source/multi_day_periods.hpp"
 #include "../src/trade_text_writer.hpp"
 #include "../src/timezone.hpp"
+#include "plain_store_row.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -50,30 +51,6 @@ void* operator new(std::size_t n, const std::nothrow_t&) noexcept {
 void* operator new[](std::size_t n, const std::nothrow_t& tag) noexcept { return ::operator new(n, tag); }
 void operator delete(void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
 void operator delete[](void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
-
-namespace pineforge::source {
-struct RequestTextTestAccess {
-    static void caller_text() {
-        PineStrategyHost::RequestCallerIds ids;
-        const std::string suffix = std::string(8000, 'a') + '\0' + 'z';
-        for (std::int64_t site = 0; site < 10000; ++site) {
-            PineStrategyHost::RequestCallerKey key;
-            key.first = site;
-            auto borrowed = site == 5000 ? suffix : std::string{};
-            key.text = borrowed;
-            ids.emplace(key, site + 1);
-        }
-        assert(ids.resident_runs() <= CacheDefaults::NativeWindows{}.caller_window_runs);
-        std::size_t visited = 0;
-        ids.for_each([&](const auto& key, auto, auto caller) {
-            // A suffix outlives the insertion buffer and keeps its original position.
-            assert(key.text == (visited == 5000 ? std::string_view(suffix) : std::string_view{}));
-            assert(caller == ++visited);
-        });
-        assert(visited == 10000);
-    }
-};
-}
 
 namespace {
 namespace cs = pineforge::checked_settings;
@@ -394,7 +371,7 @@ void trade_windows() {
 
 void array_window() {
     namespace detail = pineforge::detail;
-    const detail::o1::Shape shape{};
+    const auto shape = plain_row::in_row({});
     std::vector<std::byte> storage(512 * shape.page_bytes);
     detail::FixedMemoryScratchBacking backing({storage.data(), storage.size()}, shape.page_bytes);
     auto store = detail::o1::Store::open(shape, backing);
@@ -520,7 +497,12 @@ void input_windows() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
+    if (plain_row::on) {
+        array_window(); // the only one with a store
+        return 0;
+    }
     decimal_scratch();
     borrowed_choices();
     setting_receipt();
@@ -531,7 +513,6 @@ int main() {
     calendar_inputs();
     offset_slices();
     sink_configuration();
-    pineforge::source::RequestTextTestAccess::caller_text();
     trade_windows();
     array_window();
     clock_keys();

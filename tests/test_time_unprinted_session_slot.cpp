@@ -36,7 +36,8 @@
 //    before to the second leg's close (one weekday closed, one early close,
 //    Monday's day opening on Friday evening): the bar after a leg's last bar
 //    is the next leg's open, never a slot in the break, and a leg's slots are
-//    on its own grid.
+//    on its own grid. With the calendar also where the hours name Monday to
+//    Friday, so that no leg opens on a Sunday evening.
 // 8. The same bars: a leg's last bar is a last bar with and without the
 //    calendar, the one before the weekend too, and the bar reaching an early
 //    close is one with the calendar.
@@ -432,6 +433,9 @@ void test_two_legs_next_bar() {
     scenario = "two legs with a break, the calendar's days";
     const Sessions calendar = two_leg_calendar();
     check_two_leg_slots(read(two_leg_bars(), &calendar, "15", kTwoLegs));
+    // No leg opens on a Sunday evening here. The one of Friday evening is Monday's.
+    scenario = "two legs with a break from Monday to Friday, the calendar's days";
+    check_two_leg_slots(read(two_leg_bars(), &calendar, "15", "2000-0100,0310-0710:23456"));
 }
 
 struct LastBarRow {
@@ -505,16 +509,20 @@ void test_projected_predecessor() {
 }
 
 void test_requested_day_bounds() {
-    scenario = "requested day with a different zone and shorter dated session";
+    scenario = "requested day in a shorter dated session, also with a different zone";
     struct Bounds : source::PineStrategyHost {
         bool matches = false;
         void on_source_bar(const Bar& bar) override {
             const auto t = bar.timestamp;
-            const std::string zone = "Asia/Tokyo";
-            const auto open = timeframe_time(t, "D", "", zone, "5", "UTC", kSession);
-            const auto close = timeframe_time_close(t, "D", "", zone, "5", "UTC", kSession);
-            matches = pine_time_offset(t, 0, "D", "", zone, 0, false) == open
-                && pine_time_offset(t, 0, "D", "", zone, 0, true) == close;
+            const auto agrees = [&](const std::string& zone) {
+                const auto open = timeframe_time(t, "D", "", zone, "5", "UTC", kSession);
+                const auto close = timeframe_time_close(t, "D", "", zone, "5", "UTC", kSession);
+                return pine_time_offset(t, 0, "D", "", zone, 0, false) == open
+                    && pine_time_offset(t, 0, "D", "", zone, 0, true) == close;
+            };
+            // With a zone the usual hours count, read in that zone, and this bar lies outside them.
+            matches = !is_na(timeframe_time(t, "D", "", "", "5", "UTC", kSession)) && agrees("")
+                && agrees("Asia/Tokyo");
         }
     } host;
     host.set_syminfo_session(kSession);

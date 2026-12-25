@@ -494,14 +494,12 @@ def test_old_image_reader_warns_for_forwarded_symbol_keys(tmp_path, tape, monkey
     generated.write_text("// generated\n")
     docker = FakeDocker()
     monkeypatch.setattr(pf_release_run, "subprocess", docker)
-    state = {}
     stderr = io.StringIO()
     with contextlib.redirect_stderr(stderr):
         result = pf_release_run.run_release(
             generated, tape,
             syminfo={"_pineforge_runner_syminfo": {
-                "type": "forex", "strings": {"currency": "USD"}}},
-            metadata_warning_state=state)
+                "type": "forex", "strings": {"currency": "USD"}}})
     assert result == {}
     assert stderr.getvalue() == (
         "warning: --runner docker image reader does not apply syminfo key(s): "
@@ -518,21 +516,13 @@ def test_release_launcher_forwards_one_current_reader_warning(tmp_path, tape, mo
     docker = FakeDocker(
         stderr="pineforge: runner syminfo protocol=1\n" + warning + warning)
     monkeypatch.setattr(pf_release_run, "subprocess", docker)
-    state = {}
     stderr = io.StringIO()
     with contextlib.redirect_stderr(stderr):
         pf_release_run.run_release(
             generated, tape,
             syminfo={"_pineforge_runner_syminfo": {
-                "type": "forex", "strings": {"currency": "USD"}}},
-            metadata_warning_state=state)
-        pf_release_run.run_release(
-            generated, tape,
-            syminfo={"_pineforge_runner_syminfo": {
-                "type": "forex", "strings": {"currency": "USD"}}},
-            metadata_warning_state=state)
+                "type": "forex", "strings": {"currency": "USD"}}})
     assert stderr.getvalue() == warning
-    assert state == {"emitted": True}
 
 
 def test_strict_metadata_refuses_old_image_reader(tmp_path, tape, monkeypatch):

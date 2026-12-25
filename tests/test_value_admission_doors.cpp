@@ -24,7 +24,7 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInf = std::numeric_limits<double>::infinity();
-// Source: derived: rules :251, the first two minutes precede the selected UTC date.
+// docs/order-machine.md, rule 25 (recorded on TradingView): the first two minutes precede the selected UTC date.
 constexpr std::int64_t kT0 = 1704067200000LL - 2 * 60000LL;
 constexpr std::int64_t kMinute = 60000LL;
 int checks = 0;
@@ -57,7 +57,7 @@ struct Row {
 };
 
 // The two exit numeric exclusions have pinned infinity behavior in
-// test_fills_edge{,_l4d}.cpp and are controls below.
+// test_fills_edge_l4d.cpp and are controls below.
 const Row admitted[] = {
     // expectation corrected: an empty entry or order id is refused (RE10131, RE10129), as test_empty_id_refusal pins.
     {"entry.id", Door::Entry, Arg::Id, "entry.id", true, "RE10131"},
@@ -76,7 +76,7 @@ const Row admitted[] = {
     {"exit.oca_name", Door::Exit, Arg::OcaName, "exit.oca_name", true},
     // Recorded on TradingView (2026-12-15): an infinite exit limit is admitted.
     {"exit.limit_price", Door::Exit, Arg::Limit, "exit.limit_price", false},
-    // Recorded on TradingView (2026-12-15): a negative infinite offset acts as zero.
+    // Recorded on TradingView (2026-12-15): a negative infinite offset is admitted.
     {"exit.trail_offset", Door::Exit, Arg::TrailOffset, "exit.trail_offset", false},
     // Recorded on TradingView (2026-12-15): a negative infinite start is never reached.
     {"exit.trail_price", Door::Exit, Arg::TrailPrice, "exit.trail_price", false},
@@ -217,7 +217,8 @@ public:
                               raw_.profit, raw_.loss); break;
             case Door::BracketCancel:
                 if (!raw_.exit_id.empty()) strategy_order("L", true, 1, 80);
-                strategy_exit_cancel_bracket(raw_.exit_id, raw_.from_entry, raw_.comment); break;
+                strategy_exit_cancel_bracket(raw_.exit_id, raw_.from_entry, raw_.comment,
+                                             raw_.percent, raw_.qty); break;
             case Door::Cancel: strategy_cancel(raw_.id); break;
             case Door::CancelAll: strategy_cancel_all(); break;
             case Door::Order:
@@ -324,9 +325,8 @@ void argument_rows() {
     };
     for (const Row& row : admitted) {
         for (Placement placement : placements) {
-            // expectation corrected: refusal -> 1 return for a malformed
-            // selector. Rule 9: no lot and no matching order ("L" is valid).
-            const bool must_fail = row.arg != Arg::FromEntry && !before_window(placement);
+            // An entry's name that no entry can have matches nothing, and is refused all the same.
+            const bool must_fail = !before_window(placement);
             if (row.text) {
                 for (const auto& value : bad) {
                     if (!begin_row(row, placement, value.name)) continue;
@@ -525,6 +525,17 @@ void counted_levels(int d) {
         const double price = open + d * (delta == 2.125 ? 2.25 : 2.0);
         CHECK(sale(call) == Sale(bars[2].timestamp, price, "TP"));
     }
+
+    // Derived: an infinite limit or stop counts like a huge one, the second time too.
+    // Above everything it is never reached, below everything it trades at the next open.
+    const Sale never(bars[97].timestamp, slipped, "deadline");
+    for (const double level : {kInf, -kInf}) {
+        Raw limit, stop;
+        limit.comment = "TP";
+        limit.limit = stop.stop = level;
+        CHECK(sale(limit) == (level > 0 ? never : Sale(bars[2].timestamp, open, "TP")));
+        CHECK(sale(stop) == (level > 0 ? never : Sale(bars[2].timestamp, slipped, "SL")));
+    }
 }
 
 void trail_sales() {
@@ -561,8 +572,8 @@ void trail_sales() {
         // "From then on it keeps the best price it has looked at, and its stop lies the offset behind that, on the tick farther from the market."
         const auto& [time, price, text] = *zero;
         CHECK(sale("one tick", 2, 1) == Sale(time, price - (trail_first ? 1 : 0), text));
-        // Recorded on TradingView (2026-12-15): a negative, missing or
-        // negative infinite offset works like zero.
+        // Recorded on TradingView (2026-12-15): here a negative, missing or
+        // negative infinite offset sells like zero.
         CHECK(sale("negative offset", 2, -2) == *zero);
         CHECK(sale("missing offset", 2, kNaN) == *zero);
         CHECK(sale("negative infinite offset", 2, -kInf) == *zero);
@@ -804,6 +815,9 @@ void unchanged_rows() {
         {"order.qty_cancel_default", Door::Order, Arg::Qty, "order.qty", false},
         {"exit.qty", Door::Exit, Arg::Qty, "exit.qty", false},
         {"exit.qty_percent", Door::Exit, Arg::Percent, "exit.qty_percent", false},
+        {"exit_cancel_bracket.qty", Door::BracketCancel, Arg::Qty, "exit.qty", false},
+        {"exit_cancel_bracket.qty_percent", Door::BracketCancel, Arg::Percent,
+            "exit.qty_percent", false},
         {"close.qty", Door::Close, Arg::Qty, "close.qty", false},
         {"close.qty_percent", Door::Close, Arg::Percent, "close.qty_percent", false},
         {"close_token.qty", Door::CloseToken, Arg::Qty, "close.qty", false},
@@ -906,7 +920,9 @@ int main(int argc, char** argv) {
     // entry.qty adds 5 placements of 17 quantity cases: 85.
     // One opening table, two trail paths, five comparisons per side and a competing exit.
     // Derived from the general path (no special case); no TradingView reading; internal: no visible output
-    if (only_row.empty()) CHECK(rows_run == 2024);
+    // expectation corrected: 2024 -> 2054, because a withdrawn bracket has its two sizes
+    // now: 5 placements of 3 numbers for each, 30.
+    if (only_row.empty()) CHECK(rows_run == 2054);
     else CHECK(rows_run == 1);
     std::printf("%d rows, %d checks, %d failures\n", rows_run, checks, failures);
     return failures == 0 ? 0 : 1;

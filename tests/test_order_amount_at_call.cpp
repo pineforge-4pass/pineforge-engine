@@ -15,10 +15,11 @@ public:
         if (last_bar != 2) return;
         strategy_entry("sell", false, missing, stop ? 80 : missing, 2);
         strategy_close("held", "", missing, missing, false, 17);
-        for (const auto& row : adapter_.fixture_pending_snapshots()) {
-            if (row.snapshot.family == source::PineOrderFamily::Close) ++closes;
-            if (row.snapshot.source_id == "sell") ++entries;
-        }
+        adapter_.visit_fixture_pending([&](const auto& row) {
+            if (row.family == source::PineOrderFamily::Close) ++closes;
+            if (row.id == "sell") ++entries;
+            return true;
+        });
     }
     const bool stop;
     int closes = 0, entries = 0;
@@ -49,9 +50,10 @@ public:
         strategy_entry("buy", true);
         strategy_entry("held", false);
         strategy_close("held", "", missing, 75, false, 23);
-        for (const auto& row : adapter_.fixture_pending_snapshots())
-            if (row.snapshot.family == source::PineOrderFamily::Close)
-                placed = row.snapshot.projection_remaining_qty;
+        adapter_.visit_fixture_pending([&](const auto& row) {
+            if (row.family == source::PineOrderFamily::Close) placed = row.units;
+            return true;
+        });
     }
     double placed = missing;
 };
@@ -86,8 +88,11 @@ bool whole_close(bool all) {
     // The 100% sell stop at 80 (125 own units) stays out of reach at 102.
     WholeClose h(all);
     const bool done = h.completed({flat(0, 100), flat(1, 100), flat(2, 102)});
-    // docs/order-machine.md, "The Pine mapping". expectation corrected for the empty
-    // id: Close position order -> strategy.close_0, because only close_all has the first.
+    // rules :87. expectation corrected: __pine_close_all -> Close position order,
+    // the name of a close of all lots.
+    // expectation corrected for an empty name: Close position order -> strategy.close_0,
+    // because docs/order-machine.md gives an order the id "`Close entry(s) order
+    // strategy.close_<k>` for a close", and only close_all is a close of all lots.
     const auto* close = h.only_fill(all ? "Close position order"
                                         : "Close entry(s) order strategy.close_0");
     const bool ok = done && h.fills.size() == 2 && close && close->bar == 2

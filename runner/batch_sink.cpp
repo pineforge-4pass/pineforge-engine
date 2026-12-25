@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
 #include "trade_text_writer.hpp"
+#include <pineforge/detail/heap_files.hpp>
+#include <pineforge/detail/waiting_pages.hpp>
+#include <pineforge/detail/work_files.hpp>
 #include <cerrno>
 #include <dirent.h>
 #include <fcntl.h>
@@ -24,30 +27,32 @@ struct WorkFiles {
     static constexpr std::uint64_t step = 15 * 64 * 1024;
     std::optional<std::uint64_t> limit;
     std::set<std::pair<dev_t, ino_t>> callers; // open before the run
-    std::array<string, 4> sinks;               // the primary and replay sinks, trade text and trade totals
+    std::array<string, 4> sinks;               // with a name: primary and replay sink, trade text, trade totals
     std::uint64_t unseen = step, peak = 0;
 
     static void each_open(const std::function<void(const struct stat&)>& take) {
+        pineforge::detail::HeapFiles::prepare(64 * 1024); // opendir asks malloc by itself
         const std::unique_ptr<DIR, void (*)(DIR*)> list(::opendir("/dev/fd"), [](DIR* open) { ::closedir(open); });
         check(bool(list), "cannot list the open files");
+        constexpr string_view work_file = pineforge::detail::memory_file_name;
         while (const auto* entry = ::readdir(list.get())) {
-            // What the library keeps in a file in memory counts as memory.
-            std::array<char, 7> name{};
-            if (::readlinkat(::dirfd(list.get()), entry->d_name, name.data(), name.size()) == 7 &&
-                string_view(name.data(), 7) == "/memfd:") continue;
+            // What the library keeps in a file in memory counts as memory, unless it is a work file.
+            std::array<char, 64> name{};
+            const auto length = ::readlinkat(::dirfd(list.get()), entry->d_name, name.data(), name.size());
+            const string_view target(name.data(), length < 0 ? 0 : static_cast<std::size_t>(length));
+            if (target.substr(0, 7) == "/memfd:" && target.substr(7, work_file.size()) != work_file) continue;
             struct stat file{};
             if (!::fstat(std::atoi(entry->d_name), &file) && S_ISREG(file.st_mode)) take(file);
         }
     }
-    void admit(std::uint64_t blocks, std::size_t requested) {
-        if (unseen + blocks > step) look(requested);
-        unseen += blocks;
+    void note_callers() {
+        each_open([this](const struct stat& file) { callers.emplace(file.st_dev, file.st_ino); });
     }
-    // `used` comes with what counts beside the files that are found here.
-    void look(std::uint64_t requested, std::uint64_t used = 0, const char* artifact = "json",
-              const char* stage = "assembly") {
+    // The bytes in use of all files of the run that stand now.
+    std::uint64_t standing() {
         // What still waits in a buffer is in no file yet.
         check(!std::fflush(nullptr), "report column write failed");
+        std::uint64_t used = 0;
         for (const auto& path : sinks) {
             struct stat file{};
             if (!::stat(path.c_str(), &file)) used += file.st_blocks * 512;
@@ -56,6 +61,16 @@ struct WorkFiles {
         each_open([&](const struct stat& file) {
             if (!file.st_nlink && seen.emplace(file.st_dev, file.st_ino).second) used += file.st_blocks * 512;
         });
+        return used;
+    }
+    void admit(std::uint64_t blocks, std::size_t requested) {
+        if (unseen + blocks > step) look(requested);
+        unseen += blocks;
+    }
+    // `used` comes with what counts beside the files that are found here.
+    void look(std::uint64_t requested, std::uint64_t used = 0, const char* artifact = "json",
+              const char* stage = "assembly") {
+        used += standing();
         peak = std::max(peak, used);
         if (used > *limit)
             throw Failure("the run's work files need more than their limit of " + std::to_string(*limit) +
@@ -65,14 +80,58 @@ struct WorkFiles {
         unseen = 0;
     }
 } work_files;
+// What goes into a file lies in memory until the disk has it, and in a container with a limit that counts.
+// There the bytes leave this buffer now and then, and the one who counts such pages sends them to the disk
+// in time. False, with the system's number, when one of them is lost.
+bool count_pages(std::FILE* file, std::uint64_t& uncounted, std::uint64_t bytes) {
+    constexpr std::uint64_t piece = 64 * 1024;
+    if (!pineforge::detail::WaitingPages::of_container() || (uncounted += bytes) < piece) return true;
+    if (std::fflush(file)) return false;
+    errno = pineforge::detail::pages_written(::fileno(file), std::exchange(uncounted, 0));
+    return !errno;
+}
 // An extreme over a missing value, or over a sum too large for a double, is missing.
 double extreme(double a, double b, double chosen) {
     return std::isfinite(a) && std::isfinite(b) ? chosen : std::numeric_limits<double>::quiet_NaN();
 }
 int temporary(const string& dir, string& path) {
-    path = dir + "/pineforge-batch-XXXXXX";
-    const int fd = ::mkstemp(path.data());
+    int fd;
+    if (dir == open_files) {
+        fd = pineforge::detail::open_memory_file();
+        path = dir + "/" + std::to_string(fd);
+    } else {
+        path = dir + "/pineforge-batch-XXXXXX";
+        fd = ::mkstemp(path.data());
+    }
     if (fd < 0) throw Failure("report sink open failed", "report_sink_failed", object({{"reason","sink_io"}}));
+    return fd;
+}
+// A file for rows that are read again under its path. It has no name, in memory or on a disk: whoever
+// opens the path of the descriptor in this program gets the file. It is gone with the program, however
+// that ends, so the library doesn't wait until the rows have reached the disk. Where a descriptor can't
+// be opened again the file keeps its name. Then the answer is -1.
+int nameless_file(const string& dir, string& path) {
+    const int fd = temporary(dir, path);
+    if (dir == open_files) return fd;
+#ifdef PINEFORGE_TEST_PROGRAM
+    // A test that reads the trace looks for the file under its name.
+    if (std::getenv("PF_BATCH_DIAGNOSTIC_FD")) {
+        ::close(fd);
+        return -1;
+    }
+#endif
+    const string open_path = "/dev/fd/" + std::to_string(fd);
+    const int again = ::open(open_path.c_str(), O_RDWR | O_CLOEXEC);
+    struct stat ours{}, found{};
+    const bool same = again >= 0 && !::fstat(fd, &ours) && !::fstat(again, &found) &&
+                      ours.st_dev == found.st_dev && ours.st_ino == found.st_ino &&
+                      !::fcntl(fd, F_SETFD, FD_CLOEXEC) && !::unlink(path.c_str());
+    if (again >= 0) ::close(again);
+    if (!same) {
+        ::close(fd);
+        return -1;
+    }
+    path = open_path;
     return fd;
 }
 // The words of the library for its part of a sink.
@@ -100,12 +159,16 @@ string block(string_view kind, std::uint64_t content) {
 // What a result file gets behind an end block. The next check sum covers that block's own one too.
 class NextPart {
     int fd_;
+    bool file_; // else a stream, whose bytes wait in no page
     report_sink::Sha256 hash_;
     void write(string_view bytes) {
         while (!bytes.empty()) {
             const auto written = ::write(fd_, bytes.data(), bytes.size());
             if (written > 0) {
-                bytes.remove_prefix(static_cast<std::size_t>(written));
+                const auto size = static_cast<std::size_t>(written);
+                if (const int lost = file_ ? pineforge::detail::pages_written(fd_, size) : 0)
+                    sink_failure("write failed", lost);
+                bytes.remove_prefix(size);
                 continue;
             }
             const int error = written ? errno : EIO;
@@ -116,7 +179,7 @@ class NextPart {
         }
     }
 public:
-    NextPart(int fd, const string& sum) : fd_(fd) {
+    NextPart(int fd, const string& sum) : fd_(fd), file_(is_file(fd)) {
         string raw;
         for (std::size_t i = 0; i < sum.size(); i += 2)
             raw += static_cast<char>(std::stoi(sum.substr(i, 2), nullptr, 16));
@@ -134,10 +197,11 @@ public:
 }
 
 void limit_own_files(std::uint64_t bytes) {
-    if (!work_files.limit)
-        WorkFiles::each_open([](const struct stat& file) { work_files.callers.emplace(file.st_dev, file.st_ino); });
+    if (!work_files.limit) work_files.note_callers();
     work_files.limit = bytes;
 }
+void note_open_files() { work_files.note_callers(); }
+std::uint64_t own_files() { return work_files.standing(); }
 void admit_report(int fd, std::uint64_t bytes) {
     struct stat file{};
     if (::fstat(fd, &file) || !S_ISREG(file.st_mode)) return;
@@ -148,7 +212,8 @@ Column::Column(const string& dir) {
     if (dir.empty()) return;
     string path;
     const int fd = temporary(dir, path);
-    ::unlink(path.c_str());
+    if (dir != open_files) ::unlink(path.c_str());
+    pineforge::detail::HeapFiles::prepare(64 * 1024); // fdopen asks malloc by itself
     file_.reset(::fdopen(fd, "w+b"));
     if (!file_) {
         const bool memory = errno == ENOMEM;
@@ -182,21 +247,23 @@ void Column::append(string_view row) {
     const auto length = row.size() + 1;
     if (work_files.limit) work_files.admit(blocks(bytes_ + length) - blocks(bytes_), length);
     bytes_ += length;
-    if (std::fwrite(row.data(), 1, row.size(), f) != row.size() || std::fputc('\n', f) == EOF)
+    if (std::fwrite(row.data(), 1, row.size(), f) != row.size() || std::fputc('\n', f) == EOF ||
+        !count_pages(f, uncounted_, length))
         throw std::runtime_error("report column write failed");
     ++size;
 }
 void Column::append_rows(string_view rows, std::size_t count) {
     if (!file_ || work_files.limit) {
-        // Each row counts by itself. None of them has another object in it.
+        // Each row counts by itself: a number, or an object without another one in it.
         while (!rows.empty()) {
-            const auto length = rows.find('}') + 1;
+            const auto length = rows[0] == '{' ? rows.find('}') + 1 : rows.find(',');
             append(rows.substr(0, length));
             rows.remove_prefix(length + 1);
         }
         return;
     }
-    if (std::fwrite(rows.data(), 1, rows.size(), file_.get()) != rows.size())
+    if (std::fwrite(rows.data(), 1, rows.size(), file_.get()) != rows.size() ||
+        !count_pages(file_.get(), uncounted_, rows.size()))
         throw std::runtime_error("report column write failed");
     bytes_ += rows.size();
     size += count;
@@ -240,7 +307,10 @@ void Column::publish(const Write& write) {
         if (pending) write(",");
         pending = data[n-1] == '\n' || data[n-1] == ',';
         if (pending) --n;
-        std::replace(data.data(), data.data()+n, '\n', ',');
+        // Rows that came as a block have their commas already: then one look finds nothing.
+        const char* const end = data.data()+n;
+        char* at = data.data();
+        while ((at = static_cast<char*>(std::memchr(at, '\n', static_cast<std::size_t>(end-at))))) *at++ = ',';
         write({data.data(),n});
     }
     check(!std::ferror(file_.get()) && (size == 0 || pending), "column read failed");
@@ -301,6 +371,8 @@ Capture::~Capture() {
 #endif
     if (own_primary) ::unlink(primary.c_str());
     if (own_companion) ::unlink(companion.c_str());
+    for (const int fd : nameless)
+        if (fd >= 0) ::close(fd);
 }
 // Whether the library refuses this sink. For a result file it gets the larger descriptor, and a
 // library that takes only this one was compiled before there was such a file.
@@ -354,8 +426,8 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
                           "run_isolation_unavailable",object({{"reason","descriptor"}}));
         if (body && !o.sink.empty()) primary = o.sink;
         else {
-            ::close(temporary(o.directory, primary));
-            own_primary = true;
+            nameless[0] = nameless_file(o.directory, primary);
+            own_primary = nameless[0] < 0;
         }
         const pf_report_sink_v1 sink{sizeof(pf_report_sink_v1), 1, primary.c_str(),
                                      o.identity.c_str(), o.directory.c_str()};
@@ -370,10 +442,11 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
             throw Failure("a named or fd primary requires --report-replay-sink PATH for exact replay",
                           "run_request_invalid",object({{"option","arguments"}}));
         if (o.replay_path.empty()) {
-            ::close(temporary(o.directory, companion));
-            own_companion = true;
+            nameless[1] = nameless_file(o.directory, companion);
+            own_companion = nameless[1] < 0;
         } else companion = std::filesystem::absolute(o.replay_path).string();
-        if (!primary.empty()) {
+        // A file without a name is no other one.
+        if (!primary.empty() && nameless[0] < 0) {
             namespace fs = std::filesystem;
             check(fs::weakly_canonical(fs::absolute(primary)) != fs::weakly_canonical(companion) &&
                   !(fs::exists(primary) && fs::exists(companion) && fs::equivalent(primary,companion)),
@@ -393,7 +466,9 @@ void Capture::configure(const Options& o, const Library& lib, pf_strategy_t stat
         if (const int status = PF_BATCH_API(lib, strategy_set_trade_totals_fd_v1)(state, fd))
             throw refused("engine rejected trade totals file (status " + std::to_string(status) + ")");
     }
-    work_files.sinks = {primary, companion, o.trade_text, totals ? o.totals : string{}};
+    // Those without a name are found among the open files.
+    work_files.sinks = {nameless[0] < 0 ? primary : string(), nameless[1] < 0 ? companion : string(), o.trade_text,
+                        totals ? o.totals : string()};
 }
 void Capture::check_totals(const pf_report_t& report) const {
     if (!totals) return;
@@ -446,9 +521,11 @@ void write_trade_text(const Options& o, const Run& run) {
     if (fd < 0) throw failed();
     std::unique_ptr<std::FILE, decltype(&std::fclose)> file(::fdopen(fd, "wb"), &std::fclose);
     check(bool(file), "cannot open the file of --trade-text");
+    std::uint64_t uncounted = 0;
     report::write_trade_text_companion_to([&](string_view bytes) {
         if (work_files.limit) work_files.admit(bytes.size(), bytes.size());
-        if (std::fwrite(bytes.data(), 1, bytes.size(), file.get()) != bytes.size()) throw failed();
+        if (std::fwrite(bytes.data(), 1, bytes.size(), file.get()) != bytes.size() ||
+            !count_pages(file.get(), uncounted, bytes.size())) throw failed();
     }, o.identity, FinishedTrades(run), 4096);
     if (std::fclose(file.release())) throw failed();
 }
@@ -508,7 +585,7 @@ void Rows::trade(Value row) {
         throw Failure("the report result trades.qty is not finite", "report_result_invalid",
                       object({{"field","trades.qty"},{"reason","nonfinite"}}));
     double pnl = row.at("pnl").reported();
-    if (!row.at("open_at_end").yes()) {
+    if (open_counts || !row.at("open_at_end").yes()) {
         best = closed ? extreme(best, pnl, std::max(best,pnl)) : pnl;
         worst = closed ? extreme(worst, pnl, std::min(worst,pnl)) : pnl;
         ++closed;
@@ -529,7 +606,7 @@ void Rows::point(Value row) {
     report.equity.append(row.dump());
 }
 void Rows::sums(const pf_report_sink_summary_v1& fold, const pf_report_sink_diagnostics_v1& diag) {
-    closed = fold.count_t - fold.open_count;
+    closed = open_counts ? fold.count_t : fold.count_t - fold.open_count;
     wins = fold.wins;
     losses = fold.losses;
     best = fold.best_trade;
@@ -540,14 +617,14 @@ void Rows::sums(const pf_report_sink_summary_v1& fold, const pf_report_sink_diag
     early = diag.trade_at_start;
 }
 // What the engine wrote has the digest of its receipt. The lines of such a file are rows as they stand,
-// and the engine's own sums are the sums over them, so no number is read here again. Anything else is
-// read line by line, from the start: that way has the words for a fault.
+// and the engine's own sums are the sums over them, so no number is read here again. With a replay the rows
+// come joined with the lines of its file, which has its own digest. Anything else is read line by line, from
+// the start: that way has the words for a fault.
 bool Rows::take_lines(const Capture& capture, const Options& o, const Library& lib, pf_strategy_t state, Wire& wire) {
     const auto take = PF_BATCH_OPTION(lib, pf_report_rows_take_v1);
     const auto count = PF_BATCH_OPTION(lib, strategy_report_sink_summary_v1);
     const auto ends = PF_BATCH_OPTION(lib, strategy_report_sink_diagnostics_v1);
-    // A replay compares every row, and recorded outputs have rows of other kinds.
-    if (!take || !count || !ends || replay || outputs) return false;
+    if (!take || !count || !ends || (outputs && !outputs->whole())) return false;
     const auto unseen = work_files.unseen, peak_seen = work_files.peak;
     try {
         pf_report_sink_receipt_v1 receipt{};
@@ -560,21 +637,33 @@ bool Rows::take_lines(const Capture& capture, const Options& o, const Library& l
         check(!PF_BATCH_API(lib, strategy_report_sink_receipt_v1)(state, &receipt) && !count(state, &fold) &&
               !ends(state, &diag) && fold.complete == 1 && diag.complete == 1, "no sums of the engine");
         std::array<char, 64*1024> equity, trades;
+        string places;
+        vector<pf_report_list_v1> lists;
+        if (outputs) lists = outputs->lists(places);
+        std::optional<ReplayLines> joined;
+        if (replay) joined.emplace(capture.companion, o.identity);
         pf_report_rows_v1 rows{sizeof rows, 1, nullptr, 0, equity.data(), equity.size(), trades.data(), trades.size(),
-                               0, 0, 0, 0, 0};
+                               lists.data(), lists.size(), nullptr, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         wire = scan(capture.primary, "pf-report-sink", o.identity,
-            [](char, Value&&) { throw std::runtime_error("a row that is read"); },
+            [&](char tag, Value&& row) {
+                check(tag != 'E' && tag != 'T', "a row that is read");
+                if (outputs) outputs->read(tag, std::move(row));
+            },
             [&](string_view text, std::array<int64_t, 256>& counts) {
                 std::size_t used = 0;
                 for (int result = PF_REPORT_ROWS_NO_ROOM; result == PF_REPORT_ROWS_NO_ROOM;) {
                     rows.text = text.data() + used;
                     rows.text_size = text.size() - used;
+                    if (joined) joined->give(rows);
                     result = take(&rows);
+                    if (joined) joined->taken(rows);
                     used += rows.text_used;
                     report.equity.append_rows({equity.data(), rows.equity_size}, rows.equity_rows);
                     report.trades.append_rows({trades.data(), rows.trades_size}, rows.trades_rows);
+                    if (outputs) outputs->take(lists, rows.list_rows);
                     counts['E'] += rows.equity_rows;
                     counts['T'] += rows.trades_rows;
+                    counts['O'] += rows.list_rows;
                 }
                 return used;
             });
@@ -585,10 +674,12 @@ bool Rows::take_lines(const Capture& capture, const Options& o, const Library& l
             point->equity = reported(point->equity).reported();
             point->open_profit = reported(point->open_profit).reported();
         }
+        if (joined) joined->finish(*replay, lib, state);
         return true;
     } catch (const std::exception&) {
         report.trades = Column(o.directory);
         report.equity = Column(o.directory);
+        if (outputs) outputs->restart();
         work_files.unseen = unseen;
         work_files.peak = peak_seen;
         return false;
@@ -596,7 +687,12 @@ bool Rows::take_lines(const Capture& capture, const Options& o, const Library& l
 }
 void Rows::load(const Capture& capture, const Options& o, const Library& lib,
                 pf_strategy_t state, const pf_report_t& r) {
-    if (capture.writer || o.blocks) {
+    open_counts = r.metrics.all.num_trades == r.total_trades;
+    Wire wire;
+    const bool elsewhere = capture.writer || o.blocks; // the rows went to a descriptor or into a result file
+    const bool taken = !elsewhere && !capture.primary.empty() && take_lines(capture, o, lib, state, wire);
+    if (replay && !taken) replay->verify(capture.companion, o, lib, state);
+    if (elsewhere) {
         external = true;
         pf_report_sink_receipt_v1 receipt{};
         pf_report_sink_summary_v1 fold{};
@@ -613,7 +709,8 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
                       receipt.count_k,receipt.count_x,receipt.count_h}) < 0 ||
             fold.count_t != receipt.count_t || fold.count_t != r.total_trades ||
             fold.open_count < 0 || fold.open_count > fold.count_t ||
-            r.metrics.all.num_trades != fold.count_t - fold.open_count || fold.wins < 0 || fold.losses < 0 ||
+            (!open_counts && r.metrics.all.num_trades != fold.count_t - fold.open_count) ||
+            fold.wins < 0 || fold.losses < 0 ||
             fold.wins > r.metrics.all.num_trades || fold.losses > r.metrics.all.num_trades - fold.wins)
             throw Failure("the report sink summary differs from its engine receipt","engine_invariant");
         if (PF_BATCH_API(lib,strategy_report_sink_diagnostics_v1)(state,&diag) || diag.complete != 1 ||
@@ -686,8 +783,6 @@ void Rows::load(const Capture& capture, const Options& o, const Library& lib,
     } else {
         check(!r.trades && !r.trades_len && !r.equity_curve && !r.equity_curve_len,
               "a report with a sink must contain summary scalars only");
-        Wire wire;
-        const bool taken = take_lines(capture, o, lib, state, wire);
         if (!taken) wire = scan(capture.primary, "pf-report-sink", o.identity, [&](char tag, Value&& row) {
             if (tag == 'T') {
                 auto fee = row.at("entry_commission");

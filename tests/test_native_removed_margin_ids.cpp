@@ -6,8 +6,8 @@
 // name margin settings 2.0.0 removed. The Pine adapter's run-spec refusal,
 // the one PineExecutionAdapter::project throws for the field the kernel's
 // validation names, says so: "<name> was removed in 2.0.0", with the code and
-// argument the field has always carried. Id 47 (margin_shortfall_multiple)
-// is live and keeps the general diagnostic.
+// argument the field has always carried. Id 47 (margin_call_multiple, in 1.x
+// margin_shortfall_multiple) is live and keeps the general diagnostic.
 
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/run_failure.hpp>
@@ -23,8 +23,8 @@ namespace {
 using pineforge::NativeRunSpecField;
 
 static_assert(static_cast<int>(NativeRunSpecField::MarginSizing) == 46, "margin_sizing id");
-static_assert(static_cast<int>(NativeRunSpecField::MarginShortfallMultiple) == 47,
-              "margin_shortfall_multiple id");
+static_assert(static_cast<int>(NativeRunSpecField::MarginCallMultiple) == 47,
+              "margin_call_multiple id");
 static_assert(static_cast<int>(NativeRunSpecField::MarginMinUnits) == 48, "margin_min_units id");
 static_assert(static_cast<int>(NativeRunSpecField::MarginCheck) == 49, "margin_check id");
 static_assert(static_cast<int>(NativeRunSpecField::MarginEquityBasis) == 50,
@@ -75,9 +75,9 @@ int main() {
     expect_refusal(F::MarginLevelBase, "strategy_settings_rejected",
                    R"({"field":"margin_level_base"})", "margin_level_base was removed in 2.0.0");
     // The live neighbour keeps the general diagnostic.
-    expect_refusal(F::MarginShortfallMultiple, "strategy_settings_rejected",
-                   R"({"field":"margin_shortfall_multiple"})",
-                   "Pine adapter produced invalid native run spec field margin_shortfall_multiple");
+    expect_refusal(F::MarginCallMultiple, "strategy_settings_rejected",
+                   R"({"field":"margin_call_multiple"})",
+                   "Pine adapter produced invalid native run spec field margin_call_multiple");
     if (failures != 0) {
         std::fprintf(stderr, "test_native_removed_margin_ids: %d failure(s)\n", failures);
         return 1;

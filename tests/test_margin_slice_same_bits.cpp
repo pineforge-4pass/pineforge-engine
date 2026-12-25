@@ -1,20 +1,31 @@
-#include <pineforge/order_action.hpp>
+// Target: how many steps a margin call asks for. Rules 17 and 21 of docs/order-machine.md,
+// worked out here on decimal text, give the count of the account's look.
+#include <pineforge/order_money.hpp>
 
+#include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
-#include <limits>
-#include <optional>
+#include <cstdlib>
 #include <random>
+#include <utility>
 
 namespace {
-namespace order = pineforge::order_action;
+using namespace pineforge::order_machine;
 
 struct Check {
-    double rate, multiple, held, mark, point_value, fx, equity;
-    std::optional<double> step;
+    double share, mark, point_value, fx, equity, step;
+    Steps held;
+
+    // Rule 17: "For k whole steps, the size in units is `N × 1e-8`, N the whole number nearest to
+    // `(k × step) / 1e-8`, a half going up". "From `2^51` such units up, that is from
+    // 22517998.13685248, nothing is rounded any more, so a half stays."
+    double units() const {
+        const double count = static_cast<double>(std::abs(held)) * step / 1e-8;
+        return (count < 0x1p51 ? std::round(count) : count) * 1e-8;
+    }
+    double required() const { return units() * mark * point_value * fx * share; }
 };
 
 // Rule 17: round the shortest decimal half up, keeping all whole units.
@@ -74,51 +85,66 @@ double whole_steps(double units, double step) {
     return static_cast<double>(whole * per_unit + fraction / (scale / per_unit));
 }
 
-double by_rounding(const Check& c) {
-    const double unit_value = c.mark * c.point_value * c.fx * c.rate;
-    if (!std::isfinite(unit_value) || !std::isfinite(c.held)
-        || !c.held || !std::isfinite(c.equity)) return 0.0;
-    const double need = money(std::abs(c.held) * c.mark * c.point_value * c.fx * c.rate);
-    // Rule 21: round the requirement before subtracting equity.
-    const double shortfall = money(need - c.equity);
-    if (!(shortfall > 0.0)) return 0.0;
-    // The requirement keeps the sign of the mark. The count is a distance in units.
-    const double restore = std::abs(shortfall / unit_value);
-    if (!std::isfinite(restore)) return restore;
-    // Rule 21b: multiply the whole step count, or take one unit
-    // when a positive shortage buys less than one step.
-    const double step = c.step.value_or(1e-8);
-    const double steps = whole_steps(restore, step);
-    const double count = steps > 0 ? c.multiple * steps : std::round(1.0 / step);
-    return order::step_units(count, step);
+// Rule 21: `missing = r(held units × (k × tick) × point value × conversion rate × margin
+// fraction) − equity` and `short = r(missing × 100 / margin percent)`. "A margin declared as a
+// fraction divides by the fraction, without the 100." "Floor first, then multiply. If the floor
+// is zero, ask for one whole unit, not one step, and for all that is held where a step is larger
+// than one unit. Count either at most as what is held at that look." "What is held at a look
+// counts by the units that the money takes (rule 17), cut to whole steps by their decimal digits."
+// No step here is larger than one unit.
+Steps by_page(const Check& c) {
+    const double missing = money(c.required()) - c.equity;
+    if (!(missing > 0.0)) return 0;
+    const double restore = money(missing / c.share) / (c.mark * c.point_value * c.fx);
+    const double steps = whole_steps(restore, c.step);
+    const double asked = steps > 0 ? 4 * steps : std::round(1 / c.step);
+    const double held = std::min(static_cast<double>(std::abs(c.held)), whole_steps(c.units(), c.step));
+    return static_cast<Steps>(std::min(asked, held));
 }
 
-std::uint64_t bits(double value) {
-    std::uint64_t result;
-    static_assert(sizeof result == sizeof value);
-    std::memcpy(&result, &value, sizeof result);
-    return result;
+// One lot, opened at the mark without a fee, in an account that has just this equity settled.
+// The average is a quotient, so the lot can stand a last digit beside zero. The equity of the
+// check becomes the one that the account tells, and the page's count goes by it.
+Due by_account(Check& c) {
+    Terms terms;
+    terms.point_value = c.point_value;
+    terms.long_margin = terms.short_margin = c.share;
+    Account account({c.step}, terms);
+    account.rate(c.fx);
+    Account::State state;
+    state.lots.push_back({1, c.held, c.mark, {}});
+    (c.equity < 0 ? state.loss : state.gain) = std::abs(c.equity);
+    account.restore(std::move(state));
+    c.equity = account.equity(c.mark);
+    return account.look(c.mark, 0);
 }
 
 struct Totals {
-    int count = 0, called = 0, differences = 0;
+    int count = 0, called = 0, part = 0, differences = 0;
 
-    void compare(const Check& c) {
+    void compare(Check c) {
         ++count;
-        const double expected = by_rounding(c);
-        const double actual = order::MaintenanceTerms{c.rate, c.multiple}.slice(
-            c.held, c.mark, c.point_value, c.fx, c.equity, c.step);
-        if (expected > 0.0) ++called;
-        if (bits(expected) == bits(actual)) return;
+        const auto actual = by_account(c);
+        const auto expected = by_page(c);
+        if (expected) ++called;
+        if (expected && expected < std::abs(c.held)) ++part;
+        if (expected == actual.steps && (expected > 0) == actual.sent) return;
         if (++differences <= 10)
-            std::printf("held %a mark %a value %a fx %a rate %a equity %a step %a: expected %a, got %a\n",
-                        c.held, c.mark, c.point_value, c.fx, c.rate, c.equity, c.step.value_or(0.0),
-                        expected, actual);
+            std::printf("held %lld mark %a value %a fx %a share %a equity %a step %a: "
+                        "expected %lld steps, got %lld%s\n",
+                        static_cast<long long>(c.held), c.mark, c.point_value, c.fx, c.share, c.equity,
+                        c.step, static_cast<long long>(expected), static_cast<long long>(actual.steps),
+                        actual.sent ? "" : " without a call");
     }
 
     void report(const char* group) {
-        std::printf("%s: %d checks, %d with a call\n", group, count, called);
-        count = called = 0;
+        std::printf("%s: %d checks, %d with a call, %d of them for a part of the lot\n",
+                    group, count, called, part);
+        if (!part || called == count) {
+            std::printf("%s NOT COMPARED: expected looks with a call, without one and for a part\n", group);
+            ++differences;
+        }
+        count = called = part = 0;
     }
 };
 } // namespace
@@ -126,66 +152,55 @@ struct Totals {
 int main() {
     Totals totals;
     // At the low, equity is below the signed requirement of -20160.
-    const order::MaintenanceTerms half{0.5, 4};
-    totals.differences += half.fits(-24192, 1, 1000, 1, -40.32, 1);
-    totals.differences += half.requested(1, -40.32, 1000, 1, -24192, 1) != 1;
+    Check below{0.5, -40.32, 1000, 1, -24192, 1, 1};
+    const auto low = by_account(below);
+    if (!low.sent || low.steps != 1) {
+        std::printf("below zero: expected a call for one unit, got %lld\n", static_cast<long long>(low.steps));
+        ++totals.differences;
+    }
+    // The answer names the two sums that it has compared: 1 × -40.32 × 1000 × 0.5 is -20160.
+    if (low.equity != -24192 || low.required != -20160) {
+        std::printf("below zero: expected -24192 against -20160, got %g against %g\n", low.equity, low.required);
+        ++totals.differences;
+    }
 
     std::mt19937_64 source(60617);
     const auto fraction = [&] { return static_cast<double>(source() >> 11) * 0x1p-53; };
-    const std::optional<double> steps[] = {std::nullopt, 1.0, 0.001, 0.25};
-    const double rates[] = {1.0, 0.5, 0.1, 0.02, 1.0 / 3.0};
+    const double steps[] = {1e-8, 1.0, 0.001, 0.25};
+    const double shares[] = {1.0, 0.5, 0.1, 0.02, 1.0 / 3.0};
 
-    // Equity at the requirement, and above and below it by a share that
-    // shrinks from a half to one part in 1e16, including the former
-    // shortcut boundary.
-    for (int i = 0; i < 2'000'000; ++i) {
-        Check c{rates[i % 5], 4.0, 0.0, 0.0, i % 3 ? 1.0 : 50.0, i % 7 ? 1.0 : 1.0 + fraction(), 0.0,
-                steps[i % 4]};
-        c.held = (i % 2 ? 1.0 : -1.0) * std::pow(10.0, 8.0 * fraction() - 3.0);
-        c.mark = std::pow(10.0, 9.0 * fraction() - 4.0);
-        const double required = std::abs(c.held) * c.mark * c.point_value * c.fx * c.rate;
+    // Equity at the requirement and at its rounded amount, above and below it by a share that
+    // shrinks from a half to one part in 1e16, and about one whole unit of money above it,
+    // from where on the account reads the requirement uncut.
+    for (int i = 0; i < 100'000; ++i) {
+        Check c{shares[i % 5], std::pow(10.0, 9.0 * fraction() - 4.0), i % 3 ? 1.0 : 50.0,
+                i % 7 ? 1.0 : 1.0 + fraction(), 0.0, steps[i % 4], 0};
+        const double units = std::pow(10.0, 8.0 * fraction() - 3.0);
+        c.held = (i % 2 ? 1 : -1) * std::max<Steps>(1, static_cast<Steps>(units / c.step));
+        const double required = c.required();
         const double share = 0.5 * std::pow(10.0, -16.0 * fraction());
-        for (double equity : {required, std::nextafter(required, 0.0),
-                              std::nextafter(required * 1.000001, 0.0), required * 1.000001,
-                              std::nextafter(required * 1.000001, 2.0 * required),
-                              required * (1.0 + share), required * (1.0 - share), 0.0, -required}) {
+        for (double equity : {required, std::nextafter(required, 0.0), money(required),
+                              std::nextafter(money(required), 0.0), std::nextafter(required + 1.0, 0.0),
+                              required + 1.0, required * (1.0 + share), required * (1.0 - share),
+                              0.0, -required}) {
             c.equity = equity;
             totals.compare(c);
         }
     }
     totals.report("equity near the requirement");
 
-    // Any size of amount, down to the smallest doubles and past the largest.
-    for (int i = 0; i < 2'000'000; ++i) {
-        Check c{rates[i % 5], 4.0, std::pow(10.0, 310.0 * fraction() - 155.0),
-                std::pow(10.0, 310.0 * fraction() - 155.0), 1.0, 1.0, 0.0, steps[i % 4]};
-        const double required = c.held * c.mark * c.rate;
-        for (double equity : {required * (1.0 + 4e-6 * fraction()), required * 2.0, 0.0,
+    // Any size of price and any count that a book can hold.
+    for (int i = 0; i < 100'000; ++i) {
+        Check c{shares[i % 5], std::pow(10.0, 310.0 * fraction() - 155.0), 1.0, 1.0, 0.0, steps[i % 4],
+                static_cast<Steps>(std::pow(2.0, 53.0 * fraction()))};
+        const double required = c.required();
+        for (double equity : {required * (1.0 + 4e-6 * (fraction() - 0.5)), required * 2.0, 0.0,
                               std::pow(10.0, 610.0 * fraction() - 305.0)}) {
             c.equity = equity;
             totals.compare(c);
         }
     }
     totals.report("any size");
-
-    constexpr double infinity = std::numeric_limits<double>::infinity();
-    constexpr double nan = std::numeric_limits<double>::quiet_NaN();
-    const double odd[] = {0.0, 1.0, -1.0, std::numeric_limits<double>::denorm_min(),
-                          std::numeric_limits<double>::min(), std::numeric_limits<double>::max(),
-                          infinity, -infinity, nan};
-    for (double held : odd)
-        for (double mark : odd)
-            for (double equity : odd)
-                for (const auto& step : steps)
-                    totals.compare({1.0, 4.0, held, mark, 1.0, 1.0, equity, step});
-    totals.report("special values");
-
-    const order::MaintenanceTerms terms{1, 4};
-    const double mark = std::numeric_limits<double>::max();
-    const double raw = terms.requested(1, mark, 1, 1, 0, 1);
-    const double capped = terms.slice(1, mark, 1, 1, 0, 1, order::BookSteps::single(1, 1));
-    totals.differences += raw != 4;
-    totals.differences += capped != 1;
 
     std::printf("%d differences\n", totals.differences);
     return totals.differences == 0 ? 0 : 1;

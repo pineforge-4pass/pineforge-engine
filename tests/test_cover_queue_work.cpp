@@ -7,7 +7,7 @@ using namespace pineforge::order_machine;
 
 namespace {
 struct Book : Machine {
-    Book() : Machine({1, 1}, [](const auto&, auto, auto) { return 0; }) {}
+    Book() : Machine({1, 1}) {}
     using Machine::queued;
 
     std::size_t candidates() const { return orders().end() - first_possible_call(); }
@@ -18,8 +18,8 @@ int main() {
     Book book;
     for (const auto count : {1000, 2500, 5000}) {
         State saved;
-        saved.orders.resize(count);
-        for (auto& order : saved.orders) {
+        for (int i = 0; i < count; ++i) {
+            auto& order = saved.orders.emplace_back();
             order.place = ++saved.tail;
             order.steps = 1;
             order.price = {Price::Limit, 10};

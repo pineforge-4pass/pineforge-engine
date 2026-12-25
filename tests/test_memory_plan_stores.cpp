@@ -37,7 +37,9 @@ struct Host final : source::PineStrategyHost {
 };
 
 pf_cache_policy_entry_v1 total(std::uint64_t bytes) { return {PF_CACHE_KIND_TOTAL_MEMORY, 0, bytes}; }
-pf_cache_policy_entry_v1 trades(std::uint64_t bytes) { return {PF_CACHE_KIND_TRADE_PAGES, 0, bytes}; }
+pf_cache_policy_entry_v1 receipts(std::uint64_t bytes) {
+    return {PF_CACHE_KIND_RECEIPT_TAIL_PAGES, 0, bytes};
+}
 } // namespace
 
 int main() try {
@@ -49,14 +51,26 @@ int main() try {
             "the total in force is not the plan's");
 
     // A named size is not shared out: the other stores still need theirs.
-    require(host.set({total(2 * smallest), trades(8192)}) == 0, "NOT COMPARED named size refused");
+    require(host.set({total(2 * smallest), receipts(8192)}) == 0, "NOT COMPARED named size refused");
     require(host.plan().store_bytes == 2 * smallest
             && host.plan().store_minimum_bytes == smallest + 8192, "a named size is not counted");
 
+    // "A kind whose cache a later release deletes remains accepted as a documented
+    // retired no-op" (pineforge.h). So it takes nothing from the total.
+    for (const std::uint32_t kind : {PF_CACHE_KIND_TRADE_PAGES, PF_CACHE_KIND_DEPENDENCY_PAGES,
+                                     PF_CACHE_KIND_EXIT_PAGES, PF_CACHE_KIND_BOOK_PAGES,
+                                     PF_CACHE_KIND_RETAINED_SEQUENCE_PAGES,
+                                     PF_CACHE_KIND_COHORT_ID_PAGES, PF_CACHE_KIND_EXIT_RANK_PAGES,
+                                     PF_CACHE_KIND_ERASED_MINIMA_PAGES, PF_CACHE_KIND_CONSUMED_CYCLE_PAGES,
+                                     PF_CACHE_KIND_POSITION_TAIL_PAGES, PF_CACHE_KIND_PROJECTION_EXIT_PAGES}) {
+        require(host.set({total(smallest), {kind, 0, 8192}}) == 0, "a retired kind takes from the total");
+        require(host.plan().store_minimum_bytes == smallest, "a retired kind is counted");
+    }
+
     // Without a total the plan names the sum of the sizes in force.
-    require(host.set({trades(8192)}) == 0, "NOT COMPARED size refused");
+    require(host.set({receipts(8192)}) == 0, "NOT COMPARED size refused");
     const auto sum = host.plan().store_bytes;
-    require(host.set({trades(16384)}) == 0, "NOT COMPARED size refused");
+    require(host.set({receipts(16384)}) == 0, "NOT COMPARED size refused");
     require(host.plan().store_bytes == sum + 8192, "the sum misses a store");
     return 0;
 } catch (const std::exception& error) {

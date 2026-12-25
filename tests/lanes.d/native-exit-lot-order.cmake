@@ -1,0 +1,4 @@
+list(APPEND TEST_SOURCES test_native_exit_lot_order)
+pineforge_add_unit_test(test_native_exit_lot_order)
+list(APPEND TEST_SOURCES test_order_machine_number_names)
+pineforge_add_unit_test(test_order_machine_number_names)

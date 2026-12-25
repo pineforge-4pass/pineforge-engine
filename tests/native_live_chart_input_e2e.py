@@ -20,15 +20,16 @@ def checked(command):
     return json.loads(result.stdout)
 
 
-# Expectation corrected: before its first new input a run names the open lots (runner/README.md, "Warmup and
-# feeds"). That line is a notice, not a refusal.
-HELD_NOTICE = "pineforge-live: notice: before the first new input the strategy holds "
+# expectation corrected: before its first new input a run names the open lots (runner/README.md, "Warmup and
+# feeds"), and a run that is not saved says why (runner/README.md, "The saved state"). These lines are
+# notices, not refusals.
+NOTICE = "pineforge-live: notice: "
 
 
 def require_refusal(result, prefix):
     errors = [line for line in result.stderr.splitlines()
               if line.startswith("pineforge-live: ") and not line.startswith("pineforge-live: warning: ")
-              and not line.startswith(HELD_NOTICE)]
+              and not line.startswith(NOTICE)]
     assert result.returncode == 1 and len(errors) == 1 and errors[0].startswith(prefix), result.stderr
 
 
@@ -319,23 +320,26 @@ def minute_refusals(root, runner, library):
     around = chart_rows("1")[:24]
     early = {**around[22], "ts_open": around[22]["ts_open"] - 30000}
     cadence = "input bar cadence must follow the configured input timeframe and session calendar: "
+    # expectation corrected: the text as before -> with this behind it, because that minute begins at the
+    # close itself, where a closing print stands, and such a refusal names the setting (the same place).
+    setting = ". If the feed sends closing prints, set --syminfo closing_prints=1"
     warmup, feed = root / "minute.csv", root / "minute.jsonl"
 
-    def run(name, session, warm, live):
+    def run(name, session, warm, live, *options):
         ledger = root / f"minute-{name}.sqlite"
         write_csv(warmup, warm)
         write_events(feed, [dict(type="bar", bar=bar) for bar in live])
         command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed,
-                   "--ledger", ledger, "--mode", "bars"] + config_args(config_for("1", session))
+                   "--ledger", ledger, "--mode", "bars", *config_args(config_for("1", session)), *options]
         return ledger, subprocess.run(list(map(str, command)), text=True, capture_output=True)
 
     for name, session, warm, live, text in (
             ("closed-warmup", True, [*minutes, closed], [],
              "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the "
              "input timeframe, labelled at session-aware opening times. The market is closed at timestamp "
-             f"{closing}. A ledger begun with such a bar cannot go on: begin a new one"),
+             f"{closing}. A ledger begun with such a bar cannot go on: begin a new one{setting}"),
             ("gap-warmup", False, around[::2], [], "native warmup has an in-session gap"),
-            ("closed-feed", True, minutes, [closed], f"{cadence}the market is closed at timestamp {closing}"),
+            ("closed-feed", True, minutes, [closed], f"{cadence}the market is closed at timestamp {closing}{setting}"),
             ("gap-feed", False, around[:22], [around[23]],
              f"{cadence}the first missing bar opens at 2025-01-01 00:22 (UTC). If the market was closed, call "
              "stream_advance_time with the opening time of your next bar, or add a day off to the run's "
@@ -364,8 +368,16 @@ def minute_refusals(root, runner, library):
     # checkpoint. A ledger of 1.16.0 has the digest of the bar that it took, and no such note.
     result.stderr = "\n".join(line for line in result.stderr.splitlines()
                               if not line.startswith('pineforge-live: {"checkpoint_diagnostic":'))
-    require_refusal(result, f"pineforge-live: {cadence}the market is closed at timestamp {closing} "
+    require_refusal(result, f"pineforge-live: {cadence}the market is closed at timestamp {closing}{setting} "
                             "(the ledger holds this bar and cannot go on: begin a new one)")
+
+    # With the setting the runner takes that minute, live and in the history, and goes on with Monday's.
+    for name, warm, live in (("print-in-feed", minutes, [closed, monday]),
+                             ("print-in-warmup", [*minutes, closed], [monday])):
+        ledger, result = run(name, True, warm, live, "--syminfo", "closing_prints=1")
+        assert result.returncode == 0, (name, result.stderr)
+        with sqlite3.connect(ledger) as database:
+            assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == len(live), name
     print("one-minute chart: closed minutes and gaps refused in warmup, feed and ledger PASS", flush=True)
 
 

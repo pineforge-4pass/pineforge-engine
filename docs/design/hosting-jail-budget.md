@@ -174,7 +174,7 @@ or a policy allowance.
 | --- | --- | --- |
 | A | Certified arena requirement if available; otherwise 4 GiB, rounded up to whole engine chunks | A finite starting policy, not a promise arbitrary strategies fit. The existing calculator requires certified facts and leaves unknowns explicit: `docs/design/arena-bound.md`, `scripts/arena_bound.py`. |
 | W | Existing 32 MiB default, or an explicitly admitted positive page multiple | Existing engine default: `include/pineforge/detail/scratch_arena.hpp`, `src/scratch_arena.cpp`. It is not substituted for A in physical-memory admission. |
-| S(N), the slab | Exact admitted manifest layout; for the documented P0 batch: `61,128,704 + 4096*ceil(32*N/4096)` bytes | Existing P0 hand arithmetic and extra-memory exclusions: `docs/pages/scratch-tables.md`. Explicit manifests use their actual layout, not this shortcut. |
+| S(N), the slab | Exact admitted manifest layout; for the documented P0 batch: `4096*max(1, ceil(32*N/4096))` bytes | Existing P0 hand arithmetic and extra-memory exclusions: `docs/pages/scratch-tables.md`. Explicit manifests use their actual layout, not this shortcut. |
 | Input resident/AS allowances, O_r/O_a | Corresponding independently certified OHLCV terms; otherwise 1 GiB each | A resident observation cannot certify AS. Unknown CSV/parser/copy overhead remains subject to the whole-stage caps. Existing calculator separates these terms: `scripts/arena_bound.py`. |
 | U | Certified `finalizerStream.bytes` if available; otherwise 64 MiB | A finite policy cap, not a prediction. Existing stream arithmetic is conditional: `scripts/arena_bound.py`. |
 | J | Explicit report-channel reservation; otherwise 8 MiB | New policy recommendation only. There is no EM 8 MiB report cap in `_prepare_report_json`: `docker/run_json.py`. U and J are independent, including escaping/expanded JSON. |
@@ -889,8 +889,7 @@ for deployment. Each test records image/toolchain/kernel/policy digests,
 run/attempt/stage identities, installed-state readback, raw process exits,
 typed terminal outcome, usage and final artifact disposition. A mock,
 source citation, configured-value dump or skipped test is not conformance.
-The below tests are future acceptance procedures, not results of this
-document's authoring session.
+The tests below are future acceptance procedures, not results.
 
 Smaller signed test tiers make exhaustion practical. They retain the same
 mechanisms and install/readback checks. Test input programs independently
@@ -1284,9 +1283,3 @@ The hosting integration MUST reject a supposedly hosted invocation until
 all required mechanisms, proof validation, outcome collection and applicable
 real-host tests are available. A docs-only merge establishes this design;
 it does not establish that an image or host is conformant.
-
-## Refusals
-
-None. This authoring work did not build, test, compile or execute a workload.
-All acceptance procedures above remain to be performed by the implementing
-and real-host verification lanes.

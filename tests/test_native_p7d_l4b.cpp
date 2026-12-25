@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <variant>
+#include <vector>
 
 using namespace pineforge;
 namespace no = pineforge::native_order;
@@ -85,6 +86,36 @@ public:
     }
 };
 
+// The hook at the first opening trades one order at once and leaves another for
+// that opening. The notice of the trade comes when the hook is over, and sends a
+// third order.
+class OpeningNoticeHost final : public NativeStrategyHost {
+public:
+    int opens = 0;
+    std::vector<no::ExecutionAppliedEvent> fills;
+
+    void on_native_bar_open(const Bar&, const NativeDecisionContext&) override {
+        if (++opens > 1) return;
+        const auto now = submit(transact(1.0, "at once"));
+        CHECK(now.handle.has_value());
+        if (now.handle) {
+            const auto result = execute_current({*now.handle, NativeCurrentPriceRule::AsPresented});
+            CHECK(std::holds_alternative<no::ExecutionAppliedEvent>(result));
+        }
+        CHECK(fills.empty());
+        CHECK(submit(transact(1.0, "hook")).handle.has_value());
+    }
+
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+
+    void on_native_applied(const no::ExecutionAppliedEvent& event,
+                           const NativeDecisionContext&) override {
+        fills.push_back(event);
+        if (event.request().label == "at once")
+            CHECK(submit(transact(1.0, "notice")).handle.has_value());
+    }
+};
+
 class AppliedCurrentHost final : public NativeStrategyHost {
 public:
     std::optional<no::RequestHandle> opening;
@@ -146,6 +177,30 @@ void pre_open_birth_is_eligible_at_open() {
     CHECK(std::abs(host.physical_position().signed_units - 1.0) < 1e-12);
 }
 
+// "A market order sent from it takes part in that pass", and "One sent from the notice
+// of a fill [...] waits for the next of these rounds" (docs/pages/native-engine.md). So
+// the hook's own order trades at this opening, at 100, and the one from the notice
+// at the next, at 101.
+void opening_leaves_what_a_notice_sends_for_the_next() {
+    OpeningNoticeHost host;
+    auto spec = spec_for("p7d-opening-notice");
+    spec.close_execution = NativeCloseExecution::NextEligiblePoint;
+    CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+    const Bar tape[] = {bar(kT), bar(kT + 60000, 101.0)};
+    host.run(tape, 2);
+
+    CHECK(host.fills.size() == 3);
+    if (host.fills.size() != 3) return;
+    const char* labels[] = {"at once", "hook", "notice"};
+    const double prices[] = {100.0, 100.0, 101.0};
+    const int bars[] = {0, 0, 1};
+    for (int i = 0; i < 3; ++i) {
+        CHECK(host.fills[i].request().label == labels[i]);
+        CHECK(host.fills[i].resolved_price == prices[i]);
+        CHECK(host.fills[i].interval_index() == bars[i]);
+    }
+}
+
 void applied_callback_can_execute_at_its_coordinate() {
     AppliedCurrentHost host;
     CHECK(host.configure_native(spec_for("p7d-applied")).status == NativeSetupStatus::Applied);
@@ -168,6 +223,7 @@ void applied_callback_can_execute_at_its_coordinate() {
 
 int main() {
     pre_open_birth_is_eligible_at_open();
+    opening_leaves_what_a_notice_sends_for_the_next();
     applied_callback_can_execute_at_its_coordinate();
     std::printf("A31 generic P7d: %d checks, %d failures\\n", checks, failures);
     return failures == 0 ? 0 : 1;

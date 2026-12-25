@@ -2,11 +2,11 @@
 // bound to a host roster (BindCohort) instead of failing the run.
 //
 // validate_current_execution admitted a BindCohort owner (R4 slice C) while
-// the evaluation's current shape (native_order.cpp current_shape) admits only
-// Independent, BindOpening and BindOpenings owners. A cohort close whose
-// roster held a live lot therefore passed validation, took its point, came
-// back from the evaluation unevaluated (NotEligible) and failed the run with
-// "native current evaluated allowance mismatch". The documented contract
+// the evaluation served only Independent, BindOpening and BindOpenings owners.
+// A cohort close whose roster held a live lot therefore passed validation,
+// took its point, came back from the evaluation unevaluated (NotEligible) and
+// failed the run with "native current evaluated allowance mismatch". The
+// validation alone answers now. The documented contract
 // (native-engine.md "Selected exposure and current execution") never listed
 // BindCohort; the validation now refuses it as UnsupportedRequest, before a
 // point is taken, whatever its roster holds.

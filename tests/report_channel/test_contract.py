@@ -993,6 +993,7 @@ class Contract(unittest.TestCase):
         dispatch = (
             '        if (any(token.partition("=")[0] in channel_flags for token in channel_tokens)\n'
             '                or channel_environment.intersection(os.environ)):\n'
+            '            _say_work_files(channel_tokens)\n'
             '            import pineforge_report_supervise\n'
             '            return pineforge_report_supervise.main(\n'
             '                pineforge_report_supervise.direct_arguments(tokens))\n'
@@ -1861,6 +1862,61 @@ class Contract(unittest.TestCase):
                     self.assertEqual(sink["accepted_sha256"], hashlib.sha256(native).hexdigest(),
                                      msg=msg)
                     self.assertTrue(record["sink_verification"]["complete"], msg=msg)
+
+    def test_a_container_share_holds_the_sink_and_the_report_together(self):
+        """U names how much of its container K and C may take here. Exactly that much goes out, and
+        one byte more ends the run with a sentence that names both sizes."""
+        container, closes = 512 << 20, [6, 10, 8]
+        native = sink_wire(closes)
+
+        def in_mib(size):
+            return f"{size >> 20} MiB ({size} bytes)"
+
+        with validator_observer() as observer:
+            for profile, sink in (("unjailed", False), ("jailed", True), ("unjailed", True)):
+                request = {"closes": closes, "inherited_sink": sink}
+                expected, rows = reference(request).stdout, native if sink else b""
+                total = len(rows) + len(expected)
+                cases = [(total, None, None), (total - 1, "json", "publication")]
+                if sink:
+                    cases.append((len(native) - 1, "sink", "execution"))
+                for share, artifact, stage in cases:
+                    with self.subTest(profile=profile, sink=sink, share=share):
+                        capture = launch(
+                            {**request, "share": f"{share} {container}"}, sink=sink, observer=observer,
+                            environment={"PINEFORGE_RUN_JSON_PROFILE": profile},
+                            planned_sink_bytes=len(native) if profile == "jailed" else None)
+                        msg = capture.failure_context()
+                        if artifact is None:
+                            record = self.assert_fixture_delivery(capture, msg=msg)
+                            self.assertEqual((capture.sink, capture.report), (rows, expected), msg=msg)
+                            self.assertEqual(record["report_charged_bytes"], share, msg=msg)
+                            continue
+                        record = self.refusal(capture, "run_resource_quota_exceeded", {
+                            "resource": "scratch_bytes", "stage": stage, "artifact": artifact,
+                            "limit": share, "used": share, "requested": 1, "peak": share},
+                            exit_class="resource_refusal", status=1, msg=msg)
+                        # expectation corrected: the sentence ended with "a larger container" -> it
+                        # says who names its size. docs/pages/memory-management.md: "it asks for the
+                        # plan".
+                        told = (f"the report channel's copy of the report needs more than {in_mib(share)}, "
+                                f"its share of a container of {in_mib(container)}: "
+                                "give the run a larger container; run the same command with "
+                                "--memory-plan: it names the size that holds this run")
+                        # A run that is still there when its end is asked for gets the stop grace,
+                        # and the record names it behind the reason.
+                        self.assertEqual([text for text in record["diagnostics"]
+                                          if "TERM-to-KILL cleanup" not in text], [told], msg=msg)
+                        self.assertEqual(json.loads(capture.report)["error"], told, msg=msg)
+                        self.assertEqual(capture.sink, b"", msg=msg)
+                        self.assertEqual(record["report_charged_bytes"], share + len(capture.report),
+                                         msg=msg)
+            # The last request again: a ceiling of the caller below that share is named as before.
+            capture = launch({**request, "share": f"{total + 1} {container}"}, sink=True,
+                             observer=observer, options=("--report-max-bytes", str(total - 1)))
+            self.refusal(capture, "report_budget_exceeded", {
+                "channel": "aggregate", "cap_bytes": total - 1, "used_bytes": total - 1,
+                "requested_bytes": 1}, exit_class="resource_refusal", status=1)
 
     def test_t17_native_fragments_and_explicit_empty_sink(self):
         with validator_observer() as observer:

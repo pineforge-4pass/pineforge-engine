@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <limits>
+#include <variant>
 
 namespace {
 using namespace pineforge;
@@ -18,16 +19,15 @@ template<class Base>
 struct LongBook : Base {
     int bars = 0, calls = 0;
     NativePhysicalPosition before;
-    native_order::MarginCallEvent call;
+    native_order::MarginCallEvent call; // the first
 
     bool first_bar() {
         if (++bars == 2) before = this->physical_position();
         return bars == 1;
     }
 
-    void on_margin_call(const native_order::MarginCallEvent& event) override {
-        ++calls;
-        call = event;
+    void on_native_margin_call(const native_order::MarginCallEvent& event) override {
+        if (!calls++) call = event;
     }
 };
 
@@ -51,8 +51,10 @@ struct Pine final : LongBook<source::PineStrategyHost> {
 };
 
 struct Native final : LongBook<NativeStrategyHost> {
+    double units = 1;
+
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
-        if (first_bar()) submit({native_order::Transact{1}, "long", ""});
+        if (first_bar()) submit({native_order::Transact{units}, "long", ""});
     }
 };
 
@@ -76,11 +78,53 @@ bool check(Host& host, const char* name, const Row& row) {
     }
     if (!row.calls) return true;
     const auto& call = host.call;
+    // expectation corrected: -2 -> 0 required, because the notice tells what is left behind
+    // the sale (native_order.hpp, MarginCallEvent) and nothing is.
     if (call.bar_time_ms == bars[2].timestamp && call.units == 1 && call.fill_price == row.low
-        && call.equity == -3 && call.required == -2) return true;
+        && call.equity == -3 && call.required == 0) return true;
     std::cerr << name << ' ' << row.name << " FAIL: bar " << call.bar_time_ms << "/180000, units "
               << call.units << "/1 at " << call.fill_price << '/' << row.low << ", equity "
-              << call.equity << "/-3, required " << call.required << "/-2\n";
+              << call.equity << "/-3, required " << call.required << "/0\n";
+    return false;
+}
+
+// Every call has its row among the events, and a look without a call leaves none.
+bool check_events(const Native& host, const Row& row) {
+    int calls = 0;
+    for (const auto& event : host.native_events(0))
+        calls += event.command && std::holds_alternative<native_order::MarginCallEvent>(*event.command);
+    if (calls == row.calls) return true;
+    std::cerr << "native " << row.name << " FAIL: calls among the events " << calls << '/'
+              << row.calls << '\n';
+    return false;
+}
+
+// The price ends a bar at 0 and goes on below it. At 0 no call is found and none is numbered. The
+// look at -4 counts anew: equity 990 + 100 * (-4 - 10) = -410, required 100 * -4 * 0.9 = -360. The
+// missing 50 are 13.9 times the 3.6 that one unit counts for. Four times that is cut to 55.
+// expectation corrected: required -360 -> 45 * -4 * 0.9 = -162, because the notice tells what
+// is left behind the sale (native_order.hpp, MarginCallEvent).
+bool goes_on_below_zero(NativeRunSpec spec) {
+    spec.initial_capital = 990;
+    spec.margin = NativeMarginModel{0.9, 0.9, 0.9, 0.9, 4};
+    const Bar bars[] = {{10, 10, 10, 10, 1, 60000}, {10, 10, 10, 10, 1, 120000},
+                        {10, 11, 0, 0, 1, 180000}, {-4, -4, -4, -4, 1, 240000}};
+    Native host;
+    host.units = 100;
+    if (host.configure_native(spec).status != NativeSetupStatus::Applied) {
+        std::cerr << "native below zero NOT COMPARED: setup failed\n";
+        return false;
+    }
+    host.run(bars, 4);
+    const auto& call = host.call;
+    if (host.last_run_status() == 0 && host.before.signed_units == 100 && call.id == "Margin call 0"
+        && call.bar_time_ms == bars[3].timestamp && call.units == 55 && call.fill_price == -4
+        && call.equity == -410 && call.required == -162) return true;
+    std::cerr << "native below zero FAIL: status " << host.last_run_status() << "/0, held "
+              << host.before.signed_units << "/100, first call '" << call.id
+              << "'/'Margin call 0' on bar " << call.bar_time_ms << "/240000, units " << call.units
+              << "/55 at " << call.fill_price << "/-4, equity " << call.equity << "/-410, required "
+              << call.required << "/-162: " << host.last_error() << '\n';
     return false;
 }
 } // namespace
@@ -107,6 +151,7 @@ int main() {
     spec.account_fx = spec.point_value = spec.price_tick = 1;
     spec.quantity_grid = 1;
     spec.margin = NativeMarginModel{0.5, 0.5, 0.5, 0.5, 4};
+    spec.event_retention = NativeEventRetention::Full;
 
     bool ok = true;
     for (const auto& row : rows) {
@@ -121,6 +166,8 @@ int main() {
             return 1;
         }
         ok &= check(native, "native", row);
+        ok &= check_events(native, row);
     }
+    ok &= goes_on_below_zero(spec);
     return ok ? 0 : 1;
 }

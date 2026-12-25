@@ -2,7 +2,9 @@
 #include "batch.hpp"
 #include "currency_rates.hpp"
 #include "json.hpp"
+#include <pineforge/native_calendar.hpp>
 #include <pineforge/session_time.hpp>
+#include <pineforge/source/pine_ticker_id.hpp>
 #include <cerrno>
 #include <filesystem>
 #include <sstream>
@@ -257,6 +259,62 @@ static bool names_columns(const Value& extras, const Value& feeds) {
     return true;
 }
 
+// Whether hours last all day, by their first window.
+static bool lasts_all_day(const string& hours) {
+    return hours.compare(0, 4, "24x7") == 0 || hours.compare(0, 9, "0000-2400") == 0
+        || (hours.size() > 8 && hours.compare(0, 4, hours, 5, 4) == 0);
+}
+
+// How many of these days aren't stamped when the hours of their symbol open. The hours end the others in the engine
+// (closes_by_hours).
+static int days_beside_hours(const Bars& days, const string& hours, const string& zone) {
+    const auto calendar = zone.empty() ? std::nullopt : native_calendar::parse_session(hours, zone);
+    if (!calendar) return days.count;
+    const auto one_day = *native_calendar::parse_timeframe("1D");
+    int beside = 0;
+    for (int i = 0; i < days.count; ++i) {
+        const auto stamp = days.data()[i].timestamp;
+        const auto day = native_calendar::interval_containing(*calendar, one_day, stamp);
+        beside += !day || day->eligible_open_ms != stamp;
+    }
+    return beside;
+}
+
+// How many weekends or other days off lie between these days.
+static int days_off(const Bars& days) {
+    int off = 0;
+    for (int i = 1; i < days.count; ++i) off += days.data()[i].timestamp - days.ends()[i - 1] >= 86'400'000;
+    return off;
+}
+
+// Names on standard error each file of another symbol's days, weeks or months that gives no closes of its own, although
+// this market closes earlier (_tell_long_bars in docker/run_json.py).
+static void tell_long_bars(const Instrument& one) {
+    const auto& facts = one.facts;
+    // The regular hours end a day that has early and late trading as well.
+    const bool regular = facts.get("session_kind").value == "extended" && !facts.get("regular_hours").value.empty();
+    const string& hours = facts.get(regular ? "regular_hours" : "session").value;
+    if (lasts_all_day(hours)) return;
+    for (const auto& feed : one.feeds) {
+        const auto unit = feed.frame.back();
+        const auto count = feed.bars.count;
+        if (!count || (unit != 'D' && (hours.empty() || (unit != 'W' && unit != 'M')))
+            || !lasts_as_its_frame(feed.bars, feed.frame)) continue;
+        // Without hours the days tell whether this market closes at all.
+        const int late = hours.empty() ? days_off(feed.bars) : feed.frame != "1D" ? count
+            : days_beside_hours(feed.bars, hours, facts.get("timezone").value);
+        if (int64_t{10} * late < count) continue;
+        const int held = std::stoi(feed.frame);
+        const string name = held > 1 ? "bar" : unit == 'D' ? "day" : unit == 'W' ? "week" : "month";
+        const string length = unit == 'D' ? std::to_string(held * 24) + " hours"
+            : unit == 'W' ? std::to_string(held * 7) + " days"
+            : held > 1 ? std::to_string(held) + " whole months" : "a whole month";
+        std::fprintf(stderr, "pineforge-run: %s %s: the file gives no earlier close, so each %s counts as %s long and "
+            "can show a %s late. Put the time at which each bar closes into a column time_close, in Unix "
+            "milliseconds.\n", one.key.c_str(), feed.frame.c_str(), name.c_str(), length.c_str(), name.c_str());
+    }
+}
+
 void load_feeds(const Options& o, Inputs& in) {
     if (in.info.null()) load_info(o, in);
     const auto& symbols = in.index.get("symbols");
@@ -311,7 +369,8 @@ void load_feeds(const Options& o, Inputs& in) {
         } catch (const FeedInputError& error) {
             throw feed_error(key + ": " + error.what(), error.reason);
         }
-        records[key] = object({{"facts",instrument.facts},{"feeds",rows}});
+        tell_long_bars(instrument);
+        records[key] =object({{"facts",instrument.facts},{"feeds",rows}});
     }
     in.feed_record = object({{"canonicalization","pf-symbol-feed-barc-close-le-v1"},{"symbols",records}});
 }
@@ -562,6 +621,14 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
             applied[key] = v;
         } else put(key,v);
     });
+    // A record without a ticker names it in its ID.
+    if (applied.has(canonical_key) && applied.get("ticker").kind != Value::Kind::String) {
+        const auto ticker = pineforge::source::ticker_id_ticker(applied.at(canonical_key).value);
+        if (!ticker.empty()) {
+            queue_string("ticker",ticker);
+            applied["ticker"] = ticker;
+        }
+    }
     const auto& runner = si.get("_pineforge_runner_syminfo");
     if (runner.kind == Value::Kind::Object) {
         write_all(2,"pineforge: runner syminfo protocol=1\n");

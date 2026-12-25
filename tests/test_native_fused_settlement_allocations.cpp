@@ -1,9 +1,9 @@
 // R5 lane PERF-L2: the fused settlement allocates nothing.
 //
-// A fill of the common case -- an opening from flat, the whole lot closing on
-// the Book or on its opening's scope, a transaction or a ReverseTo through
-// flat -- is inspected, projected, previewed and settled in one pass on the
-// stack (BacktestEngine::NativeSettlementStage::OneLot,
+// A fill of the common case -- an opening from flat, the whole lot closing, a
+// transaction or a ReverseTo through flat -- is inspected, previewed and
+// settled in one pass on the stack
+// (BacktestEngine::NativeSettlementStage::OneLot,
 // src/engine_execution.cpp). Before the lane each of those calls staged the
 // settlement into a NativeSettlementStage whose vectors (the closing lots,
 // their quantities, the quoted costs, the survivors) and whose close rows
@@ -14,22 +14,29 @@
 // each call on a warm engine -- its ledger backing is open, lot and stream
 // vectors hold room, the identifiers fit the string's inline buffer, and the precommit
 // preview writes into a vector with room -- and requires zero for every call,
-// fill shape, fee form and scope. It then reports, without a bound, the
+// fill shape and fee form. The test picks the cuts itself (planted_lots.hpp),
+// outside the counted calls. It then reports, without a bound, the
 // allocations per fill of two whole runs through the matcher (a market book
 // and a bracket book), whose other per-fill work (plans, events, receipts)
 // is not this lane's.
+//
+// A close is also counted with texts wider than that buffer. The ledger packs
+// them from the lot and the fill, so the closed row needs no copy of its own.
 //
 // Fail-before: the row compiles on the lane's base, where every call
 // allocates (the counts are in the lane's report). Source-free, so it also
 // runs in the kernel-only profile.
 #include "global_allocation_replacement.hpp"
 #include "../src/engine_settlement_stage.hpp"
+#include "planted_lots.hpp"
 
+#include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/native_host.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -64,10 +71,22 @@ public:
         current_bar_.timestamp = 60000;
     }
 
+    void widen_texts() {
+        lot_id_.assign(40, 'a');
+        lot_comment_.assign(40, 'b');
+        fill_id_.assign(40, 'c');
+        fill_comment_.assign(40, 'd');
+    }
+    bool newest_row_has_texts() const {
+        const auto row = trades_.back();
+        return row.entry_id == lot_id_ && row.entry_comment == lot_comment_
+            && row.exit_id == fill_id_ && row.exit_comment == fill_comment_;
+    }
+
     void hold(bool is_long, double qty) {
-        PyramidEntry lot{100.0, 1000, qty, "E", 0};
+        PyramidEntry lot{100.0, 1000, qty, lot_id_, 0, lot_comment_};
         lot.entry_incarnation = 7;
-        lot.entry_commission_account = 0.1;
+        lot.entry_commission_paid = 0.1;
         pyramid_entries_.clear();
         pyramid_entries_.push_back(lot);
         position_side_ = is_long ? PositionSide::LONG : PositionSide::SHORT;
@@ -88,55 +107,52 @@ public:
 
     struct Counts {
         std::size_t inspect = 0;
-        std::size_t project = 0;
         std::size_t preview = 0;
         std::size_t settle = 0;
         ex::Status status = ex::Status::NoEffect;
     };
 
-    // One fill through the four entries in the consumer's order, counting
-    // each call's allocations.
-    Counts fill(const std::optional<ex::Action>& action, double reverse_units,
-                const ex::CloseScope& scope) {
+    // One fill through the three entries in the consumer's order, counting
+    // each call's allocations. The settlement takes the stage itself, or the
+    // one its preview kept.
+    Counts fill(const planted::Action& action, bool keep) {
         Counts counts;
-        ex::Fill fill{120.0, "X", "c", 100};
+        ex::Fill fill{120.0, fill_id_, fill_comment_, 100};
         ex::PhysicalExecutionContext context;
         context.effective_time_ms = 120000;
         context.interval_index = 3;
-        const ex::ReverseTo reversal{reverse_units};
+        const double fx = planted::Engine::rate(*this, {});
 
+        const auto quoted = planted::Engine::cuts(*this, action, fill, fx);
         std::size_t before = global_allocation::allocations;
-        const auto inspection = action ? inspect_native_settlement_scoped(*action, fill, scope)
-                                       : inspect_native_reversal_v1(reversal, fill);
+        const auto inspection = quoted.inspect(*this, fill);
         counts.inspect = global_allocation::allocations - before;
-
-        before = global_allocation::allocations;
-        const auto projection = action ? project_native_settlement_scoped_v1(*action, fill, scope)
-                                       : project_native_reversal_v1(reversal, fill);
-        counts.project = global_allocation::allocations - before;
-        CHECK(projection.status == ex::Status::Applied);
+        CHECK(inspection.status == ex::Status::Applied);
 
         fill.commission_account = inspection.current_ticket;
-        // A one-lot reversal carries its preview into the native commit.
-        std::optional<NativeSettlementStage::OneLot> kept;
+        auto stage = planted::Engine::cuts(*this, action, fill, fx);
+        detail::Room<NativeSettlementStage::OneLot> kept;
         before = global_allocation::allocations;
-        const auto readiness = action
-            ? preview_native_settlement_commit(*action, fill, context, scope, nullptr, account_,
-                                               row_pnl_)
-            : NativeSettlementStage::OneLot::preview_keeping(
-                  *this, reversal, fill, context, account_, row_pnl_, &kept);
+        const auto readiness = stage.preview(*this, fill, context, account_, row_pnl_,
+                                             keep ? &kept : nullptr);
         counts.preview = global_allocation::allocations - before;
         CHECK(readiness == ex::Status::Applied);
+        CHECK(static_cast<bool>(kept) == keep);
+        if (static_cast<bool>(kept) != keep) return counts;
 
+        planted::Engine::Rows booked;
+        planted::Engine::book(*this, stage, fill, booked);
+        if (keep) kept->booked_cuts = stage.booked_cuts;
         before = global_allocation::allocations;
-        const auto result = action ? settle_native_execution_scoped_at(*action, fill, context, scope)
-                                   : kept.value().settle_kept(*this, fill, context, fill.id).value();
+        const auto result = keep ? kept->settle_kept(*this, fill, context)
+                                 : commit_native_settlement_stage(stage, fill, context);
         counts.settle = global_allocation::allocations - before;
         counts.status = result.status;
         return counts;
     }
 
 private:
+    std::string lot_id_ = "E", lot_comment_, fill_id_ = "X", fill_comment_ = "c";
     ex::AccountEffectProjection account_;
     std::vector<double> row_pnl_ = std::vector<double>(4);
 };
@@ -146,19 +162,17 @@ void direct_calls() {
         const char* name;
         bool held;
         bool is_long;
-        std::optional<ex::Action> action;
-        double reverse_units;
-        bool opening_scope;
+        planted::Action action;
+        bool keep;  // the settlement takes the stage its preview kept
     };
     const Shape shapes[] = {
-        {"open long from flat", false, true, ex::Action{order_action::Transact{2.0}}, 0.0, false},
-        {"open short from flat", false, true, ex::Action{order_action::Transact{-2.0}}, 0.0, false},
-        {"flatten the lot", true, true, ex::Action{ex::Flatten{}}, 0.0, false},
-        {"reduce the whole lot", true, false, ex::Action{order_action::Reduce{2.0}}, 0.0, false},
-        {"reduce on the opening's scope", true, true, ex::Action{order_action::Reduce{2.0}}, 0.0, true},
-        {"transact to flat", true, true, ex::Action{order_action::Transact{-2.0}}, 0.0, false},
-        {"transact through flat", true, false, ex::Action{order_action::Transact{3.0}}, 0.0, false},
-        {"reverse to a target", true, true, std::nullopt, -1.5, false},
+        {"open long from flat", false, true, order_action::Transact{2.0}, false},
+        {"open short from flat", false, true, order_action::Transact{-2.0}, false},
+        {"flatten the lot", true, true, ex::Flatten{}, false},
+        {"reduce the whole lot", true, false, order_action::Reduce{2.0}, false},
+        {"transact to flat", true, true, order_action::Transact{-2.0}, false},
+        {"transact through flat", true, false, order_action::Transact{3.0}, false},
+        {"reverse to a target", true, true, ex::ReverseTo{-1.5}, true},
     };
     const CommissionType fees[] = {CommissionType::PERCENT, CommissionType::CASH_PER_ORDER,
                                    CommissionType::CASH_PER_CONTRACT};
@@ -170,36 +184,54 @@ void direct_calls() {
             // reserve() does not open the paged ledger's index/payload files.
             // Complete a real close before the census of warmed calls.
             engine.hold(true, 2.0);
-            const auto warm = engine.fill(ex::Action{ex::Flatten{}}, 0.0,
-                                          ex::CloseScope{ex::Book{}});
+            const auto warm = engine.fill(ex::Flatten{}, false);
             CHECK(warm.status == ex::Status::Applied);
             CHECK(engine.trade_count() == 1);
             for (const auto& shape : shapes) {
                 if (shape.held) engine.hold(shape.is_long, 2.0);
                 else engine.flat();
-                const ex::CloseScope scope = shape.opening_scope
-                    ? ex::CloseScope{ex::OpeningExposure{7, 4}} : ex::CloseScope{ex::Book{}};
-                const auto counts = engine.fill(shape.action, shape.reverse_units, scope);
+                const auto counts = engine.fill(shape.action, shape.keep);
                 CHECK(counts.status == ex::Status::Applied);
-                const std::size_t sum = counts.inspect + counts.project + counts.preview
-                    + counts.settle;
+                const std::size_t sum = counts.inspect + counts.preview + counts.settle;
                 if (sum != 0) {
-                    std::printf("  %s (fee %d, stream %d): inspect %zu, project %zu, preview %zu, "
+                    std::printf("  %s (fee %d, stream %d): inspect %zu, preview %zu, "
                                 "settle %zu allocations\n", shape.name, static_cast<int>(fee),
-                                stream ? 1 : 0, counts.inspect, counts.project, counts.preview,
-                                counts.settle);
+                                stream ? 1 : 0, counts.inspect, counts.preview, counts.settle);
                 }
                 CHECK(counts.inspect == 0);
-                CHECK(counts.project == 0);
                 CHECK(counts.preview == 0);
                 CHECK(counts.settle == 0);
-                calls += 4;
+                calls += 3;
                 total += sum;
             }
         }
     }
     std::printf("direct calls: %d settlement calls on warm engines, %zu allocations\n", calls,
                 total);
+}
+
+void closes_with_wide_texts() {
+    // In a run the row waits in the ledger's window. Alone it goes to its files.
+    for (const bool in_run : {false, true}) {
+        const detail::ScratchRun::Scope scope(
+            in_run ? std::make_shared<detail::ScratchRun>(1 << 20) : nullptr);
+        Warm engine(CommissionType::PERCENT, 0.1, false);
+        engine.widen_texts();
+        for (int close = 0; close < 3; ++close) {
+            engine.hold(true, 2.0);
+            const auto counts = engine.fill(ex::Flatten{}, close == 2);
+            CHECK(counts.status == ex::Status::Applied);
+            if (close == 0) continue; // The first row opens the ledger's files.
+            const std::size_t sum = counts.inspect + counts.preview + counts.settle;
+            if (sum != 0) {
+                std::printf("  wide texts (in a run %d): inspect %zu, preview %zu, "
+                            "settle %zu allocations\n", in_run ? 1 : 0, counts.inspect,
+                            counts.preview, counts.settle);
+            }
+            CHECK(sum == 0);
+        }
+        CHECK(engine.newest_row_has_texts());
+    }
 }
 
 // PERF0-K's common-case books, run through the matcher: a market entry and a
@@ -307,6 +339,7 @@ void matcher_runs() {
 
 int main() {
     direct_calls();
+    closes_with_wide_texts();
     matcher_runs();
     std::printf("%d checks\n", checks);
     if (failures != 0) {

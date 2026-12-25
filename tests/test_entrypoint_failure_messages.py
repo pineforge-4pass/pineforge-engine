@@ -54,6 +54,7 @@ class CompileError(Exception):
 '''
 GXX = '''#!/usr/bin/env bash
 printf '%s' "${STUB_GXX_SAYS}" >&2
+[[ -z "${STUB_GXX_KILLED:-}" ]] || kill -9 $$
 exit 1
 '''
 
@@ -92,7 +93,16 @@ OUR_FAULT = (
     " scope\n"
     "[pineforge] Please report it at https://github.com/pineforge-4pass/pineforge-codegen-oss/issues\n"
     "[pineforge] and send your script and these versions: engine 8.8.8, codegen 9.9.9.\n")
+NO_SPACE = ("/usr/bin/ld: final link failed: No space left on device\n"
+            "collect2: error: ld returned 1 exit status\n")
 GUARD = {"PINEFORGE_COMPILE_WALL_MS": "9007199254740990"}  # a wall that is never reached
+# What g++ says when the system has killed the part of it that compiles.
+KILLED = ("g++: fatal error: Killed signal terminated program cc1plus\n"
+          "compilation terminated.\n")
+NO_MEMORY = (
+    "[pineforge] The compiler was stopped because the container has no memory left. Compiling needs"
+    " about 384 MiB, for a long script more: give the container more, or compile once with"
+    " PINEFORGE_BUILD_ONLY=1 in a larger one and run the result here.\n")
 
 
 class Box:
@@ -170,3 +180,41 @@ def test_only_a_failed_compile_of_converter_code_is_called_our_fault(tmp_path, s
     assert result.stderr.endswith(
         f"[pineforge] compiling strategy.cpp ...\n{says}[pineforge] compile failed\n{below}"), (
         result.stderr)
+
+
+@pytest.mark.parametrize("guard", [
+    pytest.param({}, id="plain"),
+    pytest.param(GUARD, id="guarded", marks=pytest.mark.skipif(
+        sys.platform != "linux", reason="the compile guards are Linux only")),
+])
+@pytest.mark.parametrize("source,below", [("strategy.pine", NO_MEMORY), ("strategy.cpp", "")],
+                         ids=["converter-code", "mounted-code"])
+@pytest.mark.parametrize("killed", ["a-part-that-g++-names", "g++-itself"])
+def test_a_compiler_killed_for_memory_is_not_called_our_fault(tmp_path, killed, source, below, guard):
+    box = Box(tmp_path)
+    (box.indir / source).write_text("//@version=6\nstrategy('x')\n")
+    itself = killed == "g++-itself"
+    result = box.run({"STUB_GXX_SAYS": "" if itself else KILLED,
+                      **({"STUB_GXX_KILLED": "1"} if itself else {}), **guard})
+    assert result.returncode == 3, result.stderr
+    assert result.stdout == ""
+    assert result.stderr.endswith(f"[pineforge] compile failed\n{below}"), result.stderr
+    assert "fault of ours" not in result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="/dev/shm and the compile guards are Linux only")
+@pytest.mark.parametrize("guard", [{}, GUARD], ids=["plain", "guarded"])
+@pytest.mark.parametrize("in_memory", [True, False], ids=["files-in-memory", "files-on-a-disk"])
+def test_a_folder_without_space_is_named_and_not_called_our_fault(tmp_path, in_memory, guard):
+    box = Box(tmp_path)
+    (box.indir / "strategy.pine").write_text("//@version=6\nstrategy('x')\n")
+    place = {"PINEFORGE_WORK_FILES": "memory"} if in_memory else {}
+    result = box.run({"STUB_GXX_SAYS": NO_SPACE, **place, **guard})
+    folder, helps = ("/dev/shm", "start the container with --shm-size=256m") if in_memory else (
+        box.root / "tmp", "free some space there, or name another folder in TMPDIR")
+    assert result.returncode == 3, result.stderr
+    assert result.stdout == ""
+    assert result.stderr.endswith(
+        f"[pineforge] compiling strategy.cpp ...\n{NO_SPACE}[pineforge] compile failed\n"
+        "[pineforge] The compiler found no space for a file. Its own files lie in "
+        f"{folder}: {helps}.\n"), result.stderr

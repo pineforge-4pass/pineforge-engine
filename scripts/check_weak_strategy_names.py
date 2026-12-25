@@ -11,7 +11,8 @@ leaves the reference out on macOS.
 Reads the C++ files under the named directories (``include`` and ``src``),
 without comments and strings. Exits 1 with ``file:line`` diagnostics for
 
-* a weak declaration that is not made with ``PF_WEAK_STRATEGY_EXPORT``;
+* a weak declaration that is not made with ``PF_WEAK_STRATEGY_EXPORT``. A weak
+  function with its body in the same place is no such reference: it is there;
 * a function declared with ``PF_WEAK_STRATEGY_EXPORT`` that is used outside
   ``PF_LINKED(...)``, a ``decltype`` or a declaration;
 
@@ -35,6 +36,8 @@ _BLANK = re.compile(r'R"([^()\\\s"]{0,16})\(.*?\)\1"|"(?:\\.|[^"\\\n])*"|\'(?:\\
 _DIRECTIVE = re.compile(r'^[ \t]*#(?:[^\n]*\\\n)*[^\n]*', re.M)
 _WEAK = re.compile(r'__attribute__\s*\(\((?:[^()]|\([^()]*\))*\bweak(?:_import)?\b'
                    r'|\bgnu::weak\b|^[ \t]*#[ \t]*pragma[ \t]+weak\b', re.M)
+# A body behind the attribute, in front of any semicolon or default value.
+_BODY = re.compile(r'\S[^;={}]*\{')
 _FUNCTION = re.compile(r'([A-Za-z_]\w*)\s*\(')
 _ALLOWED = re.compile(r'(?:\bPF_LINKED\s*\(|\bdecltype\s*\(\s*&)\s*(?:(?:\w+\s*)?::\s*)*$')
 # What stands in front of a declared name: words and at last a type. A statement
@@ -95,7 +98,8 @@ def findings(root: Path, directories: Sequence[str] = DIRECTORIES) -> list[str]:
     for path, code in files.items():
         if not re.search(rf'^[ \t]*#[ \t]*define[ \t]+{MACRO}\b', code, re.M):
             for match in _WEAK.finditer(code):
-                report(path, match.start(), f'a weak declaration without {MACRO}')
+                if not _BODY.match(plain[path], match.start()):
+                    report(path, match.start(), f'a weak declaration without {MACRO}')
         for match in uses.finditer(plain[path]):
             before = plain[path][max(0, match.start() - 200):match.start()]
             if not _ALLOWED.search(before) and not is_declaration(plain[path], match.start()):

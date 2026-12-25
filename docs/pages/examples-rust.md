@@ -11,11 +11,15 @@ the report.
 ```
 $ cargo run --release -- path/to/strategy.so path/to/ohlcv.csv
 loaded 672 bars
-50 trades, net pnl: +569.97
-  L pnl=<pnl>  qty=1.0
-  S pnl=<pnl>  qty=1.0
+46 trades, net pnl: +1345.30
+  L pnl= +237.01  qty=1.0
+  S pnl= -301.21  qty=1.0
   ...
 ```
+
+This is the tutorial's strategy on the tutorial's prices. The program adds up the `pnl` of
+every trade, also of the last one, which is still open when the data end. The other examples
+print the report's `net_profit`. It counts closed trades alone: +584.48.
 
 ## Cargo.toml
 
@@ -30,6 +34,8 @@ libloading = "0.8"   # safe wrapper around dlopen / dlsym
 ```
 
 ## src/main.rs
+
+<!-- expectation corrected: 7 -> 10 (the version below), because the order machine, native margin notice and pending order mirror require a rebuild. -->
 
 ```rust
 use libloading::{Library, Symbol};
@@ -179,8 +185,6 @@ const PF_MAGNIFIER_ENDPOINTS: c_int = 3;
 // PfReport is CALLER-allocated: before any run, resolve `pf_abi_version`
 // via libloading and assert it returns 10 (PF_ABI_VERSION). Rebuild the
 // module for 2.0.0; PfTrade includes the trailing entry_commission field.
-// expectation corrected: 7 -> 10, because the order machine, native margin
-// notice and pending order mirror require a rebuild.
 
 // ── Safe wrapper ──────────────────────────────────────────────────────
 

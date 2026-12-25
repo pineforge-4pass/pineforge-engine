@@ -22,19 +22,16 @@ constexpr std::int64_t origin = 1'704'067'200'000;
 struct Work {
     std::uint64_t syntheses;
     std::uint64_t sets;
-    std::uint64_t appends;
 };
 
 Work counts() {
     return {internal::lower_tf_syntheses_for_test,
-            source::detail::static_delivery_sets_for_test,
-            source::detail::static_caller_appends_for_test};
+            source::detail::static_delivery_sets_for_test};
 }
 
-// Match the logical fields folded by hash_host_extension. The second key
-// coordinate is the expanded slot, not the first slot of the physical run.
+// Match the logical fields folded by hash_host_extension.
 using Row = std::tuple<std::uint8_t, std::int64_t, std::int64_t, std::int64_t,
-                       std::uint64_t, std::string, std::uint64_t>;
+                       std::uint64_t, std::uint64_t>;
 struct Chart {
     std::int64_t timestamp;
     std::uint64_t next_id;
@@ -91,12 +88,10 @@ struct Probe final : source::PineStrategyHost {
         }
         const Work now = counts();
         snapshots.push_back({bar.timestamp, request_next_caller_, {}, closes,
-                             {now.syntheses - prior.syntheses, now.sets - prior.sets,
-                              now.appends - prior.appends}});
+                             {now.syntheses - prior.syntheses, now.sets - prior.sets}});
         auto& rows = snapshots.back().catalog;
-        request_caller_ids_.for_each([&](const auto& key, std::int64_t slot, std::uint64_t caller) {
-            rows.emplace_back(key.kind, key.first, slot, key.third, key.occurrence, key.text, caller);
-        });
+        for (const auto& [key, caller] : request_caller_ids_.rows())
+            rows.emplace_back(key.kind, key.first, key.second, key.third, key.occurrence, caller);
         prior = now;
         ++charts;
     }
@@ -133,11 +128,11 @@ Run measure(const char* tf, int slots, int charts, bool force_setter, bool clear
         std::exit(EXIT_FAILURE);
     }
     const Work end = counts();
-    const Work w{end.syntheses - start.syntheses, end.sets - start.sets, end.appends - start.appends};
-    std::printf("%s%s, %d chart bars, %d slots/bar: syntheses %llu, static sets %llu, append attempts %llu\n",
+    const Work w{end.syntheses - start.syntheses, end.sets - start.sets};
+    std::printf("%s%s, %d chart bars, %d slots/bar: syntheses %llu, static sets %llu\n",
                 force_setter ? "original setter" : "ordinary", clear_catalog ? " (clear in callback)" : "",
                 charts, slots, static_cast<unsigned long long>(w.syntheses),
-                static_cast<unsigned long long>(w.sets), static_cast<unsigned long long>(w.appends));
+                static_cast<unsigned long long>(w.sets));
     return {w, std::move(probe.snapshots)};
 }
 
@@ -148,13 +143,11 @@ Work compare(const char* tf, int slots, int charts, bool& ok, bool clear_catalog
         const auto& a = slow.charts[i];
         const auto& b = fast.charts[i];
         const auto n = static_cast<std::uint64_t>(slots);
-        if (a.timestamp != b.timestamp || a.work.sets != n || a.work.appends != n ||
-            a.catalog.empty() || b.catalog.empty()) {
+        if (a.timestamp != b.timestamp || a.work.sets != n || a.catalog.empty() || b.catalog.empty()) {
             std::fprintf(stderr, "NOT COMPARED: chart %d TF %s timestamp %lld/%lld, reference setter %llu/%d, "
-                         "reference append %llu/%d, reference/candidate catalog sizes %zu/%zu (both required)\n",
+                         "reference/candidate catalog sizes %zu/%zu (both required)\n",
                          i, tf, static_cast<long long>(a.timestamp), static_cast<long long>(b.timestamp),
-                         static_cast<unsigned long long>(a.work.sets), slots,
-                         static_cast<unsigned long long>(a.work.appends), slots, a.catalog.size(), b.catalog.size());
+                         static_cast<unsigned long long>(a.work.sets), slots, a.catalog.size(), b.catalog.size());
             std::exit(EXIT_FAILURE);
         }
         if (a.next_id != b.next_id || a.catalog != b.catalog) {
@@ -169,17 +162,16 @@ Work compare(const char* tf, int slots, int charts, bool& ok, bool clear_catalog
             ok = false;
         }
         // Structural controls, independent of any v1.12.0 measurement. The
-        // ordinary run must actually bypass setter/append calls on this bar.
+        // ordinary run must actually bypass setter calls on this bar.
         // expectation corrected: 1 synthesis -> none, because the finer bars
         // are handed in and the engine makes none up.
-        if (a.work.syntheses != 0 || b.work.syntheses != 0 ||
-            b.work.sets >= a.work.sets || b.work.appends >= a.work.appends) {
+        // The count of attempts to extend a run of slots is gone with those runs.
+        if (a.work.syntheses != 0 || b.work.syntheses != 0 || b.work.sets >= a.work.sets) {
             std::fprintf(stderr, "FAIL: chart %d TF %s reference/ordinary syntheses %llu/%llu (none), "
-                         "setter %llu/%llu and append %llu/%llu (ordinary must do less)\n",
+                         "setter %llu/%llu (ordinary must do less)\n",
                          i, tf, static_cast<unsigned long long>(a.work.syntheses),
                          static_cast<unsigned long long>(b.work.syntheses),
-                         static_cast<unsigned long long>(a.work.sets), static_cast<unsigned long long>(b.work.sets),
-                         static_cast<unsigned long long>(a.work.appends), static_cast<unsigned long long>(b.work.appends));
+                         static_cast<unsigned long long>(a.work.sets), static_cast<unsigned long long>(b.work.sets));
             ok = false;
         }
     }
@@ -187,8 +179,7 @@ Work compare(const char* tf, int slots, int charts, bool& ok, bool clear_catalog
 }
 
 bool scaled(const Work& a, const Work& b, unsigned factor) {
-    return b.syntheses == factor * a.syntheses && b.sets == factor * a.sets
-        && b.appends == factor * a.appends;
+    return b.syntheses == factor * a.syntheses && b.sets == factor * a.sets;
 }
 
 } // namespace

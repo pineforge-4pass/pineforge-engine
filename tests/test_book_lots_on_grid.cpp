@@ -112,7 +112,7 @@ public:
 
     std::string working_key() const {
         const auto& orders = source::OrderLinkTest::active(link_).machine.orders();
-        return orders.size() == 1 ? orders.front().terms.key : std::string{};
+        return orders.size() == 1 ? orders.front().terms.key.text() : std::string{};
     }
 
     // Derived from rule 18c, not measured. Let the three actual fills
@@ -238,7 +238,8 @@ bool call() {
 }
 
 // The raw cut is five spacings above a tenth and the next buy is four
-// above. Neither low part supplies another whole unit to the book.
+// above. The buy reads as a whole step. The cut does not, so it goes up to
+// the next whole unit of the book.
 class Mixed final : public NativeStrategyHost {
 public:
     static constexpr double cut = step + 5 * 0x1p-56;
@@ -300,16 +301,23 @@ bool mixed() {
     }
     const auto input = bars(6);
     host.run(input.data(), int(input.size()));
-    // expectation corrected: raw cut and buy -> 0.1 each, because each
-    // contributes 10,000,000 whole units. The sale spends 20,000,000.
-    // expectation corrected: .8000000000000002 -> .8, because 80,000,000
+    // expectation corrected: raw buy -> 0.1, because it contributes
+    // 10,000,000 whole units.
+    // expectation corrected: a cut of 0.1 -> 0.10000001, because "A close that
+    // ends inside a lot goes up to the next whole unit", with a step as without
+    // one (docs/pages/native-engine.md, "What a host gets from a quantity"). It
+    // leaves 9,999,999 units of the first lot, and the sale spends 19,999,999.
+    // expectation corrected: .8 -> .80000001, because 80,000,001
     // of the sale's 100,000,000 units open on the other side.
-    constexpr double sold = 10'000'000 * 1e-8;
-    constexpr double turned = 80'000'000 * 1e-8;
+    // expectation corrected: a count times 1e-8 -> the count divided by 1e8,
+    // because a size "reads as the `double` next to its decimal"
+    // (docs/pages/native-engine.md, "How the account reckons").
+    constexpr double sold = .10000001;
+    constexpr double turned = .80000001;
     return check(host, "mixed", 6, {{"first", 0, .2}, {"cut", sold, 0},
-                                    {"next", 0, sold}, {"across", 2 * sold, -turned},
+                                    {"next", 0, .1}, {"across", .19999999, -turned},
                                     {"flat", turned, 0}},
-                 {sold, sold, sold, turned});
+                 {sold, .09999999, .1, turned});
 }
 
 // L5. Derived, not measured: one eighth of equity buys 125 steps.

@@ -173,6 +173,34 @@ void test_late_day_opens() {
     CHECK(native_late_day_opens(kTz, kSession, midnight, bars.data(),
                                 static_cast<int>(bars.size())).empty());
 
+    // "A daily or weekly bar stamped at midnight carries only a date" (docs/pages/timeframes.md).
+    // On hours that run over midnight, as 17:00 to 16:00 in Chicago, that stamp lies inside the
+    // day. Where the first hours of a Saturday have no bar, nothing else contradicts it: neither
+    // midnight UTC, 18:00 in Chicago, nor midnight there opens the day. A bar of 90 minutes then
+    // counts from 17:00, as on every other day. A stamp at 18:30 still tells a late opening.
+    const std::int64_t saturday = ist_ms(2025, 1, 11, 5, 30);  // midnight UTC
+    for (const std::int64_t date_alone : {saturday, saturday + 24 * kQuarter})
+        CHECK(native_late_day_opens("America/Chicago", "1700-1600:23456", {date_alone}, nullptr, 0).empty());
+    CHECK(native_late_day_opens("America/Chicago", "1700-1600:23456", {saturday + 2 * kQuarter}, nullptr, 0)
+              .size() == 1);
+
+    // "Where most of them have an input bar before such a stamp, a day without one has not opened
+    // late either" (docs/pages/native-engine.md): five days cut at 18:00 beside hours from 17:00
+    // on, and only the third one lacks the bar of 17:00. Where none of them has it, all open then.
+    std::vector<Bar> most, none;
+    std::vector<std::int64_t> cut;
+    for (int day = 19; day < 24; ++day) {
+        cut.push_back(ist_ms(2025, 10, day, 18, 0));
+        Bar bar = bars.front();
+        bar.timestamp = cut.back() - 4 * kQuarter;
+        if (day != 21) most.push_back(bar);
+        bar.timestamp = cut.back();
+        most.push_back(bar);
+        none.push_back(bar);
+    }
+    CHECK(native_late_day_opens(kTz, "1700-1700", cut, most.data(), static_cast<int>(most.size())).empty());
+    CHECK(native_late_day_opens(kTz, "1700-1700", cut, none.data(), static_cast<int>(none.size())) == cut);
+
     // No input to contradict it: the late stamp stands.
     CHECK(native_late_day_opens(kTz, kSession, stamps, nullptr, 0).size() == 1);
 
@@ -262,6 +290,66 @@ void test_hourly_aggregator() {
     TimeframeAggregator four("240", "15", kTz, kSession);
     four.set_native_day_opens({ist_ms(2025, 10, 21, 13, 45)});
     CHECK(four.bucket_open_ms(t1430) == ist_ms(2025, 10, 21, 13, 45));
+
+    scenario = "one question for a bar";
+    // Whoever reads these bars row by row asks once how far a bar goes: on a usual day to its end, or to the end of
+    // the day. The rows up to there have the same answer from period_changes, on the late day too.
+    for (const int width : {60, 75, 240}) {
+        TimeframeAggregator within(std::to_string(width), "1", kTz, kSession);
+        within.set_native_day_opens({ist_ms(2025, 10, 21, 13, 45)});
+        for (const int d : {20, 21, 23}) {
+            const std::int64_t close = ist_ms(2025, 10, d, 15, 30);
+            bool agrees = true, whole = true;
+            for (std::int64_t at = ist_ms(2025, 10, d, 9, 15); at < close; at += kMinute) {
+                const std::int64_t until = within.native_index_until(at);
+                whole = whole && until == std::min(within.bucket_open_ms(at) + width * kMinute, close);
+                for (std::int64_t row = at + kMinute; row < until; row += kMinute)
+                    agrees = agrees && !within.period_changes(at, row);
+            }
+            CHECK(agrees);
+            if (d != 21) CHECK(whole);
+        }
+    }
+    // The end of a morning, a date's own close and a change of the clock end the answer as well. Each minute is
+    // compared with the next one, so the first of another bar is known, and no answer may go beyond it.
+    const auto utc_ms = [](int y, int m, int d, int h) { return ist_ms(y, m, d, h, 0) + 330 * kMinute; };
+    const struct {
+        const char* name;
+        std::string tz, session;
+        SessionCorrections own;              // dates with hours of their own
+        std::int64_t from, to, late, close;  // the minutes, a late open that the feed told, and such a date's close
+    } others[]{
+        {"an early close", kTz, kSession, {{20251023, "0915-1300"}}, ist_ms(2025, 10, 22, 0, 0),
+         ist_ms(2025, 10, 25, 0, 0), ist_ms(2025, 10, 21, 13, 45), ist_ms(2025, 10, 23, 13, 0)},
+        {"a break at noon", "Asia/Shanghai", "0930-1130,1300-1500", {}, utc_ms(2025, 10, 19, 16),
+         utc_ms(2025, 10, 22, 16), utc_ms(2025, 10, 21, 2), 0},
+        {"the clock goes forward", "America/New_York", "1700-1600", {}, utc_ms(2025, 3, 8, 22),
+         utc_ms(2025, 3, 11, 21), utc_ms(2025, 3, 10, 23), 0},
+        {"the clock goes back", "America/New_York", "1700-1600", {}, utc_ms(2025, 11, 1, 21),
+         utc_ms(2025, 11, 4, 22), utc_ms(2025, 11, 3, 23), 0},
+    };
+    for (const auto& other : others) {
+        scenario = other.name;
+        SymInfo symbol;
+        symbol.timezone = other.tz;
+        symbol.session = other.session;
+        symbol.session_corrections = other.own;
+        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+        for (const int width : {60, 75, 90, 240}) {
+            TimeframeAggregator within(std::to_string(width), "1", other.tz, other.session);
+            within.set_native_day_opens({other.late});
+            int too_far = 0, helped = 0;
+            std::int64_t next = other.to;
+            for (std::int64_t at = other.to - kMinute; at >= other.from; at -= kMinute) {
+                if (at + kMinute == other.close || within.period_changes(at, at + kMinute)) next = at + kMinute;
+                const std::int64_t until = std::min(within.native_index_until(at), other.to);
+                too_far += until > next;
+                helped += until > at + kMinute;
+            }
+            CHECK(too_far == 0);
+            CHECK(helped > 0);
+        }
+    }
 
     scenario = "75 aggregator";
     // A width that does not divide the day ("75", 1440 = 19 x 75 + 15): the

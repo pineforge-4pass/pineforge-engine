@@ -4,12 +4,12 @@
 // Read before the access words change below: it brings standard headers in.
 #include <pineforge/order_money.hpp>
 
-// The A-T13 control needs to force the otherwise impossible post-binding
-// NoChange branch without adding a product test hook.  The consumer layout is
-// unchanged; this only gives the test fixture access to its private core.
+// A lot appended by hand must reach the order machine too. The consumer
+// layout is unchanged; this only gives the test fixture access to it.
 #define private public
 #include "../src/native_execution_consumer.hpp"
 #undef private
+#include "native_seeded_fixture.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -42,10 +42,7 @@ struct TermsHost : Host {
     mutable int resolver_calls = 0;
     int validator_calls = 0;
 
-    std::tuple<bool, std::size_t, double> fx_clock_state() const {
-        return {account_currency_fx_broker_epoch_initialized_,
-                account_currency_fx_broker_epoch_, account_currency_fx_broker_rate_};
-    }
+    double begun_fx_rate() const { return account_currency_fx_broker_rate_; }
     std::int64_t engine_timestamp() const { return current_bar_.timestamp; }
     void poison_next_cycle() { next_position_cycle_seq_ = std::numeric_limits<std::int64_t>::max(); }
     void enable_trace_for_sink_test() { trace_enabled_ = true; }
@@ -61,10 +58,9 @@ struct TermsHost : Host {
         pyramid_entries_.push_back(lot);
         position_qty_ += quantity;
         ++position_entry_count_;
-        // This manual append bypasses the settlement import. Give the
-        // order machine the same two physical lots, including the tiny one.
-        as_native_consumer(execution_consumer()).orders_->seed(
-            pyramid_entries_, position_side_, gross_profit_sum_, gross_loss_sum_);
+        // Give the order machine the same two physical lots, including the
+        // tiny one.
+        planted::Engine::tell(*this);
     }
 
     std::uint64_t stream_hash_at_timestamp(std::int64_t timestamp) {
@@ -83,17 +79,6 @@ struct TermsHost : Host {
         if (report.trace_len > 0) timestamp = report.trace[report.trace_len - 1].timestamp;
         BacktestEngine::free_report(&report);
         return timestamp;
-    }
-
-    void inject_post_binding_no_change(const no::RequestHandle& target) {
-        auto& consumer = as_native_consumer(execution_consumer());
-        const auto* found = consumer.requests_.find_live(target);
-        REQUIRE(found);
-        // prepare_terms copies this state into its binding mutation.  The
-        // subsequent prepare_execution therefore takes its normal
-        // NotEligible NoChange branch after the receipt is installed.
-        auto* live = const_cast<no::LiveRequest*>(found);
-        live->trigger_state = no::StopIdle{};
     }
 
     no::ExecutionTerms resolve_execution_terms(

@@ -5,7 +5,6 @@
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <native_execution_consumer.hpp>
-#include <report_replay.hpp>
 
 #include <array>
 #include <cstddef>
@@ -32,7 +31,7 @@ public:
     std::string shape = "fifo";
     std::array<std::uint64_t, 2> parents{};
     std::array<std::size_t, 2> group_first{}, group_end{}, physical_count{};
-    std::size_t groups = 0, sort_first = 0;
+    std::size_t groups = 0;
     int command = 0;
 
     Host() { configure(); }
@@ -62,6 +61,7 @@ public:
         set_syminfo_session("24x7");
         set_syminfo_mintick(shape == "nondyadic" ? 0.1 : 1.0);
         set_syminfo_pointvalue(1.0);
+        set_syminfo_string("currency", "USD");
         set_syminfo_metadata("qty_step", 1.0);
         set_trade_history_streamable(shape == "sealed");
     }
@@ -96,7 +96,7 @@ public:
             return;
         }
         if (shape == "nondyadic") {
-            // Separate market closes: no global-exit replacement or re-cut.
+            // Separate market closes: no exit of several lots.
             if (bar == 0) strategy_entry("decimal", true, absent, absent, 3.0);
             if (bar == 2) strategy_entry("decimal", true, absent, absent, 5.0);
             if (bar == 4) strategy_entry("decimal", true, absent, absent, 13.0);
@@ -105,18 +105,15 @@ public:
             return;
         }
         const int offset = shape == "sealed" ? 24 : 0;
-        // Six earlier and three later distinct-time closes force the recut
-        // group past the newest exit-time block AND its retained predecessor.
+        // Six earlier and three later distinct-time closes force the rows of the
+        // exit past the newest exit-time block AND its retained predecessor.
         if (shape == "sealed" && (bar < 24 || (bar >= 32 && bar < 44))) {
             if (bar % 4 == 0) strategy_entry("warmup", true, absent, absent, 1.0);
             if (bar % 4 == 1) strategy_close("warmup");
         }
-        if (bar == offset)
-            strategy_entry("Z", true, absent, absent, shape == "sort" ? 1.0 : 4.0);
-        if (bar == offset + 1)
-            strategy_entry("A", true, absent, absent, shape == "sort" ? 4.0 : 2.0);
+        if (bar == offset) strategy_entry("Z", true, absent, absent, 4.0);
+        if (bar == offset + 1) strategy_entry("A", true, absent, absent, 2.0);
         if (bar == offset + 2) strategy_exit("global", "", 136.0, absent);
-        if (shape == "sort" && bar == 4) amend_tail();
     }
 
     std::size_t ledger_base() const { return trades_.base(); }
@@ -125,27 +122,6 @@ public:
     }
     Trade row(std::size_t index) const { return trades_[index]; }
     double raw_sum_before_extension() const { return BacktestEngine::net_profit(); }
-
-    void amend_tail() {
-        require(shape == "sort" && groups == 1 && trades_.size() == 3,
-                "sort fixture did not produce the three real FIFO slices");
-        require(row(1).entry_id == "A" && row(2).entry_id == "A"
-                && row(1).qty == 3.0 && row(2).qty == 1.0,
-                "sort fixture lacks distinguishable same-entry tail slices");
-        const Trade first = row(1);
-        trades_.replace(1, row(2));
-        trades_.replace(2, first);
-        adapter_.permute_exit_phases(1, {2, 1});
-        if (auto* replay = report_replay_state()) {
-            const auto marker = replay->trade(1);
-            replay->replace(1, replay->trade(2));
-            replay->replace(2, marker);
-        }
-        sort_first = 1;
-        native_closed_rows_amended(sort_first);
-        require(row(1).qty == 1.0 && row(2).qty == 3.0,
-                "amended FIFO slices did not reach the ledger");
-    }
 
 protected:
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
@@ -172,8 +148,7 @@ inline std::vector<Bar> tape(const std::string& shape) {
     for (int i = 0; i < count; ++i) {
         Bar bar{128.0, 128.0, 128.0, 128.0, 1.0, start + i * minute};
         if ((shape == "sealed" && i == 27)
-            || ((shape == "fifo" || shape == "fifo_no_fees"
-                 || shape == "any" || shape == "sort") && i == 3))
+            || ((shape == "fifo" || shape == "fifo_no_fees" || shape == "any") && i == 3))
             bar.high = 136.0;
         if (shape == "ordinary" && i == 2)
             bar.open = bar.high = bar.low = bar.close = 136.0;
@@ -196,7 +171,7 @@ inline std::vector<Bar> tape(const std::string& shape) {
 
 // Public C streaming calls supply the ticks and calculations. The host's
 // calculations place every command, and the normal pipeline makes every
-// close and every marker.
+// close.
 // This shape alone declares zero margins and uses explicit quantities.
 inline void two_groups(Host& host, const std::vector<Bar>& bars) {
     require(strategy_stream_begin(&host, reinterpret_cast<const pf_bar_t*>(bars.data()),

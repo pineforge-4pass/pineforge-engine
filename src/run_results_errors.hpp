@@ -1,6 +1,7 @@
 #pragma once
 
 #include <pineforge/run_failure.hpp>
+#include <pineforge/strategy_handle.hpp>
 
 #include <stdexcept>
 

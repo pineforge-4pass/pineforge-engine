@@ -144,17 +144,14 @@ public:
     /// Does not close a borrowed fd; its owner closes it after native cleanup.
     void abandon();
 
-    // L6b-3 additions implementing the existing v1 descriptors. INT64_MIN
-    // represents a null output time. Spans are consumed during the call.
-    void write_o(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
-                 const double* values, std::int64_t count);
-    // event.message selects null versus present; message supplies the exact
-    // bytes of a present message, including embedded NULs.
-    void write_v(const pf_output_event_v1_t& event, std::string_view message);
-    void write_k(const double* values, std::int64_t count);
+    // Additions implementing the existing v1 descriptors. INT64_MIN
+    // represents a null output time. Values are read during the call.
     using ValueAt = std::function<double(std::size_t)>;
     void write_o_from(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
                       const ValueAt& values, std::int64_t count);
+    // event.message selects null versus present; message supplies the exact
+    // bytes of a present message, including embedded NULs.
+    void write_v(const pf_output_event_v1_t& event, std::string_view message);
     void write_k_from(const ValueAt& values, std::int64_t count);
     void write_x(const pf_trace_entry_t& entry, std::string_view name);
     void write_h(std::uint64_t hash);

@@ -1,5 +1,4 @@
-// R5 lane PERF-P7: randomized Pine command streams for the lookup-index
-// differential rows.
+// Randomized Pine command streams.
 //
 // One seeded source host issues a stream of Pine commands every bar: market,
 // limit and stop entries on a small pool of ids (reversals between cohorts,
@@ -112,7 +111,6 @@ struct Outcome {
     std::uint64_t trades_digest = 0;
     int trades = 0;
     std::string error;
-    std::uint64_t answered = 0;
     std::vector<std::uint64_t> selected_legs;
     long commands = 0;
 };
@@ -219,8 +217,6 @@ public:
             digest = fnv_str(digest, trade.exit_id);
         }
         out.trades_digest = digest;
-        const auto& consumer = as_native_consumer(execution_consumer());
-        if (const auto* cache = consumer.host_cache()) out.answered = cache->answered();
         out.commands = commands;
         return out;
     }

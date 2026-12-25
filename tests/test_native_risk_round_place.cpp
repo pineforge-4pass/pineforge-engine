@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The account closes the balance at the halt after the fill cap is reached.
+// Where the close behind a reached fill cap trades: a script's at the next halt,
+// a native program's at once, at the fill's own price.
 #include "native_current_fixture.hpp"
 
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -91,27 +92,34 @@ struct Expected {
     bool is_long = true;
 };
 
-struct Row {
-    Expected pine;
-    const char* native_exit;
-};
-
 constexpr auto reason = "Close Position (Max number of filled orders in one day)";
 constexpr auto kernel = "__kernel_risk__";
 
-// Both buys trade before the next pass takes the limit. The account then
+// Both buys trade before the next pass takes the limit. A script's account then
 // closes 2 + 3 - 1 = 4 units in one fill, oldest lot first.
-constexpr Row opening_trades[] = {
-    {{"first", "cut", 1, 1, 1, 100, 100}, "cut"},
-    {{"first", reason, 1, 1, 1, 100, 100}, kernel},
-    {{"second", reason, 3, 1, 1, 100, 100}, kernel},
+constexpr Expected opening_trades[] = {
+    {"first", "cut", 1, 1, 1, 100, 100},
+    {"first", reason, 1, 1, 1, 100, 100},
+    {"second", reason, 3, 1, 1, 100, 100},
+};
+// expectation corrected: native 1, 1 and 3 units -> 2 and 3, because the second buy reaches the number and
+// all five units go behind it, before "cut" has its turn. Source: docs/pages/native-engine.md, "Counting fills".
+constexpr Expected native_opening_trades[] = {
+    {"first", kernel, 2, 1, 1, 100, 100},
+    {"second", kernel, 3, 1, 1, 100, 100},
 };
 
-// From 100 the low at 97 comes first. The sale at 105 counts as fill two,
-// but the account first sees the three remaining units at the high of 108.
-constexpr Row crossing_trades[] = {
-    {{"buy", "trim", 1, 1, 1, 100, 105}, "trim"},
-    {{"buy", reason, 3, 1, 1, 100, 108}, kernel},
+// From 100 the low at 97 comes first. The sale at 105 counts as fill two. A
+// script's account sees the three remaining units at the high of 108.
+constexpr Expected crossing_trades[] = {
+    {"buy", "trim", 1, 1, 1, 100, 105},
+    {"buy", reason, 3, 1, 1, 100, 108},
+};
+// expectation corrected: native 108 -> 105, because a native limit is tested behind each fill and closes
+// at that fill's price. Source: docs/pages/native-engine.md, "Risk limits".
+constexpr Expected native_crossing_trades[] = {
+    {"buy", "trim", 1, 1, 1, 100, 105},
+    {"buy", kernel, 3, 1, 1, 100, 105},
 };
 
 void compare(const char* host, int index, const Trade& got, const Expected& want) {
@@ -129,22 +137,14 @@ void compare(const char* host, int index, const Trade& got, const Expected& want
 }
 
 template<std::size_t N>
-void compare_trades(const Book& book, const Host& host, const Row (&trades)[N]) {
-    if (book.closed_trade_count() != std::size(trades)
-        || host.closed_trade_count() != book.closed_trade_count()) {
+void compare_trades(const char* name, const BacktestEngine& host, const Expected (&trades)[N]) {
+    if (host.closed_trade_count() != N) {
         ++failures;
-        std::cerr << "FAIL trades: Pine " << book.closed_trade_count() << ", native "
-                  << host.closed_trade_count() << ", expected " << std::size(trades)
+        std::cerr << "FAIL trades: " << name << ' ' << host.closed_trade_count() << ", expected " << N
                   << "; individual trades NOT COMPARED\n";
         return;
     }
-    for (int i = 0; i < book.trade_count(); ++i) {
-        const auto row = book.get_trade(i);
-        compare("Pine", i, row, trades[i].pine);
-        compare("native", i, host.get_trade(i),
-                {row.entry_id.c_str(), trades[i].native_exit, row.qty, row.entry_bar_index,
-                 row.exit_bar_index, row.entry_price, row.exit_price, row.is_long});
-    }
+    for (int i = 0; i < host.trade_count(); ++i) compare(name, i, host.get_trade(i), trades[i]);
 }
 
 void check_round(const RiskHost& host) {
@@ -152,44 +152,46 @@ void check_round(const RiskHost& host) {
     const auto armed = events<no::ArmedEvent>(host);
     const auto fired = events<no::NativeRiskEvent>(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    if (accepted.size() != 4 || armed.size() != 1 || fired.size() != 1 || fills.size() != 4) {
+    // expectation corrected: 4 -> 3 fills, because "cut" finds nothing left behind the close.
+    if (accepted.size() != 4 || armed.size() != 1 || fired.size() != 1 || fills.size() != 3) {
         ++failures;
         std::cerr << "FAIL accepted " << accepted.size() << "/4, arms " << armed.size()
                   << "/1, breaches " << fired.size() << "/1, fills " << fills.size()
-                  << "/4; fill order NOT COMPARED\n";
+                  << "/3; fill order NOT COMPARED\n";
         return;
     }
     CHECK(fills[0].request().label == "first" && fills[0].opened_units == 2);
     CHECK(fills[1].request().label == "second" && fills[1].opened_units == 3);
-    CHECK(armed[0].definition->handle == fills[2].handle());
+    CHECK(accepted[2].request().label == "cut" && armed[0].definition->handle == accepted[2].handle());
     CHECK(fills[0].ordinal < armed[0].ordinal && armed[0].ordinal < fills[1].ordinal);
-    CHECK(fills[2].request().label == "cut" && fills[2].closed_units == 1);
     CHECK(fired[0].kind == no::RiskLimitKind::MaxFillsPerDay && fired[0].limit == 2);
     CHECK(fired[0].cursor.point.interval_index == 1);
     CHECK(fired[0].cursor.point.path_phase == NativePathPhase::Open);
-    CHECK(fired[0].cursor.point.ordinal == fills[2].cursor.point.ordinal);
+    CHECK(fired[0].cursor.point.ordinal == fills[1].cursor.point.ordinal);
 
     const auto& order = accepted[3];
-    const auto& close = fills[3];
+    const auto& close = fills[2];
     CHECK(std::count_if(accepted.begin(), accepted.end(), [](const auto& row) {
         return row.definition->origin == no::RequestOrigin::KernelRisk;
     }) == 1);
-    CHECK(fills[2].ordinal < order.ordinal && order.ordinal < close.ordinal);
+    CHECK(fills[1].ordinal < order.ordinal && order.ordinal < close.ordinal);
     CHECK(order.definition->origin == no::RequestOrigin::KernelRisk);
     CHECK(std::holds_alternative<no::Flatten>(order.request().intent));
     CHECK(std::holds_alternative<no::Market>(order.request().trigger));
     CHECK(close.handle() == order.handle());
-    CHECK(close.definition->origin == no::RequestOrigin::KernelRisk && close.first_trade_index == 1);
-    CHECK(close.closed_units == 4 && close.closed_trade_count == 2);
+    // expectation corrected: 4 units from trade 1 on -> 5 units from trade 0 on, for the same reason.
+    CHECK(close.definition->origin == no::RequestOrigin::KernelRisk && close.first_trade_index == 0);
+    CHECK(close.closed_units == 5 && close.closed_trade_count == 2);
     for (const auto& fill : fills) {
         CHECK(fill.interval_index() == 1 && fill.resolved_price == 100);
         CHECK(fill.cursor.point.path_phase == NativePathPhase::Open);
     }
-    // The account takes the opening halt's second turn at the same print.
-    if (close.cursor.point.provenance != NativePriceProvenance::ModeledOHLCOpen) {
+    // expectation corrected: ModeledOHLCOpen -> CurrentExecution, because the close trades at once,
+    // the way of a program's own execute_current. The price stays the opening print.
+    if (close.cursor.point.provenance != NativePriceProvenance::CurrentExecution) {
         ++failures;
         std::cerr << "FAIL risk close price source " << static_cast<int>(close.cursor.point.provenance)
-                  << '/' << static_cast<int>(NativePriceProvenance::ModeledOHLCOpen)
+                  << '/' << static_cast<int>(NativePriceProvenance::CurrentExecution)
                   << " at bar " << close.interval_index() << '@' << close.resolved_price << '\n';
     }
 }
@@ -228,7 +230,8 @@ void drive_opening() {
     drive(book, host, opening_bars);
     CHECK(book.fills() == 4);
     check_round(host);
-    compare_trades(book, host, opening_trades);
+    compare_trades("Pine", book, opening_trades);
+    compare_trades("native", host, native_opening_trades);
 }
 
 void drive_crossing() {
@@ -243,7 +246,8 @@ void drive_crossing() {
     };
     drive(book, host, crossing_bars);
     CHECK(book.fills() == 3);
-    compare_trades(book, host, crossing_trades);
+    compare_trades("Pine", book, crossing_trades);
+    compare_trades("native", host, native_crossing_trades);
 
     const auto fired = events<no::NativeRiskEvent>(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);

@@ -1,10 +1,10 @@
 // Two closes that one visit of the order machine trades against one lot are
 // both delivered, and the run completes.
 //
-// Target: NativeOrderLink::collect and NativeOrderLink::delivery
+// Target: NativeOrderLink::Visit::at_turn and NativeOrderLink::settle
 // (src/native_order_link.cpp). The machine trades a whole visit before the
 // link delivers the first of its fills (order_machine::Machine::jump,
-// move_to, this_point), and each fill cuts the lots on the machine's live
+// point), and each fill cuts the lots on the machine's live
 // state (Machine::spend), so the first close of a visit can take part of a
 // lot and the second close the rest. Each delivery names the opening of every
 // lot its fill cut, so that opening must still be known when the second

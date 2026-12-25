@@ -1,45 +1,24 @@
 // Rule 8: cancelling the old bracket restores the book before the
-// opposite entry. Check the two trades separately from the legacy
-// payload's field round-trip, hash and old-schema rejection.
+// opposite entry.
 #include <pineforge/bar.hpp>
-#include <pineforge/detail/scratch_backing.hpp>
 #include <pineforge/engine.hpp>
-#include <pineforge/source/exit_payload_readback.hpp>
-#include <pineforge/source/exit_scratch.hpp>
-#include <pineforge/source/pine_adapter.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
-
-#include "../src/source/exit_scratch_versions_production.hpp"
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <stdexcept>
-#include <string>
-#include <utility>
 #include <vector>
 
 namespace {
 using namespace pineforge;
-namespace pd = pineforge::detail;
-namespace sd = source::detail;
-using Status = pd::ScratchStatus;
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr std::int64_t kStart = 1704067200000LL;
 constexpr std::int64_t kStep = 900000LL;
-constexpr std::size_t kPageBytes = 512;
-constexpr std::size_t kArenaBytes = 1024 * kPageBytes;
 
 bool near(double a, double b) { return std::fabs(a - b) <= 1e-6; }
-
-template<class Tag, auto Member> struct Access {
-    friend auto access(Tag) { return Member; }
-};
-struct Shadows { friend auto access(Shadows); };
-template struct Access<Shadows, &source::PineExecutionAdapter::source_shadow_pending_>;
 
 struct RebuildCase {
     const char* tag;
@@ -54,43 +33,6 @@ struct ExpectedTrade {
     bool is_long;
     double qty;
 };
-
-bool check_logical_placement_flag(pd::CommandScratchStore& payload_store,
-                                  sd::ExitScratchContext& payload_context,
-                                  std::uint64_t scope,
-                                  const source::PlacementSnapshot& snapshot,
-                                  const native_order::Request* request,
-                                  const std::string* key,
-                                  bool expected) {
-    pd::ScratchHandle logical_placement = 0;
-    if (sd::freeze_placement(payload_context, scope, snapshot, logical_placement) != Status::ok)
-        return false;
-    const auto verify_view = [&](const source::PlacementReadback& view) {
-        pd::PayloadField field;
-        if (view.find("pooc_old_exit_cancel_flip", field) != Status::ok) return false;
-        bool actual = !expected;
-        if (field.boolean_value(actual) != Status::ok) return false;
-        return actual == expected;
-    };
-    bool ok = verify_view(source::PlacementReadback(payload_store, logical_placement));
-    if (ok && request && key) {
-        pd::ScratchHandle logical_pending = 0;
-        if (sd::freeze_pending(payload_context, scope, *request, snapshot,
-                               sd::exit_scratch_text(*key), logical_pending) != Status::ok) {
-            ok = false;
-        } else {
-            source::PlacementReadback pending_view;
-            if (source::PendingReadback(payload_store, logical_pending).placement(pending_view)
-                != Status::ok) {
-                ok = false;
-            } else {
-                ok = verify_view(pending_view);
-            }
-        }
-    }
-    if (sd::release_payload_scope(payload_context, scope) != Status::ok) return false;
-    return ok;
-}
 
 class RebuildHost final : public source::PineStrategyHost {
 public:
@@ -200,136 +142,6 @@ int run_rebuild_case(const RebuildCase& c) {
     }
     return ok ? 0 : 1;
 }
-
-int run_field_roundtrip_row() {
-    std::vector<std::byte> version_arena(kArenaBytes);
-    pd::FixedMemoryScratchBacking version_backing(
-        {version_arena.data(), version_arena.size()}, kPageBytes);
-    sd::ExitScratchOrderStats order;
-    pd::CommandScratchStore version_store(
-        {2, kPageBytes, 1, 1, sd::exit_scratch_key_order(&order),
-         pd::ScratchOpenMode::create_empty}, &version_backing);
-    std::vector<std::byte> payload_arena(kArenaBytes);
-    pd::FixedMemoryScratchBacking payload_backing(
-        {payload_arena.data(), payload_arena.size()}, kPageBytes);
-    pd::CommandScratchStore payload_store(
-        {2, kPageBytes, 1, 1, sd::exit_payload_key_order(),
-         pd::ScratchOpenMode::create_empty}, &payload_backing);
-    if (version_store.status() != Status::ok || payload_store.status() != Status::ok) {
-        std::fprintf(stderr, "NOT COMPARED field-roundtrip: store open failed\n");
-        return 2;
-    }
-    sd::ExitScratchVersionsProduction versions(version_store);
-    sd::ExitScratchContext payload_context{payload_store, {"pooc-flip-field", 1}};
-
-    source::PineExecutionAdapter adapter;
-    auto& live = (adapter.*access(Shadows{})).emplace_back().snapshot;
-    live.family = source::PineOrderFamily::Entry;
-    live.source_id = "New";
-    live.requested_qty = 1.0;
-    live.command_sequence = 23;
-    const auto hash = [&] {
-        BrokerStateHashSink sink;
-        adapter.hash_state(sink);
-        return sink.h;
-    };
-
-    bool ok = true;
-    const auto check = [&](const char* label, bool condition) {
-        if (!condition) {
-            std::printf("FAIL field-roundtrip: %s\n", label);
-            ok = false;
-        }
-    };
-
-    for (const bool expected : {true, false}) {
-        const std::uint64_t scope = expected ? 1 : 2;
-        live.pooc_old_exit_cancel_flip = expected;
-        const auto frozen_hash = hash();
-
-        native_order::Request request;
-        request.intent = native_order::Transact{1.0};
-        request.label = "New";
-        std::string key = "New";
-        const auto version = versions.placement(scope, live);
-        const auto pending_version = versions.pending(scope, request, live, key);
-        check("logical placement and pending readback preserve pooc_old_exit_cancel_flip",
-              check_logical_placement_flag(payload_store, payload_context, scope,
-                                           live, &request, &key, expected));
-
-        live.pooc_old_exit_cancel_flip = !expected;
-        check("flag changes adapter hash", hash() != frozen_hash);
-
-        const auto restored = versions.placement(version);
-        check("production placement restores pooc_old_exit_cancel_flip",
-              restored.pooc_old_exit_cancel_flip == expected);
-        live = restored;
-        check("production placement restore reproduces adapter hash",
-              hash() == frozen_hash);
-
-        native_order::Request restored_req;
-        source::PlacementSnapshot restored_pending;
-        restored_pending.pooc_old_exit_cancel_flip = !expected;
-        std::string restored_key;
-        std::as_const(versions).pending(
-            pending_version, restored_req, restored_pending, restored_key);
-        check("production pending restores pooc_old_exit_cancel_flip",
-              restored_pending.pooc_old_exit_cancel_flip == expected);
-        check("production pending restores request label", restored_req.label == "New");
-        check("production pending restores key", restored_key == "New");
-        live.pooc_old_exit_cancel_flip = !expected;
-        live = restored_pending;
-        check("production pending restore reproduces adapter hash",
-              hash() == frozen_hash);
-
-        pd::ScratchRecordInfo info{};
-        if (version_store.point(version, info) != Status::ok
-            || info.value_bytes < sizeof(std::uint64_t)) {
-            std::fprintf(stderr, "NOT COMPARED field-roundtrip: record inspect failed\n");
-            return 2;
-        }
-        std::vector<std::byte> saved_key(static_cast<std::size_t>(info.key_bytes));
-        std::vector<std::byte> old_header(static_cast<std::size_t>(info.value_bytes));
-        if (version_store.read(version, pd::ScratchField::key, 0,
-                               {saved_key.data(), saved_key.size()}) != Status::ok
-            || version_store.read(version, pd::ScratchField::value, 0,
-                                  {old_header.data(), old_header.size()}) != Status::ok) {
-            std::fprintf(stderr, "NOT COMPARED field-roundtrip: record read failed\n");
-            return 2;
-        }
-        for (const std::uint8_t old_schema : {std::uint8_t{1}, std::uint8_t{2}}) {
-            old_header[0] = std::byte{old_schema};
-            for (std::size_t i = 1; i < sizeof(std::uint64_t); ++i)
-                old_header[i] = std::byte{0};
-            pd::ScratchHandle incompatible = 0;
-            if (version_store.begin() != Status::ok
-                || version_store.put(
-                    pd::ScratchSpanSource({saved_key.data(), saved_key.size()}),
-                    pd::ScratchSpanSource({old_header.data(), old_header.size()}),
-                    incompatible) != Status::ok
-                || version_store.commit(pd::ScratchDurability::buffered) != Status::ok) {
-                std::fprintf(stderr, "NOT COMPARED field-roundtrip: old-schema write failed\n");
-                return 2;
-            }
-            bool rejected = false;
-            try {
-                (void)versions.placement(incompatible);
-            } catch (const sd::ExitScratchError& error) {
-                rejected = error.status() == Status::corrupt;
-            }
-            check(old_schema == 1 ? "schema v1 record rejected" : "schema v2 record rejected",
-                  rejected);
-        }
-
-        versions.release_scope(scope);
-        versions.check_teardown_failure();
-    }
-    check("version store scopes released", version_store.record_count() == 0);
-    check("payload store scopes released", payload_store.record_count() == 0);
-    std::printf("%s field-roundtrip: pooc_old_exit_cancel_flip true/false and schema rejection\n",
-                ok ? "PASS" : "FAIL");
-    return ok ? 0 : 1;
-}
 } // namespace
 
 int main() {
@@ -342,7 +154,5 @@ int main() {
         const int rc = run_rebuild_case(c);
         if (rc > status) status = rc;
     }
-    const int field_rc = run_field_roundtrip_row();
-    if (field_rc > status) status = field_rc;
     return status;
 }

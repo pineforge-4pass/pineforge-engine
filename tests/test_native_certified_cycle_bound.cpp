@@ -19,7 +19,7 @@
 // instants well behind the front, whose entries the ring dropped long ago. The
 // reference is the memo-free calendar of native_calendar.hpp: a certified cycle
 // must be the session day that calendar answers for the instant, its origin,
-// its end, its ordinal and its spans, bit for bit. After every ask the heap is
+// its end and its spans, bit for bit. After every ask the heap is
 // read: the capacity of the ring's buffers, and of the calendar memo behind it,
 // is what the first certificate left, and the memo holds no more days than its
 // capacity. A UTC calendar certifies every cycle, and the sessions below give
@@ -56,7 +56,6 @@ struct NativeExecutionConsumerProbe {
         bool certified = false;
         std::int64_t origin_ms = 0;
         std::int64_t next_origin_ms = 0;
-        std::int64_t ordinal = 0;
         std::vector<std::pair<std::int64_t, std::int64_t>> spans;
     };
     static Cycle certify(const BacktestEngine& host, std::int64_t ms) {
@@ -66,7 +65,6 @@ struct NativeExecutionConsumerProbe {
         out.certified = true;
         out.origin_ms = entry->origin_ms;
         out.next_origin_ms = entry->next_origin_ms;
-        out.ordinal = entry->ordinal;
         out.spans = entry->spans;
         return out;
     }
@@ -172,7 +170,6 @@ void expect_the_calendar_day(const nc::SessionCalendar& calendar, const Probe::C
     if (!day) return;
     CHECK(cycle.origin_ms == day->origin_ms);
     CHECK(cycle.next_origin_ms == day->next_origin_ms);
-    CHECK(cycle.ordinal == day->ordinal);
     CHECK(cycle.spans == day->spans);
     CHECK(cycle.spans.size() <= nc::session_day_span_bound(calendar));
 }

@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_hours_with_a_break)
+pineforge_add_unit_test(test_native_hours_with_a_break)

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "live_memory.hpp"
+#include "json.hpp"
 #include "out_of_memory.hpp"
 
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/pineforge.h>
 
 #include <curl/curl.h>
@@ -9,6 +11,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <pthread.h>
 #include <stdexcept>
 #include <string_view>
@@ -28,7 +31,8 @@ constexpr std::uint64_t thread_stack = 512 * kib, thread_blocks = 256 * kib;
 // The report: two documents, the one that goes on and the one that a
 // checkpoint reads back from the ledger. Each has seven lists with two files,
 // and a file a buffer of 64 KiB, which can have twice the room. The rest is
-// for the rows on their way there.
+// for the rows on their way there, and for the saved state, which goes to its
+// file in blocks of 64 KiB.
 constexpr std::uint64_t report_room = 2 * 7 * 2 * 128 * kib + 2 * mib;
 
 // SQLite: two connections with 2 MB of pages each and their statements. Then
@@ -114,6 +118,8 @@ void LiveMemory::add(const pf_memory_plan_v1& plan, const pf_memory_plan_v1& nex
                                      plan.position_bytes, plan.order_bytes, plan.script_bytes,
                                      plan.list_bytes}));
     smallest_stores_ = std::max(smallest_stores_, plan.store_minimum_bytes);
+    // A smaller total gives way to that one.
+    if (store_limit_) store_limit_ = std::max(*store_limit_, smallest_stores_);
     plan_ = plan;
     open_ |= plan.open_places;
     // A script that can open a lot at every bar has no largest number of lots
@@ -160,9 +166,9 @@ std::string LiveMemory::document() const {
     return text + "}";
 }
 
-std::string LiveMemory::ending() const {
-    return exhausted() + "; start again with a larger --process-memory-limit: the run goes on from its ledger" +
-        not_counted();
+std::string LiveMemory::ending(const std::string& told) const {
+    return pineforge::detail::LiveMemory::names_sentence(told) + exhausted() +
+        "; start again with a larger --process-memory-limit: the run goes on from its ledger" + not_counted();
 }
 
 void LiveMemory::hold() {
@@ -170,9 +176,21 @@ void LiveMemory::hold() {
     memory_limited = true;
 }
 
-std::string LiveMemory::failure() const {
+std::string LiveMemory::failure(const std::string& told) const {
     give_back();
-    return ending();
+    return ending(told);
+}
+
+std::uint64_t smallest_total(std::uint64_t bytes, const char* refusal) {
+    if (!refusal || *refusal != '{') return 0;
+    const auto told = parse_json(refusal);
+    const auto *reason = told.find("reason"), *least = told.find("minimum_bytes");
+    if (!reason || reason->text() != "value_below_minimum" || !least) return 0;
+    const std::uint64_t smallest = std::stoull(least->text());
+    if (smallest <= bytes) return 0;
+    std::cerr << "pineforge-live: warning: the memory limit of " << bytes << " bytes for the engine's "
+                 "stores is below the smallest one; they get " << smallest << " bytes\n";
+    return smallest;
 }
 
 void steady_threads() {

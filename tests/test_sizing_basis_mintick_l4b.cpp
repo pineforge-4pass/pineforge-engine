@@ -108,7 +108,7 @@ public:
             default: break;
         }
     }
-    double nearest(double p) const { return round_to_mintick(p); }
+    double nearest(double p) const { return bar_fill_price(p); }
     using BacktestEngine::position_qty_;
     using BacktestEngine::position_side_;
     const TradeLedger& all_trades() const { return trades_; }
@@ -439,7 +439,7 @@ void test_short_chronological_slice_marks_at_rounded_high() {
 
 // F. Invented decimal midpoints at two scales plus a fixed-point check.
 void test_helper_values() {
-    std::printf("-- F: round_to_mintick on invented midpoints --\n");
+    std::printf("-- F: the tick of a bar's price, on invented midpoints --\n");
     Probe eng(640000.0, 0.01, 0);
     CHECK_NEAR(eng.nearest(64.035), 64.03, 1e-12);        // 6403.499999999999 -> 64.03
     CHECK_NEAR(eng.nearest(64.025), 64.03, 1e-12);        // 6402.5 -> 64.03

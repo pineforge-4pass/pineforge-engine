@@ -124,13 +124,11 @@ calculation count (`tests/test_outputs_recorder.cpp`). The Pine host publishes
 strictly increasing opens on every path but one: a daily stream of ticks on a
 session that crosses midnight in its time zone can stamp two bars alike.
 
-A stream can dispatch a calculation for a bar that is not after the last one
-the host published: on a `FeedTolerant` stream whose last warm-up bar carries
-an off-grid label, the first clock advance calculates the quiet slot that
-holds that label. A host that records only what it publishes skips such a
-calculation, as the Pine host does (compare `script_bar_open_ms` with the
-last open you published); one that calls `output_bar` for it fails the run.
-`tests/test_outputs_stream_equivalence.cpp` reproduces the case.
+A stream opens no slot twice. On a `FeedTolerant` stream whose last
+warm-up bar carries an off-grid label, a clock advance does not open the slot
+that holds that label again, so a host may publish every calculation. Each quiet
+slot after it is one row, unless the run sets `quiet_interval_bars` to `false`.
+`tests/test_outputs_stream_equivalence.cpp` tests this.
 
 **The run boundary.** A host that never calls `output_run_begin()` fails its
 first recorded bar. One that calls it on its first run only appends the next

@@ -63,9 +63,13 @@ def chart(work, count, *prices):
 
 def rows_of(warnings, count):
     """The rows of the list, when the run is the one this test is about."""
+    # expectation corrected: 2 -> 3, because the run names the facts that it takes by default
     assert [warning["code"] for warning in warnings] == [
-        "currency_conversion_rate_unavailable", "history_tick_coverage"], f"NOT COMPARED: {warnings!r:.2000}"
-    rows = warnings[1]["args"]["rows"]
+        "currency_conversion_rate_unavailable", "symbol_facts_by_default",
+        "history_tick_coverage"], f"NOT COMPARED: {warnings!r:.2000}"
+    # The strategy gives the hours, zone and tick. SymInfo supplies the rest.
+    assert warnings[1]["args"]["facts"] == {"pointvalue": 1, "currency": "USD"}
+    rows = warnings[2]["args"]["rows"]
     assert len(rows) == count and all(len(row["observations"]) == 4 for row in rows), \
         f"NOT COMPARED: {len(rows)} rows for {count} bars, the first is {rows[:1]}"
     return rows

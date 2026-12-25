@@ -79,6 +79,38 @@ class TestRegistrationTests(unittest.TestCase):
         self.assertIn('FAIL tests/test_live_c.cpp', result.stdout)
         self.assertIn('missing=1', result.stdout)
 
+    def test_a_registration_that_cmake_never_reads_does_not_count(self) -> None:
+        self.write('tests/test_new.cpp', '')
+        for label, text in (
+            ('comment', '# pineforge_add_unit_test(test_new)\n'),
+            ('bracket comment', '#[[\npineforge_add_unit_test(test_new)\n]]\n'),
+            ('disabled', 'if(FALSE)\n    pineforge_add_unit_test(test_new)\nendif()\n'),
+        ):
+            with self.subTest(kind=label):
+                self.write('tests/lanes.d/lane.cmake', text)
+                result = self.run_check()
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('FAIL tests/test_new.cpp', result.stdout)
+                self.assertIn('missing=1', result.stdout)
+
+    def test_refuses_a_build_file_that_it_cannot_parse(self) -> None:
+        self.write('tests/lanes.d/lane.cmake', 'pineforge_add_unit_test(test_alpha\n')
+        result = self.run_check()
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('NOT COMPARED: tests/lanes.d/lane.cmake: unclosed "("', result.stderr)
+
+    def test_fails_when_a_listed_header_is_gone(self) -> None:
+        self.write('scripts/unregistered_tests.txt',
+                   LIST + 'reason: only private tests include it\ntests/shared.hpp\n')
+        self.write('tests/shared.hpp', '')
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn('tests/shared.hpp', result.stdout)
+        (self.root / 'tests/shared.hpp').unlink()
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('FAIL tests/shared.hpp', result.stdout)
+
     def test_a_program_without_a_row_is_named(self) -> None:
         self.write('runner/CMakeLists.txt', """
 add_executable(test_lonely ${PROJECT_SOURCE_DIR}/tests/test_lonely.cpp)

@@ -1,6 +1,6 @@
 // Independent literal selected-cohort host acceptance; physical FIFO and
 // financial constants are pinned by the R4 gap witness and R3 fixtures.
-#include "native_current_fixture.hpp"
+#include "native_seeded_fixture.hpp"
 using namespace r4_test;
 namespace {
 no::Request selected(std::vector<no::RequestHandle> handles,int64_t cycle,double units=-1) {
@@ -96,25 +96,23 @@ void groups(bool cancel_group) {
         auto recipient=tx(5,"recipient");recipient.trigger=no::Limit{50};recipient.group=no::Member{7,2,no::GroupEffect::Reduce};const auto other=put(b,recipient);
         auto filler=selected({c,a},b.cycle());filler.group=no::Member{7,1,cancel_group?no::GroupEffect::Cancel:no::GroupEffect::Reduce};
         const auto fill=apply(b,put(b,filler));near(fill.filled_working,3);
-        CHECK(events<no::CancelledEvent>(b).empty());
         const auto reductions=events<no::ReservationReducedEvent>(b);
+        const auto cs=events<no::CancelledEvent>(b);
         if(cancel_group) {
             CHECK(reductions.empty());
+            // expectation corrected: 0 -> 1 group cancellation, because what happens to the others is what
+            // the order that traded names (include/pineforge/native_order.hpp, GroupEffect), as in 1.16.0.
+            REQUIRE(cs.size()==1);CHECK(cs[0].handle()==other && cs[0].reason==no::CancelReason::Group);
+            REQUIRE(cs[0].cause);CHECK(cs[0].cause->ordinal==fill.ordinal);
         } else {
-            // rules :87,177,179-182. expectation corrected: 1 -> 0, because a market flatten has no group.
-            CHECK(reductions.empty());
-            double requested = 0, deducted = 0;
-            for (const auto& reduction : reductions) {
-                requested += reduction.requested_delta;
-                deducted += reduction.actual_deduction;
-            }
-            // rules :87,177,179-182. expectation corrected: 3/3 -> 0/0, because no deduction is requested.
-            near(requested,0);near(deducted,0);
-            if (!reductions.empty()) {
+            CHECK(cs.empty());
+            // expectation corrected: 0 -> 1 reduction, by 3, because "a market order is a member of
+            // its group like any other order" (include/pineforge/native_order.hpp, Member).
+            REQUIRE(reductions.size()==1);
+            near(reductions[0].requested_delta,3);near(reductions[0].actual_deduction,3);
             CHECK(reductions[0].cause.ordinal==fill.ordinal);
-            }
         }
-        CHECK(b.cancel(other).status==no::CancelStatus::Cancelled);
+        CHECK(b.cancel(other).status==(cancel_group?no::CancelStatus::NotWorking:no::CancelStatus::Cancelled));
         CHECK(b.notified.empty());
     };
     run(h,spec(),{100});completed(h);CHECK(h.notified.size()==3);CHECK(accounts(h)==3);
@@ -179,7 +177,7 @@ void continued_provenance() {
 // At price 100, 0.7 cash/unit and 0.7 percent coincide. Rule 17 prices
 // the opening tickets at .07 and .14 and divides the .21 exit in thirds.
 void pinned_decimal_allocation(NativeFeeKind kind) {
-    Host h;auto s=spec("pinned-decimal",.7);s.fee_kind=kind;
+    Host h;auto s=spec("pinned-decimal",.7);s.fee_kind=kind;s.ten_digit_money=true;
     h.calculation=[](Host& b){
         auto a=put(b,tx(.1));apply(b,a);auto c=put(b,tx(.2));apply(b,c);
         const auto target=put(b,selected({c,a},b.cycle()));
@@ -222,18 +220,18 @@ void cohort_hashes() {
     CHECK(selection_hash(3)==selection_hash(4));
 }
 // Explicit rebates remain a financial Fill contract, not a caller-supplied
-// NativeCurrentExecution fee. Exercise that shared pinned allocation through
-// the host's existing protected financial seam; native configuration forbids
-// negative fee schedules and the current command deliberately has no fee field.
+// NativeCurrentExecution fee. The fill is booked without an order: native
+// configuration forbids negative fee schedules and the current command
+// deliberately has no fee field.
 void pinned_rebate_boundary() {
     Host h;h.calculation=[](Host& b){
         b.seed(1,100,11);b.seed(3,100,22);b.seed(2,100,33);
-        const ex::SelectedOpeningSet cohort{b.cycle(),{33,11}};
+        const std::vector<uint64_t> cohort{33,11};
         const ex::Fill quote{100,"rebate","",90,-6};
-        const auto before=b.broker_state_hash();const auto p=b.project_quote(quote,cohort);
+        const auto before=b.broker_state_hash();const auto p=planted::project(b,ex::Flatten{},quote,cohort);
         CHECK(b.broker_state_hash()==before);CHECK(p.status==ex::Status::Applied);
         near(p.current_ticket,-6);near(p.realized_balance,10006);
-        const auto result=b.settle_quote(quote,cohort);CHECK(result.status==ex::Status::Applied);
+        const auto result=planted::settle(b,ex::Flatten{},quote,{T,0,{}},cohort);CHECK(result.status==ex::Status::Applied);
         REQUIRE(b.rows().size()==2);near(b.rows()[0].commission,-2);near(b.rows()[1].commission,-4);
         near(b.rows()[0].pnl,2);near(b.rows()[1].pnl,4);near(b.balance(),10006);
         near(b.physical_position().signed_units,3);CHECK(b.lots()[0].entry_incarnation==22);
@@ -264,8 +262,7 @@ int main() {
     test("partial external retirement",[]{retired_subset(false,false);});
     test("oversized selected target exhaustion",[]{retired_subset(false,true);});
     test("all-gone never retargets same label",[]{retired_subset(true,false);});
-    // rules :87,177,179-182. expectation corrected: once -> never, because neither tag enrolls a market order.
-    test("cancel leaves a reduce group working",[]{groups(true);});test("market flatten leaves a reduce group working",[]{groups(false);});
+    test("cancel leaves a reduce group working",[]{groups(true);});test("market flatten lowers its reduce group once",[]{groups(false);});
     test("provenance fragments preserve historical cost",fragments);
     test("point budget crosses member boundary",budget_retirement);
     test("continued bound provenance and no terminal reactivation",continued_provenance);

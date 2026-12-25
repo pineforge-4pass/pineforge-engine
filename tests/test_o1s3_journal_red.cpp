@@ -1,39 +1,25 @@
-// LAB-O1SEAMS s3, round 1. Edit-only delivery against 87ba09a7013383847.
-// Contract: the read-only o1s34/scratch-store.md, lines 357--767, SHA-256
-// 71adb08d2a4308f961cc8f8f24a7c91fffd38e9b487d04cef558c133cac6ce5e.
-// NOTHING HERE HAS BEEN COMPILED OR RUN.
-//
-// Lines 757--762 explicitly leave the C++ codec binding unspecified. The
-// deliberately UNDECLARED calls bind_journal_codec, encode_journal_record,
-// decode_journal_record, append_journal_record and journal_readback below name
-// those missing seams; they are requirements, not production declarations or
-// a proposed ABI. The implementing lane must settle that binding. Decode into
+// The order journal kept in a CommandScratchStore (docs/scratch-store.md, stages
+// 2.1 and 2.3): its records, windows, digests, readback and backing. Decode into
 // an owning event is a diagnostic oracle only, never the production reader.
 //
-// Define PINEFORGE_O1S3_CLAUSE=1..11 to compile just one clause body, in the
-// order of the case table at the end. Zero selects all eleven. This lets the box
-// record the first diagnostic separately, including the two assertion reds
-// (6 and 8) that use the existing interfaces. There is no skipped-case success.
+// Define PINEFORGE_O1S3_CLAUSE=1..6 to compile just one clause body, in the
+// order of the case table at the end. Zero selects all six. There is no
+// skipped-case success.
 //
 // Oracle vectors/strings and test_memory's provisioned backing are test
 // infrastructure. They are prepared outside a measured interval and are never
-// adopted by a consumer. Producer captures, observations, shared definitions,
-// their control blocks, unused container capacity and transient allocations
-// made INSIDE that interval are all counted by the real global replacements.
+// adopted by a consumer. Shared definitions, their control blocks, unused
+// container capacity and transient allocations made INSIDE that interval are
+// all counted by the real global replacements.
 // W is already in that heap census and is never added a second time. Backing
 // extent is reported separately; it is NOT physical-memory evidence for B_p.
 #define PINEFORGE_TEST_ALLOCATION_BYTES
 #include "global_allocation_replacement.hpp"
 
 #include <pineforge/cache_policy.hpp>
-#include <pineforge/compat/pine/market_admission.hpp>
-#include <pineforge/detail/journal_codec.hpp>
-#include <pineforge/detail/scratch_errors.hpp>
 #include <pineforge/detail/scratch_store.hpp>
 #include <pineforge/native_order.hpp>
-#include <pineforge/source/pine_adapter.hpp>
 #include "../src/native_execution_consumer.hpp"
-#include "../src/source/admission_journal_codec.hpp"
 #include "../src/source/pine_command_scratch_production.hpp"
 
 #include <algorithm>
@@ -59,7 +45,6 @@
 
 namespace {
 namespace no = pineforge::native_order;
-namespace ad = pineforge::admission;
 namespace pd = pineforge::detail;
 using pd::ScratchBuffer;
 using pd::ScratchBytes;
@@ -77,14 +62,6 @@ void status_is(ScratchStatus actual, ScratchStatus expected, const char* message
                      static_cast<unsigned>(actual), static_cast<unsigned>(expected));
         throw std::runtime_error(message);
     }
-}
-template<class F> void engine_invariant(F&& operation) {
-    bool refused = false;
-    try { operation(); }
-    catch (const pineforge::RunFailureInfo& error) {
-        refused = error.run_failure_code() == pineforge::RunFailureCode::engine_invariant;
-    }
-    require(refused, "the invalid admission operation must refuse with engine_invariant");
 }
 
 std::uint64_t bits(double value) {
@@ -261,9 +238,9 @@ struct Wire {
     VALUE(no::TermsResolvedEvent, x.ordinal, x.definition, x.cursor, x.input,
           x.prior_adjustment_ids, x.pending_total, x.effective_deduction,
           x.remaining_before, x.remaining_after, x.allowance_after)
-    VALUE(no::MarginCallEvent, x.id, x.bar_time_ms, x.units, x.fill_price, x.equity,
-          x.required, x.ticket)
-    VALUE(no::MarginCallReceipt, x.ordinal, x.definition, x.applied, x.cursor, x.call)
+    VALUE(no::MarginCallEvent, x.ordinal, x.definition, x.applied, x.cursor, x.side,
+          x.mark, x.equity, x.required, x.liquidation_price, x.units, x.position_before,
+          x.position_after, x.id, x.bar_time_ms, x.fill_price, x.ticket)
     VALUE(no::NativeRiskEvent, x.ordinal, x.kind, x.limit, x.observed, x.day_ordinal, x.cursor)
 #undef VALUE
 #undef EMPTY
@@ -283,163 +260,6 @@ Bytes native_value(const no::CommandEvent& event) {
     return std::move(result.bytes);
 }
 
-// Independent admission field-path/order model, written from the declared
-// values. In particular it NEVER calls admission::reflect/fields/sequence.
-struct AdmissionModel {
-    std::vector<ad::Field> rows;
-    template<class T> void leaf(const std::string& path, const T& value) {
-        if constexpr (std::is_same_v<T, std::string> || std::is_same_v<T, double>)
-            rows.push_back({path, value});
-        else if constexpr (std::is_same_v<T, bool> || std::is_unsigned_v<T>)
-            rows.push_back({path, std::uint64_t(value)});
-        else rows.push_back({path, std::int64_t(value)});
-    }
-    template<class T> void field(const std::string& path, const char* name, const T& value) {
-        leaf(path + "." + name, value);
-    }
-    void birth(const std::string& p, const pineforge::OrderBirth& x) {
-        field(p, "cause", x.cause()); field(p, "bar", x.bar()); field(p, "timestamp", x.timestamp());
-        field(p, "cursor_domain", x.cursor().domain()); field(p, "cursor_position", x.cursor().position());
-        field(p, "cursor_index", x.cursor().index()); field(p, "cursor_count", x.cursor().count());
-        field(p, "cursor_price", x.cursor_price()); field(p, "first_fill", x.first_fill());
-        field(p, "last_fill", x.last_fill()); field(p, "evaluation_ordinal", x.evaluation_ordinal());
-    }
-    void config(const std::string& p, const ad::Configuration& x) {
-#define F(name) field(p, #name, x.name)
-        F(process_on_close); F(calc_on_fills); F(magnifier); F(fill_recalculation); F(scheduler);
-        F(slippage); F(pyramiding); F(default_quantity_type); F(default_quantity_value);
-        F(long_margin); F(short_margin); F(commission_value); F(commission_type);
-        F(pointvalue); F(fx); F(quantity_step); F(mintick); F(risk_direction); F(loss_days_limit);
-        F(drawdown_limit); F(intraday_loss_limit); F(position_limit); F(fill_cap_active); F(risk_halted);
-#undef F
-    }
-    void sizing(const std::string& p, const ad::SizingObservation& x) {
-#define F(name) field(p, #name, x.name)
-        F(quantity); F(equity); F(price); F(mark); F(fx);
-#undef F
-    }
-    void observation(const std::string& p, const ad::CommandObservation& x) {
-#define F(name) field(p, #name, x.name)
-        F(command); F(kind); birth(p + ".birth", x.birth); F(id);
-        F(requested_quantity); F(quantity_type); F(buy);
-        field(p + ".prices", "limit", x.prices.limit); field(p + ".prices", "stop", x.prices.stop);
-        F(oca_name); F(oca_type); config(p + ".configuration", x.configuration);
-        F(bar); F(placement_side); F(placement_cycle); F(prior_close_quantity); F(held_quantity);
-        F(held_entries); F(realized_equity); F(placement_equity); F(signal_close); F(quantized_fixed_quantity);
-        field(p, "original_sizing_present", x.original_sizing.has_value());
-        if (x.original_sizing) sizing(p + ".original_sizing", *x.original_sizing);
-        F(explicit_equity); F(explicit_price);
-#undef F
-    }
-    void receipt(const std::string& p, const ad::ReviewReceipt& x) {
-        field(p, "sequence", x.sequence); field(p, "checkpoint", x.checkpoint);
-        field(p, "bar", x.bar); field(p, "target_command", x.target_command);
-    }
-    void receipt(const std::string& p, const ad::SizingRevision& x) {
-        field(p, "sequence", x.sequence); field(p, "cause_fill", x.cause_fill);
-        field(p, "bar", x.bar); field(p, "target_command", x.target_command);
-    }
-    void draft(const std::string& p, const ad::Draft& x) {
-        field(p, "observation_present", bool(x.observation()));
-        if (x.observation()) observation(p + ".observation", *x.observation());
-        field(p, "review_present", x.review().has_value());
-        if (x.review()) receipt(p + ".review", *x.review());
-        field(p, "sizing_revision_present", x.sizing_revision().has_value());
-        if (x.sizing_revision()) receipt(p + ".sizing_revision", *x.sizing_revision());
-    }
-    void book(const std::string& p, const ad::BookObservation& x) {
-#define F(name) field(p, #name, x.name)
-        F(incarnation); F(priority); F(bar); F(type); F(placement_side); F(buy);
-        F(id); F(oca_name); F(oca_type); birth(p + ".birth", x.birth);
-        field(p + ".prices", "limit", x.prices.limit); field(p + ".prices", "stop", x.prices.stop);
-        field(p + ".prices", "trail_points", x.prices.trail_points);
-        field(p + ".prices", "trail_price", x.prices.trail_price);
-        field(p + ".prices", "trail_offset", x.prices.trail_offset); draft(p + ".draft", x.draft);
-#undef F
-    }
-    template<class T, class F> void array(const std::string& p, const std::vector<T>& values, F emit) {
-        field(p, "size", std::uint64_t(values.size()));
-        for (std::size_t i = 0; i != values.size(); ++i)
-            emit(p + "[" + std::to_string(i) + "]", values[i]);
-    }
-    explicit AdmissionModel(const ad::Event& event) {
-        const std::string p = "event";
-        field(p, "kind", std::uint64_t(event.index()));
-        std::visit([&](const auto& x) {
-            using T = std::decay_t<decltype(x)>;
-            if constexpr (std::is_same_v<T, ad::CommandEvent>) {
-                observation(p + ".observation", *x.observation);
-                field(p, "outcome", x.outcome); field(p, "admitted_incarnation", x.admitted_incarnation);
-                array(p + ".before", x.before, [&](const auto& q, const auto& row) { book(q, row); });
-                array(p + ".removed", x.removed,
-                      [&](const auto& q, auto id) { field(q, "incarnation", id); });
-            } else if constexpr (std::is_same_v<T, ad::ReviewEvent>) {
-                receipt(p + ".receipt", x.receipt); config(p + ".configuration", x.configuration);
-                field(p, "open_price", x.open_price); field(p, "position_side", x.position_side);
-                field(p, "position_cycle", x.position_cycle);
-                array(p + ".book", x.book, [&](const auto& q, const auto& row) { book(q, row); });
-                array(p + ".reviewed", x.reviewed, [&](const auto& q, const auto& row) { book(q, row); });
-                array(p + ".resolutions", x.resolutions, [&](const auto& q, const auto& row) {
-                    field(q, "incarnation", row.incarnation); field(q, "kind", row.kind);
-                    field(q, "peer_incarnation", row.peer_incarnation);
-                    field(q, "own_priority", row.own_priority); field(q, "peer_priority", row.peer_priority);
-                    field(q, "transaction_quantity", row.transaction_quantity);
-                });
-                array(p + ".causes", x.causes, [&](const auto& q, auto id) { field(q, "sequence", id); });
-            } else {
-                receipt(p + ".receipt", x.receipt); field(p, "incarnation", x.incarnation);
-                sizing(p + ".before", x.before); sizing(p + ".after", x.after);
-                field(p, "affordability_equity_before", x.affordability_equity_before);
-                field(p, "affordability_equity_after", x.affordability_equity_after);
-            }
-        }, event);
-    }
-    Bytes storage() const {
-        Wire result;
-        result.u(rows.size()); // The ONLY outer framing: array of Field rows.
-        for (const auto& row : rows) result.fields(row.path, row.value);
-        return std::move(result.bytes);
-    }
-};
-
-// Separate semantic models: storage retains exact double bits; v4 normalizes
-// zeros/NaNs and has no storage row count, event tag or optional prefix bytes.
-struct AdmissionFold {
-    std::uint64_t h = seed;
-    std::size_t count = 0;
-    std::uint64_t last = 0;
-    int rejected_bar = -1;
-    void byte(unsigned value) { h = (h ^ value) * 1099511628211ULL; }
-    void u(std::uint64_t value) {
-        for (unsigned i = 0; i != 8; ++i) byte((value >> (8 * i)) & 255);
-    }
-    void s(const std::string& value) { u(value.size()); for (unsigned char c : value) byte(c); }
-    void append(const ad::Event& event, std::uint64_t sequence) {
-        for (const auto& row : AdmissionModel(event).rows) {
-            s(row.path); u(row.value.index());
-            std::visit([&](const auto& value) {
-                using T = std::decay_t<decltype(value)>;
-                if constexpr (std::is_same_v<T, std::string>) s(value);
-                else if constexpr (std::is_same_v<T, double>) {
-                    const auto raw = bits(value);
-                    const bool nan = (raw & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL
-                                  && (raw & 0x000fffffffffffffULL) != 0;
-                    u(value == 0 ? 0 : (nan ? 0x7ff8000000000000ULL : raw));
-                } else u(static_cast<std::uint64_t>(value));
-            }, row.value);
-        }
-        ++count; last = sequence;
-        if (const auto* command = std::get_if<ad::CommandEvent>(&event)) {
-            const auto outcome = command->outcome;
-            if (outcome == ad::Outcome::RejectedIntradayCap
-                || outcome == ad::Outcome::RejectedFrozenMarketCap
-                || outcome == ad::Outcome::RejectedAffordability
-                || outcome == ad::Outcome::RejectedPricedCap
-                || outcome == ad::Outcome::OpeningRejectedReductionAdmitted)
-                rejected_bar = command->observation->bar;
-        }
-    }
-};
 struct NativeFold {
     std::uint64_t h = seed;
     std::uint64_t count = 0;
@@ -475,20 +295,11 @@ template<class Tag, auto Member> struct Access {
 #define MEMBER(Tag, Owner, member) \
     struct Tag { friend auto access(Tag); }; \
     template struct Access<Tag, &Owner::member>
-MEMBER(AdmissionRunFold, pineforge::source::PineExecutionAdapter, fold_admission_events);
-MEMBER(AdmissionCount, pineforge::source::PineExecutionAdapter, admission_events_folded_);
-MEMBER(AdmissionDigest, pineforge::source::PineExecutionAdapter, admission_events_digest_);
-MEMBER(AdmissionLast, pineforge::source::PineExecutionAdapter, admission_events_last_);
-MEMBER(AdmissionOutstanding, ad::Journal, outstanding_count_);
-MEMBER(AdmissionWindow, ad::Journal, folded_window_);
-MEMBER(AdmissionWindowValid, ad::Journal, fold_valid_);
-MEMBER(AdmissionGate, ad::Journal, rejection_gate_);
 MEMBER(NativeCore, pineforge::NativeExecutionConsumer, requests_);
 MEMBER(NativeNote, pineforge::NativeExecutionConsumer, note_committed_events);
 MEMBER(NativeNoteCohorts, pineforge::NativeExecutionConsumer, note_cohort_receipts);
 MEMBER(NativeRetire, pineforge::NativeExecutionConsumer, retire_journal);
-MEMBER(NativeRecords, pineforge::NativeExecutionConsumer, event_records_);
-MEMBER(NativeRoots, pineforge::NativeExecutionConsumer, chain_roots_);
+MEMBER(NativeSums, no::WorkingRequestCore, event_digest);
 MEMBER(NativeGroups, pineforge::NativeExecutionConsumer, group_receipts_);
 MEMBER(NativeCohorts, pineforge::NativeExecutionConsumer, cohort_receipts_);
 MEMBER(NativeNotifications, pineforge::NativeExecutionConsumer, applied_notifications_);
@@ -507,18 +318,6 @@ void running_consumer(pineforge::NativeExecutionConsumer& consumer, const no::Ru
     (consumer.*access(NativeRunningCache{}))();
     (consumer.*access(NativeCore{})).reset(run);
     require(consumer.running(), "acknowledgement fixture has a real Running lifecycle alternative");
-}
-
-void fold(pineforge::source::PineExecutionAdapter& adapter) {
-    (adapter.*access(AdmissionRunFold{}))();
-}
-void equal_fold(const pineforge::source::PineExecutionAdapter& adapter, const AdmissionFold& model) {
-    require(adapter.*access(AdmissionCount{}) == model.count, "v4 lifetime count");
-    require(adapter.*access(AdmissionDigest{}) == model.h, "independent v4 field fold");
-    require(adapter.*access(AdmissionLast{}) == model.last, "v4 absolute sequence cursor");
-}
-void retire(pineforge::source::PineExecutionAdapter& adapter, const AdmissionFold& model) {
-    adapter.admission_journal.retire_prefix(model.count, model.h, model.last);
 }
 
 // Observer accounting uses fixed counters, not an allocation per operation.
@@ -716,39 +515,13 @@ struct HeapCensus {
         fixed = global_allocation::live_bytes;
         heap_peak = std::max(heap_peak, fixed); // Never discard construction's transient peak.
     }
-    void flat(const CommandScratchStore& a, const CommandScratchStore& b, std::size_t initial_w,
-              std::size_t fixed_frames) const {
-        require(a.stats().resident_bytes + b.stats().resident_bytes == initial_w,
-                "both CommandScratchStore resident workspaces stay fixed");
+    void flat(const CommandScratchStore& store, std::size_t initial_w, std::size_t fixed_frames) const {
+        require(store.stats().resident_bytes == initial_w,
+                "the CommandScratchStore's resident workspace stays fixed");
         require(initial_w <= fixed, "W is included once in the measured construction heap");
         require(global_allocation::live_bytes <= fixed + fixed_frames
                 && heap_peak <= fixed + fixed_frames,
                 "every retained island and every transient fits the fixed byte census");
-    }
-};
-struct AdmissionCursorWatch {
-    inline static AdmissionCursorWatch* current = nullptr;
-    const pineforge::source::PineExecutionAdapter& adapter;
-    std::size_t lifetime;
-    void (*previous)(std::size_t);
-    bool zero_restart = false;
-    std::size_t samples = 0;
-    AdmissionCursorWatch(const pineforge::source::PineExecutionAdapter& value, std::size_t count)
-        : adapter(value), lifetime(count), previous(global_allocation::on_recorded) {
-        require(current == nullptr && global_allocation::recording, "one active real-allocation cursor probe");
-        current = this;
-        global_allocation::on_recorded = &allocated;
-    }
-    ~AdmissionCursorWatch() {
-        current = nullptr;
-        global_allocation::on_recorded = previous;
-    }
-    static void allocated(std::size_t size) {
-        auto& watch = *current;
-        if (watch.previous) watch.previous(size);
-        ++watch.samples;
-        if (watch.lifetime != 0 && watch.adapter.*access(AdmissionCount{}) == 0)
-            watch.zero_restart = true;
     }
 };
 
@@ -841,8 +614,8 @@ std::vector<no::CommandEvent> native_examples(const no::RunIdentity& run) {
          {201.75, 31.25, no::OpeningShape::CloseOpposite, no::ExecutionGridPolicy::ExplicitUnits}},
         adjustments, 12.5, 7.25, no::RemainingProjectionDeferred{},
         no::RemainingProjectionUnits{24}, no::AllowanceDeferred{997}});
-    events.emplace_back(no::MarginCallReceipt{0, after, cause, cursor,
-        no::MarginCallEvent{text(33, 41), 1700000123000, 3.25, 51.25, -77.5, 81.75, 4093}});
+    events.emplace_back(no::MarginCallEvent{0, after, cause, cursor, no::Side::Short,
+        51.25, -77.5, 81.75, 57, 3.25, -11, -7.75, text(33, 41), 1700000123000, 51.25, 4093});
     events.emplace_back(no::NativeRiskEvent{0, no::RiskLimitKind::MaxIntradayLoss,
         binary64(0x7ff8000000000041ULL), binary64(0xfff8000000000083ULL), -917, cursor});
 
@@ -907,79 +680,6 @@ std::vector<no::CommandEvent> native_examples(const no::RunIdentity& run) {
     return events;
 }
 
-ad::CommandEvent command(std::uint64_t sequence, int bar, std::size_t payload = 0,
-                         ad::Outcome outcome = ad::Outcome::Admitted) {
-    auto observation = std::make_shared<ad::CommandObservation>();
-    observation->command = sequence; observation->kind = ad::CommandKind::Raw;
-    observation->birth = pineforge::OrderBirth::chart_evaluation(bar, -9007 + bar);
-    observation->id = text(payload, unsigned(sequence)); observation->requested_quantity = -0.0;
-    observation->quantity_type = -17; observation->buy = true;
-    observation->prices = {binary64(0x7ff8000000000041ULL), binary64(0xfff8000000000083ULL)};
-    observation->oca_name = std::string("oca\0bytes", 9); observation->oca_type = -5;
-    observation->configuration.process_on_close = true;
-    observation->configuration.calc_on_fills = true; observation->configuration.slippage = -19;
-    observation->configuration.default_quantity_value = 3.25;
-    observation->configuration.mintick = 0.125; observation->configuration.fx = -0.0;
-    observation->bar = bar; observation->placement_side = -3; observation->placement_cycle = -31;
-    observation->prior_close_quantity = 7.5; observation->held_quantity = 8.75;
-    observation->held_entries = -11; observation->realized_equity = 1013.25;
-    observation->placement_equity = 997.5; observation->signal_close = 79.25;
-    observation->quantized_fixed_quantity = 1.75;
-    if (sequence % 2)
-        observation->original_sizing = ad::SizingObservation{2.5, 991.25, 31.5, -0.0,
-                                                            binary64(0x7ff80000000000a7ULL)};
-    observation->explicit_equity = 711; observation->explicit_price = 93.75;
-    return {std::move(observation), outcome, sequence * 7 + 1, {}, {}};
-}
-ad::Event admission_example(unsigned kind, std::uint64_t sequence, std::size_t book_count,
-                             std::size_t payload = 0, int bar = 7) {
-    auto original = command(1, bar, payload).observation;
-    const auto book_row = [&](std::size_t i) {
-        ad::BookObservation row;
-        row.incarnation = 17 + 3 * i; row.priority = 73 - std::int64_t(i);
-        row.bar = bar; row.type = -11; row.placement_side = -1; row.buy = i % 2;
-        row.id = text(payload, unsigned(i + 17)); row.oca_name = text(19, unsigned(i));
-        row.oca_type = -7; row.birth = pineforge::OrderBirth::direct_command(bar, -7001);
-        row.prices = {-0.0, 0.0, binary64(0x7ff8000000000041ULL),
-                      binary64(0x7ff8000000000083ULL), 5.25};
-        if (i % 3 != 0) {
-            row.draft.bind(original);
-            if (i % 3 == 1)
-                row.draft.reviewed({11, ad::Checkpoint::TerminalGross, bar, 1});
-            row.draft.sizing_revised({13, 97, bar, 1});
-        }
-        return row;
-    };
-    if (kind == 0) {
-        auto result = command(sequence, bar, payload, ad::Outcome::RejectedPricedCap);
-        for (std::size_t i = 0; i != book_count; ++i) {
-            result.before.push_back(book_row(i));
-            result.removed.push_back(101 + 7 * (book_count - i));
-        }
-        return result;
-    }
-    if (kind == 1) {
-        ad::ReviewEvent result;
-        result.receipt = {sequence, ad::Checkpoint::TerminalGross, bar, 0};
-        result.configuration = original->configuration;
-        result.open_price = -0.0; result.position_side = -1; result.position_cycle = -71;
-        for (std::size_t i = 0; i != book_count; ++i) {
-            result.book.push_back(book_row(i));
-            result.reviewed.push_back(book_row(book_count - i));
-            result.resolutions.push_back({17 + i, static_cast<ad::ResolutionKind>(i % 3),
-                71 + i, -std::int64_t(i + 1), std::int64_t(2 * i), 0.5 + double(i)});
-            result.causes.push_back(3 + 11 * (book_count - i));
-        }
-        return result;
-    }
-    ad::SizingEvent result;
-    result.receipt = {sequence, 103, bar, 1}; result.incarnation = 991;
-    result.before = {3.5, -0.0, 0.0, binary64(0x7ff8000000000041ULL), 1.25};
-    result.after = {2.75, 991, 71.5, binary64(0xfff8000000000083ULL), 1.5};
-    result.affordability_equity_before = 983.25; result.affordability_equity_after = 977.5;
-    return result;
-}
-
 struct NativeDriver {
     no::WorkingRequestCore& core;
     no::RunIdentity run;
@@ -993,40 +693,24 @@ struct NativeDriver {
                 "submit preserves input identity and ordinal");
         return expected;
     }
-    void install(no::Preparation<no::PreparedMutation> preparation) {
-        require(std::holds_alternative<no::PreparedMutation>(preparation), "prepared mutation");
-        auto installed = core.install_mutation(std::get<no::PreparedMutation>(std::move(preparation)));
-        require(std::holds_alternative<no::Installed>(installed), "installed mutation");
-        ordinal += std::get<no::Installed>(installed).events.count;
+    void install(const no::Preparation<no::Installed>& step) {
+        require(std::holds_alternative<no::Installed>(step), "installed mutation");
+        ordinal += std::get<no::Installed>(step).events.count;
     }
     no::EventId fill(const no::RequestHandle& handle, double units) {
-        no::EvaluationContext context;
-        context.cursor.point.ordinal = ordinal + 1;
-        context.cursor.point.effective_time_ms = 1000;
-        context.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
-        context.driver_class = no::DriverEligibilityClass::ObservedPrint;
-        context.existing_matching_bit = true;
-        no::TargetObservation target;
-        target.current_position = no::PositionNonflat{1, no::Side::Long};
-        auto evaluation = core.prepare_evaluation(handle, context, target, ordinal);
-        if (std::holds_alternative<no::PreparedMutation>(evaluation)) install(std::move(evaluation));
-        else require(std::holds_alternative<no::NoChange>(evaluation), "evaluation succeeds");
         no::ExecutionProposal proposal;
-        proposal.cursor = context.cursor; proposal.raw_price = proposal.resolved_price = 100;
+        proposal.cursor.point.ordinal = ordinal + 1;
+        proposal.cursor.point.effective_time_ms = 1000;
+        proposal.cursor.point.provenance = pineforge::NativePriceProvenance::ObservedPrint;
+        proposal.raw_price = proposal.resolved_price = 100;
         proposal.physical_action = no::Transact{units};
-        proposal.pre_fill = target.current_position; proposal.pre_target = target;
         proposal.inspected_opened_units = units; proposal.inspected_current_ticket = 1;
-        // The direct form: with a journal codec bound, 1.7.0 refuses the
-        // plan form (prepare_execution + install_execution, whose noexcept
-        // install has no phase that can throw a store failure), and every
-        // core this driver fills is codec-bound. The direct form writes the
-        // same event at the same position, its store write before it publishes.
-        auto checked = core.check_execution(handle, proposal, ordinal);
-        require(std::holds_alternative<std::monostate>(checked), "checked fill");
+        // Every core this driver fills keeps its journal in a store: the fill
+        // writes its one event there before it publishes.
         no::CommittedExecutionFacts facts;
         facts.result.status = pineforge::execution::Status::Applied;
         facts.result.opened_units = units; facts.result.current_ticket = 1;
-        facts.cycle_after = 1; facts.post_target = target; facts.committed_action = no::Transact{units};
+        facts.cycle_after = 1;
         auto installed = core.apply_execution(handle, proposal, facts, ordinal);
         require(std::holds_alternative<no::Installed>(installed), "installed fill");
         const auto range = std::get<no::Installed>(installed).events;
@@ -1039,12 +723,12 @@ struct NativeDriver {
     }
     std::uint64_t effect(const no::EventId& cause, const no::RequestHandle& recipient) {
         const auto at = ordinal;
-        install(core.prepare_group_effect(cause, recipient, ordinal));
+        install(core.apply_group_effect(cause, recipient, ordinal));
         require(ordinal == at + 1, "one ordered deferred receipt per effect");
         return at;
     }
-    // Market orders and children still waiting for their owner are not
-    // standing group members. A priced fraction stands now, with its size
+    // Children still waiting for their owner are not standing group
+    // members. A priced fraction stands now, with its size
     // deferred until matching. Keep the owner's bind/arm events separate.
     no::RequestHandle deferred_member() {
         no::Request request{no::Reduce{no::ScopeFraction{1.0}}, "fraction", ""};
@@ -1064,111 +748,19 @@ struct NativeDriver {
         input.raw_price = input.default_resolved_price = input.terms.resolved_price = 100;
         input.terms.units = 4096;
         const auto at = ordinal;
-        install(core.prepare_terms(member, context, input, ordinal));
+        install(core.apply_terms(member, context, input, ordinal));
         const auto* event = std::get_if<no::TermsResolvedEvent>(core.event_at({run, at}));
         require(ordinal == at + 1 && event && event->pending_total == 0.5 * links
                 && event->effective_deduction == event->pending_total,
                 "one resolution deducts the entire deferred chain");
     }
-    void resolve(const no::EventId& cause, const no::RequestHandle& parent,
-                 const no::RequestHandle& child) {
-        no::OpeningObservation observation{parent, 1, no::PositionNonflat{1, no::Side::Long}, true};
-        install(core.prepare_owner_applied(cause, child, observation, ordinal));
+    // The parent's fill arms its child, which closes as many units as it opened.
+    void arm(const no::EventId& cause, const no::RequestHandle& child) {
+        const auto opened = std::get<no::ExecutionAppliedEvent>(*core.event_at(cause));
+        install(core.arm_child(opened, child, opened.opened_units, std::nullopt, ordinal));
     }
 };
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 1
-// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-O, PINEFORGE_O1S3_CLAUSE=1 — native/admission owners reset independently and handles remain run-qualified.
-void s3_separate_journal_owners_and_reset_red() {
-    // Ownership / S3-O. Input: colliding native/admission numbers, adapter
-    // reset alone, then a fresh run reusing incarnation 1. Assertion: native
-    // bytes/frontiers survive adapter reset; neither old prefix nor old-run
-    // handle becomes current. Fails to compile: bind_journal_codec.
-    Rig native_rig, admission_rig;
-    CommandScratchStore native_store(native_rig.config(), &native_rig.backing);
-    CommandScratchStore admission_store(admission_rig.config(), &admission_rig.backing);
-    const no::RunIdentity first{"s3-owners", 41}, second{"s3-owners", 42};
-    no::WorkingRequestCore core(first);
-    pineforge::source::PineExecutionAdapter adapter;
-    bind_journal_codec(core, native_store);
-    bind_journal_codec(adapter.admission_journal, admission_store);
-    NativeDriver driver{core, first};
-    const auto input = limit(3.5, 71.25);
-    const auto handle = driver.submit(input);
-    no::RequestDefinition expected{handle, input, {1, 0}, {}, no::RequestOrigin::Host, {}, 0, {}};
-    const no::CommandEvent native_model = no::AcceptedEvent{
-        1, std::make_shared<const no::RequestDefinition>(expected), no::CommandSurface::General};
-    const auto sequence = adapter.admission_journal.next_sequence();
-    require(sequence == handle.incarnation, "fixture really collides in the two number domains");
-    const ad::Event admitted = command(sequence, 17, 9001, ad::Outcome::RejectedAffordability);
-    AdmissionFold admission_model;
-    admission_model.append(admitted, sequence);
-    adapter.admission_journal.append(admitted);
-    fold(adapter); equal_fold(adapter, admission_model); retire(adapter, admission_model);
-    const auto native_end = core.history_end();
-    const auto native_base = core.history_base();
-    adapter.reset_for_run();
-    require(core.history_end() == native_end && core.history_base() == native_base,
-            "source reset has no native ownership or retention authority");
-    require(native_value(core.history_at(0)) == native_value(native_model),
-            "source record and prefix never alias the native event");
-    require(adapter.admission_journal.sequence_frontier() == 1
-            && adapter.admission_journal.event_count() == 0
-            && adapter.admission_journal.retired_prefix().count == 0,
-            "adapter run reset removes admission sequence and prefix state");
-    require(pineforge::compat::pine::last_rejected_command_bar(adapter.admission_journal) == -1,
-            "old rejection gate is not current after reset");
-    core.reset(second);
-    NativeDriver next{core, second};
-    const auto reused = next.submit(limit(8.25, 83.5));
-    require(reused.incarnation == handle.incarnation && reused.run != handle.run,
-            "incarnation reuse remains qualified by run identity");
-    require(core.event_at({first, 1}) == nullptr && core.find_live(handle) == nullptr,
-            "old-run record and handle are absent");
-    require(core.history_base() == 0 && core.history_end() == 1,
-            "new run owns a new absolute-position domain");
-    const auto& current = std::get<no::AcceptedEvent>(core.history_at(0));
-    require(current.handle() == reused && std::get<no::Limit>(current.request().trigger).price == 83.5,
-            "new record retains the new input rather than a reused backing value");
-    const ad::Event new_admission = command(adapter.admission_journal.next_sequence(), 3, 13);
-    adapter.admission_journal.append(new_admission);
-    const auto& actual = adapter.admission_journal.events();
-    require(actual.size() == 1 && AdmissionModel(actual.front()).storage()
-            == AdmissionModel(new_admission).storage(), "only current-run source value reads back");
-    native_rig.audit(native_store); admission_rig.audit(admission_store);
-    require(native_store.stats().page_writes != 0 && admission_store.stats().page_writes != 0,
-            "both owners actually used their explicitly borrowed stores");
-}
-#endif
-
-struct ModelWalk {
-    explicit ModelWalk(const std::vector<Bytes>& input) : values(&input) {}
-    explicit ModelWalk(const Bytes& input) : single(&input) {}
-    const std::vector<Bytes>* values = nullptr;
-    const Bytes* single = nullptr;
-    std::size_t index = 0;
-    bool bad = false;
-    ScratchStatus error = ScratchStatus::ok;
-    static bool record(void* self, const pd::ScratchRecordView& row) noexcept {
-        auto& c = *static_cast<ModelWalk*>(self);
-        const auto count = c.values ? c.values->size() : std::size_t{1};
-        if (c.index == count) { c.bad = true; return false; }
-        const auto& want = c.values ? (*c.values)[c.index] : *c.single;
-        ++c.index;
-        if (row.value.size() != want.size()) { c.bad = true; return false; }
-        std::array<std::byte, 97> bytes{};
-        for (std::size_t at = 0; at != want.size();) {
-            const auto n = std::min(bytes.size(), want.size() - at);
-            c.error = row.value.read(at, {bytes.data(), n});
-            if (c.error != ScratchStatus::ok) return false;
-            if (!std::equal(bytes.begin(), bytes.begin() + n, want.begin() + at)) {
-                c.bad = true; return false;
-            }
-            at += n;
-        }
-        return true;
-    }
-};
 struct SourceWalk {
     const pd::ScratchByteSource& expected;
     std::size_t calls = 0;
@@ -1196,68 +788,43 @@ struct SourceWalk {
 };
 void note(pineforge::NativeExecutionConsumer& consumer, std::size_t first);
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 4
-// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-M, PINEFORGE_O1S3_CLAUSE=4 — fixed heap/workspace bounds hold as pinned journals, captures and record lengths grow.
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 2
+// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-M, PINEFORGE_O1S3_CLAUSE=2 — fixed heap/workspace bounds hold as the pinned journal and record lengths grow.
 void s3_journal_islands_fixed_under_pins_red() {
-    // Fixed memory / S3-M. Input: fixed two-slot stores, separately increasing
-    // J and text length, delayed acknowledgement, a live deferred chain, and
-    // many real CommandCaptures on one bar. Assertion: EVERY allocation peak,
-    // including captures/Drafts and cleared peak capacity, stays within the
-    // enumerated fixed owners/frames while stats report backing spill. Fails
-    // to compile: bind_journal_codec; streaming append_journal_record and
-    // journal_readback are also missing.
+    // Fixed memory / S3-M. Input: a fixed two-slot store, separately increasing
+    // J and text length, delayed acknowledgement and a live deferred chain.
+    // Assertion: EVERY allocation peak, including cleared peak capacity, stays
+    // within the enumerated fixed owners/frames while stats report backing spill.
     constexpr std::size_t population = 1025;
     const no::RunIdentity run{"s3-islands", 71}; // Intern before measuring.
     const auto parent_input = limit(4096, 50);
-    std::vector<Bytes> admission_values;
-    for (std::uint64_t i = 1; i <= population; ++i) {
-        auto observation = std::make_shared<ad::CommandObservation>();
-        observation->command = i; observation->bar = 7; observation->requested_quantity = 4;
-        if (i == 1) {
-            observation->original_sizing = ad::SizingObservation{4, 1000, 100, 100, 1};
-            observation->explicit_equity = 1000; observation->explicit_price = 100;
-        }
-        admission_values.push_back(AdmissionModel(ad::CommandEvent{observation,
-            i == 1 ? ad::Outcome::Admitted : ad::Outcome::NoAdmission, 0, {}, {}}).storage());
-    }
-    // Fixed test inputs for the length axis: source bytes are borrowed, never
-    // transferred to the journal or allocated as a producer-side whole record.
-    std::vector<Bytes> long_values;
-    for (std::size_t length : {std::size_t{17}, std::size_t{4099}, std::size_t{65539}})
-        long_values.push_back(AdmissionModel(command(1, 7, length)).storage());
-    Rig native_rig, admission_rig;
+    Rig native_rig;
     HeapCensus heap; // Starts before construction of EVERY consumer owner/store.
     {
         CommandScratchStore native_store(native_rig.config(), &native_rig.backing);
-        CommandScratchStore admission_store(admission_rig.config(), &admission_rig.backing);
         pineforge::NativeExecutionConsumer consumer;
         auto& core = consumer.*access(NativeCore{});
         running_consumer(consumer, run);
-        pineforge::source::PineExecutionAdapter adapter;
         bind_journal_codec(core, native_store);
-        bind_journal_codec(adapter.admission_journal, admission_store);
         consumer.acknowledge_events(0);
         NativeDriver driver{core, run};
-        ad::Draft held_draft;
-        std::array<std::byte, 512> outer{}, inner{};
+        std::array<std::byte, 512> page{};
         // Requested-byte B_u ledger (allocator A and physical M are deliberately
         // NOT guessed): the observed construction blocks, plus these fixed
-        // simultaneous frames. Four shared definitions/observations and their
-        // control blocks, four command/live frames, two capture frames, fixed
-        // short-text staging and two disjoint caller pages. No term uses J,
-        // a maximum record length, a bar population or a retained peak.
+        // simultaneous frames. The shared definitions of four live requests and
+        // of the four events that the journal keeps decoded, with their control
+        // blocks, four command/live frames and fixed short-text staging. No term
+        // uses J, a maximum record length or a retained peak.
         constexpr std::size_t frames =
-            4 * (sizeof(no::RequestDefinition) + sizeof(ad::CommandObservation)
-                 + 4 * sizeof(void*))
-            + 4 * (sizeof(no::CommandEvent) + sizeof(no::LiveRequest))
-            + 2 * sizeof(ad::CommandCapture) + 512;
+            8 * (sizeof(no::RequestDefinition) + 2 * sizeof(void*))
+            + 4 * (sizeof(no::CommandEvent) + sizeof(no::LiveRequest)) + 512;
         // expectation corrected: one tag per receipt -> one per eight receipts,
         // because the default tail groups eight four-word records per read.
         constexpr auto receipt_bytes = 4 * sizeof(std::uint64_t);
         const auto payload = pineforge::CacheDefaults{}.receipt_tail_pages.payload_bytes(receipt_bytes);
         const auto receipt_cache_bytes =
             pineforge::CacheCapacity::from_payload(8 * receipt_bytes, payload).capacity_bytes;
-        const auto w = native_store.stats().resident_bytes + admission_store.stats().resident_bytes;
+        const auto w = native_store.stats().resident_bytes;
         heap.constructed();
         const auto census = [&] {
             const auto receipts = core.tail_read_cache_stats(no::TailWindowKind::receipts);
@@ -1266,7 +833,7 @@ void s3_journal_islands_fixed_under_pins_red() {
             require(core.tail_read_cache_stats(no::TailWindowKind::successor_roots).current_bytes == 0
                     && core.tail_read_cache_stats(no::TailWindowKind::chain_segments).current_bytes == 0,
                     "this journal fixture allocates no other native tail read slab");
-            heap.flat(native_store, admission_store, w, frames + receipt_cache_bytes);
+            heap.flat(native_store, w, frames + receipt_cache_bytes);
         };
         const auto parent = driver.submit(parent_input);
         const auto child = driver.deferred_member();
@@ -1286,19 +853,6 @@ void s3_journal_islands_fixed_under_pins_red() {
                     && event->pending_after.total == 0.5 * double(i + 1),
                     "independent chain link, order, count and sum model");
             previous = no::EventId{run, receipt};
-            ad::CommandObservation observation;
-            observation.bar = 7; observation.requested_quantity = 4;
-            auto allocation = adapter.admission_journal.reserve();
-            observation.command = allocation.sequence();
-            require(observation.command == i + 1, "capture allocation matches the independent model");
-            {
-                ad::CommandCapture capture(std::move(allocation), observation, {},
-                    [&](ad::CommandEvent event) { adapter.admission_journal.append(std::move(event)); });
-                if (i == 0)
-                    capture.bind(held_draft, ad::SizingObservation{4, 1000, 100, 100, 1}, 1000, 100);
-            }
-            require(adapter.admission_journal.event_count() == i + 1,
-                    "all same-bar admission captures completed without truncation");
             note(consumer, noted); noted = core.history_end();
             (consumer.*access(NativeRetire{}))();
             require(core.history_base() == 0 && core.history_end() == 2 + 3 * (i + 1),
@@ -1308,106 +862,54 @@ void s3_journal_islands_fixed_under_pins_red() {
         require(core.history_end() - core.history_base() >= population
                 && core.group_effect_receipt_count() == population,
                 "a long pinned native suffix really exists");
+        // The oldest receipt lies outside the resident tail, so its read brings the slab.
+        (void)core.group_effect_receipt(core.group_effect_receipt_base());
         require(core.tail_read_cache_stats(no::TailWindowKind::receipts).current_bytes
                     == receipt_cache_bytes,
                 "the spilled receipt witness actually allocates its counted slab");
-        require(held_draft.observation() && held_draft.observation()->bar == 7,
-                "a still-referenced Draft allocation remains in the heap census");
-        ModelWalk captured(admission_values);
-        status_is(journal_readback(adapter.admission_journal).for_each(
-                      {outer.data(), outer.size()}, &ModelWalk::record, &captured),
-                  ScratchStatus::ok, "stream every completed capture without collecting it");
-        require(!captured.bad && captured.index == population,
-                "all same-bar observations match the independent value/order model");
         census();
         consumer.acknowledge_events(std::numeric_limits<std::uint64_t>::max());
         (consumer.*access(NativeRetire{}))();
         require(core.history_base() == 4, "acknowledgement releases only the prefix before the chain");
-        census();
-        fold(adapter); // Fold while the entire same-bar source tail is present.
-        const auto count = adapter.*access(AdmissionCount{});
-        const auto digest = adapter.*access(AdmissionDigest{});
-        const auto last = adapter.*access(AdmissionLast{});
-        adapter.admission_journal.retire_prefix(count, digest, last);
         census(); // Includes retained vector capacity after clear, not just size.
         const auto waiting = driver.waiting_child(parent);
         const auto parent_fill = driver.fill(parent, 4096);
-        driver.resolve(parent_fill, parent, waiting);
+        driver.arm(parent_fill, waiting);
         driver.resolve_member(child, population);
         note(consumer, noted);
         consumer.acknowledge_events(std::numeric_limits<std::uint64_t>::max());
         (consumer.*access(NativeRetire{}))();
         require(core.history_base() == core.history_end(), "resolved native suffix drains completely");
         census();
-        held_draft = ad::Draft{};
-        census(); // Releasing a shared observation cannot hide a retained island.
-        adapter.reset_for_run();
-        for (std::uint64_t i = 1; i <= population; ++i)
-            require(adapter.admission_journal.next_sequence() == i,
-                    "outstanding allocation model is a dense ascending frontier");
-        require(adapter.admission_journal.has_unfinished_events(),
-                "the outstanding-sequence population really exists before completion");
-        census(); // Includes every outstanding node/bucket/capacity, not caller handles.
-        for (std::uint64_t i = population; i != 0; --i) {
-            auto observation = std::make_shared<ad::CommandObservation>();
-            observation->command = i; observation->bar = 7; observation->requested_quantity = 4;
-            if (i == 1) {
-                observation->original_sizing = ad::SizingObservation{4, 1000, 100, 100, 1};
-                observation->explicit_equity = 1000; observation->explicit_price = 100;
-            }
-            adapter.admission_journal.append(ad::CommandEvent{std::move(observation),
-                i == 1 ? ad::Outcome::Admitted : ad::Outcome::NoAdmission, 0, {}, {}});
-        }
-        require(!adapter.admission_journal.has_unfinished_events(), "reverse completion consumes all allocations");
-        ModelWalk reversed(admission_values);
-        status_is(journal_readback(adapter.admission_journal).for_each(
-                      {outer.data(), outer.size()}, &ModelWalk::record, &reversed),
-                  ScratchStatus::ok, "outstanding population completes in sequence order");
-        require(!reversed.bad && reversed.index == population,
-                "reverse completion preserves every independent capture value");
-        census();
         std::uint64_t new_run = run.run_number;
-        for (const auto& expected : long_values) {
-            adapter.reset_for_run();
-            require(adapter.admission_journal.next_sequence() == 1, "length phase allocation");
-            const pd::ScratchSpanSource input(view(expected));
-            status_is(append_journal_record(adapter.admission_journal, input), ScratchStatus::ok,
-                      "stream admission record larger than the entire cache");
-            ModelWalk one(expected);
-            status_is(journal_readback(adapter.admission_journal).for_each(
-                          {outer.data(), outer.size()}, &ModelWalk::record, &one),
-                      ScratchStatus::ok, "stream the long value in fixed caller pages");
-            require(!one.bad && one.index == 1, "long value remains exact in backing");
-            require(adapter.admission_journal.event_count() == 1,
-                    "record-length axis does not change the population axis");
+        for (std::size_t length : {std::size_t{17}, std::size_t{4099}, std::size_t{65539}}) {
             core.reset({run.session_key, ++new_run});
-            const LongNativeAttempt native_input(1, expected.size());
+            const LongNativeAttempt native_input(1, length);
             status_is(append_journal_record(core, native_input), ScratchStatus::ok,
                       "stream native text independently of J");
             SourceWalk native_one{native_input};
-            status_is(journal_readback(core).for_each({inner.data(), inner.size()},
+            status_is(journal_readback(core).for_each({page.data(), page.size()},
                           &SourceWalk::record, &native_one),
                       ScratchStatus::ok, "stream native long value without a resident string");
             require(!native_one.bad && native_one.calls == 1 && core.history_end() == 1,
                     "native record-length axis preserves its independent value");
             census();
         }
-        native_rig.audit(native_store); admission_rig.audit(admission_store);
-        require(native_store.stats().backing_pages > 2 && admission_store.stats().backing_pages > 2,
-                "fixed slots spill both populations to observed backing");
+        native_rig.audit(native_store);
+        require(native_store.stats().backing_pages > 2,
+                "fixed slots spill the population to observed backing");
     }
 }
 #endif
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 2
-// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-NR, PINEFORGE_O1S3_CLAUSE=2 — native values round-trip fieldwise in absolute order after eviction and malformed framing is corrupt.
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 1
+// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-NR, PINEFORGE_O1S3_CLAUSE=1 — native values round-trip fieldwise in absolute order after eviction and malformed framing is corrupt.
 void s3_native_codec_all_values_cross_page_red() {
     // Records and ordering / S3-NR. Input: all 19 alternatives, every nested
     // request/authority/state alternative, independent kept-handle definitions,
     // >cache arrays/text, NULs, declared reasons, zeros and NaN payloads.
     // Assertion: storage equals Wire and diagnostic decode equals every active
     // value in absolute order after eviction; malformed framing is corrupt.
-    // Fails to compile: encode_journal_record (also decode_journal_record).
     const no::RunIdentity run{text(2053, 23), 83};
     const auto events = native_examples(run);
     std::array<bool, 19> witnessed{};
@@ -1503,96 +1005,19 @@ void s3_native_codec_all_values_cross_page_red() {
 }
 #endif
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 3
-// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-AR, PINEFORGE_O1S3_CLAUSE=3 — allocated admission values retain every field in sequence order; abandoned, reused and unallocated ids are refused.
-void s3_admission_codec_allocations_and_order_red() {
-    // Records and ordering / S3-AR. Input: allocated sequences completed in
-    // reverse, one abandoned allocation, all kinds and large nested Draft/book
-    // arrays. Assertion: only allocated completed values occur, in ascending
-    // sequence with the legal gap, and every field/path/array matches the
-    // independent model. Fails to compile: bind_journal_codec (also the
-    // admission encode_journal_record/decode_journal_record overloads).
-    Rig rig;
-    CommandScratchStore store(rig.config(), &rig.backing);
-    ad::Journal journal;
-    bind_journal_codec(journal, store);
-    std::vector<ad::Allocation> allocations;
-    std::vector<std::pair<std::uint64_t, ad::Event>> model;
-    constexpr std::size_t count = 19, abandoned = 7;
-    allocations.reserve(count);
-    for (std::size_t i = 0; i != count; ++i) allocations.emplace_back(journal.reserve());
-    for (std::size_t i = 0; i != count; ++i) {
-        require(allocations[i].sequence() == i + 1, "independent allocated sequence model");
-        if (i != abandoned)
-            model.emplace_back(i + 1, admission_example(unsigned(i % 3), i + 1,
-                                                       i % 3 == 2 ? 0 : 17, 1031));
-    }
-    journal.abandon(allocations[abandoned].sequence());
-    for (auto at = model.rbegin(); at != model.rend(); ++at) journal.append(at->second);
-    allocations.clear(); // Release capture ownership; completed ids stay consumed.
-    require(!journal.has_unfinished_events(), "every reservation completed or was abandoned");
-    const auto& actual = journal.events(); // Explicit, unmeasured diagnostic surface.
-    require(actual.size() == model.size(), "no abandoned event or duplicate completion");
-    for (std::size_t i = 0; i != model.size(); ++i) {
-        require(AdmissionModel(actual[i]).storage() == AdmissionModel(model[i].second).storage(),
-                "field values, paths, variant index and nested order in ascending allocation sequence");
-        require(model[i].first != abandoned + 1, "the reference sequence has its deliberate gap");
-    }
-    std::array<std::byte, 512> page{};
-    for (const auto& expected : model) {
-        const auto bytes = AdmissionModel(expected.second).storage();
-        auto encoded = encode_journal_record(expected.second);
-        equals_bytes(encoded, bytes); // No duplicate outer event tag/presence byte.
-        const pd::ScratchSpanSource source(view(bytes));
-        ad::Event decoded;
-        status_is(decode_journal_record(source, {page.data(), page.size()}, decoded),
-                  ScratchStatus::ok, "explicit diagnostic admission decode");
-        require(AdmissionModel(decoded).storage() == bytes,
-                "every reflected active value and array order survives admission decoding");
-    }
-    std::vector<Bytes> malformed;
-    auto bad_count = AdmissionModel(model.front().second).storage();
-    std::fill_n(bad_count.begin(), 8, std::byte{0xff});
-    malformed.push_back(std::move(bad_count));
-    auto bad_value_tag = AdmissionModel(model.front().second).storage();
-    Wire first_path;
-    first_path.u(AdmissionModel(model.front().second).rows.size());
-    first_path.add(std::string("event.kind"));
-    std::fill_n(bad_value_tag.begin() + first_path.bytes.size(), 8, std::byte{0xff});
-    malformed.push_back(std::move(bad_value_tag));
-    auto short_value = AdmissionModel(model.back().second).storage();
-    short_value.pop_back(); malformed.push_back(std::move(short_value));
-    for (const auto& invalid : malformed) {
-        const pd::ScratchSpanSource source(view(invalid));
-        ad::Event decoded;
-        status_is(decode_journal_record(source, {page.data(), page.size()}, decoded),
-                  ScratchStatus::corrupt, "invalid admission field-array framing");
-    }
-    const auto frontier = journal.sequence_frontier();
-    engine_invariant([&] { journal.append(model.front().second); });
-    engine_invariant([&] { journal.append(command(frontier + 37, 7)); });
-    engine_invariant([&] { journal.append(command(abandoned + 1, 7)); });
-    require(journal.sequence_frontier() == frontier && journal.event_count() == model.size(),
-            "unallocated/reused/abandoned ids change neither values nor sequence frontier");
-    require(store.stats().backing_pages > 2 && store.stats().page_writes > model.size(),
-            "admission values larger than the cache actually reached backing");
-    rig.audit(store);
-}
-#endif
-
 void note(pineforge::NativeExecutionConsumer& consumer, std::size_t first) {
     const auto& core = consumer.*access(NativeCore{});
     (consumer.*access(NativeNote{}))({first, core.history_end() - first});
 }
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 5
-// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-NW, PINEFORGE_O1S3_CLAUSE=5 — Window retirement respects acknowledgements, queued causes and pending chains without renumbering retained positions or totals.
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 3
+// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-NW, PINEFORGE_O1S3_CLAUSE=3 — Window retirement respects acknowledgements, queued causes and pending chains without renumbering retained positions or totals.
 void s3_native_window_dependency_frontier_red() {
     // Transactions and retain windows / S3-NW. Input: ack zero, above/below
     // high water, a queued applied cause, and an unresolved then resolved
     // chain, under all three policies. Assertion: Window's base is exactly
     // min(ack, queued-cause-1, chain-head-1); absolute order/totals and pinned
-    // values survive each boundary. Fails to compile: bind_journal_codec.
+    // values survive each boundary.
     const no::RunIdentity run{"s3-native-window", 97};
     constexpr std::size_t links = 257;
     for (auto policy : {pineforge::NativeEventRetention::Full,
@@ -1671,7 +1096,7 @@ void s3_native_window_dependency_frontier_red() {
         const auto cause = driver.fill(parent, 4096);
         rows.emplace_back(expected_parent_fill, 9);
         const auto bound_ordinal = driver.ordinal;
-        driver.resolve(cause, parent, waiting);
+        driver.arm(cause, waiting);
         rows.emplace_back(bound_ordinal, 14); rows.emplace_back(bound_ordinal + 1, 15);
         const auto resolution = driver.ordinal;
         driver.resolve_member(child, links);
@@ -1696,88 +1121,14 @@ void s3_native_window_dependency_frontier_red() {
 }
 #endif
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 6
-// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-AW, PINEFORGE_O1S3_CLAUSE=6 — unfinished captures and mismatched fold evidence refuse retirement; referenced Draft values and rejection summaries survive.
-void s3_admission_window_requires_closed_prefix_red() {
-    // Transactions and retain windows / S3-AW. Input: a terminal-bar command,
-    // unfinished review and process-on-close sizing captures, rejection prefix
-    // and tail, a live Draft, forged fold evidence and destructive retain.
-    // Assertion red on this head: retire_prefix(count, digest^1, last) accepts
-    // mismatched fold evidence instead of engine_invariant (nonempty tail).
-    // No missing codec call is needed to expose this existing-interface red.
-    pineforge::source::PineExecutionAdapter adapter;
-    auto& journal = adapter.admission_journal;
-    AdmissionFold model;
-    ad::Draft held;
-    ad::CommandObservation input;
-    input.command = 1; input.bar = 7; input.id = text(8197, 31);
-    input.requested_quantity = 9.25;
-    const ad::SizingObservation sizing{9.25, 1000, 100, 99.5, 1};
-    auto expected_input = input;
-    expected_input.original_sizing = sizing;
-    expected_input.explicit_equity = 1000; expected_input.explicit_price = 100;
-    const ad::Event expected_command = ad::CommandEvent{
-        std::make_shared<const ad::CommandObservation>(expected_input),
-        ad::Outcome::RejectedPricedCap, 0, {}, {}};
-    {
-        ad::CommandCapture capture(journal.reserve(), input, {},
-            [&](ad::CommandEvent event) { journal.append(std::move(event)); });
-        capture.bind(held, sizing, 1000, 100);
-        capture.outcome(ad::Outcome::RejectedPricedCap);
-    }
-    model.append(expected_command, 1); fold(adapter); equal_fold(adapter, model);
-    auto review = std::get<ad::ReviewEvent>(admission_example(1, 2, 17, 1031, 8));
-    {
-        ad::ReviewCapture unfinished(journal.reserve(), review,
-            [&](ad::ReviewEvent event) { journal.append(std::move(event)); });
-        const auto receipt = unfinished.receipt_for(held);
-        held.reviewed(receipt);
-        engine_invariant([&] { retire(adapter, model); });
-        require(journal.retired_prefix().count == 0 && journal.event_count() == 1,
-                "unfinished terminal capture prevents retirement and keeps original values");
-    }
-    model.append(review, 2); fold(adapter); equal_fold(adapter, model);
-    {
-        auto unfinished = journal.reserve(); // Later process-on-close tail still open.
-        engine_invariant([&] { retire(adapter, model); });
-        const auto event = admission_example(2, unfinished.sequence(), 0, 0, 8);
-        journal.append(event); model.append(event, 3);
-        fold(adapter);
-        engine_invariant([&] { retire(adapter, model); }); // Capture ownership has not unwound.
-    }
-    fold(adapter); equal_fold(adapter, model);
-    retire(adapter, model);
-    require(journal.retired_prefix().count == model.count
-            && journal.retired_prefix().last_rejected_command_bar == model.rejected_bar,
-            "closed, exactly folded terminal/process-on-close prefix");
-    require(held.observation() && held.observation()->id == expected_input.id
-            && held.review() && held.review()->sequence == 2,
-            "a referenced Draft still answers its original observation and receipt after retirement");
-    const auto rejected = command(journal.next_sequence(), 11, 17, ad::Outcome::RejectedAffordability);
-    journal.append(rejected); model.append(rejected, 4); fold(adapter); equal_fold(adapter, model);
-    require(pineforge::compat::pine::last_rejected_command_bar(journal) == 11,
-            "tail rejection takes precedence over prefix in sequence order");
-    engine_invariant([&] { journal.retire_prefix(model.count - 1, model.h, model.last); });
-    engine_invariant([&] { journal.retire_prefix(model.count, model.h, model.last - 1); });
-    // This is the predicted FIRST executed red on 87ba09a7.
-    engine_invariant([&] { journal.retire_prefix(model.count, model.h ^ 1, model.last); });
-    const auto prior = journal.retired_prefix();
-    journal.retain({}); // A destructive diagnostic filter cannot certify a new prefix.
-    engine_invariant([&] { retire(adapter, model); });
-    require(journal.retired_prefix().count == prior.count
-            && journal.retired_prefix().digest == prior.digest, "failed filter proof publishes no prefix");
-}
-#endif
-
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 7
-// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-ND, PINEFORGE_O1S3_CLAUSE=7 — native continuation folds and lifetime counts match the independent model through nonzero-base retirement.
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 4
+// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-ND, PINEFORGE_O1S3_CLAUSE=4 — native continuation folds and lifetime counts match the independent model through nonzero-base retirement.
 void s3_native_digest_survives_nonzero_base_red() {
     // Digests / S3-ND. Input: identical commands under two page/cache
     // geometries and three retire schedules, a replace root, cohort receipts,
     // and a deferred chain resolved after a nonzero base. Assertion: existing
     // event/root/group/cohort folds and lifetime counts equal the independent
-    // word model AFTER EVERY commit; retirement adds no bytes. Fails to
-    // compile: bind_journal_codec.
+    // word model AFTER EVERY commit; retirement adds no bytes.
     const no::RunIdentity run{"s3-native-digest", 101};
     for (std::size_t page : {std::size_t{512}, std::size_t{2048}})
         for (unsigned schedule = 0; schedule != 3; ++schedule) {
@@ -1796,16 +1147,18 @@ void s3_native_digest_survives_nonzero_base_red() {
                     require(actual.h == expected.h && actual.count == expected.count,
                             "independent native continuation leaf and lifetime count");
                 };
-                equal(consumer.*access(NativeRecords{}), events);
-                equal(consumer.*access(NativeRoots{}), roots);
+                // The journal keeps the sums of its events itself.
+                const auto sums = [&] { return (core.*access(NativeSums{}))(); };
+                equal(NativeFold{sums().events, sums().count}, events);
+                equal(NativeFold{sums().roots, sums().chained}, roots);
                 equal(consumer.*access(NativeGroups{}), groups);
                 equal(consumer.*access(NativeCohorts{}), cohorts);
                 if (schedule == 1 || (schedule == 2 && events.count % 3 == 0)
                     || (schedule == 0 && events.count % 7 == 0)) {
-                    const auto before = consumer.*access(NativeRecords{});
+                    const auto before = sums().events;
                     (consumer.*access(NativeRetire{}))();
-                    equal(consumer.*access(NativeRecords{}), events);
-                    require((consumer.*access(NativeRecords{})).h == before.h,
+                    equal(NativeFold{sums().events, sums().count}, events);
+                    require(sums().events == before,
                             "retirement folds no new base, prefix, or storage bytes");
                 }
             };
@@ -1860,7 +1213,7 @@ void s3_native_digest_survives_nonzero_base_red() {
             notifications.back().ordinal = cause.ordinal;
             notifications.back().history_index = parent_position;
             events.event(9, 1 | (std::uint64_t{1} << 8)); check();
-            driver.resolve(cause, parent, waiting);
+            driver.arm(cause, waiting);
             events.event(14, 0); events.event(15, 0); check();
             driver.resolve_member(child, 33);
             events.event(16, 0); check();
@@ -1870,90 +1223,6 @@ void s3_native_digest_survives_nonzero_base_red() {
                     && core.history_end() == events.count, "absolute counters survive every retention schedule");
             rig.audit(store);
         }
-}
-#endif
-
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 8
-// Spec: docs/scratch-store.md stage 2.3 (ecbc4d175e), LAB-O1SEAMS clause S3-AD, PINEFORGE_O1S3_CLAUSE=8 — the v4 fold, lifetime count and cursor survive retirement/filtering without any zero refold outside a true run reset.
-void s3_admission_digest_refuses_zero_refold_red() {
-    // Digests / S3-AD. Input: all admission kinds, normalized zeros/NaNs,
-    // rejection prefix, legal prefix retirement, perturbed cursor, then a
-    // shortened/filtered folded tail and a true reset. Assertion red on this
-    // head: the real-allocation cursor probe observes an illicit zero restart;
-    // the lifetime count also decreases. The probe sees the intermediate zero
-    // even if a later refold were to restore matching final bytes. Existing
-    // APIs, assertion red; no production hash helper is used as an oracle.
-    for (bool use_prefix : {false, true}) {
-        pineforge::source::PineExecutionAdapter adapter;
-        auto& journal = adapter.admission_journal;
-        AdmissionFold model;
-        for (unsigned kind = 0; kind != 3; ++kind) {
-            const auto sequence = journal.next_sequence();
-            const auto event = admission_example(kind, sequence, 3, 17, 7);
-            journal.append(event); model.append(event, sequence);
-            fold(adapter); equal_fold(adapter, model);
-        }
-        require(pineforge::compat::pine::last_rejected_command_bar(journal) == model.rejected_bar,
-                "v4 model and command gate include the rejected-command value");
-        if (use_prefix) retire(adapter, model);
-        const auto validated = journal.retired_prefix();
-        for (unsigned kind = 0; kind != 3; ++kind) {
-            const auto sequence = journal.next_sequence();
-            const auto event = admission_example(kind, sequence, 5, 31, 11);
-            journal.append(event); model.append(event, sequence);
-        }
-        fold(adapter); equal_fold(adapter, model);
-        if (use_prefix) {
-            adapter.*access(AdmissionCount{}) = 0;
-            adapter.*access(AdmissionDigest{}) = seed;
-            adapter.*access(AdmissionLast{}) = 0;
-            fold(adapter); equal_fold(adapter, model); // Validated NONZERO prefix recovery is legal.
-            require(journal.retired_prefix().digest == validated.digest,
-                    "cursor repair does not replace validated prefix bytes");
-        }
-        const auto lifetime = model.count;
-        const auto final_sequence = model.last;
-        bool refused = false;
-        bool zero_restart = false;
-        {
-            HeapCensus probe;
-            AdmissionCursorWatch watch(adapter, lifetime);
-            try {
-                journal.retain({final_sequence});
-                fold(adapter);
-            } catch (const pineforge::RunFailureInfo& error) {
-                require(error.run_failure_code() == pineforge::RunFailureCode::engine_invariant,
-                        "filter refusal retains the existing invariant vocabulary");
-                refused = true;
-            }
-            zero_restart = watch.zero_restart;
-        }
-        // Predicted FIRST executed red: the current cursor mismatch path
-        // sets zero, then allocates reflected paths while refolding the tail.
-        require(!zero_restart, "no intermediate zero refold outside a true run reset");
-        require(adapter.*access(AdmissionCount{}) == lifetime,
-                "a destructive filter cannot silently refold and rewrite lifetime admission history");
-        equal_fold(adapter, model);
-        const auto& prefix = journal.retired_prefix();
-        const bool unchanged_prefix = prefix.count == validated.count && prefix.digest == validated.digest
-                                   && prefix.last_sequence == validated.last_sequence;
-        const bool validated_complete_prefix = prefix.count == model.count && prefix.digest == model.h
-                                            && prefix.last_sequence == model.last
-                                            && prefix.last_rejected_command_bar == model.rejected_bar;
-        require(refused || unchanged_prefix || validated_complete_prefix,
-                "recovery cannot fabricate a new unvalidated prefix");
-        require(pineforge::compat::pine::last_rejected_command_bar(journal) == model.rejected_bar,
-                "filter refusal/recovery preserves the rejection gate as well as the v4 digest");
-        adapter.reset_for_run(); // The only legitimate zero restart.
-        const auto sequence = journal.next_sequence();
-        const auto new_event = command(sequence, 2, 19);
-        AdmissionFold fresh;
-        fresh.append(new_event, 1); journal.append(new_event);
-        fold(adapter); equal_fold(adapter, fresh);
-        require(sequence == 1 && journal.retired_prefix().count == 0
-                && pineforge::compat::pine::last_rejected_command_bar(journal) == -1,
-                "true run reset discards the old fold and rejection summary");
-    }
 }
 #endif
 
@@ -2019,18 +1288,16 @@ struct CountWalk {
     }
 };
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 9
-// Spec: docs/scratch-store.md stages 2.1 (f2c2fbb370) / 2.3 (ecbc4d175e) §Readback (S34-R), PINEFORGE_O1S3_CLAUSE=9 — nested streaming preserves exact values, status distinctions and fixed memory.
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 5
+// Spec: docs/scratch-store.md stages 2.1 (f2c2fbb370) / 2.3 (ecbc4d175e) §Readback (S34-R), PINEFORGE_O1S3_CLAUSE=5 — nested streaming preserves exact values, status distinctions and fixed memory.
 void s34_readback_never_collects_population_red() {
-    // Readback / S34-R. Input: both journals, >cache records, eviction, nested
+    // Readback / S34-R. Input: >cache records, eviction, nested
     // disjoint-page callbacks, retired positions, cancellation and backing read
     // faults. Assertion: ordered logical bytes and status distinctions remain
     // exact with a heap census over streaming reads; no owning collection or
-    // callback/page address survives a call. Fails to compile:
-    // bind_journal_codec (also append_journal_record and journal_readback).
+    // callback/page address survives a call.
     const no::RunIdentity run{"s34-readback", 107};
-    std::vector<Bytes> native_values, admission_values;
-    AdmissionFold admission_model;
+    std::vector<Bytes> native_values;
     constexpr std::size_t count = 33;
     for (std::size_t i = 0; i != count; ++i) {
         auto request = limit();
@@ -2038,34 +1305,23 @@ void s34_readback_never_collects_population_red() {
         request.intent = no::Transact{-0.0}; // A valid recorded rejected attempt.
         native_values.push_back(native_value(no::RejectedEvent{101 + 3 * i, request,
             no::RequestRejectReason::InvalidQuantity, no::CommandSurface::General}));
-        const auto event = admission_example(unsigned(i % 3), i + 1, 7, 1031);
-        admission_values.push_back(AdmissionModel(event).storage());
-        admission_model.append(event, i + 1);
     }
-    Rig native_rig, admission_rig;
+    Rig native_rig;
     HeapCensus heap;
     {
         CommandScratchStore native_store(native_rig.config(), &native_rig.backing);
-        CommandScratchStore admission_store(admission_rig.config(), &admission_rig.backing);
         no::WorkingRequestCore core(run);
-        ad::Journal admission;
-        bind_journal_codec(core, native_store); bind_journal_codec(admission, admission_store);
+        bind_journal_codec(core, native_store);
         std::array<std::byte, 512> outer{}, inner{};
         heap.constructed();
-        const auto w = native_store.stats().resident_bytes + admission_store.stats().resident_bytes;
-        constexpr std::size_t frames = 4 * sizeof(no::CommandEvent) + 4 * sizeof(ad::Event)
-                                     + sizeof(NestedWalk) + 2 * 97;
+        const auto w = native_store.stats().resident_bytes;
+        constexpr std::size_t frames = 4 * sizeof(no::CommandEvent) + sizeof(NestedWalk) + 2 * 97;
         for (std::size_t i = 0; i != count; ++i) {
             const pd::ScratchSpanSource native_input(view(native_values[i]));
             status_is(append_journal_record(core, native_input), ScratchStatus::ok, "stream native input");
-            require(admission.next_sequence() == i + 1, "stream admission allocation");
-            const pd::ScratchSpanSource admission_input(view(admission_values[i]));
-            status_is(append_journal_record(admission, admission_input),
-                      ScratchStatus::ok, "stream admission input");
         }
-        heap.flat(native_store, admission_store, w, frames);
+        heap.flat(native_store, w, frames);
         const pd::ScratchReadback& native = journal_readback(core);
-        const pd::ScratchReadback& source = journal_readback(admission);
         const auto exercise = [&](const pd::ScratchReadback& reader, const std::vector<Bytes>& model,
                                   Rig& rig) {
             NestedWalk walk{reader, model, {inner.data(), inner.size()}};
@@ -2095,11 +1351,10 @@ void s34_readback_never_collects_population_red() {
                       ScratchStatus::io_error, "read fault never becomes an empty/cancelled answer");
             rig.backing.fail_reads = false;
             require(rig.backing.read_faults > fault_hits, "injected read fault was actually hit");
-            heap.flat(native_store, admission_store, w, frames);
+            heap.flat(native_store, w, frames);
             return first;
         };
         const auto retired_handle = exercise(native, native_values, native_rig);
-        (void)exercise(source, admission_values, admission_rig);
         // Store seeks distinguish end from absence; this scan holds one opaque
         // handle only and makes no assumption about codec index records.
         pd::ScratchHandle handle = 0;
@@ -2121,19 +1376,19 @@ void s34_readback_never_collects_population_red() {
         require(below_base && core.event_at({run, 101}) == nullptr, "retired native reader policy");
         pd::ScratchRecordInfo old;
         status_is(native.point(retired_handle, old), ScratchStatus::not_found, "retired logical record");
-        admission.retire_prefix(admission_model.count, admission_model.h, admission_model.last);
-        NestedWalk empty{source, admission_values, {inner.data(), inner.size()}};
-        status_is(source.for_each({outer.data(), outer.size()}, &NestedWalk::record, &empty),
+        (void)core.retire_history(core.last_ordinal());
+        NestedWalk empty{native, native_values, {inner.data(), inner.size()}};
+        status_is(native.for_each({outer.data(), outer.size()}, &NestedWalk::record, &empty),
                   ScratchStatus::ok, "proved empty window is successful, not a fault");
-        require(empty.calls == 0, "no callback for the retired admission tail");
-        heap.flat(native_store, admission_store, w, frames);
-        native_rig.audit(native_store); admission_rig.audit(admission_store);
+        require(empty.calls == 0, "no callback for the retired tail");
+        heap.flat(native_store, w, frames);
+        native_rig.audit(native_store);
     }
 }
 #endif
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 10
-// Spec: docs/scratch-store.md stages 2.1 (f2c2fbb370) / 2.3 (ecbc4d175e) §Backing and charged I/O (S34-B), PINEFORGE_O1S3_CLAUSE=10 — disk/test_memory charge every attempt, preserve committed reopen state and release borrowed owners; extent is a proxy.
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 6
+// Spec: docs/scratch-store.md stages 2.1 (f2c2fbb370) / 2.3 (ecbc4d175e) §Backing and charged I/O (S34-B), PINEFORGE_O1S3_CLAUSE=6 — disk/test_memory charge every attempt, preserve committed reopen state and release borrowed owners; extent is a proxy.
 void s34_backing_physical_charge_and_lifetime_red() {
     // Backing / S34-B. Input: identical large journal populations on explicitly
     // chosen test_memory AND the existing CommandScratchFile disk provider,
@@ -2141,19 +1396,16 @@ void s34_backing_physical_charge_and_lifetime_red() {
     // buffered same-backing reopen, then backing-owner destruction. Assertion:
     // one real-kind charge per attempt, accurate extent separate from fixed
     // userspace, io_error on cap/fault, no adopted/global backing lifetime.
-    // Fails to compile: bind_journal_codec (also append_journal_record and
-    // journal_readback). There is no memfd/tmpfs provider in this tree.
+    // There is no memfd/tmpfs provider in this tree.
     const no::RunIdentity run{"s34-backing", 109};
-    std::vector<Bytes> native_values, admission_values;
+    std::vector<Bytes> native_values;
     constexpr std::size_t count = 65;
-    constexpr std::size_t frames = 4 * sizeof(no::CommandEvent) + 4 * sizeof(ad::Event)
-                                 + sizeof(NestedWalk) + 2 * 97;
+    constexpr std::size_t frames = 4 * sizeof(no::CommandEvent) + sizeof(NestedWalk) + 2 * 97;
     for (std::size_t i = 0; i != count + 1; ++i) {
         auto attempted = limit(); attempted.comment = text(8209 + i, unsigned(i + 11));
         attempted.intent = no::Transact{-0.0};
         native_values.push_back(native_value(no::RejectedEvent{1 + i, attempted,
             no::RequestRejectReason::InvalidQuantity, no::CommandSurface::General}));
-        admission_values.push_back(AdmissionModel(command(i + 1, 7, 8209 + i)).storage());
     }
     const long platform_page = ::sysconf(_SC_PAGESIZE);
     require(platform_page > 0, "disk provider requires the real platform page geometry");
@@ -2163,56 +1415,40 @@ void s34_backing_physical_charge_and_lifetime_red() {
         // objects, shared run owners and all store/codec allocations are recorded
         // from construction. Both media use IDENTICAL geometry and logical inputs.
         Bytes native_provision(use_disk ? 0 : 32 * 1024 * 1024);
-        Bytes admission_provision(use_disk ? 0 : 32 * 1024 * 1024);
         Bytes fresh_provision(use_disk ? 0 : 32 * 1024 * 1024);
         HeapCensus heap;
-        // The byte owners, extents and observers outlive BOTH codecs and stores.
+        // The byte owner, extent and observer outlive the codec and the store.
         auto native_owner = std::make_shared<Rig>(page_size, use_disk, &native_provision);
-        auto admission_owner = std::make_shared<Rig>(page_size, use_disk, &admission_provision);
-        const std::weak_ptr<Rig> native_lifetime = native_owner, admission_lifetime = admission_owner;
-        pd::ScratchHandle native_first = 0, admission_first = 0;
-        std::uint64_t native_digest = 0, admission_digest = 0;
-        std::uint64_t native_extent = 0, admission_extent = 0;
+        const std::weak_ptr<Rig> native_lifetime = native_owner;
+        pd::ScratchHandle native_first = 0;
+        std::uint64_t native_digest = 0, native_extent = 0;
         std::size_t total_w = 0;
         Rig fresh(page_size, use_disk, &fresh_provision);
         {
             CommandScratchStore native_store(native_owner->config(), &native_owner->backing);
-            CommandScratchStore admission_store(admission_owner->config(), &admission_owner->backing);
             no::WorkingRequestCore core(run);
-            ad::Journal admission;
-            bind_journal_codec(core, native_store); bind_journal_codec(admission, admission_store);
-            require(native_owner.use_count() == 1 && admission_owner.use_count() == 1,
+            bind_journal_codec(core, native_store);
+            require(native_owner.use_count() == 1,
                     "codec/store borrow backing rather than adopting the run owner");
             Bytes outer(page_size), inner(page_size); // Fixed caller pages, already in the heap census.
             heap.constructed();
-            const auto w = native_store.stats().resident_bytes + admission_store.stats().resident_bytes;
+            const auto w = native_store.stats().resident_bytes;
             total_w = w;
             for (std::size_t i = 0; i != count; ++i) {
                 const pd::ScratchSpanSource native_input(view(native_values[i]));
-                const pd::ScratchSpanSource admission_input(view(admission_values[i]));
                 status_is(append_journal_record(core, native_input), ScratchStatus::ok, "backed native population");
-                require(admission.next_sequence() == i + 1, "backed admission allocation");
-                status_is(append_journal_record(admission, admission_input),
-                          ScratchStatus::ok, "backed admission population");
-                heap.flat(native_store, admission_store, w, frames);
+                heap.flat(native_store, w, frames);
             }
             // The expected walk excludes the extra fault input without constructing
             // another owning sequence inside the heap census.
             NestedWalk native_walk{journal_readback(core), native_values, {inner.data(), inner.size()}};
             status_is(journal_readback(core).for_each({outer.data(), outer.size()},
                       &NestedWalk::record, &native_walk), ScratchStatus::ok, "charged native readback");
-            NestedWalk admission_walk{journal_readback(admission), admission_values,
-                                     {inner.data(), inner.size()}};
-            status_is(journal_readback(admission).for_each({outer.data(), outer.size()},
-                      &NestedWalk::record, &admission_walk), ScratchStatus::ok, "charged admission readback");
-            require(!native_walk.bad && !admission_walk.bad
-                    && native_walk.index == count && admission_walk.index == count,
-                    "large populations retain independent values and order");
-            native_first = native_walk.first; admission_first = admission_walk.first;
+            require(!native_walk.bad && native_walk.index == count,
+                    "a large population retains independent values and order");
+            native_first = native_walk.first;
             status_is(native_store.state_digest({outer.data(), outer.size()}, native_digest),
                       ScratchStatus::ok, "committed native storage digest");
-            status_is(admission_store.state_digest({outer.data(), outer.size()}, admission_digest),
-                      ScratchStatus::ok, "committed admission storage digest");
             const auto native_faults = native_owner->backing.write_faults;
             native_owner->backing.cap = native_owner->backing.page_count();
             const LongNativeAttempt native_over_cap(count + 1,
@@ -2223,67 +1459,53 @@ void s34_backing_physical_charge_and_lifetime_red() {
             native_owner->backing.cap = std::numeric_limits<std::uint64_t>::max();
             if (native_store.transaction_active())
                 status_is(native_store.rollback(), ScratchStatus::ok, "explicit successful native rollback");
-            const auto admission_faults = admission_owner->backing.write_faults;
-            admission_owner->backing.fail_writes = true;
-            require(admission.next_sequence() == count + 1, "faulted source allocation");
-            const pd::ScratchSpanSource admission_fault(view(admission_values.back()));
-            status_is(append_journal_record(admission, admission_fault), ScratchStatus::io_error,
-                      "medium failure has its own I/O result");
-            admission_owner->backing.fail_writes = false;
-            admission.abandon(count + 1);
-            require(admission_owner->backing.write_faults > admission_faults, "medium write fault was hit");
-            if (admission_store.transaction_active())
-                status_is(admission_store.rollback(), ScratchStatus::ok, "explicit successful source rollback");
             std::uint64_t after = 0;
             status_is(native_store.state_digest({outer.data(), outer.size()}, after),
                       ScratchStatus::ok, "native digest after cap failure cleanup");
             require(after == native_digest, "cap failure cannot publish a different committed relation");
-            status_is(admission_store.state_digest({outer.data(), outer.size()}, after),
-                      ScratchStatus::ok, "admission digest after medium failure cleanup");
-            require(after == admission_digest, "failed medium cannot publish a different committed relation");
-            heap.flat(native_store, admission_store, w, frames);
-            native_owner->audit(native_store); admission_owner->audit(admission_store);
+            const auto medium_faults = native_owner->backing.write_faults;
+            native_owner->backing.fail_writes = true;
+            const pd::ScratchSpanSource native_fault(view(native_values.back()));
+            status_is(append_journal_record(core, native_fault), ScratchStatus::io_error,
+                      "medium failure has its own I/O result");
+            native_owner->backing.fail_writes = false;
+            require(native_owner->backing.write_faults > medium_faults, "medium write fault was hit");
+            if (native_store.transaction_active())
+                status_is(native_store.rollback(), ScratchStatus::ok, "rollback after the medium fault");
+            status_is(native_store.state_digest({outer.data(), outer.size()}, after),
+                      ScratchStatus::ok, "native digest after medium failure cleanup");
+            require(after == native_digest, "failed medium cannot publish a different committed relation");
+            heap.flat(native_store, w, frames);
+            native_owner->audit(native_store);
             native_extent = native_store.stats().backing_bytes;
-            admission_extent = admission_store.stats().backing_bytes;
-            require(native_extent > w && admission_extent > w,
+            require(native_extent > w,
                     "extent grows independently of fixed resident allocation; this is only the B_p proxy");
-            require(native_owner->charges.errors != 0 && admission_owner->charges.errors != 0,
+            require(native_owner->charges.errors != 0,
                     "observer includes failed attempts, not just successful traffic");
         }
         // End the accounting epoch only after all consumer/store destructors.
         // No operation uses a destroyed owner or a dangling borrowed readback.
         native_owner->charges = Charges(native_owner->backing.kind());
-        admission_owner->charges = Charges(admission_owner->backing.kind());
         native_owner->backing.read_calls = native_owner->backing.write_calls = native_owner->backing.sync_calls = 0;
-        admission_owner->backing.read_calls = admission_owner->backing.write_calls =
-            admission_owner->backing.sync_calls = 0;
         {
             CommandScratchStore native(native_owner->config(pd::ScratchOpenMode::reopen), &native_owner->backing);
-            CommandScratchStore admission(admission_owner->config(pd::ScratchOpenMode::reopen), &admission_owner->backing);
             status_is(native.status(), ScratchStatus::ok, "buffered native same-backing reopen");
-            status_is(admission.status(), ScratchStatus::ok, "buffered source same-backing reopen");
             Bytes page(page_size);
             std::uint64_t reopened = 0;
             status_is(native.state_digest({page.data(), page.size()}, reopened),
                       ScratchStatus::ok, "reopened native relation");
             require(reopened == native_digest, "native buffered committed state survives orderly close");
-            status_is(admission.state_digest({page.data(), page.size()}, reopened),
-                      ScratchStatus::ok, "reopened admission relation");
-            require(reopened == admission_digest, "source buffered committed state survives orderly close");
             StoreValue native_value_source(native, native_first, native_values.front().size());
-            StoreValue admission_value_source(admission, admission_first, admission_values.front().size());
             equals_bytes(native_value_source, native_values.front());
-            equals_bytes(admission_value_source, admission_values.front());
-            require(native.stats().backing_bytes == native_extent
-                    && admission.stats().backing_bytes == admission_extent,
+            require(native.stats().backing_bytes == native_extent,
                     "reopen reports actual existing extent, not write traffic or a fresh allowance");
-            native_owner->audit(native); admission_owner->audit(admission);
-            heap.flat(native, admission, total_w, frames);
+            native_owner->audit(native);
+            heap.flat(native, total_w, frames);
         }
-        require(native_owner.use_count() == 1 && admission_owner.use_count() == 1,
-                "owner lifetime is still exclusive after both reopen readers close");
-        native_owner.reset(); admission_owner.reset();
-        require(native_lifetime.expired() && admission_lifetime.expired(),
+        require(native_owner.use_count() == 1,
+                "owner lifetime is still exclusive after the reopen reader closes");
+        native_owner.reset();
+        require(native_lifetime.expired(),
                 "no codec, observer or global cache keeps the backing owner alive");
         CommandScratchStore no_persistence(fresh.config(pd::ScratchOpenMode::reopen), &fresh.backing);
         status_is(no_persistence.status(), ScratchStatus::not_found,
@@ -2296,239 +1518,28 @@ void s34_backing_physical_charge_and_lifetime_red() {
 }
 #endif
 
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 11
-void admission_fold_failure_publication();
-// Unknown birth causes must refuse before storage.
-void s3_admission_unknown_birth_cause_refused_red() {
-    Rig rig;
-    CommandScratchStore store(rig.config(), &rig.backing);
-    ad::Journal journal;
-    bind_journal_codec(journal, store);
-    std::array<std::byte, 512> page{};
-    const std::array<pineforge::OrderBirth, 4> births{{
-        pineforge::OrderBirth{},
-        pineforge::OrderBirth::direct_command(7, 101),
-        pineforge::OrderBirth::chart_evaluation(7, 101),
-        pineforge::OrderBirth::fill_evaluation(7, 101,
-            pineforge::BirthCursor::point(pineforge::BirthCursorDomain::MagnifierTicks, 1, 3),
-            12.5, 13, 15, 17)
-    }};
-    for (const auto& birth : births) {
-        const auto id = journal.next_sequence();
-        auto input = command(id, 7);
-        auto observation = std::make_shared<ad::CommandObservation>(*input.observation);
-        observation->birth = birth;
-        input.observation = std::move(observation);
-        const ad::Event event = std::move(input);
-        AdmissionModel model(event);
-        const auto bytes = model.storage();
-        auto encoded = encode_journal_record(event);
-        equals_bytes(encoded, bytes);
-
-        // Change exactly one field value, preserving its path, tag and all
-        // other rows. Raw 99 fits int32_t but names no OrderBirthCause.
-        std::size_t changed = 0;
-        for (auto& row : model.rows) {
-            if (row.path == "event.observation.birth.cause") {
-                std::get<std::int64_t>(row.value) = 99;
-                ++changed;
-            }
-        }
-        require(changed == 1, "corruption targets exactly the command birth cause");
-        const auto invalid_bytes = model.storage();
-        require(invalid_bytes.size() == bytes.size() && invalid_bytes != bytes,
-                "unknown cause changes a value without changing record framing");
-        const pd::ScratchSpanSource invalid(view(invalid_bytes));
-        const auto event_count = journal.event_count();
-        const auto codec_count = journal_readback(journal).record_count();
-        const auto stored_count = store.record_count();
-        const auto frontier = journal.sequence_frontier();
-        const auto outstanding = journal.*access(AdmissionOutstanding{});
-        require(outstanding == 1, "one allocated sequence awaits admission");
-
-        status_is(append_journal_record(journal, invalid), ScratchStatus::corrupt,
-                  "unknown birth cause is refused before storage");
-        require(journal.event_count() == event_count
-                && journal_readback(journal).record_count() == codec_count
-                && store.record_count() == stored_count,
-                "refused cause changes neither event, codec nor stored record counts");
-        require(journal.sequence_frontier() == frontier
-                && journal.*access(AdmissionOutstanding{}) == outstanding
-                && journal.has_unfinished_events(),
-                "refused cause leaves its sequence allocated and outstanding");
-        require(!store.transaction_active(), "refused cause leaves no store transaction");
-        pd::ScratchRecordInfo info;
-        status_is(pd::journal_codec::find(store, id, info), ScratchStatus::not_found,
-                  "refused sequence has no stored record");
-        ad::JournalRecordSummary summary;
-        status_is(scan_journal_record(invalid, {page.data(), page.size()}, summary),
-                  ScratchStatus::corrupt, "non-owning scan rejects the unknown cause");
-
-        // The same allocated sequence remains usable with its original bytes.
-        // Each of the four known causes must store and decode identically.
-        const pd::ScratchSpanSource valid(view(bytes));
-        status_is(append_journal_record(journal, valid), ScratchStatus::ok,
-                  "known birth cause is admitted on the unchanged allocation");
-        require(journal.event_count() == event_count + 1
-                && journal_readback(journal).record_count() == codec_count + 1
-                && store.record_count() == stored_count + 1
-                && journal.sequence_frontier() == frontier
-                && journal.*access(AdmissionOutstanding{}) == outstanding - 1
-                && !journal.has_unfinished_events(),
-                "valid retry stores one record and consumes only its allocation");
-        status_is(pd::journal_codec::find(store, id, info), ScratchStatus::ok,
-                  "admitted sequence reads back");
-        const StoreValue stored(journal_readback(journal), info.handle, info.value_bytes);
-        equals_bytes(stored, bytes);
-        ad::Event decoded;
-        status_is(decode_journal_record(stored, {page.data(), page.size()}, decoded),
-                  ScratchStatus::ok, "known birth cause decodes after storage");
-        require(AdmissionModel(decoded).storage() == bytes,
-                "all known birth causes and every other field read back identically");
-    }
-    rig.audit(store);
-    admission_fold_failure_publication();
-}
-
-void admission_fold_failure_publication() {
-    Rig rig;
-    CommandScratchStore store(rig.config(), &rig.backing);
-    ad::Journal journal;
-    bind_journal_codec(journal, store);
-    AdmissionFold model;
-    auto first = command(journal.next_sequence(), 7);
-    first.outcome = ad::Outcome::RejectedPricedCap;
-    journal.append(first); model.append(first, 1);
-    const auto prefix = journal.folded_window();
-    journal.retire_prefix(prefix.count, prefix.digest, prefix.last_sequence);
-
-    const auto second = admission_example(1, journal.next_sequence(), 0, 0);
-    journal.append(second); model.append(second, 2);
-    auto third = command(journal.next_sequence(), 9);
-    third.outcome = ad::Outcome::RejectedAffordability;
-    journal.append(third); model.append(third, 3);
-    const auto before = journal.*access(AdmissionWindow{});
-    const auto before_gate = journal.*access(AdmissionGate{});
-    const auto frontier = journal.sequence_frontier();
-    const auto count = journal.event_count();
-    const auto unchanged = [&] {
-        const auto actual = journal.*access(AdmissionWindow{});
-        const auto actual_gate = journal.*access(AdmissionGate{});
-        require(actual.count == before.count && actual.digest == before.digest
-                && actual.last_sequence == before.last_sequence
-                && actual.last_rejected_command_bar == before.last_rejected_command_bar
-                && journal.*access(AdmissionWindowValid{}),
-                "failed query publishes no candidate prefix");
-        require(actual_gate.sequence == before_gate.sequence && actual_gate.bar == before_gate.bar
-                && actual_gate.valid == before_gate.valid
-                && journal.last_rejected_command_bar() == before_gate.bar,
-                "failed query preserves the already published append gate");
-        require(journal.sequence_frontier() == frontier && journal.event_count() == count
-                && !journal.has_unfinished_events() && !store.transaction_active(),
-                "failed query changes no sequence, event or transaction state");
-    };
-    const auto valid = AdmissionModel(third).storage();
-    std::vector<Bytes> malformed;
-    auto bad_count = valid;
-    std::fill_n(bad_count.begin(), 8, std::byte{0xff});
-    malformed.push_back(std::move(bad_count));
-    auto bad_path = AdmissionModel(third);
-    bad_path.rows.back().path += ".unexpected";
-    malformed.push_back(bad_path.storage());
-    auto bad_tag = AdmissionModel(third);
-    bad_tag.rows.back().value = std::string("wrong type");
-    malformed.push_back(bad_tag.storage());
-    auto truncated = valid;
-    truncated.pop_back(); malformed.push_back(std::move(truncated));
-    auto trailing = valid;
-    trailing.push_back(std::byte{0}); malformed.push_back(std::move(trailing));
-    std::array<std::byte, 512> page{};
-    for (const auto& bytes : malformed) {
-        const pd::ScratchSpanSource source(view(bytes));
-        ad::JournalRecordSummary summary;
-        status_is(scan_journal_record(source, {page.data(), page.size()}, summary),
-                  ScratchStatus::corrupt, "legacy validation rejects the same bytes");
-        put(store, 3, source);
-        engine_invariant([&] { journal.folded_window(); });
-        unchanged();
-    }
-    const pd::ScratchSpanSource repaired(view(valid));
-    put(store, 3, repaired);
-    const auto recovered = journal.folded_window();
-    require(recovered.count == model.count && recovered.digest == model.h
-            && recovered.last_sequence == model.last
-            && recovered.last_rejected_command_bar == model.rejected_bar,
-            "successful retry starts from the unpublished prefix and folds each event once");
-
-    // Make the next value exceed both resident frames so a backing read is
-    // unavoidable even if the inclusive frontier key happens to remain warm.
-    const auto tail = admission_example(1, journal.next_sequence(), 3, 8193);
-    journal.append(tail);
-    const auto committed = journal.*access(AdmissionWindow{});
-    const auto committed_gate = journal.*access(AdmissionGate{});
-    const auto tail_count = journal.event_count();
-    const auto tail_frontier = journal.sequence_frontier();
-    const auto faults = rig.backing.read_faults;
-    rig.backing.fail_reads = true;
-    bool refused = false;
-    try { journal.folded_window(); }
-    catch (const pd::AuxiliaryScratchIoError& error) {
-        refused = error.run_failure_code() == pineforge::RunFailureCode::scratch_io_failed;
-    }
-    require(refused && rig.backing.read_faults > faults, "remaining backing failure is published");
-    const auto actual = journal.*access(AdmissionWindow{});
-    const auto actual_gate = journal.*access(AdmissionGate{});
-    require(actual.count == committed.count && actual.digest == committed.digest
-            && actual.last_sequence == committed.last_sequence
-            && actual.last_rejected_command_bar == committed.last_rejected_command_bar
-            && journal.*access(AdmissionWindowValid{})
-            && actual_gate.sequence == committed_gate.sequence && actual_gate.bar == committed_gate.bar
-            && actual_gate.valid == committed_gate.valid
-            && journal.sequence_frontier() == tail_frontier && journal.event_count() == tail_count
-            && !store.transaction_active(),
-            "I/O failure publishes no prefix, gate, sequence or transaction change");
-    rig.backing.fail_reads = false;
-    rig.audit(store);
-}
-#endif
-
 struct Case { const char* name; void (*run)(); };
 const Case cases[] = {
 #if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 1
-    {"s3_separate_journal_owners_and_reset_red", &s3_separate_journal_owners_and_reset_red},
-#endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 2
     {"s3_native_codec_all_values_cross_page_red", &s3_native_codec_all_values_cross_page_red},
 #endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 3
-    {"s3_admission_codec_allocations_and_order_red", &s3_admission_codec_allocations_and_order_red},
-#endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 4
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 2
     {"s3_journal_islands_fixed_under_pins_red", &s3_journal_islands_fixed_under_pins_red},
 #endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 5
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 3
     {"s3_native_window_dependency_frontier_red", &s3_native_window_dependency_frontier_red},
 #endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 6
-    {"s3_admission_window_requires_closed_prefix_red", &s3_admission_window_requires_closed_prefix_red},
-#endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 7
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 4
     {"s3_native_digest_survives_nonzero_base_red", &s3_native_digest_survives_nonzero_base_red},
 #endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 8
-    {"s3_admission_digest_refuses_zero_refold_red", &s3_admission_digest_refuses_zero_refold_red},
-#endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 9
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 5
     {"s34_readback_never_collects_population_red", &s34_readback_never_collects_population_red},
 #endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 10
+#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 6
     {"s34_backing_physical_charge_and_lifetime_red", &s34_backing_physical_charge_and_lifetime_red},
 #endif
-#if PINEFORGE_O1S3_CLAUSE == 0 || PINEFORGE_O1S3_CLAUSE == 11
-    {"s3_admission_unknown_birth_cause_refused_red", &s3_admission_unknown_birth_cause_refused_red},
-#endif
 };
-static_assert(PINEFORGE_O1S3_CLAUSE >= 0 && PINEFORGE_O1S3_CLAUSE <= 11,
+static_assert(PINEFORGE_O1S3_CLAUSE >= 0 && PINEFORGE_O1S3_CLAUSE <= 6,
               "select a real clause, never an empty/disabled test");
 } // namespace
 

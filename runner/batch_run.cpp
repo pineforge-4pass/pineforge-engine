@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include <pineforge/detail/heap_files.hpp>
 #include <pineforge/metrics_fold.hpp>
 #include <filesystem>
 #include <map>
@@ -68,11 +69,38 @@ Value receipt(const Run& run) {
     throw Failure(reason, "setting_rejected", args);
 }
 
-// The order tables of a jailed run. The last limit follows the bars of the chart.
+// The order tables of a jailed run. Only the last one takes room, two rows for each bar of the chart.
 bool set_tables(const Library& lib, pf_strategy_t state, int64_t bars) {
-    const pf_scratch_tables_v1 limits{sizeof limits,1,1,0,0,0,262144,25165824,32768,4227072,
-                                     65536,4194304,27,6912,2ULL*static_cast<std::uint64_t>(bars)};
+    const pf_scratch_tables_v1 limits{sizeof limits,1,1,0, 0,0,0,0,0,0,0,0,0,0,
+                                     2ULL*static_cast<std::uint64_t>(bars)};
     return !PF_BATCH_API(lib,strategy_set_scratch_tables_v1)(state,&limits);
+}
+
+// The total for the engine's stores. One that is too small for them never stops a run: they get the
+// smallest total, which the engine names in its refusal, and the program says so once.
+void limit_stores(const Library& lib, pf_strategy_t state, std::uint64_t total) {
+    const auto set = PF_BATCH_OPTION(lib, strategy_set_cache_policy_v1);
+    if (!set)
+        throw Failure("memory limit requires strategy_set_cache_policy_v1",
+                      "strategy_library_incompatible", object({{"reason","setter_missing"}}));
+    const auto give = [&](std::uint64_t bytes) {
+        const pf_cache_policy_entry_v1 entry{PF_CACHE_KIND_TOTAL_MEMORY, 0, bytes};
+        const pf_cache_policy_v1 policy{sizeof policy, 1, 1, &entry, {}};
+        if (!set(state, &policy)) return;
+        const Failure refused("cache policy rejected", "engine_unclassified_error");
+        check_engine_status(lib, state, &refused);
+    };
+    try {
+        give(total);
+    } catch (const Failure& refused) {
+        const string least = refused.args.get("minimum_bytes").value;
+        if (refused.args.get("reason").value != "value_below_minimum" || least.empty()) throw;
+        give(std::stoull(least));
+        static bool told = false;
+        if (!std::exchange(told, true))
+            std::fprintf(stderr, "pineforge-run: the memory limit of %s bytes for the engine's stores is below "
+                         "the smallest one; they get %s bytes\n", std::to_string(total).c_str(), least.c_str());
+    }
 }
 
 void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
@@ -99,18 +127,7 @@ void install(Run& r, const Options& o, const Inputs& inputs, bool checked) {
                           "strategy_create_failed");
     }
     // Every run is configured here, so none starts without the limit.
-    if (o.memory_limit) {
-        const auto set = PF_BATCH_OPTION(lib, strategy_set_cache_policy_v1);
-        if (!set)
-            throw Failure("memory limit requires strategy_set_cache_policy_v1",
-                          "strategy_library_incompatible", object({{"reason","setter_missing"}}));
-        const pf_cache_policy_entry_v1 entry{PF_CACHE_KIND_TOTAL_MEMORY, 0, *o.memory_limit};
-        const pf_cache_policy_v1 policy{sizeof policy, 1, 1, &entry, {}};
-        if (set(r.state, &policy)) {
-            const Failure refused("cache policy rejected", "engine_unclassified_error");
-            check_engine_status(lib, r.state, &refused);
-        }
-    }
+    if (o.memory_limit) limit_stores(lib, r.state, *o.memory_limit);
     for (bool input : {true, false}) {
         const auto& pairs = input ? o.inputs : o.overrides;
         const auto legacy = input ? PF_BATCH_API(lib, strategy_set_input) : PF_BATCH_API(lib, strategy_set_override);
@@ -218,8 +235,8 @@ EngineMemory ask_engine(const Library& lib, const Options& o, bool checked, int6
     auto plan = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
     const auto set = PF_BATCH_OPTION(lib, strategy_set_report_sink_v1);
     if (!(plan && set) && (o.process_limited() || !o.memory_plan))
-        throw Failure(string(o.contained() ? "--container-memory-limit" :
-                             o.limited() ? "the process memory limit" : "the memory record") + " requires " +
+        throw Failure(string(o.process_limited() ? "the process memory limit" :
+                             o.contained() ? "--container-memory-limit" : "the memory record") + " requires " +
                       (plan ? "strategy_set_report_sink_v1" : "strategy_memory_plan_v1"),
                       "strategy_library_incompatible", object({{"reason","setter_missing"}}));
     // Without a sink the engine keeps the report rows, and they have no upper number.
@@ -265,26 +282,74 @@ EngineMemory ask_engine(const Library& lib, const Options& o, bool checked, int6
     return memory;
 }
 
-// Puts the limit for work files where the engine reads it, and keeps it for the program's own.
-void hand_over_work_limit(const Options& o, const std::optional<BarFiles>& files, std::uint64_t series) {
-    if (!o.work_limited()) return;
-    const auto bytes = o.work_limit_auto ? files->file_limit(series) : *o.work_limit;
-    check(!::setenv(work_limit_variable, std::to_string(bytes).c_str(), 1),
+// Puts the limit for work files where the engine reads it, and keeps it for the program's own. `auto` is
+// none: it only counts, so the engine finds no number there.
+void hand_over_work_limit(const Options& o) {
+    if (o.work_limit_auto) {
+        ::unsetenv(work_limit_variable);
+        note_open_files();
+    }
+    if (!o.work_limit) return;
+    check(!::setenv(work_limit_variable, std::to_string(*o.work_limit).c_str(), 1),
           "cannot hand over the limit for work files");
-    limit_own_files(bytes);
+    // Nobody has set this number, so it stops no memory of the run on its way to the disk.
+    if (o.contained()) ::setenv("PINEFORGE_HEAP_FILES", "on", 0);
+    limit_own_files(*o.work_limit);
 }
 
-// What the list in the run's warnings takes for each bar. The question reads only.
-void count_warnings(const Library& lib, pf_strategy_t state, BarFiles& files) {
+// What the orders, the lots, the names of the trades and the list in the warnings of this run take
+// in files, asked far out like the plan. The question reads only.
+void count_files(const Library& lib, pf_strategy_t state, BarFiles& files) {
     const auto ask = PF_BATCH_OPTION(lib, strategy_memory_plan_v1);
     pf_memory_plan_input_v1 input{};
     input.struct_size = sizeof input;
     input.version = 1;
+    input.chart_bars = EngineMemory::far;
     input.input_tf = input.script_tf = "";
     pf_memory_plan_v1 answer{};
     answer.struct_size = sizeof answer;
     answer.version = 1;
-    if (ask && !ask(state, &input, &answer)) files.add_warnings(answer);
+    if (ask && !ask(state, &input, &answer)) files.add_plan(answer);
+}
+
+// Whether the run needed more than its files or its scratch area have, where the plan of these
+// bars and trades gave them their size.
+bool past_plan(const Options& o, const Failure& failure) {
+    if (o.jailed) return failure.args.get("reason").value == "arena_exhausted";
+    return failure.code == "run_resource_quota_exceeded" && o.contained();
+}
+
+// A run that has more in its files than its plan had room for goes on, and says so in one line.
+void compare_with_plan(const BarFiles& files, std::uint64_t series, std::int64_t trades) {
+    const std::uint64_t used = own_files(), room = files.file_limit(series);
+    const std::uint64_t counted = files.counts[BarFiles::closed_trades];
+    if (used <= room) return;
+    string line = "pineforge-run: the files of this run take " + in_mib(used) + ", and its plan had room for " +
+        in_mib(room) + ".";
+    if (trades > 0 && static_cast<std::uint64_t>(trades) > counted)
+        line += " The plan reckoned with " + std::to_string(counted) + " closed trades, and the run made " +
+            std::to_string(trades) + ": name their number with --closed-trades.";
+    std::fprintf(stderr, "%s\n", line.c_str());
+}
+// It goes on as well when nobody can count its bars before they are read, as in a pipe. What the loader
+// refuses too is left to its words.
+void run_without_plan(const std::runtime_error& error) {
+    const auto* const why = dynamic_cast<const Failure*>(&error);
+    if (why && why->code == "run_request_invalid")
+        std::fprintf(stderr, "pineforge-run: the files of this run can't be compared with a plan, because %s\n",
+                     why->what());
+}
+
+// The closed trades of a run that has ended: from its metrics, or where it ended early from its
+// report or from the rows that it had published.
+std::int64_t trades_made(const Run& run) {
+    const auto status = PF_BATCH_OPTION(run.lib, strategy_last_run_status);
+    if (status && !status(run.state)) return run.report.metrics.all.num_trades;
+    pf_report_sink_receipt_v1 rows{};
+    rows.struct_size = sizeof rows;
+    rows.version = 1;
+    if (const auto ask = PF_BATCH_OPTION(run.lib, strategy_report_sink_receipt_v1)) ask(run.state, &rows);
+    return std::max<std::int64_t>(rows.count_t, run.report.total_trades);
 }
 } // namespace
 
@@ -386,6 +451,12 @@ static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& 
         for (const auto& entry : inputs.instruments)
             for (const auto& feed : entry.feeds) handoff(feed.bars,true);
         handoff(inputs.chart,false);
+        if (std::getenv("PF_BATCH_TEST_GROUP")) {
+            void* const volatile room = std::malloc(1024 * 1024);
+            const bool found = room != nullptr;
+            std::free(room);
+            check(found, "no room behind the bars");
+        }
         return Report("");
     }
 #endif
@@ -407,28 +478,61 @@ static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& 
 
 static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
                       std::optional<ProcessMemory>& memory) {
-    // To count the memory of a run the library is loaded first and the bars come later.
-    const bool counted = o.counted();
-    if (counted) steady_allocator();
+    // To count the memory of a run, and in a small container, the library is loaded first and the bars come later.
+    bool counted = o.counted(), bars_later = counted;
+    if (bars_later) steady_allocator();
+    // Whether the program holds itself inside the container that it has found. Then its stores keep their usual
+    // sizes, because what has no room goes to files. Elsewhere they get the sizes that fit into a small one. Where
+    // the memory can't be counted they keep the usual ones too, and what is wrong with it shows in its usual place.
+    bool inside = false, sizes = false;
+    const auto runs_uncounted = [&] {
+        sizes = false;
+        return !o.counted();
+    };
     // The report gets these, the library and the run when it still has to read from the engine.
     const auto kept_inputs = std::make_shared<Inputs>();
     Inputs& inputs = *kept_inputs;
     std::optional<BarFiles> files;
+    std::uint64_t in_memory = 0, mapped_bars = 0; // bytes of its bar files, for the limit of the container
     if (!o.capabilities) {
         resolve_chart(o, inputs);
-        if (counted || o.work_limit_auto) {
-            files.emplace(o, inputs);
-            inputs.csv_rows = files->csv_rows;
+        if (o.found_limit) {
+            inside = can_stay_inside(o);
+            try {
+                files.emplace(o, inputs, true);
+                in_memory = files->memory_bytes;
+                mapped_bars = files->mapped_bytes;
+                if (!files->leave_room(*o.found_limit)) {
+                    // Sizes that the caller has set stay, and nobody can work them out for each run.
+                    sizes = !inside && !o.limited() && !o.memory_limit && !o.uncountable();
+                    counted = counted || sizes;
+                    if ((inside || sizes) && !bars_later) {
+                        bars_later = true;
+                        steady_allocator();
+                    }
+                }
+            } catch (const std::runtime_error&) {}
         }
-        if (!counted) {
+        if (bars_later || o.work_limit_auto) {
+            try {
+                files.emplace(o, inputs);
+                inputs.csv_rows = files->csv_rows;
+            } catch (const std::runtime_error& error) {
+                if (!runs_uncounted()) throw;
+                if (o.work_limit_auto) run_without_plan(error);
+                counted = false;
+                bars_later = bars_later && inside; // the limit still comes before the bars
+            }
+        }
+        if (!bars_later) {
             auto early = prepare_inputs(o,inputs,phases,window);
             if (early) return std::move(*early);
         }
     }
-    hand_over_work_limit(o, files, 0);
+    hand_over_work_limit(o);
     if (const auto expected = std::getenv("PINEFORGE_STRATEGY_SO_SHA256")) {
         o.so = std::filesystem::absolute(o.so).string();
-        if ((counted ? file_sha(o.so) : sha(read_file(o.so))) != lowercase(expected))
+        if ((bars_later ? file_sha(o.so) : sha(read_file(o.so))) != lowercase(expected))
             throw Failure("cannot load the strategy library: SHA-256 mismatch",
                           "strategy_library_incompatible", object({{"reason","load_failed"}}));
     }
@@ -514,11 +618,21 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         o.magnify = declares && declares() == 1;
     }
     o.weighted = o.weighted && *o.magnify;
+    std::optional<std::uint64_t> held;
+    const auto stay_inside = [&] {
+        if (inside) held = hold_in_container(o, in_memory, mapped_bars);
+    };
+    if (!o.limited()) stay_inside();
     if (counted) {
         if (o.selected) Window::available(); // loads its planner, so that it is counted
-        memory.emplace(o, inputs, *files);
-        memory->add(ask_engine(lib, o, checked, memory->chart_rows()));
-        memory->note();
+        try {
+            memory.emplace(o, inputs, *files);
+            memory->add(ask_engine(lib, o, checked, memory->chart_rows()));
+            memory->note(held);
+        } catch (const std::runtime_error&) {
+            if (!runs_uncounted()) throw;
+            memory.reset();
+        }
         if (o.memory_plan) {
             Report result("");
             result.start = memory->document().dump() + '\n';
@@ -527,14 +641,26 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         if (o.limited()) {
             memory->admit();
             memory->hold(o.output);
-            o.memory_limit = memory->stores();
+            pineforge::detail::HeapFiles::place(o.directory);
+            // Its container can have less than the caller says. Then the smaller limit holds.
+            stay_inside();
+            if (held) memory->note(held);
         }
-        if (o.contained()) {
+        if (o.limited() || sizes) {
+            o.memory_limit = memory->stores();
+#ifdef PINEFORGE_TEST_PROGRAM
+            diagnostic("stores " + std::to_string(*o.memory_limit));
+#endif
+        }
+        if (o.contained() && o.disks.empty()) {
             // The engine reads this where the run starts. The files of a closed run lie in its area.
             if (o.jailed) limit_own_files(memory->file_share());
             else o.work_limit = memory->file_share();
-            hand_over_work_limit(o, files, 0);
+            hand_over_work_limit(o);
+            if (o.supervised) memory->tell_channel(o.share_fd);
         }
+    }
+    if (bars_later) {
         auto early = prepare_inputs(o,inputs,phases,window);
         if (early) return std::move(*early);
     }
@@ -555,6 +681,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {
         handoff(inputs.chart, false);
+        const pineforge::detail::HeapFiles::Run heap(o.directory);
         batch(r.state, inputs.chart.data(), inputs.chart.count, o.input_tf.c_str(), o.script_tf.c_str(),
               *o.magnify, o.samples, static_cast<pf_magnifier_distribution_t>(o.dist), &r.report);
     };
@@ -572,11 +699,13 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     const auto kept_run = std::make_shared<Run>(lib);
     Run& run = *kept_run;
     configure(run, o, inputs, checked, true);
-    // Only the loaded library knows how many series it records and what its warnings take.
-    if (o.work_limit_auto) {
-        count_warnings(lib, run.state, *files);
-        hand_over_work_limit(o, files,
-            o.outputs ? std::max(0, PF_BATCH_API(lib, strategy_outputs_series_count)(run.state)) : 0);
+    // Only the loaded library knows how many series it records, and what its orders, lots, names
+    // and warnings take.
+    std::uint64_t recorded_series = 0;
+    const bool compared = o.work_limit_auto && files;
+    if (compared) {
+        count_files(lib, run.state, *files);
+        if (o.outputs) recorded_series = std::max(0, PF_BATCH_API(lib, strategy_outputs_series_count)(run.state));
     }
     const bool streaming = !o.metrics.empty() && prefer_streaming(lib,run.state,true);
     if (!streaming) {
@@ -649,6 +778,8 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         note_price_step(run.lib, inputs);
         Report result = assemble(o,inputs,run,elapsed,samples,phases);
         if (!o.trade_text.empty()) write_trade_text(o,run);
+        // Now the files of the engine and the lists for the report stand beside each other.
+        if (compared) compare_with_plan(*files, recorded_series, trades_made(run));
         if (registration.observe) {
             auto fn = std::exchange(registration.observe,nullptr);
             check(!fn(run.state,nullptr), "observer removal failed");
@@ -663,6 +794,8 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
     } catch (const Failure& e) {
         if (phases.entered >= 3 && e.code == "out_of_memory") throw post_failure("resource");
         if (phases.entered >= 3 && e.code == "engine_unclassified_error") throw post_failure("exception");
+        if (files && past_plan(o, e))
+            throw Failure(e.what() + files->trades_advice(trades_made(run)), e.code, e.args, e.status);
         throw;
     } catch (const std::bad_alloc&) {
         if (phases.entered >= 3) throw post_failure("resource");
@@ -675,21 +808,24 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
 
 Report execute(Options& o, Clock& clock, Phases& phases, Window& window) {
     std::optional<ProcessMemory> memory;
+    string told;
+    const auto limited = [&] { return stands_in_container() || (memory && memory->held()); };
     try {
         auto report = produce(o, clock, phases, window, memory);
         // Its size is known before its first byte, and the files that the run needed no more are gone.
-        if (o.contained() && !o.memory_plan) admit_report(o.output, report.bytes());
+        if (o.contained() && o.disks.empty() && !o.memory_plan) admit_report(o.output, report.bytes());
         return report;
     } catch (const std::bad_alloc&) {
-        if (!memory || !memory->held()) throw;
+        if (!limited()) throw;
     } catch (const Failure& error) {
         if (memory && o.jailed && error.args.get("reason").value == "arena_exhausted")
             throw Failure(error.what() + memory->area_advice(), error.code, error.args, error.status);
         if (memory && o.contained() && error.code == "run_resource_quota_exceeded")
             throw Failure(memory->share_advice(error.what()), error.code, error.args, error.status);
-        if (!memory || !memory->held() || error.code != "out_of_memory") throw;
+        if (error.code != "out_of_memory" || !limited()) throw;
+        told = error.what();
     }
     // The run met the limit. All it held is free again.
-    throw memory->failure();
+    throw stands_in_container() ? out_of_container() : memory->failure(told);
 }
 } // namespace pineforge::batch

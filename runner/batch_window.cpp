@@ -137,11 +137,14 @@ void Window::prepare(const Options& o, Inputs& in) {
     plan.version = 1;
     check(available(), "incompatible selected planner");
     const auto market = market_days(in.info);
+    // Every bar of an extended session counts, also outside the hours.
+    const bool extended = in.info.get("session_kind").value == "extended";
+    const auto type = market.type + (extended ? ";extended" : "");
     // Other timeframes begin where the clock and the week or month say. A bar of several days
     // is counted by trading dates, also by those of the requests' bars.
     const bool dated = primary.size() > 1 && primary.back() == 'D' && o.input_tf != o.script_tf;
     int rc = 0;
-    if (dated || market.listed()) {
+    if (dated || extended || market.listed()) {
         if (dated && !o.aux_feed.empty())
             in.aux_security = load_aux_security_bars(o.aux_feed, in.rows_of(o.aux_feed));
         const auto planned = PF_BATCH_OPTION(planner(),pf_plan_selected_primary_with_days_v1);
@@ -149,7 +152,7 @@ void Window::prepare(const Options& o, Inputs& in) {
             throw Failure("the selected primary planner library has no pf_plan_selected_primary_with_days_v1, "
                           "which the market's days need", "window_mode_unsupported",
                           object({{"capability","selected_window_planner_v1"}}));
-        const pf_selected_plan_days_v1 days{sizeof days,1,market.type.c_str(),
+        const pf_selected_plan_days_v1 days{sizeof days,1,type.c_str(),
             market.holidays.data(),market.holidays.size(),market.corrections.data(),market.corrections.size(),
             market.trading_days.data(),market.trading_days.size()/2,
             in.aux_security.data(),static_cast<std::uint64_t>(in.aux_security.count)};
@@ -181,7 +184,7 @@ void Window::prepare(const Options& o, Inputs& in) {
     invariant(!p.status, "the selected primary planner failed on an internal error ('" + option + "')");
     const auto requested = static_cast<std::uint64_t>(preroll);
     invariant(p.supplied_input_bars == static_cast<std::uint64_t>(bars.count) &&
-              p.trim_index <= p.supplied_input_bars && p.fed_input_bars <= p.supplied_input_bars-p.trim_index &&
+              p.trim_index <= p.supplied_input_bars && p.fed_input_bars == p.supplied_input_bars-p.trim_index &&
               p.supplied_script_bars == p.available_script_bars+p.window_script_bars &&
               p.fed_input_bars == p.preroll_input_bars+p.window_input_bars &&
               p.fed_script_bars == p.used_script_bars+p.window_script_bars &&
@@ -190,7 +193,7 @@ void Window::prepare(const Options& o, Inputs& in) {
               bool(p.shortfall) == (p.available_script_bars < requested),
               "the plan breaks the wire's counting equalities");
     bars.offset = p.trim_index;
-    bars.count = static_cast<int>(p.supplied_input_bars-p.trim_index);  // with the rows of a period cut by the start
+    bars.count = static_cast<int>(p.fed_input_bars);
     const auto evaluated = bars.offset ? bar_digest(bars,false) : bars.digest;
     auto stamp = [&](unsigned bit, int64_t v) -> Value {
         if (!(p.present_mask & (1u << bit))) return {};

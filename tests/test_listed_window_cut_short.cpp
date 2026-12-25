@@ -15,8 +15,8 @@
 // A listed day whose trading stops earlier than usual: its day part, its evening, or
 // the first of its two nights. A request for hours ends its bar with the last input
 // before that stop, whether the next input is known, as in a run over all bars, or
-// not, as in a live run. A pause that is over before the bar ends doesn't end it. The
-// dates and prices are made up.
+// not, as in a live run. A pause that the date's own hours join by U and that is over
+// before the bar ends doesn't end it. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -43,7 +43,7 @@ struct Row {
 using Ended = std::tuple<Stamp, Stamp, double, double, double, double, double>;
 
 std::vector<Ended> ended_bars(const Row& row, const std::vector<Bar>& bars, int width, bool next_known) {
-    TimeframeAggregator request(std::to_string(width), "15", "UTC", row.hours);
+    TimeframeAggregator request(std::to_string(width), "15", "UTC", row.hours, native_calendar::as_written);
     std::vector<Ended> ended;
     for (std::size_t i = 0; i < bars.size(); ++i) {
         std::optional<Stamp> next;
@@ -109,10 +109,14 @@ int main() {
         // The evening is cut short and the day part trades as usual.
         {with_evening, {}, {20010111, "1500-0230,0845-1345"},
          {morning_10, {at(10, 1500), at(11, 215)}, morning_11, evening_11, morning_12}, at(10, 1500), at(11, 215)},
-        // The evening has a pause. The bar of 19:00 to 23:00 goes on behind it.
-        {with_evening, {}, {20010111, "1500-2000,2100-0500,0845-1345"},
+        // The evening has a pause. Joined by U, the bar of 19:00 to 23:00 goes on behind it. A comma
+        // ends that bar: "A comma starts a new count at its window's open" (docs/pages/magnifier.md).
+        {with_evening, {}, {20010111, "1500-2000U2100-0500,0845-1345"},
          {morning_10, {at(10, 1500), at(10, 1945)}, {at(10, 2100), at(11, 445)}, morning_11, evening_11, morning_12},
          at(10, 1500), at(10, 2245)},
+        {with_evening, {}, {20010111, "1500-2000,2100-0500,0845-1345"},
+         {morning_10, {at(10, 1500), at(10, 1945)}, {at(10, 2100), at(11, 445)}, morning_11, evening_11, morning_12},
+         at(10, 1500), at(10, 1945)},
         // Monday is off. Its night counts for Tuesday and is cut short at noon.
         {overnight, {20010108}, {20010109, "1730F2-1200F1,1730-1600"},
          {{at(4, 1730), at(5, 1545)}, {at(7, 1730), at(8, 1145)},

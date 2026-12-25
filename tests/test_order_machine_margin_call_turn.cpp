@@ -31,7 +31,7 @@ using pineforge::QuantityIntent;
 struct Desk final : Host {
     Market market{1, 1};
     Account account;
-    Machine machine{market, order_words::lot_rank, &account};
+    Machine machine{market, &account};
     Run run{machine, {true, false}, *this};
     std::vector<Fill> fills;
     Steps waiting = 0; // the call's units when the calculation starts
@@ -138,15 +138,18 @@ struct Closing final : Host {
     bool oldest_first;
     Market market{1, 1};
     Account account;
-    Machine machine{market, order_words::lot_rank, &account};
+    Machine machine{market, &account};
     Run run{machine, {}, *this};
     std::vector<Fill> fills;
     std::vector<Ticket> lots; // in the order they opened
     std::string point, sales; // each sale: where, by whom, from which lot, units
     int closes = 0;           // closing calculations so far
     Steps waiting = 0;        // the call's units when the second one starts
-    std::string call = "0";   // the expected call, including any parts that wait
-    std::map<std::string, double> halt_prices{{"0", 100}};
+    // The expected call, including any parts that wait.
+    // expectation corrected: 0 -> Margin call 0, because the machine gives a call its
+    // whole name. docs/order-machine.md, rule 21: "Number calls from `Margin call 0`".
+    std::string call = "Margin call 0";
+    std::map<std::string, double> halt_prices{{"Margin call 0", 100}};
 
     Closing(Scene scene_, bool fifo)
         : scene(std::move(scene_)), oldest_first(fifo),
@@ -191,8 +194,8 @@ struct Closing final : Host {
             for (const auto& order : machine.orders())
                 if (order.margin) waiting += order.steps;
             if (scene.closed.empty()) break;
-            machine.close(Call{"x", "x", 0, 0, pine::orders::close_start(true, closing)},
-                          {scene.closed}, QuantityIntent::all(), !oldest_first);
+            machine.close(Call{"x", "x", 0, 0, From::ThisPoint}, {scene.closed},
+                          QuantityIntent::all(), !oldest_first);
             break;
         default:
             machine.close(Call{"z", "z"}, {}, QuantityIntent::all(), !oldest_first);
@@ -220,13 +223,13 @@ struct Closing final : Host {
         run.open(100);
         if (scene.low) {
             point = "low 2 ";
-            call = "1";
+            call = "Margin call 1";
             halt_prices.emplace(call, scene.low);
             run.move(scene.low);
         }
         // Finish the previous halt before labeling any fills as closing trades.
         run.reply(pineforge::NativePathPhase::Close);
-        call = "0";
+        call = "Margin call 0";
         point = "close 2 ";
         run.close_after_reply(100);
         point = "open 3 ";

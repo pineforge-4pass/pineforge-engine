@@ -103,7 +103,8 @@ public:
     const NativeExecutionConsumer& consumer() const {
         return NativeExecutionConsumer::bound(*this);
     }
-    std::uint8_t phase(std::size_t index) const { return adapter_.exit_phase_value(index); }
+    // The phase each closed row was filled in, as its fill named it.
+    std::uint8_t phase(std::size_t index) const { return phases_.at(index); }
 
     std::vector<Observation> observations;
     std::vector<Row> mixed_fills;
@@ -176,6 +177,8 @@ protected:
                                  const NativeDecisionContext&) override {
         for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
             const auto index = event.first_trade_index + i;
+            require(index == phases_.size(), "a fill left a closed row unnamed");
+            phases_.push_back(static_cast<std::uint8_t>(event.cursor.point.path_phase));
             const Trade row = trades_[index];
             if (row.entry_id == "mixed") {
                 mixed_fills.push_back({row, phase(index)});
@@ -190,6 +193,7 @@ protected:
 
 private:
     Shape shape_;
+    std::vector<std::uint8_t> phases_;
 };
 
 inline std::vector<Bar> tape(Shape shape) {

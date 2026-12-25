@@ -117,7 +117,8 @@ void PineStrategyHost::strategy_exit_with_leg_comments(
         return;
     }
     if (!begin_order_command()) return;
-    if (!link_.has_exit_target(from_entry)) return;
+    // Without a target nothing is sent. A name that no entry can have is refused all the same.
+    if (!link_.has_exit_target(from_entry)) return admit_text(from_entry, value_field::exit_from_entry);
     // Only a group can leave an order with fewer units than the call asked for.
     // Make the texts once, while the script's values still belong to this call.
     std::optional<ExitAlertTexts> texts;
@@ -145,23 +146,20 @@ void PineStrategyHost::send_exit(
 
 void PineStrategyHost::strategy_exit_cancel_bracket(const std::string& exit_id,
                                                     const std::string& from_entry,
-                                                    const std::string& comment) {
+                                                    const std::string& comment,
+                                                    double qty_percent, double qty) {
     if (detail::capture_pre_roll_command(*this, current_bar_.timestamp, config_, [&] {
-            return detail::IntentExitCancelBracket{exit_id, from_entry, comment};
+            return detail::IntentExitCancelBracket{exit_id, from_entry, comment, qty_percent, qty};
         })) {
         return;
     }
     if (!begin_order_command()) return;
     // A bracket withdrawal is an exit with no live prices (rule 9).
-    if (!link_.has_exit_target(from_entry)) return;
-    admit_strategy_exit_cancel_bracket(exit_id, from_entry, comment);
-    withdraw_exit(exit_id, from_entry, comment);
-}
-
-void PineStrategyHost::withdraw_exit(const std::string& exit_id, const std::string& from_entry,
-                                     const std::string& comment) {
+    if (!link_.has_exit_target(from_entry))
+        return admit_text(from_entry, value_field::exit_cancel_bracket_from_entry);
+    admit_strategy_exit_cancel_bracket(exit_id, from_entry, comment, qty_percent, qty);
     constexpr double none = std::numeric_limits<double>::quiet_NaN();
-    send_exit(exit_id, from_entry, none, none, none, none, none, none, comment, none,
+    send_exit(exit_id, from_entry, none, none, none, none, none, qty_percent, comment, qty,
               {}, none, none, std::nullopt, std::nullopt, std::nullopt, nullptr);
 }
 

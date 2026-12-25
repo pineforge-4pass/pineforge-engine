@@ -8,6 +8,8 @@ namespace {
 std::size_t lookups = 0, walked = 0;
 } // namespace
 #define PINEFORGE_TEST_DRAWING_LOOKUP(walks) (++::lookups, ::walked += (walks) ? 1 : 0)
+// The library's code of the calls counts nothing, so this file compiles them itself.
+#undef PINEFORGE_DRAWINGS_IN_LIBRARY
 
 #include "global_allocation_replacement.hpp"
 

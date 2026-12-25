@@ -5,6 +5,8 @@
 //   1. a "60" series over a 15-minute input delivers exactly N/4 buckets whose
 //      OHLCV equal a hand aggregation of each 4-bar group, each delivered on
 //      the group's 4th input bar and BEFORE that bar's on_native_bar;
+//   1b. a series counts from the opening of the trading hours, as the bars of
+//      a run do, and tells each bucket's own interval;
 //   2. lookahead = true delivers the same buckets on each group's FIRST bar;
 //   2b. two "60" series over one 15-minute input are two INSTANCES: the same
 //      buckets are delivered twice, each under its own index, and
@@ -209,7 +211,8 @@ void test_split_session_late_open_interval() {
     if (host.deliveries.size() != 3) return;
 
     // The regular first hour starts at the open. The late day starts
-    // a full hour at its own stamp, then trades only until the break.
+    // a full hour at its own stamp. The break cuts its second hour, which
+    // is delivered with the last input before the break.
     const auto& first = host.deliveries[0];
     CHECK(first.bar.timestamp == regular);
     CHECK(first.context.interval.open_ms == regular);
@@ -227,8 +230,121 @@ void test_split_session_late_open_interval() {
     CHECK(before_break.bar.timestamp == late + kHour);
     CHECK(before_break.context.interval.open_ms == before_break.bar.timestamp);
     CHECK(before_break.context.interval.last_traded_close_ms == utc_ms(2024, 1, 3, 12));
-    CHECK(before_break.context.interval.next_period_open_ms == utc_ms(2024, 1, 3, 12));
+    // expectation corrected: 12:00 -> 12:15, because one count runs over the
+    // whole day (native-engine.md: "The first declared window start is the
+    // civil-cycle origin"): 11:15 + 60 minutes.
+    CHECK(before_break.context.interval.next_period_open_ms == utc_ms(2024, 1, 3, 12, 15));
     CHECK(before_break.context.interval.next_input_open_ms == utc_ms(2024, 1, 3, 13));
+}
+
+// ---- 1b. a series has the bars that a run of its width has ----------------
+
+// A bar as a program is told it. The times are minutes from the first input.
+struct Told {
+    std::int64_t name, opening, next;  // Bar::timestamp, then its interval's
+    int first, inputs;                 // the first input it holds, and how many
+    bool operator==(const Told& other) const {
+        return name == other.name && opening == other.opening && next == other.next
+            && first == other.first && inputs == other.inputs;
+    }
+};
+
+// Its bars count from the opening of the trading hours (native-engine.md: "The
+// first declared window start is the civil-cycle origin"), and each is told
+// with its own place ("`interval` is the bucket's own calendar interval"). They
+// count the time that has passed since, also over a clock that is set back or
+// forward, and every input is in one of them.
+void test_series_has_the_bars_of_its_width() {
+    struct Row {
+        const char *name, *hours, *zone, *input, *tf;
+        std::int64_t start;
+        int until;  // minutes of data; a bar that they leave open is not told
+        std::vector<Told> bars;
+        bool supplied = false;  // the program brings the first bar itself
+    };
+    const auto monday = utc_ms(2025, 1, 6, 18), sunday = utc_ms(2025, 1, 5, 18);
+    constexpr int day = 1440;
+    // New York sets its clock back at 06:00 UTC on 2 November 2025, and forward
+    // at 07:00 UTC on 9 March 2025.
+    const char* const zone = "America/New_York";
+    const Row rows[] = {
+        {"four hours from the opening", "1800-1700", "UTC", "15", "240", monday, 735,
+         {{0, 0, 240, 0, 16}, {240, 240, 480, 16, 16}, {480, 480, 720, 32, 16}}},
+        {"three quarters from the opening", "1800-1700", "UTC", "15", "45", monday, 150,
+         {{0, 0, 45, 0, 3}, {45, 45, 90, 3, 3}, {90, 90, 135, 6, 3}}},
+        {"a day from its opening", "1800-1700", "UTC", "15", "D", monday, day + 15,
+         {{0, 0, day, 0, 92}}},
+        {"a day from its opening, the hours by date", "1700-1600#20240108/1800-1700", "UTC", "15", "D",
+         monday, day + 15, {{0, 0, day, 0, 92}}},
+        {"two days that end with a slot of one minute", "1500-0500,0845-1346", "UTC", "15", "D",
+         utc_ms(2025, 1, 6, 15), 2 * day + 15, {{0, 0, day, 0, 77}, {day, day, 2 * day, 77, 77}}},
+        {"a week from its opening", "1800-1700:23456", "UTC", "60", "W", sunday, 7 * day + 60,
+         {{0, 0, 7 * day, 0, 115}}},
+        {"the night the clock goes back", "24x7", zone, "60", "240", utc_ms(2025, 11, 1, 20), 1020,
+         {{0, 0, 240, 0, 4}, {240, 240, 480, 4, 4}, {480, 480, 720, 8, 4}, {720, 720, 960, 12, 4}}},
+        {"the night the clock goes forward", "24x7", zone, "60", "240", utc_ms(2025, 3, 8, 21), 1020,
+         {{0, 0, 240, 0, 4}, {240, 240, 480, 4, 4}, {480, 480, 720, 8, 4}, {720, 720, 960, 12, 4}}},
+        {"an opening in the hour that comes twice", "0130-1000:1234567", zone, "30", "60",
+         utc_ms(2025, 11, 2, 5, 30), 150, {{0, 0, 60, 0, 2}, {60, 60, 120, 2, 2}}},
+        {"a width the input does not divide", "24x7", zone, "60", "75", utc_ms(2025, 11, 2), 240,
+         {{0, 0, 75, 0, 2}, {75, 75, 150, 2, 1}, {150, 150, 225, 3, 1}}, true},
+        // Five days count from 1 January: the 6th, a Monday, the 11th, 16th, 21st, 26th and 31st.
+        // Each belongs to the week in which it opens, and the week is dated by its first one.
+        {"weeks from bars of five days", "24x7", "UTC", "5D", "W", utc_ms(2025, 1, 6), 26 * day,
+         {{0, 0, 7 * day, 0, 2}, {10 * day, 7 * day, 14 * day, 2, 1},
+          {15 * day, 14 * day, 21 * day, 3, 2}, {25 * day, 21 * day, 28 * day, 5, 1}}},
+    };
+    for (const Row& row : rows) {
+        scenario = row.name;
+        const auto hours = native_calendar::parse_session(row.hours, row.zone);
+        CHECK(hours.has_value());
+        if (!hours) continue;
+        std::vector<Bar> bars;
+        const std::string input = row.input;
+        const auto step = std::stoi(input) * (input.back() == 'D' ? kDay : kMinute);
+        for (auto at = row.start; at < row.start + row.until * kMinute; at += step) {
+            if (!native_calendar::in_session(*hours, at)) continue;
+            const double price = 100.0 + static_cast<double>(bars.size());
+            bars.push_back({price, price, price, price, 1.0, at});
+        }
+        for (const bool live : {false, true}) {
+            NativeRunSpec spec = base_spec(row.input, row.input, "native-series-of-its-width");
+            spec.timezone = row.zone;
+            spec.session = row.hours;
+            NativeTimeframeSubscription series;
+            series.tf = row.tf;
+            if (row.supplied) {
+                series.authoritative_bars = {bars.front()};
+                series.authoritative_bars.front().volume = row.bars.front().inputs;
+            }
+            spec.subscriptions.push_back(series);
+            SeriesHost host;
+            CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
+            if (live) {
+                bool taken = host.stream_begin(bars.data(), 1, row.input, row.input);
+                for (std::size_t i = 1; i < bars.size(); ++i) taken = taken && host.stream_push_bar(bars[i]);
+                CHECK(taken && host.stream_end(false));
+            } else {
+                host.run(bars.data(), static_cast<int>(bars.size()), row.input, row.input, false, 4,
+                         MagnifierDistribution::ENDPOINTS);
+            }
+            CHECK(host.last_error().empty());
+            const auto minutes = [&](std::int64_t at) { return (at - row.start) / kMinute; };
+            std::vector<Told> told;
+            for (const Delivery& got : host.deliveries)
+                told.push_back({minutes(got.bar.timestamp), minutes(got.context.interval.open_ms),
+                                minutes(got.context.interval.next_period_open_ms),
+                                static_cast<int>(got.bar.open - 100.0),
+                                static_cast<int>(got.bar.volume)});
+            CHECK(told == row.bars);
+            if (told == row.bars) continue;
+            std::printf("  in a %s:\n", live ? "stream" : "batch");
+            for (const Told& bar : told)
+                std::printf("    named %lld, from %lld to %lld, input %d, %d inputs\n",
+                            static_cast<long long>(bar.name), static_cast<long long>(bar.opening),
+                            static_cast<long long>(bar.next), bar.first, bar.inputs);
+        }
+    }
 }
 
 // ---- 2. lookahead_on: the same buckets on each group's first bar ----------
@@ -773,7 +889,14 @@ void test_finer_than_input_is_refused() {
 //
 // include/pineforge/timeframe.hpp, bar_label_ms: "the D/W/M bar is dated by its
 // first TRADED session-day". So is the one a run begins in, and one whose
-// Monday has no bar, round the clock as with a night part.
+// Monday has no bar, round the clock as with a night part. With
+// NativeRunSpec::series_on_chart_grid "the first week or month of a run has the time at
+// which it opens itself, though the data begin later: round the clock, and in hours
+// with a break that name some days [...], if a part of them runs past midnight [...].
+// All the others are dated by their first day with a bar either way"
+// (docs/pages/native-engine.md, "Bars on the grid of a chart").
+// expectation corrected: 13 -> 16, because a week whose Monday has no bar opens with
+// the first session that trades, as recorded on TradingView, and no longer on Friday.
 void test_a_period_is_dated_by_its_first_traded_day() {
     struct Row {
         const char* name;
@@ -782,11 +905,24 @@ void test_a_period_is_dated_by_its_first_traded_day() {
         const char* input;
         std::int64_t width;
         std::vector<std::pair<int, int>> parts;  // minutes from a date's midnight
+        bool weekdays;                           // Monday's night opens on Friday
+        bool grid;
+        std::vector<int> weeks;  // the date in January that each has
+        int month;
     };
     const Row rows[] = {
-        {"first traded day, round the clock", "24x7", "crypto", "360", 6 * kHour, {{0, 1440}}},
+        {"first traded day, round the clock", "24x7", "crypto", "360", 6 * kHour, {{0, 1440}},
+         false, false, {3, 8, 16, 22}, 3},
         {"first traded day, a night part and a day part", "1500-0500,0845-1345:1234567",
-         "futures", "15", kQuarter, {{-540, 300}, {525, 825}}},
+         "futures", "15", kQuarter, {{-540, 300}, {525, 825}}, false, false, {3, 8, 16, 22}, 3},
+        {"first traded day, the same on weekdays", "1500-0500,0845-1345:23456",
+         "futures", "15", kQuarter, {{-540, 300}, {525, 825}}, true, false, {3, 6, 16, 20, 27}, 3},
+        {"on the grid, round the clock", "24x7", "crypto", "360", 6 * kHour, {{0, 1440}},
+         false, true, {1, 8, 16, 22}, 1},
+        {"on the grid, a night part and a day part", "1500-0500,0845-1345:1234567",
+         "futures", "15", kQuarter, {{-540, 300}, {525, 825}}, false, true, {3, 8, 16, 22}, 3},
+        {"on the grid, the same on weekdays", "1500-0500,0845-1345:23456",
+         "futures", "15", kQuarter, {{-540, 300}, {525, 825}}, true, true, {-1, 6, 16, 20, 27}, -1},
     };
     for (const Row& row : rows) {
         scenario = row.name;
@@ -796,13 +932,18 @@ void test_a_period_is_dated_by_its_first_traded_day() {
         std::vector<Bar> bars;
         for (int date = 3; date <= 33; ++date) {  // a Wednesday to Friday 2 February
             if (date == 15) continue;             // a Monday
-            for (const auto& [from, until] : row.parts)
-                for (auto open = at(date, from); open < at(date, until); open += row.width)
+            const bool weekend = date % 7 == 6 || date % 7 == 0;
+            if (row.weekdays && weekend) continue;
+            for (const auto& [from, until] : row.parts) {
+                const int day = row.weekdays && from < 0 && date % 7 == 1 ? date - 2 : date;
+                for (auto open = at(day, from); open < at(day, until); open += row.width)
                     bars.push_back({100.0, 101.0, 99.0, 100.0, 1.0, open});
+            }
         }
         NativeRunSpec spec = base_spec(row.input, row.input, "native-first-traded-day");
         spec.type = row.type;
         spec.session = row.hours;
+        spec.series_on_chart_grid = row.grid;
         for (const char* tf : {"W", "M"}) {
             NativeTimeframeSubscription series;
             series.tf = tf;
@@ -817,8 +958,10 @@ void test_a_period_is_dated_by_its_first_traded_day() {
         std::vector<std::int64_t> weeks, months;
         for (const auto& delivery : host.deliveries)
             (delivery.subscription == 0 ? weeks : months).push_back(delivery.bar.timestamp);
-        CHECK((weeks == std::vector<std::int64_t>{at(3, opens), at(8, opens), at(16, opens), at(22, opens)}));
-        CHECK((months == std::vector<std::int64_t>{at(3, opens)}));
+        std::vector<std::int64_t> dated;
+        for (const int date : row.weeks) dated.push_back(at(date, opens));
+        CHECK(weeks == dated);
+        CHECK((months == std::vector<std::int64_t>{at(row.month, opens)}));
     }
 }
 
@@ -1064,9 +1207,12 @@ void test_lazy_seal_precedes_the_pump() {
         }
     }
 
-    // The whole sequence. On 1:45: the input, hour 0's calculation, 1:45's
+    // The whole sequence. On 1:45: hour 0's calculation, the input, 1:45's
     // three deliveries, hour 1's calculation. (A script bar is presented
     // under its first contributing input's stamp.)
+    // expectation corrected: "input:3", then the bar of 0:00 -> the bar first, because
+    // "What it calculates sees nothing of input i+1" (docs/pages/native-engine.md,
+    // "Chronology against the script interval").
     const auto stamp = [&bars](std::size_t i) {
         return std::to_string(bars[i].timestamp);
     };
@@ -1077,7 +1223,7 @@ void test_lazy_seal_precedes_the_pump() {
         "input:0@" + stamp(0), "htf:3@" + label(0),
         "input:1@" + stamp(1),
         "input:2@" + stamp(2), "htf:1@" + label(0),
-        "input:3@" + stamp(3), "bar@" + stamp(0),
+        "bar@" + stamp(0), "input:3@" + stamp(3),
             "htf:0@" + label(0), "htf:2@" + label(0), "htf:3@" + label(kHour),
             "bar@" + stamp(3),
         "input:4@" + stamp(4), "htf:1@" + label(90 * kMinute),
@@ -1098,8 +1244,7 @@ void test_lazy_seal_precedes_the_pump() {
     }
 
     // The same feed with no series declared calculates the same three bars,
-    // sealed the same way: the reordering lives inside the subscription
-    // branch and a run without subscriptions never enters it.
+    // sealed the same way and in the same order.
     NativeRunSpec plain = base_spec("15", "60", "native-htf-lazy-seal-plain");
     SeriesHost bare;
     CHECK(bare.configure_native(plain).status == NativeSetupStatus::Applied);
@@ -1443,6 +1588,7 @@ struct ExchangeDayRoute {
     int early_close;   // minute of day the middle session-day stops at
     const char* type;  // instrument class of the run spec
     bool exchange;     // expected delivery at the last accepted input of a short day
+    bool waits = false;  // NativeRunSpec::series_wait_for_close
 };
 
 // Replays `bars` (and `aux`, when the route names an auxiliary feed) and holds
@@ -1453,12 +1599,13 @@ void check_exchange_day_series(const ExchangeDayRoute& route, const std::vector<
     static std::string label;
     label = "exchange day: script " + std::to_string(route.script) + " input "
         + std::to_string(route.input) + " aux " + std::to_string(route.aux) + " close "
-        + std::to_string(route.early_close) + " " + route.type;
+        + std::to_string(route.early_close) + " " + route.type + (route.waits ? ", told to wait" : "");
     scenario = label.c_str();
     NativeRunSpec spec = base_spec(std::to_string(route.input).c_str(),
                                    std::to_string(route.script).c_str(),
                                    "native-fixed-exchange-day");
     spec.type = route.type;
+    spec.series_wait_for_close = route.waits;
     spec.timezone = day::kTimezone;
     spec.session = day::kSession;
     NativeTimeframeSubscription series;
@@ -1583,18 +1730,20 @@ void test_fixed_period_exchange_early_close() {
 }
 
 // The same early day of an instrument whose type knows no short days: the
-// period stays open, and the first input of the next day hands it out.
+// period stays open, and the first input of the next day hands it out. With
+// NativeRunSpec::series_wait_for_close a stock's does so, too.
 void test_fixed_period_early_close_gate() {
     // expectation corrected: true -> false, because a program's own series goes
     // by the instrument's type again, as 1.16.0's page says (native-engine.md,
     // "One more rule holds with or without authoritative bars") and as this
     // test asked in 1.16.0. A script's request keeps the recorded readings.
-    for (const char* type : {"crypto", "forex", "cfd"}) {
+    for (const char* type : {"crypto", "forex", "cfd", "stock"}) {
+        const bool waits = std::string(type) == "stock";
         for (int early_close : {13 * 60, 12 * 60 + 30}) {
-            check_exchange_day_series({30, 30, 0, early_close, type, false});
-            check_exchange_day_series({30, 5, 0, early_close, type, false});
-            check_exchange_day_series({60, 5, 0, early_close, type, false});
-            check_exchange_day_series({30, 30, 5, early_close, type, false});
+            check_exchange_day_series({30, 30, 0, early_close, type, false, waits});
+            check_exchange_day_series({30, 5, 0, early_close, type, false, waits});
+            check_exchange_day_series({60, 5, 0, early_close, type, false, waits});
+            check_exchange_day_series({30, 30, 5, early_close, type, false, waits});
         }
     }
 }
@@ -1605,20 +1754,37 @@ struct ShortPeriod {
     bool late = false;  // that input is the first one of the next period
 };
 
-void check_short_periods(const char* type, const char* hours, const char* input,
+// `waits` is NativeRunSpec::series_wait_for_close, `grid` its series_on_chart_grid. With `known`
+// bars the run is a stream that begins behind them. It hears before each pause that nothing traded.
+void check_short_periods(const char* type, bool waits, const char* hours, const char* input,
                          const std::vector<NativeTimeframeSubscription>& series,
-                         const std::vector<Bar>& bars, const std::vector<ShortPeriod>& wants) {
+                         const std::vector<Bar>& bars, const std::vector<ShortPeriod>& wants,
+                         bool grid = false, std::size_t known = 0) {
     static std::string label;
-    label = std::string("a period that stops short, hours ") + hours + ", type '" + type + "'";
+    label = std::string("a period that stops short, hours ") + hours + ", type '" + type + "'"
+        + (waits ? ", told to wait" : "") + (grid ? ", on the grid of a chart" : "") + (known ? ", live" : "");
     scenario = label.c_str();
     auto spec = base_spec(input, input, "native-short-period");
     spec.type = type;
+    spec.series_wait_for_close = waits;
+    spec.series_on_chart_grid = grid;
     spec.session = hours;
     spec.subscriptions = series;
     SeriesHost host;
     CHECK(host.configure_native(spec).status == NativeSetupStatus::Applied);
-    host.run(bars.data(), static_cast<int>(bars.size()), input, input, false, 4,
-             MagnifierDistribution::ENDPOINTS);
+    if (known) {
+        bool taken = host.stream_begin(bars.data(), static_cast<int>(known), input, input);
+        for (auto i = known; taken && i < bars.size(); ++i) {
+            const auto opens = bars[i].timestamp;
+            if (opens - bars[i - 1].timestamp > bars[1].timestamp - bars[0].timestamp)
+                taken = host.stream_advance_time(opens);
+            taken = taken && host.stream_push_bar(bars[i]);
+        }
+        CHECK(taken && host.stream_end(false));
+    } else {
+        host.run(bars.data(), static_cast<int>(bars.size()), input, input, false, 4,
+                 MagnifierDistribution::ENDPOINTS);
+    }
     CHECK(host.last_error().empty());
     CHECK(host.deliveries.size() == wants.size());
     for (std::size_t i = 0; i < wants.size() && i < host.deliveries.size(); ++i) {
@@ -1634,6 +1800,10 @@ void check_short_periods(const char* type, const char* hours, const char* input,
 // last input it has for a listed type and for none, with the first input of the
 // next period for forex, cfd and crypto. Source: 1.16.0's page
 // (native-engine.md, "One more rule holds with or without authoritative bars").
+// The same place says of the next session's first input: "A program's series do so
+// for every class with `series_wait_for_close`." With `series_on_chart_grid` "a day, a
+// week or a month that has bars of its own waits for its close" round the clock,
+// "whatever `type` says" (the same page, "Bars on the grid of a chart").
 // Bars of four hours inside trading hours, then days with bars of their own and
 // a month round the clock, whose own days end in its middle.
 void test_short_period_by_type() {
@@ -1658,27 +1828,38 @@ void test_short_period_by_type() {
     NativeTimeframeSubscription monthly;
     monthly.tf = "M";
     const auto& days = daily.authoritative_bars;
-    const auto play = [&](const char* type, bool late) {
-        check_short_periods(type, "0900-1700", "60", {four_hours}, listed, {
+    const auto round_the_clock = [&](const char* type, bool waits, bool late, bool grid) {
+        check_short_periods(type, waits, "24x7", "360", {daily, monthly}, nights, {
+            {days[0], 3, false},
+            {days[1], late ? 6 : 5, late},
+            {days[2], 9, false},
+            {hand_aggregate(days, 0, 3, days[0].timestamp), late ? 10 : 9, late}}, grid);
+    };
+    const auto play = [&](const char* type, bool waits, bool late) {
+        check_short_periods(type, waits, "0900-1700", "60", {four_hours}, listed, {
             {hand_aggregate(listed, 0, 4, listed[0].timestamp), 3, false},
             {hand_aggregate(listed, 4, 4, listed[4].timestamp), 7, false},
             {hand_aggregate(listed, 8, 4, listed[8].timestamp), 11, false},
             {hand_aggregate(listed, 12, 2, listed[12].timestamp), late ? 14 : 13, late}});
-        check_short_periods(type, "24x7", "360", {daily, monthly}, nights, {
-            {days[0], 3, false},
-            {days[1], late ? 6 : 5, late},
-            {days[2], 9, false},
-            {hand_aggregate(days, 0, 3, days[0].timestamp), late ? 10 : 9, late}});
+        round_the_clock(type, waits, late, false);
     };
-    for (const char* type : {"", "stock", "futures", "index", "fund"}) play(type, false);
-    for (const char* type : {"forex", "cfd", "crypto", "Crypto"}) play(type, true);
+    for (const char* type : {"", "stock", "futures", "index", "fund"}) {
+        play(type, false, false);
+        play(type, true, true);
+        round_the_clock(type, false, true, true);
+    }
+    for (const char* type : {"forex", "cfd", "crypto", "Crypto"}) {
+        play(type, false, true);
+        play(type, true, true);
+    }
 }
 
 // On hours that begin a day at night its last whole bar ends it, when none comes in the short
 // rest before the close. That is TradingView's rule for a day (tests/
 // test_issue_1285_last_slot_delivery.cpp), whatever the type, and what ends with the day comes
 // with it: a week, and a bar within the day, be it joined or one of its own. So did 1.16.0 for
-// the day and for bars of its own.
+// the day and for bars of its own. A stream doesn't know that none comes. There all of them come
+// with the next session's first bar (docs/pages/streaming.md).
 void test_last_whole_slot_ends_a_day() {
     // Saturday's day, Sunday's, which ends the week, and Monday's first bar. A day has 56 bars
     // from 15:00 on the evening before and 20 from 8:45. None comes in its last minute, at 13:45.
@@ -1718,8 +1899,45 @@ void test_last_whole_slot_ends_a_day() {
         wants.push_back({joined(first, a_day), last, false});
     }
     wants.push_back({joined(0, 2 * a_day), 2 * a_day - 1, false});
+    auto live = wants;
+    for (auto& want : live) {
+        if (want.input % a_day != a_day - 1) continue;
+        ++want.input;
+        want.late = true;
+    }
     for (const char* type : {"futures", "crypto", "forex", "cfd"})
-        check_short_periods(type, "1500-0500,0845-1346:1234567", "15", series, bars, wants);
+        for (const bool waits : {false, true})
+            for (const bool grid : {false, true}) {
+                constexpr const char* hours = "1500-0500,0845-1346:1234567";
+                check_short_periods(type, waits, hours, "15", series, bars, wants, grid);
+                check_short_periods(type, waits, hours, "15", series, bars, live, grid, 60);
+            }
+}
+
+// A week and a month end with the last day that the hours name, also one of the
+// weekend. So data that stop on a Friday leave both open, for every type, and a
+// week without its last slot goes by the type, or by series_wait_for_close, like
+// every short period. Source: docs/pages/native-engine.md, "A week or a month ends
+// with the last day that the hours name". 1.16.0 ended both on Friday, against its
+// own page.
+void test_named_weekend_days_end_a_week_and_a_month() {
+    const auto monday = utc_ms(2024, 3, 18);  // this March ends on a Sunday
+    std::vector<NativeTimeframeSubscription> series(2);
+    series[0].tf = "W";
+    series[1].tf = "M";
+    for (const bool whole : {true, false}) {
+        auto bars = quarter_hour_bars(72);  // six a day, up to Friday the 29th
+        for (int i = 0; i < 72; ++i) bars[i].timestamp = monday + i / 6 * kDay + i % 6 * kHour;
+        if (!whole) bars.erase(bars.begin() + 41);  // the last one of Sunday
+        const int week = whole ? 42 : 41;
+        for (const char* type : {"stock", "forex"}) {
+            for (const bool waits : {false, true}) {
+                const bool late = !whole && (waits || std::string(type) == "forex");
+                check_short_periods(type, waits, "0000-0600:1234567", "60", series, bars, {
+                    {hand_aggregate(bars, 0, week, monday), late ? week : week - 1, late}});
+            }
+        }
+    }
 }
 
 // A hole inside one session-day is not a close: the input before it leaves its
@@ -2112,14 +2330,12 @@ void test_fixed_period_gap_input_does_not_confirm() {
     scenario = "fixed-period gap input reveals a bucket it did not contribute to";
     const Bar bars[] = {
         {100, 101, 99, 100, 1, utc_ms(2024, 1, 2, 15, 0)},
-        {105, 106, 104, 105, 1, utc_ms(2024, 1, 2, 15, 30)},
-        {110, 111, 109, 110, 1, utc_ms(2024, 1, 2, 17, 0)},
+        {110, 111, 109, 110, 1, utc_ms(2024, 1, 2, 16, 30)},
     };
     const Bar authoritative{200, 201, 199, 200, 2, utc_ms(2024, 1, 2, 15, 0)};
     NativeRunSpec spec = base_spec("30", "30", "native-fixed-gap-input");
     spec.type = "stock";
-    // derived from the separator rule (U joins): one grid from 09:30.
-    spec.session = "0930-1600U1800-2000";
+    spec.session = "0930-1600,1800-2000";
     NativeTimeframeSubscription series;
     series.tf = "110";
     series.authoritative_bars = {authoritative};
@@ -2129,21 +2345,20 @@ void test_fixed_period_gap_input_does_not_confirm() {
     const auto setup = host.configure_native(spec);
     CHECK(setup.status == NativeSetupStatus::Applied);
     if (setup.status != NativeSetupStatus::Applied) return;
-    host.run(bars, 3, "30", "30", false, 4, MagnifierDistribution::ENDPOINTS);
+    host.run(bars, 2, "30", "30", false, 4, MagnifierDistribution::ENDPOINTS);
     CHECK(host.last_error().empty());
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
     CHECK(host.deliveries.size() == 1);
     if (host.deliveries.size() != 1) return;
 
-    // 09:30 + 3 * 110 minutes = 15:00. The 15:30 input reaches the break
-    // at 16:00, but the cell runs to 16:50. Only the 17:00 label reveals it.
+    // Three 110-minute steps from 09:30 put this bucket at 15:00.
+    // Trading ends at 16:00; the 16:30 input is wholly in the gap.
     const auto& delivery = host.deliveries.front();
     check_bucket(delivery.bar, authoritative, "gap-input payload");
     CHECK(delivery.context.interval.open_ms == 1704207600000LL);  // 15:00 UTC
     CHECK(delivery.context.interval.last_traded_close_ms == 1704211200000LL);  // 16:00 UTC
     CHECK(delivery.context.interval.next_period_open_ms == 1704214200000LL);  // 16:50 UTC
-    // expectation corrected: 16:30 -> 17:00, because a cell of joined windows runs on over the break.
-    CHECK(delivery.context.delivered_at_ms == 1704214800000LL);  // 17:00 UTC
+    CHECK(delivery.context.delivered_at_ms == 1704213000000LL);  // 16:30 UTC
     CHECK(delivery.context.completion == NativeCompletionKind::LazyComplete);
 }
 
@@ -2687,6 +2902,7 @@ int main(int argc, char** argv) {
     }
     test_hourly_over_quarter_hour();
     test_split_session_late_open_interval();
+    test_series_has_the_bars_of_its_width();
     test_hourly_lookahead();
     test_same_timeframe_instances();
     test_gaps_clears_between_deliveries();
@@ -2707,6 +2923,7 @@ int main(int argc, char** argv) {
     test_fixed_period_early_close_gate();
     test_short_period_by_type();
     test_last_whole_slot_ends_a_day();
+    test_named_weekend_days_end_a_week_and_a_month();
     test_fixed_period_session_hole_is_not_a_close();
     test_fixed_period_late_completion_case(true);
     test_fixed_period_late_completion_case(false);

@@ -29,7 +29,7 @@ struct OrderLinkTest {
     // order suffices even when the ledger has hundreds of thousands of rows.
     static void settle_immediate(OrderLink& link) {
         auto& run = *link.run_;
-        for (const auto& fill : run.machine.this_point()) run.filled(fill);
+        for (const auto& fill : run.machine.reply()) run.take_in(fill);
     }
 };
 } // namespace pineforge::source
@@ -141,8 +141,8 @@ void fold_row(BrokerStateHashSink& fold, const Trade& row) {
     const auto own = [](double percent, double cash) {
         return std::isnan(percent) ? cash : percent;
     };
-    const double up = own(row.sampled_max_runup, row.max_runup);
-    const double down = own(row.sampled_max_drawdown, row.max_drawdown);
+    const double up = own(row.sampled_max_runup_pct, row.max_runup);
+    const double down = own(row.sampled_max_drawdown_pct, row.max_drawdown);
     if (up != row.max_runup || down != row.max_drawdown) {
         fold.d(up); fold.d(down);
     }
@@ -161,11 +161,6 @@ auto checkpoints(const C& consumer, int) -> decltype(consumer.resident_closed_ro
 }
 template<class C>
 std::size_t checkpoints(const C& consumer, long) { return consumer.closed_rows_final(); }
-template<class A, class = void> struct HasPhaseValues : std::false_type {};
-template<class A> struct HasPhaseValues<A, std::void_t<
-    decltype(std::declval<const A&>().exit_phase_prefix()),
-    decltype(std::declval<const A&>().exit_phase_value(0)),
-    decltype(std::declval<const A&>().resident_exit_phases())>> : std::true_type {};
 
 struct Directory {
     std::string path;
@@ -197,7 +192,6 @@ public:
     const TradeLedger& ledger() const { return trades_; }
     std::size_t observed = 0, peak_rows = 0, peak_checkpoints = 0;
     BrokerStateHashSink expected_rows;
-    std::uint64_t expected_phases = UINT64_C(1469598103934665603);
 
     void on_source_bar(const Bar&) override {
         sample();
@@ -217,15 +211,8 @@ public:
                                  const NativeDecisionContext&) override {
         for (std::size_t i = 0; i < event.closed_trade_count; ++i) {
             const Trade row = get_trade(static_cast<int>(event.first_trade_index + i));
-            std::string bytes = encoded(row);
-            // The callback frame is the bar's; the cursor is the fill's.
-            const auto phase = static_cast<std::uint8_t>(event.cursor.point.path_phase);
-            if (observed == 0) phase_seen_ = phase;
-            require(phase == phase_seen_, "same-bar fixture unexpectedly mixes exit phases");
-            append(bytes, phase);
-            expected_.write(bytes);
+            expected_.write(encoded(row));
             fold_row(expected_rows, row);
-            expected_phases = source::PineExecutionAdapter::fold_exit_phase(expected_phases, phase);
             ++observed;
         }
         sample();
@@ -240,31 +227,7 @@ public:
         adapter_.hash_state(fold);
         return fold.h;
     }
-    template<class A>
-    void phase_checks(const A& adapter) const {
-        if constexpr (HasPhaseValues<A>::value) {
-            const auto prefix = adapter.exit_phase_prefix();
-            require(prefix.first == count_, "phase fold did not consume the real population");
-            require(prefix.second == expected_phases, "phase fold differs from append-time oracle");
-            require(adapter.resident_exit_phases() <= 64 * 1024, "resident phase history grew");
-        }
-    }
-    void check_phases() const { phase_checks(adapter_); }
-    template<class A>
-    std::uint8_t phase_at(const A& adapter, std::size_t index) const {
-        if constexpr (HasPhaseValues<A>::value) return adapter.exit_phase_value(index);
-        else {
-            // The baseline artifact already captured the one production
-            // writer's phase from its applied callback above.
-            (void)adapter; (void)index;
-            return phase_seen_;
-        }
-    }
-    std::string observed_record(std::size_t index) const {
-        std::string bytes = encoded(closed_trade(index));
-        append(bytes, phase_at(adapter_, index));
-        return bytes;
-    }
+    std::string observed_record(std::size_t index) const { return encoded(closed_trade(index)); }
     void amend_first_row() {
         Trade row = get_trade(0);
         row.pnl += 0.125;
@@ -282,7 +245,6 @@ public:
 private:
     std::size_t count_;
     Records& expected_;
-    std::uint8_t phase_seen_ = 0;
 };
 
 std::string summary(Population& host) {
@@ -290,7 +252,6 @@ std::string summary(Population& host) {
     std::string bytes;
     append(bytes, static_cast<std::uint64_t>(host.closed_trade_count()));
     append(bytes, consumer.closed_rows_digest(host.ledger()));
-    append(bytes, host.expected_phases);
     append(bytes, host.adapter_hash());
     append(bytes, host.broker_state_hash());
     return bytes;
@@ -338,18 +299,16 @@ void run(std::size_t count, const std::string& artifact_prefix, bool write_refer
     for (std::size_t i = 0; i < count; ++i) {
         const auto live = host.observed_record(i);
         auto before_eviction = expected.read();
-        // On the unchanged tree the phase read API does not exist. Preserve
-        // its actual callback byte rather than manufacturing one.
         if (write_reference) reference->write(before_eviction);
-        else require(live == before_eviction, "historical row/phase differs after eviction");
+        else require(live == before_eviction, "historical row differs after eviction");
         if (unchanged)
-            require(live == unchanged->read(), "row/phase differs from unchanged-tree run");
+            require(live == unchanged->read(), "row differs from unchanged-tree run");
     }
     require(expected.eof(), "extra append-time rows");
     const auto state = summary(host);
     if (write_reference) reference->write(state);
     if (unchanged) {
-        require(state == unchanged->read(), "digest, phase or hash leaf differs from unchanged tree");
+        require(state == unchanged->read(), "digest or hash leaf differs from unchanged tree");
     }
     require(NativeExecutionConsumer::bound(host).closed_rows_digest(host.ledger())
                 == host.expected_rows.h, "closed-row digest differs from original vector fold");
@@ -357,7 +316,6 @@ void run(std::size_t count, const std::string& artifact_prefix, bool write_refer
         host.sample();
         require(host.peak_rows <= 64, "resident Trade rows grew with the real population");
         require(host.peak_checkpoints <= 64, "resident digest checkpoints grew with trades");
-        host.check_phases();
     }
     // Final report streaming must reread the entire externally stored block.
     ReportC report{};

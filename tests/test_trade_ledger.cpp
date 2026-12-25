@@ -303,11 +303,7 @@ struct ReaderProbe : Host {
     using BacktestEngine::closed_trade_max_drawdown_percent;
     using BacktestEngine::closed_trade_direction;
     using BacktestEngine::fill_trades_section;
-    void seed(const Trade& value) {
-        trades_.push_back(value);
-        if (value.pnl > 0) ++win_trades_count_;
-        else if (value.pnl < 0) ++loss_trades_count_;
-    }
+    void seed(const Trade& value) { trades_.push_back(value); }
     const TradeLedger& ledger() const { return trades_; }
 };
 

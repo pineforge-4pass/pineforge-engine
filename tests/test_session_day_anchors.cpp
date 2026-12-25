@@ -356,6 +356,56 @@ static void test_session_length_edge_cases() {
                 utc_ms(2025, 6, 10, 13, 30));
 }
 
+// timeframe.hpp: "Every chart-level consumer of "the symbol's daily bar" — ta.vwap's default
+// anchor, timeframe.change("1D"), time("D")/time_close("D") — has to key on this clock". Beside a
+// clock change the day begins with its opening, too: not an hour later in autumn, nor an hour
+// earlier in spring. The day of the daily order limits and session.isfirstbar begin with it.
+static void day_begins_with_its_opening_beside_a_clock_change() {
+    std::printf("day_begins_with_its_opening_beside_a_clock_change\n");
+    struct Row {
+        std::string zone, hours;
+        int64_t date;      // the local date of the first opening
+        int64_t opens[3];  // three openings, the second one within hours of the change
+    };
+    const std::string all_days = ":1234567";
+    const Row rows[]{
+        // The clocks go back on 2 November at 06:00Z and forward on 9 March at 07:00Z.
+        {NY, "24x7", utc_ms(2025, 11, 1), {utc_ms(2025, 11, 1, 4), utc_ms(2025, 11, 2, 4), utc_ms(2025, 11, 3, 5)}},
+        {NY, "0030-2330" + all_days, utc_ms(2025, 11, 1),
+         {utc_ms(2025, 11, 1, 4, 30), utc_ms(2025, 11, 2, 4, 30), utc_ms(2025, 11, 3, 5, 30)}},
+        // 01:30 comes twice. The day opens the first time.
+        {NY, "0130-0030" + all_days, utc_ms(2025, 11, 1),
+         {utc_ms(2025, 11, 1, 5, 30), utc_ms(2025, 11, 2, 5, 30), utc_ms(2025, 11, 3, 6, 30)}},
+        {NY, "2200-2100" + all_days, utc_ms(2025, 10, 31),
+         {utc_ms(2025, 11, 1, 2), utc_ms(2025, 11, 2, 2), utc_ms(2025, 11, 3, 3)}},
+        {NY, "0030-2330" + all_days, utc_ms(2025, 3, 8),
+         {utc_ms(2025, 3, 8, 5, 30), utc_ms(2025, 3, 9, 5, 30), utc_ms(2025, 3, 10, 4, 30)}},
+        // Back on 26 October at 01:00Z.
+        {"Europe/Berlin", "0200-0100" + all_days, utc_ms(2025, 10, 25),
+         {utc_ms(2025, 10, 25), utc_ms(2025, 10, 26), utc_ms(2025, 10, 27, 1)}},
+    };
+    constexpr int64_t quarter = 900'000;
+    for (const auto& row : rows) {
+        const auto failed = tests_failed;
+        for (int64_t ms = row.opens[0]; ms < row.opens[2]; ms += quarter) {
+            const bool second = ms >= row.opens[1];
+            const auto date = row.date / kMsPerDay + second;
+            CHECK_EQ_MS(session_period_open_ms(ms, row.zone, row.hours, CalendarPeriod::DAY), row.opens[second]);
+            CHECK_EQ_MS(session_day_index(ms, row.zone, row.hours), date);
+            CHECK_EQ_MS(internal::session_trading_day_index(ms, row.zone, row.hours), date);
+            // An answer that is kept ends with its day.
+            int64_t until = 0;
+            CHECK_EQ_MS(internal::session_trading_day_index(ms, row.zone, row.hours, until), date);
+            CHECK(until > ms && until <= row.opens[second + 1]);
+        }
+        ta::VWAP average;
+        average.compute(10, 1, row.opens[1] - quarter, row.zone, row.hours);
+        CHECK(average.compute(20, 1, row.opens[1], row.zone, row.hours) == 20);
+        CHECK(average.compute(40, 1, row.opens[1] + 5 * quarter, row.zone, row.hours) == 30);
+        if (tests_failed != failed) std::printf("  in the hours %s of %s\n", row.hours.c_str(), row.zone.c_str());
+    }
+}
+
 static void first_window_open() {
     const auto date = utc_ms(2025, 6, 10);
     const auto check = [&](const std::string& session, const std::string& zone,
@@ -373,8 +423,27 @@ static void first_window_open() {
     check("24x7", UTC, date, utc_ms(2025, 6, 10, 23));
 }
 
+// A daily bar that is stamped where hours in one stretch close and open again on the same date is the
+// bar of the session that opens next (docs/pages/mtf.md), also on a Sunday, on which none closes. Other
+// hours don't open again there: the bar is that of the session which closes.
+static void daily_bar_stamped_at_a_close() {
+    const auto sunday = utc_ms(2025, 6, 8, 21), monday = utc_ms(2025, 6, 9, 21), tuesday = utc_ms(2025, 6, 10, 21);
+    for (const char* days : {"", ":23456"}) {
+        const auto session = std::string("1800-1700") + days;
+        CHECK_EQ_MS(pine_time_close(sunday, "D", "", "", "D", NY, session), monday);
+        // expectation corrected: monday -> tuesday, because the hours open again at 18:00 on that date. This
+        // is the value of 1.16.0.
+        CHECK_EQ_MS(pine_time_close(monday, "D", "", "", "D", NY, session), tuesday);
+    }
+    const auto close = utc_ms(2025, 6, 9, 20), day_part = utc_ms(2025, 6, 9, 5, 45);
+    CHECK_EQ_MS(pine_time_close(close, "D", "", "", "D", NY, "0930-1600"), close);
+    // A night that stands apart from the day opens at 15:00.
+    CHECK_EQ_MS(pine_time_close(day_part, "D", "", "", "D", "Asia/Taipei", "1500-0500,0845-1345"), day_part);
+}
+
 int main() {
     first_window_open();
+    daily_bar_stamped_at_a_close();
     std::printf("=== Session-day anchor tests ===\n\n");
     test_forex_daily_open_is_17et();
     test_forex_dst_step();
@@ -388,6 +457,7 @@ int main() {
     test_utc_identity_with_tz_less_forms();
     test_vwap_utc_identity_and_forex_reset();
     test_session_length_edge_cases();
+    day_begins_with_its_opening_beside_a_clock_change();
     std::printf("\n=== Results: %d passed, %d failed ===\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
 }

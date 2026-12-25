@@ -4,6 +4,7 @@
 #include <pineforge/detail/scratch_errors.hpp>
 
 #include "a5u_test_store.hpp"
+#include "plain_store_row.hpp"
 
 #include <array>
 #include <cstddef>
@@ -47,7 +48,7 @@ Shape small_shape() {
   shape.resident_pages = 4;
   shape.chunk_bytes = 16;
   shape.max_live_objects = 8;
-  return shape;
+  return plain_row::in_row(shape);
 }
 
 struct Fixture {
@@ -381,7 +382,8 @@ void check_reuse() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  if (!plain_row::read(argc, argv)) return 2;
   try {
     check_cap_and_next_id();
     check_default_and_exact_policy();

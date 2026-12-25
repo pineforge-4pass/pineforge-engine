@@ -80,10 +80,7 @@ struct Walk final : Host {
     std::vector<Point> hooks, decisions;
     std::vector<double> prices;
     double runup = -1;
-    std::uint64_t stop_ordinal = 0;
-    Trigger trigger;
-
-    explicit Walk(Trigger mode) : trigger(mode) {}
+    std::uint64_t last_ordinal = 0;
 
     void on_native_bar(const Bar&, const NativeDecisionContext& ctx) override {
         if (ctx.coordinate.interval_index == 0) put(*this, {no::Transact{1}, "stop", "", no::Stop{32}});
@@ -93,26 +90,26 @@ struct Walk final : Host {
         hooks.push_back(here(*this));
         prices.push_back(event.resolved_price);
         CHECK(ctx.coordinate.path_phase == hooks.back().phase);
+        last_ordinal = event.ordinal;
         if (event.request().label != "stop") return;
-        stop_ordinal = event.ordinal;
         const auto lots = native_open_lots(32);
         REQUIRE(lots.size() == 1);
         runup = lots.front().favorable_excursion;
-        const auto reply = put(*this, tx(1, "reply"));
-        if (trigger == Trigger::BarClose) apply(*this, reply);
+        apply(*this, put(*this, tx(1, "reply")));
     }
     void on_native_recalculate(const Bar& bar, const NativeDecisionContext& ctx,
                                Reason reason, const no::ExecutionAppliedEvent* cause) override {
         if (reason == Reason::BarClose) on_native_bar(bar, ctx);
         if (reason != Reason::OrderFill) return;
         REQUIRE(cause);
-        expect("stop receipt", cause->ordinal, stop_ordinal);
+        // native_host.hpp: "OrderFill comes right after each fill's on_native_applied".
+        expect("its own fill", cause->ordinal, last_ordinal);
         decisions.push_back(here(*this));
     }
 };
 
 void crossing(Trigger trigger, unsigned budget) {
-    Walk book(trigger);
+    Walk book;
     auto setup = spec("halt");
     setup.price_tick = 1;
     setup.calculation = trigger;
@@ -123,24 +120,30 @@ void crossing(Trigger trigger, unsigned budget) {
     REQUIRE(book.native_state().kind == NativeLifecycleKind::Completed);
     require_count("stop and reply", book.hooks.size(), 2);
     expect("stop fill", book.prices[0], 32.0);
-    compare(book.hooks[0], {1, Phase::High, 34});
-    expect("run-up after look", book.runup, 2.0);
-    expect("market reply", book.prices[1], 34.0);
+    // native_host.hpp: "Each fill is offered once, before the next order is taken."
+    // expectation corrected: the hook and its reply 34 -> 32, the run-up
+    // 34 - 32 = 2 -> 0, because the high at 34 and its look are still ahead.
+    compare(book.hooks[0], {1, Phase::High, 32});
+    expect("run-up before look", book.runup, 0.0);
+    expect("reply at once", book.prices[1], 32.0);
+    // expectation corrected: 1 -> 2 calculations, given or skipped, because the
+    // reply trades at once and a calculation follows each fill.
     if (trigger == Trigger::BarClose || !budget) {
         expect("fill calculations", book.decisions.size(), std::size_t{0});
-        if (!budget) expect("skipped calculation", book.native_recalculations_skipped(), std::uint64_t{1});
+        if (!budget) expect("skipped calculations", book.native_recalculations_skipped(), std::uint64_t{2});
         return;
     }
-    require_count("fill calculation", book.decisions.size(), 1);
-    compare(book.hooks[0], book.decisions.front());
+    require_count("fill calculations", book.decisions.size(), 2);
+    for (const auto& decision : book.decisions) compare(book.hooks[0], decision);
     SourceWalk script;
     script.run(path, 2, "1", "1");
     REQUIRE(script.last_error().empty());
     require_count("source fills", script.prices.size(), 2);
     require_count("source fill calculation", script.decisions.size(), 1);
-    compare(book.hooks[0], script.decisions.front());
+    // A script calculates at the next halt, and its market order trades there.
+    compare(script.decisions.front(), {1, Phase::High, 34});
     expect("same stop", book.prices[0], script.prices[0]);
-    expect("same reply", book.prices[1], script.prices[1]);
+    expect("source reply", script.prices[1], 34.0);
 }
 
 struct Round final : Host {
@@ -159,7 +162,9 @@ struct Round final : Host {
         units.push_back(physical_position().signed_units);
         sequence.push_back(fill.request().label);
         REQUIRE(!looks.empty());
-        expect("units at last look", looks.back(), 3.0);
+        // native_host.hpp: "The account's look comes after the last."
+        // expectation corrected: 3 -> 0 units, because that look is still ahead.
+        expect("units at last look", looks.back(), 0.0);
     }
     void on_native_print_end(const NativeDecisionContext&) override {
         sequence.push_back("end");
@@ -168,7 +173,8 @@ struct Round final : Host {
         require_count("applied events", hooks.size(), 2);
         compare(hooks[0], at);
         compare(hooks[1], at);
-        expect("first book", units[0], 3.0);
+        // expectation corrected: 3 -> 1 units, because B hasn't traded yet.
+        expect("first book", units[0], 1.0);
         expect("second book", units[1], 3.0);
         CHECK((sequence == std::vector<std::string>{"A", "B", "end"}));
     }
@@ -183,7 +189,8 @@ void closing_round(bool last) {
     Round book;
     book.calculation = [&](Host& host) {
         if (host.calculations == 1) two_buys(host);
-        else expect("delivered before next bar", book.hooks.size(), std::size_t{2});
+        // The second and the third follow the two fills, the fourth is the next bar's.
+        if (host.calculations == 4) expect("delivered before next bar", book.hooks.size(), std::size_t{2});
     };
     auto setup = spec("closing-round");
     setup.calculation = Trigger::BarCloseAndFills;
@@ -191,7 +198,9 @@ void closing_round(bool last) {
     book.run(path, last ? 1 : 2);
     REQUIRE(book.native_state().kind == NativeLifecycleKind::Completed);
     book.check({0, Phase::Close, 31});
-    expect("closing replies", book.native_recalculation_count(), std::uint64_t{0});
+    // expectation corrected: 0 -> 2, because native_run_spec.hpp has a fill behind the
+    // closing calculation followed by one of its own, as version 1.16.0 had it.
+    expect("closing replies", book.native_recalculation_count(), std::uint64_t{2});
 }
 
 void tick_round() {
@@ -218,18 +227,17 @@ struct Rows final : Host {
 std::uint64_t row_hash(bool read) {
     Rows book;
     book.beginning = [](Host& host) { put(host, tx(2)); };
-    book.calculation = [](Host& host) {
-        put(host, reduce(1, "one"));
-        put(host, reduce(1, "two"));
-    };
+    book.calculation = [](Host& host) { put(host, reduce(1, "one")); };
     std::size_t closes = 0;
-    book.notification = [&](Host&, const no::ExecutionAppliedEvent& event) {
+    book.notification = [&](Host& host, const no::ExecutionAppliedEvent& event) {
         if (!event.closed_trade_count) return;
         const auto& consumer = NativeExecutionConsumer::bound(book);
-        expect("booked before hook", book.rows().size(), std::size_t{2});
         expect("final before hook", consumer.closed_rows_final(), closes);
         expect("own row", event.first_trade_index, closes);
         if (closes++ == 0) {
+            // The second close trades at once, so its row is booked before its hook.
+            apply(host, put(host, reduce(1, "two")));
+            expect("booked before hook", book.rows().size(), std::size_t{2});
             if (read) (void)book.broker_state_hash();
         } else {
             book.amend(event.first_trade_index);

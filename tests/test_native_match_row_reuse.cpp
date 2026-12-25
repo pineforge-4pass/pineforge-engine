@@ -1,33 +1,17 @@
-// R5 lane PERF-K3: the matcher's row reuse against the full rescan it
-// replaces, bit for bit, over randomized books.
+// Randomized books: the list of working orders against the events of the same
+// run, and the request core's look-up by handle against a walk of its rows.
 //
-// After an Evaluate winner's allowance refresh at an unmoved cursor,
-// match_path no longer rescans every live request: it rescans the winner
-// alone and takes the next winner from the rows the last scan already built,
-// ordered in a heap by (t, incarnation, kind). That is exact because such a
-// refresh writes nothing but the winner's allowance and the core's epoch,
-// and no other request's row reads either (the argument is written at the
-// reuse in src/native_execution_consumer.cpp). This row is the evidence that
-// no interleaving breaks it: every configuration below runs twice on fresh
-// hosts, once with the reuse (the default) and once with the consumer's
-// switch turned off, which restores the full rescan after every winner and
-// the core's handle lookup for the winner, and every value the two runs
-// produce must be equal -- the continuation hash at every bar and at every
-// applied fill (which folds the whole command history, driver log and
-// account log), the broker hash, every trade, the event census and the
-// host's own counters.
+// The books (native_match_book_fixture.hpp) hold 1 to 100 live requests of
+// every intent and trigger kind, OCA groups under both effects, brackets armed
+// by fills, cohort closes, replaces and cancels every bar, requests born in the
+// fill callback, and a tape that gaps through resting levels so fills land at
+// t=0 -- under every intrabar path, calculate-on-fills, and the quantizing
+// price grid. At every bar the host reads its working orders and replays the
+// events since the last one: the same orders must stand in the same places.
 //
-// The books are randomized (native_match_book_fixture.hpp): 1 to 100 live
-// requests of every intent and trigger kind, OCA groups under both effects,
-// brackets armed by fills, cohort closes, replaces and cancels every bar,
-// requests born in the fill callback, and a tape that gaps through resting
-// levels so fills land at t=0 among that point's refreshes -- under every
-// intrabar path, calculate-on-fills, and the quantizing price grid. The
-// working book must also stay in incarnation order at every bar: the
-// request core's handle lookup bisects on that order, and
-// the_core_finds_exactly_the_handles_it_holds, run first, holds that lookup
-// equal to a walk of the book.
-#include "../src/native_execution_consumer.hpp"
+// The request core's look-up bisects on that order, and
+// the_core_finds_exactly_the_handles_it_holds, run first, holds it equal to a
+// walk of the book.
 #include "native_match_book_fixture.hpp"
 
 #include <cstdint>
@@ -47,18 +31,6 @@ int checks = 0;
     }                                                                          \
 } while (0)
 
-class SwitchedHost final : public BookHost {
-public:
-    SwitchedHost(const BookConfig& config, bool reuse) : BookHost(config) {
-        as_native_consumer(execution_consumer()).set_match_row_reuse(reuse);
-    }
-};
-
-Outcome run(const BookConfig& config, bool reuse) {
-    SwitchedHost host(config, reuse);
-    return run_book(host, config);
-}
-
 void describe(const BookConfig& config) {
     std::fprintf(stderr, "  seed=%llu live=%d bars=%d path=%s calc_on_fills=%d quantize=%d\n",
                  static_cast<unsigned long long>(config.seed), config.live, config.bars,
@@ -72,56 +44,28 @@ struct Totals {
     long applied = 0;
     long replaced = 0;
     long accepted = 0;
-    std::size_t trace = 0;
 };
 
-void compare(const BookConfig& config, Totals& totals) {
-    const Outcome reused = run(config, true);
-    const Outcome rescanned = run(config, false);
+void play(const BookConfig& config, Totals& totals) {
+    BookHost host(config);
+    const Outcome outcome = run_book(host, config);
     const int before = failures;
-    CHECK(reused.completed);
-    CHECK(rescanned.completed);
-    CHECK(reused.error == rescanned.error);
-    CHECK(reused.trace.size() == rescanned.trace.size());
-    const std::size_t common = reused.trace.size() < rescanned.trace.size()
-        ? reused.trace.size() : rescanned.trace.size();
-    for (std::size_t index = 0; index < common; ++index) {
-        if (reused.trace[index] != rescanned.trace[index]) {
-            std::fprintf(stderr, "  first continuation divergence at observation %zu of %zu\n",
-                         index, common);
-            ++failures;
-            break;
-        }
-    }
-    CHECK(reused.continuation == rescanned.continuation);
-    CHECK(reused.broker == rescanned.broker);
-    CHECK(reused.trades == rescanned.trades);
-    CHECK(reused.trades_digest == rescanned.trades_digest);
-    CHECK(reused.events == rescanned.events);
-    CHECK(reused.events_digest == rescanned.events_digest);
-    CHECK(reused.position == rescanned.position);
-    CHECK(reused.accepted == rescanned.accepted);
-    CHECK(reused.rejected == rescanned.rejected);
-    CHECK(reused.replaced == rescanned.replaced);
-    CHECK(reused.cancelled == rescanned.cancelled);
-    CHECK(reused.applied == rescanned.applied);
-    CHECK(reused.unordered == 0);
-    CHECK(rescanned.unordered == 0);
+    CHECK(outcome.completed);
+    CHECK(outcome.unordered == 0);
     if (failures != before) {
         describe(config);
-        if (!reused.error.empty()) std::fprintf(stderr, "  error: %s\n", reused.error.c_str());
+        if (!outcome.error.empty()) std::fprintf(stderr, "  error: %s\n", outcome.error.c_str());
     }
     ++totals.runs;
-    totals.trades += reused.trades;
-    totals.applied += reused.applied;
-    totals.replaced += reused.replaced;
-    totals.accepted += reused.accepted;
-    totals.trace += reused.trace.size();
+    totals.trades += outcome.trades;
+    totals.applied += outcome.applied;
+    totals.replaced += outcome.replaced;
+    totals.accepted += outcome.accepted;
 }
 
 // Every live-book size from one request to a hundred, each under every
 // intrabar path, with and without calculate-on-fills and the price grid.
-void randomized_books_match_the_full_rescan() {
+void randomized_books_agree_with_their_events() {
     Totals totals;
     const int sizes[] = {1, 2, 3, 4, 5, 6, 8, 12, 17, 25, 33, 50, 64, 100};
     std::uint64_t seed = 1;
@@ -135,15 +79,14 @@ void randomized_books_match_the_full_rescan() {
                 config.path = path;
                 config.calc_on_fills = (variant & 1) != 0;
                 config.quantize = (variant & 2) != 0;
-                compare(config, totals);
+                play(config, totals);
                 if (failures) return;
             }
         }
     }
     std::printf("randomized books: %ld configurations, %ld requests accepted, %ld replaced, "
-                "%ld fills applied, %ld trades, %zu continuation observations\n",
-                totals.runs, totals.accepted, totals.replaced, totals.applied, totals.trades,
-                totals.trace);
+                "%ld fills applied, %ld trades\n",
+                totals.runs, totals.accepted, totals.replaced, totals.applied, totals.trades);
     // The books must actually trade and churn, or the comparison is vacuous.
     CHECK(totals.trades > 1000);
     CHECK(totals.applied > 2000);
@@ -192,19 +135,15 @@ void the_core_finds_exactly_the_handles_it_holds() {
             const no::RequestHandle target_handle = size > 0 && rng.percent(70)
                 ? core.live()[static_cast<std::size_t>(rng.below(static_cast<int>(size)))].handle()
                 : issued[static_cast<std::size_t>(rng.below(static_cast<int>(issued.size())))];
-            const auto* prior = walk(target_handle);
-            const bool live = prior != nullptr;
+            const bool live = walk(target_handle) != nullptr;
             if ((grow && op < 85) || (!grow && op < 30)) {
-                const auto next = request();
-                const double before = live ? std::get<no::Transact>(prior->request().intent).signed_units : 0;
-                const double after = std::get<no::Transact>(next.intent).signed_units;
-                const auto replaced = core.replace(target_handle, next, 1000 + step,
+                const auto replaced = core.replace(target_handle, request(), 1000 + step,
                                                    incarnation, ordinal);
-                const auto expected = !live ? no::ReplaceStatus::NotWorking
-                    : before * after < 0 ? no::ReplaceStatus::ReplaceRejected : no::ReplaceStatus::Replaced;
-                CHECK(replaced.status == expected);
-                CHECK((walk(target_handle) != nullptr) == (before * after < 0));
-                CHECK(replaced.successor.has_value() == (before * after > 0));
+                // expectation corrected: ReplaceRejected -> Replaced when the sides differ, because
+                // "The successor can trade the other side" (docs/pages/native-engine.md).
+                CHECK(replaced.status == (live ? no::ReplaceStatus::Replaced : no::ReplaceStatus::NotWorking));
+                CHECK(walk(target_handle) == nullptr);
+                CHECK(replaced.successor.has_value() == live);
                 if (replaced.successor) issued.push_back(*replaced.successor);
             } else {
                 const auto cancelled = core.cancel(target_handle, ordinal);
@@ -240,7 +179,7 @@ void the_core_finds_exactly_the_handles_it_holds() {
 int main() {
     // The lookup first: every book below leans on it.
     the_core_finds_exactly_the_handles_it_holds();
-    randomized_books_match_the_full_rescan();
+    randomized_books_agree_with_their_events();
     std::printf("%d checks\n", checks);
     if (failures == 0) std::printf("test_native_match_row_reuse: ok\n");
     return failures == 0 ? 0 : 1;

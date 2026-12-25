@@ -28,27 +28,23 @@ namespace pineforge::detail {
 // EOF: out-of-extent reads go straight to the original reader, preserving its
 // short-read/EIO/errno text and copied prefix. A fill stops at logical_end;
 // no zero padding and no bytes beyond that end are read or returned.
-// BYPASS: plain_disk must be false for EVERY slab/arena backend, including
+// BYPASS: plain_disk must be false for EVERY arena backend, including
 // unjailed regular-file arenas and inherited/sealed memfds. No allocation,
 // tag probe or copied page occurs on that path. No payload pointer escapes.
 //
 // Policy fixes line bytes and line count, independent of the id population.
 // The legacy byte constructor keeps its 4 KiB geometry and 64 KiB ceiling.
-// Default capacity is zero, with no allocation. Only the adapter opts its
-// four tables in: 64/64/32/32 KiB (pair data+index together), 192 KiB of page
-// bytes per adapter. ReadThroughCache owns optional pieces up to
+// Default capacity is zero, with no allocation: the owner of a table asks for
+// one. ReadThroughCache owns optional pieces up to
 // lines * ReadThroughCache::line_bytes(line_bytes).
 // A 4 KiB stack transfer buffer is separate; wider policies lazily allocate
 // one optional line-sized transfer buffer. Either allocation may bypass.
-// One adapter owns each cache; no sharing across threads or per-id directory.
+// One table owns each cache; no sharing across threads or per-id directory.
 // This is disposable physical state, not logical/durable broker state.
 class IdTableReadCache {
 public:
     static constexpr std::size_t kPageBytes = 4096;
     static constexpr std::size_t kCacheBytes = 64 * 1024;
-    static constexpr std::size_t kSlots = kCacheBytes / kPageBytes;
-    static constexpr std::size_t kPairCacheBytes = kCacheBytes / 2;
-    static constexpr std::size_t kAdapterCacheBytes = 3 * kCacheBytes;
 
     struct Policy {
         std::size_t line_bytes = kPageBytes;

@@ -25,7 +25,7 @@ struct Row {
 
 bool check(const Row& row, const char* mask) {
     const std::string session = std::string(row.windows) + mask;
-    const auto calendar = nc::parse_session(session, "UTC");
+    const auto calendar = nc::parse_session(session, "UTC", nc::as_written);
     const auto target = nc::parse_timeframe("240");
     const auto input_tf = nc::parse_timeframe("1");
     const auto at = kMonday + row.minute * kMinute;
@@ -41,7 +41,7 @@ bool check(const Row& row, const char* mask) {
     const pineforge::Bar bar{1, 1, 1, 1, 1, at};
     auto next = bar;
     next.timestamp += kDay;
-    pineforge::TimeframeAggregator agg("240", "1", "UTC", session);
+    pineforge::TimeframeAggregator agg("240", "1", "UTC", session, nc::as_written);
     agg.feed(bar);
     const auto aggregate = agg.feed(next);
 
@@ -79,7 +79,7 @@ struct Cell {
 
 bool marked_hours(const char* session, int year, int first, int close,
                   std::initializer_list<Cell> cells, int minutes = 60) {
-    const auto calendar = nc::parse_session(session, "UTC");
+    const auto calendar = nc::parse_session(session, "UTC", nc::as_written);
     const auto frame = nc::parse_timeframe(std::to_string(minutes));
     if (!calendar || !frame) {
         std::fprintf(stderr, "NOT COMPARED %s: expected session and timeframe, got %d and %d\n",

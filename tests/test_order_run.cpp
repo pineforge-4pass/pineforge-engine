@@ -74,12 +74,12 @@ struct Bar : Host {
 
     Bar(Side initial, When when, Money* money = nullptr, double through = 0,
         double slippage = 0)
+        : Bar(initial, when, Market{1, 1, slippage, through}, money) {}
+
+    Bar(Side initial, When when, const Market& market, Money* money = nullptr)
         : side(initial), opposite(initial == Side::Buy ? Side::Sell : Side::Buy),
           direction(initial == Side::Buy ? 1 : -1),
-          machine({1, 1, slippage, through},
-                  [](const std::string&, std::size_t, std::size_t) -> std::size_t {
-                      return 0;
-                  }, money),
+          machine(market, money),
           run(machine, when, *this) {}
 
     double price(double p) const { return 100 + direction * p; }
@@ -289,7 +289,7 @@ void end_one_claim(Side side) {
     b.machine.order(call("next"), side, 4);
     auto named = call("exit");
     auto other = call("other");
-    named.group = other.group = {Group::Cancel, "pair"};
+    named.group = other.group = {Group::Reduce, "pair"};
     b.machine.exit(named, {"lot"}, QuantityIntent::all(), {{Price::Stop, b.price(-4)}});
     b.cover("", {Price::Limit, b.price(5)});
     b.machine.order(other, b.opposite, 2, {Price::Limit, b.price(3)});
@@ -319,13 +319,13 @@ void no_older_exit(Side side) {
 
 // Prices made up; the rule is recorded. A sleeping exit called without
 // a price neither undoes the pending cut nor withdraws another order
-// in its cancel group.
+// in its group.
 void end_sleeping_exit(Side side) {
     Bar b(side, {});
     b.hold("lot", 9);
     auto stop = call("stop");
     auto other = call("other");
-    stop.group = other.group = {Group::Cancel, "pair"};
+    stop.group = other.group = {Group::Reduce, "pair"};
     b.machine.exit(stop, {"lot"}, QuantityIntent::all(), {{Price::Stop, b.price(-3)}});
     b.machine.order(other, b.opposite, 2, {Price::Limit, b.price(4)});
     b.machine.order(call("cut"), b.opposite, 3);
@@ -460,6 +460,38 @@ void trail_past_limit(Side side) {
     b.move(9);
     b.close(3);
     b.expect(__LINE__, {{"limit", 7, -1}, {"trail", 8, -2}, closing(3, 0, 0)});
+}
+
+// A trail with its start at 3 is sent at a close of 4. "At its call a trail starts if the price here
+// is at its start or beyond, and the tick here is its first best price": 4, so its stop is at 2. In a
+// run where that price doesn't count, the next one starts it: 3, so its stop is at 1.
+void trail_at_its_call(Side side, bool counts) {
+    Market market{1, 1};
+    market.trail_counts_call = counts;
+    Bar b(side, {}, market);
+    b.hold("lot", 1);
+    b.script = {[&] { b.cover("lot", {Price::Trail, b.price(3), false, 2}); }};
+    b.open(0);
+    b.close(4);
+    b.open(3);
+    b.move(2);
+    b.close(2);
+    if (counts) {
+        b.expect(__LINE__, {closing(4, 1, 1), {"exit", 2, -1}, closing(2, 0, 0)});
+    } else {
+        b.expect(__LINE__, {closing(4, 1, 1), closing(2, 1, 1)});
+        require(b.machine.lots().at(0).exits.at(0).trail.best == b.price(3),
+                "the trail counted the price of its call");
+    }
+
+    // Sent where the way turns it sees 4 in both runs, because the way goes on from there.
+    Bar turn(side, {false, true}, market);
+    turn.hold("lot", 1);
+    turn.script = {{}, [&] { turn.cover("lot", {Price::Trail, turn.price(3), false, 2}); }};
+    turn.open(0);
+    turn.move(4);
+    turn.close(0);
+    turn.expect(__LINE__, {calc(0, 1, 1), calc(4, 1, 1), {"exit", 2, -1}, closing(0, 0, 0)});
 }
 
 // Recorded on TradingView. The entry brings a calculation at the
@@ -769,8 +801,6 @@ struct Funds : Money {
         return {size ? size : waiting, std::numeric_limits<double>::infinity(), size != 0};
     }
 
-    Allowed asked(const Asked& call) override { return {call.units}; }
-
     Due booked(const Booked& lot, Steps waiting) override {
         Due due{waiting};
         const auto count = lot.opened ? 1 : lot.taken.size();
@@ -880,7 +910,8 @@ void account_close_after_cancel(Side side, Steps shortfall) {
             require(orders.size() == 1 && orders.front().margin && !orders.front().close
                     && orders.front().steps == shortfall, "expected a waiting margin call");
         b.machine.start();
-        b.machine.account_close(call("forced"));
+        b.machine.withdraw_call(); // as a look does before its close
+        b.machine.account_close(*b.machine.balance_close(call("forced")));
         return true;
     };
     b.script = {[&] {
@@ -1043,24 +1074,22 @@ void smaller_close(Side side) {
         b.open(0);
         b.move(-2);
         b.move(7);
+        // "At a distinct last smaller close, fill reached orders and let the trails and
+        // account look." (docs/order-machine.md) Only the chart's close calculates then.
+        if (more) b.move(3);
+        else b.run.pause_before_jump(b.price(3));
+        require(b.passes == std::vector<double>{0, -2, 7, 3}, "pass at the smaller close");
+        require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7), b.price(3)},
+                "look at the smaller close");
         if (more) {
-            b.move(3);
-            require(b.passes == std::vector<double>{0, -2, 7, 3}, "pass at the smaller close");
-            require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7), b.price(3)},
-                    "look at the smaller close");
             b.open(5);
             b.expect(__LINE__, {{"lot", 4, 1}, calc(3, 1, 1)});
         } else {
-            // "What trades after the closing calculation brings none."
-            b.run.through(b.price(3));
             b.expect(__LINE__, {{"lot", 4, 1}});
-            require(b.passes == std::vector<double>{0, -2, 7}, "the return leg only fills");
-            require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7)},
-                    "no account look before the chart jump");
             b.run.jump_to_close(b.price(5));
             b.expect(__LINE__, {{"lot", 4, 1}, closing(5, 1, 1)});
             require(funds.looks == std::vector<double>{b.price(0), b.price(-2), b.price(7),
-                                                       b.price(5), b.price(5)},
+                                                       b.price(3), b.price(5), b.price(5)},
                     "the chart price supplies both closing looks");
         }
     }
@@ -1072,7 +1101,7 @@ void smaller_close(Side side) {
     jump.open(5);
     jump.move(1);
     jump.move(6);
-    jump.run.through(jump.price(2));
+    jump.run.pause_before_jump(jump.price(2));
     jump.run.jump_to_close(jump.price(-2));
     jump.expect(__LINE__, {{"limit", -2, 1}, closing(-2, 1, 1)});
 
@@ -1132,7 +1161,7 @@ void resume(Side side, bool calculate) {
     first.open(3);
     const auto kept = first.run.kept();
     require(kept.traded == !calculate && kept.called == calculate, "opening state");
-    second.machine.restore(first.machine.snapshot());
+    second.machine.restore(first.machine.state());
     second.run.restore(kept);
     const auto saved = second.run.kept();
     require(saved.traded == kept.traded && saved.called == kept.called, "restored state");
@@ -1185,14 +1214,20 @@ void only_touched(Side side) {
 // "A touch that isn't enough leaves no trace."
 // "at its own price, if the price stands exactly n ticks beyond it;"
 void limit_depth(Side side) {
-    Bar reply(side, {false, true}, nullptr, 2);
-    reply.script = {{}, [&] {
-        reply.machine.order(call("reply"), side, 1, {Price::Limit, reply.price(0)});
-    }};
-    reply.open(1);
-    reply.move(-2);
-    reply.close(1);
-    reply.expect(__LINE__, {calc(1, 0, 0), calc(-2, 0, 0), {"reply", 0, 1}, closing(1, 1, 1)});
+    // The way goes on from that very price. The run says whether the limit pays its own there.
+    for (const bool own : {true, false}) {
+        Market market{1, 1, 0, 2};
+        market.limit_level_at_start = own;
+        Bar reply(side, {false, true}, market);
+        reply.script = {{}, [&] {
+            reply.machine.order(call("reply"), side, 1, {Price::Limit, reply.price(0)});
+        }};
+        reply.open(1);
+        reply.move(-2);
+        reply.close(1);
+        reply.expect(__LINE__, {calc(1, 0, 0), calc(-2, 0, 0), {"reply", own ? 0.0 : -2.0, 1},
+                                closing(1, 1, 1)});
+    }
 
     Bar gap(side, {}, nullptr, 2);
     gap.machine.start();
@@ -1206,7 +1241,7 @@ void limit_depth(Side side) {
     direct.open(-1);
     direct.machine.start();
     direct.machine.order(call("direct", From::ThisPoint), side, 1, {Price::Limit, direct.price(0)});
-    require(direct.machine.this_point().empty(), "a shallow direct touch filled");
+    require(direct.machine.reply().empty(), "a shallow direct touch filled");
     const auto fills = direct.machine.point(direct.price(-2));
     require(fills.size() == 1 && fills.front().price == direct.price(0), "lost the direct limit");
 }
@@ -1621,6 +1656,7 @@ int main() {
             reduced_limits(side);
             add_second_stop(side);
             trail_past_limit(side);
+            for (bool counts : {false, true}) trail_at_its_call(side, counts);
             second_extreme(side);
             slipped_margin_call(side);
             limit_after_margin_call(side);

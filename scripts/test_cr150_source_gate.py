@@ -2258,14 +2258,13 @@ class RealTree(unittest.TestCase):
         # expectation corrected: 1910 -> 1901, because of the texts of numbers and times, the
         # calendar, the days of a stream, the linefills and ta.correlation: U3007 to U3013 come,
         # and sixteen entries go.
-        # expectation corrected: 1901 -> 1999, because of the short lists of an order, the
-        # indicators with a length that can change, the texts of a ticker, the pairs of
-        # currencies and the rows and days that a run still needs: U3014 to U3135 come, and
-        # twenty-four entries go.
-        # expectation corrected: 1999 -> 2001, because of the openings of traded days off that a
-        # daily chart made from shorter rows keeps, and of its time zone and hours: U3136 to
-        # U3137 come.
-        expected_open = 2001
+        # expectation corrected: 1901 -> 2022, because 501 groups have no place left in the
+        # sources and 622 come, U3014 to U3635.
+        # expectation corrected: 2022 -> 2036, because 0 groups have no place left in the
+        # sources and 14 come, U3636 to U3649.
+        # expectation corrected: 2036 -> 2154, because 0 groups have no place left in the
+        # sources and 118 come, U3650 to U3767.
+        expected_open = 2154
         self.assertEqual(c['OPEN'], expected_open)
         # Every matched entry is exactly one of PASS(bounded) / OPEN.
         self.assertEqual(c['PASS(bounded)'] + c['OPEN'], c['entries_matched'])
@@ -2334,16 +2333,17 @@ class RealTree(unittest.TestCase):
             # The note of U1545 names nothing in its last sentence and cites
             # the function its entry declares, from the declaration (a site of
             # the entry) to the closing brace. That range holds.
-            cited = 'include/pineforge/detail/scratch_errors.hpp:118-126'
-            self.assertNotIn('note cites include/pineforge/detail/scratch_errors.hpp:118-',
-                             control.stdout)
+            source = 'include/pineforge/detail/scratch_errors.hpp'
             manifest_path = tree / MANIFEST_REL
             lines = manifest_path.read_text().splitlines()
             index = next(i for i, l in enumerate(lines) if l.startswith('  - {id: "U1545",'))
+            first, last = re.search(re.escape(source) + r':(\d+)-(\d+)', lines[index]).groups()
+            cited, short = f'{source}:{first}-{last}', f'{source}:{first}-{int(last) - 1}'
+            self.assertNotIn(f'note cites {source}:{first}-', control.stdout)
             self.assertEqual(lines[index].count(cited), 1)
             # One line short of the brace is the function's return statement:
-            # not a site, and not where what line 118 begins ends.
-            lines[index] = lines[index].replace(cited, cited[:-1] + '5')
+            # not a site, and not where what the first line begins ends.
+            lines[index] = lines[index].replace(cited, short)
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -2352,11 +2352,10 @@ class RealTree(unittest.TestCase):
             self.assertEqual(after['cited_unchecked'], c['cited_unchecked'] + 1)
             self.assertEqual(after.get('cited_fails'), 0, proc.stdout)
             self.assertRegex(proc.stdout,
-                             r'UNCHECKED entry U1545: note cites '
-                             r'include/pineforge/detail/scratch_errors\.hpp:118-125: '
-                             r'include/pineforge/detail/scratch_errors\.hpp:118-125 begins '
+                             rf'UNCHECKED entry U1545: note cites {re.escape(short)}: '
+                             rf'{re.escape(short)} begins '
                              r'".*scratch_object_limit_message.*" and ends "return message;": '
-                             r'.*line 125 does not: not a site of the entry')
+                             rf'.*line {int(last) - 1} does not: not a site of the entry')
             self.assertIn(f'FINDING {MANIFEST_REL}:0: UNCHECKED note citations '
                           f'{after["cited_unchecked"]} exceed the manifest ceiling '
                           f'{c["cited_unchecked_ceiling"]}: ', proc.stdout)
@@ -2377,9 +2376,9 @@ class RealTree(unittest.TestCase):
             # A sentence of prose citing line 1 of that header, which holds no
             # site of the entry: one more UNCHECKED citation for each copy.
             # One more than the ceiling leaves room for is refused.
-            old = 'one-object optional bound. OPEN.'
-            self.assertEqual(lines[index].count(old), 1)
-            lines[index] = lines[index].replace(old, old + ' See :1.' * (room + 1))
+            end = ' OPEN.", line: '
+            self.assertEqual(lines[index].count(end), 1)
+            lines[index] = lines[index].replace(end, ' OPEN.' + ' See :1.' * (room + 1) + '", line: ')
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -2402,10 +2401,11 @@ class RealTree(unittest.TestCase):
             lines = manifest_path.read_text().splitlines()
             index = next(i for i, l in enumerate(lines) if l.startswith('  - {id: "U0439",'))
             # The note names FirstCallBound and cites the line of its one
-            # emplace. Line 1 of that header holds neither.
-            self.assertEqual(lines[index].count('directly at :105 '), 1)
-            lines[index] = lines[index].replace('directly at :105 ',
-                                                'directly at :1 ')
+            # emplace, wherever that stands now. Line 1 of that header holds neither.
+            cited = re.search(r' at (:\d+)\b', lines[index])
+            self.assertIsNotNone(cited, lines[index])
+            self.assertIn('FirstCallBound', lines[index][:cited.start()])
+            lines[index] = lines[index][:cited.start(1)] + ':1' + lines[index][cited.end(1):]
             manifest_path.write_text('\n'.join(lines) + '\n')
             proc = run_gate(tree)
             self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -2415,7 +2415,7 @@ class RealTree(unittest.TestCase):
                              r'include/pineforge/source/pine_ta_length\.hpp:1 holds ".*": '
                              r"not a site of the entry \('object_'\) and none of the constructs "
                              r'the note names in that sentence '
-                             r'\(FirstCallBound, emplace_fixed_ta\)')
+                             r'\([^)]*\bFirstCallBound\b[^)]*\)')
             self.assertEqual(counts(proc).get('cited_fails'), 1, proc.stdout)
             self.assertEqual(counts(proc)['cited_holds'], counts(control)['cited_holds'] - 1)
 

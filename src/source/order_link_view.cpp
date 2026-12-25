@@ -85,13 +85,13 @@ void visit_claims(const Desk& desk, Visit visit) {
     }
 }
 
-// Arming and group reductions assign new tickets in place. Sort offsets,
-// never the queue. Stable byte passes give the same unsigned ticket order
-// regardless of gaps in the ticket sequence.
-std::vector<std::size_t> ticket_order(const std::vector<Order>& orders) {
+// Arming and group reductions assign new tickets in place. Sort offsets, never the
+// queue. Stable byte passes give the same unsigned ticket order despite any gaps.
+using Turns = std::vector<std::size_t, ::pineforge::detail::Live<std::size_t>>;
+Turns ticket_order(const order_machine::OrderQueue& orders) {
     const auto earlier = [](const Order& a, const Order& b) { return a.place < b.place; };
     if (std::is_sorted(orders.begin(), orders.end(), earlier)) return {};
-    std::vector<std::size_t> turns(orders.size()), scratch(orders.size());
+    Turns turns(orders.size()), scratch(orders.size());
     std::iota(turns.begin(), turns.end(), std::size_t{0});
     for (int shift = 0; shift < std::numeric_limits<Ticket>::digits; shift += 8) {
         const auto digit = [&](std::size_t i) { return (orders[i].place >> shift) & 255; };
@@ -106,39 +106,40 @@ std::vector<std::size_t> ticket_order(const std::vector<Order>& orders) {
 
 // Without room for the permutation, select just one ticket, high byte
 // first. The requested rank always lies in one of the nonempty buckets.
-const Order& select_ticket(const std::vector<Order>& orders, std::size_t rank) {
+// `each` visits the orders that the list has.
+template<class Each>
+const Order& select_ticket(std::size_t rank, const Each& each) {
     Ticket prefix = 0;
     for (int shift = std::numeric_limits<Ticket>::digits - 8; shift >= 0; shift -= 8) {
         std::array<std::size_t, 256> sizes{};
-        for (const auto& order : orders) {
+        each([&](const Order& order) {
             const auto key = order.place >> shift;
             if ((key >> 8) == prefix) ++sizes[key & 255];
-        }
+        });
         std::size_t digit = 0;
         while (rank >= sizes[digit]) rank -= sizes[digit++];
         prefix = (prefix << 8) | digit;
     }
-    return *std::find_if(orders.begin(), orders.end(),
-                         [&](const Order& order) { return order.place == prefix; });
+    const Order* found = nullptr;
+    each([&](const Order& order) {
+        if (order.place == prefix) found = &order;
+    });
+    return *found;
 }
 
-// Publish only complete indexes. A book must remain readable when the
-// caller has disabled allocation, including on the first read.
+// Publish only complete indexes. A book must remain readable without room for one,
+// be it in memory or in the work file, including on the first read.
 template<class T, class Build>
 const T* cached(std::optional<T>& value, Build build) {
     if (value) return &*value;
     try {
         return &value.emplace(build());
-    } catch (const std::bad_alloc&) {
+    } catch (const std::exception&) {
         return nullptr;
     }
 }
 
 } // namespace
-
-PineCancellationReceipt* OrderLink::mutable_cancellation(std::uint64_t place) {
-    return run_->machine.mutable_receipt<PineCancellationReceipt>(place);
-}
 
 double PineExecutionAdapter::fixture_close_logical_units(const SourceId& id) const noexcept {
     const auto* link = pending_view_.link();
@@ -160,12 +161,6 @@ std::size_t PineExecutionAdapter::fixture_close_logical_count() const noexcept {
     return count;
 }
 
-int PineExecutionAdapter::source_entry_slot_count() const noexcept {
-    const auto* link = pending_view_.link();
-    const auto slots = link ? link->run_->machine.lots().size() : 0;
-    return static_cast<int>(std::min<std::size_t>(slots, std::numeric_limits<int>::max()));
-}
-
 OrderLink::Run::BookIndex& OrderLink::Run::current_index() const {
     const auto revision = machine.book_revision();
     if (book_index.revision != revision) {
@@ -175,9 +170,9 @@ OrderLink::Run::BookIndex& OrderLink::Run::current_index() const {
     return book_index;
 }
 
-const std::vector<OrderLink::Run::BookIndex::Claim>* OrderLink::Run::index_claims() const {
+auto OrderLink::Run::index_claims() const -> const decltype(BookIndex::claims)::value_type* {
     return cached(current_index().claims, [&] {
-        std::vector<BookIndex::Claim> claims;
+        decltype(BookIndex::claims)::value_type claims;
         visit_claims(machine, [&](std::size_t lot, std::size_t item, auto, auto units) {
             claims.push_back({lot, item, units});
             return true;
@@ -190,6 +185,21 @@ int OrderLink::standing_orders(const Run::Visitor& visit) const {
     return run_->standing_orders(visit, -1);
 }
 
+// Those of the script's calls. A request of the host has its row in the driver's list.
+std::size_t OrderLink::Run::called_orders() const {
+    const auto& orders = machine.orders();
+    if (!requests.in_turn) return orders.size(); // there never was a request
+    return static_cast<std::size_t>(std::count_if(orders.begin(), orders.end(),
+        [](const Order& order) { return !requested(order.terms); }));
+}
+
+// The same for those that the running round has taken out of the queue. Their turns are still to come.
+std::size_t OrderLink::Run::collected_orders() const {
+    std::size_t count = 0;
+    machine.each_collected([&](const Order& order) { count += !requested(order.terms); });
+    return count;
+}
+
 int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
     using order_machine::book_units;
     using order_machine::Side;
@@ -197,8 +207,11 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
     const auto& run = *this;
     const auto& state = run.machine.state();
     const auto& orders = state.orders;
+    const auto called = called_orders(), listed = called + collected_orders();
+    const char* const limit = close_to_come();
+    const auto by_call = [](const Order& order) { return !requested(order.terms); };
     if (!visit) {
-        auto count = orders.size();
+        auto count = listed + (limit != nullptr);
         visit_claims(machine, [&](auto, auto, auto live, auto) {
             count += live;
             return true;
@@ -206,7 +219,42 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         return static_cast<int>(count);
     }
     const auto* queue = cached(current_index().queue, [&] {
-        return BookIndex::Queue{machine.projected(), ticket_order(orders)};
+        auto turns = ticket_order(orders);
+        if (called != orders.size()) {
+            // The others go behind all rows that are read here.
+            if (turns.empty()) {
+                turns.resize(orders.size());
+                std::iota(turns.begin(), turns.end(), std::size_t{0});
+            }
+            std::stable_partition(turns.begin(), turns.end(),
+                                  [&](std::size_t i) { return by_call(orders[i]); });
+        }
+        return BookIndex::Queue{machine.projected(), std::move(turns)};
+    });
+    const auto queued = [&](std::size_t i) -> const Order& {
+        return orders[queue->turns.empty() ? i : queue->turns[i]];
+    };
+    // What a round has collected stands among the others where its ticket says.
+    struct Collected { std::size_t at; const Order* order; };
+    std::optional<std::vector<Collected, ::pineforge::detail::Live<Collected>>> of_round;
+    const auto* collected = !queue ? nullptr : cached(of_round, [&] {
+        std::vector<Collected, ::pineforge::detail::Live<Collected>> rows;
+        machine.each_collected([&](const Order& order) {
+            if (by_call(order)) rows.push_back({0, &order});
+        });
+        std::sort(rows.begin(), rows.end(), [](const Collected& a, const Collected& b) {
+            return a.order->place < b.order->place;
+        });
+        std::size_t ahead = 0; // so many of the queue
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            for (auto end = called; ahead < end;) {
+                const auto middle = ahead + (end - ahead) / 2;
+                if (queued(middle).place < rows[i].order->place) ahead = middle + 1;
+                else end = middle;
+            }
+            rows[i].at = ahead + i;
+        }
+        return rows;
     });
     const auto& step = run.market.step;
     const double tick = run.market.tick;
@@ -239,7 +287,7 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         const auto& origin = call.origin;
         const auto note = run.notes[call.sender.ref];
         const auto& label = labels[note.kind];
-        const std::array<std::string_view, 2> ids{note.id, item.terms.key};
+        const std::array<std::string_view, 2> ids{note.id, item.terms.key.letters()};
         Row row;
         row.created_bar = origin.bar;
         row.created_position_side = origin.position_side;
@@ -258,13 +306,13 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         row.prefix = label.prefix;
         row.id = ids[label.id];
         row.comment = note.comment;
-        row.group = item.terms.group.name;
+        row.group = item.terms.group.name.letters();
         row.group_kind = static_cast<int>(item.terms.group.kind);
         return row;
     };
     const auto request = [&](const auto& item) {
         auto row = describe(item);
-        row.from_entry = item.scope.id;
+        row.from_entry = item.scope.id.letters();
         row.wish = &item.wish;
         // A close can claim a lot too, but only an exit defines prices.
         if (row.family == PineOrderFamily::ExitLimit && !item.legs.empty())
@@ -282,11 +330,12 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         const bool account = order.margin && order_machine::is_account_call(order.terms);
         Row row = account ? Row{} : describe(order);
         row.buy = order.side == Side::Buy;
-        if (order.margin) {
+        // A limit's close that a round has collected no longer has the mark of the account's orders.
+        if (order.margin || row.family == PineOrderFamily::Risk) {
             row.family = PineOrderFamily::Margin;
             if (account) {
                 row.comment = order_machine::margin_call_comment;
-                row.id = order.terms.lot_id;
+                row.id = order.terms.lot_id.letters();
             } else {
                 // A limit's close keeps the side it was made with.
                 row.id = row.comment;
@@ -295,16 +344,17 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         row.units = book_units(order.steps, step);
         row.armed = order.armed;
         row.place = order.place;
-        row.cancellation = run.machine.receipt<PineCancellationReceipt>(order);
-        if (order.close) row.from_entry = order.close->id;
+        if (order.close) row.from_entry = order.close->id.letters();
         const auto price = order.working_price();
         Levels levels;
         levels.price[price.kind] = price.level;
         levels.give(row, price.limit);
         if (!order.close && !order.margin) {
-            // A market order meets what the turns before it leave. A priced
-            // order comes after every market call already in the book.
-            const auto before = price.kind == Price::Market ? run.machine.position_at_turn(order) : projected;
+            // A market order meets what the turns before it leave, and so does a stop that a round has
+            // collected. Any other priced order comes after every market call already in the book.
+            const bool in_turn = price.kind == Price::Market
+                || (run.machine.in_round() && run.machine.order_at(order.place) != &order);
+            const auto before = in_turn ? run.machine.position_at_turn(order) : projected;
             const auto opposite = std::max<Steps>(0, row.buy ? -before : before);
             row.opening = book_units(opposite ? std::max<Steps>(0, order.steps - opposite) : order.steps, step);
             row.partition = run.notes[run.machine.sender(order).ref].partition;
@@ -315,16 +365,33 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
     // The prefix has one host row per order. Only a bulk visit uses -1.
     const auto selected = static_cast<std::size_t>(index);
     const auto at = [&](std::size_t i) -> const Order& {
-        if (!queue) return select_ticket(orders, i);
-        return orders[queue->turns.empty() ? i : queue->turns[i]];
+        if (!collected)
+            return select_ticket(i, [&](const auto& use) {
+                const auto called_one = [&](const Order& order) {
+                    if (by_call(order)) use(order);
+                };
+                std::for_each(orders.begin(), orders.end(), called_one);
+                machine.each_collected(called_one);
+            });
+        const auto next = std::lower_bound(collected->begin(), collected->end(), i,
+            [](const Collected& row, std::size_t place) { return row.at < place; });
+        if (next != collected->end() && next->at == i) return *next->order;
+        return queued(i - static_cast<std::size_t>(next - collected->begin()));
     };
-    if (selected < orders.size()) {
+    if (selected < listed) {
         order_row(at(selected));
         return count;
     }
-    if (index < 0) {
-        for (std::size_t i = 0; i < orders.size(); ++i)
+    if (index < 0)
+        for (std::size_t i = 0; i < listed; ++i)
             if (!order_row(at(i))) return count;
+    // Behind them the close of a limit that has been reached. Nobody knows its units before it is made.
+    if (limit && (index < 0 || selected == listed)) {
+        Row row;
+        row.family = PineOrderFamily::Margin;
+        row.buy = run.machine.held() < 0;
+        row.id = row.comment = limit;
+        if (!emit(row) || index >= 0) return count;
     }
 
     const auto claim_row = [&](std::size_t owner, std::size_t item, Steps only) {
@@ -375,7 +442,7 @@ int OrderLink::Run::standing_orders(const Visitor& visit, int index) const {
         if (std::isnan(row.trail_points)) row.activation = row.trail_price;
         return emit(row);
     };
-    const auto offset = selected - orders.size();
+    const auto offset = selected - listed - (limit != nullptr);
     if (const auto* claims = index_claims()) {
         if (index < 0) {
             for (const auto& slot : *claims)
@@ -417,7 +484,7 @@ bool OrderLink::pending_order(int index, StandingOrder& row) const {
 
 int OrderLink::Run::pending_orders(const Visitor& visit, int index) const {
     if (!visit) {
-        const auto orders = machine.orders().size();
+        const auto orders = called_orders() + collected_orders() + (close_to_come() != nullptr);
         if (const auto* claims = index_claims()) return static_cast<int>(orders + claims->size());
         auto n = orders;
         visit_claims(machine, [&](auto, auto, auto, auto) { ++n; return true; });

@@ -121,6 +121,16 @@ void recorded(const std::string& type, const Value& a, const Value& b) {
           [&](Matrix& m) { m.add_col(kEnd, {b}); });
 }
 
+// And for this one: pinv multiplies a matrix that isn't square by its transpose first.
+// With 317 rows that product would have 100,489 cells.
+void recorded_pinv() {
+    const auto inverse = Numbers::new_(316, 2, 7).pinv();
+    check(inverse.rows() == 2 && inverse.columns() == 316, "pinv, 316 rows",
+          inverse.rows(), " x ", inverse.columns(), ", expected 2 x 316");
+    stops("pinv, 317 rows", [] { return Numbers::new_(317, 2, 7); },
+          [](Numbers& m) { (void)m.pinv(); });
+}
+
 // No recording near the end exists for the calls below. They take the same end.
 template<class Matrix, class Value>
 void derived(const std::string& type, const Value& a, const Value& b) {
@@ -158,6 +168,10 @@ void derived_numbers() {
     }, 6.0, 6.0);
     stops("derived: mult, numbers", [] { return Numbers::new_(11, 1, 3); },
           [&](Numbers& m) { (void)m.mult(wide); });
+    // The product of a matrix with two rows and its transpose has four cells.
+    const auto inverse = Numbers::new_(2, kEnd / 2, 7).pinv();
+    check(inverse.rows() == kEnd / 2 && inverse.columns() == 2, "derived: pinv, two rows",
+          inverse.rows(), " x ", inverse.columns(), ", expected ", kEnd / 2, " x 2");
     // Only a C++ host can hold a larger matrix, through the borrowed image.
     stops("derived: copy, numbers", [] {
         auto m = Numbers::new_(1, 1, 7);
@@ -234,6 +248,7 @@ int main(int argc, char** argv) try {
     if (part == "recorded") {
         recorded<Numbers>("numbers", 7.0, 8.0);
         recorded<Texts>("texts", std::string("seven"), std::string("eight"));
+        recorded_pinv();
     } else if (part == "derived") {
         derived<Numbers>("numbers", 7.0, 8.0);
         derived<Texts>("texts", std::string("seven"), std::string("eight"));

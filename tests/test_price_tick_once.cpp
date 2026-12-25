@@ -16,7 +16,7 @@ using namespace pineforge::order_machine;
 using pineforge::order_action::TradeWork;
 
 struct Walk : Host {
-    Machine book{{1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; }};
+    Machine book{{1, 1}};
     Run run{book, When{}, *this};
     std::vector<double> trades;
 

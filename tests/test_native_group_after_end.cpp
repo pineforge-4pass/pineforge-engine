@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "../src/native_execution_consumer.hpp"
 #include "native_current_fixture.hpp"
+#include "queued_units.hpp"
 
 namespace {
 using namespace r4_test;
@@ -19,7 +20,7 @@ void group_after_end(double side, Case which) {
     Host host;
     const bool opening = which == Case::Opening;
     const bool command = which == Case::Cancel || which == Case::CancelWhere;
-    const bool spared = which == Case::Limit || opening;
+    const bool spared = which == Case::Limit || opening || command;
     // Mirror every price about 100. The trail arms at 105 (95) and a
     // two-point retreat reaches 105 - 2 = 103 (95 + 2 = 97).
     const double arm = 100 + 5 * side, hit = arm - 2 * side;
@@ -31,8 +32,8 @@ void group_after_end(double side, Case which) {
             put(h, tx(side, "second"));
             put(h, tx(side, "third"));
         } else if (h.calculations == 2) {
-            // Three one-unit lots at 100. One shared exit balance, with
-            // a trail claim on each lot, leaves two claims after one cut.
+            // Three one-unit lots at 100. The trail closes one unit of them
+            // and is one order for all three, so its sale leaves nothing of it.
             REQUIRE(h.lots().size() == 3);
             CHECK(h.physical_position().signed_units == 3 * side);
             auto other = opening ? tx(side, "add") : reduce(1, "limit");
@@ -47,8 +48,11 @@ void group_after_end(double side, Case which) {
             trail = put(h, exit);
         } else if (h.calculations == 3) {
             const auto* book = NativeExecutionConsumer::settlement_book(h);
-            REQUIRE(book && book->exit_count() == 3);
-            CHECK(book->working_units(peer.incarnation) == 1);
+            // expectation corrected: 3 exits -> one unit in the queue, because a trail "is one
+            // for all its lots" (native_order.hpp, Trail).
+            REQUIRE(book);
+            CHECK(queued_units(*book, trail) == 1);
+            CHECK(queued_units(*book, peer) == 1);
             if (which == Case::Cancel)
                 CHECK(h.cancel(trail).status == no::CancelStatus::Cancelled);
             if (which == Case::CancelWhere)
@@ -57,11 +61,11 @@ void group_after_end(double side, Case which) {
             const auto* book = NativeExecutionConsumer::settlement_book(h);
             REQUIRE(book);
             CHECK(!h.native_working_request(trail));
-            CHECK(book->working_units(trail.incarnation) == 0);
+            CHECK(!book->holds(trail.incarnation));
             const auto working = h.native_working_requests();
             CHECK(working.size() == (spared ? 1u : 0u));
             if (spared) CHECK(!working.empty() && working.front().definition->handle == peer);
-            CHECK(book->working_units(peer.incarnation) == (spared ? 1 : 0));
+            CHECK(queued_units(*book, peer) == (spared ? 1 : 0));
             CHECK(h.physical_position().signed_units == (command ? 3 : 2) * side);
         } else if (opening && h.calculations == 5) {
             // The stop has armed, but 112 is above the buy limit (88 below the sell limit).
@@ -81,14 +85,16 @@ void group_after_end(double side, Case which) {
 
     if (command) {
         // Cases 4 and 5, from the host-command rule: single cancel and
-        // cancel_where each select just the trail. One User + one Group
-        // event, no exit fill: the three entry units all remain.
-        expect_count("cancellations", ended.size(), 2);
+        // cancel_where each select just the trail, which gives one User event.
+        // expectation corrected: the limit ended with the trail -> it sells
+        // (buys) one at 110 (90) and leaves 3 - 1 = 2, because a cancel names
+        // one order (docs/pages/native-engine.md, and 1.16.0).
+        expect_count("cancellations", ended.size(), 1);
         CHECK(ended[0].handle() == trail && ended[0].reason == no::CancelReason::User);
-        CHECK(ended[1].handle() == peer && ended[1].reason == no::CancelReason::Group);
-        CHECK(ended[1].cause && ended[1].cause->ordinal == ended[0].ordinal);
-        expect_count("fills", fills.size(), 3);
-        CHECK(host.physical_position().signed_units == 3 * side);
+        expect_count("fills", fills.size(), 4);
+        CHECK(fills[3].handle() == peer && fills[3].terminal);
+        CHECK(fills[3].closed_units == 1 && fills[3].resolved_price == limit);
+        CHECK(host.physical_position().signed_units == 2 * side);
         return;
     }
 
@@ -134,45 +140,35 @@ void cancel_by_field(double side, Case which) {
         first = order("selected", 1);
         if (which != Case::Outside)
             second = order("selected", which == Case::Shared ? 1 : 2);
-        // Put the second group's peer first so withdrawal order cannot pick the cause.
         if (which == Case::Separate) other = order("other", 2);
         peer = order("peer", which == Case::Outside ? 2 : 1);
         const auto count = h.cancel_where("selected", NativeRequestField::Label);
         CHECK(count == (which == Case::Outside ? 1u : 2u));
-        CHECK(h.native_working_request(peer).has_value() == (which == Case::Outside));
+        CHECK(h.native_working_request(peer));
+        if (which == Case::Separate) CHECK(h.native_working_request(other));
     };
     run(host, spec("cancel-by-field"), {100, price});
     completed(host);
     const auto ended = events<no::CancelledEvent>(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    if (which == Case::Outside) {
-        // Only one label matches. Its group has no peer, so just one User
-        // event. The other group's one unit fills at 100 - 10 = 90 for a
-        // buy or 100 + 10 = 110 for a sell, taking zero to +1 or -1.
-        expect_count("cancellations", ended.size(), 1);
-        CHECK(ended[0].handle() == first && ended[0].reason == no::CancelReason::User);
-        expect_count("fills", fills.size(), 1);
-        CHECK(fills[0].handle() == peer && fills[0].resolved_price == price);
-        CHECK(host.physical_position().signed_units == side);
-        return;
-    }
-    // Shared group: both selected orders count and get User events. The
-    // first takes the sole outside peer, so 2 + 1 = 3 events and no fill.
-    // Separate groups: each selected order takes its own peer, so 2 + 2 = 4
-    // events and no fill. Neither group withdrawal adds to the count of two.
-    expect_count("cancellations", ended.size(), which == Case::Shared ? 3 : 4);
-    CHECK(fills.empty());
-    CHECK(host.native_working_requests().empty());
+    // Each selected order gets its User event, and nobody else ends. Every
+    // order that stays fills its one unit at 100 - 10 = 90 for a buy or
+    // 100 + 10 = 110 for a sell, in a selected order's group or outside it.
+    // expectation corrected: one shared group 3 -> 2 ended and 0 -> 1 filled,
+    // two groups 4 -> 2 ended and 0 -> 2 filled, because a cancel names one
+    // order (docs/pages/native-engine.md, and 1.16.0).
+    expect_count("cancellations", ended.size(), which == Case::Outside ? 1 : 2);
     CHECK(ended[0].handle() == first && ended[0].reason == no::CancelReason::User);
-    const auto& first_peer = ended[1].handle() == peer ? ended[1] : ended[2];
-    const auto& second_user = ended[1].handle() == second ? ended[1] : ended[2];
-    CHECK(first_peer.handle() == peer && first_peer.reason == no::CancelReason::Group);
-    CHECK(first_peer.cause && first_peer.cause->ordinal == ended[0].ordinal);
-    CHECK(second_user.handle() == second && second_user.reason == no::CancelReason::User);
-    if (which == Case::Separate) {
-        CHECK(ended[3].handle() == other && ended[3].reason == no::CancelReason::Group);
-        CHECK(ended[3].cause && ended[3].cause->ordinal == second_user.ordinal);
+    if (which != Case::Outside)
+        CHECK(ended[1].handle() == second && ended[1].reason == no::CancelReason::User);
+    const std::size_t stayed = which == Case::Separate ? 2 : 1;
+    expect_count("fills", fills.size(), stayed);
+    for (const auto& fill : fills) {
+        CHECK(fill.handle() == peer || fill.handle() == other);
+        CHECK(fill.opened_units == side && fill.resolved_price == price);
     }
+    CHECK(host.native_working_requests().empty());
+    CHECK(host.physical_position().signed_units == side * static_cast<double>(stayed));
 }
 } // namespace
 
@@ -192,7 +188,7 @@ int main() {
         run_case(Case::Cancel, "cancel trail");
         run_case(Case::CancelWhere, "cancel trail by comment");
         run_case(Case::Shared, "two targets in one group", cancel_by_field);
-        run_case(Case::Separate, "two groups with separate causes", cancel_by_field);
+        run_case(Case::Separate, "one target in each of two groups", cancel_by_field);
         run_case(Case::Outside, "other group still trades", cancel_by_field);
     }
     if (compared != 16) {

@@ -2,9 +2,11 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <exception>
 #include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -79,13 +81,11 @@ void tick_only(Side side) {
     }
 }
 
-std::size_t rank_lot(const std::string&, std::size_t, std::size_t) { return 0; }
-
 // A finer price step narrows the allowance even with the same tick.
 void price_step(Side side) {
     const double d = side == Side::Buy ? 1 : -1;
     const auto stop = [&](Market grid, double expected, bool fills) {
-        Machine m(grid, rank_lot);
+        Machine m(grid);
         m.jump(100 - d);
         m.start();
         m.order({"S", "S", 2}, side, 1, {Price::Stop, 100 + d * 0.0001});
@@ -94,7 +94,7 @@ void price_step(Side side) {
         const double placed = m.orders().front().price.level;
         expect(placed == expected, "expected stop at " + std::to_string(expected) +
                                    ", got " + std::to_string(placed));
-        expect(m.extreme(100).size() == (fills ? 1u : 0u), "wrong fill count at the touch");
+        expect(m.point(100).size() == (fills ? 1u : 0u), "wrong fill count at the touch");
     };
     Market grid = Grid{4, 1}.market();
     auto cents = grid;
@@ -118,7 +118,7 @@ void orders(Side side, Grid grid, double k, double last_above) {
         const double move = outside ? d : 0;
         const double stop_tick = (k + move) * market.tick;
         const double limit_tick = (k - move) * market.tick;
-        Machine m(market, rank_lot);
+        Machine m(market);
         m.start();
         m.order({"H", "H", 2}, side, 1);
         m.jump(k * market.tick);
@@ -146,7 +146,7 @@ void stop_limit(Side side) {
         const double last = std::nextafter(100 + direction * 0.01, 100.0);
         return std::nextafter(last, 100 + direction);
     };
-    Machine m(Grid{1, 1}.market(), rank_lot);
+    Machine m(Grid{1, 1}.market());
     m.start();
     m.order({"B", "B", 2}, side, 1, {Price::StopLimit, beyond(d), beyond(-d)});
     const auto& price = m.orders().at(0).price;
@@ -180,7 +180,7 @@ void below_zero(Side side) {
         const double ahead = side == Side::Buy ? up : down;
         const double behind = side == Side::Buy ? down : up;
         const auto name = " at " + std::to_string(row.ticks) + " ticks";
-        Machine m(market, rank_lot);
+        Machine m(market);
         m.start();
         m.order({"H", "H", 2}, side, 1);
         m.jump(call);
@@ -255,7 +255,7 @@ void exit_product(Side side) {
 // A level far below zero is held at -2^63. One a rising price would reach goes
 // one lower and wraps to 2^63 - 1. Their second products pass the ends too.
 void counted_levels(Side side) {
-    const PriceSteps steps{0.01, 25, 100};
+    const PriceSteps steps{0.01, 25, 100, true};
     const auto grid = steps.grid(0.25);
     const bool rising = Price{Price::Limit}.reached_above(side);
     const double d = rising ? 1 : -1;
@@ -273,9 +273,11 @@ void counted_levels(Side side) {
     }
 }
 
-// A tick of 0.01 is one price step, a tick of 10 is ten.
+// A tick of 0.01 is one price step, a tick of 10 is ten. Counts wrap, as in a script's run.
 PriceSteps steps_of(double tick) {
-    return fill_run_grid(tick, 1, tick < 1 ? 100 : 1, tick < 1 ? 1 : 10).prices;
+    auto steps = fill_run_grid(tick, 1, tick < 1 ? 100 : 1, tick < 1 ? 1 : 10).prices;
+    steps.wraps = true;
+    return steps;
 }
 
 // The largest count is 2^63 - 1, and its double is 2^63. A level past either
@@ -341,6 +343,47 @@ void tick_only_product(Side side) {
         expect(grid.exit_level(price, rising) == price, "tick-only second count left tick 1000");
     }
 }
+
+// Such a host's prices count on the power of ten of the tick's decimal places. Up to 44 of them
+// that is the double next to it, on every machine. The tick of 2^-30 has 25: 9.313225746154785e-10.
+void inferred_scale(Side) {
+    const auto scale = [](double tick) { return fill_run_grid(tick, 1).prices.scale; };
+    for (int places = 1; places <= 44; ++places) {
+        const auto count = std::to_string(places);
+        expect(scale(std::stod("1e-" + count)) == std::stod("1e" + count),
+               "wrong scale of a tick of " + count + " places");
+    }
+    expect(scale(0x1p-30) == 1e25, "wrong scale of a tick of 2^-30");
+}
+
+// A run that declares no grid. What a program sends stays what it is, to the last bit, also the
+// second price of a stop-limit. The count on a grid says the same where there is none.
+void no_grid(Side side) {
+    struct Open : Machine {
+        explicit Open(bool wraps) : Desk(Market{1}, nullptr, nullptr, PriceSteps{0, 0, 0, wraps}) {}
+        using Desk::closing_price;
+    };
+    const auto same = [](double a, double b) { return !std::memcmp(&a, &b, sizeof a); };
+    const double odd[] = {0.0, -0.0, 0.1 + 0.2, -17.3, 1e-320, 1e300, 0x1p63, std::nextafter(100.0, 0.0),
+                          std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()};
+    for (const bool wraps : {false, true}) {
+        Open machine(wraps);
+        machine.start_calculation(100);
+        for (auto kind : {Price::Stop, Price::Limit, Price::StopLimit, Price::Trail})
+            for (const double level : odd)
+                for (const double limit : odd) {
+                    const Price sent{kind, level, limit};
+                    const auto stays = [&](const Price& price, const char* where) {
+                        expect(price.kind == kind && same(price.level, level) && same(price.limit, limit),
+                               std::string("without a grid a price moved ") + where);
+                    };
+                    stays(on_tick(sent, side, 0, PriceSteps{0, 0, 0, wraps}), "in the count");
+                    stays(machine.closing_price(sent, side), "in a close");
+                    if (kind == Price::Trail || !std::isfinite(level) || !std::isfinite(limit)) continue;
+                    stays(machine.quote({"one", "one"}, side, 1, sent).order.price, "in an order");
+                }
+    }
+}
 } // namespace
 
 int main() {
@@ -353,7 +396,8 @@ int main() {
         {"below zero", below_zero},
         {"single count", single_count}, {"exit product", exit_product},
         {"counted levels", counted_levels}, {"end of the count", end_of_count},
-        {"far trail stop", far_trail_stop}, {"tick-only product", tick_only_product}};
+        {"far trail stop", far_trail_stop}, {"tick-only product", tick_only_product},
+        {"inferred scale", inferred_scale}, {"no grid", no_grid}};
     bool good = true;
     for (const auto& row : rows) {
         for (auto side : {Side::Buy, Side::Sell}) {

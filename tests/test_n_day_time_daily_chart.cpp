@@ -1,8 +1,15 @@
 // On a chart of a day or longer, a bar lies in the N-day period that holds its
 // opening. A period takes N trading dates, counted from the first one of the year,
 // as timeframe.change counts them: time() reads the opening of its first date,
-// time_close() the end of the session of its last one, and an offset in timeframe
-// bars that many periods on. All prices are made up.
+// time_close() the end of the session of its last one. An offset in timeframe bars
+// goes N trading dates on for each of them, to the period that holds the date it
+// comes to. All prices are made up.
+//
+// "Of several days, as in `2D`, a weekday without a bar counts there, too"
+// (docs/pages/timeframes.md). Where the run joins the chart from shorter rows beside
+// the exchange's own daily bars, that file has none of this date either, and the
+// bar before it lasts up to the next one. A period that ends with such a date closes
+// with the usual hours of the date all the same, as on a chart of these daily bars.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/pineforge.h>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -173,7 +180,14 @@ bool set_up(Reader& reader, const Market& market) {
     return ready;
 }
 
-bool check(const Market& market) {
+// How the run gets the bars of the chart: ready made, or joined from rows of half an hour beside the exchange's own
+// daily bars. Where that file ends in front of a date without a bar, the rows show the days behind it.
+enum class Way { own, joined, ended };
+constexpr const char* way_names[]{"", ", joined beside the exchange's days",
+                                  ", joined beside days that end before a date without a bar"};
+
+bool check(const Market& market, Way way = Way::own) {
+    const auto name = std::string(market.name) + way_names[static_cast<int>(way)];
     Reader reader;
     bool ready = set_up(reader, market);
     constexpr int offsets[][2] = {{0, 0}, {1, 0}, {0, 1}, {0, -1}};
@@ -197,9 +211,23 @@ bool check(const Market& market) {
         }
     }
     const auto bars = chart_bars(market);
-    if (ready) reader.run(bars.data(), static_cast<int>(bars.size()), market.chart, market.chart);
+    if (way != Way::own) {
+        std::vector<Bar> rows, official;
+        const Stamp ends = way == Way::ended ? opening(market, market.silent.front()) : bars.back().timestamp + day;
+        for (const Bar& bar : bars) {
+            if (bar.timestamp < ends) official.push_back(bar);
+            for (Stamp at = 0; at < market.closes - market.opens; at += hour / 2) {
+                rows.push_back(bar);
+                rows.back().timestamp += at;
+            }
+        }
+        ready = ready && reader.set_native_security_feed("D", official.data(), static_cast<int>(official.size()));
+        if (ready) reader.run(rows.data(), static_cast<int>(rows.size()), "30", market.chart);
+    } else if (ready) {
+        reader.run(bars.data(), static_cast<int>(bars.size()), market.chart, market.chart);
+    }
     if (!ready || reader.last_run_status() || !reader.last_error().empty() || reader.rows.size() != bars.size()) {
-        std::cerr << market.name << " NOT COMPARED: expected setup 1, status 0, no error and " << bars.size()
+        std::cerr << name << " NOT COMPARED: expected setup 1, status 0, no error and " << bars.size()
                   << " bars; got " << ready << ", " << reader.last_run_status() << ", '" << reader.last_error()
                   << "' and " << reader.rows.size() << '\n';
         return false;
@@ -211,9 +239,10 @@ bool check(const Market& market) {
     auto shown = holding(market, counted, bars.front().timestamp);
     for (const Stamp start : market.starts) {
         if ((shown++)->first == start) continue;
-        std::cerr << market.name << ": the rule misses the period from day " << start << '\n';
+        std::cerr << name << ": the rule misses the period from day " << start << '\n';
         ok = false;
     }
+    const auto dates = count_periods(market, 1);
     for (std::size_t q = 0; q < reader.questions.size(); ++q) {
         const auto& asked = reader.questions[q];
         const auto periods = count_periods(market, asked.days);
@@ -224,7 +253,12 @@ bool check(const Market& market) {
             // No bar lies before the chart's first one.
             Stamp open = na<Stamp>(), close = na<Stamp>();
             if (i >= bars_back) {
-                const auto& period = *(holding(market, periods, bars[i - bars_back].timestamp) - asked.periods_back);
+                // expectation corrected: so many periods from the bar's own -> the period N times so many trading dates
+                // from the bar's own date, because TradingView counts dates (recorded on a share's days and weeks).
+                // The two part where a year's last period is shorter.
+                const auto date = holding(market, dates, bars[i - bars_back].timestamp)
+                    - asked.days * asked.periods_back;
+                const auto& period = *holding(market, periods, beginning(market, date->first));
                 open = beginning(market, period.first) - (extended ? before_open : 0);
                 close = ending(market, period.last) + (extended ? after_close : 0);
             }
@@ -233,7 +267,7 @@ bool check(const Market& market) {
             const auto& got = reader.rows[i].answers[q];
             const bool changed = reader.rows[i].changes[q];
             if (got.open == open && got.close == close && changed == change) continue;
-            std::cerr << market.name << ", \"" << asked.timeframe << "\", session \"" << asked.session
+            std::cerr << name << ", \"" << asked.timeframe << "\", session \"" << asked.session
                       << "\", bars_back " << asked.bars_back << ", timeframe_bars_back " << asked.periods_back
                       << " FAIL at bar " << i << ", " << bars[i].timestamp << ": expected open/close/change "
                       << open << '/' << close << '/' << change << ", got " << got.open << '/' << got.close
@@ -297,6 +331,8 @@ int main() {
     bool ok = true;
     for (const auto& market : markets) {
         ok &= check(market);
+        if (!market.silent.empty())
+            for (const Way way : {Way::joined, Way::ended}) ok &= check(market, way);
         if (!market.listed) continue;
         // The same dates, told by the days off and by the hours of the short one.
         Market told = market;

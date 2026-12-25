@@ -85,8 +85,9 @@ bin/pineforge-live actions --ledger orders.sqlite3 --after 0 --follow
 - \`bin/pineforge-feed --help\` lists the words for VENUE, MARKET and SYMBOL.
 - FROM and NOW are full minutes in UTC, for example 2026-12-23T09:00:00Z. NOW has just
   passed, and FROM lies as many bars before it as the strategy looks back.
-- \`strategy.so\` is your strategy, compiled by the ready image:
-  https://github.com/pineforge-4pass/pineforge-engine/blob/${tag}/docker/README.md#two-phase-run
+- \`strategy.so\` is your strategy, compiled by the ready image. This lesson shows how, also for a
+  system that is older than the image:
+  https://github.com/pineforge-4pass/pineforge-engine/blob/${tag}/docs/pages/lessons.md#lesson-6-live-with-the-same-script-lesson_live
 - \`--script-tf 1\` is a one-minute chart. \`--input-tf 1 --script-tf 15\` makes a chart of 15
   minutes out of the same prices.
 - The third line prints the orders as they come; start it in a second window.

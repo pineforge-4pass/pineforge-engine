@@ -22,6 +22,19 @@ constexpr double price = 100;
 constexpr double bound = 1'000'000'000'000;
 constexpr double lot = 800'000'000'000; // two of them hold 1,600,000,000,000
 constexpr double small_lot = 500'000'000'000;
+// On steps of 0.01 these units are 3384 steps more and 1616 steps less than 2^64: their shortest
+// decimals are 184467440737095550 and 184467440737095500.
+constexpr double over = 184'467'440'737'095'552;
+constexpr double under = 184'467'440'737'095'488;
+// What a script reads of a position on steps of 0.00001: the units that the money takes. "k
+// whole steps are `N × 1e-8` units, N the whole number nearest to `(k × step) / 1e-8`", "each
+// result on the way as a double", "From `2^51` on N is that quotient as it is".
+// expectation corrected, the positions read: 500000000000 -> 500000000000.00012, 1000000000000
+// -> 1000000000000.0002 and 1600000000000 -> 1600000000000.0002, because a script reads these
+// units and no longer the count of steps in decimals.
+constexpr double small_lot_reads = 500'000'000'000.00012;
+constexpr double bound_reads = 1'000'000'000'000.0002;
+constexpr double two_lots_read = 1'600'000'000'000.0002;
 constexpr int bars = 5;
 
 // The price stays flat, so it never reaches a distance from the opening.
@@ -38,6 +51,8 @@ struct Row {
     const char* stops = nullptr; // the call that stops the script
     double closes = 0;           // the units that trade when it goes on
     bool any = false;            // close_entries_rule = "ANY"
+    double step = 1;
+    double reads = 0;            // the position at the call, where it isn't lots * units
 };
 
 const Row rows[] = {
@@ -50,6 +65,10 @@ const Row rows[] = {
     {"close at the bound", 2, lot, [](Host& host) { host.strategy_close("a", "", bound); }, nullptr, bound},
     {"close of one unit more", 2, lot, [](Host& host) { host.strategy_close("a", "", bound + 1); },
      "strategy.close"},
+    // "Hold against the bounds what the count of steps times the step gives in doubles."
+    // 10^17 steps of 0.00001 give 1,000,000,000,000.0001.
+    {"close at the bound on steps of 0.00001", 2, small_lot,
+     [](Host& host) { host.strategy_close_all(); }, "strategy.close_all", 0, false, 0.00001, bound_reads},
     // "Under FIFO a large request can be cut to a smaller holding before the size check."
     {"close of more than is held", 1, small_lot, [](Host& host) { host.strategy_close("a", "", 2 * bound); },
      nullptr, small_lot},
@@ -62,6 +81,12 @@ const Row rows[] = {
     // loses its sign, and in an exit under either rule.
     {"close below 0 for each lot", 2, lot, [](Host& host) { host.strategy_close("a", "", -1); },
      "strategy.close", 0, true},
+    {"close of five below 0 for a lot of two", 1, 2,
+     [](Host& host) { host.strategy_close("a", "", -5); }, "strategy.close", 0, true},
+    // Recorded on TradingView: ANY asks for the sign after the cut to whole steps. Then
+    // nothing is left of -0.000001, and a size of nothing closes everything.
+    {"close of less than a step below 0 for each lot", 2, lot,
+     [](Host& host) { host.strategy_close("a", "", -0.000001); }, nullptr, 2 * lot, true},
     {"close below 0", 2, lot, [](Host& host) { host.strategy_close("a", "", -bound); }, nullptr, bound},
     {"exit below 0", 2, lot, [](Host& host) { send_exit(host, "x", -1, 1000); }},
     {"exit below 0 for each lot", 2, lot, [](Host& host) { send_exit(host, "x", -1, 1000); },
@@ -72,6 +97,49 @@ const Row rows[] = {
      [](Host& host) { host.strategy_close("a", "", infinite); }, nullptr, 2 * lot, true},
     {"close of a size of minus infinity for each lot", 2, lot,
      [](Host& host) { host.strategy_close("a", "", -infinite); }, nullptr, 2 * lot, true},
+    // Recorded on TradingView: an exit's infinite size counts as none given, too. The
+    // second exit finds both lots taken by the first.
+    {"exit of an infinite size", 2, lot, [](Host& host) {
+         send_exit(host, "first", infinite, 1000);
+         send_exit(host, "x", bound + 1, 1000);
+     }},
+    // Derived: "Use the share if given, otherwise the whole lot."
+    {"close of an infinite size and a half", 2, lot,
+     [](Host& host) { host.strategy_close("a", "", infinite, 50); }, nullptr, lot},
+    // "A count of 0 is a size of nothing, however large the size is as written. For a close or
+    // an exit it is none given." That rule was recorded on TradingView. On steps of 0.00001 1e90
+    // units count as 0. The second exit finds both lots taken by the first.
+    {"close of a size of nothing", 1, small_lot,
+     [](Host& host) { host.strategy_close("a", "", 1e90); }, nullptr, small_lot, false, 0.00001,
+     small_lot_reads},
+    {"close of a size of nothing for each lot", 2, lot,
+     [](Host& host) { host.strategy_close("a", "", 1e90); }, nullptr, 2 * lot, true, 0.00001,
+     two_lots_read},
+    {"exit of a size of nothing", 2, lot, [](Host& host) {
+         send_exit(host, "first", 1e90, 1000);
+         send_exit(host, "x", bound + 1, 1000);
+     }, nullptr, 0, false, 0.00001, two_lots_read},
+    // "On steps of 1 a count that doesn't fit [...] stops the script: `2^64` units do, and
+    // `1e100` too." Under FIFO the close is cut to what is held before the size check.
+    {"close of 1e100 whole units", 1, small_lot,
+     [](Host& host) { host.strategy_close("a", "", 1e100); }, nullptr, small_lot},
+    {"close of 1e100 whole units for each lot", 1, small_lot,
+     [](Host& host) { host.strategy_close("a", "", 1e100); }, "strategy.close", 0, true},
+    {"exit of 1e100 whole units", 1, small_lot,
+     [](Host& host) { send_exit(host, "x", 1e100, 1000); }, "strategy.exit"},
+    // "The count of steps is a whole number of 64 bits with a sign and comes back at the
+    // other end [...]. What comes back is the order."
+    {"close of 3384 steps more than 2^64", 1, 100,
+     [](Host& host) { host.strategy_close("a", "", over); }, nullptr, 33.84, false, 0.01},
+    {"close of 3384 steps more than 2^64 for each lot", 1, 100,
+     [](Host& host) { host.strategy_close("a", "", over); }, nullptr, 33.84, true, 0.01},
+    // "A count that comes back below zero stops the script too."
+    {"close of 1616 steps less than 2^64", 1, 50,
+     [](Host& host) { host.strategy_close("a", "", under); }, "strategy.close", 0, false, 0.01},
+    {"close of 1616 steps less than 2^64 for each lot", 1, 50,
+     [](Host& host) { host.strategy_close("a", "", under); }, "strategy.close", 0, true, 0.01},
+    {"exit of 1616 steps less than 2^64", 1, 50,
+     [](Host& host) { send_exit(host, "x", under, 1000); }, "strategy.exit", 0, false, 0.01},
     // Neither of these exits makes an order. One has no price. The other finds
     // both lots taken by the exit before it.
     {"exit without a price", 2, lot, [](Host& host) { send_exit(host, "x", bound + 1, omitted); }},
@@ -93,7 +161,7 @@ public:
         configure_pine_strategy(config);
         set_syminfo_string("tickerid", "AAA:XXX");
         set_syminfo_mintick(0.01);
-        set_syminfo_metadata("qty_step", 1);
+        set_syminfo_metadata("qty_step", row.step);
     }
 
     void on_source_bar(const Bar&) override {
@@ -116,13 +184,14 @@ private:
 bool check(const Row& row, bool is_long) {
     const char* side = is_long ? "long" : "short";
     const double sign = is_long ? 1 : -1;
-    const double held = row.lots * row.units;
+    const double units = row.lots * row.units;
+    const double held = row.reads ? row.reads : units;
     std::vector<Bar> feed;
     for (int i = 1; i <= bars; ++i) feed.push_back({price, price, price, price, 1, 60'000LL * i});
     Book book(row, is_long);
     book.run(feed.data(), bars, "1", "1");
     if (book.held != sign * held) {
-        std::printf("NOT COMPARED %s, %s: expected %.0f units held at the call, got %.0f, error '%s'\n",
+        std::printf("NOT COMPARED %s, %s: expected %.17g units held at the call, got %.17g, error '%s'\n",
                     row.name, side, sign * held, book.held, book.last_error().c_str());
         return false;
     }
@@ -141,13 +210,13 @@ bool check(const Row& row, bool is_long) {
                                       "after the cut to whole steps.") != std::string::npos
         : book.returned && book.last_run_status() == 0 && code.empty() && book.last_error().empty()
             && book.script_bars_processed() == bars;
-    const double left = sign * (held - row.closes);
+    const double left = sign * (row.closes ? units - row.closes : held);
     if (outcome && args == expected && closed == row.closes && book.live_position_size() == left) {
         std::printf("PASS %s, %s\n", row.name, side);
         return true;
     }
-    std::printf("FAIL %s, %s: expected %s, %.0f units closed and %.0f left, got status %d, code '%s', "
-                "args '%s', %.0f closed and %.0f left, error '%s'\n",
+    std::printf("FAIL %s, %s: expected %s, %.17g units closed and %.17g left, got status %d, code '%s', "
+                "args '%s', %.17g closed and %.17g left, error '%s'\n",
                 row.name, side, row.stops ? expected.c_str() : "a complete run", row.closes, left,
                 book.last_run_status(), code.c_str(), args.c_str(), closed, book.live_position_size(),
                 book.last_error().c_str());

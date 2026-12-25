@@ -566,15 +566,17 @@ void fixture_planner_refusals() {
     {
         pf_selected_plan_request_v1 request = full_six_hours_request(2);
         request.start_ms = kBase + 3 * kHour + kMin;
-        // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
+        // expectation corrected: trim_index 60 -> 120 and the range's first row 04:00 -> 03:01,
+        // because the cut hour 03:00 is the last of the two warm-up bars and rows count by their
+        // own time (docs/pages/public-contract.md, "Window reports and stability").
         const auto run = run_both(request, rows);
         CHECK(run.rc == 0 && run.c.status == 0);
         expect_maps(run.c, run.plan);
         CHECK(run.c.bound == -1 && option_is(run.c, ""));
         CHECK(run.c.value_ms == 0);
         CHECK(run.c.previous_boundary_ms == 0 && run.c.next_boundary_ms == 0);
-        CHECK(run.c.trim_index == 60 && run.c.fed_input_bars == 240);
-        CHECK(run.c.window_first_data_ms == kBase + 4 * kHour);
+        CHECK(run.c.trim_index == 120 && run.c.fed_input_bars == 240);
+        CHECK(run.c.window_first_data_ms == kBase + 3 * kHour + kMin);
         CHECK(run.c.fed_script_bars == 4 && run.c.window_script_bars == 2);
         // E = 05:01: the hour of 05:00 is the last one, and it is whole. The plan is the same.
         // expectation corrected: word 3 -> 0, because no bound has to be a chart open
@@ -744,6 +746,20 @@ void fixture_openings_around_an_end() {
     for (const Feed& rows : {Feed{}, days_at(kOpening, {1, 2, 3, 4, 7, 8, 9})})
         expect_around(plan_with(days, request, rows), kBase + 9 * kDay + kOpening,
                       kBase + 15 * kDay + kOpening);
+
+    // Monday, the 8th, at 12:00. Its bars of four hours open at 09:30 and 13:30 by the usual
+    // hours, and at 11:00 and 15:00 where the day opens at 11:00.
+    scenario = "the openings of four hours on a day that opens late";
+    const std::int64_t eighth = kBase + 7 * kDay;
+    request = make_request(kBase + kOpening, eighth + 12 * kHour, kBase + kOpening, 0, "60", "240");
+    request.session = kHours;
+    expect_around(plan_with(no_days(), request, Feed{}), eighth + kOpening,
+                  eighth + kOpening + 4 * kHour);
+    const pf_session_correction_v1 late[] = {{20240108, "1100-1600"}};
+    days = no_days();
+    days.corrections = late;
+    days.correction_count = 1;
+    expect_around(plan_with(days, request, Feed{}), eighth + 11 * kHour, eighth + 15 * kHour);
 }
 
 void fixture_listed_days() {
@@ -824,6 +840,13 @@ void fixture_bars_of_several_days() {
     pf_selected_plan_days_v1 days = no_days();
     days.symbol_type = "stock";
     CHECK(plan_with(days, request, chart).window_script_bars == 2);
+    // Hours for one of its dates list no day off, so that Wednesday doesn't count beside them either.
+    const pf_session_correction_v1 short_day[] = {{20240104, "0930-1300"}};
+    days.corrections = short_day;
+    days.correction_count = 1;
+    CHECK(plan_with(days, request, chart).window_script_bars == 2);
+    days.corrections = nullptr;
+    days.correction_count = 0;
     days.security_rows = requests.c.data();
     days.security_row_count = requests.c.size();
     CHECK(plan_with(days, request, chart).window_script_bars == 3);

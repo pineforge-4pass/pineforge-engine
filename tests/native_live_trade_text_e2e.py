@@ -123,6 +123,17 @@ def main():
     # SHA-256 independently covers the literal header/record framing plus both LFs.
     assert trailer["sha256"] == hashlib.sha256(b"".join(lines[:2])).hexdigest()
 
+    # With one bar less the run ends while the lot is open. Its blank entry comment shows the entry id, too.
+    first_bar = root / "first-bar.jsonl"
+    first_bar.write_text(feed.read_text(encoding="utf-8").splitlines(keepends=True)[0], encoding="utf-8")
+    held = command("held.sqlite3", "--trade-text", str(root / "held.jsonl"))
+    held[held.index("--feed") + 1] = str(first_bar)
+    held_id = json.loads(checked(held).stdout)["deployment"] + ":1"
+    report = json.loads(checked([runner, "report", "--ledger", str(root / "held.sqlite3")]).stdout)["report"]
+    assert [trade["open_at_end"] for trade in report["trades"]] == [1], report["trades"]
+    _, row, _ = (root / "held.jsonl").read_bytes().splitlines()
+    assert json.loads(row) == ["T", held_id, 0, 1, "L", "", "L", ""], row
+
     # Full and delta modes must also retain every existing stdout byte.
     for mode in ("--report-jsonl=full", "--report-jsonl=delta"):
         name = mode.split("=")[1]
@@ -159,7 +170,8 @@ def main():
 
     # A module without the engine layout export (an older build) runs without the option and is
     # refused at load with it. The old module is a copy of the real one in which the export's name
-    # is changed by one letter (same length, so the dynamic symbol table stays valid).
+    # is changed by one letter (same length, so the dynamic symbol table stays valid). It cannot
+    # report how far a price has to go past a limit, so the command names that number.
     export = b"strategy_stream_engine_layout_version"
     module = Path(library).read_bytes()
     assert module.count(export) >= 1
@@ -171,7 +183,6 @@ def main():
         old[old.index("--strategy") + 1] = str(old_module)
         return old
 
-    # A module without the export can't report its distance for limit orders: the number is given.
     checked(old_command("old-plain.sqlite3", "--override", "backtest_fill_limits_assumption=0"))
     rejected(old_command("old-text.sqlite3", "--trade-text", str(root / "old-texts.jsonl")),
              b"trade-text requires the current engine layout; rebuild strategy")

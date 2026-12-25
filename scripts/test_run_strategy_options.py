@@ -151,8 +151,8 @@ class InputTests(unittest.TestCase):
         self.assertEqual(options["syminfo_variable_tick_size"], "0.05 10 0.1")
 
 
-class OldSettingNameTests(unittest.TestCase):
-    """The setting names of 1.x that an inputs.json may still give."""
+class SettingNameTests(unittest.TestCase):
+    """The names of an inputs.json go to the engine as they are, the ones of 1.x too."""
 
     def options(self, runtime):
         said = io.StringIO()
@@ -167,46 +167,21 @@ class OldSettingNameTests(unittest.TestCase):
         self.assertEqual((flat["syminfo_metadata"], flat_said), (table["syminfo_metadata"], said))
         return table["syminfo_metadata"], said
 
-    def test_a_setting_without_effect_is_left_out_and_said(self):
-        for name in ("security_chart_only_range", "chart_ema_na_warmup"):
-            with self.subTest(name=name):
-                taken, said = self.take({name: 1, "series_origin_ms": 60_000})
-                self.assertEqual(taken, {"series_origin_ms": 60_000})
-                self.assertEqual(len(said), 1)
-                self.assertIn(name, said[0])
-
-    def test_a_renamed_setting_gets_its_new_name_and_is_said(self):
-        taken, said = self.take({"security_range_start_na_warmup": 120_000})
-        self.assertEqual(taken, {"security_range_start_ms": 120_000})
-        self.assertEqual(len(said), 1)
-        self.assertRegex(said[0], "security_range_start_na_warmup.*security_range_start_ms")
-
-    def test_a_range_start_of_zero_still_means_the_first_loaded_bar(self):
-        self.assertEqual(self.take({"security_range_start_na_warmup": 0})[0],
-                         {"security_range_start_ms": None})
-
-    def test_the_new_name_is_untouched_and_counts_beside_the_old_one(self):
-        self.assertEqual(self.take({"security_range_start_ms": 60_000}),
-                         ({"security_range_start_ms": 60_000}, []))
-        for given in ({"security_range_start_ms": 60_000, "security_range_start_na_warmup": 120_000},
-                      {"security_range_start_na_warmup": 120_000, "security_range_start_ms": 60_000}):
-            with self.subTest(first=next(iter(given))):
-                taken, said = self.take(given)
-                self.assertEqual(taken, {"security_range_start_ms": 60_000})
-                self.assertEqual(len(said), 1)
-
-    def test_the_text_that_split_a_session_into_days_is_left_out_and_said(self):
-        # A comma in the session text always begins a day now.
+    def test_a_name_of_1x_goes_to_the_engine_which_refuses_it(self):
+        # expectation corrected: left out or renamed, with a note -> handed over as it is,
+        # because 2.0.0 has none of these settings. tests/test_removed_settings.cpp holds the
+        # engine's refusal of every one of them, as a number and as a text.
+        for given in ({"security_chart_only_range": 1}, {"chart_ema_na_warmup": 0},
+                      {"security_range_start_na_warmup": 120_000}, {"session_legs": 1},
+                      {"security_range_start_na_warmup": 0, "security_range_start_ms": 60_000}):
+            with self.subTest(name=next(iter(given))):
+                self.assertEqual(self.take(given), (given, []))
         options, said = self.options({"session": "1500-0500,0845-1345", "session_legs": "leg"})
-        self.assertIsNone(options["syminfo_strings"])
-        self.assertEqual(len(said), 1)
-        self.assertIn("session_legs", said[0])
+        self.assertEqual((options["syminfo_strings"], said), ({"session_legs": "leg"}, []))
 
     def test_every_other_name_goes_to_the_engine_as_it_is(self):
         # The engine refuses what it no longer knows (tests/test_removed_settings.cpp).
-        # expectation corrected: session_legs is handed over -> it is left out, because
-        # an inputs.json of 1.x gave it for what every run does now.
-        given = {"day_starts_before_first_trade": 1, "series_end_ms": 1,
+        given = {"day_starts_before_first_trade": 1, "series_end_ms": 1, "security_range_start_ms": 60_000,
                  "margin_zero_cover_full_liquidation": 1, "no_setting_of_ours": 2}
         self.assertEqual(self.take(given), (given, []))
 
@@ -249,15 +224,6 @@ class RuntimeTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "variable_tick_size"):
                 self.execute(syminfo_variable_tick_size=text)
         setter.assert_called_once()
-
-    def test_requested_series_begin_with_the_first_loaded_bar(self):
-        bars = (runner.BarC(timestamp=60_000), runner.BarC(timestamp=120_000))
-        with patch.dict(os.environ, {runner.REPORT_SINK_ENV: "0"}):
-            self.strategy.run(Path("bars.csv"), preloaded_bars=(bars, 2), syminfo_metadata={
-                "series_origin_ms": 120_000, "security_range_start_ms": None})
-        self.assertEqual(
-            [call.args[1:] for call in self.lib.strategy_set_syminfo_metadata.call_args_list],
-            [(b"series_origin_ms", 120_000.0), (b"security_range_start_ms", 60_000.0)])
 
     def test_terminal_time_before_epoch_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "report_terminal_quote"):
@@ -481,13 +447,14 @@ class TradeCsvTests(unittest.TestCase):
                      pnl=4.123456789, pnl_pct=5.123456789, max_runup=6.123456789,
                      max_drawdown=0.000000123456789, _engine_total=7.123456789,
                      entry_incarnation=42, open_at_end=True)
+        # expectation corrected: -0.000000 -> 0.000000, because a value that rounds to zero has no sign.
         original = (
             b"Trade #,Type,Date and time,Price,Qty,Net PnL,Net PnL %,Favorable excursion USD,"
             b"Adverse excursion USD,Cumulative PnL,Engine entry incarnation,Engine range-end\r\n"
             b"1,Exit long,1970-01-01 00:01,12.987654,3.12345679,4.123457,5.1235,"
-            b"6.123457,-0.000000,7.123457,,open\r\n"
+            b"6.123457,0.000000,7.123457,,open\r\n"
             b"1,Entry long,1970-01-01 00:00,10.123457,3.12345679,4.123457,5.1235,"
-            b"6.123457,-0.000000,7.123457,42,\r\n"
+            b"6.123457,0.000000,7.123457,42,\r\n"
         )
         source = Mock(counts={"T": 1})
         source.records.return_value = [trade]
@@ -548,8 +515,17 @@ class TradeCsvTests(unittest.TestCase):
     def test_small_runup_uses_six_places(self):
         self.assertEqual(self.export(1.0)[0]["Favorable excursion USD"], "0.000000")
 
-    def test_small_drawdown_keeps_its_sign_when_rounded(self):
-        self.assertEqual(self.export(1.0)[0]["Adverse excursion USD"], "-0.000000")
+    def test_a_value_that_rounds_to_zero_has_no_sign(self):
+        # expectation corrected: a small drawdown was printed as -0.000000.
+        for sink in (False, True):
+            with self.subTest(sink=sink):
+                row = self.export(-1e-9, sink=sink)[0]
+                self.assertEqual([row["Net PnL"], row["Adverse excursion USD"], row["Cumulative PnL"]],
+                                 ["0.000000"] * 3)
+        self.assertEqual(runner._trade_cells("Net PnL %", [-0.00001, -10.0, -0.0001])[0],
+                         ["0.0000", "-10.0000", "-0.0001"])
+        self.assertEqual(runner._trade_cells("Net PnL", [-10.0, -0.0, -0.000001])[0],
+                         ["-10.000000", "0.000000", "-0.000001"])
 
     def test_cumulative_profit_rounds_after_summing_the_ledger(self):
         for sink in (False, True):
@@ -639,7 +615,7 @@ class TradingViewDigitsTests(unittest.TestCase):
 
 
 class TradingViewPercentTests(unittest.TestCase):
-    def export(self, *rows, capital=200.0, win=math.nan, loss=math.nan):
+    def export(self, *rows, capital=200.0, win=math.nan, loss=math.nan, rates=None):
         usual = dict(is_long=True, entry_time=0, exit_time=60000, entry_price=5.0,
                      exit_price=5.0, qty=2.0, pnl=0.0, pnl_pct=0.0, max_runup=0.0,
                      max_drawdown=0.0)
@@ -662,23 +638,62 @@ class TradingViewPercentTests(unittest.TestCase):
                         patch.object(runner, "Strategy") as strategy:
                     strategy.return_value.declares_bar_magnifier = False
                     strategy.return_value.run.return_value = dict(
-                        runner._report_to_dict(report), trades=given, initial_capital=capital)
+                        runner._report_to_dict(report), trades=given, initial_capital=capital,
+                        account_currency_fx_series=rates)
                     self.assertEqual(runner.main(), 0)
                 outputs.append(((root / "custom_tv_percent.csv").read_bytes(),
                                 (root / "custom_tv_figures.json").read_bytes()))
         self.assertEqual(*outputs)
         return list(csv.reader(io.StringIO(outputs[0][0].decode()))), json.loads(outputs[0][1])
 
-    def test_excursions_use_the_converted_entry_value_and_shortest_float(self):
-        # A profit of 5.1 at 10% implies a cost of 51. The entry fee is 1,
-        # so 50 bought the position. Twice 6.17283945 rounds to 12.345679.
-        rows, _ = self.export(dict(pnl=5.1, pnl_pct=10.0, entry_commission=1.0,
+    def test_excursions_use_the_converted_cost_and_shortest_float(self):
+        # A profit of 5 at 10% implies a cost of 50, the entry fee of 1 in it. TradingView's
+        # list has the fee in the base (recorded). Twice 6.17283945 rounds to 12.345679.
+        rows, _ = self.export(dict(pnl=5.0, pnl_pct=10.0, entry_commission=1.0,
                                    max_runup=6.17283945, max_drawdown=0.625,
-                                   _engine_total=4.0))
+                                   _engine_total=4.0), rates=((0,), (5.0,)))
         self.assertEqual(rows, [
             ["Trade #", "Favorable excursion %", "Adverse excursion %", "Cumulative PnL %"],
             ["1", "12.345679", "-1.25", "2"],  # 4 of 200
         ])
+
+    def test_an_even_trade_keeps_its_entry_value(self):
+        # A move of 2 on 3 units pays the fee of 3 at either end. What is left of the profit
+        # and of its percentage are roundings. 3.03 and 6.06 are 1 and 2 percent of 300 and
+        # the entry fee; TradingView's list has it in the base (recorded).
+        rows, _ = self.export(dict(entry_price=100.0, exit_price=102.0, qty=3.0, pnl=-4e-14,
+                                   pnl_pct=1e-14, entry_commission=3.0, max_runup=3.03,
+                                   max_drawdown=6.06))
+        self.assertEqual(rows[1][:3], ["1", "1", "-2"])
+
+    def test_the_base_of_an_excursion_is_what_the_entry_cost(self):
+        # TradingView's list divides by the entry value and the entry fee in one sum, which then
+        # loses the sign of the size. A unit below zero gets a fee by units back and pays one by
+        # orders (both recorded). At a price below zero the two change places, recorded only
+        # without a fee. The return has a base of its own for a size below zero: the value
+        # without the sign and the fee as it was paid (recorded). These numbers are made up.
+        fee = dict(entry_price=25.0, qty=4.0, entry_commission=5.0)
+        for name, trade, best, worst, base in (
+                # 4 units at 25 and the fee of 5 cost 105.
+                ("a fee", dict(fee, max_runup=21.0, max_drawdown=5.25), "20", "-5", 105),
+                ("no fee", dict(fee, entry_commission=0.0, max_runup=20.0, max_drawdown=5.0),
+                 "20", "-5", 100),
+                # -100 and -5, then -100 and 5.
+                ("a size below zero, a fee by units", dict(
+                    fee, qty=-4.0, entry_commission=-5.0, max_runup=-21.0, max_drawdown=-5.25),
+                 "-20", "5", 95),
+                ("a size below zero, a fee by orders", dict(
+                    fee, qty=-4.0, max_runup=-19.0, max_drawdown=-4.75), "-20", "5", 105),
+                # -100 and the fee of 5 are a cost of -95. A gain of 19 is 20 percent lost.
+                ("a price below zero", dict(fee, entry_price=-25.0, max_runup=19.0,
+                                            max_drawdown=4.75), "5", "-20", -95)):
+            # With a list of rates the return tells the rate, and for an even trade the list.
+            won = dict(pnl=base / 10, pnl_pct=10.0)
+            for rates, result in ((None, {}), (None, won), (((0,), (1.0,)), {}),
+                                  (((0,), (9.0,)), won)):
+                with self.subTest(name=name, rates=rates, result=result):
+                    rows, _ = self.export({**trade, **result}, rates=rates)
+                    self.assertEqual(rows[1][1:3], [best, worst])
 
     def test_only_missing_entry_values_leave_excursions_blank(self):
         # A flat result still has an entry value: 5 times 2.
@@ -746,7 +761,10 @@ class TradeBlockTests(unittest.TestCase):
                 fixed = [f"{each:.6f}" for each in numbers]
                 full = [repr(each) for each in numbers]
                 fixed[1] = runner.format_trade_qty(trade["qty"])
-                fixed[3] = full[3] = f"{trade['pnl_pct']:.4f}"
+                fixed[3] = f"{trade['pnl_pct']:.4f}"
+                # A value that rounds to zero has no sign.
+                fixed = [text[1:] if text in ("-0.000000", "-0.0000") else text for text in fixed]
+                full[3] = fixed[3]
                 shown = [runner._tv_number(each, 64 if place == 1 else 32)
                          for place, each in enumerate(numbers)]
                 start = [number, f"{side.title()} {direction}",

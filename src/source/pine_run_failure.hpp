@@ -35,6 +35,12 @@ RunFailureValue run_spec_field_failure(NativeRunSpecField field) noexcept;
 // The refusal project() throws for that field (src/source/pine_adapter.cpp).
 [[noreturn]] void refuse_run_spec_field(NativeRunSpecField field);
 
+// Why hours with dates or weekdays are refused, with what to write instead: the first part
+// that can't be read, as it is written, or no hours behind the last date. Empty for any others.
+std::string refused_entry(const std::string& hours, const std::string& timezone);
+// The same for the hours of a single date (session_corrections). Empty for hours that can be read.
+std::string refused_date_hours(std::int32_t date, const std::string& hours);
+
 // The symbol_feeds_refused `field` of an installed symbol feed's spec field
 // (66-71), or nullptr for any other field.
 const char* instrument_feed_field_name(NativeRunSpecField field) noexcept;

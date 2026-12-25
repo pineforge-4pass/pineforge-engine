@@ -26,7 +26,7 @@ PF_API int strategy_capabilities_receipt(pf_strategy_t, char* json, std::size_t 
     });
 }
 // Only the sealed shape opts into retirement. Its strategy never indexes
-// retired rows; sort control reads the retained tail before publication.
+// retired rows.
 PF_API int strategy_reads_trade_history() { return 0; }
 pf_strategy_t strategy_create(const char*) {
     return static_cast<pineforge::BacktestEngine*>(new replay_rq::Host);
@@ -79,7 +79,6 @@ PF_API std::uint64_t replay_rq_observe(pf_strategy_t state, int key, int group) 
     case 4: return host.physical_count.at(static_cast<std::size_t>(group));
     case 5: return host.ledger_base();
     case 6: return host.prefix_base();
-    case 7: return host.sort_first;
     default: throw std::runtime_error("unknown fixture observation");
     }
 }
@@ -119,7 +118,6 @@ void check_global_shape(const std::string& shape, const replay_rq::Host& host,
     const double cancellation = gain + losses;
     const double wanted = shape == "cancellation" ? cancellation
         : shape == "fifo_no_fees" ? (136.0 - 128.0) * (4.0 + 2.0)
-        : shape == "sort" ? ((136.0 - 128.0) - 2.0) * (1.0 + 4.0)
         : ((136.0 - 128.0) - 2.0) * (4.0 + 2.0) * (shape == "two_groups" ? 2.0 : 1.0);
     const double actual = host.raw_sum_before_extension();
     replay_rq::require(std::memcmp(&actual, &wanted, sizeof actual) == 0,
@@ -237,7 +235,7 @@ int main() {
     // Each shape owns a fresh run. A failed shape is retained as a failure,
     // while the later guards still execute and print their own observations.
     for (const std::string shape : {
-            "any", "fifo", "fifo_no_fees", "sort", "two_groups", "cancellation",
+            "any", "fifo", "fifo_no_fees", "two_groups", "cancellation",
             "ordinary", "quote", "nondyadic"}) {
         pf_strategy_t state = nullptr;
         pf_report_t report{};
@@ -270,7 +268,7 @@ int main() {
         std::fprintf(stderr,
             "GUARD shape=%s status=%d error=\"%s\" trades=%d events=%zu "
             "physical=%zu,%zu parents=%llu,%llu rows=%zu:%zu,%zu:%zu "
-            "points=%d raw=%.17g sort_first=%zu code=%s args=%s result=%s assertion=\"%s\"\n",
+            "points=%d raw=%.17g code=%s args=%s result=%s assertion=\"%s\"\n",
             shape.c_str(), host ? host->last_run_status() : -1, error.c_str(),
             report.trades_len, host ? host->groups : 0u,
             host ? host->physical_count[0] : 0u, host ? host->physical_count[1] : 0u,
@@ -279,7 +277,6 @@ int main() {
             host ? host->group_first[0] : 0u, host ? host->group_end[0] : 0u,
             host ? host->group_first[1] : 0u, host ? host->group_end[1] : 0u,
             report.equity_curve_len, host ? host->raw_sum_before_extension() : replay_rq::absent,
-            host ? host->sort_first : 0u,
             host ? pineforge::run_failure_code_of(*host) : "",
             host ? pineforge::run_failure_args_of(*host) : "{}",
             passed ? "pass" : "fail", assertion.c_str());

@@ -36,7 +36,11 @@ const int n = static_cast<int>(bars.size());
 class LeveragedLong final : public source::PineStrategyHost {
 public:
     LeveragedLong() {
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
         set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
         set_syminfo_metadata("qty_step", 1);
         source::PineStrategyConfig config;
         config.initial_capital = 550;

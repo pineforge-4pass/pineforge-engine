@@ -249,10 +249,13 @@ public:
     }
     explicit ScratchRun(std::size_t budget, std::string directory = {},
                         std::size_t window_bytes = CacheDefaults::default_spill_bytes,
-                        std::shared_ptr<StoreMemory> memory = {})
+                        std::shared_ptr<StoreMemory> memory = {},
+                        LiveMemory::Limits living = {},
+                        std::size_t first_bytes = std::numeric_limits<std::size_t>::max())
         : directory_(std::move(directory)), budget_(budget),
-          memory_(std::move(memory)),
-          slots_(std::min(Frames::maximum, std::min(pool_bytes(), window_bytes) / sizeof(Line))) {}
+          memory_(std::move(memory)), living_(living),
+          most_slots_(std::min(Frames::maximum, std::min(pool_bytes(), window_bytes) / sizeof(Line))),
+          slots_(std::min(most_slots_, first_bytes / sizeof(Line))) {}
     const std::shared_ptr<StoreMemory>& memory() const noexcept { return memory_; }
     bool limited() const noexcept { return memory_ && memory_->limited(); }
     std::size_t pool_bytes() const noexcept {
@@ -282,6 +285,7 @@ public:
               prior_memory_(std::exchange(StoreMemory::current(), active() ? active()->memory_ : nullptr)),
               prior_living_(std::exchange(LiveMemory::current(), active() ? &active()->living_ : nullptr)) {}
         ~Scope() {
+            if (auto* living = LiveMemory::current()) living->leave();
             LiveMemory::current() = prior_living_;
             StoreMemory::current() = std::move(prior_memory_);
             active() = std::move(previous_);
@@ -312,6 +316,7 @@ public:
     void write_positional(Part& part, std::uint64_t offset, const void* data, std::size_t length);
     void observe(OwnedStorage& out) const noexcept;
     void* pin_mapping(Part& part, std::size_t bytes);
+    void* map_space(Part& part, std::size_t bytes);
 
 private:
     friend class ScratchFile;
@@ -361,7 +366,9 @@ private:
             std::array<unsigned char, page_bytes> data;
             Directory pieces;
         };
-        Line() noexcept : data{} {}
+        // A page keeps the bytes it was allocated with: [begin, size()) tells
+        // which of them have been written, and nothing reads the others.
+        Line() noexcept {}
         std::uint64_t offset() const noexcept { return last - last % page_bytes; }
         std::size_t size() const noexcept { return last % page_bytes + 1; }
     };
@@ -436,7 +443,8 @@ private:
         if (memory_) page_charge_.resize(Store::pages,
             lines_.held * sizeof(Line) + view_bytes_ + split_bytes_);
     }
-    std::size_t slots_;
+    // The pages that the run may have, and those that it takes for now.
+    std::size_t most_slots_, slots_;
     std::size_t view_bytes_ = 0, split_bytes_ = 0;
     std::shared_ptr<WorkFiles> work_files_ = WorkFiles::start();
     Frames lines_;
@@ -448,6 +456,21 @@ private:
         reserve(part, end, [](auto, auto, auto) { return false; });
     }
     void spill();
+    bool grow() noexcept { return std::exchange(slots_, most_slots_) < most_slots_; }
+    // While the run may have more pages, a file that can't be written doesn't end it. It goes
+    // on in memory then, and the answer is false.
+    template<class Write>
+    bool write_or_grow(Write write) {
+        try {
+            write();
+            return true;
+        } catch (const AuxiliaryScratchIoError&) {
+            if (!grow()) throw;
+        } catch (const ReportScratchIoError&) {
+            if (!grow()) throw;
+        }
+        return false;
+    }
     std::size_t line_limit() const noexcept {
         return std::min(slots_, (pool_bytes() - view_bytes_ - split_bytes_) / sizeof(Line));
     }
@@ -531,15 +554,13 @@ public:
         resource_ = resource;
         if (slab_) slab_->reset(resource_);
     }
-    const std::shared_ptr<ScratchSlab>& scratch_owner() const noexcept { return slab_; }
-    ScratchResource scratch_resource() const noexcept { return resource_; }
     // Optional diagnostic identity; set before open(), including lazy opens.
     // Default unknown, retained by clear/reopen and moves; file mode ignores
     // it. ScratchFile remains noncopyable; owners cloning a store reapply it.
     // IdPairStore uses separate labels for its data and index files.
-    // Other labels include curve (equity scratch shared by SpillCurve/read windows)
-    // and position_tail (the separate position spill). Rehash replacement files
-    // inherit their index label before open(); prefixes are never identities.
+    // Another label is curve (equity scratch shared by SpillCurve/read windows).
+    // Rehash replacement files inherit their index label before open();
+    // prefixes are never identities.
     void set_store(ScratchStore store) noexcept { region_.store = store; }
 
     // Opt in before opening. Only the ledger/phase consumers request this;
@@ -607,6 +628,10 @@ public:
     // Lend a completed numeric report a contiguous address range. The owner
     // must unmap it before closing or changing the extent of this file.
     void* map_report_rows(std::size_t bytes) const;
+    // The same for a file of the run at work that holds nothing yet. The space is
+    // made first, so a full disk is an error here and no signal at a later write.
+    // The bytes are whatever stood there before.
+    void* map_space(std::size_t bytes);
     int descriptor() const noexcept {
         if (shared_disk()) return disk_->run->descriptor();
         if (quota()) quota()->borrow_descriptor();
@@ -744,12 +769,14 @@ public:
             disk_ = std::move(part);
             return;
         }
+        const bool in_memory = work_files_in_memory();
         std::string refusal;
         int directory_error = 0;
         bool memory = false;
-        const auto directory = visit_scratch_directory(directory_, directory_error, memory,
+        const auto directory = in_memory ? std::string_view() :
+            visit_scratch_directory(directory_, directory_error, memory,
             scratch_directory_filesystem_type, [&](std::string_view part) { refusal += part; });
-        if (directory.empty()) {
+        if (directory.empty() && !in_memory) {
             // Keep the resolver's errno and the established typed raiser for
             // bounded and unbounded stores alike.
             io_error(directory_error, refusal.c_str());
@@ -765,7 +792,8 @@ public:
             disk_ = std::make_unique<ScratchRun::Part>();
             disk_->counted = std::make_unique<WorkFiles::File>(std::move(counted));
         }
-        const int opened = name.build(directory, directory.back() == '/' ? "" : "/", prefix, "-XXXXXX")
+        const int opened = in_memory ? open_memory_file() :
+            name.build(directory, directory.back() == '/' ? "" : "/", prefix, "-XXXXXX")
             ? ::mkstemp(name.data()) : -1;
         if (opened < 0) {
             const int error = errno;
@@ -785,7 +813,7 @@ public:
             disk_.reset();
             throw;
         }
-        if (::unlink(name.data()) != 0) {
+        if (!in_memory && ::unlink(name.data()) != 0) {
             const int error = errno;
             ::close(opened);
             disk_.reset();
@@ -801,7 +829,7 @@ public:
         }
         fd_ = opened;
         if (disk_ && disk_->counted) disk_->counted->opened(fd_);
-        if (bounded_cache_enabled()) {
+        if (bounded_cache_enabled() && !in_memory) {
 #if defined(__linux__)
             struct statfs backing{};
             if (::fstatfs(fd_, &backing) != 0) {
@@ -834,6 +862,9 @@ public:
         const auto& run = ScratchRun::active() ? ScratchRun::active() : last;
         return run ? run->work_files_ : WorkFiles::next();
     }
+    // The open file that holds these bytes, which is the one of the run where it keeps all in one. It is
+    // -1 where no file does. Unlike descriptor() this borrows nothing.
+    int number() const noexcept { return shared_disk() ? disk_->run->descriptor(false) : fd_; }
     // Explicit arena-only path. Reserve the whole chunk directory now, before
     // the first write; max_bytes may be zero (a sub-chunk arena share).
     // Ordinary open() and all existing report regions keep their policy.
@@ -925,6 +956,7 @@ public:
             const ssize_t written = ::pwrite(fd_, data, chunk, static_cast<off_t>(offset));
             if (written > 0 && StoreMemory::current()) StoreMemory::current()->transfer(true, written);
             if (written > 0) account_write(static_cast<std::uint64_t>(written));
+            if (written > 0) count_pages(offset + static_cast<std::uint64_t>(written), static_cast<std::uint64_t>(written));
             if (reservation && written >= 0) {
                 if (written > 0) reservation->wrote(offset + static_cast<std::uint64_t>(written));
             }
@@ -1024,6 +1056,7 @@ public:
             written += static_cast<std::size_t>(count);
             if (reservation) reservation->wrote(offset + written);
             account_write(static_cast<std::uint64_t>(count));
+            count_pages(offset + written, static_cast<std::uint64_t>(count));
             if (bounded_cache_enabled() && scratch_io_policy_.write_batch_bytes == 0)
                 flush_write_batch();
         }
@@ -1064,6 +1097,7 @@ public:
             }
         }
     }
+    const std::string& directory() const noexcept { return directory_; }
 
 private:
     friend class ScratchRun;
@@ -1072,7 +1106,12 @@ private:
     std::size_t admit(std::uint64_t offset, std::size_t bytes) const {
         return disk_ && disk_->counted ? disk_->counted->admit(offset, bytes) : bytes;
     }
+    // In a container with a limit the pages of a file don't wait for the disk without an end.
+    void count_pages(std::uint64_t end, std::uint64_t bytes) const {
+        if (const int error = pages_written(fd_, bytes, end)) io_error(error, "scratch write");
+    }
     void write_pages(std::uint64_t at, iovec* spans, std::size_t count, std::size_t bytes);
+    void make_space(std::uint64_t at, std::size_t bytes);
     template<class Operation> void disk_io(Operation operation) const {
         try { operation(); }
         catch (const ReportScratchIoError& error) {
@@ -1216,6 +1255,10 @@ inline void ScratchRun::attach(const std::string& directory) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (work_files_) work_files_->require_limit();
     if (attached_) return;
+    if (work_files_in_memory()) {
+        attached_ = true; // without a directory
+        return;
+    }
     // The result directory governs every part, even the first one opened.
     // Validate it only when a disk user actually attaches.
     const auto& requested = directory_.empty() ? directory : directory_;
@@ -1432,6 +1475,7 @@ inline void ScratchFile::write_pages(std::uint64_t at, iovec* spans, std::size_t
         if (StoreMemory::current()) StoreMemory::current()->transfer(true, n);
         at += static_cast<std::size_t>(n);
         if (reservation) reservation->wrote(at);
+        count_pages(at, static_cast<std::uint64_t>(n));
         auto done = static_cast<std::size_t>(n);
         while (count && done >= spans->iov_len) {
             done -= spans->iov_len;
@@ -1487,7 +1531,7 @@ inline void ScratchRun::allocate_cache(std::size_t needed) {
             if (available < sizeof(Frames::Piece) + sizeof(Line)) return;
             block->more.reset(new (std::nothrow) Frames::Piece);
             if (!block->more) {
-                slots_ = at;
+                most_slots_ = slots_ = at;
                 return;
             }
             split_bytes_ += sizeof(Frames::Piece);
@@ -1496,7 +1540,7 @@ inline void ScratchRun::allocate_cache(std::size_t needed) {
         const auto count = std::min(line_limit(), end) - at;
         block->data.reset(new (std::nothrow) Line[count]);
         if (!block->data) {
-            slots_ = at;
+            most_slots_ = slots_ = at;
             return;
         }
         block->count = count;
@@ -1877,9 +1921,9 @@ inline void ScratchRun::resize(Part& part, std::uint64_t bytes) {
         if (!bytes) unlink_part(part);
     } else if (bytes > part.size) {
         reserve(part, bytes);
-        if (!file_) {
+        while (!file_) {
             if (stage(part, part.size, nullptr, bytes - part.size)) return;
-            spill();
+            write_or_grow([&] { spill(); });
         }
         zero(part, bytes);
     }
@@ -1890,10 +1934,10 @@ inline void ScratchRun::make_room() {
     if (lines_.used < lines_.held) return;
     // Only external lines may give way before the first successful spill.
     auto victim = lines_.outside.back;
-    if (!victim && !file_) spill();
+    if (!victim && !file_ && !write_or_grow([&] { spill(); })) return make_room();
     const auto local = lines_.recent.back;
     if (file_ && (!victim || (local && lines_.newer(victim, local) == victim))) victim = local;
-    write_back(lines_[victim]);
+    if (!write_or_grow([&] { write_back(lines_[victim]); })) return make_room();
     lines_.erase(victim);
 }
 
@@ -1928,6 +1972,9 @@ inline ScratchRun::Line* ScratchRun::lookup(Part& part, std::uint64_t first,
     }
     ++part.reads;
     part.read_bytes += length;
+    // A report goes over a store five times at most and needs no more pages for it. A run that
+    // goes over one on every bar does.
+    if (part.read_bytes / 8 > part.size) grow();
     line.begin = 0;
     line.last = first + length - 1;
     return &line;
@@ -2030,9 +2077,9 @@ inline void ScratchRun::write_locked(Part& part, std::uint64_t offset,
         }
         store_rows(part);
     }
-    if (!file_) {
+    while (!file_) {
         if (stage(part, offset, data, length)) return;
-        spill();
+        write_or_grow([&] { spill(); });
     }
     const auto first = offset - offset % page_bytes;
     const auto last = end - 1 - (end - 1) % page_bytes;
@@ -2078,8 +2125,11 @@ inline void ScratchRun::write_locked(Part& part, std::uint64_t offset,
         if (tail) store(*tail);
     } else {
         // A direct write retires whole pages. Only the two ends can have
-        // changed bytes that the transfer will not replace.
+        // changed bytes that the transfer will not replace. No page behind
+        // the end of the part is in memory, so nobody looks for one there.
+        const auto held = part.size;
         const auto preserve = [&](std::uint64_t page) {
+            if (page >= held) return;
             if (const auto id = lines_.find(part, page)) {
                 auto& line = lines_[id];
                 if (page + line.begin < offset || line.last >= end) write_back(line);
@@ -2089,7 +2139,7 @@ inline void ScratchRun::write_locked(Part& part, std::uint64_t offset,
         if (end % page_bytes) preserve(last);
         zero(part, offset);
         const auto discard = [&](bool complete) {
-            for (auto page = first; part.cached && page <= last; page += page_bytes) {
+            for (auto page = first; part.cached && page <= last && page < held; page += page_bytes) {
                 const auto id = lines_.find(part, page);
                 if (id && (complete || !lines_[id].changed)) lines_.erase(id);
             }

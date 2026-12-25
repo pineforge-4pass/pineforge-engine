@@ -255,11 +255,9 @@ shape is admitted without the additional receipt. Unknown receipt versions, miss
 fields, invalid types or unknown schema fields refuse instead of falling back.
 Only absence of the extension uses legacy behavior: the runner prints a warning
 that close-only eligibility cannot be proved and continues, like settings v1.
-That includes requests in legacy libraries. The larger-script-timeframe
-workaround in the [streaming known issue](pages/streaming.md#streaming_known_issues)
-therefore concerns direct stream-API hosts and legacy libraries without a receipt
-using the affected v1.0.0/v1.0.1 runtime, not receipt-carrying runner libraries.
-The issue is fixed in 1.1.0 (#325) for the tested request shapes described above.
+An older library that declares no engine layout either has to be given its
+`backtest_fill_limits_assumption` with `--override`.
+That includes requests in legacy libraries.
 Do not mistake that compatibility warning for proof of safe eligibility.
 One number has no default there: a library that wasn't built with this version's
 engine and doesn't report its `backtest_fill_limits_assumption` is refused unless

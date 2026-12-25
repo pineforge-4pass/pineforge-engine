@@ -1,0 +1,12 @@
+//@version=6
+strategy("Restart, first program", overlay = true)
+fast = ta.ema(close, 9)
+var float highest = 0.0
+var int crossings = 0
+if high > highest
+    highest := high
+if ta.cross(close, fast)
+    crossings += 1
+plot(fast)
+plot(highest)
+plot(crossings)

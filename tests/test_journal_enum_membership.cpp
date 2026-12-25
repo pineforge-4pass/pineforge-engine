@@ -1,5 +1,4 @@
 #include "command_scratch_cache_run_fixture.hpp"
-#include "../src/source/admission_journal_codec.hpp"
 #include <pineforge/native_order.hpp>
 
 #include <algorithm>
@@ -10,14 +9,11 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace {
 namespace no = pineforge::native_order;
-namespace ad = pineforge::admission;
 namespace pd = pineforge::detail;
 using Status = pd::ScratchStatus;
 using Bytes = std::vector<std::byte>;
@@ -140,11 +136,6 @@ void native() {
         compare("control effect", member->effect, effect, true);
         compare("control terminal", event->terminal, false, true);
         compare("control filled", event->filled_working, 0.0, true);
-        const auto result = core.apply_group_effect({core.identity(), id}, handle, next);
-        const auto* unchanged = std::get_if<no::NoChange>(&result);
-        compare("declared effect gives NoChange", unchanged != nullptr, true, true);
-        compare("declared effect reason", unchanged->reason, no::NoChangeReason::NoTransition, true);
-        compare("declared effect preserves sibling", live_flatten(), true, true);
     }
     const auto end = core.history_end();
     compare("accepted sibling and both causes", end, 3u, true);
@@ -218,130 +209,11 @@ void native_surface_and_refusal() {
     compare("reloaded refusal reason", stored->reason, no::RequestRejectReason::InvalidGroup);
     compare("reloaded attempted effect", static_cast<unsigned>(member->effect), 2u);
 }
-
-void admission(const char* field, const ad::Event& good_event, Bytes malformed, std::uint64_t from,
-               std::uint64_t to, ad::Journal& journal, Store& memory) {
-    const std::string label(field);
-    const auto good = wire(good_event);
-    const auto bad = changed_word(good, std::move(malformed), from, to);
-    std::array<std::byte, page_size> page{};
-    const pd::ScratchBuffer buffer{page.data(), page.size()};
-    const auto seq = ad::sequence(good_event);
-    // The fixtures contain only ordinary numbers or the default absent NaN.
-    // For them the canonical fold is exactly FNV-1a of the wire after the
-    // row-count word (the count is storage framing, not a reflected field).
-    constexpr std::uint64_t seed = 12345;
-    auto expected_digest = seed;
-    for (auto i = good.begin() + 8; i != good.end(); ++i)
-        expected_digest = (expected_digest ^ std::to_integer<unsigned>(*i)) * 1099511628211ULL;
-    auto digest = seed;
-    compare("declared standalone fold", ad::fold_journal_record(source(good), buffer, digest), Status::ok, true);
-    compare("declared fold digest", digest, expected_digest, true);
-    ad::JournalRecordSummary control;
-    digest = seed;
-    compare("declared window fold", ad::fold_validated_journal_record(source(good), buffer, control, digest),
-            Status::ok, true);
-    compare("declared fold sequence", control.sequence, seq, true);
-    compare("declared window digest", digest, expected_digest, true);
-    ad::Event output;
-    compare("declared admission decode", ad::decode_journal_record(source(good), buffer, output), Status::ok, true);
-    compare("decoded declared record matches input bytes", wire(output) == good, true, true);
-    compare("allocated sequence", seq, 1u, true);
-    compare("outstanding allocation", journal.has_unfinished_events(), true, true);
-
-    const auto appended = ad::append_journal_record(journal, source(bad));
-    compare(label + " append", appended, Status::corrupt);
-    compare(label + " decode", ad::decode_journal_record(source(bad), buffer, output), Status::corrupt);
-    compare(label + " decode preserves output", wire(output) == good, true);
-    for (const auto frontier : {std::uint64_t{0}, seq}) {
-        ad::JournalRecordSummary summary{777, -17, true};
-        auto digest = seed;
-        compare(label + " validated fold", ad::fold_validated_journal_record(source(bad), buffer, summary,
-                                                                             digest, frontier), Status::corrupt);
-        compare(label + " fold sequence", summary.sequence, 777u);
-        compare(label + " fold rejection bar", summary.rejected_bar, -17);
-        compare(label + " fold rejection flag", summary.rejected, true);
-        compare(label + " fold digest", digest, seed);
-    }
-    digest = seed;
-    compare(label + " standalone fold", ad::fold_journal_record(source(bad), buffer, digest), Status::corrupt);
-    compare(label + " standalone digest", digest, seed);
-    compare(label + " event count", journal.events().size(), 0u);
-    compare(label + " stored count", memory.store.record_count(), 0u);
-    compare(label + " sequence still outstanding", journal.has_unfinished_events(), true);
-    compare(label + " empty input", ad::append_journal_record(journal, source({})), Status::corrupt);
-    compare(label + " retry needs an outstanding sequence", journal.has_unfinished_events(), true, true);
-    compare(label + " retry declared value", ad::append_journal_record(journal, source(good)), Status::ok);
-    const auto& events = journal.events();
-    compare("one event after retry", events.size(), 1u, true);
-    compare(label + " stored declared event", wire(events.front()) == good, true);
-    compare(label + " sequence consumed", journal.has_unfinished_events(), false);
-}
-void admission_command(bool outcome) {
-    Store memory;
-    ad::Journal journal;
-    ad::bind_journal_codec(journal, memory.store);
-    auto observation = std::make_shared<ad::CommandObservation>();
-    observation->command = journal.next_sequence();
-    observation->kind = ad::CommandKind::Raw;
-    observation->id = "order-944";
-    const ad::CommandEvent good{observation, ad::Outcome::Admitted};
-    auto bad = good;
-    if (outcome) {
-        bad.outcome = static_cast<ad::Outcome>(99);
-        admission("admission Outcome=99", good, wire(ad::Event{bad}), 0, 99, journal, memory);
-    } else {
-        auto changed = std::make_shared<ad::CommandObservation>(*observation);
-        changed->kind = static_cast<ad::CommandKind>(-1);
-        bad.observation = changed;
-        admission("admission CommandKind=-1", good, wire(ad::Event{bad}), 1, UINT64_MAX, journal, memory);
-    }
-}
-void admission_review(bool checkpoint) {
-    Store memory;
-    ad::Journal journal;
-    ad::bind_journal_codec(journal, memory.store);
-    ad::ReviewEvent good;
-    good.receipt = {journal.next_sequence(), ad::Checkpoint::TerminalGross, 7, 0};
-    good.resolutions.push_back({71, ad::ResolutionKind::PairedTransaction, 72});
-    auto bad = good;
-    if (checkpoint) bad.receipt.checkpoint = static_cast<ad::Checkpoint>(99);
-    else bad.resolutions.front().kind = static_cast<ad::ResolutionKind>(99);
-    admission(checkpoint ? "admission Checkpoint=99" : "admission ResolutionKind=99",
-              good, wire(ad::Event{bad}), 2, 99, journal, memory);
-}
-void admission_cursor(const char* field) {
-    Store memory;
-    ad::Journal journal;
-    ad::bind_journal_codec(journal, memory.store);
-    auto observation = std::make_shared<ad::CommandObservation>();
-    observation->command = journal.next_sequence();
-    const ad::Event good = ad::CommandEvent{observation, ad::Outcome::Admitted};
-    // OrderBirth exposes no invalid cursor constructor. Address its named
-    // field on the wire; changed_word checks that only None (0) became 99.
-    auto bad = wire(good);
-    const std::string path = std::string("event.observation.birth.") + field;
-    const auto* chars = reinterpret_cast<const char*>(bad.data());
-    const std::string_view view(chars, bad.size());
-    const auto at = view.find(path);
-    compare("cursor path found", at != view.npos, true, true);
-    compare("cursor path unique", view.find(path, at + 1) == view.npos, true, true);
-    const auto offset = at + path.size() + 8; // skip the field's type tag
-    compare("cursor word fits", offset + 8 <= bad.size(), true, true);
-    bad[offset] = std::byte{99};
-    admission(field, good, std::move(bad), 0, 99, journal, memory);
-}
 } // namespace
 
 int main() {
     row("native group effect", native);
     row("native surface and rejected request", native_surface_and_refusal);
-    row("admission outcome", [] { admission_command(true); });
-    row("admission command kind", [] { admission_command(false); });
-    row("admission checkpoint", [] { admission_review(true); });
-    row("admission resolution", [] { admission_review(false); });
-    row("admission cursor domain", [] { admission_cursor("cursor_domain"); });
-    row("admission cursor position", [] { admission_cursor("cursor_position"); });
     if (failures) return 1;
     std::cout << "PASS #944 journal enum validation\n";
     return 0;

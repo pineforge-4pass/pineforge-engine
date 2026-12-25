@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_machine_calls_stopped_for_good)
+pineforge_add_unit_test(test_machine_calls_stopped_for_good)

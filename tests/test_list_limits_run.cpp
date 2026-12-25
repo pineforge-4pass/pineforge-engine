@@ -188,6 +188,15 @@ std::string bounds() {
         + ' ' + std::to_string(limits.map.maximum());
 }
 
+// The same, and the bar that a map names which is full now.
+std::string here() {
+    try {
+        detail::map_capacity_error(1, 2);
+    } catch (const MapCapacityError& full) {
+        return bounds() + ", bar " + std::to_string(full.bar_index);
+    }
+}
+
 // Those of the first bar.
 template <class Host>
 std::string in_force(const Caller& caller, std::size_t* array_room = nullptr) {
@@ -284,6 +293,58 @@ void native() {
     expect("native, matrix past 3", matrix_of<Native>(4, {{}, 3, {}}), matrix_stop("3"));
 }
 
+// The order of the first bar fills inside the call of the second, and the script hears of the
+// fill there, before it calculates.
+struct Trader final : Script {
+    std::string told, calculated;
+    Trader() : Script([this] { strategy_entry("long", true); }) {}
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent&,
+                                 const NativeDecisionContext&) override { told = here(); }
+    void on_source_bar(const Bar& bar) override {
+        Script::on_source_bar(bar);
+        if (bars == 2) calculated = here();
+    }
+};
+
+// A call inside a call has the bounds and the bar of its own run, and the outer one then has
+// again what it had.
+void inside() {
+    const std::string usual = "100000 100000 50000, bar 1", outer = "1 0 3, bar 0";
+    choose({});
+    Trader script;
+    script.start(minutes(Trader::chart_bars));
+    expect("a script that hears of its fill", script.told, usual);
+    expect("the same script behind the fill", script.calculated, usual);
+
+    std::string before, within, after;
+    (void)ran<Native>({1, {}, 3}, [&] {
+        before = here();
+        Trader inner;
+        inner.start(minutes(Trader::chart_bars));
+        within = inner.told;
+        after = here();
+    });
+    expect("a native program", before, outer);
+    expect("a script that it runs in its call", within, std::string("1 100000 3, bar 1"));
+    expect("the native program behind that script", after, outer);
+}
+
+// A call that ends by an exception leaves the program what it had before the run.
+void stopped() {
+    const std::function<void()> stop = [] { throw std::runtime_error("stop"); };
+    choose({1, 2, 3});
+    Native native(stop);
+    Script script(stop);
+    choose({});
+    const auto behind = [](auto& host) {
+        host.start(minutes(3));
+        return std::to_string(host.bars) + " bar, then " + here();
+    };
+    const std::string nothing = "1 bar, then 0 0 0, bar -1";
+    expect("the program after a native run that stops", behind(native), nothing);
+    expect("the program after a script that stops", behind(script), nothing);
+}
+
 template <class Host>
 void hashes(const std::string& host, const Caller& defaults, const std::vector<Caller>& others) {
     const auto hash = [](const Caller& caller) { return ran<Host>(caller, [] {}).hash; };
@@ -312,9 +373,12 @@ int main(int argc, char** argv) try {
         request<HostStep>("request, the host's own step");
     } else if (part == "constructor") constructor();
     else if (part == "native") native();
+    else if (part == "inside") inside();
+    else if (part == "stopped") stopped();
     else if (part == "hash") hash();
     else {
-        std::cerr << "NOT COMPARED: name script, request, constructor, native or hash\n";
+        std::cerr << "NOT COMPARED: name script, request, constructor, native, inside, stopped "
+                     "or hash\n";
         return 2;
     }
     return failures ? 1 : 0;

@@ -12,10 +12,9 @@
 // "1W" it opens the next week, and with "1M" it can open the next month. The week before ends
 // with Thursday's bar, and the new one counts once.
 //
-// Recorded on TradingView: the week with the holiday, the two bars in every day of a session
-// with two parts, and the number of weeks over two such Fridays. The month and the chart of
-// 900 minutes have no recording and follow the same rule. All prices are made up, and so is
-// the holiday in July.
+// The rule was recorded on TradingView, in a week with such a holiday, on days of two bars in a
+// session with two parts, and in the number of weeks over two such Fridays. The month and the
+// chart of 900 minutes have no recording and follow it. All dates and prices here are made up.
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
@@ -202,25 +201,25 @@ bool matches(const Row& row, bool ahead, std::optional<std::size_t> finer = std:
 }  // namespace
 
 int main() {
-    // The holiday is Thursday, 26 November. Its bar opens on Wednesday evening.
-    const Row holiday{"a holiday counts for the day after it", "1440", "America/Chicago", "1700-1600", 20261126,
-                      {at(2026, 11, 22, 23), at(2026, 11, 23, 23), at(2026, 11, 24, 23), at(2026, 11, 25, 23),
-                       at(2026, 11, 26, 23), at(2026, 11, 29, 23), at(2026, 11, 30, 23)},
+    // The holiday is Thursday, 24 January. Its bar opens on Wednesday evening.
+    const Row holiday{"a holiday counts for the day after it", "1440", "America/Chicago", "1700-1600", 20300124,
+                      {at(2030, 1, 20, 23), at(2030, 1, 21, 23), at(2030, 1, 22, 23), at(2030, 1, 23, 23),
+                       at(2030, 1, 24, 23), at(2030, 1, 27, 23), at(2030, 1, 28, 23)},
                       {0, 1, 2, 3, 3, 4, 5}, {23, 23, 23, 19, 23, 23, 23}};
     // The night part opens at 15:00 of the zone, 07:00 UTC, the day part at 08:45, 00:45 UTC.
     const Row parts{"a session with two parts", "1440", "Etc/GMT-8", "1500-0500,0845-1345", 0,
-                    {at(2025, 6, 2, 7), at(2025, 6, 3, 0, 45), at(2025, 6, 3, 7), at(2025, 6, 4, 0, 45),
-                     at(2025, 6, 4, 7), at(2025, 6, 5, 0, 45)},
+                    {at(2030, 6, 3, 7), at(2030, 6, 4, 0, 45), at(2030, 6, 4, 7), at(2030, 6, 5, 0, 45),
+                     at(2030, 6, 5, 7), at(2030, 6, 6, 0, 45)},
                     {0, 0, 1, 1, 2, 2}, {14, 5, 14, 5, 14, 5}};
     const Row shorter{"a chart of 900 minutes", "900", "UTC", "24x7", 0,
                       {at(2026, 11, 23, 0), at(2026, 11, 23, 15), at(2026, 11, 24, 0), at(2026, 11, 24, 15),
                        at(2026, 11, 25, 0), at(2026, 11, 25, 15)},
                       {0, 0, 1, 1, 2, 2}, {15, 9, 15, 9, 15, 9}};
-    // Friday, 19 June, is off. Its bar opens on Thursday evening.
-    const Row week{"a week that begins on a holiday", "1440", "America/Chicago", "1700-1600", 20260619,
-                   {at(2026, 6, 14, 22), at(2026, 6, 15, 22), at(2026, 6, 16, 22), at(2026, 6, 17, 22),
-                    at(2026, 6, 18, 22), at(2026, 6, 21, 22), at(2026, 6, 22, 22), at(2026, 6, 23, 22),
-                    at(2026, 6, 24, 22), at(2026, 6, 25, 22)},
+    // Friday, 14 June, is off. Its bar opens on Thursday evening.
+    const Row week{"a week that begins on a holiday", "1440", "America/Chicago", "1700-1600", 20300614,
+                   {at(2030, 6, 9, 22), at(2030, 6, 10, 22), at(2030, 6, 11, 22), at(2030, 6, 12, 22),
+                    at(2030, 6, 13, 22), at(2030, 6, 16, 22), at(2030, 6, 17, 22), at(2030, 6, 18, 22),
+                    at(2030, 6, 19, 22), at(2030, 6, 20, 22)},
                    {0, 0, 0, 0, 1, 1, 1, 1, 1, 1}, {23, 23, 23, 23, 19, 23, 23, 23, 23, 23}, "1W"};
     // July and August, with Friday, 31 July, off. No bar opens on a Friday or a Saturday evening.
     const Row month = [] {
@@ -235,30 +234,52 @@ int main() {
         }
         return row;
     }();
-    // Friday, 3 April, is off. The night before it, on Thursday evening, counts for Monday.
-    const auto night = [](bool joined) {
-        Row row{joined ? "a night before a Friday off, the chart made of hourly bars" : "a night before a Friday off",
-                "240", "Etc/GMT-8", "1500-0500,0845-1345", 20260403, {}, {}, {}, "1D", joined};
+    // Friday, 3 April, is off, or it has no bar and no list says why. In both cases the night before it,
+    // on Thursday evening, counts for Monday, and so it opens the next week. That was recorded on
+    // TradingView for a holiday, by day and by week (the test of a night leg's trading day).
+    // `trades`: it is off and trades all the same, and so does its own evening. All of that counts for Monday.
+    const auto night = [](const char* name, int day_off, const char* request, bool joined, bool trades = false) {
+        Row row{name, "240", "Etc/GMT-8", "1500-0500,0845-1345", day_off, {}, {}, {}, request, joined};
+        const bool weeks = request == std::string("1W");
         int number = 0;
-        const auto add = [&](int day, int minutes, int hours) {  // by the clock of the zone, from 31 March on
-            row.opens.push_back(at(2026, 3, 31, 24 * day - 8, minutes));
-            row.days.push_back(number);
+        const auto add = [&](int day, int minutes, int hours) {  // by the clock of the zone, from 27 March on
+            row.opens.push_back(at(2026, 3, 27, 24 * day - 8, minutes));
+            row.days.push_back(!weeks ? number : number < 4 ? 0 : 1);
             row.hours.push_back(hours);
         };
-        // The evening that opens each trading day, and its date.
-        constexpr std::pair<int, int> trading[]{{0, 1}, {1, 2}, {2, 6}, {6, 7}};
+        // The evening that opens each trading day, and its date: from Monday, 30 March, to Thursday, 2 April,
+        // and from Monday, 6 April, to Friday, 10 April.
+        constexpr std::pair<int, int> trading[]{{0, 3}, {3, 4}, {4, 5}, {5, 6}, {6, 10}, {10, 11},
+                                                {11, 12}, {12, 13}, {13, 14}};
         for (const auto& [evening, date] : trading) {
             for (const int opens : {900, 1140, 1380}) add(evening, opens, 4);
             add(evening, 1620, 2);
+            if (trades && date == 10) {
+                add(7, 525, 4);
+                add(7, 765, 1);
+                for (const int opens : {900, 1140, 1380}) add(7, opens, 4);
+                add(7, 1620, 2);
+            }
             add(date, 525, 4);
             add(date, 765, 1);
             ++number;
         }
         return row;
     };
-    const Row own_bars = night(false), hourly_bars = night(true);
+    const Row own_bars = night("a night before a Friday off", 20260403, "1D", false);
+    const Row hourly_bars = night("a night before a Friday off, the chart made of hourly bars", 20260403,
+                                  "1D", true);
+    const Row unlisted = night("a night before a Friday without a bar", 0, "1D", false);
+    const Row unlisted_hours = night("a night before a Friday without a bar, the chart made of hourly bars", 0,
+                                     "1D", true);
+    const Row unlisted_week = night("a week that begins with such a night", 0, "1W", false);
+    const Row traded = night("a Friday off that trades", 20260403, "1D", false, true);
+    const Row traded_week = night("a week that begins with a Friday off that trades", 20260403, "1W", false, true);
+    const Row traded_week_hours = night("a week that begins with a Friday off that trades, the chart made of hourly bars",
+                                        20260403, "1W", true, true);
     bool ok = true;
-    for (const Row* row : {&holiday, &parts, &shorter, &week, &month, &own_bars, &hourly_bars})
+    for (const Row* row : {&holiday, &parts, &shorter, &week, &month, &own_bars, &hourly_bars, &unlisted,
+                           &unlisted_hours, &unlisted_week, &traded, &traded_week, &traded_week_hours})
         for (const bool ahead : {false, true}) ok &= matches(*row, ahead);
     // Before the hourly bars begin, a chart bar stands in for them.
     ok &= matches(holiday, true, 2);

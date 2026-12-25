@@ -21,10 +21,9 @@
 // has fl(C + x) == U), so K-ULP2's charge never meets this rule; every dust
 // case checks that, and that the dust is at most one ulp of U.
 //
-// These sums characterize the raw inputs. Host admission cuts the openings
-// and close independently; a Transact can then cross the book. The C++ cases run on the
-// request core's staged and direct paths, which must agree bit for bit, hashes
-// included.
+// These sums characterize the raw inputs. The host counts the openings and the
+// close in 1e-8 units, each by itself, and the close still ends where its own
+// lots end.
 //
 //   sum-reduce, sum-transact      long {fl(80/84.5), fl(92/84.5)} closed by its
 //                                 own sum U: the second lot kept 2^-52
@@ -43,9 +42,6 @@
 //   current-sum                   sum-reduce through execute_current
 //   c-host-sum, c-host-prefix     sum-reduce and prefix-transact through
 //                                 strategy_native_submit_v1
-//   engine-opening-scope          the settlement's own inspect, project and
-//                                 settle on an opening scope of two lots around
-//                                 a lot of another opening
 //   battery                       2,000 seeded books of 2-4 lots sized from cash
 //                                 at tick prices, closed by the book's sum, by a
 //                                 FIFO prefix's sum, or by the sum of a prefix
@@ -87,7 +83,6 @@ namespace {
 
 using namespace pineforge;
 namespace no = pineforge::native_order;
-namespace ex = pineforge::execution;
 
 int checks = 0;
 int failures = 0;
@@ -262,9 +257,7 @@ std::vector<Bar> flat_bars(double price) {
 
 class Host final : public NativeStrategyHost {
 public:
-    Host(const Case& c, bool direct) : case_(c) {
-        as_native_consumer(execution_consumer()).set_direct_mutation(direct);
-    }
+    explicit Host(const Case& c) : case_(c) {}
 
     void on_native_run_begin() override {
         placed_ = false;
@@ -324,9 +317,9 @@ private:
     std::vector<no::RequestHandle> openings_;
 };
 
-Outcome run_cpp(const Case& c, bool direct, Host** keep = nullptr) {
+Outcome run_cpp(const Case& c, Host** keep = nullptr) {
     static std::vector<std::unique_ptr<Host>> kept;
-    auto host = std::make_unique<Host>(c, direct);
+    auto host = std::make_unique<Host>(c);
     Outcome out;
     const auto setup = host->configure_native(spec_for(c.name, c.tick));
     CHECK(setup.status == NativeSetupStatus::Applied);
@@ -382,41 +375,39 @@ void print_outcome(const char* path, const Outcome& o) {
     for (double lot : o.lots) std::printf("         lot %a\n", lot);
 }
 
-// derived from rule 18 and the 1e-8 unit
-// Reuse the independent FIFO walk on the quantities actually admitted.
-// A Reduce stops at its scope. A Transact spends its entire signed amount.
+// docs/pages/native-engine.md: an order "closes a lot whole when less than one
+// `1e-8` unit would stay of that lot, and it is over there when less than one
+// would stay of the order, by the counts or by the sizes as asked for." Every
+// close here is the sum of the lots it closes, so it ends at the last of them.
 struct Expected {
     Split split;
     double closed, opened, filled, position, unfilled;
 };
 
 // expectation corrected: sums of doubles -> sums of steps, because each
-// order is cut separately before the book spends it. The original binary
+// order is counted separately before the book spends it. The original binary
 // sums above still describe the inputs that used to leave dust.
+// expectation corrected: up to three steps left, taken from the next lot or
+// opened on the other side -> none, because a close by the sum of the sizes
+// sent ends where their lots end. Version 1.16.0 opened nothing and left
+// nothing here either.
+// expectation corrected: a count times 1e-8 -> the count divided by 1e8, because
+// a size "reads as the `double` next to its decimal" (docs/pages/native-engine.md,
+// "How the account reckons").
 Expected expected_fill(const Case& c) {
-    const auto count = [](double raw) {
-        // Recover the integer from the already truncated fixture value.
-        return std::llround(native_size_fixture::booked(raw) * 1e8);
-    };
     const auto members = members_of(c);
+    const auto last = c.close == Close::Flatten ? c.lots.size()
+                                                : split_of(c.lots, members, c.units).last;
     Split split;
-    const auto asked = count(c.units);
     long long closed = 0, held = 0;
     for (std::size_t i = 0; i < c.lots.size(); ++i) {
-        const auto lot = count(c.lots[i]);
-        const auto available = members[i] ? lot : 0;
-        const auto cut = c.close == Close::Flatten ? available : std::min(available, asked - closed);
-        if (cut) split.rows.push_back(cut * 1e-8);
-        if (cut < lot) split.survivors.push_back((lot - cut) * 1e-8);
-        closed += cut;
-        held += lot - cut;
+        const auto lot = static_cast<long long>(native_size_fixture::step_count(c.lots[i]));
+        const bool whole = members[i] && i <= last;
+        (whole ? split.rows : split.survivors).push_back(lot / 1e8);
+        (whole ? closed : held) += lot;
     }
-    const auto filled = c.close == Close::Transact ? asked : closed;
-    const auto excess = filled - closed;
-    if (excess) split.survivors.push_back(excess * 1e-8);
     const double side = c.long_book ? 1 : -1;
-    return {std::move(split), closed * 1e-8, -side * excess * 1e-8,
-            filled * 1e-8, side * (held - excess) * 1e-8, std::max(0LL, asked - filled) * 1e-8};
+    return {std::move(split), closed / 1e8, 0, closed / 1e8, side * held / 1e8, 0};
 }
 
 void judge(const Case& c, const Outcome& o) {
@@ -461,13 +452,9 @@ void run_cpp_case(const Case& c, bool expect_dust) {
     CHECK(s.dust() == expect_dust);
     if (expect_dust) check_dust_arithmetic(s);
     CHECK(s.rows == whole_prefix(c, s));
-    const Outcome staged = run_cpp(c, false);
-    const Outcome direct = run_cpp(c, true);
-    print_outcome("staged", staged);
-    print_outcome("direct", direct);
-    judge(c, staged);
-    judge(c, direct);
-    CHECK(staged == direct);
+    const Outcome outcome = run_cpp(c);
+    print_outcome("run", outcome);
+    judge(c, outcome);
 }
 
 void run_current_case(const Case& c) {
@@ -475,22 +462,20 @@ void run_current_case(const Case& c) {
     const Split s = split_of(c.lots, members_of(c), c.units);
     print_split(c.name, s);
     CHECK(s.dust());
-    for (bool direct : {false, true}) {
-        Host* host = nullptr;
-        const Outcome o = run_cpp(c, direct, &host);
-        print_outcome(direct ? "direct" : "staged", o);
-        judge(c, o);
-        CHECK(host && !host->current_threw_ && host->current_);
-        if (host && host->current_) {
-            const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*host->current_);
-            CHECK(e != nullptr);
-            if (e) {
-                // derived from rule 18 and the 1e-8 unit
-                const auto expected = expected_fill(c);
-                CHECK(e->closed_units == expected.closed);
-                CHECK(e->filled_working == expected.filled);
-                CHECK(e->terminal);
-            }
+    Host* host = nullptr;
+    const Outcome o = run_cpp(c, &host);
+    print_outcome("run", o);
+    judge(c, o);
+    CHECK(host && !host->current_threw_ && host->current_);
+    if (host && host->current_) {
+        const auto* e = std::get_if<no::ExecutionAppliedEvent>(&*host->current_);
+        CHECK(e != nullptr);
+        if (e) {
+            // derived from rule 18 and the 1e-8 unit
+            const auto expected = expected_fill(c);
+            CHECK(e->closed_units == expected.closed);
+            CHECK(e->filled_working == expected.filled);
+            CHECK(e->terminal);
         }
     }
 }
@@ -500,25 +485,20 @@ void run_flatten_control(const Case& c) {
     scenario = c.name;
     // derived from rule 18 and the 1e-8 unit
     const auto expected = expected_fill(c);
-    const Outcome staged = run_cpp(c, false);
-    const Outcome direct = run_cpp(c, true);
+    const Outcome o = run_cpp(c);
     std::printf("%s: Flatten of %zu lots\n", c.name, c.lots.size());
-    print_outcome("staged", staged);
-    print_outcome("direct", direct);
-    for (const Outcome* o : {&staged, &direct}) {
-        CHECK(o->completed);
-        CHECK(o->failure_code == 0);
-        CHECK(o->working == 0);
-        CHECK(o->fills.size() == 1);
-        if (o->fills.size() == 1) {
-            CHECK(o->fills.front().closed == expected.closed);
-            CHECK(o->fills.front().terminal);
-        }
-        CHECK(o->rows == expected.split.rows);
-        CHECK(o->lots.empty());
-        CHECK(o->signed_units == 0.0);
+    print_outcome("run", o);
+    CHECK(o.completed);
+    CHECK(o.failure_code == 0);
+    CHECK(o.working == 0);
+    CHECK(o.fills.size() == 1);
+    if (o.fills.size() == 1) {
+        CHECK(o.fills.front().closed == expected.closed);
+        CHECK(o.fills.front().terminal);
     }
-    CHECK(staged == direct);
+    CHECK(o.rows == expected.split.rows);
+    CHECK(o.lots.empty());
+    CHECK(o.signed_units == 0.0);
 }
 
 // A one-lot book settles through the fused settlement; its rest is the
@@ -529,11 +509,11 @@ void run_one_lot_control(const Case& c) {
     print_split(c.name, s);
     CHECK(!s.dust());
     internal::count_settlement_paths(true);
-    const Outcome fused = run_cpp(c, false);
+    const Outcome fused = run_cpp(c);
     const auto counts = internal::settlement_path_counts();
     internal::count_settlement_paths(false);
     internal::set_fused_settlement(false);
-    const Outcome staged = run_cpp(c, false);
+    const Outcome staged = run_cpp(c);
     internal::set_fused_settlement(true);
     print_outcome("fused", fused);
     print_outcome("chain", staged);
@@ -687,102 +667,6 @@ void run_c_case(const Case& c) {
     strategy_native_host_free(h.host);
 }
 
-// ---- The settlement's own calls on an opening scope --------------------------
-
-// Three lots: two of one opening (incarnation 7) around one of another (8). The
-// opening scope's request is the sum of its two lots, so it ends exactly at its
-// second lot; the lot of 8 is not a member and is not touched. The selected set
-// {7} is the control: the settlement consumes a selection whose request is its
-// whole sum exactly, before and after the rule.
-class EngineHost final : public NativeStrategyHost {
-public:
-    EngineHost(double a, double m, double b, double u) : a_(a), m_(m), b_(b), u_(u) {}
-
-    void on_native_run_begin() override {
-        const ex::PhysicalExecutionContext context{current_bar_.timestamp, bar_index_, {}};
-        seeded_ = seed(a_, 7, context) && seed(m_, 8, context) && seed(b_, 7, context);
-        if (!seeded_) return;
-        const ex::Fill fill{kPrice, "close", "", 9};
-        const ex::Action action = order_action::Reduce{u_};
-        const ex::OpeningExposure scope{7, position_cycle_seq_};
-        const ex::SelectedOpeningSet selected{position_cycle_seq_, {7}};
-        inspect = inspect_native_settlement_scoped(action, fill, scope);
-        inspect_selected = inspect_native_settlement_selected(action, fill, selected);
-        project = project_native_settlement_scoped_v1(action, fill, scope);
-        result = settle_native_execution_scoped_at(action, fill, context, scope);
-        for (const auto& lot : pyramid_entries_) lots.push_back(lot.qty);
-        for (const auto& trade : trades_) rows.push_back(trade.qty);
-        position = position_qty_;
-    }
-
-    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
-
-    bool seeded_ = false;
-    ex::SettlementInspection inspect, inspect_selected;
-    ex::AccountEffectProjection project;
-    ex::Result result;
-    std::vector<double> lots, rows;
-    double position = 0.0;
-
-private:
-    bool seed(double units, std::uint64_t incarnation, const ex::PhysicalExecutionContext& ctx) {
-        return settle_native_execution_at(order_action::Transact{units},
-                   ex::Fill{kPrice, "open", "", incarnation}, ctx).status
-               == ex::Status::Applied;
-    }
-    double a_, m_, b_, u_;
-};
-
-void run_engine_case() {
-    scenario = "engine-opening-scope";
-    const double a = 80.0 / kPrice, m = 5.0, b = 92.0 / kPrice;
-    const double u = a + b;
-    const Split s = split_of({a, m, b}, {true, false, true}, u);
-    print_split(scenario.c_str(), s);
-    CHECK(s.dust());
-    check_dust_arithmetic(s);
-    EngineHost host(a, m, b, u);
-    CHECK(host.configure_native(spec_for("engine-opening-scope", 0.25)).status
-          == NativeSetupStatus::Applied);
-    const auto bars = flat_bars(kPrice);
-    host.run(bars.data(), static_cast<int>(bars.size()));
-    std::printf("  inspect status=%d closed=%a lots=%zu; selected status=%d closed=%a lots=%zu; "
-                "project status=%d closed=%a after=%a; settle status=%d closed=%a rows=%zu\n",
-                static_cast<int>(host.inspect.status), host.inspect.closed_units,
-                host.inspect.resulting_lot_count,
-                static_cast<int>(host.inspect_selected.status),
-                host.inspect_selected.closed_units, host.inspect_selected.resulting_lot_count,
-                static_cast<int>(host.project.status), host.project.closed_units,
-                host.project.signed_units_after, static_cast<int>(host.result.status),
-                host.result.closed_units, host.result.closed_trade_count);
-    for (double row : host.rows) std::printf("         row %a\n", row);
-    for (double lot : host.lots) std::printf("         lot %a\n", lot);
-    CHECK(host.seeded_);
-    CHECK(host.inspect.status == ex::Status::Applied);
-    CHECK(host.inspect.closed_units == u);
-    CHECK(host.inspect.opened_units == 0.0);
-    CHECK(host.inspect.resulting_lot_count == 1);
-    CHECK(host.inspect.resulting_abs_units == m);
-    CHECK(host.inspect_selected.status == ex::Status::Applied);
-    CHECK(host.inspect_selected.closed_units == u);
-    CHECK(host.inspect_selected.resulting_lot_count == 1);
-    CHECK(host.inspect_selected.resulting_abs_units == m);
-    CHECK(host.project.status == ex::Status::Applied);
-    CHECK(host.project.closed_units == u);
-    CHECK(host.project.resulting_lot_count == 1);
-    CHECK(host.project.signed_units_after == m);
-    CHECK(host.result.status == ex::Status::Applied);
-    CHECK(host.result.closed_units == u);
-    CHECK(host.result.closed_trade_count == 2);
-    CHECK(host.rows == (std::vector<double>{a, b}));
-    CHECK(host.rows == s.rows);
-    CHECK(fold(host.rows) == u);
-    CHECK(host.lots == (std::vector<double>{m}));
-    CHECK(host.lots == s.survivors);
-    CHECK(host.position == m);
-    CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-}
-
 // ---- The randomized battery -----------------------------------------------------
 
 struct Rng {
@@ -863,17 +747,13 @@ void run_battery() {
             check_dust_arithmetic(s);
         }
         const int failures_before = failures;
-        const Outcome staged = run_cpp(c, false);
-        const Outcome direct = run_cpp(c, true);
-        judge(c, staged);
-        judge(c, direct);
-        CHECK(staged == direct);
+        const Outcome outcome = run_cpp(c);
+        judge(c, outcome);
         if (failures != failures_before) {
             ++failed_books;
             if (failed_books <= 3) {
                 print_split(name, s);
-                print_outcome("staged", staged);
-                print_outcome("direct", direct);
+                print_outcome("run", outcome);
             }
         }
     }
@@ -890,37 +770,29 @@ void run_battery() {
 
 void run_genuine_case(const Case& c) {
     scenario = c.name;
-    Host* staged_host = nullptr;
-    Host* direct_host = nullptr;
-    const Outcome staged = run_cpp(c, false, &staged_host);
-    const Outcome direct = run_cpp(c, true, &direct_host);
+    Host* host = nullptr;
+    const Outcome o = run_cpp(c, &host);
     std::printf("%s: U=%a\n", c.name, c.units);
-    print_outcome("staged", staged);
-    print_outcome("direct", direct);
+    print_outcome("run", o);
     // expectation corrected: callback failure -> one rejected opening, because
     // only the last lot exceeds the count. The full roster never forms.
     const std::vector<double> kept(c.lots.begin(), c.lots.end() - 1);
-    for (const Host* host : {staged_host, direct_host}) {
-        CHECK(host && host->last_error().empty());
-        int rejected = 0;
-        for (const auto& row : host->native_events(0)) {
-            if (!row.command) continue;
-            if (const auto* r = std::get_if<no::RejectedEvent>(&*row.command)) {
-                CHECK(r->reason == no::RequestRejectReason::InvalidQuantity);
-                ++rejected;
-            }
+    CHECK(host && host->last_error().empty());
+    int rejected = 0;
+    for (const auto& row : host->native_events(0)) {
+        if (!row.command) continue;
+        if (const auto* r = std::get_if<no::RejectedEvent>(&*row.command)) {
+            CHECK(r->reason == no::RequestRejectReason::InvalidQuantity);
+            ++rejected;
         }
-        CHECK(rejected == 1);
     }
-    for (const Outcome* o : {&staged, &direct}) {
-        CHECK(o->completed && o->failure_code == 0 && o->working == 0);
-        CHECK(o->discriminator == 0);
-        CHECK(o->lots == kept && o->signed_units == fold(kept));
-        CHECK(o->rows.empty());
-        CHECK(o->fills.empty());
-        CHECK(o->rejections.empty());
-    }
-    CHECK(staged == direct);
+    CHECK(rejected == 1);
+    CHECK(o.completed && o.failure_code == 0 && o.working == 0);
+    CHECK(o.discriminator == 0);
+    CHECK(o.lots == kept && o.signed_units == fold(kept));
+    CHECK(o.rows.empty());
+    CHECK(o.fills.empty());
+    CHECK(o.rejections.empty());
 }
 
 }  // namespace
@@ -973,13 +845,15 @@ int main() {
     run_current_case({"current-sum", {a, b}, sum, Close::Reduce, true, {}, true});
     run_c_case({"c-host-sum", {a, b}, sum, Close::Reduce});
     run_c_case({"c-host-prefix", {a, b, 10.0}, sum, Close::Transact});
-    run_engine_case();
     run_flatten_control({"flatten-control", {a, b}, 0.0, Close::Flatten});
     run_one_lot_control({"one-lot-control", {a}, a, Close::Reduce});
     run_battery();
 
     // The opening overflows with zero, one or two orders ahead of it.
-    const double big = std::ldexp(1.0, 60);
+    // expectation corrected: 2^60 units -> 2^64, because the unit of the book grows with
+    // an order and only 2^63 whole units are too many for it (docs/pages/native-engine.md,
+    // "What a host gets from a quantity").
+    const double big = std::ldexp(1.0, 64);
     run_genuine_case({"genuine-plan", {big}, 1.0, Close::Reduce, true, {}, false, 1.0, 0.25});
     run_genuine_case({"genuine-survivor", {1024.0, big}, 1025.0, Close::Reduce, true, {}, false,
                       1.0, 0.25});

@@ -1,5 +1,5 @@
-// The explicit source risk setter must retain IntradayCap's assignment
-// semantics: update its limit.
+// The host's own limits before a run: the count of fills it was given, and an
+// amount in percent that stays beside a later one in cash.
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cstdio>
@@ -19,41 +19,27 @@ int failures = 0;
     }                                                                            \
 } while (0)
 
-using Cap = compat::pine::IntradayCap;
-
 class Fixture final : public source::PineStrategyHost {
 public:
     void on_source_bar(const Bar&) override {}
 
-    const Cap& cap() const { return adapter_.cap; }
+    int most_fills() const { return adapter_.host_risk_config().max_intraday_filled_orders; }
 
-    bool drawdown_is_percent() const { return adapter_.max_drawdown_is_percent(); }
+    // The second amount of a limit is its percent.
+    bool drawdown_is_percent() const {
+        return adapter_.capture_replay_risk_config().drawdown.amounts[1].has_value();
+    }
     bool intraday_loss_is_percent() const {
-        return adapter_.max_intraday_loss_is_percent();
+        return adapter_.capture_replay_risk_config().intraday_loss.amounts[1].has_value();
     }
 };
 
-void check_cap_matches(const Cap& actual, const Cap& expected) {
-    CHECK(actual.configuration().limit == expected.configuration().limit);
-    CHECK(actual.budget().day().has_value() == expected.budget().day().has_value());
-    if (actual.budget().day() && expected.budget().day())
-        CHECK(*actual.budget().day() == *expected.budget().day());
-    CHECK(actual.budget().charged_slots() == expected.budget().charged_slots());
-    CHECK(actual.budget().latched() == expected.budget().latched());
-    CHECK(actual.budget().transfer().has_value() == expected.budget().transfer().has_value());
-    CHECK(actual.due_cause().has_value() == expected.due_cause().has_value());
-    CHECK(actual.next_action() == expected.next_action());
-}
-
-void test_setter_matches_integer_assignment() {
+void test_setter_keeps_the_count() {
     Fixture host;
-    Cap direct;
 
+    CHECK(host.most_fills() == 0);
     host.set_pine_risk_max_intraday_filled_orders(4);
-    direct = 4;
-    check_cap_matches(host.cap(), direct);
-    CHECK(host.cap().configuration().limit == 4);
-    CHECK(host.cap().budget().charged_slots() == 0);
+    CHECK(host.most_fills() == 4);
 }
 
 void test_percent_flags_are_sticky() {
@@ -71,7 +57,7 @@ void test_percent_flags_are_sticky() {
 } // namespace
 
 int main() {
-    test_setter_matches_integer_assignment();
+    test_setter_keeps_the_count();
     test_percent_flags_are_sticky();
     std::printf("checks=%d failures=%d\n", checks, failures);
     return failures == 0 ? 0 : 1;

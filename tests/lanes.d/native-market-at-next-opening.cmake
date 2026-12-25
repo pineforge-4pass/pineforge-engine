@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_market_at_next_opening)
+pineforge_add_unit_test(test_native_market_at_next_opening)

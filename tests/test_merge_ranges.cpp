@@ -25,7 +25,9 @@
 //
 // Each row is played twice: as a requested bar, and as a series of a program's
 // own. There the hours end the bar that they cut, every print counts in a day,
-// and a week or a month is dated by its first day with a bar.
+// and a week or a month is dated by its first day with a bar. The weeks and the
+// months of a chart itself are cut without naming the timeframes with each input.
+// They are played like that, too, in every way.
 
 namespace {
 using namespace pineforge;
@@ -65,6 +67,8 @@ const Row rows[] = {
     {"hours past midnight, the clock goes forward", "America/New_York", "1800-1700", midnight(2030, 3, 7), 5, 5},
     {"hours past midnight, the clock goes back", "America/New_York", "1800-1700", midnight(2030, 10, 27), 20, 15},
     {"an evening beside its day", "Asia/Taipei", "1500-0500,0845-1345", midnight(2030, 1, 24), 14, 15},
+    {"an evening beside its day over two months, the clock goes forward", "America/Chicago",
+     "1900-0745,0830-1320:23456", midnight(2030, 2, 25), 45, 15},
     {"an evening joined to its day", "Asia/Taipei", "1900-0745U0830-1320", midnight(2030, 1, 24), 8, 5},
     {"parts of every day, the clock goes forward", "America/New_York", "2000-0400,0600-1700:1234567",
      midnight(2030, 3, 9), 3, 5},
@@ -151,8 +155,9 @@ std::ostream& operator<<(std::ostream& out, const Shown& shown) {
                << (shown.partial ? ", not given out" : "");
 }
 
-bool same_bars(const Row& row, std::size_t number, bool own_series) {
-    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+// `named`: each input comes with the texts of both timeframes.
+bool same_bars(const Row& row, std::size_t number, bool own_series, bool named) {
+    const auto hours = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written);
     if (!hours) {
         std::cerr << "NOT COMPARED " << row.name << ": expected hours that can be read, got '" << row.hours << "'\n";
         return false;
@@ -188,6 +193,7 @@ bool same_bars(const Row& row, std::size_t number, bool own_series) {
         // Its bars hold several inputs, and one of them fits into the row's days.
         const auto seconds = tf_to_seconds(target);
         if (seconds <= row.width * 60 || seconds > row.days * 86'400) continue;
+        if (!named && target != "W" && target != "M") continue;
         const auto& way = ways[number++ % std::size(ways)];
         const auto next = [&](std::size_t i) {
             return way.known && i + 1 < inputs.size() ? std::optional(inputs[i + 1].timestamp) : std::nullopt;
@@ -195,9 +201,11 @@ bool same_bars(const Row& row, std::size_t number, bool own_series) {
         const auto feed = [&](TimeframeAggregator& bars, std::size_t i) {
             const Stamp ms = inputs[i].timestamp;
             const auto close = way.chart ? std::optional((ms / way.chart + 1) * way.chart) : std::nullopt;
-            return bars.feed(inputs[i], next(i), close, width, target, {way.confirm, false, false, own_series});
+            const NativeCloseConfirmation confirmation{way.confirm, false, false, own_series};
+            return named ? bars.feed(inputs[i], next(i), close, width, target, confirmation)
+                         : bars.feed(inputs[i], next(i), close, confirmation);
         };
-        TimeframeAggregator asking(target, width, row.zone, row.hours), told = asking;
+        TimeframeAggregator asking(target, width, row.zone, row.hours, native_calendar::as_written), told = asking;
         asking.set_early_close_completes(way.early);
         told.set_early_close_completes(way.early);
         asking.set_hours_end_bars(own_series);
@@ -234,14 +242,16 @@ bool same_bars(const Row& row, std::size_t number, bool own_series) {
             if (same(want[i], got)) continue;
             ok = false;
             std::cerr << "FAIL " << row.name << ", " << width << " to " << target << ' ' << way.name
-                      << (own_series ? ", a series of its own" : "") << ", the input at " << inputs[i].timestamp
+                      << (own_series ? ", a series of its own" : "") << (named ? "" : ", without the texts")
+                      << ", the input at " << inputs[i].timestamp
                       << (merges ? ", merged" : ", fed") << ": expected " << want[i] << "; got " << got << '\n';
             break;
         }
     }
     // The ranges have to be of use, or the comparison shows nothing.
     if (merged * 10 >= fed) return ok;
-    std::cerr << "NOT COMPARED " << row.name << ": expected that a tenth of " << fed
+    std::cerr << "NOT COMPARED " << row.name << (own_series ? ", a series of its own" : "")
+              << (named ? "" : ", without the texts") << ": expected that a tenth of " << fed
               << " inputs only merge, got " << merged << '\n';
     return false;
 }
@@ -251,6 +261,11 @@ bool same_bars(const Row& row, std::size_t number, bool own_series) {
 int main() {
     bool ok = true;
     for (const bool own_series : {false, true})
-        for (const auto& row : rows) ok = same_bars(row, static_cast<std::size_t>(&row - rows), own_series) && ok;
+        for (const auto& row : rows) {
+            ok = same_bars(row, static_cast<std::size_t>(&row - rows), own_series, true) && ok;
+            // Where its own bars date the days, a chart cuts its bars by the hours all the same.
+            for (std::size_t way = 0; way < std::size(ways) && !row.charted; ++way)
+                ok = same_bars(row, way, own_series, false) && ok;
+        }
     return ok ? 0 : 1;
 }

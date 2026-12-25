@@ -371,9 +371,11 @@ Result exercise(int inputs, std::uint64_t interval, const std::string& zone,
     return {carried.work(), batch_rows};
 }
 
-void last_fill_with_open_units() {
+// With both report settings on, or with neither.
+void last_fill_with_open_units(bool settings) {
     auto config = l2_fixture::report_spec("live-last-fill");
     config.report_policy = NativeReportPolicy::KernelRecorded;
+    config.report_every_look = config.report_entry_fee_when_paid = settings;
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations == 1) put(h, tx(2));
@@ -393,22 +395,29 @@ void last_fill_with_open_units() {
     REQUIRE(patch.interval_ratios && patch.ratios_as_of_input == 0);
     patches.update(patch, "live", 1, host.stream_state_hash());
     full.update(BatchReport(host).c(), "live", 1, host.stream_state_hash());
-    // Sell one at 105: 10000 + 5 realized - two fees of 2 = 10001.
-    // The remaining unit earns 5 at the fill and 8 at the last price.
+    // Sell one at 105: 5 - its fee of 2 - half the entry's fee of 2 = 2.
+    // The other unit earns 8 at the close of 108; its half waits for its sale.
+    // expectation corrected: 10006 -> 10010, 5 -> 8 and 10009 -> 10010, because
+    // a program's point stands at the bar's close (docs/pages/metrics.md, "The
+    // equity curve samples initial_capital + net_profit + open_profit") and the
+    // document shows the last point (runner/README.md, "Cumulative reports").
+    // Where the fee counts when it is paid, the waiting half of 1 is off already.
+    const double equity = settings ? 10009 : 10010;
     for (const auto* route : {&full, &patches}) {
         const auto doc = parse_json(route->json());
         const auto& curve = doc.at("report").at("equity_curve").items;
         REQUIRE(curve.size() == 3);
-        CHECK(curve.back().at("equity").real() == 10006);
-        CHECK(curve.back().at("open_profit").real() == 5);
-        CHECK(doc.at("equity").real() == 10009);
+        CHECK(curve.back().at("equity").real() == equity);
+        CHECK(curve.back().at("open_profit").real() == 8);
+        CHECK(doc.at("equity").real() == equity);
         CHECK(doc.at("open_profit").real() == 8);
     }
 }
 
-void account_between_samples() {
+void account_between_samples(bool settings) {
     auto config = l2_fixture::report_spec("live-account");
     config.report_policy = NativeReportPolicy::KernelRecorded;
+    config.report_every_look = config.report_entry_fee_when_paid = settings;
     config.initial_capital = 1000;
     config.account_fx = 2;
     Host host;
@@ -427,7 +436,15 @@ void account_between_samples() {
     REQUIRE(host.stream_begin(warmup, 3, "1", "1"));
     LiveReportAccumulator carried;
     ReportDeltas documents(true);
-    const auto check = [&](std::uint64_t cursor, double equity, double open) {
+    // Two units bought at 100 earn 2 * 2 * 2 at 102; the entry's fee waits for
+    // the sale. Between two samples the document keeps the last point.
+    // expectation corrected: 1006 -> 1008, and the document's account 1002/4
+    // and 992/0 -> 1008/8, because a program's document shows its last point
+    // (runner/README.md, "Cumulative reports").
+    // With both settings the document follows the price: 1000 - 2 + 8, then
+    // 1000 - 2 + 4 at 101, and 1000 - 4 - 2 - 2 once both are sold at 99.
+    const auto check = [&](std::uint64_t cursor, double live_equity, double live_open) {
+        const double equity = settings ? live_equity : 1008, open = settings ? live_open : 8;
         const BatchReport snapshot(host);
         CHECK(snapshot.c().metrics.equity.open_pl == open);
         documents.update(carried.update(host, cursor), "live", cursor, host.stream_state_hash());
@@ -437,10 +454,9 @@ void account_between_samples() {
         CHECK(doc.at("equity").real() == equity);
         const auto& points = doc.at("report").at("equity_curve").items;
         REQUIRE(points.size() == 3);
-        CHECK(points.back().at("equity").real() == 1006);
+        CHECK(points.back().at("equity").real() == (settings ? 1006 : 1008));
         CHECK(points.back().at("open_profit").real() == 8);
     };
-    // Two units cost 100 each. Each price step earns four; each order costs two.
     check(0, 1006, 8);
     REQUIRE(host.stream_push_tick({T + 180000, 1, 102, 1}));
     REQUIRE(host.stream_push_tick({T + 180001, 2, 101, 1}));
@@ -478,18 +494,22 @@ void finished_account_rounding() {
     documents.update(carried.update(host, 0), "finished", 0, host.stream_state_hash());
     const auto doc = parse_json(documents.full_json());
     const auto& point = doc.at("report").at("equity_curve").items.back();
-    // Selling one earns one. The sample rounds away the other unit's gain
-    // of one, but its gain of two at the end is exactly representable.
-    CHECK(point.at("equity").real() == balance);
-    CHECK(point.at("open_profit").real() == 1);
+    // Selling one earns one, and the other unit's gain of two at the close is
+    // exactly representable.
+    // expectation corrected: balance and 1 -> balance + 2 and 2, because a
+    // program's point stands at the bar's close (docs/pages/metrics.md).
+    CHECK(point.at("equity").real() == balance + 2);
+    CHECK(point.at("open_profit").real() == 2);
     CHECK(doc.at("equity").real() == balance + 2);
     CHECK(doc.at("open_profit").real() == 2);
 }
 
 void exactness() {
-    account_between_samples();
     finished_account_rounding();
-    last_fill_with_open_units();
+    for (const bool settings : {false, true}) {
+        account_between_samples(settings);
+        last_fill_with_open_units(settings);
+    }
     for (const auto* zone : {"UTC", "America/New_York"}) {
         exercise(131, 1, zone, true);
         exercise(131, 7, zone, true);
@@ -511,9 +531,10 @@ void exactness() {
 struct TailHost : Host {
     void name(const std::string& value) { intern_trace_name(value); }
     void replace_held(double equity, double open_profit) {
-        assert(!equity_curve_.empty());
-        equity_curve_.back().equity = equity;
-        equity_curve_.back().open_profit = open_profit;
+        auto* const held = last_equity_point();
+        assert(held);
+        held->equity = equity;
+        held->open_profit = open_profit;
     }
     void present_report(ReportC* out) const override {
         if (!out->equity_curve_len) return;

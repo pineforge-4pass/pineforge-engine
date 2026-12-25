@@ -1,5 +1,6 @@
 #pragma once
 
+#include "plain_store_row.hpp"
 #include <pineforge/detail/o1_store.hpp>
 
 #include <cerrno>
@@ -97,7 +98,7 @@ struct Session {
     DiskBacking backing;
     pineforge::detail::o1::Shape shape{4096, 8};
     std::unique_ptr<pineforge::detail::o1::Store> store =
-        pineforge::detail::o1::Store::open(shape, backing);
+        pineforge::detail::o1::Store::open(plain_row::in_row(shape), backing);
 };
 static_assert(8 <= pineforge::detail::o1::kMaxResidentPages &&
                   1024 <= pineforge::detail::o1::kMaxChunkBytes,

@@ -292,6 +292,45 @@ static int test_percentrank_to_the_last_digit() {
     return fails;
 }
 
+// The last digit of a value between two others, as recorded on TradingView.
+static int test_percentiles_to_the_last_digit() {
+    int fails = 0;
+    const auto check = [&fails](const char* name, std::size_t length, double percentage,
+                                double got, double want) {
+        if (got == want) return;
+        std::printf("FAIL %s of %zu values at %g: got %.17g want %.17g\n",
+                    name, length, percentage, got, want);
+        ++fails;
+    };
+    // Each whole number below the length, once.
+    const auto whole = [](int length) {
+        std::vector<double> window;
+        for (int i = 0; i < length; ++i) window.push_back(i);
+        return window;
+    };
+    struct Percentile { std::vector<double> window; double percentage, value; };
+    const Percentile linear[] = {
+        {whole(25), 58.0, 14.0}, {whole(50), 29.0, 14.0},
+        {whole(50), 57.0, 28.0}, {whole(100), 14.5, 14.0},
+    };
+    for (const auto& row : linear) {
+        ta::PercentileLinearInterpolation percentile(static_cast<int>(row.window.size()));
+        double got = na<double>();
+        for (const double value : row.window) got = percentile.compute(value, row.percentage);
+        check("percentile_linear_interpolation", row.window.size(), row.percentage, got, row.value);
+    }
+    const Percentile nearest[] = {
+        {whole(25), 28.0, 7.0}, {whole(100), 55.0, 55.0}, {whole(200), 27.5, 55.0},
+    };
+    for (const auto& row : nearest) {
+        ta::PercentileNearestRank percentile(static_cast<int>(row.window.size()));
+        double got = na<double>();
+        for (const double value : row.window) got = percentile.compute(value, row.percentage);
+        check("percentile_nearest_rank", row.window.size(), row.percentage, got, row.value);
+    }
+    return fails;
+}
+
 static int test_ema_seeds_from_first_value() {
     int fails = 0;
     ta::EMA ema(5);
@@ -542,6 +581,7 @@ int main() {
     int fails = test_linreg_na_in_window()
               + test_percentrank_pine_semantics()
               + test_percentrank_to_the_last_digit()
+              + test_percentiles_to_the_last_digit()
               + test_ema_seeds_from_first_value()
               + test_ema_ignores_na_inputs()
               + test_sar_matches_pine_reference_initialization()

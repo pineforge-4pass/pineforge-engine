@@ -13,8 +13,11 @@ namespace metrics {
 
 enum class TradeFilter { ALL, LONG, SHORT };
 
+// The net profit is one sum of all rows. With TenDigits it is the wins less the
+// losses, each added up by itself, which can end in another last digit.
 pf_trade_stats_t compute_trade_stats(const TradeC* trades, int n,
-                                     TradeFilter filter, double initial_capital);
+                                     TradeFilter filter, double initial_capital,
+                                     order_action::Arithmetic how = order_action::Arithmetic::Plain);
 
 // Drawdown and run-up use only the supplied equity points. This call cannot
 // see prices between them. Engine reports use the account's path.

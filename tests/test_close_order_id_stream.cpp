@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace pineforge;
@@ -35,8 +36,14 @@ struct Book final : Host {
         if (pine_bar_index() == 1 && submit) submit(*this);
     }
 
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
+                                 const NativeDecisionContext&) override {
+        orders.resize(fill.first_trade_index + fill.closed_trade_count, fill.request().label);
+    }
+
     double units;
     Submit submit, limit;
+    std::vector<std::string> orders; // of each closed trade, as the event names it
 };
 
 // Four bars, a minute apart from `first` on: two at 100, then two at `open`.
@@ -50,9 +57,11 @@ bool check(const char* name, std::initializer_list<Close> expected,
     bool fed = book.stream_begin(bars, 1, "1", "1");
     for (int i = 1; fed && i < 4; ++i) fed = book.stream_push_bar(bars[i]);
     const bool ended = fed && book.stream_end();
-    if (!ended || !book.last_error().empty() || book.closed_trade_count() != expected.size()) {
+    if (!ended || !book.last_error().empty() || book.closed_trade_count() != expected.size()
+        || book.orders.size() != expected.size()) {
         std::cerr << "NOT COMPARED " << name << ": fed " << fed << "/1, ended " << ended << "/1, error '"
                   << book.last_error() << "'/'', closed trades " << book.closed_trade_count()
+                  << '/' << expected.size() << ", in events " << book.orders.size()
                   << '/' << expected.size() << '\n';
         return false;
     }
@@ -70,10 +79,12 @@ bool check(const char* name, std::initializer_list<Close> expected,
         }
         const auto& want = expected.begin()[exits++];
         const auto trade = book.get_report_trade(static_cast<int>(action.closed_trade_index));
-        if (action.order_id != want.order || trade.exit_id != want.exit
+        const auto& sent = book.orders[action.closed_trade_index];
+        if (action.order_id != want.order || sent != want.order || trade.exit_id != want.exit
             || action.comment != trade.exit_comment) {
             std::cerr << "FAIL " << name << " trade " << action.closed_trade_index
                       << ": order '" << action.order_id << "'/'" << want.order
+                      << "', in the event '" << sent << "'/'" << want.order
                       << "', exit '" << trade.exit_id << "'/'" << want.exit
                       << "', comment '" << action.comment << "'/'" << trade.exit_comment << "'\n";
             ok = false;

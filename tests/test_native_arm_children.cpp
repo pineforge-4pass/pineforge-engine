@@ -110,9 +110,12 @@ void first_print(bool later) {
             CHECK(fills[1].resolved_price == 52);
             CHECK(fills[1].cursor == fills[0].cursor);
         } else {
-            // No recrossing: the next print is the high, already past 52.
+            // No recrossing on this way. The next one begins at the high, already past 52, and
+            // there the child "is an order like any other" (native_order.hpp). It trades at the
+            // beginning of that way, the place 0, as in 1.16.0.
             CHECK(fills[1].resolved_price == 58);
-            CHECK(fills[1].cursor.t > fills[0].cursor.t);
+            CHECK(fills[1].cursor.point.ordinal > fills[0].cursor.point.ordinal);
+            CHECK(fills[1].cursor.t == 0);
         }
     }
 }
@@ -163,8 +166,10 @@ void sent_on_the_way(std::optional<First> armed) {
         CHECK(fills[2].resolved_price == 54);
         CHECK(fills[2].cursor == fills[1].cursor);
     } else {
+        // At the beginning of the next way, as in first_print.
         CHECK(fills[2].resolved_price == 58);
-        CHECK(fills[2].cursor.t > fills[1].cursor.t);
+        CHECK(fills[2].cursor.point.ordinal > fills[1].cursor.point.ordinal);
+        CHECK(fills[2].cursor.t == 0);
     }
 }
 

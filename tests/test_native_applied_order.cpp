@@ -65,12 +65,15 @@ void check_print(std::initializer_list<const char*> labels, const char* expected
 } // namespace
 
 int main() {
-    // renewed: rules 2 and 3, terms see each turn; replies see the whole round.
-    r4_test::test("two collected orders", [] {
-        check_print({"A", "B"}, "terms A:0 terms B:1 applied A:2 applied B:2 end:2");
+    // expectation corrected: every order traded, then the hooks -> each hook behind its own fill,
+    // because "The program hears of each fill in `on_native_applied` before the next order is
+    // taken" (docs/pages/native-engine.md, "Native requests"), as in 1.16.0. So the first hook
+    // reads one unit, 2 -> 1 and 3 -> 1, and the second of three reads two, 3 -> 2.
+    r4_test::test("two orders at one print", [] {
+        check_print({"A", "B"}, "terms A:0 applied A:1 terms B:1 applied B:2 end:2");
     });
-    r4_test::test("three collected orders", [] {
-        check_print({"A", "B", "C"}, "terms A:0 terms B:1 terms C:2 applied A:3 applied B:3 applied C:3 end:3");
+    r4_test::test("three orders at one print", [] {
+        check_print({"A", "B", "C"}, "terms A:0 applied A:1 terms B:1 applied B:2 terms C:2 applied C:3 end:3");
     });
     return r4_test::failures ? 1 : 0;
 }

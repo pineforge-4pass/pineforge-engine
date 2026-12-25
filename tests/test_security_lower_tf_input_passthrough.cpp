@@ -1,9 +1,11 @@
 // request.security_lower_tf gives the bars that were handed in, as they are or
 // joined to the requested timeframe. Without bars that fine the array is empty.
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <pineforge/engine.hpp>
@@ -98,8 +100,10 @@ void test_req_equals_script_has_one_close() {
     assert((strat.per_dispatch_indices == std::vector<int>{0, 0}));
 }
 
-// The session's last minute shares the preceding hour's bucket.
-// Keep the complete hour and leave the extra minute out of its close.
+// The session's last minute is a bar of its own behind the complete hour.
+// expectation corrected: {60} -> {60, 61}, because hours written 0845-1346 have "a bar
+// of its own for it at 13:45" (docs/pages/mtf.md), and as recorded on TradingView the
+// last element of a day can be a single minute (test_adapter_magnifier_intrabar_tapes.cpp).
 void test_complete_hour_before_short_remainder() {
     InputPassthroughHarness strat("60");
     strat.set_syminfo_timezone("UTC");
@@ -118,7 +122,7 @@ void test_complete_hour_before_short_remainder() {
         std::cerr << "NOT COMPARED: error '" << strat.last_error()
                   << "'/empty, chart bars " << strat.per_bar_arrays.size() << "/1\n";
     assert(strat.last_error().empty() && strat.per_bar_arrays.size() == 1);
-    assert(strat.per_bar_arrays.front() == std::vector<double>{60.0});
+    assert((strat.per_bar_arrays.front() == std::vector<double>{60, 61}));
 }
 
 // expectation corrected: 15 made-up elements -> none, because nobody handed in
@@ -141,14 +145,24 @@ void test_req_below_input_is_empty() {
 }
 
 void test_lower_arrays_by_end() {
+    // The rows of the prices from `missing.first` to `missing.second` never came. With
+    // `stock` the market is open from 9:30 to 16:00, Monday to Friday.
     const auto check = [](const char* input, const char* chart, const char* requested,
-                          int minutes, int n, const std::vector<std::vector<double>>& expected) {
+                          int minutes, int n, const std::vector<std::vector<double>>& expected,
+                          const std::vector<std::pair<int, int>>& missing = {}, bool stock = false) {
         InputPassthroughHarness strat(requested);
         strat.set_syminfo_timezone("UTC");
-        strat.set_syminfo_session("24x7");
-        auto bars = make_minute_bars(n);
-        for (auto& bar : bars) bar.timestamp = 1704067200000LL + bar.timestamp * minutes;
-        strat.run(bars.data(), n, input, chart);
+        strat.set_syminfo_session(stock ? "0930-1600:23456" : "24x7");
+        std::vector<Bar> bars;
+        for (auto bar : make_minute_bars(n)) {
+            const auto at = bar.timestamp / 60000 * minutes, minute = at % 1440;
+            if (stock && (minute < 570 || minute >= 960)) continue;
+            if (std::any_of(missing.begin(), missing.end(), [&](const auto& prices) {
+                    return bar.close >= prices.first && bar.close <= prices.second; })) continue;
+            bar.timestamp = 1704067200000LL + at * 60000;
+            bars.push_back(bar);
+        }
+        strat.run(bars.data(), static_cast<int>(bars.size()), input, chart);
         const auto& actual = strat.per_bar_arrays;
         if (!strat.last_error().empty() || actual.size() != expected.size())
             std::cerr << "NOT COMPARED: " << requested << " error '" << strat.last_error()
@@ -176,6 +190,20 @@ void test_lower_arrays_by_end() {
     // the group starting then closes at 63, and the last full one at 119.
     check("1", "60", "7", 1, 120, {{7, 14, 21, 28, 35, 42, 49, 56},
                                    {63, 70, 77, 84, 91, 98, 105, 112, 119}});
+    // A requested bar counts however many rows it has. Nothing was traded in the minute that
+    // closes at 8, inside the bar that ends at 10, nor in the chart bar's last one.
+    check("1", "15", "5", 1, 30, {{5, 10, 14}, {20, 25, 30}}, {{8, 8}, {15, 15}});
+    // A stock's days. Price n closes half hour n: Monday has 20 to 32 and Tuesday 68 to 80.
+    // Recorded on TradingView: seven elements of an hour, the last one of half an hour, and
+    // two of four hours.
+    check("30", "1D", "60", 30, 96, {{21, 23, 25, 27, 29, 31, 32}, {69, 71, 73, 75, 77, 79, 80}}, {}, true);
+    check("30", "1D", "240", 30, 96, {{27, 32}, {75, 80}}, {}, true);
+    // Price n closes quarter n, from 39 to 64. The ninth element has two of three quarters.
+    check("15", "1D", "45", 15, 96, {{41, 44, 47, 50, 53, 56, 59, 62, 64}}, {}, true);
+    // Tuesday closes at 13:00, behind its seventh half hour. Recorded on TradingView: four
+    // elements of an hour. Wednesday has 116 to 128.
+    check("30", "1D", "60", 30, 144, {{21, 23, 25, 27, 29, 31, 32}, {69, 71, 73, 74},
+                                      {117, 119, 121, 123, 125, 127, 128}}, {{75, 80}}, true);
 }
 
 }  // namespace

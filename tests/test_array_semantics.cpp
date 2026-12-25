@@ -164,6 +164,60 @@ void differential(detail::o1::Store& store) {
         require(same_bits(doubled.get_raw(static_cast<std::int64_t>(i)), -0.0), "fill lost signed zero");
 }
 
+struct Twelve { // bytes, so 1 KiB isn't a whole number of them
+    std::int32_t a = 0, b = 0, c = 0;
+    friend bool operator==(const Twelve& x, const Twelve& y) {
+        return x.a == y.a && x.b == y.b && x.c == y.c;
+    }
+};
+
+// Cells that own nothing move in stretches of about 1 KiB. Wherever one begins and ends,
+// the array is what a vector is after the same steps.
+template<class T, class Make>
+void stretches(detail::o1::Store& store, Make make) {
+    const std::size_t stretch = 1024 / sizeof(T);
+    ScriptArray<T> actual(store);
+    std::vector<T> expected;
+    int next = 0;
+    const auto place = [&](std::int64_t at) {
+        return expected.begin() + static_cast<std::ptrdiff_t>(at);
+    };
+    const auto same = [&](const ScriptArray<T>& cells, std::int64_t from, std::int64_t to) {
+        require(static_cast<std::int64_t>(cells.size()) == to - from, "array size after a stretch");
+        for (auto at = from; at < to; ++at)
+            require(cells.get_i(at - from) == *place(at), "array element after a stretch");
+    };
+    for (const std::size_t count : {std::size_t{1}, stretch - 1, stretch, 2 * stretch + 3}) {
+        ScriptArray<T> more(store);
+        for (std::size_t i = 0; i < count; ++i, ++next) {
+            more.push(make(next));
+            expected.push_back(make(next));
+        }
+        actual.append(more);
+        const auto size = static_cast<std::int64_t>(expected.size());
+        same(actual, 0, size);
+        for (const std::int64_t at : {std::int64_t{0}, size / 3, size - 1}) {
+            const std::int64_t from = at / 2, to = size - at / 3;
+            actual.insert(at, make(++next));
+            expected.insert(place(at), make(next));
+            same(actual, 0, size + 1);
+            require(actual.remove_i(from) == *place(from), "array.remove gave another element");
+            expected.erase(place(from));
+            same(actual, 0, size);
+            same(actual.slice(from, to), from, to);
+            actual.fill(make(++next), from, to);
+            std::fill(place(from), place(to), make(next));
+            same(actual, 0, size);
+        }
+        actual.reverse();
+        std::reverse(expected.begin(), expected.end());
+        same(actual, 0, size);
+    }
+    const ScriptArray<T> filled(store, stretch + 1, make(++next));
+    expected.assign(stretch + 1, make(next));
+    same(filled, 0, static_cast<std::int64_t>(expected.size()));
+}
+
 void bytes_and_strings(detail::o1::Store& store) {
     const std::uint64_t pattern = UINT64_C(0x7ff80000000097a1);
     double payload;
@@ -250,12 +304,16 @@ void cross_store_values(detail::o1::Store& first) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         array_test::StoreFixture fixture(3);
         const auto live = fixture.store->stats().bytes_live;
         indices(*fixture.store);
         differential(*fixture.store);
+        stretches<double>(*fixture.store, [](int i) { return i * 0.25; });
+        stretches<bool>(*fixture.store, [](int i) { return (i * i + i / 5) % 7 < 3; });
+        stretches<Twelve>(*fixture.store, [](int i) { return Twelve{i, ~i, i * 7}; });
         bytes_and_strings(*fixture.store);
         primitive_defaults_and_moves(*fixture.store);
         cross_store_values(*fixture.store);

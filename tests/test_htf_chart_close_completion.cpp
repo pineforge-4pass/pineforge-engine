@@ -25,9 +25,10 @@
 //      close reaches the bucket end -> the bucket completes on that input bar,
 //      on any session kind; without a calling close (as on a single feed)
 //      the bucket waits for the boundary bar exactly as before;
-//   2. early-close completion: on an exchange calendar (early_close_completes)
-//      the next input bar opening a later session-day completes the bucket the
-//      session leaves open; an OTC quote stream keeps waiting.
+//   2. early-close completion: the next input bar opening a later session-day
+//      completes the bucket the session leaves open, unless the aggregator was
+//      told to wait (set_early_close_completes(false)). A run tells it so for
+//      forex, cfd and crypto.
 //   3. end to end: on the split feed the "60" bucket ending at a chart bar
 //      whose slice lacks its last minute is published before that chart
 //      bar's body runs.
@@ -203,9 +204,9 @@ void test_chart_close_completes_thin_hour() {
 //    bucket 13:30-17:30Z holds 3.5 hours; the next chart bar is Mon 07-07
 //    09:30 ET. TradingView finalizes the bucket on the session's last chart
 //    bar (16:45Z); the calling close 17:00Z does not reach the bucket end, so
-//    it is the early-close rule that completes it -- on an exchange calendar
-//    only: an OTC stream (set_early_close_completes(false)) keeps waiting for
-//    the boundary bar as before.
+//    it is the early-close rule that completes it. An aggregator that was told
+//    to wait (set_early_close_completes(false)) waits for the boundary bar, as
+//    it does in a run on forex, cfd or crypto.
 void test_early_close_completes_on_exchange_only() {
     std::printf("2. early-close completion of a '240' bucket the session leaves open\n");
     const int64_t b0 = utc_ms(2025, 7, 3, 13, 30);
@@ -256,7 +257,7 @@ void test_early_close_completes_on_exchange_only() {
 //    17:00 CT reopen (22:00Z), a later session-day. TradingView completes the
 //    bucket on the 12:00 CT bar (lab tv u-lati-levels-nq15: the level machine's
 //    ta.change(time) fires there, 2026-09-05); the engine used to wait for the
-//    reopen bar. An OTC stream keeps the boundary completion.
+//    reopen bar. One that was told to wait still does.
 void test_early_close_completes_singleton_bucket() {
     std::printf("4. early-close completion of a singleton '60' bucket on the session's last chart bar\n");
     const std::string CT = "America/Chicago";

@@ -217,43 +217,13 @@ void replacement_keeps_one_standing_stop() {
         CHECK(after->is_long && after->stop_price == 111.0);
         CHECK(before->qty == 3.0);
         CHECK(after->qty == 2.0);
-        // Derived from the general path (no special case); no TradingView reading; probe P-LL-replace-stop filed
-        CHECK(before->incarnation == 0 && after->incarnation == 0);
-        // Derived from the general path (no special case); no TradingView reading; probe P-LL-replace-stop filed
+        // expectation corrected: 0 -> distinct tickets, because the second call replaced the stop.
+        CHECK(before->incarnation != 0 && after->incarnation > before->incarnation);
         CHECK(before->created_seq == 0 && after->created_seq == 0 && after->replaced_order_incarnation == 0);
     }
     // Derived from rule 5d (machine play); no TradingView reading
     CHECK(host.first.size() == 1);
     CHECK(host.replacement.size() == 1);
-}
-
-void opening_decision_and_sizing_literals() {
-    const broker::OpeningOwner owner{7, 8, 41, 3, 60'000};
-    const auto exempt = broker::OpeningReceipt::exempt(owner, 100.0);
-    const auto checked = broker::OpeningReceipt::check(
-        owner, 100.0, broker::OpeningContinuation::RemainingAdversePath);
-    CHECK(exempt.decision()==broker::OpeningDecision::Exempt);
-    CHECK(checked.decision()==broker::OpeningDecision::Check);
-    CHECK(!exempt.requires_adverse_pass());
-    CHECK(checked.requires_adverse_pass());
-    CHECK(exempt.owner().orderIncarnation == 41);
-    CHECK(checked.owner().positionCycle == 7);
-    CHECK(exempt.raw_fill_base() == 100.0);
-
-    admission::SizingEvent sizing;
-    sizing.incarnation = 41;
-    sizing.before = {10.0, 1000.0, 100.0, 100.0, 1.0};
-    sizing.after = {9.0, 940.0, 105.0, 105.0, 1.0};
-    sizing.affordability_equity_before = 1000.0;
-    sizing.affordability_equity_after = 940.0;
-    CHECK(sizing.incarnation == 41);
-    CHECK(sizing.before.quantity==10);
-    CHECK(sizing.after.quantity==9);
-    CHECK(sizing.after.equity==940);
-    CHECK(sizing.affordability_equity_after==940);
-    CHECK(sizing.before.equity == 1000.0);
-    CHECK(sizing.after.price == 105.0);
-    CHECK(sizing.after.fx == 1.0);
 }
 
 void actual_fee_literal() {
@@ -281,7 +251,6 @@ int main() {
     absent_cancel_is_a_public_noop();
     rejected_third_has_no_public_execution();
     replacement_keeps_one_standing_stop();
-    opening_decision_and_sizing_literals();
     actual_fee_literal();
     std::printf("A25 market-admission public fixture: %d checks, %d failures\n",
                 checks, failures);

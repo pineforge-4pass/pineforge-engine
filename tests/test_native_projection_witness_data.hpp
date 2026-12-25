@@ -89,9 +89,9 @@ constexpr Expected kExpected[] = {
      "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
     // expectation corrected: op=5 ordinal=14 -> op=4 ordinal=0, because v19 compares
     // the projection per pump (V19-C): caught at the pump's end.
-    {"margin/on_margin_call/1",
+    {"margin/on_native_margin_call/1",
      "fired=1 kind=4 code=10 op=4 ordinal=0 disc=0 ctx=0 error='native projection mismatch'"},
-    {"margin/on_margin_call/3",
+    {"margin/on_native_margin_call/3",
      "fired=0 kind=3 code=0 op=0 ordinal=0 disc=0 ctx=0 error=''"},
     // expectation corrected: op=5 ordinal=4 -> op=4 ordinal=0, because v19 compares
     // the projection per pump (V19-C): caught at the pump's end.

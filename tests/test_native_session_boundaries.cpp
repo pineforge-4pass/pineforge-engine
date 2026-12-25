@@ -13,16 +13,17 @@
 // aggregation of the tape, never against the code under test:
 //
 //   1. the public TimeframeAggregator("60", "15") on the two-window tape
-//      completes 4, 4, 2 before the break and 4, 4, 2 after the restart,
-//      each on its own last bar. The one-window control
+//      completes 4, 4, 2 (clipped at the 02:30 break), 2 (opened by the 03:30
+//      reopen), 4, 4, each on its own last bar. The one-window control
 //      "0000-0600" keeps its six full buckets;
 //   2. "D" over the same tape completes ONCE, on the day's last bar, with all
 //      twenty inputs, and the day's close is the last window's, 06:00;
-//   3. a native "60" subscription over the 15-minute input delivers those
-//      buckets, each Confirmed on its own last input, in a batch and on a
-//      stream's live pump alike, and with a "60" script interval the
-//      subscription's buckets equal the script bars the native calendar
-//      builds from the same inputs;
+//   3. a native "60" subscription over the 15-minute input counts the whole
+//      day from 00:00 and delivers 4, 4, 2 (clipped at the 02:30 break), 2
+//      (opened by the 03:30 reopen), 4, 4, each Confirmed on its own last
+//      input, in a batch and on a stream's live pump alike, and with a "60"
+//      script interval the subscription's buckets equal the script bars the
+//      native calendar builds from the same inputs;
 //   4. the acid tape (Asia/Tokyo 15m, three session days) with a "60" series
 //      from the input and a "10" and a "60" series from a "5" auxiliary feed:
 //      every bucket, before and after the lunch break, equals the hand
@@ -233,11 +234,14 @@ void test_aggregator_hourly_across_a_break() {
     scenario = "aggregator 60 over 15, two windows";
     check_hourly_completions(kTwoWindows, two_window_minutes());
     // The buckets the break shapes, by volume: 02:00 is clipped at 02:30,
-    // 03:30 restarts the grid and the 05:30 bar ends at 06:00.
+    // 03:00 opens at the 03:30 reopen.
+    // expectation corrected: 4, 4, 2, 4, 4, 2 -> 4, 4, 2, 2, 4, 4, because the class
+    // counts both windows from the first one's opening, as a run does (native-engine.md:
+    // "Windows joined by a comma lie on one grid"). 1.16.0 gave the same six.
     const std::vector<Completion> got = aggregate("60", kTwoWindows, tape_of(two_window_minutes()));
     std::vector<double> volumes;
     for (const Completion& c : got) volumes.push_back(c.bucket.volume);
-    CHECK((volumes == std::vector<double>{4, 4, 2, 4, 4, 2}));
+    CHECK((volumes == std::vector<double>{4, 4, 2, 2, 4, 4}));
 }
 
 // ---- 2. the session day, "D" over "15" --------------------------------------
@@ -373,7 +377,10 @@ std::size_t last_input_of(const Group& group) { return group.first + group.count
 
 void test_subscription_across_a_break() {
     const std::vector<Bar> inputs = tape_of(two_window_minutes());
-    const std::vector<Group> want = hand_groups(inputs, 0, kHour, kTwoWindows);
+    // expectation corrected: 4, 4, 2, 4, 4, 2 -> 4, 4, 2, 2, 4, 4, because a
+    // run counts both windows from the first one's opening (native-engine.md:
+    // "The first declared window start is the civil-cycle origin").
+    const std::vector<Group> want = hand_groups(inputs, 0, kHour, kOneWindow);
     for (const char* script_tf : {"15", "60"}) {
         scenario = std::string(script_tf) == "15" ? "subscription 60, script 15, batch"
                                                   : "subscription 60, script 60, batch";
@@ -487,19 +494,23 @@ void test_acid_tape() {
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
 
     // Hourly buckets on the 09:00 origin: per whole day 09:00 (4), 10:00 (4),
-    // 11:00 (2), 12:30 (4), 13:30 (4), 14:30 (2); Wednesday's three morning buckets.
-    const std::vector<Group> hours = hand_groups(tape.inputs, kAcidOrigin, kHour, kAcidSession);
+    // 11:00 (2, clipped by the lunch break), 12:00 (2, opened by the 12:30
+    // reopen), 13:00 (4), 14:00 (4); Wednesday's three morning buckets.
+    // expectation corrected: 12:30 (4), 13:30 (4), 14:30 (2) -> 12:00 (2),
+    // 13:00 (4), 14:00 (4), because one count runs over the whole day.
+    constexpr char one_count[] = "0900-1500";
+    const std::vector<Group> hours = hand_groups(tape.inputs, kAcidOrigin, kHour, one_count);
     CHECK(hours.size() == 15);
     scenario = "acid tape, series 0 (\"60\" of the input)";
     check_series(host.deliveries, 0, hours, tape.inputs, kJstMidnight, last_input_of);
     // Ten-minute buckets of two feed bars each, riding on the input whose
     // period holds the second (three feed bars per input).
-    const std::vector<Group> tens = hand_groups(tape.feed, kAcidOrigin, 10 * kMinute, kAcidSession);
+    const std::vector<Group> tens = hand_groups(tape.feed, kAcidOrigin, 10 * kMinute, one_count);
     CHECK(tens.size() == 75);
     scenario = "acid tape, series 1 (\"10\" of the feed)";
     check_series(host.deliveries, 1, tens, tape.inputs, kJstMidnight,
                  [](const Group& group) { return last_input_of(group) / 3; });
-    const std::vector<Group> feed_hours = hand_groups(tape.feed, kAcidOrigin, kHour, kAcidSession);
+    const std::vector<Group> feed_hours = hand_groups(tape.feed, kAcidOrigin, kHour, one_count);
     scenario = "acid tape, series 2 (\"60\" of the feed)";
     check_series(host.deliveries, 2, feed_hours, tape.inputs, kJstMidnight,
                  [](const Group& group) { return last_input_of(group) / 3; });
@@ -639,6 +650,10 @@ void test_hours_that_end_within_the_missing_bar() {
         {"half a bar", "0930-1600", nullptr, 60, 570, 870, 2010, "15:30", " The hours 0930-1600 end 30 minutes "
          "into the missing bar. If trading ends at 15:30, write this window as 0930-1530E0930-1600.",
          "0930-1530E0930-1600"},
+        // Monday is a short day. Its last bar is the one of 11:45.
+        {"a listed day", "0845-1345", "0845-1201", 15, 525, 705, 1965, "12:00", " The hours 0845-1201 end 1 "
+         "minute into the missing bar. If trading ends at 12:00, write this window as 0845-1200E0845-1201.",
+         "0845-1200E0845-1201"},
         // The bar of noon alone is missing, and the hours go on behind it.
         {"a gap at noon", "0845-1346", nullptr, 15, 525, 705, 735, "12:00", "", nullptr},
     };

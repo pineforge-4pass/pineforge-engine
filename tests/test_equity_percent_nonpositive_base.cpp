@@ -16,7 +16,7 @@ int check_curve(const pf_equity_point_t (&points)[N], double drawdown, double ru
     int failures = 0;
     const auto check = [&](const char* entry, const pf_equity_stats_t& stats) {
         const auto expect = [&](const char* field, double actual, double expected) {
-            if (!std::isnan(actual) && actual == expected) return;
+            if (std::isnan(expected) ? std::isnan(actual) : actual == expected) return;
             std::cerr << entry << " starting at " << points[0].equity << ": "
                       << field << " expected " << expected << ", got " << actual << '\n';
             ++failures;
@@ -44,19 +44,28 @@ int main() {
     const Curve zero{{0, 0, 0}, {day, -20, 0}, {2 * day, -10, 0}};
     const Curve positive{{0, 120, 0}, {day, 80, 0}, {2 * day, 100, 0}};
     const Curve rebound{{0, 100, 0}, {day, 50, 0}, {2 * day, 200, 0}};
-    int failures = check_curve(negative, 0.0, 0.0);
-    failures += check_curve(zero, 0.0, 0.0);
+    // Source of every value: docs/pages/metrics.md, equity statistics. The drop
+    // is a part of the peak it fell from, the rise of the trough it left, the
+    // trough resets on each new peak, and a base that is not positive gives none.
+    const double none = std::nan("");
+    // expectation corrected: 0 and 0 -> none, because both bases are negative.
+    int failures = check_curve(negative, none, none);
+    // expectation corrected: 0 and 0 -> none, because the peak is zero and the
+    // trough negative.
+    failures += check_curve(zero, none, none);
+    // expectation corrected: rise 20/100 -> 20/80, because it left the trough 80.
     failures += check_curve(positive, (120.0 - 80.0) / 120.0 * 100.0,
-                                     (100.0 - 80.0) / 100.0 * 100.0);
-    failures += check_curve(rebound, (100.0 - 50.0) / 100.0 * 100.0,
-                                    (200.0 - 50.0) / 200.0 * 100.0);
-    // expectation corrected: 150/200 -> 80/100, because the first dip is steeper.
+                                     (100.0 - 80.0) / 80.0 * 100.0);
+    // expectation corrected: rise 150/200 -> 0, because 200 is a new peak.
+    failures += check_curve(rebound, (100.0 - 50.0) / 100.0 * 100.0, 0.0);
+    // expectation corrected: drop 80/100 -> 150/200, because the percentage is
+    // that of the largest drop; rise 180/200 -> 0, because 200 is a new peak.
     const pf_equity_point_t dips[] = {
         {0, 100, 0}, {day, 20, 0}, {2 * day, 200, 0}, {3 * day, 50, 0}};
-    failures += check_curve(dips, 80, 90);
-    // expectation corrected: 100/200 -> 80/130, because the last recovery is steeper.
+    failures += check_curve(dips, 75, 0);
+    // expectation corrected: rise 80/130 -> 80/50, because it left the trough 50.
     const pf_equity_point_t rises[] = {
         {0, 100, 0}, {day, 200, 0}, {2 * day, 50, 0}, {3 * day, 130, 0}};
-    failures += check_curve(rises, 75, 80.0 / 130 * 100);
+    failures += check_curve(rises, 75, 80.0 / 50 * 100);
     return failures == 0 ? 0 : 1;
 }

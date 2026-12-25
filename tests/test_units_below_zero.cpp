@@ -2,13 +2,16 @@
 // Above the limit on the position an entry has units below zero. They are no sale: the order
 // keeps its side and its name and opens a lot of that size, below zero, and the older lots stay
 // as they are. An order of the other side ends such a lot in its turn and has more left after it.
-// An exit makes its order with the lot's units, sign and all, so on such a lot the position grows.
+// An exit makes its order with the units that opened the lot, sign and all, so on such a lot the
+// position grows, also when a later order has turned the lot above zero.
 // Sizes and trades are recorded on TradingView where no comment says derived. All prices are
-// made up, and the short side mirrors the long side.
+// made up, and the short side mirrors the long side. Nowhere does the list of trades say "-0.0".
 #include <pineforge/order_machine.hpp>
+#include <pineforge/report_sink_writer.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -58,7 +61,7 @@ struct Loop {
 };
 
 void loop(const Loop& row, bool buy) {
-    order_machine::Machine book({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+    order_machine::Machine book({1, 1});
     book.jump(100);
     const auto trade = [&](bool buys, Steps units) {
         book.start();
@@ -101,11 +104,17 @@ std::string money_text(double open_profit, double equity, const std::vector<doub
         + ", each" + list_text(each);
 }
 
+// A trade's percent, its run-up and its drawdown.
+std::string measure_text(double percent, double run_up, double drawdown) {
+    return number_text(percent) + " %, " + number_text(run_up) + ", " + number_text(drawdown) + "; ";
+}
+
 struct Script final : source::PineStrategyHost {
     using Calls = std::function<void(Script&, int bar)>;
     const bool buy;
     const Calls calls;                          // at each bar's close
-    std::vector<std::string> seen, held, money; // just before them
+    const double most = 10;                     // the limit on the position
+    std::vector<std::string> seen, held, money, measured; // just before them
 
     Script(bool by_id, bool buy, Calls calls, CommissionType fee = CommissionType::PERCENT,
            double fee_value = 0)
@@ -118,10 +127,15 @@ struct Script final : source::PineStrategyHost {
         configure_pine_strategy(config);
     }
 
+    Script(const source::PineStrategyConfig& settings, double most, Calls calls)
+        : buy(true), calls(std::move(calls)), most(most) {
+        configure_pine_strategy(settings);
+    }
+
     double mirrored(double price) const { return buy ? price : 200 - price; }
 
     void on_source_bar(const Bar& bar) override {
-        set_pine_risk_max_position_size(10);
+        set_pine_risk_max_position_size(most);
         const double sign = buy ? 1 : -1;
         const double together = open_profit(bar.close);
         Reading now{sign * signed_position_size(), trade_count(), {}, net_profit(),
@@ -134,6 +148,16 @@ struct Script final : source::PineStrategyHost {
         seen.push_back(reading_text(now));
         held.push_back(held_text(now.position, now.open));
         money.push_back(money_text(together, now.equity, each));
+        std::string trades;
+        for (int i = 0; i < trade_count(); ++i)
+            trades += measure_text(closed_trade_profit_percent(i), closed_trade_max_runup(i), closed_trade_max_drawdown(i))
+                + number_text(closed_trade_max_runup_percent(i)) + " %, "
+                + number_text(closed_trade_max_drawdown_percent(i)) + " %; ";
+        for (int i = 0; i < position_entry_count_; ++i)
+            trades += measure_text(open_trade_profit_percent(i), open_trade_max_runup(i), open_trade_max_drawdown(i))
+                + number_text(open_trade_max_runup_percent(i)) + " %, "
+                + number_text(open_trade_max_drawdown_percent(i)) + " %; ";
+        measured.push_back(trades);
         // A sum of zero has no average, even with lots still open.
         if (std::isnan(position_avg_price()) != (now.position == 0))
             for (auto* texts : {&seen, &held, &money}) texts->back() += ", wrong average";
@@ -171,6 +195,72 @@ struct Script final : source::PineStrategyHost {
         for (int i = 0; i < trade_count(); ++i) fees.push_back(closed_trade_commission(i));
         return fees;
     }
+
+    std::vector<double> open_sizes() const {
+        std::vector<double> sizes;
+        for (int i = 0; i < position_entry_count_; ++i) sizes.push_back(open_trade_size(i));
+        return sizes;
+    }
+
+    // What the list of trades would write as minus zero. The open ones stand at its end. A
+    // program also reads the fee of the close, for an open trade the one to come.
+    std::string minus_zeros() const {
+        ReportC report{};
+        fill_report(&report);
+        std::string text;
+        for (int i = 0; i < report.trades_len; ++i) {
+            const TradeC& row = report.trades[i];
+            const std::pair<const char*, double> numbers[] = {
+                {"pnl", row.pnl}, {"pnl_pct", row.pnl_pct}, {"max_runup", row.max_runup},
+                {"max_drawdown", row.max_drawdown}, {"commission", row.commission},
+                {"entry_commission", row.entry_commission},
+                {"exit_commission", get_report_trade(i).exit_commission}};
+            for (const auto& [name, value] : numbers)
+                if (report_sink::f64(value) == "-0.0")
+                    text += "trade " + std::to_string(i + 1) + ": " + name + "; ";
+        }
+        free_report(&report);
+        return text;
+    }
+
+    // The same in the list of trades, by name.
+    std::string listed() const {
+        ReportC report{};
+        fill_report(&report);
+        std::string text;
+        for (int i = 0; i < report.trades_len; ++i) {
+            const TradeC& row = report.trades[i];
+            text += get_report_trade(i).entry_id + ' ' + measure_text(row.pnl_pct, row.max_runup, row.max_drawdown);
+        }
+        free_report(&report);
+        return text;
+    }
+
+    // What the report has paid in fees and lost, on the side of the lots and on the other one.
+    std::string paid_and_lost() const {
+        ReportC report{};
+        fill_report(&report);
+        const auto& longs = report.metrics.longs;
+        const auto& shorts = report.metrics.shorts;
+        std::string text;
+        for (const pf_trade_stats_t* side : {buy ? &longs : &shorts, buy ? &shorts : &longs})
+            text += number_text(side->commission_paid) + " and " + number_text(side->gross_loss) + "; ";
+        free_report(&report);
+        return text;
+    }
+
+    // The size and the run-up of the trades of one entry there.
+    std::string listed_run_ups(const std::string& entry) const {
+        ReportC report{};
+        fill_report(&report);
+        std::string text;
+        for (int i = 0; i < report.trades_len; ++i)
+            if (get_report_trade(i).entry_id == entry)
+                text += number_text(report.trades[i].qty) + " units, run-up "
+                    + number_text(report.trades[i].max_runup) + "; ";
+        free_report(&report);
+        return text;
+    }
 };
 
 struct Move {
@@ -194,6 +284,7 @@ void play(Script& script, const std::vector<Move>& moves, const std::vector<Read
     symbol.qty_step = 1;
     script.run(bars.data(), static_cast<int>(bars.size()), "1", "1", InputsMap{}, symbol);
     expect(where + ": error", "", script.last_error());
+    expect(where + ": minus zeros", "", script.minus_zeros());
     for (std::size_t i = 0; i < expected.size(); ++i)
         expect(where + ": bar " + std::to_string(i), reading_text(expected[i]),
                at_bar(script.seen, i));
@@ -265,6 +356,57 @@ void open_result(bool buy) {
     expect(where + ", 12 and -2", money_text(6, 6, {12, -6}), at_bar(script.money, 2));
     expect(where + ", 2 and -2", money_text(0, 30, {8, -12}), at_bar(script.money, 3));
     expect(where + ", 2 and -2 a bar later", money_text(0, 30, {-8, 4}), at_bar(script.money, 4));
+}
+
+// 12 of B and -2 of A open at 100. The price goes 10 up and 5 down and ends 4 up, and each unit
+// pays 1 at its entry and 1 at its exit. So a unit gains 9 at best and loses 6 at worst, on a cost
+// of 101, and a trade takes both with the sign of its units. The percent goes by the value of the
+// entry without that sign and by the fee: B has won 24 on 1212, A has lost 4 on 200 - 2. Recorded in
+// the list of trades. The script reads the same (derived), and an open trade shows what it would
+// close with.
+// Red before: A had 1.9802 % with 12 and 18, and the script read 8.91089 % and 5.94059 %.
+void measures(bool buy, bool closed) {
+    Script script(true, buy, [closed](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
+        if (bar == 3 && closed) s.strategy_close_all();
+    }, CommissionType::CASH_PER_CONTRACT, 1);
+    const std::string where = std::string(closed ? "closed" : "open") + " trades" + side_text(buy);
+    play(script, {{100, 100, 100}, {100, 100, 100}, {100, 110, 100}, {100, 95, 100}, {104, 104, 104}}, {}, where);
+    const std::string b = "1.9802 %, 108, 72; ", a = "-2.0202 %, -18, -12; ";
+    const std::string of_b = b + "8.91089 %, 5.94059 %; ", of_a = a + "-8.91089 %, -5.94059 %; ";
+    expect(where + ", listed", closed ? "A " + a + "B " + b : "B " + b + "A " + a, script.listed());
+    expect(where + ", as the script reads them", closed ? of_a + of_b : of_b + of_a, at_bar(script.measured, 4));
+}
+
+// The report books the entry fees of all open lots on one side, the position's: with the longs above
+// zero, else with the shorts, whichever way each lot was opened (recorded below zero and at zero).
+// The fee is 1 percent. First 12 of B and -2 of A stand at 100 and nothing has closed. Then B closes
+// where it opened and has paid 12 twice. A alone has -2 units at 95. A close that buys 2 at 96 leaves
+// both lots open, at a size of zero.
+// Red before: each fee stood on the side on which its lot was opened, 22.1 and 24.02 for the longs.
+void open_fees(bool buy) {
+    const std::string where = std::string("fees of open lots") + side_text(buy);
+    Script above(false, buy, [](Script& s, int bar) {
+        if (bar == 0) s.strategy_order("B", s.buy, 12);
+        if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
+    }, CommissionType::PERCENT, 1);
+    play(above, std::vector<Move>(3, {100, 100, 100}), {}, where + ", 12 and -2");
+    expect(where + ", 12 and -2", "10 and 10; 0 and 0; ", above.paid_and_lost());
+    for (const bool closes : {false, true}) {
+        Script script(false, buy, [=](Script& s, int bar) {
+            if (bar == 0) s.strategy_order("B", buy, 12);
+            if (bar == 1) s.strategy_entry("A", buy, s.mirrored(95), none, 5);
+            if (bar == 1) s.strategy_order("OUT", !buy, 12);
+            if (bar == 3 && closes) s.strategy_close("A");
+        }, CommissionType::PERCENT, 1);
+        const std::string name = where + (closes ? ", -2 and 2" : ", -2 alone");
+        play(script, {{100, 100, 100}, {100, 100, 100}, {100, 100, 100}, {100, 100, 95}, {96, 96, 96}}, {}, name);
+        // On the short side the prices are 105 and 104.
+        const char* const expected[2][2] = {{"24 and 24; -2.1 and -2.1; ", "23.98 and 23.98; 0 and 0; "},
+                                            {"24 and 24; -1.9 and -1.9; ", "24 and 24; 0.02 and 0.02; "}};
+        expect(name, expected[buy][closes], script.paid_and_lost());
+    }
 }
 
 // A fill lowers the others of its reduce group by its units, with their sign. 12 of B are held.
@@ -354,6 +496,7 @@ void cycle(bool by_id, bool buy, Kind kind, Also also) {
 struct Fee {
     const char* name;
     CommissionType kind;
+    double value;
     double first, both, all; // paid for B, then with A, then with their closes
     std::vector<double> trades; // A, then B
 };
@@ -366,7 +509,7 @@ void fees(const Fee& row, bool buy) {
         if (bar == 0) s.strategy_order("B", s.buy, 12);
         if (bar == 1) s.strategy_entry("A", s.buy, none, none, 5);
         if (bar == 2) s.strategy_close_all();
-    }, row.kind, 0.5);
+    }, row.kind, row.value);
     const std::string where = std::string("fees") + side_text(buy) + row.name;
     play(script, std::vector<Move>(4, {100, 100, 100}),
          {{0, 0, {}, 0, 0},
@@ -405,6 +548,187 @@ void alone(bool by_id, bool buy, Also also) {
           {position, 1, open, 0, bought ? 0.0 : -2.0},
           {position, 1, open, 0, bought ? 0.0 : -8.0}},
          name(by_id, buy, also) + ", A alone");
+}
+
+// All settings of a recorded run. The capital is 1,000,000.
+source::PineStrategyConfig settings(bool by_id, bool on_close, bool after_fills, int pyramiding,
+                                    QtyType size, double size_value, CommissionType fee, double fee_value,
+                                    int slippage, int ticks_past_limit, double margin_long,
+                                    double margin_short) {
+    source::PineStrategyConfig config;
+    config.close_entries_rule_any = by_id;
+    config.process_orders_on_close = on_close;
+    config.calc_on_order_fills = after_fills;
+    config.pyramiding = pyramiding;
+    config.default_qty_type = static_cast<int>(size);
+    config.default_qty_value = size_value;
+    config.commission_type = static_cast<int>(fee);
+    config.commission_value = fee_value;
+    config.slippage = slippage;
+    config.backtest_fill_limits_assumption = ticks_past_limit;
+    config.margin_long = margin_long;
+    config.margin_short = margin_short;
+    return config;
+}
+
+// -2 of A with a slippage of one tick, at a price that stays at 100. Units below zero turn the fee of an order, so with
+// it even a price of no gain is a run-up. That takes a price which the lot has seen, and this one never sees one as
+// good as its own: the nearest is a tick worse. A run-up of 0 is recorded for longs and shorts, the other for a long.
+void unseen_opening(bool buy, double fee, double run_up) {
+    Script script(settings(true, false, false, 5, QtyType::FIXED, 1, CommissionType::CASH_PER_ORDER, fee, 1, 0, 0, 0),
+                  10, [buy](Script& s, int bar) {
+                      if (bar == 0) s.strategy_order("B", buy, 12);
+                      if (bar == 1) s.strategy_entry("A", buy, none, none, 5);
+                      if (bar == 2) s.strategy_close_all();
+                  });
+    std::vector<Bar> bars;
+    for (int bar = 0; bar < 4; ++bar) bars.push_back({100, 100, 100, 100, 1, 1'704'067'200'000LL + bar * 60'000LL});
+    SymInfo symbol;
+    symbol.qty_step = 1;
+    script.run(bars.data(), static_cast<int>(bars.size()), "1", "1", InputsMap{}, symbol);
+    const std::string where = std::string("an opening price not seen") + side_text(buy) + ", a fee of "
+        + number_text(fee);
+    expect(where + ": error", "", script.last_error());
+    expect(where, "-2 units, run-up " + number_text(run_up) + "; ", script.listed_run_ups("A"));
+}
+
+// Made up after runs recorded on TradingView from the first trade to the last, and cut down to the
+// few bars and calls that ask one question.
+struct Recorded {
+    const char* name;
+    source::PineStrategyConfig settings;
+    double most; // the limit on the position
+    std::vector<std::array<int, 4>> bars; // open, high, low and close in ticks of 0.01
+    Script::Calls calls; // only in the first calculation of each bar
+    const char* closed; // trades
+    std::vector<double> open;
+    bool stock = false; // its hours, and whole units
+};
+
+constexpr std::array<int, 4> flat(int ticks) { return {ticks, ticks, ticks, ticks}; }
+
+void recorded(const Recorded& row) {
+    int last = -1;
+    Script script(row.settings, row.most, [&](Script& s, int bar) {
+        if (std::exchange(last, bar) != bar) row.calls(s, bar);
+    });
+    SymInfo symbol;
+    symbol.qty_step = 0.0001;
+    long long time = 1'748'822'400'000;
+    if (row.stock) {
+        symbol.type = "stock";
+        symbol.timezone = "America/New_York";
+        symbol.session = "0930-1600:23456";
+        symbol.qty_step = 1;
+        time = 1'748'871'000'000;
+    }
+    std::vector<Bar> bars;
+    for (const auto& [open, high, low, close] : row.bars) {
+        bars.push_back({open / 100.0, high / 100.0, low / 100.0, close / 100.0, 1, time});
+        time += 900'000;
+    }
+    script.run(bars.data(), static_cast<int>(bars.size()), "15", "15", InputsMap{}, symbol);
+    const std::string where = row.name;
+    expect(where + ": error", "", script.last_error());
+    expect(where + ": minus zeros", "", script.minus_zeros());
+    expect(where + ": closed trades", row.closed, script.closed_trades());
+    expect(where + ": open", list_text(row.open), list_text(script.open_sizes()));
+}
+
+// Made up after more runs of that kind, in all their settings. An entry is called twice in one
+// calculation, against the position and under a limit of 1,000. Its second call has 1,000 units less
+// those held, so they are below zero and the position would grow by them. The account is asked for
+// all that would stay held. Too dear at the margin of the entry's own side, the call has no units,
+// and the order of the first call goes as well. Too dear at the larger margin of the two sides, the
+// call is refused, and the order of the first call stays. The highest price is that of the free money
+// for the new units alone.
+struct Twice {
+    const char* name;
+    double margin_long, margin_short; // in percent
+    double held;   // below zero for a short position
+    int next_open; // in ticks
+    const char* closed;
+    std::vector<double> open;
+};
+
+void twice(const Twice& row) {
+    const bool buys = row.held < 0;
+    recorded({row.name,
+              settings(true, false, false, 5, QtyType::FIXED, 1, CommissionType::PERCENT, 0, 0, 0,
+                       row.margin_long, row.margin_short),
+              1'000,
+              {flat(10'000), flat(10'000), flat(row.next_open), flat(row.next_open)},
+              [&](Script& s, int bar) {
+                  if (bar == 0) s.strategy_order("T", !buys, std::abs(row.held));
+                  if (bar == 1) s.strategy_entry("Q", buys, none, none, 500);
+                  if (bar == 1) s.strategy_entry("Q", buys, none, none, 800);
+              },
+              row.closed, row.open, true});
+}
+
+// Recorded with other numbers: a share of a lot counts from the units that opened it, sign and all,
+// also when the lot has turned since, and is cut towards zero to whole units.
+struct Share {
+    const char* name;
+    double percent;
+    const char* closed; // by the exit
+    double open;
+};
+
+// -21 units opened A, and S has turned it: it stands at 9.
+void share_of_turned(const Share& row) {
+    const std::string closed = std::string("P 27 from 100 to 100: 0; A -30 from 100 to 99: 30; ") + row.closed;
+    recorded({row.name,
+              settings(true, false, false, 2, QtyType::FIXED, 1, CommissionType::PERCENT, 0, 0, 0, 100, 100),
+              6,
+              {flat(10'000), flat(10'000), flat(10'000), flat(10'000), {10'000, 10'000, 9'800, 9'800},
+               flat(9'800)},
+              [&](Script& s, int bar) {
+                  if (bar == 0) s.strategy_order("P", true, 27);
+                  if (bar == 0) s.strategy_entry("A", true, none, none, 5); // 6 - 27 units
+                  if (bar == 1) s.strategy_order("P", false, 27);
+                  if (bar == 2) s.strategy_entry("S", false, none, 99, 5); // 6 - 21
+                  if (bar == 3) s.strategy_entry("S", false, none, 99, 5); // 6 - (21 + 15)
+                  if (bar == 4) s.strategy_exit("Z", "A", 97, none, none, none, none, row.percent);
+              },
+              closed.c_str(), {row.open}, true});
+}
+
+// Recorded with other numbers: under FIFO the list of trades has lots of its own. Beside units below
+// zero it can open one where the order has found all its units among the lots of the orders. Once
+// that lot is closed, its trade shows the name of the close that has opened it, like any other.
+struct Named {
+    const char* name;
+    std::function<void(Script&)> close;
+    const char* shown;
+};
+
+// Behind C's close the orders' lots are A 30 and B -20, and the list has A 5, B -20 and C 25. J has
+// played 8 units into the book and waits far away now. So the last close asks for the 10 that the
+// book still shows, but behind X only 2 are held. A has 22 units for that close. The list has 2 of C
+// left, and the other 8 open a lot there.
+void opened_in_the_list(const Named& row) {
+    const std::string closed = std::string("A 25 from 100 to 100: 0; A 5 from 100 to 99: -5; "
+                                           "B -20 from 100 to 99: 20; C 23 from 100 to 99: -23; "
+                                           "C 2 from 100 to 99: -2; ")
+        + row.shown + " on the other side 8 from 99 to 98: 8; ";
+    recorded({row.name,
+              settings(false, false, false, 5, QtyType::FIXED, 1, CommissionType::PERCENT, 0, 0, 0, 0, 0),
+              10,
+              {flat(10'000), flat(10'000), flat(10'000), flat(10'000), flat(10'000), flat(9'900),
+               flat(9'800)},
+              [&](Script& s, int bar) {
+                  if (bar == 0) s.strategy_order("A", true, 30);
+                  if (bar == 1) s.strategy_entry("B", true, none, none, 5); // 10 - 30 units
+                  if (bar == 2) s.strategy_order("C", true, 25);
+                  if (bar == 3) s.strategy_close("C");
+                  if (bar == 4) s.strategy_order("J", true, 8);
+                  if (bar == 4) s.strategy_order("J", true, 1, 50);
+                  if (bar == 4) s.strategy_order("X", false, 8);
+                  if (bar == 4) row.close(s);
+                  if (bar == 5) s.strategy_order("D", true, 8);
+              },
+              closed.c_str(), {}});
 }
 } // namespace
 
@@ -452,15 +776,113 @@ int main() {
         {"an exit on half of A and one on the rest", false, {Act::half_and_rest}, 12, {14, -2}},
     };
     const Fee fee_rows[] = {
-        {", per contract", CommissionType::CASH_PER_CONTRACT, 6, 5, 10, {-2, 12}},
-        {", in percent", CommissionType::PERCENT, 6, 5, 10, {-2, 12}},
-        {", per order", CommissionType::CASH_PER_ORDER, 0.5, 1, 2, {1, 1}},
+        {", per contract", CommissionType::CASH_PER_CONTRACT, 0.5, 6, 5, 10, {-2, 12}},
+        {", in percent", CommissionType::PERCENT, 0.5, 6, 5, 10, {-2, 12}},
+        {", per order", CommissionType::CASH_PER_ORDER, 0.5, 0.5, 1, 2, {1, 1}},
+        {", none", CommissionType::PERCENT, 0, 0, 0, 0, {0, 0}},
     };
+    const Recorded runs[] = {
+        // -140 units opened A, and S has turned it: it stands at 20. The exit sells -140 all the same.
+        {"an exit called after the lot has turned",
+         settings(true, true, false, 2, QtyType::PERCENT_OF_EQUITY, 30, CommissionType::PERCENT, 0.02, 1, 0,
+                  100, 100),
+         60,
+         {flat(100'000), flat(100'000), flat(100'000), flat(100'000),
+          {100'000, 100'000, 98'500, 98'500}, {98'500, 101'500, 98'500, 101'500}, flat(101'500)},
+         [](Script& s, int bar) {
+             if (bar == 0) s.strategy_order("P", true, 200);
+             if (bar == 0) s.strategy_entry("A", true, none, none, 10); // 60 - 200 units
+             if (bar == 1) s.strategy_order("P", false, 200);
+             if (bar == 2) s.strategy_entry("S", false, none, 990, 10); // 60 - 140
+             if (bar == 3) s.strategy_entry("S", false, none, 990, 10); // 60 - (140 + 80)
+             if (bar == 4) s.strategy_exit("Z", "A", 1010, none);
+         },
+         "P 200 from 1000.01 to 999.99: -84; A -160 from 1000.01 to 989.99: 1666.88; "
+         "A -140 from 1000.01 to 1010: -1342.32; ",
+         {160}},
+        // The same with -86.5 units, a lot at 23.5 and an exit that is older than the lot.
+        {"an exit called before the lot has turned",
+         settings(true, false, true, 2, QtyType::FIXED, 16, CommissionType::CASH_PER_CONTRACT, 0.4, 12, 25,
+                  0, 0),
+         31.5,
+         {flat(598'963), flat(598'963), flat(598'963), flat(599'331),
+          {599'331, 599'348, 599'331, 599'348}, {599'160, 599'425, 599'160, 599'425}},
+         [](Script& s, int bar) {
+             if (bar == 0) s.strategy_entry("S", false, 5'990.40, 5'987.94);
+             if (bar == 1) s.strategy_exit("Z", "", 5'991.78, none, none, 111, 5'990, none, {}, none, "H");
+             if (bar == 2) s.strategy_order("P", true, 118);
+             if (bar == 2) s.strategy_entry("A", true, none, none, 90);            // 31.5 - 118 units
+             if (bar == 3) s.strategy_entry("S", false, none, 5'992.26, 120);      // 31.5 - 86.5
+             if (bar == 4) s.strategy_entry("S", false, none, 5'992.96, 36);       // 31.5 - (86.5 + 55)
+         },
+         "P 118 from 5993.43 to 5993.31: -108.56; A -110 from 5993.43 to 5991.48: 302.5; "
+         "A -86.5 from 5993.43 to 5994.25: -1.73; ",
+         {110}},
+        // Two calls of A, the second one in cash. It gets 1,890 - 8,314 units, and the 14,738 that would
+        // stay short cost more than the account has. So nothing is left of either call.
+        {"an entry called twice, the second time in cash",
+         settings(false, true, false, 2, QtyType::CASH, 90'000, CommissionType::CASH_PER_CONTRACT, 0.007, 0,
+                  0, 100, 100),
+         1'890.5,
+         {flat(6'880), flat(6'880), flat(6'880)},
+         [](Script& s, int bar) {
+             if (bar == 0) s.strategy_order("Q", false, 5'061);
+             if (bar == 1) s.strategy_order("Q", false, 3'253);
+             if (bar == 2) s.strategy_entry("A", true, none, none, 1'687);
+             if (bar == 2) s.strategy_entry("A", true);
+         },
+         "",
+         {-5'061, -3'253},
+         true},
+    };
+    const Twice calls[] = {
+        {"both margins too dear", 100, 100, 7'500, 10'000, "", {7'500}},
+        {"both margins met", 100, 100, 4'000, 10'000, "T -3000 from 100 to 100: 0; ", {7'000}},
+        {"the entry's own margin too dear", 100, 0, -7'500, 10'000, "", {-7'500}},
+        {"the entry's own margin met", 100, 0, -4'000, 10'000,
+         "T on the other side -3000 from 100 to 100: 0; ", {-7'000}},
+        {"no margin for the entry, the other one too dear", 100, 0, 7'500, 10'000,
+         "T 7500 from 100 to 100: 0; ", {-500}},
+        {"no margin for the entry, the other one met", 100, 0, 4'000, 10'000,
+         "T -3000 from 100 to 100: 0; ", {7'000}},
+        // T's margin leaves 460,000. That carries 4,400 units more up to 104.54.
+        {"the next open met", 100, 0, 5'400, 10'300, "T -4400 from 100 to 103: -13200; ", {9'800}},
+        {"the next open too dear", 100, 0, 5'400, 10'600, "", {5'400}},
+        // The larger margin alone doesn't tell the last two of these apart.
+        {"the entry's own margin the larger one, too dear", 60, 40, -10'000, 10'000, "", {-10'000}},
+        {"the entry's smaller margin met, the other one too dear", 60, 40, 10'000, 10'000,
+         "T 10000 from 100 to 100: 0; ", {-500}},
+        {"the entry's smaller margin too dear as well", 60, 40, 14'000, 10'000, "", {14'000}},
+        // T's margin leaves 478,000. At 60 percent that carries 7,700 units more up to 103.46.
+        {"the next open met at 60 percent", 60, 40, 8'700, 10'250, "T -7700 from 100 to 102.5: -19250; ",
+         {16'400}},
+        {"the next open too dear at 60 percent", 60, 40, 8'700, 10'400, "", {8'700}},
+    };
+    const Share shares[] = {
+        {"half of a turned lot", 50, "A -10 from 100 to 98: 20; ", 19},
+        {"all of a turned lot in percent", 100, "A -21 from 100 to 98: 42; ", 30},
+        // Less than one unit. The least is one above zero.
+        {"a small share of a turned lot", 4, "A 1 from 100 to 98: -2; ", 8},
+    };
+    const Named named[] = {
+        {"a close of A opens a lot in the list alone",
+         [](Script& s) { s.strategy_close("A"); }, "Close entry(s) order A"},
+        {"a close without a name opens a lot in the list alone",
+         [](Script& s) { s.strategy_close(""); }, "Close position order"},
+        {"a close of all lots opens a lot in the list alone",
+         [](Script& s) { s.strategy_close_all(); }, "Close position order"},
+    };
+    for (const Recorded& row : runs) recorded(row);
+    for (const Twice& row : calls) twice(row);
+    for (const Share& row : shares) share_of_turned(row);
+    for (const Named& row : named) opened_in_the_list(row);
     for (const bool buy : {true, false}) {
         for (const Loop& row : loops) loop(row, buy);
         for (const Ending& row : endings) ending(row, buy);
         for (const Fee& row : fee_rows) fees(row, buy);
         open_result(buy);
+        for (const bool closed : {true, false}) measures(buy, closed);
+        open_fees(buy);
         reduce_group(buy);
         for (const bool by_id : {false, true}) {
             for (const Kind kind : {Kind::market, Kind::limit, Kind::stop})
@@ -469,6 +891,11 @@ int main() {
             for (const Also also : {Also::exit, Also::close, Also::close_all})
                 alone(by_id, buy, also);
         }
+    }
+    // Half a tick of fee a unit is less than the tick lost, three ticks are more.
+    for (const bool buy : {true, false}) {
+        unseen_opening(buy, 0.01, 0);
+        unseen_opening(buy, 0.06, -0.04);
     }
     if (!failures) std::puts("PASS");
     return failures ? 1 : 0;

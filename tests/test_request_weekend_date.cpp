@@ -5,18 +5,18 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 // An exchange can trade on a weekend date, and its hours don't tell that. As recorded on
-// TradingView (NSE:NIFTY), the week from Tuesday, 27 January 2026 to Sunday, 1 February is one
+// TradingView, the week from Tuesday, 27 January 2026 to Sunday, 1 February is one
 // weekly bar, and it ends with Sunday's last bar (test_calendar_bucket_closes_once.cpp). The same
-// holds on a chart that the run joins from shorter rows. There Friday's last chart bar is closed by
-// the first row of the next day with trading, and no longer period is over with it while history
-// holds a later row of that period. A row before the open or behind the close is no such row. Nor
-// does a print at the close keep a day open that the script asks for while it runs.
+// holds on a chart that the run joins from shorter rows, and for a request that the script makes
+// while it runs: no day, week or month is over while history holds a later row that counts for
+// it. A row before the open or behind the close doesn't count, so it keeps none of them open.
 
 namespace {
 using namespace pineforge;
@@ -42,10 +42,16 @@ struct Case {
     Stamp weekend;            // a weekend date with rows, or 0
     Stamp short_day;          // a date without its last row, or 0
     std::vector<std::string> requests;
-    // Rows without volume beside the hours: for 90 minutes before each open, and one at each
-    // close but the last. The script then asks for the day once more, while it runs.
+    // Rows without volume beside the hours: for 90 minutes before each open, and two from each
+    // close on but the last. These are late trading. One alone would be the print of that close,
+    // which belongs to the day (test_row_at_the_usual_close.cpp).
     bool outside = false;
 };
+
+// How a request is made: before the run, or by the script while it runs, which can also ask for
+// Heikin-Ashi bars. These have prices of their own but the same volume.
+enum Form { before_the_run, in_the_run, heikin_ashi, forms };
+constexpr const char* form_names[]{"", ", made during the run", ", made during the run, Heikin-Ashi"};
 
 // A row has a share for each of its minutes, times the place of its date in the week.
 int minutes_of(const Case& c, Stamp date) {
@@ -63,33 +69,38 @@ Stamp period(const std::string& timeframe, const std::vector<Stamp>& dates, std:
 }
 
 struct Chart final : source::PineStrategyHost {
-    const Case& asked;
-    const std::vector<Bar>& rows;
-    // The volume that each request shows, at first none. The last one is of the script's own day.
-    std::vector<double> shown;
+    const std::vector<std::string>& requests;
+    std::vector<double> shown;  // the volume that each request shows, form by form, at first none
     std::vector<std::pair<Stamp, std::vector<double>>> reads;  // with the chart bar's time
-    std::optional<source::PineRuntimeSecurityCursor> own_day;
+    std::vector<std::optional<source::PineRuntimeSecurityCursor>> made;
     std::uint64_t fed = 0;
 
-    Chart(const Case& c, const std::vector<Bar>& input)
-        : asked(c), rows(input), shown(c.requests.size() + 1, 0) {
-        if (asked.outside) runtime_contexts().enable_history();
+    explicit Chart(const std::vector<std::string>& list)
+        : requests(list), shown(forms * list.size(), 0), made((forms - 1) * list.size()) {
+        runtime_contexts().enable_history();
     }
     void configure_security_evaluators() override {
         security_eval_states_.clear();
-        for (std::size_t i = 0; i < asked.requests.size(); ++i)
-            register_security_eval(static_cast<int>(i), asked.requests[i], input_tf_, false, false);
+        for (std::size_t i = 0; i < requests.size(); ++i)
+            register_security_eval(static_cast<int>(i), requests[i], input_tf_, false, false);
     }
     void evaluate_security(int id, const Bar& bar, bool complete) override {
         if (complete) shown[static_cast<std::size_t>(id)] = bar.volume;
     }
     void on_source_bar(const Bar& bar) override {
-        // As in a compiled script, this request takes the rows up to the chart bar's end.
-        for (const auto end = asked.outside ? runtime_security_frontier() : 0; fed < end; ++fed) {
-            if (!own_day) own_day.emplace(make_runtime_security_cursor("D", false, false, false));
-            own_day->feed({rows[fed], fed, fed + 1}, [&](const Bar& requested, bool complete) {
-                if (complete) shown.back() = requested.volume;
-            }, [] {});
+        // As in a compiled script, its own requests take the rows of the run up to the chart bar's end.
+        // On a chart of days these are fewer than the file has: the run leaves out those beside the
+        // hours (docs/pages/mtf.md).
+        for (const auto end = runtime_security_frontier(); fed < end; ++fed) {
+            const Bar row = runtime_contexts().row(fed).value();
+            for (std::size_t i = 0; i < made.size(); ++i) {
+                if (!made[i])
+                    made[i].emplace(make_runtime_security_cursor(requests[i % requests.size()], false, false,
+                                                                 false, i >= requests.size()));
+                made[i]->feed({row, fed, fed + 1}, [&](const Bar& asked, bool complete) {
+                    if (complete) shown[requests.size() + i] = asked.volume;
+                }, [] {});
+            }
         }
         reads.emplace_back(bar.timestamp, shown);
     }
@@ -109,10 +120,11 @@ bool check(const Case& c, const std::string& timeframe) {
         for (int at = c.outside ? c.opens - 90 : c.opens; at < c.opens; at += width) add(date, at, 0);
         for (int at = 0; at < minutes_of(c, date); at += width)
             add(date, c.opens + at, width * weekday(date));
-        if (c.outside && date != dates.back()) add(date, c.closes, 0);
+        if (c.outside && date != dates.back())
+            for (const int late : {0, width}) add(date, c.closes + late, 0);
     }
 
-    Chart chart(c, rows);
+    Chart chart(c.requests);
     chart.set_syminfo_type("index");
     chart.set_syminfo_timezone(c.timezone);
     chart.set_syminfo_session(c.session);
@@ -124,8 +136,10 @@ bool check(const Case& c, const std::string& timeframe) {
         if (local % 1440 >= c.opens && local % 1440 < c.closes
             && std::binary_search(dates.begin(), dates.end(), local / 1440)) reads.push_back(shown);
     }
-    const int bars = timeframe == "D" ? 1 : (c.closes - c.opens + 59) / 60;  // of one date
-    const auto expected = dates.size() * static_cast<std::size_t>(bars);
+    const int length = timeframe == "D" ? c.closes - c.opens : std::stoi(timeframe);  // of a chart bar
+    const auto bars_of = [&](Stamp date) { return (minutes_of(c, date) + length - 1) / length; };
+    const auto expected = std::accumulate(dates.begin(), dates.end(), std::size_t{0},
+        [&](std::size_t sum, Stamp date) { return sum + static_cast<std::size_t>(bars_of(date)); });
     if (chart.last_run_status() || !chart.last_error().empty() || reads.size() != expected) {
         std::cerr << "NOT COMPARED [" << c.name << ", chart " << timeframe << "]: expected status 0 and "
                   << expected << " chart bars, got " << chart.last_run_status() << " and "
@@ -134,9 +148,8 @@ bool check(const Case& c, const std::string& timeframe) {
     }
 
     bool ok = true;
-    for (std::size_t request = 0; request < c.requests.size() + c.outside; ++request) {
-        const bool while_running = request == c.requests.size();
-        const std::string asked = while_running ? "D" : c.requests[request];
+    for (std::size_t request = 0; request < chart.shown.size(); ++request) {
+        const auto& asked = c.requests[request % c.requests.size()];
         double running = 0, over = 0;
         std::size_t bar = 0;
         bool same = true;
@@ -146,7 +159,7 @@ bool check(const Case& c, const std::string& timeframe) {
             running += minutes_of(c, dates[i]) * weekday(dates[i]);
             // Behind the last date only the day is over.
             const bool ends = i + 1 < dates.size() ? period(asked, dates, i + 1) != held : asked == "D";
-            for (int n = 1; n <= bars && same; ++n, ++bar) {
+            for (int n = 1, bars = bars_of(dates[i]); n <= bars && same; ++n, ++bar) {
                 // The last chart bar of its last date shows a period first. A week that opened
                 // before the first row has no value (security_range_start_ms in pineforge.h).
                 if (ends && n == bars && (asked != "W" || held >= c.first)) over = running;
@@ -154,10 +167,9 @@ bool check(const Case& c, const std::string& timeframe) {
                 if (got == over) continue;
                 const auto date = native_calendar::native_civil_date(dates[i]);
                 std::cerr << "FAIL [" << c.name << ", chart " << timeframe << "] " << asked
-                          << (while_running ? ", asked for by the script while it runs," : "")
-                          << " on the chart bar " << n << " of " << bars << " of " << date.year << '-'
-                          << date.month << '-' << date.day << ": expected the volume " << over
-                          << ", got " << got << '\n';
+                          << form_names[request / c.requests.size()] << ", on the chart bar " << n << " of "
+                          << bars << " of " << date.year << '-' << date.month << '-' << date.day
+                          << ": expected the volume " << over << ", got " << got << '\n';
                 ok = same = false;
             }
         }
@@ -189,6 +201,6 @@ int main() {
     };
     bool ok = true;
     for (const auto& c : cases)
-        for (const char* timeframe : {"60", "D"}) ok &= check(c, timeframe);
+        for (const char* timeframe : {"15", "60", "D"}) ok &= check(c, timeframe);
     return ok ? 0 : 1;
 }

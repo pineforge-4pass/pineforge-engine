@@ -17,8 +17,8 @@ def verify_source_shape(include: Path) -> None:
         raise PairingError("source host is not native-bound")
     if re.search(r"(?<!~)\bBacktestEngine\s*\(\s*\)\s*;", engine):
         raise PairingError("legacy default execution-owner constructor remains")
-    if "NativeConsumerBindTag" not in engine:
-        raise PairingError("explicit native construction tag is missing")
+    if re.search(r"\bclass\s+BacktestEngine\b", engine):
+        raise PairingError("the one engine class is back beside the host")
     if (include / "pineforge" / "source" / "pine_pending_intent.hpp").exists():
         raise PairingError("retired source order header remains installed")
 

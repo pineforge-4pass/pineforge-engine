@@ -357,10 +357,12 @@ struct Session {
 // declared break, a session crossing midnight, a weekday mask without Monday
 // (a week's bar then opens on a day out of session), and small-hours windows
 // whose edges fall in New York's fall fold (01:30) and spring gap (02:30).
+// The break is written with U: the tapes read the calendar directly, and a
+// run counts both windows from the first.
 const Session kSessions[] = {
     {"24x7", "24x7"},
     {"0930-1600", "plain"},
-    {"0900-1130,1230-1500", "break"},
+    {"0900-1130U1230-1500", "break"},
     {"1700-1600", "overnight"},
     {"0930-1600:3456", "tue-fri"},
     {"0130-0200,0230-0400", "small-hours"},

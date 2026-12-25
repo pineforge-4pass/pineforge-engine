@@ -107,13 +107,17 @@ def _fmt_policy(row: dict) -> str:
         fields.append(f"percentile={percentile * 100:g}%")
     else:
         fields.append("percentile=not recorded")
-    thresholds = policy.get("thresholds")
-    fields.append(
-        "thresholds: " + ", ".join(
-            f"{metric}={_fmt_pct(value) if value is not None else 'not recorded'}"
-            for metric, value in thresholds.items()
-        ) if thresholds else "thresholds: not recorded"
-    )
+    limits = {
+        metric: f"={_fmt_pct(value) if value is not None else 'not recorded'}"
+        for metric, value in (policy.get("thresholds") or {}).items()
+    }
+    # Where the market's steps are known they have judged, and not these shares.
+    prices, pnl = policy.get("price_limits") or {}, policy.get("pnl_ticks")
+    limits.update({m: f"<={prices[m]:g}" for m in ("entry", "exit") if m in prices})
+    if pnl:
+        limits["pnl"] = f"<={pnl['limit']:g} price steps"
+    fields.append("thresholds: " + (
+        ", ".join(metric + limit for metric, limit in limits.items()) or "not recorded"))
     return "; ".join(fields)
 
 
@@ -217,6 +221,9 @@ def _emit(rows: list[dict], engine_sha: str, corpus_sha: str,
     lines.append("`not reported` means a field is absent from a legacy row.")
     lines.append("Applied grading policy is the recorded per-probe configuration; an absent")
     lines.append("policy is `not recorded`. Profile reflects the resolved configuration.")
+    lines.append("A limit with `<=` is in steps of the market: half a price step for the entry and")
+    lines.append("the exit, and for the PnL what half a step is worth for the size of the trade. One")
+    lines.append("in percent judges them where the step isn't known. Both profiles have the same.")
     lines.append("The p100 columns are report-only and do not change the recorded tier.")
     lines.append("")
     lines.append("| Slug | Category | Tier | Applied grading policy | Profile | TV | Engine | Matched | Count Δ | Entry p90 | Exit p90 | PnL p90 | Entry p100 | Exit p100 | PnL p100 | Entry observations | Exit observations | PnL observations |")

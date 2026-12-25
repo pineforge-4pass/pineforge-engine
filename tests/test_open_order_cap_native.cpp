@@ -68,6 +68,18 @@ int main() {
         CHECK(host.physical_position().signed_units == 1);
         CHECK(host.native_working_requests().size() == 1);
     });
+    // Nothing is held, so the close ends without a trade, and it stands nowhere any more.
+    test("a close of nothing at the current price frees the slot", [] {
+        Host host;
+        host.calculation = [](Host& h) {
+            const auto close = put(h, flat());
+            CHECK(std::holds_alternative<no::NoEffectEvent>(h.execute_current(command(close))));
+            put(h, bid(90));
+        };
+        capped(host);
+        completed(host);
+        CHECK(host.native_working_requests().size() == 1);
+    });
     test("cancelling a bid frees the slot", [] {
         Host host;
         host.calculation = [](Host& h) {

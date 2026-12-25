@@ -2,7 +2,7 @@
 // external openings read back from a journal page as they were journaled.
 //
 // The core records a refused submit's request as it was given (RejectedEvent;
-// prepare_submit journals it before canonicalize_owner freezes anything). A
+// apply_submit journals it before canonicalize_owner freezes anything). A
 // request bound to external openings (BindOpenings::external_openings) can be
 // refused precisely because that list is bad: a handle named twice, a zero
 // incarnation, another run's handle. Round 1 made a journal page carry the

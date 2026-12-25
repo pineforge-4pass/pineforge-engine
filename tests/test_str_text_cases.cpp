@@ -32,7 +32,10 @@ bool check(std::string_view rule) {
     if (rule == std::string_view{"index"}) {
         // Recorded on TradingView (text reading).
         return refused([] { str_format_values("A{x}B{0}", {7}); },
-                       "can't parse argument number: x");
+                       "can't parse argument number: x")
+            // Nothing between the braces is no number either.
+            && refused([] { str_format_values("A{}B{0}", {7}); },
+                       "can't parse argument number: ");
     }
     if (rule == std::string_view{"number"}) {
         // Recorded on TradingView (text reading).

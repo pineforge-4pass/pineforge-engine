@@ -6,6 +6,7 @@
 #include <iostream>
 #include <iomanip>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <sstream>
 
@@ -61,6 +62,14 @@ int main(int argc, char** argv) {
         auto error = require_symbol<decltype(&strategy_get_last_error)>(library, "strategy_get_last_error");
         auto state = create(nullptr);
         if (!state) throw std::runtime_error("oracle creation failed");
+        // A refusal leaves by an exception. The report, the strategy and its library go with it.
+        pf_report_t report{};
+        auto let_go = [&](void* strategy) {
+            release(&report);
+            destroy(strategy);
+            dlclose(library);
+        };
+        const std::unique_ptr<void, decltype(let_go)> owner(state, let_go);
         if (config.kind == Json::Kind::Null) {
             set_string(state, "tickerid", confirmed ? "BINANCE:ETHUSDT.P" : "TEST:EXAMPLE");
             set_string(state, "ticker", confirmed ? "ETHUSDT.P" : "EXAMPLE");
@@ -94,6 +103,17 @@ int main(int argc, char** argv) {
             for (const auto& setting : config.at("syminfo").items) {
                 const auto key = setting.items.at(0).text();
                 const auto value = setting.items.at(1).text();
+                // The two lists of days have setters of their own, as in the live program.
+                if (key == "session_corrections" || key == "session_holidays") {
+                    const auto date = pineforge::parse_session_date(std::string_view(value).substr(0, 8));
+                    const int refused = key == "session_holidays"
+                        ? require_symbol<decltype(&strategy_add_syminfo_session_holiday)>(
+                              library, "strategy_add_syminfo_session_holiday")(state, date)
+                        : require_symbol<decltype(&strategy_add_syminfo_session_correction)>(
+                              library, "strategy_add_syminfo_session_correction")(state, date, value.substr(9).c_str());
+                    if (refused) throw std::runtime_error("oracle refused " + key + '=' + value);
+                    continue;
+                }
                 std::optional<double> number;
                 try {
                     if (!pineforge::detail::symbol_text(key).first) number = parse_json(value).real();
@@ -132,8 +152,6 @@ int main(int argc, char** argv) {
             for (const auto& bar : grouped)
                 output << bar.timestamp << ',' << bar.open << ',' << bar.high << ',' << bar.low << ',' << bar.close << ',' << bar.volume << '\n';
             if (!output) throw std::runtime_error("cannot write aggregation output");
-            destroy(state);
-            dlclose(library);
             std::cout << "{\"chart_bars\":" << grouped.size() << "}\n";
             return 0;
         }
@@ -146,7 +164,6 @@ int main(int argc, char** argv) {
             clock.session = config.at("session").text();
             require_native_warmup(clock, bars);
         }
-        pf_report_t report{};
         auto check = [&](int result) {
             if (result) throw std::runtime_error(error(state) ? error(state) : "stream oracle refused input");
         };
@@ -199,9 +216,6 @@ int main(int argc, char** argv) {
         // Keep the account value separate from the complete report on stdout.
         std::cerr << report_number(batch_report_equity(report, *host)).dump() << '\n';
         std::cout << native_report_json(report).dump() << '\n';
-        release(&report);
-        destroy(state);
-        dlclose(library);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

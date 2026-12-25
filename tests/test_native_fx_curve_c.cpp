@@ -39,16 +39,9 @@ public:
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
 };
 
-class NativeButNotHost final : public BacktestEngine {
-public:
-    NativeButNotHost() : BacktestEngine(NativeConsumerBindTag{}) {}
-
-    void on_bar(const Bar&) override {}
-
-    std::uint64_t continuation_hash_for_test() const {
-        return execution_consumer().continuation_hash();
-    }
-};
+// Every engine behind a handle is a native host (native_host.hpp), so the function has no other
+// kind of engine to refuse.
+static_assert(std::is_same_v<BacktestEngine, NativeStrategyHost>);
 
 NativeRunSpec ready_spec(std::uint64_t run_number = 1) {
     NativeRunSpec spec;
@@ -93,14 +86,6 @@ void c_entry_refusals_and_staging() {
     CHECK(strategy_configure_native_fx_curve_v1(
               reinterpret_cast<pf_strategy_t>(&unconfigured), nullptr) == -1);
     check_unchanged(unconfigured, NativeLifecycleKind::Unconfigured, unconfigured_hash);
-
-    NativeButNotHost non_host_native;
-    CHECK(non_host_native.native_bound());
-    const auto non_host_hash = non_host_native.continuation_hash_for_test();
-    CHECK(strategy_configure_native_fx_curve_v1(
-              reinterpret_cast<pf_strategy_t>(&non_host_native), &valid) == -1);
-    CHECK(non_host_native.native_bound());
-    CHECK(non_host_native.continuation_hash_for_test() == non_host_hash);
 
     FxCurveHost host;
     CHECK(host.configure_native(ready_spec()).status == NativeSetupStatus::Applied);

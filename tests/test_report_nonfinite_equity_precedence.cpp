@@ -35,10 +35,10 @@ struct Pipe {
     }
 };
 
-// As in cabi_fd, use an inherited member pointer on the actual engine base;
-// never downcast the C host object to this access helper.
+// As in cabi_fd, use an inherited member pointer on the report of the actual
+// object; never downcast the C host object to this access helper.
 struct HeldPointAccess : pineforge::BacktestEngine {
-    using Member = pf_equity_point_t* (pineforge::BacktestEngine::*)() noexcept;
+    using Member = pf_equity_point_t* (pineforge::StrategyReport::*)() noexcept;
     static Member member() { return &HeldPointAccess::last_equity_point; }
 };
 
@@ -56,8 +56,8 @@ int on_bar(void* user, const pf_bar_t*, const pf_native_decision_v1*) {
     if (++host.callbacks == 1) return 0;
     const auto index = static_cast<std::size_t>(host.callbacks - 2);
     if (index >= host.curve->size()) return 1;
-    auto& engine = *static_cast<pineforge::BacktestEngine*>(host.handle);
-    auto* held = (engine.*HeldPointAccess::member())();
+    pineforge::StrategyReport& report = *static_cast<pineforge::BacktestEngine*>(host.handle);
+    auto* held = (report.*HeldPointAccess::member())();
     if (!held || held->time_ms != (*host.curve)[index].time_ms
         || !std::isfinite(held->equity) || !std::isfinite(held->open_profit)) return 1;
     // The next normal recorder call releases this actual native held point.

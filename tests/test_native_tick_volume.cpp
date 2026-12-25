@@ -153,9 +153,12 @@ void integer_overflow_and_quiet_slot() {
     begin(quiet, 0.1);
     push(quiet, {0.1, 0.2});
     CHECK(quiet.stream_advance_time(180000));
-    // Source: derived: rules :224, 2 - 1 empty slot = one bar with the two prints.
-    CHECK(quiet.bars.size() == 1);
+    // Source: this row as version 1.16.0 has it. expectation corrected: 1 -> 2
+    // bars, because the clock makes the bars. The quiet one has no volume.
+    CHECK(quiet.bars.size() == 2);
     CHECK(quiet.bars[0].volume == 0.3);
+    CHECK(quiet.bars[1].volume == 0.0);
+    CHECK(quiet.bars[1].open == 100 && quiet.bars[1].close == 100);
 }
 
 void correctly_rounded_large_units() {

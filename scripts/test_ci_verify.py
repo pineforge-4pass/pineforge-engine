@@ -91,13 +91,18 @@ _PRIOR_OVERLAY_FLAG: object = _SENTINEL
 FULL_FLOOR = {name: entry[0] for name, entry in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items()}
 ABSENT_FLOOR = {name: entry[0] - entry[1]
                 for name, entry in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items()}
+# Rows of a made-up run: more than any floor asks for, so that such a run fails only
+# for the reason its test names.
+MADE_UP_ROWS = max(*ci_verify.EXCLUDED_REGISTERED_MIN.values(), *FULL_FLOOR.values()) + 77
 
 # Independent expectations for the lab's ctest-shard-union/v1 contract.
 # Removing public rows lowers both floors equally. The gap is the number
 # of pinned placeholders that skip without the overlay.
 # Do not derive these from stage/floor helpers: mutations must turn them red.
 # expectation corrected: 601/910 -> 595/904, because six public table rows are gone.
-LAB_SHARD_FLOORS = {'release': {False: 595, True: 904}, 'kernel': {False: 295, True: 326}}
+# expectation corrected: absent 595/295 -> 597/297, because two rows that read no private fixture run in public.
+# expectation corrected: absent 597 -> 598 in Release, because the intrabar table runs in public, too.
+LAB_SHARD_FLOORS = {'release': {False: 598, True: 904}, 'kernel': {False: 297, True: 326}}
 # Transcribed ctestExcludeLabel(CI_VERIFY_PROFILES[profile]) results from
 # pineforge-workflow campaign/src/remote/recipes.mjs:38-53, consumed by
 # campaign/src/remote/shards.mjs, merged in b53dba5e44 (PR #211).
@@ -429,8 +434,10 @@ class Scripted:
                     expression = argv[argv.index('-R') + 1]
                     names = [name for name in names if re.search(expression, name)]
                 if '-N' in argv:
-                    listing = ''.join(f'Test #{registry.index(name) + 1}: {name}\n'
-                                      for name in names)
+                    numbers: dict[str, int] = {}
+                    for number, name in enumerate(registry, 1):
+                        numbers.setdefault(name, number)
+                    listing = ''.join(f'Test #{numbers[name]}: {name}\n' for name in names)
                     return Completed(0, (listing + f'Total Tests: {len(names)}\n').encode())
                 skipped = tuple(name for name in self.exits.get('ctest_skipped', ())
                                 if name in names)
@@ -1162,7 +1169,7 @@ class RowFloorConfig(unittest.TestCase):
                     self.assertEqual(raised.summary['minTests'], floor + 1)
 
     def test_sharded_accounting_refuses_not_run_disabled_and_unpermitted_skips(self):
-        selection = ('a', 'b', *(f'public_{row}' for row in range(1024)))
+        selection = ('a', 'b', *(f'public_{row}' for row in range(MADE_UP_ROWS)))
         registry = (*selection, *SHARD_SLOW_FIXTURE_NAMES)
         for category in ('not_run', 'disabled', 'skipped'):
             with self.subTest(category=category):
@@ -1198,7 +1205,7 @@ class RowFloorConfig(unittest.TestCase):
         # Names are independent fixtures, taken from CR-267's source contract,
         # never from the production allow-list or its predicate.
         selection = ('test_scratch_arena_jailed_seals', 'test_unlisted_platform_skip',
-                     *(f'public_platform_{index}' for index in range(1024)))
+                     *(f'public_platform_{index}' for index in range(MADE_UP_ROWS)))
         excluded = SHARD_SLOW_FIXTURE_NAMES
         registry = (*selection, *excluded)
 
@@ -1293,19 +1300,22 @@ class RowFloorConfig(unittest.TestCase):
                                   else 'ctest-shard-accounting'])
                 if shard is None:
                     self.assertEqual(driver.summary['ctestSkipped'], [])
-                    self.assertIn('selected 1026, but ran 1025', driver.failures[0]['error'])
+                    self.assertIn(f'selected {MADE_UP_ROWS + 2}, but ran {MADE_UP_ROWS + 1}',
+                                  driver.failures[0]['error'])
                 else:
                     self.assertIn('result names differ from the selected shard',
                                   driver.failures[0]['error'])
 
     def test_debug_min_tests_gates_execution_as_well_as_registration(self):
         # The registry clears both explicit bounds. The observed seals skip
-        # leaves 1025 executed rows, so 1026 must fail only the execution floor.
+        # leaves one row fewer than were selected, so a floor of all selected
+        # rows must fail only the execution floor.
+        selected = MADE_UP_ROWS + 2
         for profile in ('debug', 'sanitizers'):
             for label in ((), ('--exclude-label', 'slow')):
                 for shard in (None, '1/1'):
                     for overlay in (False, True):
-                        for floor in (1025, 1026):
+                        for floor in (selected - 1, selected):
                             with self.subTest(profile=profile, label=label, shard=shard,
                                               overlay=overlay, floor=floor):
                                 driver = self.exercise_platform_exclusion(
@@ -1313,12 +1323,12 @@ class RowFloorConfig(unittest.TestCase):
                                     host_platform='darwin',
                                     skipped=('test_scratch_arena_jailed_seals',))
                                 self.assertEqual(driver.summary['minTests'], floor)
-                                self.assertEqual(driver.summary['ctestRows'], 1025)
+                                self.assertEqual(driver.summary['ctestRows'], selected - 1)
                                 exclusion = next(stage for stage in driver.stages
                                                  if stage['name'] == 'ctest-exclusion')
                                 self.assertEqual(exclusion['status'], 'passed')
                                 self.assertEqual(failure_stages(driver.summary),
-                                                 [] if floor == 1025 else ['ctest-floor'])
+                                                 [] if floor < selected else ['ctest-floor'])
                                 self.assertEqual(stage_names(driver.summary).count('ctest-floor'), 1)
 
     def test_debug_explicit_floor_one_of_one_supplies_the_required_union_proof(self):
@@ -1326,9 +1336,9 @@ class RowFloorConfig(unittest.TestCase):
             for label in ((), ('--exclude-label', 'slow')):
                 with self.subTest(profile=profile, label=label):
                     summaries = self.shard_summaries(
-                        1, profile=profile, extra=(*label, '--min-tests', '1024'))
+                        1, profile=profile, extra=(*label, '--min-tests', str(MADE_UP_ROWS)))
                     self.assertIsNone(ci_verify.validate_ctest_shard_union(summaries))
-                    self.assertEqual(summaries[0]['ctestRows'], 1024)
+                    self.assertEqual(summaries[0]['ctestRows'], MADE_UP_ROWS)
                     self.assertEqual(stage_names(summaries[0]).count('ctest-floor'), 1)
 
     def test_sharded_pinned_rows_cannot_run_without_fixtures_or_skip_with_them(self):
@@ -1379,7 +1389,7 @@ class RowFloorConfig(unittest.TestCase):
                 selected_names = names
                 if excluded:
                     selected_names = (*names, *(f'public_fixture_{index}'
-                                               for index in range(1024)))
+                                               for index in range(MADE_UP_ROWS)))
                 discovery = self.discovery((*selected_names, *excluded))
                 selection = self.discovery(selected_names)
                 output = named_ctest_output(selected_names, skipped=skipped)
@@ -1416,7 +1426,8 @@ class RowFloorConfig(unittest.TestCase):
     def test_large_ctest_shard_arguments_and_names(self):
         for count in (1, 2):
             with self.subTest(count=count):
-                names = tuple(f'test_large_ctest_shard_case_{i:04d}' for i in range(2015 * count))
+                names = tuple(f'test_large_ctest_shard_case_{i:04d}'
+                              for i in range(max(2015, MADE_UP_ROWS) * count))
                 # Equal timings alternate in name order. CTest numbers instead
                 # follow registration order, including the excluded rows.
                 registry = (names[-1], *SHARD_SLOW_FIXTURE_NAMES, *reversed(names[:-1]))
@@ -1658,7 +1669,7 @@ class RowFloorConfig(unittest.TestCase):
         pinned = ()
         if inventory is None:
             floors = LAB_SHARD_FLOORS.get(profile)
-            public = 1024 if profile in ('debug', 'sanitizers') else 256
+            public = MADE_UP_ROWS if profile in ('debug', 'sanitizers') else 256
             if floors is not None:
                 public = floors[False]
             pin_count = 0 if floors is None else floors[True] - floors[False]
@@ -2119,7 +2130,7 @@ class RowFloorConfig(unittest.TestCase):
                 for labelled in ((*SHARD_SLOW_FIXTURE_NAMES, outsider),
                                  (SHARD_SLOW_FIXTURE_NAMES[0], outsider)):
                     with self.subTest(profile=profile, shard=shard, labelled=labelled):
-                        inventory = (*(f'public_slow_bound_{row}' for row in range(1024)),
+                        inventory = (*(f'public_slow_bound_{row}' for row in range(MADE_UP_ROWS)),
                                      *SHARD_SLOW_FIXTURE_NAMES, outsider)
                         code, summary, _, _ = DriverOrderingAndAggregation.run_profile(
                             self, profile,
@@ -2137,7 +2148,7 @@ class RowFloorConfig(unittest.TestCase):
         # Only two source-pinned names register here. Equality with the full
         # policy set would refuse this valid conditional registry.
         commands = {name: 0 for name in LAB_SHARD_GUARDS}
-        inventory = (*(f'public_slow_bound_{row}' for row in range(1024)),
+        inventory = (*(f'public_slow_bound_{row}' for row in range(MADE_UP_ROWS)),
                      *SHARD_SLOW_FIXTURE_NAMES)
         for profile in ('debug', 'sanitizers'):
             for shard in (None, '1/1', '1/4'):
@@ -2158,7 +2169,7 @@ class RowFloorConfig(unittest.TestCase):
                               - frozenset(SHARD_SLOW_FIXTURE_NAMES)))
         self.assertTrue(pinned)
         outsider = 'public_unpinned_skip'
-        inventory = (*pinned, outsider, *(f'public_skip_{row}' for row in range(1024)),
+        inventory = (*pinned, outsider, *(f'public_skip_{row}' for row in range(MADE_UP_ROWS)),
                      *SHARD_SLOW_FIXTURE_NAMES)
         commands = {name: 0 for name in LAB_SHARD_GUARDS}
         for profile in ('debug', 'sanitizers'):
@@ -2249,7 +2260,7 @@ class RowFloorConfig(unittest.TestCase):
 
     def test_explicit_release_exclusion_still_uses_unsharded_accounting(self):
         labelled = SHARD_SLOW_FIXTURE_NAMES
-        inventory = (*(f'public_{row}' for row in range(1024)), *labelled)
+        inventory = (*(f'public_{row}' for row in range(MADE_UP_ROWS)), *labelled)
         commands = {name: 0 for name in LAB_SHARD_GUARDS}
         code, summary, _, _ = DriverOrderingAndAggregation.run_profile(
             self, 'release', extra=['--exclude-label', 'custom-label'],
@@ -2330,7 +2341,7 @@ class RowFloorConfig(unittest.TestCase):
             ci_verify.validate_ctest_shard_union(empty)
 
     def test_ctest_union_rechecks_global_floor_and_deferred_stage_owner(self):
-        summaries = self.shard_summaries(4, extra=('--min-tests', '1024'))
+        summaries = self.shard_summaries(4, extra=('--min-tests', str(MADE_UP_ROWS)))
         skipped = summaries[0]['ctestRan'].pop()
         summaries[0]['ctestSkipped'].append(skipped)
         summaries[0]['ctestRows'] -= 1
@@ -2838,7 +2849,13 @@ class ProfileOptions(unittest.TestCase):
 class CTestTargetMapping(unittest.TestCase):
     """Exercise generated registries and real producers, including unbuilt commands."""
 
+    def needs(self, generator):
+        """A reader's machine may lack ninja: these builds are skipped there. Our own runs set CI and have to have it."""
+        if generator == 'Ninja' and shutil.which('ninja') is None and not os.environ.get('CI'):
+            self.skipTest('ninja is not on PATH (on Debian and Ubuntu: the package ninja-build)')
+
     def project(self, generator):
+        self.needs(generator)
         temporary = tempfile.TemporaryDirectory(prefix='ci-selected-build-')
         self.addCleanup(temporary.cleanup)
         source = Path(temporary.name) / 'source'
@@ -2887,6 +2904,7 @@ class CTestTargetMapping(unittest.TestCase):
         return result.stdout
 
     def archive_project(self, generator):
+        self.needs(generator)
         temporary = tempfile.TemporaryDirectory(prefix='ci-static-install-')
         self.addCleanup(temporary.cleanup)
         source = Path(temporary.name) / 'source'
@@ -3244,7 +3262,8 @@ class CTestTargetMapping(unittest.TestCase):
         commands.update(exits)
         if profile == 'sanitizers' and shard is not None:
             commands.setdefault('ctest_shard_inventory', (
-                *(f'public_build_{index}' for index in range(1024)), *SHARD_SLOW_FIXTURE_NAMES))
+                *(f'public_build_{index}' for index in range(MADE_UP_ROWS)),
+                *SHARD_SLOW_FIXTURE_NAMES))
             commands.setdefault('ctest_shard_labelled', SHARD_SLOW_FIXTURE_NAMES)
         elif profile in ('live-sanitizers', 'live-tsan'):
             # A configured executable outside runner/ must never be requested.
@@ -3690,8 +3709,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
         header = [name for relative in RUNTIME_HEADERS
                   for name in _pf_api_names(ROOT / 'include/pineforge' / relative)]
         runtime = _pf_api_names(ROOT / 'src/c_abi.cpp')
-        # Source rows: pineforge.h 131 + observer 3 + window 3 + sink 6 + plan 1 + bars from CSV 1;
-        # 125 c_abi.cpp definitions and twenty generated declarations.
+        # Source rows: pineforge.h 131 + observer 3 + window 3 + sink 6 + plan 3 + bars from CSV 1;
+        # 127 c_abi.cpp definitions and twenty generated declarations.
         # expectation corrected: 127 -> 128 and 107 -> 108, because the runtime
         # adds the export strategy_set_scratch_live_order_ids_limit_v1.
         # expectation corrected: 128 -> 129 and 108 -> 109, because the runtime
@@ -3727,8 +3746,11 @@ class CAbiRuntimeInventory(unittest.TestCase):
         # expectation corrected: 144 -> 145 and 124 -> 125, because pineforge.h
         # declares strategy_set_chart_bars: "Copy the chart's own bars for a run
         # whose input is finer than the chart."
-        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 145)
-        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 125)
+        # expectation corrected: 145 -> 147 and 125 -> 127, because memory_plan.h
+        # declares pf_heap_files_v1 and pf_heap_files_own_limit_v1: "its heap can
+        # go into files and the run goes on".
+        self.assertEqual(EXPECTED_PUBLIC_DECLARATIONS, 147)
+        self.assertEqual(EXPECTED_RUNTIME_IMPLEMENTATIONS, 127)
         self.assertEqual(len(EXPECTED_RUNTIME), EXPECTED_RUNTIME_IMPLEMENTATIONS)
         self.assertEqual(len(header), EXPECTED_PUBLIC_DECLARATIONS)
         self.assertEqual(len(header), len(set(header)))
@@ -3752,7 +3774,8 @@ class CAbiRuntimeInventory(unittest.TestCase):
                      'strategy_set_scratch_tables_v1',
                      'strategy_set_scratch_live_order_ids_limit_v1',
                      'strategy_set_cache_policy_v1', 'strategy_memory_plan_v1', 'pf_bar_csv_read_v1',
-                     'pf_report_rows_take_v1', 'strategy_stream_engine_layout_version',
+                     'pf_report_rows_take_v1', 'pf_heap_files_v1', 'pf_heap_files_own_limit_v1',
+                     'strategy_stream_engine_layout_version',
                      'pf_output_series_limit_set_checked',
                      'pf_output_series_limit_failure',
                      'pf_ta_lookback_limit_set_checked',
@@ -4863,13 +4886,40 @@ class DriverOrderingAndAggregation(unittest.TestCase):
         names.add('test_native_live_equivalence_split')
         if (ROOT / 'runner' / 'transport.cpp').is_file():
             names.add('test_native_live_websocket')
-        for name in sorted(names):
-            with self.subTest(row=name):
-                code, summary, scripted, _ = self.run_profile(
-                    'live-sanitizers', live_missing_test=name)
-                self.assertEqual(code, 1)
-                self.assertIn('live-test-inventory-required', failure_stages(summary))
-                self.assertNotIn('ctest', scripted.names())
+        for x86 in (True, False):
+            for name in sorted(names - (set() if x86 else {ci_verify.X86_LINUX_RUNNER_ROW})):
+                with self.subTest(row=name, x86=x86), mock.patch.object(
+                        ci_verify, 'on_x86_linux', return_value=x86):
+                    code, summary, scripted, _ = self.run_profile(
+                        'live-sanitizers', live_missing_test=name)
+                    self.assertEqual(code, 1)
+                    self.assertIn('live-test-inventory-required', failure_stages(summary))
+                    self.assertNotIn('ctest', scripted.names())
+
+    def test_live_profiles_ask_for_the_x86_row_where_the_runner_registers_it(self):
+        row = ci_verify.X86_LINUX_RUNNER_ROW
+        self.assertIn(row, ci_verify.runner_e2e_test_names(ROOT))
+        runner = (ROOT / 'runner' / 'CMakeLists.txt').read_text()
+        condition = ('CMAKE_SYSTEM_NAME STREQUAL "Linux"\n'
+                     '   AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")')
+        self.assertEqual(runner.count(f'add_test(NAME {row} '), 1)
+        block = runner.split(f'add_test(NAME {row} ', 1)[0].rsplit('\nif(PINEFORGE_BUILD_TESTS', 1)[1]
+        self.assertIn(condition, block)
+        self.assertNotIn('\nendif()', block)
+        for system, machine, asked in (('Linux', 'x86_64', True), ('Linux', 'aarch64', False),
+                                       ('Darwin', 'x86_64', False)):
+            here = mock.Mock(sysname=system, machine=machine)
+            with mock.patch.object(ci_verify.os, 'uname', return_value=here):
+                self.assertEqual(ci_verify.on_x86_linux(), asked)
+        for profile in ('live-sanitizers', 'live-tsan'):
+            with self.subTest(profile=profile), mock.patch.object(
+                    ci_verify, 'on_x86_linux', return_value=False):
+                code, summary, _, build_dir = self.run_profile(profile, live_missing_test=row)
+                self.assertEqual(code, 0, summary['failures'])
+                inventory = next(stage for stage in summary['stages']
+                                 if stage['name'] == 'live-test-inventory-required')
+                self.assertIn(f'{row} is not asked for here, it is registered on x86 Linux alone',
+                              (build_dir / inventory['log']).read_text())
 
     def test_live_sanitizers_refuse_skips_and_unsupported_websockets(self):
         cases = [({'ctest_rows': LIVE_SANITIZERS_MIN_TESTS + 1,
@@ -4936,7 +4986,7 @@ class RowFloorDriver(unittest.TestCase):
 
     def test_real_ctest_shards_escape_names_and_keep_failed_rows_as_run(self):
         # a/b/c/d have distinct SHA-256 remainders modulo four.
-        padding = tuple(f'public_padding_{row}' for row in range(1024))
+        padding = tuple(f'public_padding_{row}' for row in range(MADE_UP_ROWS))
         names = ('a', 'b', 'c', 'd', 'row.a', 'row[0]', 'row+plus', 'row(one)',
                  'row$money', 'row^start', 'row|pipe', 'row_plain', *padding)
         # Real label discovery must satisfy the unchanged registration floor
@@ -5025,7 +5075,7 @@ class RowFloorDriver(unittest.TestCase):
             summaries = []
             for index in (1, 2):
                 with self.subTest(profile=profile, shard=index):
-                    inventory = (*(f'shard_fixture_{row}' for row in range(1024)),
+                    inventory = (*(f'shard_fixture_{row}' for row in range(MADE_UP_ROWS)),
                                  *SHARD_SLOW_FIXTURE_NAMES)
                     code, summary, _, _ = self.run_profile(
                         profile, extra=['--ctest-shard', f'{index}/2'],
@@ -5911,13 +5961,13 @@ class PrivateFixtureFloors(unittest.TestCase):
         # PRIVATE_FIXTURE_ROW_COUNT bounds the pinned half by construction.
         self.assertEqual(ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS,
                          # Public registrations affect both fixture modes.
-                         {'release': (904, 309), 'kernel': (326, 31)})
+                         # expectation corrected: pinned 309/31 -> 307/29, absent 595/295 -> 597/297,
+                         # because two rows that read no private fixture run in public.
+                         # expectation corrected: pinned 307 -> 306, absent 597 -> 598 in Release,
+                         # because the intrabar table runs in public, too.
+                         {'release': (904, 306), 'kernel': (326, 29)})
         self.assertEqual(FULL_FLOOR, {'release': 904, 'kernel': 326})
-        self.assertEqual(ABSENT_FLOOR, {'release': 595, 'kernel': 295})
-        self.assertEqual(
-            {name for name in ci_verify.PINNED_SLOW_TEST_ROWS
-             if name.startswith('test_native_command_after')},
-            {f'test_native_command_after_slice_{index}' for index in range(1, 9)})
+        self.assertEqual(ABSENT_FLOOR, {'release': 598, 'kernel': 297})
         # expectation corrected: 89 -> 92, because three newly registered slow
         # population names are explicitly pinned.
         # expectation corrected: 92 -> 93, because the raised-boundary name
@@ -5932,11 +5982,20 @@ class PrivateFixtureFloors(unittest.TestCase):
         # expectation corrected: 168 -> 169, because the resident map prefix is slow.
         # expectation corrected: 169 -> 168, the retained sequence sweep is gone; 168 -> 171, two long-run memory rows and the map prefix are pinned.
         # expectation corrected: 171 -> 179, because the two memory cases of the batch outputs and the six rows of the tick list are pinned.
-        # expectation corrected: 179 -> 180, because the batch of a thousand orders is a slow row.
-        # expectation corrected: 180 -> 199, because runner/CMakeLists.txt labels
+        # expectation corrected: 179 -> 176, because the three slow rows on the roster's opening index left together with that index.
+        # expectation corrected: 176 -> 175, because the row that compared two forms of the order core went with the second form.
+        # expectation corrected: 175 -> 176, because the batch of a thousand orders is a slow row.
+        # expectation corrected: 176 -> 175, because the second row that ran the 100,000 scale-outs went.
+        # expectation corrected: 175 -> 174, because the cache sweep of the second file of closed rows went with it.
+        # expectation corrected: 174 -> 173, because the schema check of the log of admitted orders went with that log.
+        # expectation corrected: 173 -> 175, because two runs of the living memory are slow rows.
+        # expectation corrected: 175 -> 177, because two batches of many orders are slow rows.
+        # expectation corrected: 177 -> 169, because the eight rows of a reader without a caller went with it.
+        # expectation corrected: 169 -> 188, because runner/CMakeLists.txt labels
         # 20 more live rows and arena-bound-formulas-and-runtime.cmake dropped the corpus row.
-        # expectation corrected: 199 -> 202, because three more rows count a restart's work.
-        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 202)
+        # expectation corrected: 188 -> 189, because the row that counts what saving a live run costs is slow.
+        # expectation corrected: 189 -> 192, because three more rows count a restart's work.
+        self.assertEqual(len(ci_verify.PINNED_SLOW_TEST_ROWS), 192)
         self.assertEqual(LIVE_SANITIZERS_MIN_TESTS, 21)
         for name, (full, pinned) in ci_verify.PRIVATE_FIXTURE_PROFILE_FLOORS.items():
             with self.subTest(profile=name):
@@ -6135,7 +6194,7 @@ class PrivateFixtureFloors(unittest.TestCase):
         # Counts balance in every case. Use the Driver's real discovery and
         # selection with invented CTest listings, including the 1/1 route.
         row = 'test_invented_hidden_row'
-        selected = tuple(f'selected_{i}' for i in range(1005))
+        selected = tuple(f'selected_{i}' for i in range(MADE_UP_ROWS))
         for shard in (None, '1/1', '2/2'):
             with self.subTest(shard=shard), self.overlay_present(), mock.patch.object(
                     ci_verify.Driver, 'pinned_private_fixture_rows', return_value=frozenset({row})), \
@@ -6152,7 +6211,7 @@ class PrivateFixtureFloors(unittest.TestCase):
 
     def test_overlay_exclusion_cannot_remove_the_registration_check(self):
         required = 'test_two_world_registration'
-        inventory = (required, 'optional', *(f'row_{i}' for i in range(1000)))
+        inventory = (required, 'optional', *(f'row_{i}' for i in range(MADE_UP_ROWS)))
         pin = 'a5' * 20
         with mock.patch.dict(os.environ, PINEFORGE_PRIVATE_FIXTURES=pin):
             for labelled in ('optional', required):
@@ -6268,8 +6327,9 @@ class PrivateFixtureFloors(unittest.TestCase):
 
     def test_the_heads_real_absent_shapes_at_the_fixed_rule(self):
         # All public account rows run with or without the overlay.
+        # expectation corrected: 31 -> 29, because two rows that read no private fixture run in public.
         code, summary, _, _ = self.absent_run(
-            'kernel', FULL_FLOOR['kernel'], self.pinned_probe(31))
+            'kernel', FULL_FLOOR['kernel'], self.pinned_probe(29))
         self.assertEqual(code, 0, summary['failures'])
         self.assertEqual(summary['minTests'], ABSENT_FLOOR['kernel'])
         self.assertEqual(summary['ctestRows'], ABSENT_FLOOR['kernel'])
@@ -6500,6 +6560,10 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
     equal selected, so any other unpinned skip and a lost public row fail.
     """
 
+    # A made-up Debug run above its registration floor: five slow rows, all others selected.
+    REGISTERED = ci_verify.EXCLUDED_REGISTERED_MIN['debug'] + 58
+    SELECTED = REGISTERED - 5
+
     def run_profile(self, profile='debug', extra=None, **exits):
         exits.setdefault('source-guard-native-versions', 0)
         return DriverOrderingAndAggregation.run_profile(
@@ -6546,22 +6610,22 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # Control (a): the PR shape's own numbers. RED before the fix: exit 1,
         # 'but ran 587; not counted: 290 skipped'. The current fixture stays
         # above the registration floor, retaining five slow and 290 pinned rows.
-        # Of 909 registered, 904 are selected: 614 run and 290 skip.
+        # Of the selected rows 290 skip and all others run.
         code, summary, _, build_dir = self.run_profile(
-            'debug', ctest_registered=909, ctest_labelled=5, ctest_rows=904,
-            ctest_skipped=self.pinned_probe(290))
+            'debug', ctest_registered=self.REGISTERED, ctest_labelled=5,
+            ctest_rows=self.SELECTED, ctest_skipped=self.pinned_probe(290))
         self.assertEqual(code, 0, summary['failures'])
         self.assertIn('ctest-exclusion', stage_names(summary))
-        self.assertEqual(summary['ctestRows'], 904 - 290)
+        self.assertEqual(summary['ctestRows'], self.SELECTED - 290)
         log = (build_dir / 'ci-logs' / 'ctest-exclusion.log').read_text()
-        self.assertIn('614', log)
+        self.assertIn(str(self.SELECTED - 290), log)
         self.assertIn('290 pinned private-fixture rows skipping', log)
 
     def test_red_an_unpinned_skip_fails(self):
         # Control (b): one skipped row outside the pin is a failure even
         # though the arithmetic alone would tolerate it.
         code, summary, _, _ = self.run_profile(
-            'debug', ctest_registered=909, ctest_labelled=5, ctest_rows=904,
+            'debug', ctest_registered=self.REGISTERED, ctest_labelled=5, ctest_rows=self.SELECTED,
             ctest_skipped=self.pinned_probe(290) + ['test_row_not_pinned'])
         self.assertEqual(code, 1)
         self.assertIn('ctest-exclusion', failure_stages(summary))
@@ -6574,14 +6638,14 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # Control (c): one public row fewer ran than the selection holds:
         # ran + pinned skips < selected.
         code, summary, _, _ = self.run_profile(
-            'debug', ctest_registered=909, ctest_labelled=5, ctest_rows=903,
-            ctest_skipped=self.pinned_probe(290))
+            'debug', ctest_registered=self.REGISTERED, ctest_labelled=5,
+            ctest_rows=self.SELECTED - 1, ctest_skipped=self.pinned_probe(290))
         self.assertEqual(code, 1)
         self.assertIn('ctest-exclusion', failure_stages(summary))
         error = next(item['error'] for item in summary['failures']
                      if item['stage'] == 'ctest-exclusion')
-        self.assertIn('613', error)
-        self.assertIn('selected 904', error)
+        self.assertIn(str(self.SELECTED - 291), error)
+        self.assertIn(f'selected {self.SELECTED}', error)
 
     def test_red_overlay_present_a_pinned_skip_fails_the_exclusion(self):
         # Control (d): with the overlay present every selected private-fixture
@@ -6589,8 +6653,8 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # and the exclusion stage. The platform exception is not a fixture.
         with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': '1'}):
             code, summary, _, _ = self.run_profile(
-                'debug', ctest_registered=909, ctest_labelled=5, ctest_rows=904,
-                ctest_skipped=self.pinned_probe(1))
+                'debug', ctest_registered=self.REGISTERED, ctest_labelled=5,
+                ctest_rows=self.SELECTED, ctest_skipped=self.pinned_probe(1))
         self.assertEqual(code, 1)
         self.assertIn('ctest-exclusion', failure_stages(summary))
         self.assertIn('ctest-private-fixtures', failure_stages(summary))
@@ -6600,8 +6664,8 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
         # overlay is present (only the exclusion stage catches it).
         with mock.patch.dict(os.environ, {'PINEFORGE_PRIVATE_FIXTURES': '1'}):
             code, summary, _, _ = self.run_profile(
-                'debug', ctest_registered=909, ctest_labelled=5, ctest_rows=904,
-                ctest_skipped=['test_native_live_websocket'])
+                'debug', ctest_registered=self.REGISTERED, ctest_labelled=5,
+                ctest_rows=self.SELECTED, ctest_skipped=['test_native_live_websocket'])
         self.assertEqual(code, 1)
         self.assertEqual(failure_stages(summary), ['ctest-exclusion'])
 
@@ -6631,8 +6695,8 @@ class PrExclusionWithFixturesAbsent(unittest.TestCase):
                 source=source, runner=default_runner, stream_output=False)
             driver = ci_verify.Driver(cfg)
             driver.enforce_test_floor(
-                Completed(0, ctest_output(904, tuple(self.pinned_probe(2))), b''),
-                registered=909, selected=904,
+                Completed(0, ctest_output(self.SELECTED, tuple(self.pinned_probe(2))), b''),
+                registered=self.REGISTERED, selected=self.SELECTED,
                 excluded_names=frozenset(SCRIPTED_SLOW_FIXTURE_NAMES))
         self.assertEqual([stage['status'] for stage in driver.stages], ['failed'])
         self.assertIn('a truncated pin cannot clear the rows it lost',
@@ -6812,6 +6876,30 @@ class LiveProfilesWithFixturesAbsent(unittest.TestCase):
                      if item['stage'] == 'live-test-skips')
         self.assertIn('test_unpinned_runner_row', error)
         self.assertIn('not pinned private-fixture placeholders', error)
+
+    def test_only_off_x86_linux_may_the_row_of_its_export_be_skipped(self):
+        row = ci_verify.X86_LINUX_RUNNER_SKIP
+        runner = (ROOT / 'runner' / 'CMakeLists.txt').read_text()
+        self.assertIn(f'set_tests_properties({row} PROPERTIES TIMEOUT 0 SKIP_RETURN_CODE 77)', runner)
+        pinned = self.pinned_probe(65)
+        self.assertNotIn(row, pinned)
+        said = f'{row} leaves itself out here, it runs on x86 Linux alone'
+        for x86, others in ((False, []), (True, []), (False, ['test_unpinned_runner_row'])):
+            count = 98 + len(others)
+            with self.subTest(x86=x86, others=others), mock.patch.object(
+                    ci_verify, 'on_x86_linux', return_value=x86):
+                code, summary, _, build_dir = self.run_profile(
+                    'live-sanitizers', ctest_registered=count, ctest_rows=count,
+                    ctest_skipped=pinned + [row] + others)
+                if x86 or others:
+                    self.assertEqual(code, 1)
+                    self.assertEqual(failure_stages(summary), ['live-test-skips'])
+                    self.assertIn(row if x86 else others[0], summary['failures'][0]['error'])
+                else:
+                    self.assertEqual(code, 0, summary['failures'])
+                    log = (build_dir / 'ci-logs' / 'live-test-skips.log').read_text()
+                    self.assertIn('65 pinned private-fixture rows skipping', log)
+                    self.assertIn(said, log)
 
     def test_red_a_not_run_row_fails_with_the_pinned_skips(self):
         # Control (c): a row CTest could not start is refused beside the
@@ -7652,7 +7740,8 @@ class NativeLiveEquivalenceCTest(unittest.TestCase):
         pinned = ci_verify.private_fixture_rows(ROOT)
         self.assertNotIn('native_live_equivalence_e2e', pinned)
         # The pinned rows, with the fifteen *_private rows that read their fixture at run time.
-        self.assertEqual(len(pinned), 382 - 1 + len(probes))
+        # expectation corrected: 382 -> 379, because three rows that read no private fixture run in public.
+        self.assertEqual(len(pinned), 379 - 1 + len(probes))
         for probe in probes:
             self.assertIn('native_live_equivalence_e2e_' + probe, pinned)
 

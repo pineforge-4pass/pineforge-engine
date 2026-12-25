@@ -87,25 +87,8 @@ public:
     }
     void set_store(ScratchStore store) noexcept { file_.set_store(store); }
     bool arena_backed() const noexcept { return file_.arena_backed(); }
-    bool bounded_cohorts() const noexcept {
-        return file_.scratch_owner() && file_.scratch_resource() == ScratchResource::cohort;
-    }
-    std::uint64_t live_order_ids_limit() const noexcept {
-        return bounded_cohorts() ? file_.scratch_owner()->live_order_ids_limit() : 0;
-    }
     void set_directory(const std::string& directory) { file_.set_directory(directory); }
     void open_for_insert() { file_.open("pineforge-ids"); }
-    void bind_scratch(const std::shared_ptr<ScratchSlab>& slab, ScratchResource resource) {
-        if (size_ != 0)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                         "scratch id backend changed after use");
-        if (slab && resource != ScratchResource::cohort && resource != ScratchResource::exit_rank)
-            throw coded<std::logic_error>(RunFailureCode::engine_invariant, {},
-                                         "scratch id table requires a tree region");
-        read_cache_.release();
-        gap_ = {};
-        file_.bind_scratch(slab, resource);
-    }
     void clear() noexcept {
         read_cache_.release();
         file_.clear();
@@ -144,43 +127,6 @@ public:
         const auto result = search(key);
         return result.found != 0 ? std::optional<Offset>(result.found) : std::nullopt;
     }
-    // Read-only whole-node ticket, also used before a caller spills resident
-    // facts or accepts a kernel command. Duplicates need no count/byte growth.
-    void require_insert(const std::string& key) const {
-        if (!file_.scratch_owner() || find(key)) return;
-        require_new_key(key.size());
-    }
-    // enumerate(visit) replays a stable, borrowed workset. Count each absent
-    // key once without a growing side index: O(workset^2) comparisons, O(1)
-    // retained scratch. No caller may mutate the workset during this ticket.
-    template<class Enumerate> void require_inserts(Enumerate&& enumerate) const {
-        if (!file_.scratch_owner()) return;
-        std::uint64_t ordinal = 0, extra_rows = 0, extra_bytes = 0;
-        enumerate([&](const std::string& key) {
-            require_id_size(key.size());
-            const auto current = ordinal++;
-            if (find(key)) return;
-            bool repeated = false;
-            std::uint64_t prior = 0;
-            enumerate([&](const std::string& other) {
-                if (prior++ < current && other == key) repeated = true;
-            });
-            if (repeated) return;
-            const auto maximum = std::numeric_limits<std::uint64_t>::max();
-            if (extra_rows == maximum || key.size() > maximum - extra_bytes) {
-                const auto resource = file_.scratch_resource();
-                const auto& manifest = file_.scratch_owner()->manifest();
-                throw ScratchCapacityError(ids_total_label(resource), extra_rows == maximum
-                    ? scratch_count_limit_message(resource,
-                        resource == ScratchResource::cohort ? manifest.U : manifest.V)
-                    : scratch_byte_limit_message(resource,
-                        resource == ScratchResource::cohort ? manifest.B_U : manifest.B_V));
-            }
-            ++extra_rows;
-            extra_bytes += key.size();
-            require_growth(extra_rows, extra_bytes);
-        });
-    }
     Value get(Offset at) const {
         validate(at);
         Value value{};
@@ -203,7 +149,6 @@ public:
         if (position.found != 0) return {position.found, false};
         const Value& value = make_value();
         const auto parent = position.parent;
-        require_new_key(key.size());
         constexpr std::size_t header = sizeof(Links) + sizeof(Value);
         const bool arena = file_.opened() ? file_.arena_backed() : ScratchArena::attached() != nullptr;
         ScratchFile::check_extent(end_, header, arena, ScratchFile::IoRaiser::auxiliary);
@@ -399,59 +344,19 @@ private:
         return result;
     }
 
-    static constexpr ScratchResource ids_total_label(ScratchResource resource) noexcept {
-        return resource == ScratchResource::cohort ? ScratchResource::cohort_ids_total : resource;
-    }
-
     void read(Offset offset, void* data, std::size_t length,
               const InsertWindow* window = nullptr) const {
         if (window && window->contains(offset, length)) {
             std::memcpy(data, window->bytes.data() + (offset - window->begin), length);
             return;
         }
-        // disk_backed() is false for any arena, even an unjailed file arena,
-        // and for a slab. Never use the attached arena's inherited fd here.
+        // disk_backed() is false for any arena, even an unjailed file arena.
+        // Never use the attached arena's inherited fd here.
         read_cache_.read(file_, file_.disk_backed(), end_, 0, offset, data, length);
     }
     void write(Offset offset, const void* data, std::size_t length) {
         if (file_.disk_backed()) read_cache_.before_write(0, end_, offset, length);
         file_.write_positional(offset, data, length); // Always immediate, including errors.
-    }
-    void require_id_size(std::size_t key_size) const {
-        if (file_.scratch_owner() && file_.scratch_resource() == ScratchResource::cohort
-            && key_size > 64)
-            throw ScratchCapacityError(ScratchResource::cohort, "id longer than 64 bytes");
-    }
-    void require_new_key(std::size_t key_size) const {
-        require_id_size(key_size);
-        require_growth(1, key_size);
-    }
-    void require_growth(std::uint64_t extra_rows, std::uint64_t extra_bytes) const {
-        const auto& slab = file_.scratch_owner();
-        if (!slab) return;
-        const auto resource = file_.scratch_resource();
-        const auto& manifest = slab->manifest();
-        const auto rows = resource == ScratchResource::cohort ? manifest.U : manifest.V;
-        const auto bytes = resource == ScratchResource::cohort ? manifest.B_U : manifest.B_V;
-        constexpr std::uint64_t header = sizeof(Links) + sizeof(Value);
-        // Packed nodes have no inter-row alignment: the append cursor minus
-        // the null byte and fixed headers is exactly aggregate stored key bytes.
-        const auto key_bytes = end_ - 1 - header * size_;
-        if (size_ > rows || extra_rows > rows - size_)
-            throw ScratchCapacityError(ids_total_label(resource),
-                                       scratch_count_limit_message(resource, rows));
-        if (key_bytes > bytes || extra_bytes > bytes - key_bytes)
-            throw ScratchCapacityError(ids_total_label(resource),
-                                       scratch_byte_limit_message(resource, bytes));
-        const auto capacity = slab->region(resource).capacity;
-        if (end_ > capacity || extra_rows > (capacity - end_) / header)
-            throw ScratchCapacityError(ids_total_label(resource),
-                                       scratch_byte_limit_message(resource, bytes));
-        const auto fixed_bytes = header * extra_rows;
-        if (extra_bytes > capacity - end_ - fixed_bytes)
-            throw ScratchCapacityError(ids_total_label(resource),
-                                       scratch_byte_limit_message(resource, bytes));
-        slab->require_extend(resource, end_ + fixed_bytes + extra_bytes);
     }
     [[noreturn]] void io_error(int error, const char* operation) const {
         throw AuxiliaryScratchIoError(error, operation);
@@ -672,7 +577,7 @@ private:
     Offset last_lower_ = 0, last_upper_ = 0;
     KeyHint last_key_{}, last_lower_key_{}, last_upper_key_{};
     // Disposable interval from the latest absent search. Value writes preserve
-    // the interval; insertion, clear, backend binding and move discard it.
+    // the interval; insertion, clear and move discard it.
     mutable Search gap_{};
     std::uint64_t size_ = 0;
 };

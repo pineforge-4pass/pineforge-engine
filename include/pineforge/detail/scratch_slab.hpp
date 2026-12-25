@@ -112,7 +112,7 @@ public:
                          std::uint64_t live_order_ids_limit = 0)
         : ScratchSlab(manifest, live_order_ids_limit, compute_layout(manifest)) {}
 
-protected:
+private:
     ScratchSlab(const ScratchManifest& manifest, std::uint64_t live_order_ids_limit,
                 const Layout& layout)
         : manifest_(manifest), layout_(layout),

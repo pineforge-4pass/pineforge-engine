@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <vector>
 
 #include <pineforge/timeframe.hpp>
@@ -134,10 +135,58 @@ static void test_weekly_year_boundary_not_split() {
     for (int c : got) CHECK(c == 7);   // pre-fix: the Dec29-Jan4 week split into 3+4
 }
 
+// A week or a month is dated by its first day with a bar, the first one of the
+// feed, too, and whether or not the feed is told both periods.
+static void test_the_class_dates_a_period_by_its_first_traded_day() {
+    std::printf("test_the_class_dates_a_period_by_its_first_traded_day\n");
+    constexpr int64_t kMinuteMs = 60000;
+    const auto at = [](int date, int minute) {  // January 2024 begins on a Monday
+        return utc_midnight_ms(2024, 1, 1) + ((date - 1) * 1440 + minute) * kMinuteMs;
+    };
+    struct Row {
+        const char* hours;
+        const char* input;
+        int width;
+        std::vector<std::vector<int>> parts;  // minutes from a date's midnight
+    };
+    const Row rows[] = {
+        {"24x7", "360", 360, {{0, 1440}}},
+        {"1500-0500,0845-1345:1234567", "15", 15, {{-540, 300}, {525, 825}}},
+    };
+    for (const Row& row : rows) {
+        std::vector<Bar> bars;
+        for (int date = 3; date <= 33; ++date) {  // a Wednesday to Friday 2 February
+            if (date == 15) continue;             // a Monday
+            for (const auto& part : row.parts)
+                for (int minute = part[0]; minute < part[1]; minute += row.width)
+                    bars.push_back({100, 101, 99, 100, 1, at(date, minute)});
+        }
+        for (const bool told : {false, true}) {
+            const auto dates_of = [&](const char* tf) {
+                std::vector<int64_t> dates;
+                TimeframeAggregator agg(tf, row.input, "UTC", row.hours);
+                for (size_t i = 0; i < bars.size(); ++i) {
+                    std::optional<int64_t> next;
+                    if (i + 1 < bars.size()) next = bars[i + 1].timestamp;
+                    const AggregatedBar got = told
+                        ? agg.feed(bars[i], next, std::nullopt, row.input, tf) : agg.feed(bars[i], next);
+                    if (got.is_complete) dates.push_back(got.bar.timestamp);
+                }
+                return dates;
+            };
+            const int opens = row.parts[0][0];
+            CHECK((dates_of("W") == std::vector<int64_t>{at(3, opens), at(8, opens),
+                                                         at(16, opens), at(22, opens)}));
+            CHECK((dates_of("M") == std::vector<int64_t>{at(3, opens)}));
+        }
+    }
+}
+
 int main() {
     test_monthly_subcounts_match_day_count();
     test_weekly_full_weeks_are_seven();
     test_weekly_year_boundary_not_split();
+    test_the_class_dates_a_period_by_its_first_traded_day();
     std::printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }

@@ -145,6 +145,10 @@ const Row rows[] = {
     {"hours that name days before their date", "UTC", "1830F-0315U1015-1430:23456",
      {{20300114, "1830F3-0315F2U1015-1430:2"}, {20300122, "1730F5-0000F4,0930-1600"}},
      midnight(2030, 1, 9), 14},
+    {"dates that open on an earlier evening", "UTC", "1800-1600:23456",
+     {{20300116, "1700-1600"}, {20300121, "1700-1600"}}, midnight(2030, 1, 14), 10},
+    {"a date with an evening among days without one", "America/New_York", "0930-1600:23456",
+     {{20300116, "1700-1600"}}, midnight(2030, 1, 14), 6},
     {"dates before 1970", "America/New_York", "0930-1600:23456",
      {{19691127}, {19691128, "0930-1300"}}, midnight(1969, 11, 25), 7},
     {"a clock that goes back over midnight", "America/Sao_Paulo", "2200-2100:1234567",
@@ -175,7 +179,7 @@ internal::TradingSessions days_of(const Row& row) {
 }
 
 bool same_answers(const Row& row) {
-    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+    const auto hours = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written);
     if (!hours) {
         std::cerr << "NOT COMPARED " << row.name << ": expected hours that can be read, got '" << row.hours << "'\n";
         return false;
@@ -267,7 +271,7 @@ NativeDayPartition charted_days(const Row& row, const std::vector<Bar>& bars) {
 // The opening of a day, a week or a month comes with the time for which it
 // stands. There is a bar at every quarter of an hour, on the listed holidays too.
 bool same_openings(const Row& row, bool charted) {
-    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+    const auto hours = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written);
     if (!hours) return false;  // same_answers says it
     const auto symbol = symbol_of(row.zone, row.hours, row.dates);
     const auto file = days_of(row);
@@ -326,21 +330,24 @@ const Row more_rows[] = {
     {"an evening that ends before midnight", "Asia/Hong_Kong", "1700-2330,0915-1630",
      {}, midnight(2030, 1, 30), 7, false, false, true},
     {"a break at noon", "Asia/Tokyo", "0900-1130,1230-1500", {{20300201}}, midnight(2030, 1, 29), 8},
+    {"a break at noon on days on file", "UTC", "0900-1130,1230-1500", {}, midnight(2030, 1, 25), 12, false, true},
 };
 
-// time() of a day, a week and a month and the trading date for which ta.vwap adds up.
+// time() and time_close() of a day, a week and a month and the trading date for which ta.vwap adds up.
 // A request of whole days asks for the opening of the day as well, and before the chart.
 struct Day {
-    Stamp opens[3] = {}, date = 0, in_days = 0;
+    Stamp opens[3] = {}, closes[3] = {}, date = 0, in_days = 0;
 
     bool operator==(const Day& other) const {
-        return std::equal(std::begin(opens), std::end(opens), other.opens) && date == other.date
+        return std::equal(std::begin(opens), std::end(opens), other.opens)
+            && std::equal(std::begin(closes), std::end(closes), other.closes) && date == other.date
             && in_days == other.in_days;
     }
 };
 
 std::ostream& operator<<(std::ostream& out, const Day& day) {
-    return out << "openings " << day.opens[0] << ", " << day.opens[1] << " and " << day.opens[2] << " of date " << day.date
+    return out << "openings " << day.opens[0] << ", " << day.opens[1] << " and " << day.opens[2] << ", closes "
+               << day.closes[0] << ", " << day.closes[1] << " and " << day.closes[2] << " of date " << day.date
                << ", and " << day.in_days << " in a request of days";
 }
 
@@ -349,15 +356,17 @@ const char* const frames[] = {"D", "W", "M"};
 Day day_of(Stamp ms, const SymInfo& symbol) {
     Day day;
     day.in_days = timeframe_time(ms, "D", "", "", "1D", symbol.timezone, symbol.session);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 3; ++i) {
         day.opens[i] = timeframe_time(ms, frames[i], "", "", "15", symbol.timezone, symbol.session);
+        day.closes[i] = timeframe_time_close(ms, frames[i], "", "", "15", symbol.timezone, symbol.session);
+    }
     day.date = Scope::date_in_force(ms, symbol.timezone, symbol.session);
     return day;
 }
 
 // The bars of a day share these answers, and none of them begins a period.
 bool same_days(const Row& row, bool every_bar_counts, bool charted) {
-    const auto hours = native_calendar::parse_session(row.hours, row.zone);
+    const auto hours = native_calendar::parse_session(row.hours, row.zone, native_calendar::as_written);
     if (!hours) {
         std::cerr << "NOT COMPARED " << row.name << ": expected hours that can be read, got '" << row.hours << "'\n";
         return false;
@@ -729,6 +738,70 @@ bool live_runs() {
     const bool kept = same(open, plain, used);
     return live(next, used, false) && same(next, listed, used) && kept;
 }
+
+// A script that asks for these times on every bar gets most of them from an earlier bar of the same window of
+// the hours. One that asks at one hour of the day only gets none in that way.
+const char* const asked_for[] = {"D", "2D", "W", "2W", "M", "3M"};
+
+class Asker final : public source::PineStrategyHost {
+public:
+    std::size_t first = 0, step = 1;
+    std::vector<std::vector<Stamp>> answers;  // of each bar, none where it doesn't ask
+
+private:
+    void on_source_bar(const Bar& bar) override {
+        answers.emplace_back();
+        if ((answers.size() - 1) % step != first) return;
+        const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
+        for (const char* tf : asked_for) {
+            answers.back().push_back(pine_time(bar.timestamp, tf, "", "", script_tf_, zone, hours));
+            answers.back().push_back(pine_time_close(bar.timestamp, tf, "", "", script_tf_, zone, hours));
+        }
+    }
+};
+
+bool times_of_a_script(const char* zone, const char* hours, bool lists) {
+    // Every hour of two weeks from Monday, 25 March on. A month and a quarter begin in them.
+    std::vector<Bar> bars;
+    for (int i = 0; i < 14 * 24; ++i) bars.push_back({100, 100, 100, 100, 1, midnight(2030, 3, 25) + i * hour_ms});
+    const std::string name = std::string("times of ") + hours + (lists ? " with two days off" : "");
+    const auto play = [&](std::size_t first, std::size_t step) {
+        Asker host;
+        host.first = first;
+        host.step = step;
+        host.set_syminfo_timezone(zone);
+        host.set_syminfo_session(hours);
+        // A Friday, and the Monday with which the month begins.
+        const bool ready = !lists || (host.add_session_holiday(20300329) && host.add_session_holiday(20300401));
+        if (ready) host.run(bars.data(), static_cast<int>(bars.size()), "60", "60");
+        if (!ready || host.last_run_status() != 0 || !host.last_error().empty() || host.answers.size() != bars.size()) {
+            std::cerr << "NOT COMPARED " << name << ": expected " << bars.size() << " bars, got " << host.answers.size()
+                      << " and '" << host.last_error() << "'\n";
+            host.answers.clear();
+        }
+        return std::move(host.answers);
+    };
+    const auto each = play(0, 1);
+    std::size_t days = 0;
+    for (std::size_t i = 1; i < each.size(); ++i) days += each[i][0] != each[i - 1][0];
+    if (days < 8) {
+        std::cerr << "NOT COMPARED " << name << ": expected eight days or more, got " << days << '\n';
+        return false;
+    }
+    for (std::size_t first = 0; first < 24; ++first) {
+        const auto once = play(first, 24);
+        if (once.empty()) return false;
+        for (std::size_t bar = first; bar < once.size(); bar += 24)
+            for (std::size_t i = 0; i < once[bar].size(); ++i) {
+                if (once[bar][i] == each[bar][i]) continue;
+                std::cerr << "FAIL " << name << ", " << (i % 2 ? "time_close" : "time") << " of " << asked_for[i / 2]
+                          << " at " << bars[bar].timestamp << ": expected " << once[bar][i] << ", got " << each[bar][i]
+                          << '\n';
+                return false;
+            }
+    }
+    return true;
+}
 }  // namespace
 
 int main() {
@@ -750,5 +823,11 @@ int main() {
     ok &= next_runs();
     ok &= another_symbol();
     ok &= live_runs();
+    const std::pair<const char*, const char*> markets[]{
+        {"America/New_York", "0930-1600"}, {"UTC", "24x7"}, {"America/New_York", "1800-1700:23456"},
+        {"America/Chicago", "1900-0745,0830-1320:23456"}, {"Asia/Taipei", "1500-0500,0845-1345"},
+        {"Asia/Tokyo", "0900-1130,1230-1500:23456"}};
+    for (const bool lists : {false, true})
+        for (const auto& [zone, hours] : markets) ok = times_of_a_script(zone, hours, lists) && ok;
     return ok ? 0 : 1;
 }

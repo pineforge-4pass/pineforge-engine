@@ -1,5 +1,5 @@
 // Raw-argument overflow through real source command doors.
-// Written before the checked header / adapter changes; expectations come
+// Written before the adapter changes; expectations come
 // from revision 3 section 4. The supervisor builds and runs these rows.
 #include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/pineforge.h>
@@ -7,14 +7,12 @@
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include "order_link_replay.hpp"
-#include "../src/source/pine_checked_arith.hpp"
 
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
-#include <optional>
 #include <string>
 
 using namespace pineforge;
@@ -179,7 +177,7 @@ public:
 
         // Start each jump from the admitted order. The test only needs
         // the match, without posting the extreme price to the account.
-        om::Machine matcher(run.market, [](const std::string&, std::size_t, std::size_t i) { return i; });
+        om::Machine matcher(run.market);
         const auto matches = [&](double print) {
             matcher.restore(run.machine.state());
             const auto fills = matcher.jump(print);
@@ -306,7 +304,7 @@ class CountHost final : public source::PineStrategyHost {
 public:
     explicit CountHost(double point = 1) {
         source::PineStrategyConfig config;
-        config.initial_capital = 1e6;
+        config.initial_capital = 1e6 * point; // pays for the small order at any point value
         config.margin_long = config.margin_short = 100;
         configure_pine_strategy(config);
         set_syminfo_pointvalue(point);
@@ -316,23 +314,28 @@ public:
     void on_source_bar(const Bar&) override {
         const auto& run = source::OrderLinkTest::active(link_);
         if (bar_index_ == 0) {
-            const auto notes = run.notes.size();
+            // expectation corrected: a standing order of 1 unit behind the large entry -> one of
+            // 0.00123456 units before it, because the unit of an empty book grows until it counts
+            // 1e11 units. Beside eight decimals it can't grow, and such an order is refused
+            // (docs/order-machine.md, "More than the book can count").
+            strategy_order("standing", true, 0.00123456, 100, kNaN);
             const auto tail = run.machine.state().tail;
+            const auto notes = run.notes.size();
+            const auto alone = [&] {
+                return run.machine.orders().size() == 1 && run.machine.state().tail == tail
+                    && run.notes.size() == notes;
+            };
             try {
                 strategy_entry("too big", true, kNaN, kNaN, 1e11);
             } catch (const std::exception& error) {
                 failure = classify_run_failure(error);
                 return;
             }
-            CHECK(run.machine.orders().empty() && run.machine.state().tail == tail);
-            CHECK(run.notes.size() == notes);
-            strategy_order("standing", true, 1, 100, kNaN);
-            const auto placed = run.machine.state().tail;
-            const auto saved = run.notes.size();
+            CHECK(alone());
             strategy_order("standing", false, 1e11, 200, kNaN);
-            CHECK(run.notes.size() == saved && run.machine.state().tail == placed);
+            CHECK(alone());
         } else if (bar_index_ == 1) {
-            filled = signed_position_size() == 1 && run.machine.orders().empty();
+            filled = run.machine.held() == 123456 && run.machine.orders().empty();
         }
     }
 };
@@ -546,8 +549,8 @@ void quantity_rows() {
 
     row = "quantity_packed_count_overflow";
     // Source: derived: rules :103, :632. Cash 2e11 / price 2 = 1e11 units,
-    // below 1e12. On this grid they are 1e305 steps, and no count holds them.
-    // Refusal leaves zero orders and no quantity to probe.
+    // below 1e12. On this grid they are 1e305 steps, a multiple of 2^64, so they count as 0.
+    // A size of nothing leaves zero orders and no quantity to probe.
     QuantityFallbackHost packed(2e11, 1e-294);
     packed.run(&input, 1, "1", "1", false);
     CHECK(packed.called);
@@ -557,32 +560,7 @@ void quantity_rows() {
     CHECK(packed.probe_fill_qty(0, price, &contracts, &close_only, &partition) == -1);
 }
 
-void checked_helper_rows() {
-    row = "checked_finite_overflow";
-    CHECK(!source::checked_mul(kMax, 2.0));
-    CHECK(!source::checked_div(kMax, 0.5));
-    CHECK(!source::checked_add(kMax, kMax));
-    CHECK(!source::checked_add(-kMax, -kMax));
-
-    row = "checked_near_boundary_bits";
-    const double below = std::nextafter(kMax / 2.0, 0.0);
-    const auto mul = source::checked_mul(below, 2.0);
-    const auto div = source::checked_div(below, 0.5);
-    const auto add = source::checked_add(below, below);
-    CHECK(mul && same_bits(*mul, below * 2.0));
-    CHECK(div && same_bits(*div, below / 0.5));
-    CHECK(add && same_bits(*add, below + below));
-    const auto zero = source::checked_mul(-0.0, 2.0);
-    CHECK(zero && same_bits(*zero, -0.0 * 2.0));
-
-    row = "nonfinite_input_is_not_overflow";
-    const auto inf = source::checked_mul(kInf, 2.0);
-    const auto nan = source::checked_div(kNaN, 0.5);
-    const auto opposite = source::checked_add(kInf, -kInf);
-    CHECK(inf && *inf == kInf);
-    CHECK(nan && std::isnan(*nan));
-    CHECK(opposite && std::isnan(*opposite));
-
+void absent_price_row() {
     row = "na_price_absence";
     PriceHost absence(Door::EntryLimit, kNaN, 0.01);
     run_price(absence);
@@ -595,6 +573,6 @@ int main() {
     price_rows();
     trail_rows();
     quantity_rows();
-    checked_helper_rows();
+    absent_price_row();
     return failures == 0 ? 0 : 1;
 }

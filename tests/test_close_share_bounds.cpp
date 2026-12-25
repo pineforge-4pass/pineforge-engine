@@ -67,9 +67,17 @@ const Row rows[] = {
     {"exit of 1 unit and 0 percent", [](Host& host) { send_exit(host, 0, 1); }, nullptr, 1},
     {"exit of 1 unit and -5 percent", [](Host& host) { send_exit(host, -5, 1); }, nullptr, 1},
     {"exit of 1 unit and 150 percent", [](Host& host) { send_exit(host, 150, 1); }, nullptr, 1},
-    // "Below one step, use `qty_percent` if given": such a size is none (derived).
-    {"close of half a unit and 0 percent", [](Host& host) { send_close(host, "a", 0, 0.5); }, "strategy.close"},
+    // Recorded on TradingView for a close, derived for an exit: beside a size of `na`, of 0 or
+    // below one step the share is asked. `na` is how the calls above name no size.
+    {"close of 0 units and 0 percent", [](Host& host) { send_close(host, "a", 0, 0); }, "strategy.close"},
+    {"close of a tenth of a step and 150 percent", [](Host& host) { send_close(host, "a", 150, 0.1); },
+     "strategy.close", 0, "must_not_exceed_100"},
     {"exit of half a unit and 0 percent", [](Host& host) { send_exit(host, 0, 0.5); }, "strategy.exit"},
+    // Derived: an exit left without a price asks the same. It never trades.
+    {"exit without a price, 1 unit and 0 percent",
+     [](Host& host) { host.strategy_exit_cancel_bracket("x", "a", "", 0, 1); }},
+    {"exit without a price, 0 percent",
+     [](Host& host) { host.strategy_exit_cancel_bracket("x", "a", "", 0); }, "strategy.exit"},
     // A close that names no open lot does nothing. No recording shows it with 0
     // percent, so the script goes on as before.
     {"close of 0 percent without a lot", [](Host& host) { send_close(host, "b", 0); }},

@@ -39,53 +39,158 @@ void unsigned_integer(Out& out, std::uint64_t value) {
     integer(out, static_cast<std::int64_t>(value));
 }
 
+// The two digits of each number from 00 to 99, one behind the other.
+constexpr auto pairs = [] {
+    std::array<char, 200> text{};
+    for (std::size_t i = 0; i < 100; ++i) {
+        text[2 * i] = static_cast<char>('0' + i / 10);
+        text[2 * i + 1] = static_cast<char>('0' + i % 10);
+    }
+    return text;
+}();
+
+void eight_digits(char* out, std::uint32_t value) {
+    const std::uint32_t high = value / 10000, low = value % 10000;
+    std::memcpy(out, pairs.data() + 2 * (high / 100), 2);
+    std::memcpy(out + 2, pairs.data() + 2 * (high % 100), 2);
+    std::memcpy(out + 4, pairs.data() + 2 * (low / 100), 2);
+    std::memcpy(out + 6, pairs.data() + 2 * (low % 100), 2);
+}
+
+// How many of eight digits stand in front of the zeros at their end.
+std::size_t without_zeros(const char* digits) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    std::uint64_t text;
+    std::memcpy(&text, digits, sizeof(text));
+    text ^= 0x3030303030303030;
+    return text ? 8 - static_cast<std::size_t>(__builtin_clzll(text)) / 8 : 0;
+#else
+    std::size_t count = 8;
+    while (count && digits[count - 1] == '0') --count;
+    return count;
+#endif
+}
+
+constexpr auto fives = [] {
+    std::array<std::uint64_t, 21> powers{{1}};
+    for (std::size_t i = 1; i < powers.size(); ++i) powers[i] = 5 * powers[i - 1];
+    return powers;
+}();
+
+constexpr double starts[] = {1e-4, 1e-3, 1e-2, 1e-1, 1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6,
+                             1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16};
+
+// The digits that each power of two from 2^-14 up to 2^53 has in front of its point,
+// or less the zeros behind it. Up to the next power that number grows by one at most.
+constexpr auto places = [] {
+    std::array<signed char, 68> table{};
+    double power = 1.0 / 16384;
+    for (std::size_t i = 0; i < table.size(); ++i, power *= 2) {
+        int place = -4;
+        while (place < 16 && power >= starts[place + 4]) ++place;
+        table[i] = static_cast<signed char>(place);
+    }
+    return table;
+}();
+
+// Zero, or a size from 1e-4 up to 1e16, takes no exponent. Writes the shortest
+// text that gives the value back, the nearest one if there are several, and
+// returns its end, or nothing for any other size. Needs 40 bytes.
+//
+// With the point moved behind its seventeenth digit the value is exactly
+// middle / 2^shift, and middle fits in 128 bits. The whole numbers from
+// below + 1 to above give the value back: the bounds lie halfway to the doubles
+// beside it. They are less than 23 apart, so at most one such number ends in two
+// zeros. A bound is never the answer itself: up to 2^52 it is no whole number,
+// and from there on the value is one. (The double below a power of two is only
+// half as far away, but every power of two in this range is found exactly.)
+char* written_out(char* out, double value) {
+    __extension__ typedef unsigned __int128 Wide;
+    if (std::signbit(value)) *out++ = '-';
+    const double size = std::abs(value);
+    if (size == 0.0) {
+        std::memcpy(out, "0.0", 3);
+        return out + 3;
+    }
+    if (!(size >= 1e-4 && size < 1e16)) return nullptr;
+    std::uint64_t bits;
+    std::memcpy(&bits, &size, sizeof(bits));
+    int point = places[(bits >> 52) - 1009];
+    point += size >= starts[point + 4];
+
+    constexpr std::uint64_t leading = std::uint64_t{1} << 52;
+    const std::uint64_t five = fives[17 - point];
+    const int shift = 1060 + point - static_cast<int>(bits >> 52);
+    const Wide middle = Wide{4 * (leading + bits % leading)} * five;
+    const auto above = static_cast<std::uint64_t>((middle + 2 * five) >> shift);
+    const auto below = static_cast<std::uint64_t>((middle - 2 * five) >> shift);
+    std::uint64_t digits = above / 100 * 100;
+    if (digits <= below) {
+        // The nearest with one zero at its end if there is any, else the nearest.
+        const auto twice = static_cast<std::uint64_t>(2 * middle >> shift);
+        const std::uint64_t step = above / 10 * 10 > below ? 10 : 1;
+        digits = twice / 2;
+        if (step == 10) digits -= digits % 10;
+        const std::uint64_t rest = twice - 2 * digits;
+        // Two equally near: the even one.
+        const bool tie = rest == step && (Wide{twice} << shift) == 2 * middle;
+        if (tie ? digits / step % 2 != 0 : rest >= step) digits += step;
+    }
+
+    char text[40]{};
+    text[0] = static_cast<char>('0' + digits / 10000000000000000);
+    eight_digits(text + 1, static_cast<std::uint32_t>(digits / 100000000 % 100000000));
+    eight_digits(text + 9, static_cast<std::uint32_t>(digits % 100000000));
+    int kept = 9 + static_cast<int>(without_zeros(text + 9));
+    if (kept == 9) kept = 1 + static_cast<int>(without_zeros(text + 1));
+    if (point <= 0) {
+        std::memcpy(out, "0.000", 5);
+        std::memcpy(out + 2 - point, text, 17);
+        return out + 2 - point + kept;
+    }
+    std::memcpy(out, text, 17);
+    out[point] = '.';
+    std::memcpy(out + point + 1, text + point, 17);
+    return out + (kept > point ? kept : point + 1) + 1;
+}
+
+// The text of a number and its end. Needs 40 bytes; the text has at most 24.
+char* number_text(char* out, double value) {
+    if (std::isnan(report::number(value))) {
+        std::memcpy(out, "null", 4);
+        return out + 4;
+    }
+    if (char* const end = written_out(out, value)) return end;
+    return std::to_chars(out, out + 40, value, std::chars_format::scientific).ptr;
+}
+
 template<class Out>
 void real(Out& out, double value) {
-    if (std::isnan(report::number(value))) { out.append("null"); return; }
-    char buffer[64];
-    const auto converted = std::to_chars(buffer, buffer + sizeof(buffer), value,
-                                         std::chars_format::scientific);
-    if (converted.ec != std::errc{})
-        invalid("report sink shortest scientific conversion failed");
-    const std::string_view text(buffer, static_cast<std::size_t>(converted.ptr - buffer));
-    const auto exponent_at = text.find('e');
-    if (exponent_at == std::string_view::npos) invalid("report sink scientific exponent is absent");
-    const bool negative = text.front() == '-';
-    std::array<char, 24> digits{};
-    std::size_t count = 0;
-    for (std::size_t i = negative ? 1 : 0; i < exponent_at; ++i)
-        if (text[i] != '.') digits[count++] = text[i];
-    int exponent = 0;
-    for (std::size_t i = exponent_at + 2; i < text.size(); ++i)
-        exponent = 10 * exponent + (text[i] - '0');
-    if (text[exponent_at + 1] == '-') exponent = -exponent;
-    if (negative) out.append('-');
-    if (exponent >= -4 && exponent < 16) {
-        const int point = exponent + 1;
-        if (point <= 0) {
-            out.append("0.");
-            for (int i = 0; i < -point; ++i) out.append('0');
-            out.append(std::string_view(digits.data(), count));
-        } else if (static_cast<std::size_t>(point) >= count) {
-            out.append(std::string_view(digits.data(), count));
-            for (auto i = count; i < static_cast<std::size_t>(point); ++i) out.append('0');
-            out.append(".0");
-        } else {
-            out.append(std::string_view(digits.data(), static_cast<std::size_t>(point)));
-            out.append('.');
-            out.append(std::string_view(digits.data() + point, count - point));
-        }
-    } else {
-        out.append(digits[0]);
-        if (count > 1) {
-            out.append('.');
-            out.append(std::string_view(digits.data() + 1, count - 1));
-        }
-        out.append(exponent < 0 ? "e-" : "e+");
-        const int magnitude = exponent < 0 ? -exponent : exponent;
-        if (magnitude < 10) out.append('0');
-        integer(out, magnitude);
-    }
+    char text[40];
+    out.append(std::string_view(text, static_cast<std::size_t>(number_text(text, value) - text)));
+}
+
+// A whole number of at most sixteen digits and its end.
+char* integer_text(char* out, std::int64_t value) {
+    constexpr std::int64_t eight = 100000000;
+    if (value < eight) return std::to_chars(out, out + 17, value).ptr;
+    out = std::to_chars(out, out + 8, value / eight).ptr;
+    eight_digits(out, static_cast<std::uint32_t>(value % eight));
+    return out + 8;
+}
+
+// A point of the curve as its line, LF and all.
+constexpr std::size_t point_bytes = 5 + 17 + 1 + 24 + 1 + 24 + 2; // at most
+constexpr std::size_t point_room = point_bytes + 40 - 24;          // while it is made
+char* point_text(char* out, const pf_equity_point_t& point) {
+    std::memcpy(out, "[\"E\",", 5);
+    out = integer_text(out + 5, point.time_ms);
+    *out = ',';
+    out = number_text(out + 1, point.equity);
+    *out = ',';
+    out = number_text(out + 1, point.open_profit);
+    std::memcpy(out, "]\n", 2);
+    return out + 2;
 }
 
 void wire_string(Line& out, std::string_view value) {
@@ -280,6 +385,12 @@ struct LineWriter::State : Output, Records {
         scratch.bytes[scratch.used] = '\n';
         put({scratch.bytes.data(), scratch.used + 1}, hashed);
     }
+    // A point that is sure to fit is written where it goes to the file from. The last
+    // ones of a window take the scratch line, because they can lie on its border.
+    void point_into_window(const pf_equity_point_t& point) noexcept {
+        used = static_cast<std::size_t>(point_text(buffer + used, point) - buffer);
+        count_point(point);
+    }
     template<class Build>
     void record(char tag, std::int64_t& count, Build build) {
         try {
@@ -380,12 +491,12 @@ void LineWriter::write_e(const pf_equity_point_t& point) {
     try {
         state.require_writing();
         state.expect_point(point);
+        check_integer(point.time_ms);
+        if (io_window - state.used >= point_room) return state.point_into_window(point);
         auto& line = state.scratch;
-        line.clear();
-        line.append("[\"E\","); integer(line, point.time_ms);
-        line.append(','); real(line, point.equity);
-        line.append(','); real(line, point.open_profit);
-        line.append(']'); state.line();
+        // line() adds the LF.
+        line.used = static_cast<std::size_t>(point_text(line.bytes.data(), point) - line.bytes.data()) - 1;
+        state.line();
         state.count_point(point);
     } catch (...) { state.fail(); throw; }
 }
@@ -498,13 +609,6 @@ Trailer LineWriter::write_trailer() {
     }
 }
 
-void LineWriter::write_o(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
-                         const double* values, std::int64_t count) {
-    ValueAt read;
-    if (values) read = [values](std::size_t i) { return values[i]; };
-    write_o_from(row,open_ms,close_ms,read,count);
-}
-
 void LineWriter::write_o_from(std::int64_t row, std::int64_t open_ms, std::int64_t close_ms,
                               const ValueAt& values, std::int64_t count) {
     if (blocks_) return blocks_->write_o_from(row, open_ms, close_ms, values, count);
@@ -537,12 +641,6 @@ void LineWriter::write_v(const pf_output_event_v1_t& event, std::string_view mes
         else line.append("null");
         line.append(']');
     });
-}
-
-void LineWriter::write_k(const double* values, std::int64_t count) {
-    ValueAt read;
-    if (values) read = [values](std::size_t i) { return values[i]; };
-    write_k_from(read,count);
 }
 
 void LineWriter::write_k_from(const ValueAt& values, std::int64_t count) {
@@ -578,7 +676,7 @@ void LineWriter::write_h(std::uint64_t hash) {
 // The way back: the lines from above as the rows of a report in JSON.
 namespace {
 
-static_assert(sizeof(void*) != 8 || sizeof(pf_report_rows_v1) == 96);
+static_assert(sizeof(void*) != 8 || (sizeof(pf_report_rows_v1) == 168 && sizeof(pf_report_list_v1) == 32));
 
 constexpr std::size_t wide = 32; // no number and no name with its signs is longer
 
@@ -654,37 +752,168 @@ public:
     }
 };
 
-// A report says "missing" for a value that isn't finite, but it can't do so for a quantity.
-bool has_quantity(const char* at, const char* stop) noexcept {
+// The replay's file has a line for each row of a kind, in the same order. The line names the row again,
+// by its time or its number, and behind that stand the values that the row gets at its end.
+template<std::size_t Values>
+class ReplayKind {
+    std::array<RowKey, Values> keys_;
+    const std::string_view tag_, rest_, more_;
+    std::size_t room_; // for the longest values
+public:
+    // rest is what the line has behind these values, more is what the row has behind them.
+    ReplayKind(std::string_view tag, const char* const (&names)[Values], std::string_view rest, std::string_view more)
+        : tag_(tag), rest_(rest), more_(more), room_(more.size() + wide + 2) {
+        for (std::size_t i = 0; i < Values; ++i) {
+            keys_[i].name(names[i], false);
+            room_ += keys_[i].size + wide;
+        }
+    }
+    // The last row was made of the report's line; that is given from behind its tag's comma.
+    int take(const char*& at, const char* end, const char* line, RowText& rows) const noexcept {
+        const auto* stop = static_cast<const char*>(std::memchr(at, '\n', static_cast<std::size_t>(end - at)));
+        if (!stop || static_cast<std::size_t>(rows.end - rows.at) < room_) return PF_REPORT_ROWS_NO_ROOM;
+        std::string_view text(at, static_cast<std::size_t>(stop - at));
+        const auto starts = [&](std::string_view with) {
+            if (text.substr(0, with.size()) != with) return false;
+            text.remove_prefix(with.size());
+            return true;
+        };
+        const auto* name_end = static_cast<const char*>(std::memchr(line, ',', wide + 1));
+        if (!starts(tag_)) return PF_REPORT_ROWS_OTHER_LINE;
+        if (tag_[2] == 'Q') text.remove_prefix(text.find(',') + 1); // the point's number
+        if (!starts({line, static_cast<std::size_t>(name_end + 1 - line)})) return PF_REPORT_ROWS_OTHER_LINE;
+        char* to = rows.at - 2; // the row's own end
+        for (std::size_t i = 0; i < Values; ++i) {
+            if (i) text.remove_prefix(1);
+            const auto size = std::min(text.find(','), text.size() - 1); // a bracket stands behind the last one
+            if (size - 1 >= wide) return PF_REPORT_ROWS_OTHER_LINE;
+            std::memcpy(to, keys_[i].text.data(), wide);
+            to = put(to + keys_[i].size, text.data(), size, end);
+            text.remove_prefix(size);
+        }
+        if (text != rest_) return PF_REPORT_ROWS_OTHER_LINE;
+        to = std::copy(more_.begin(), more_.end(), to);
+        *to++ = '}';
+        *to++ = ',';
+        rows.at = to;
+        at = stop + 1;
+        return PF_REPORT_ROWS_TAKEN;
+    }
+};
+
+// Where a trade's quantity stands. A report says "missing" for a value that isn't finite, but it can't do so
+// for a quantity: then nowhere.
+const char* quantity(const char* at, const char* stop) noexcept {
     static_assert(trade_columns[6].field == std::string_view("qty"));
     for (int i = 0; i < 6; ++i) {
         at = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(stop - at)));
-        if (!at) return false;
+        if (!at) return nullptr;
         ++at;
     }
-    return *at != 'n';
+    return *at != 'n' ? at : nullptr;
+}
+
+// Adds the profit behind a trade's quantity to the three sums.
+void add_profit(const char* at, const char* stop, pf_report_rows_v1& piece) noexcept {
+    static_assert(trade_columns[7].field == std::string_view("pnl"));
+    at = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(stop - at))) + 1;
+    double profit = std::nan(""); // stays so for "null"
+    std::from_chars(at, stop, profit);
+    (profit > 0 ? piece.gains : piece.losses) += profit;
+    piece.profit += profit;
+}
+
+// How much of a value a list shows: of a whole number not its ".0". Nothing of what isn't one.
+std::size_t shown(const char* at, std::size_t size, bool whole) noexcept {
+    if (size - 1 >= wide) return 0;
+    if (!whole || (size == 4 && *at == 'n')) return size;
+    return size > 2 && *at != '-' && at[size - 2] == '.' && at[size - 1] == '0' ? size - 2 : 0;
+}
+
+// The values of an O line go to the lists. at stands behind the tag's comma, stop on the line end.
+int take_values(const char* at, const char* stop, const char* end, pf_report_rows_v1& piece) noexcept {
+    const char* const bracket = stop - 1;
+    if (!piece.list_count || *bracket != ']') return PF_REPORT_ROWS_OTHER_LINE;
+    auto* list = piece.lists;
+    const auto* const last = list + piece.list_count;
+    const auto leave = [&](int result) {
+        // Its first values are in a list already.
+        while (list != piece.lists) {
+            --list;
+            do --list->text_size; while (list->text_size && list->text[list->text_size - 1] != ',');
+        }
+        return result;
+    };
+    for (std::uint32_t value = 0;; ++value) {
+        const auto* next = static_cast<const char*>(std::memchr(at, ',', static_cast<std::size_t>(bracket - at)));
+        if (!next) next = bracket;
+        for (; list != last && list->value == value; ++list) {
+            const auto size = shown(at, static_cast<std::size_t>(next - at), list->whole != 0);
+            if (!size) return leave(PF_REPORT_ROWS_OTHER_LINE);
+            if (list->text_room - list->text_size <= wide) return leave(PF_REPORT_ROWS_NO_ROOM);
+            char* to = put(list->text + list->text_size, at, size, end);
+            *to++ = ',';
+            list->text_size = static_cast<std::uint64_t>(to - list->text);
+        }
+        if (list == last) break;
+        if (next == bracket) return leave(PF_REPORT_ROWS_OTHER_LINE);
+        at = next + 1;
+    }
+    ++piece.list_rows;
+    return PF_REPORT_ROWS_TAKEN;
 }
 
 } // namespace
 
 int take_rows(pf_report_rows_v1& piece) noexcept {
     piece.text_used = piece.equity_size = piece.equity_rows = piece.trades_size = piece.trades_rows = 0;
+    piece.list_rows = piece.replay_used = 0;
     if ((piece.text_size && !piece.text) || (piece.equity_room && !piece.equity)
-        || (piece.trades_room && !piece.trades))
+        || (piece.trades_room && !piece.trades) || (piece.list_count && !piece.lists)
+        || (piece.replay_size && !piece.replay))
         return PF_REPORT_ROWS_INVALID;
+    for (std::uint64_t i = 0; i < piece.list_count; ++i) {
+        piece.lists[i].text_size = 0;
+        if (piece.lists[i].text_room && !piece.lists[i].text) return PF_REPORT_ROWS_INVALID;
+    }
     const RowKind<2, std::size(equity_columns)> equity_kind(equity_columns);
     const RowKind<16, std::size(trade_columns)> trade_kind(trade_columns);
+    const ReplayKind<5> equity_replay(
+        "[\"Q\",", {"settlement_count", "net_profit_sum", "equity_basis", "equity_term", "open_fee_sum"}, "]", "");
+    const ReplayKind<1> trade_replay(
+        "[\"R\",", {"settlement_index"},
+        ",null,null,null,null,null,null,null,null,null,null,null,null,null]", ",\"recut\":null");
     RowText equity(piece.equity, piece.equity_room), trades(piece.trades, piece.trades_room);
     const char* at = piece.text;
     const char* const end = at + piece.text_size;
+    const char* replay = piece.replay;
+    // A row, and the replay's values behind it. Neither is taken without the other.
+    const auto take = [&](const auto& kind, const auto& kind_replay, const char* stop, RowText& rows) {
+        char* const before = rows.at;
+        int taken = kind.take(at + 5, stop, end, rows);
+        if (taken != PF_REPORT_ROWS_TAKEN || !replay) return taken;
+        taken = kind_replay.take(replay, piece.replay + piece.replay_size, at + 5, rows);
+        if (taken != PF_REPORT_ROWS_TAKEN) {
+            rows.at = before;
+            --rows.rows;
+        }
+        return taken;
+    };
     int result = PF_REPORT_ROWS_TAKEN;
     while (at != end) {
         const auto* stop = static_cast<const char*>(std::memchr(at, '\n', static_cast<std::size_t>(end - at)));
         if (!stop) break;
         result = PF_REPORT_ROWS_OTHER_LINE;
         if (stop - at > 5 && at[0] == '[' && at[1] == '"' && at[3] == '"' && at[4] == ',') {
-            if (at[2] == 'E') result = equity_kind.take(at + 5, stop, end, equity);
-            else if (at[2] == 'T' && has_quantity(at + 5, stop)) result = trade_kind.take(at + 5, stop, end, trades);
+            if (at[2] == 'E') result = take(equity_kind, equity_replay, stop, equity);
+            else if (at[2] == 'T') {
+                const char *const units = quantity(at + 5, stop), *const line = replay;
+                if (units) result = take(trade_kind, trade_replay, stop, trades);
+                // Of a trade that is still open the replay says null behind its number.
+                if (line && result == PF_REPORT_ROWS_TAKEN
+                    && static_cast<const char*>(std::memchr(line + 5, ',', wide))[1] != 'n')
+                    add_profit(units, stop, piece);
+            } else if (at[2] == 'O') result = take_values(at + 5, stop, end, piece);
         }
         if (result != PF_REPORT_ROWS_TAKEN) break;
         at = stop + 1;
@@ -694,6 +923,7 @@ int take_rows(pf_report_rows_v1& piece) noexcept {
     piece.equity_rows = equity.rows;
     piece.trades_size = static_cast<std::uint64_t>(trades.at - trades.begin);
     piece.trades_rows = trades.rows;
+    piece.replay_used = static_cast<std::uint64_t>(replay - piece.replay);
     return result;
 }
 

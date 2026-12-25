@@ -4,5 +4,6 @@ if(PINEFORGE_BUILD_SOURCE_LAYER)
         test_request_ends_with_the_hours_plain plain
         test_request_ends_with_the_hours_close close
         test_request_ends_with_the_hours_early early
-        test_request_ends_with_the_hours_both both)
+        test_request_ends_with_the_hours_both both
+        test_request_ends_with_the_hours_late late)
 endif()

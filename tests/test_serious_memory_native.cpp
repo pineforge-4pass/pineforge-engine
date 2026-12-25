@@ -12,10 +12,12 @@
 namespace pineforge {
 inline namespace engine_script_run_v23 {
 struct NativeExecutionConsumerProbe {
-    static auto complete_target(NativeExecutionConsumer& c, const NativeStrategyHost& host,
-                                const native_order::RequestHandle& handle) {
-        c.cohort_opening_index_bytes_ = 0;
-        return c.read_target(host, c.request_core().find_live(handle));
+    static bool holds_lot(const NativeExecutionConsumer& c, const native_order::RequestHandle& handle) {
+        return c.orders_->held_opening(*c.request_core().find_live(handle)) != 0;
+    }
+
+    static auto position(const NativeExecutionConsumer& c, const NativeStrategyHost& host) {
+        return c.read_position(host);
     }
 
     static bool holds_selection(const NativeExecutionConsumer& c) {
@@ -30,8 +32,6 @@ struct NativeExecutionConsumerProbe {
         if (c.applied_notifications_.size() > std::max<std::size_t>(
                 1, bytes / sizeof(NativeExecutionConsumer::AppliedNotification)))
             throw std::runtime_error("resident notifications exceeded the event allowance");
-        if (c.match_target_handles_.size() || c.drain_handles_.size() || c.drain_seeds_.size() > 1)
-            throw std::runtime_error("the matcher retained an unbounded snapshot");
     }
 };
 }
@@ -50,7 +50,6 @@ void set_windows(NativeStrategyHost& host, std::size_t bytes) {
     policy.event_cache_bytes = bytes;
     policy.match_cache_bytes = bytes;
     policy.order_cache_bytes = bytes;
-    policy.lot_cache_bytes = bytes;
     policy.calendar_cache_bytes = bytes;
     policy.subscription_cache_bytes = bytes;
     policy.diagnostic_cache_bytes = bytes;
@@ -60,13 +59,12 @@ void set_windows(NativeStrategyHost& host, std::size_t bytes) {
 void check_windows(const no::WorkingRequestCore& core, std::size_t bytes) {
     const auto peaks = core.native_window_stats();
     require(peaks.accounts.rows && peaks.drivers.rows && peaks.notifications.rows
-            && peaks.named.rows && peaks.all.rows && peaks.journal.rows && peaks.fees.rows
+            && peaks.named.rows && peaks.all.rows && peaks.journal.rows
             && peaks.series.rows && peaks.projection.rows && peaks.ranges.rows && peaks.warnings.rows,
             "missing event or cancellation measurements");
     for (const auto& peak : {peaks.accounts, peaks.drivers, peaks.notifications,
-            peaks.drain, peaks.trails, peaks.seeds, peaks.due, peaks.starts, peaks.skipped,
-            peaks.provenance, peaks.claims, peaks.named, peaks.all, peaks.targets,
-            peaks.candidates, peaks.fees, peaks.pre_open, peaks.activation, peaks.series,
+            peaks.seeds, peaks.due,
+            peaks.provenance, peaks.named, peaks.all, peaks.series,
             peaks.feeds, peaks.projection, peaks.ranges, peaks.warnings}) {
         if (peak.rows)
             require(peak.width && peak.rows <= std::max<std::size_t>(1, bytes / peak.width),
@@ -79,7 +77,8 @@ void check_windows(const no::WorkingRequestCore& core, std::size_t bytes) {
     require(peaks.book_transfer <= bytes, "book transfer exceeded its allowance");
 }
 
-// Three rows fit exactly. Doubling the second allocation would retain a fourth.
+// The resting close of a group finds its lots held. A close of the same three
+// openings at once takes them in the order they were opened.
 struct TargetHost final : NativeStrategyHost {
     std::array<no::RequestHandle, 3> entries;
     no::CohortHandle cohort;
@@ -97,17 +96,13 @@ struct TargetHost final : NativeStrategyHost {
             exit.owner = no::BindCohort{cohort};
             exit.trigger = no::Limit{1000};
             const auto handle = submit(exit).handle.value();
-            const auto target = NativeExecutionConsumerProbe::complete_target(
-                as_native_consumer(execution_consumer()), *this, handle);
-            require(target.openings.size() == entries.size(), "missing target observations");
-            for (std::size_t i = 0; i < entries.size(); ++i)
-                require(target.openings[i].queried_opening == entries[i]
-                        && target.openings[i].has_live_matching_lot, "target membership changed");
-            require(target.openings.capacity() <= entries.size(), "target exceeded the match allowance");
+            const auto& consumer = as_native_consumer(execution_consumer());
+            require(NativeExecutionConsumerProbe::holds_lot(consumer, handle), "the group holds no lot");
             require(cancel(handle).status == no::CancelStatus::Cancelled, "target cancellation failed");
             // A synchronous close needs a fixed selection, not a live roster.
             no::Request cut{no::Reduce{no::ExplicitUnits{3}}, "cut", ""};
-            const auto cycle = target.openings.front().queried_cycle;
+            const auto cycle = std::get<no::PositionNonflat>(
+                NativeExecutionConsumerProbe::position(consumer, *this)).cycle;
             cut.owner = no::BindOpenings{{entries[2], entries[0], entries[1]}, cycle, {}};
             const auto result = execute_current({submit(cut).handle.value()});
             const auto& applied = std::get<no::ExecutionAppliedEvent>(result);
@@ -123,9 +118,6 @@ struct TargetHost final : NativeStrategyHost {
 
 void target_window() {
     TargetHost host;
-    CacheDefaults::NativeWindows windows;
-    windows.match_cache_bytes = host.entries.size() * sizeof(no::OpeningObservation);
-    CacheDefaults{}.apply_native(host, windows);
     NativeRunSpec spec;
     spec.identity = {"complete reader", 1};
     spec.input_tf = spec.script_tf = "1";

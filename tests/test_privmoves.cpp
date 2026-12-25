@@ -43,7 +43,7 @@ namespace {
 using Sink = pineforge::BrokerStateHashSink;
 using Status = pd::ScratchStatus;
 using Minima = pd::IdPairStore<std::uint64_t>;
-using Cycles = pd::IdPairStore<std::int64_t, true>;
+using Cycles = pd::IdPairStore<std::int64_t>;
 using Pair = std::pair<std::string, std::optional<std::string>>;
 constexpr std::array<std::uint64_t, 7> seeds{{
     0, 1, 255, 256, UINT64_C(0x8000000000000000), UINT64_MAX,
@@ -122,10 +122,6 @@ struct Backing {
 
 std::shared_ptr<pd::ScratchSlab> slab_for() {
     pd::ScratchManifest manifest;
-    manifest.K_e = 256; manifest.B_e = 100000;
-    manifest.K_c = 128; manifest.B_c = 100000;
-    manifest.U = 512; manifest.B_U = 100000;
-    manifest.V = 27; manifest.B_V = 10000;
     manifest.R = 512;
     return std::make_shared<pd::ScratchSlab>(manifest);
 }
@@ -135,10 +131,7 @@ std::string id(std::size_t i) {
     if (i == 0) return "";
     if (i == 1) return std::string("a\0", 2);
     if (i == 2) return std::string("a\0b", 3);
-    // 16 + i <= 63 bytes: the bounded profile refuses ids over 64 bytes (row-4 base cap),
-    // so the shared prefix is 16 bytes, not 193; the 48-deep prefix chain (the nesting
-    // this fixture exists to build) is unchanged.
-    if (i < 48) return std::string(16 + i, 'p'); // Nested terminators create a deep saved path.
+    if (i < 48) return std::string(16 + i, 'p'); // Each one is a prefix of the next.
     return std::string(16, 'p') + static_cast<char>(i) + std::to_string(i);
 }
 
@@ -157,28 +150,14 @@ void check_cycles(const Cycles& store, const std::map<std::string, std::int64_t>
     require(observed_order == expected_order, "cycles preserve first-seen order through resurrection");
     for (const auto& row : expected)
         require(store.lookup(row.first) == row.second, "cycle lookup survives collisions and rehash");
-    for (const auto seed : seeds) {
-        Sink actual, oracle;
-        actual.h = oracle.h = seed;
-        store.fold_sorted(actual);
-        oracle.u(expected.size());
-        for (const auto& row : expected) { oracle.s(row.first); oracle.i(row.second); }
-        require(actual.h == oracle.h, "seven incoming-seed fold hashes equal independent sorted bytes");
-        out.u(actual.h);
-    }
 }
 
-void tables(bool bounded, const std::string& directory, Transcript& out) {
-    auto slab = bounded ? slab_for() : nullptr;
+void tables(const std::string& directory, Transcript& out) {
     Minima minima, memory_minima;
     Cycles cycles, memory_cycles;
     memory_minima.fixture_use_memory_reference();
     memory_cycles.fixture_use_memory_reference();
     minima.set_directory(directory); cycles.set_directory(directory);
-    if (slab) {
-        minima.bind_scratch_tables(slab, pd::ScratchResource::erased_data, pd::ScratchResource::erased_index);
-        cycles.bind_scratch_tables(slab, pd::ScratchResource::consumed_data, pd::ScratchResource::consumed_index);
-    }
     minima.fixture_force_hash_collisions(7); cycles.fixture_force_hash_collisions(7);
     std::map<Pair, std::uint64_t> expected;
     std::map<std::string, std::int64_t> cycle_expected;
@@ -216,11 +195,6 @@ void tables(bool bounded, const std::string& directory, Transcript& out) {
         for (const auto& row : cycle_expected)
             require(memory_cycles.lookup(row.first) == cycles.lookup(row.first),
                     "cycle values equal the existing in-memory implementation");
-        for (const auto seed : seeds) {
-            Sink actual, old; actual.h = old.h = seed;
-            cycles.fold_sorted(actual); memory_cycles.fold_sorted(old);
-            require(actual.h == old.h, "maintained fold equals existing memory-reference fold");
-        }
     };
     for (std::size_t i = 0; i < 80; ++i) {
         const auto first = id(i), second = id(79 - i);
@@ -255,7 +229,7 @@ void tables(bool bounded, const std::string& directory, Transcript& out) {
         expected.erase(key);
     }
     for (std::size_t i = 0; i < cycle_order.size(); i += 3) {
-        require(cycles.erase(cycle_order[i]), "erase a live folded cycle");
+        require(cycles.erase(cycle_order[i]), "erase a live cycle");
         memory_cycles.erase(cycle_order[i]); cycle_expected.erase(cycle_order[i]);
     }
     checkpoint();
@@ -280,8 +254,7 @@ void tables(bool bounded, const std::string& directory, Transcript& out) {
     checkpoint();
     minima.clear(); cycles.clear();
     require(minima.empty() && cycles.empty(), "clear resets both moved tables");
-    require(bounded ? high_water == 0 : high_water > 160 * 40,
-            "witness really populated the selected table backend");
+    require(high_water > 160 * 40, "witness really populated the selected table backend");
 }
 
 void facade(const std::string& directory, Transcript& out) {
@@ -329,85 +302,6 @@ void facade(const std::string& directory, Transcript& out) {
     moved.reset(); require(!moved.opened(), "reset releases moved backing");
 }
 
-void recovery(const std::string& directory, Transcript& out) {
-    // Fail every real write boundary, including undo before-images and the
-    // deferred header/slot flush. Each trial checks the independently held
-    // committed bytes and seven-seed fold before retrying.
-    for (unsigned operation = 0; operation != 3; ++operation) {
-        bool success = false, saw_failure = false;
-        for (std::uint64_t fail = 1; !success; ++fail) {
-            require(fail < 1024, "short-write enumeration must reach a successful operation");
-            pd::IdPairScratchFile::FixtureIO io;
-            Cycles store;
-            store.set_directory(directory); store.fixture_count_io(&io);
-            std::map<std::string, std::int64_t> expected;
-            std::vector<std::string> order;
-            const std::size_t population = operation == 0 ? 16 : 40;
-            for (std::size_t i = 0; i < population; ++i) {
-                order.push_back(id(i)); expected[id(i)] = static_cast<std::int64_t>(i);
-                store.insert_or_assign(id(i), static_cast<std::int64_t>(i));
-            }
-            const auto key = operation == 0 ? id(80) : id(7);
-            const auto mutate = [&] {
-                if (operation == 2) store.erase(key);
-                else store.insert_or_assign(key, -711);
-            };
-            io.fail_write = io.writes + fail; io.partial_write = fail % 2 ? 7 : 1025;
-            try { mutate(); success = true; }
-            catch (const pd::IdPairStoreError& error) {
-                require(error.code().value() == EIO, "partial mutation reports exact injected errno");
-                saw_failure = true;
-            }
-            io.fail_write = 0;
-            Transcript before;
-            if (!success) {
-                check_cycles(store, expected, order, before);
-                Cycles moved(std::move(store)); store = std::move(moved);
-                io.fail_write = io.writes + 1;
-                bool failed_again = false;
-                try { mutate(); }
-                catch (const pd::IdPairStoreError& error) { failed_again = error.code().value() == EIO; }
-                require(failed_again, "retry can fail again during recovery or pending flush");
-                io.fail_write = 0;
-                Transcript after;
-                check_cycles(store, expected, order, after);
-                require(before.bytes == after.bytes, "repeated recovery failure preserves complete state");
-                mutate();
-            }
-            if (operation == 2) expected.erase(key);
-            else {
-                if (!expected.count(key)) order.push_back(key);
-                expected[key] = -711;
-            }
-            Transcript final;
-            check_cycles(store, expected, order, final);
-            // The same final contents must result at EVERY failure boundary.
-            out.s(final.bytes);
-        }
-        require(saw_failure, "journal test actually injected a short write");
-    }
-}
-
-template<std::size_t Size>
-void segments(const std::string& directory, Transcript& out) {
-    using Record = std::array<unsigned char, Size>;
-    pd::IdPairFoldFile<Record, 4095> file;
-    Record row{};
-    for (std::uint64_t i = 0; i < 64; ++i) {
-        for (std::size_t j = 0; j < Size; ++j) row[j] = static_cast<unsigned char>(i * 37 + j * 19);
-        file.write(i, &row, directory);
-    }
-    auto moved = std::move(file);
-    for (std::uint64_t i = 0; i < 64; ++i) {
-        moved.read(i, &row);
-        for (std::size_t j = 0; j < Size; ++j)
-            require(row[j] == static_cast<unsigned char>(i * 37 + j * 19),
-                    "small-offset segment preserves every original record byte");
-        out.bytes.append(reinterpret_cast<const char*>(row.data()), row.size());
-    }
-    moved.clear(); require(!moved.opened(), "every lazy segment is released");
-}
-
 no::Request root_request() {
     no::Request request{no::Transact{1.0}, "moving", ""};
     request.trigger = no::Limit{90.0};
@@ -440,15 +334,8 @@ void roots(bool bounded, const std::string& directory, Transcript& out) {
         const auto previous = tails[slot];
         const auto expected_incarnation = std::max(incarnation, core.last_incarnation() + 1);
         no::ReplaceOptions options; options.keep_handle = i == 70 || i == 140;
-        no::ReplaceResult result;
-        if (i % 2) result = core.apply_replace(tails[slot], root_request(), {}, incarnation, ordinal, options).result;
-        else {
-            auto prepared = core.prepare_replace(tails[slot], root_request(), {}, incarnation, ordinal, options);
-            auto installed = core.install_replace(std::move(prepared));
-            require(std::holds_alternative<no::CommandInstalled<no::ReplaceResult>>(installed),
-                    "prepared root replacement installed");
-            result = std::get<no::CommandInstalled<no::ReplaceResult>>(std::move(installed)).result;
-        }
+        const auto result =
+            core.apply_replace(tails[slot], root_request(), {}, incarnation, ordinal, options).result;
         require(result.status == no::ReplaceStatus::Replaced && result.successor, "root replacement accepted");
         if (options.keep_handle) require(*result.successor == tails[slot], "kept handle has no new root row");
         else {
@@ -630,16 +517,13 @@ void openings(bool bounded, const std::string& directory, Transcript& out) {
 #endif
 }
 
+// The id tables lie in files or in an arena only.
+bool takes_slab(const std::string& which) { return which != "tables"; }
+
 Transcript sequence(const std::string& which, bool bounded, const std::string& directory) {
     Transcript out;
-    if (which == "tables") { tables(bounded, directory, out); facade(directory, out); }
-    else if (which == "fold") {
-        // Exercise the real slab-fold branch when requested. The standalone
-        // journal fault/segment fixtures below intentionally have no slab.
-        tables(bounded, directory, out);
-        recovery(directory, out);
-        segments<136>(directory, out); segments<2088>(directory, out); segments<2096>(directory, out);
-    } else if (which == "roots") roots(bounded, directory, out);
+    if (which == "tables") { tables(directory, out); facade(directory, out); }
+    else if (which == "roots") roots(bounded, directory, out);
     else if (which == "openings") openings(bounded, directory, out);
     else throw std::runtime_error("unknown privmoves store");
     require(!out.bytes.empty(), "a witness must return actual observed bytes");
@@ -671,8 +555,10 @@ void compare(const std::string& which) {
     Directory scratch;
     Environment temporary("TMPDIR", scratch.path);
     const auto file = sequence(which, false, scratch.path);
-    const auto slab = sequence(which, true, scratch.path);
-    require(file.bytes == slab.bytes, "file/slab transcripts differ");
+    const auto same = [&](bool bounded) {
+        return file.bytes == sequence(which, bounded, scratch.path).bytes;
+    };
+    require(!takes_slab(which) || same(true), "file/slab transcripts differ");
     for (const bool sealed : {false
 #if defined(__linux__)
                               , true
@@ -680,9 +566,7 @@ void compare(const std::string& which) {
     }) {
         Backing backing(scratch.path, sealed);
         pd::ScratchArena::attach(backing.fd, backing.bytes);
-        const auto arena = sequence(which, false, scratch.path);
-        const auto arena_slab = sequence(which, true, scratch.path);
-        require(file.bytes == arena.bytes && file.bytes == arena_slab.bytes,
+        require(same(false) && (!takes_slab(which) || same(true)),
                 "file/arena/slab exact contents, order and hash transcripts differ");
         require(pd::ScratchArena::attached()->stats().bytes_used == 0, "all moved owners release arena claims");
         pd::ScratchArena::detach();
@@ -791,6 +675,7 @@ void jail(const std::string& which) {
     require(::chmod(locked.path.c_str(), 0555) == 0, "remove every jail-directory write bit");
     Environment temporary("TMPDIR", scratch.path);
     for (const bool bounded : {false, true}) {
+        if (bounded && !takes_slab(which)) continue;
         const auto ordinary = sequence(which, bounded, scratch.path);
         for (const bool sealed : {false, true}) {
             Backing backing(scratch.path, sealed);
@@ -865,7 +750,7 @@ extern "C" int __wrap_openat(int directory, const char* path, int flags, ...) {
 int main(int argc, char** argv) {
     try {
         if (argc == 1) {
-            compare("tables"); compare("fold"); compare("roots"); compare("openings");
+            compare("tables"); compare("roots"); compare("openings");
         }
         else if (argc == 2 && std::string(argv[1]) == "directory") directory_policy();
         else if (argc == 3 && std::string(argv[1]) == "compare") compare(argv[2]);

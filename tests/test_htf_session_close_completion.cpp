@@ -440,6 +440,101 @@ static void test_the_hours_end_the_bar_they_cut() {
     }
 }
 
+// The same series with NativeRunSpec::series_on_chart_grid, whose hours cut no
+// bar. Source: docs/pages/native-engine.md, "Bars on the grid of a chart". Half
+// hours of a Wednesday and of Thursday 5 June 2025; a stream has the first of
+// them as its history. A row names one bucket of the Thursday by its opening: how
+// many inputs it holds, the input that it comes with, and whether that input is
+// its own last one. The bucket's interval begins with the bucket.
+static void test_the_hours_cut_no_bar_on_the_grid_of_a_chart() {
+    std::printf("test_the_hours_cut_no_bar_on_the_grid_of_a_chart\n");
+    struct Told {
+        Bar bar;
+        int64_t from;
+        int64_t at;
+        bool confirmed;
+    };
+    struct Series final : NativeStrategyHost {
+        std::vector<Told> told;
+        void on_native_timeframe_bar(const Bar& bar, const NativeTimeframeBarContext& context) override {
+            told.push_back({bar, context.interval.open_ms, context.delivered_at_ms,
+                            context.completion == NativeCompletionKind::Confirmed});
+        }
+        void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
+    };
+    const struct {
+        const char* hours;
+        const char* tf;
+        bool live;
+        std::vector<std::pair<int, int>> trades;  // half hours from midnight
+        int opens;
+        int inputs;
+        int comes;
+        bool confirmed;
+    } rows[] = {
+        // 15:30 and 16:00, and 13:30 to 17:00.
+        {"0930-1600", "60", false, {{8, 40}}, 31, 2, 32, true},
+        {"0930-1600", "240", false, {{8, 40}}, 27, 8, 34, true},
+        // A stream does not know the next input at 15:30. What prints at 16:00 is in
+        // no bucket, so the next one begins at 16:30.
+        {"0930-1600:23456", "60", true, {{8, 40}}, 31, 1, 31, true},
+        {"0930-1600:23456", "60", true, {{8, 40}}, 33, 2, 34, true},
+        // The bar of 11:00 comes with the input of 12:30.
+        {"0900-1130U1230-1500", "60", false, {{18, 23}, {25, 30}}, 22, 1, 25, false},
+        {"0900-1130U1230-1500:23456", "60", true, {{18, 23}, {25, 30}}, 22, 1, 25, false},
+        // The night counts from its own start, so the grid of the day ends at 13:30.
+        {"0830-1330,1500-0500", "240", false, {{17, 27}, {30, 48}}, 25, 2, 26, true},
+    };
+    for (const auto& row : rows) {
+        const auto at = [](int date, int half) { return utc_ms(2025, 6, date, half / 2, half % 2 * 30); };
+        std::vector<Bar> bars;
+        std::size_t history = 0;
+        for (int date : {4, 5}) {
+            history = bars.size();
+            for (const auto& [from, until] : row.trades)
+                for (int half = from; half < until; ++half)
+                    bars.push_back({100.0, 101.0, 99.0, 100.0, 1.0, at(date, half)});
+        }
+        NativeRunSpec spec;
+        spec.identity = {"grid-of-a-chart", 1};
+        spec.input_tf = spec.script_tf = "30";
+        spec.tickerid = "TEST:GRID";
+        spec.timezone = "UTC";
+        spec.session = row.hours;
+        spec.initial_capital = 10000;
+        spec.point_value = spec.account_fx = 1;
+        spec.price_tick = 0.01;
+        spec.series_on_chart_grid = true;
+        if (row.live) spec.slot_label_policy = NativeSlotLabelPolicy::FeedTolerant;
+        spec.subscriptions.emplace_back().tf = row.tf;
+
+        Series host;
+        const int before = tests_failed;
+        bool ran = host.configure_native(spec).status == NativeSetupStatus::Applied;
+        if (ran && row.live) {
+            ran = host.stream_begin(bars.data(), static_cast<int>(history), "30", "30");
+            for (std::size_t i = history; ran && i < bars.size(); ++i) ran = host.stream_push_bar(bars[i]);
+            ran = ran && host.stream_end(false);
+        } else if (ran) {
+            host.run(bars.data(), static_cast<int>(bars.size()));
+        }
+        CHECK(ran && host.last_error().empty());
+        int seen = 0;
+        for (const auto& told : host.told) {
+            if (told.bar.timestamp != at(5, row.opens)) continue;
+            ++seen;
+            CHECK(told.bar.volume == row.inputs);
+            CHECK_EQ_MS(told.from, at(5, row.opens));
+            CHECK_EQ_MS(told.at, at(5, row.comes));
+            CHECK(told.confirmed == row.confirmed);
+        }
+        CHECK(seen == 1);
+        if (tests_failed != before)
+            std::printf("        hours %s, series %s, %s: %s\n", row.hours, row.tf,
+                        row.live ? "stream" : "batch", host.last_error().c_str());
+    }
+}
+
 // ─── B: equity W / M ──────────────────────────────────────────────────────────
 
 static void test_rth_week_completes_friday_1545() {
@@ -710,6 +805,7 @@ int main() {
     test_rth_240_completes_at_1545();
     test_rth_60_and_45_complete_at_1545();
     test_the_hours_end_the_bar_they_cut();
+    test_the_hours_cut_no_bar_on_the_grid_of_a_chart();
     test_rth_week_completes_friday_1545();
     test_rth_month_ending_on_weekend_completes_last_friday();
     test_rth_month_ending_on_weekday_unchanged();

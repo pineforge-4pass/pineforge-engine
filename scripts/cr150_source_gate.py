@@ -757,7 +757,7 @@ def _match_angle(code: str, start: int) -> int | None:
 
 def _match_paren(code: str, start: int) -> int | None:
     depth = 0
-    for i in range(start, min(len(code), start + 400)):
+    for i in range(start, min(len(code), start + 4000)):
         if code[i] == '(':
             depth += 1
         elif code[i] == ')':

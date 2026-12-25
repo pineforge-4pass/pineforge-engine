@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Records outputs in the shape that the test names: how many rows and series,
 // and how often an event comes. It keeps no bar and no value itself. When the
-// test asks for it, its list of outputs is wrong, somebody stops the program on
-// a bar, a command runs between the run and the report, or no memory is left for
-// the report.
+// test asks for it, the report has its equity at every bar, its list of outputs
+// is wrong, somebody stops the program on a bar, a command runs between the run
+// and the report, or no memory is left for the report.
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/pineforge.h>
@@ -40,6 +40,7 @@ class OutputsStrategy final : public NativeStrategyHost {
     int bar_ = 0;
 
     double value(int slot, int bar, double close) const {
+        if (slot == colour && bar % 1000 == 999) return 1.5; // a report shows its whole part
         if (slot == colour) return bar % 2 ? 4294901760. : 16777215.;
         if (slot == gaps && bar % 3 == 0) return std::numeric_limits<double>::quiet_NaN();
         return close + slot / 7.;
@@ -122,6 +123,8 @@ void run_backtest_full(pf_strategy_t state, pf_bar_t* bars, int count, const cha
         spec.initial_capital = 10000.;
         spec.point_value = spec.account_fx = 1.;
         spec.price_tick = .01;
+        // By itself such a run leaves the curve to its host, and this one writes none.
+        if (!given("TEST_CURVE").empty()) spec.report_policy = NativeReportPolicy::KernelRecorded;
         if (host.configure_native(spec).status != NativeSetupStatus::Applied)
             throw std::runtime_error("the settings of the run were refused");
         host.run(reinterpret_cast<const Bar*>(bars), count);

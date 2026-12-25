@@ -193,8 +193,9 @@ def test_every_text_of_the_record_reaches_the_strategy(harness, wrapped):
 
     numbers = dict(FOUR, qty_step=0.25)
     assert run(numbers) == (10.0, {"qty_step": 0.25})
+    # expectation corrected: 11 -> 12 and one text -> two, because an id names the ticker too.
     texts = {"tickerid": "X:ABC"}
-    assert run({**numbers, **texts}) == (11.0, {"qty_step": 0.25, **texts})
+    assert run({**numbers, **texts}) == (12.0, {"qty_step": 0.25, **texts, "ticker": "ABC"})
     # expectation corrected: 11 -> 17 and one text -> seven, because a script
     # reads every text of its market, not the id alone.
     texts.update(type="forex", ticker="ABC", currency="EUR", basecurrency="USD",
@@ -208,12 +209,42 @@ def test_unencodable_runner_text_does_not_prevent_other_overrides(tmp_path):
                "_pineforge_runner_syminfo": {
         "type": "\ud800", "strings": {"ticker": "\ud800", "currency": "EUR"}}}
     run_json.apply_syminfo(lib, ST, write(tmp_path, request))
-    # expectation corrected: two calls -> four, because the record's own type and
-    # currency are handed over too. The runner's currency comes last and counts.
+    # expectation corrected: two calls -> five, because the record's own type and
+    # currency are handed over too, and the ticker that its id names. The runner's
+    # currency comes last and counts.
     assert lib.calls == [("strategy_set_syminfo_string", ST, b"tickerid", b"X:CATALOG"),
                          ("strategy_set_syminfo_string", ST, b"type", b"stock"),
                          ("strategy_set_syminfo_string", ST, b"currency", b"JPY"),
+                         ("strategy_set_syminfo_string", ST, b"ticker", b"CATALOG"),
                          ("strategy_set_syminfo_string", ST, b"currency", b"EUR")]
+
+
+@pytest.mark.parametrize("record,ticker", [
+    # The engine reads an id the same way: tests/test_pine_ticker_id.cpp.
+    ({"tickerid": "XEX:ABC"}, "ABC"),
+    ({"tickerid": "ABC"}, "ABC"),
+    ({"tickerid": "A:B:C"}, "B:C"),
+    ({"tickerid": "XEX:"}, None),
+    ({"tickerid": '={"session":"extended","symbol":"XEX:ABC"}'}, "ABC"),
+    ({"tickerid": '={"type":"symbol","symbol":{"symbol" : "XEX:ABC"}}'}, "ABC"),
+    ({"tickerid": r'={"symbol":"X\"E\\X:\/A\u0042C"}'}, "/ABC"),
+    ({"tickerid": r'={"symbol":"\ud83d"}'}, r'"\ud83d"}'),  # no text, so the whole id counts
+    ({"pro_name": "XEX:ABC"}, None),
+    # A ticker of the record or of the runner counts.
+    ({"tickerid": "XEX:ABC", "ticker": "DEF"}, "DEF"),
+    ({"tickerid": "XEX:ABC", "_pineforge_runner_syminfo": {"strings": {"ticker": "DEF"}}}, "DEF"),
+    # These three name none.
+    ({"tickerid": "XEX:ABC", "ticker": ""}, "ABC"),
+    ({"tickerid": "XEX:ABC", "ticker": None}, "ABC"),
+    ({"tickerid": "XEX:1234", "ticker": 1234}, "1234"),
+])
+def test_a_record_without_a_ticker_names_it_in_its_tickerid(tmp_path, record, ticker):
+    lib = FakeLib(("strategy_set_syminfo_metadata", "strategy_set_syminfo_string"))
+    applied = run_json.apply_syminfo(lib, ST, write(tmp_path, record))
+    named = [value.decode() for setter, _, key, value in lib.calls
+             if setter == "strategy_set_syminfo_string" and key == b"ticker"]
+    assert named[-1:] == ([ticker] if ticker else [])
+    assert applied.get("ticker") == ticker
 
 
 @pytest.mark.parametrize("doc", [dict(FOUR), dict(FOUR, mincontract=None)],

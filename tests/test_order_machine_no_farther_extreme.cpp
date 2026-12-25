@@ -37,7 +37,7 @@ struct Walk : Host, Money {
 
     explicit Walk(int d, double tick = 1, int opening = 100)
         : d(d), tick(tick), opening(opening),
-          desk({1, tick}, [](const auto&, auto, auto) { return std::size_t{0}; }, this),
+          desk({1, tick}, this),
           run(desk, {}, *this), seen{at(0), at(0), at(0)} {
         desk.start();
         desk.order({"lot", "lot"}, with(), 9);
@@ -49,7 +49,6 @@ struct Walk : Host, Money {
     Side with() const { return d > 0 ? Side::Buy : Side::Sell; }
     Side against() const { return d > 0 ? Side::Sell : Side::Buy; }
 
-    Allowed asked(const Asked& order) override { return {order.units}; }
     Due booked(const Booked&, Steps waiting) override { return {waiting}; }
     Due look(double price, Steps waiting) override {
         looks.push_back(price);
@@ -79,9 +78,6 @@ struct Walk : Host, Money {
             require(!exit.made, "NOT COMPARED: an exit has its units before the look");
     }
 
-    void add(const Fills& made) {
-        for (const auto& fill : made) fills.push_back(fill);
-    }
     void quote(double price) {
         const Run::Quote next{price, std::max(seen.high, price), std::min(seen.low, price)};
         run.prices(std::exchange(seen, next), next);
@@ -97,16 +93,13 @@ struct Walk : Host, Money {
 
 // Live prices show only their ends: the extreme, four ticks, then back. With an order on the
 // way the walk reaches the start in the same leg as that order.
-enum class Way { Bar, Alone, Live, LivePastOrder };
+enum class Way { Bar, Live, LivePastOrder };
 
 // From the opening to the raw extreme, up or down.
 void reach(Walk& w, Way way, double extreme) {
     if (way == Way::Bar) {
         w.run.open(w.at(0));
         w.run.move(extreme);
-    } else if (way == Way::Alone) {
-        w.add(w.desk.jump(w.at(0)));
-        w.add(w.desk.extreme(extreme));
     } else {
         const bool up = w.d * (extreme - w.at(0)) > 0;
         if (way == Way::LivePastOrder)
@@ -122,16 +115,15 @@ void go(Walk& w, Way way, double extreme, double ticks) {
     reach(w, way, extreme);
     if (way == Way::Bar) {
         w.run.move(back);
-    } else if (way == Way::Alone) {
-        while (const auto level = w.desk.next(w.desk.state().here, back)) {
-            if (*level == back) break;
-            w.add(w.desk.point(*level, true));
-        }
-        w.add(w.desk.point(back));
     } else {
         w.quote(w.at(4));
         w.quote(back);
-        ticks = ticks > 0 ? 4 : -4;
+        // docs/order-machine.md: "A price at the stop meets it, also the one that has just made
+        // the best." A stop on the extreme trades there, any other at the next price. That one is
+        // beyond the stop, or it is Y's new best and takes the stop along to itself.
+        // expectation corrected: 4 -> 8 and -4 -> 4, because a live leg's end now gives that stop
+        // its turn.
+        if (w.desk.mark(extreme) != w.at(ticks)) ticks = 4;
     }
     w.expect(ticks);
 }
@@ -243,8 +235,7 @@ int main() {
         }
     };
     const std::pair<const char*, Way> ways[] = {
-        {"bar", Way::Bar}, {"machine alone", Way::Alone},
-        {"live", Way::Live}, {"live past an order", Way::LivePastOrder},
+        {"bar", Way::Bar}, {"live", Way::Live}, {"live past an order", Way::LivePastOrder},
     };
     for (const int d : {1, -1}) {
         const std::string side = d > 0 ? "long, " : "short, ";

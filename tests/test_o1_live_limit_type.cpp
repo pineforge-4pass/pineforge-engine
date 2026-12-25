@@ -45,7 +45,9 @@ static_assert(std::is_standard_layout<LiveObjectLimit>::value);
 static_assert(std::is_trivially_copyable<Shape>::value);
 static_assert(std::is_standard_layout<Shape>::value);
 static_assert(sizeof(LiveObjectLimit) == 8 && alignof(LiveObjectLimit) == 8);
-static_assert(sizeof(Shape) == 32 && alignof(Shape) == 8);
+// expectation corrected: 32 -> 40, because Shape ends with plain_bytes now
+// (o1_store.hpp asserts the same size and the place of that field).
+static_assert(sizeof(Shape) == 40 && alignof(Shape) == 8);
 static_assert(offsetof(Shape, max_live_objects) == 24);
 static_assert(std::is_same<
     decltype(std::declval<const LiveObjectLimit&>().operator std::uint64_t()),
@@ -55,7 +57,7 @@ static_assert(noexcept(static_cast<std::uint64_t>(
 
 constexpr Shape defaults{};
 constexpr Shape partial{4096, 8};
-constexpr Shape finite{4096, 8, 1024, 8, 8, 17};
+constexpr Shape finite{4096, 8, 1024, 8, 8, false, 17};
 constexpr LiveObjectLimit maximum{UINT64_MAX};
 static_assert(defaults.max_live_objects == 0);
 static_assert(partial.max_live_objects == 0);
@@ -146,6 +148,6 @@ int main() {
   assert(shape.max_live_objects == signed_wide);
   shape.max_live_objects = unsigned_value;
   assert(shape.max_live_objects + 1 == 35);
-  Shape all_fields{4096, 8, 1024, 8, 8, integer};
+  Shape all_fields{4096, 8, 1024, 8, 8, false, integer};
   assert(all_fields.max_live_objects == 32);
 }

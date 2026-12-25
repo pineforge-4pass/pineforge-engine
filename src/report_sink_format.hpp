@@ -191,10 +191,14 @@ struct Records {
     }
 };
 
-template<class Out>
-void integer(Out& out, std::int64_t value) {
+inline void check_integer(std::int64_t value) {
     if (value < -safe_integer || value > safe_integer)
         invalid("report sink i64 exceeds the exact JSON integer bound");
+}
+
+template<class Out>
+void integer(Out& out, std::int64_t value) {
+    check_integer(value);
     char buffer[32];
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
     if (result.ec != std::errc{}) invalid("report sink integer conversion failed");

@@ -3,11 +3,12 @@
 
 #include <orders/call.hpp>
 #include <pineforge/order_money.hpp>
+#include <pineforge/order_rules.hpp>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
-#include <limits>
+#include <cstdint>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -34,12 +35,14 @@ struct LossLimit {
 
     static bool bounded(double value) { return value > 0 && value < infinity; }
     bool active() const { return bounded(amounts[0]) || bounded(amounts[1]); }
-    // Percent / 100 comes first. Its rounding decides a loss of exactly the share.
-    double share(double basis) const { return basis * (amounts[1] / 100); }
-    bool overflows(double basis) const {
-        return bounded(amounts[1]) && std::isfinite(basis) && !std::isfinite(share(basis));
+
+    std::optional<om::Limits::Loss> loss() const {
+        if (!active()) return {};
+        om::Limits::Loss loss;
+        if (bounded(amounts[0])) loss.sum = amounts[0];
+        if (bounded(amounts[1])) loss.percent = amounts[1];
+        return loss;
     }
-    double threshold(double basis) const;
 };
 
 struct RiskLimits {
@@ -47,90 +50,93 @@ struct RiskLimits {
     LossLimit drawdown;
     int fills_per_day = 0;
     double losing_days = infinity;
+
+    // By their bits, so a NaN is the same NaN again. Nobody writes the gap behind the count.
+    bool same_as(const RiskLimits& other) const {
+        const auto same = [](const auto& a, const auto& b) { return !std::memcmp(&a, &b, sizeof a); };
+        return same(loss_per_day, other.loss_per_day) && same(drawdown, other.drawdown)
+            && fills_per_day == other.fills_per_day && same(losing_days, other.losing_days);
+    }
+
+    // What the account's limits are told. A value that bounds nothing is left out.
+    om::Limits::Terms terms() const {
+        om::Limits::Terms terms;
+        terms.drawdown = drawdown.loss();
+        terms.day_loss = loss_per_day.loss();
+        terms.loss_days = losing_days;
+        if (fills_per_day > 0) terms.day_fills = static_cast<std::uint64_t>(fills_per_day);
+        return terms;
+    }
 };
 
-class Risk {
+// The account's limits as a script has them. It declares them while it runs, and the
+// close they send waits for its turn and has the name of one of them.
+class Risk : public om::Limits {
 public:
-    explicit Risk(double capital) : peak_(capital), streak_(capital) {}
+    explicit Risk(double capital, const pineforge::NativeOrderRules& rules = {})
+        : Limits(pineforge::limit_rules(rules, {})), rules_(rules) {
+        State begin;
+        begin.losses = om::LossStreak(capital);
+        begin.peak = capital;
+        restore(begin);
+    }
 
-    RiskLimits limits;
+    const RiskLimits& limits() const { return declared_; }
+    // A script states its rules on every bar. The ones that stand already change nothing.
+    void declare(const RiskLimits& limits) {
+        if (terms().loss_days && limits.same_as(declared_)) return;
+        declared_ = limits;
+        Limits::declare(pineforge::limit_rules(rules_, limits.terms()));
+    }
 
     enum class Reason { None, FillsPerDay, LossPerDay, Drawdown, LosingDays };
 
-    // Only a new session resets the count and defers the base. A limit's
-    // close that waits stays in the book and joins the opening round.
-    void new_day() {
-        fills_ = 0;
-        fills_reached_ = false;
-        day_equity_.reset();
+    static Reason reason(Kind kind) {
+        switch (kind) {
+        case Kind::Drawdown: return Reason::Drawdown;
+        case Kind::DayLoss: return Reason::LossPerDay;
+        case Kind::LossDays: return Reason::LosingDays;
+        case Kind::DayFills: return Reason::FillsPerDay;
+        }
+        return Reason::None;
     }
 
-    // The first account look after the opening round lifts yesterday's
-    // loss block, even when the new equity is nonfinite.
-    void mark_day(double equity) {
-        if (day_equity_) return;
-        day_equity_ = equity;
-        loss_reached_ = false;
-        look_loss(equity); // The day's first look already asks, held or not.
-    }
-
-    bool end_day(double equity) {
-        return streak_.end_day(equity, limits.losing_days);
-    }
-
-    // Asked when all lots of an order are booked, but only if it took units:
-    // equity is the whole book at this fill's price, with every result and fee
-    // booked up to it and none of a later fill.
-    void look_drawdown(std::size_t cuts, double equity) {
-        const auto loss = om::mark_drawdown(cuts, peak_, equity);
-        if (loss && limits.drawdown.active() && *loss >= limits.drawdown.threshold(peak_))
-            reach(Reason::Drawdown, drawdown_reached_);
-    }
-
-    // One filled order, even if it closes several lots or reverses. The
-    // drawdown is noted first; cuts is 0 if a new lot has asked for it already.
-    // Then the day's count: the next look takes it as reached, so a margin call
-    // already in this round still trades.
-    void count_fill(std::size_t cuts, double equity) {
-        const bool counting = !at_cap();
-        ++fills_;
-        look_drawdown(cuts, equity);
-        if (counting && at_cap()) pending_ = Reason::FillsPerDay;
+    // A day ends with this (Limits::day_end), and the next one begins: only a new session does that.
+    // True once, when too many have been lost in a row, also at a limit that a call has lowered to
+    // the count: that one refuses calls at once and is reached here (derived). The first day has none
+    // before it, and one that nobody has looked at doesn't count. A close that waits stays in the
+    // book and joins the opening round.
+    bool next_day(double left) {
+        const auto day = state().day.value_or(0) + 1;
+        if (!day_equity()) {
+            begin_day(day);
+            return false;
+        }
+        start_day(day, left);
+        return asks(Kind::LossDays, left).has_value();
     }
 
     bool watching_loss() const {
-        return day_equity_ && !loss_reached_ && limits.loss_per_day.active();
+        return day_equity() && terms().day_loss && !stopped(Kind::DayLoss);
     }
 
-    // In cash the limit is a drop from the day's base, on a day whose base is above
-    // zero. In percent it is reached unless less than the share of the base is lost:
-    // at once from a base at or below zero, and by an equity that is not a number.
-    bool loss_at(double equity) const {
-        if (!watching_loss()) return false;
-        const double base = *day_equity_;
-        const double lost = base - equity;
-        const auto [cash, percent] = limits.loss_per_day.amounts;
-        return (LossLimit::bounded(cash) && base > 0 && lost >= cash)
-            || (LossLimit::bounded(percent) && !(lost < limits.loss_per_day.share(base)));
-    }
-
-    void look_loss(double equity) {
-        if (loss_at(equity)) reach(Reason::LossPerDay, loss_reached_);
-    }
-
-    // Check the same changes of price as at the halts, from the account's last
-    // one. Leave the drawdown's threshold errors to the look that would report them.
-    bool quiet(const om::Account::Values& values, bool held, double last) const {
-        if (!day_equity_ || pending_ != Reason::None || count_due()) return false;
-        const bool loss = watching_loss();
-        const bool draw = !drawdown_reached_ && limits.drawdown.active();
-        if (!draw && !(held && loss)) return true;
+    // Check the same changes of price as at the halts, from the account's last one.
+    bool quiet(const om::Account::Values& values, bool held, double last) {
+        if (!day_equity()) {
+            // The first look of a day sets what its loss is measured from. On a
+            // quiet bar that is the look at the opening.
+            auto today = *this;
+            today.at_price(values.front().equity, false);
+            if (!today.day_equity() || !today.quiet(values, held, last)) return false;
+            *this = today;
+            return true;
+        }
+        const bool cap_due = full(Kind::DayFills) && !stopped(Kind::DayFills);
+        if (!due().empty() || cap_due) return false;
+        if (!held || !watching_loss()) return true;
         for (const auto& value : values) {
-            if (draw && limits.drawdown.overflows(std::max(peak_, value.equity))) return false;
-            if (held && last != value.price) {
-                if (loss_at(value.equity)) return false;
-                last = value.price;
-            }
+            if (last != value.price && reached(Kind::DayLoss, value.equity)) return false;
+            last = value.price;
         }
         return true;
     }
@@ -142,50 +148,27 @@ public:
 
     // The close of a limit is made at the next look, a closing one too, for all
     // that is held there. With nothing held none is made, also not for a lot
-    // that opens later in the same round.
-    Reason passed(double equity, bool held, om::Due& margin, om::Machine& machine) {
-        // A mark can overflow the threshold even with no trade. Only closing
-        // fills change the peak used to decide whether to close a position.
-        if (limits.drawdown.active() && !drawdown_reached_)
-            limits.drawdown.threshold(std::max(peak_, equity));
-
-        Reason due = std::exchange(pending_, Reason::None);
-        if (count_due()) {
-            fills_reached_ = true;
-            // A cap lowered by a call is reached without a fill.
-            if (due == Reason::None) due = Reason::FillsPerDay;
-        }
-        // While the limit holds, even a lot opened later by a waiting
-        // order cannot trigger a margin call that is one order, with a price
-        // cap. A call that is an exit on each lot stays: it takes its units
-        // and gets no order, like any other exit.
-        if (stops_margin_call() && margin.highest) {
-            margin = {};
-            machine.withdraw_call();
-        }
-        return held ? due : Reason::None;
+    // that opens later in the same round. Limits reached in one round share one
+    // close, and the last one signs it (recorded on TradingView 2026-12-22).
+    Reason passed(double equity, bool held) {
+        Reason last = Reason::None;
+        while (const auto found = next()) last = reason(found->kind);
+        // A cap lowered by a call is reached without a fill.
+        if (full(Kind::DayFills) && asks(Kind::DayFills, equity) && last == Reason::None)
+            last = Reason::FillsPerDay;
+        return held ? last : Reason::None;
     }
 
-    // Consecutive losing days stop the script's calls only.
-    bool stops_margin_call() const { return daily_blocked() || drawdown_reached_; }
-
-    om::Steps call_steps() const {
-        if (daily_blocked() || drawdown_reached_ ||
-            !streak_.allows(limits.losing_days) || at_cap()) return 0;
-        return std::numeric_limits<om::Steps>::max();
-    }
-
-    bool refuses() const { return call_steps() == 0; }
-    std::optional<double> day_equity() const { return day_equity_; }
-    double previous_close() const { return streak_.previous_close(); }
-    std::size_t losing_days() const { return streak_.count(); }
-    std::size_t fills() const { return fills_; }
-    bool fills_reached() const { return fills_reached_; }
-    Reason pending_balance() const { return pending_; }
+    bool refuses() const { return left_to_call(false) == 0; }
+    std::optional<double> day_equity() const { return state().day_open; }
+    double previous_close() const { return state().losses.previous_close(); }
+    std::size_t losing_days() const { return state().losses.count(); }
+    bool losing_days_reached() const { return stopped(Kind::LossDays); }
+    std::size_t fills() const { return state().fills; }
+    bool fills_reached() const { return stopped(Kind::DayFills); }
+    Reason pending_balance() const { return due().empty() ? Reason::None : reason(due().back().kind); }
 
 private:
-    bool daily_blocked() const { return fills_reached_ || (day_equity_ && loss_reached_); }
-
     // In Reason order, excluding None. Script closes use different keys.
     static constexpr const char* keys_[] = {
         "strategy.risk.max_intraday_filled_orders",
@@ -194,28 +177,8 @@ private:
         "strategy.risk.max_cons_loss_days",
     };
 
-    bool at_cap() const {
-        return limits.fills_per_day > 0 &&
-               fills_ >= static_cast<std::size_t>(limits.fills_per_day);
-    }
-
-    // The count has reached its limit, and the next look sends its order.
-    bool count_due() const { return at_cap() && !fills_reached_; }
-
-    // Finish the whole round before closing. Limits reached in it share one
-    // close, and the last one signs it (recorded on TradingView 2026-12-22).
-    void reach(Reason reason, bool& reached) {
-        if (!std::exchange(reached, true)) pending_ = reason;
-    }
-
-    double peak_;
-    om::LossStreak streak_;
-    std::optional<double> day_equity_;
-    std::size_t fills_ = 0;
-    bool fills_reached_ = false;
-    bool loss_reached_ = false;
-    bool drawdown_reached_ = false;
-    Reason pending_ = Reason::None;
+    pineforge::NativeOrderRules rules_; // of the run
+    RiskLimits declared_;
 };
 
 } // namespace pine::orders

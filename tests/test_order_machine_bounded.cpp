@@ -22,10 +22,7 @@ struct Desk final : Host {
     explicit Desk(Scope from_entry) : scope(from_entry) {}
 
     Scope scope;
-    Machine machine{{1, tick},
-                    [](const std::string&, std::size_t, std::size_t) -> std::size_t {
-                        return 0;
-                    }};
+    Machine machine{{1, tick}};
     Run run{machine, {}, *this};
     std::size_t bar = 0;
     std::size_t closed = 0;

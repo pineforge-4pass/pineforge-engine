@@ -12,7 +12,7 @@
 //
 // The witness is the lock itself, so it cannot pass by timing luck: a worker
 // thread reads two stamps a minute apart in New York (the second read joins
-// them and probes the interval twelve hours on), then the main thread takes
+// them and probes the interval days further on), then the main thread takes
 // the process timezone lock and holds it while the worker reads a third stamp
 // between them. Before this lane that read blocks on the lock until the main
 // thread gives up waiting (five seconds) and releases it; now it returns at

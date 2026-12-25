@@ -62,34 +62,16 @@ void pending_prefixes(Probe& probe) {
     }
 }
 
-// Ported from the retired test_pending_quantity_intent.cpp
-// (quantity_values_have_distinct_meaning): the real QuantityRequest keeps the
-// original request and the reserved amount apart.
-void quantity_values_have_distinct_meaning() {
-    QuantityRequest request;
-    CHECK(!request.intent() && !request.reservation());
-    bool refused = false;
-    try { request.reserve(1, 4); }
-    catch (const std::logic_error&) { refused = true; }
-    CHECK(refused && !request.reservation());
+// A fraction keeps its two numbers and wants a positive finite denominator.
+void a_fraction_keeps_its_two_numbers() {
     for (double denominator : {0.0, -1.0, std::numeric_limits<double>::infinity()}) {
         bool invalid = false;
         try { (void)QuantityIntent::fraction(1, denominator); }
         catch (const std::invalid_argument&) { invalid = true; }
         CHECK(invalid);
     }
-    request.request(QuantityIntent::fraction(1, 4));
-    CHECK(request.is_partial(0, 0));
-    request.reserve(4, 4);
-    CHECK(!request.is_partial(0, 0));
-    CHECK(request.intent()->numerator() == 1 && request.intent()->denominator() == 4);
-    request.request(QuantityIntent::units(3));
-    CHECK(!request.reservation() && !request.requests_all());
-    CHECK(request.intent()->units() == 3);
-    request.reserve(2, 4);
-    CHECK(request.is_partial(0, 0) && request.intent()->units() == 3);
-    request.request(QuantityIntent::all());
-    CHECK(request.requests_all() && !request.reservation());
+    const auto quarter = QuantityIntent::fraction(1, 4);
+    CHECK(quarter.numerator() == 1 && quarter.denominator() == 4);
 }
 
 enum class HeldExit { UNITS, FRACTION, CLIPPED, HALF_LOT, OVER_FULL, FULL_UNITS };
@@ -333,7 +315,7 @@ int main() {
     CHECK(x && x->quantity_intent_denominator == 100.0);
     CHECK(x && x->quantity_reservation_present == 0U);
     pending_prefixes(probe);
-    quantity_values_have_distinct_meaning();
+    a_fraction_keeps_its_two_numbers();
     requested_amount_is_separate_from_reserved_amount();
     minimum_slot_keeps_the_whole_lot();
     normalized_full_amount_keeps_its_kind();

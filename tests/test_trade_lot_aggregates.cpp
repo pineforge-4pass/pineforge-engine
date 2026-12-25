@@ -26,7 +26,7 @@ int main() {
         lot.max_runup != 17.0 || lot.max_drawdown != 4.5 ||
         !lot.skip_entry_bar_high || lot.skip_entry_bar_low ||
         lot.entry_commission_account != 0.25 || lot.entry_incarnation != 42 ||
-        lot.sampled_max_runup != 15.0 || lot.sampled_max_drawdown != 3.5)
+        lot.sampled_max_runup_pct != 15.0 || lot.sampled_max_drawdown_pct != 3.5)
         return 1;
     if (row.entry_time != 1000 || row.exit_time != 2000 ||
         row.entry_price != 101.5 || row.exit_price != 106.5 || row.qty != 2.5 ||
@@ -36,7 +36,7 @@ int main() {
         row.exit_comment != "exit" || row.exit_id != "close" || row.exit_from_bracket ||
         row.max_runup != 17.0 || row.max_drawdown != 4.5 || row.commission != 0.5 ||
         row.entry_incarnation != 42 || !row.open_at_end || row.close_cause != CloseCause::RangeEnd ||
-        row.sampled_max_runup != 15.0 || row.sampled_max_drawdown != 3.5)
+        row.sampled_max_runup_pct != 15.0 || row.sampled_max_drawdown_pct != 3.5)
         return 1;
     return 0;
 }

@@ -157,14 +157,8 @@ public:
     }
     std::size_t retained_size() const { return scheduler_.retained_input().size(); }
     const Bar* retained_data() const { return scheduler_.retained_input().data(); }
-    bool has_next() const { return scheduler_.next_source_bar(0).has_value(); }
     bool has_retained_after() const {
         return scheduler_.retained_input_from(0, kStart).has_value();
-    }
-    std::optional<Bar> broker_bar_at(std::int64_t timestamp) const {
-        NativeDecisionContext context{};
-        context.sub_bar_open_ms = timestamp;
-        return scheduler_.broker_bar(*this, context);
     }
     std::uint64_t scheduler_hash() const {
         BrokerStateHashSink f;
@@ -216,12 +210,7 @@ void batch_lifetime(int overload, const char* script_tf, bool recording, bool ga
     }
     CHECK(pine.retained_data() == nullptr);
     CHECK(pine.retained_size() == 0);
-    CHECK(!pine.has_next());
     CHECK(!pine.has_retained_after());
-    const auto broker_bar = pine.broker_bar_at(kStart);
-    CHECK(broker_bar.has_value());
-    if (broker_bar && !pine.seen.empty())
-        CHECK(broker_bar->timestamp == pine.seen.back().timestamp);
     const auto hash = strategy_broker_state_hash(static_cast<BacktestEngine*>(&pine));
     if (recording) {
         ReportC report{};
@@ -236,7 +225,6 @@ void batch_lifetime(int overload, const char* script_tf, bool recording, bool ga
     std::vector<Bar>().swap(bars);
     CHECK(strategy_broker_state_hash(static_cast<BacktestEngine*>(&pine)) == hash);
     CHECK(pine.scheduler_hash() == scheduler_hash);
-    CHECK(!pine.has_next());
     CHECK(!pine.has_retained_after());
 
     // A fresh begin must replace the span/count and restart every digest.
@@ -256,7 +244,6 @@ void empty_and_refused_begins() {
     CHECK(pine.last_error().empty());
     CHECK(pine.retained_data() == nullptr);
     CHECK(pine.retained_size() == 0);
-    CHECK(!pine.has_next());
     CHECK(!pine.has_retained_after());
 
     const auto bars = chart(8);
@@ -294,7 +281,6 @@ void failed_batch_releases_input(bool throws) {
     std::vector<Bar>().swap(bars);
     CHECK(strategy_broker_state_hash(static_cast<BacktestEngine*>(&pine)) == hash);
     CHECK(pine.scheduler_hash() == scheduler_hash);
-    CHECK(!pine.has_next());
     CHECK(!pine.has_retained_after());
 }
 
@@ -308,7 +294,6 @@ void nested_batch_keeps_outer_input() {
     CHECK(pine.kept_outer_input);
     CHECK(pine.retained_data() == nullptr);
     CHECK(pine.retained_size() == 0);
-    CHECK(!pine.has_next());
     CHECK(!pine.has_retained_after());
 }
 

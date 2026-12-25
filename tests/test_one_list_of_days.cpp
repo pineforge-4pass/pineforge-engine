@@ -111,6 +111,52 @@ const std::vector<Market> markets{
          {at(18, 1130), -1, "", 0, at(20, 1700)},
          {at(20, 1700), 0, "", 1, at(18, 1130)},
      }},
+    // Thursday, the 17th, is off and trades all the same, in one bar with Friday. An hour before Monday's
+    // bar, which opens on Friday, that one is still the last. Asked there and from the bar behind it.
+    {"trading on a day off, in one daily bar with the next day", "1500-0500,0845-1345", "1D", 1440,
+     {{at(14, 1500), at(16, 1500)}, {at(18, 1500), at(18, 1500)}, {at(21, 1500), at(21, 1500)}}, {17}, {}, {},
+     {
+         {at(18, 1500), 0, "", 1, at(16, 1500)},
+         {at(18, 1500), 0, "60", 1, at(16, 1500)},
+         {at(21, 1500), 1, "60", 1, at(16, 1500)},
+     }},
+    // Wednesday, the 16th, is off and trades its usual hours. The list of all days joins it with
+    // Thursday as one long day, and between the two no bar opens.
+    {"a day off joined with the next day", "0930-1600", "15", 15,
+     {{at(16, 930), at(16, 1545)}, {at(17, 930), at(17, 1545)}, {at(18, 930), at(18, 945)}}, {16}, {},
+     {{at(16, 930), at(17, 1600)}, {at(18, 930), at(18, 1600)}, {at(21, 930), at(21, 1600)}},
+     {
+         {at(16, 1545), -1, "", 0, at(17, 930)},
+         {at(16, 1545), -2, "", 0, at(17, 945)},
+         {at(16, 1545), 0, "60", -1, at(17, 930)},
+         {at(16, 1545), 0, "60", -2, at(17, 1030)},
+         {at(17, 930), 0, "60", 1, at(16, 1530)},
+         {at(17, 1545), -1, "", 0, at(18, 930)},
+     }},
+    {"the same with a midday break", "0900-1130,1230-1500", "15", 15,
+     {{at(16, 900), at(16, 1115)}, {at(16, 1230), at(16, 1445)}, {at(17, 900), at(17, 1115)},
+      {at(17, 1230), at(17, 1445)}},
+     {16}, {}, {{at(16, 900), at(17, 1500)}, {at(18, 900), at(18, 1500)}},
+     {
+         {at(16, 1115), -1, "", 0, at(16, 1230)},
+         {at(16, 1445), -1, "", 0, at(17, 900)},
+         {at(17, 1230), 0, "", 1, at(17, 1115)},
+     }},
+    // Saturday, the 19th, trades with Friday's evening ahead of it, and Monday opens on its own evening. The
+    // hours name no days and leave the Saturday out by themselves.
+    {"a Saturday behind its night", "1700-0100,0900-1500", "60", 60,
+     {{at(17, 1700), at(18, 0)}, {at(18, 900), at(18, 1400)}, {at(18, 1700), at(19, 0)},
+      {at(19, 900), at(19, 1400)}, {at(19, 1700), at(20, 0)}, {at(21, 900), at(21, 1400)}},
+     {}, {{19, "1700-0100,0900-1500"}},
+     {{at(17, 1700), at(18, 1500)}, {at(18, 1700), at(19, 1500)}, {at(19, 1700), at(21, 1500)},
+      {at(21, 1700), at(22, 1500)}},
+     {
+         {at(19, 0), -1, "", 0, at(19, 900)},
+         {at(18, 2300), -2, "", 0, at(19, 900)},
+         {at(19, 1100), 0, "", 1, at(19, 1000)},
+         {at(19, 1100), 0, "120", 1, at(19, 900)},
+         {at(18, 2300), -2, "D", -2, at(21, 1700)},
+     }},
 };
 
 class Reader final : public source::PineStrategyHost {

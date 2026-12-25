@@ -15,11 +15,12 @@
 // The chart's bars don't fill the trading day evenly, so the last one is short, and
 // the run has a list of its trading days. A request ends a day with that short bar. On
 // the bar before it no next bar is known in a live run, nor at the end of the bars. That
-// doesn't mean that none comes. Only a known next bar of a later day shows that the
-// short one is missing. It is the same on a chart whose bars are made of finer ones: the
-// day goes on to the last of them. Bars that open on the full hours cut across the hours'
-// grid. Each of them ends at its own end all the same, and the last one with the day. The
-// dates and prices are made up.
+// doesn't mean that none comes. A known next bar of a later day doesn't end the day
+// there either: where the short one is missing, the day comes with that next bar
+// (test_missing_last_chart_bar.cpp). It is the same on a chart whose bars are made of
+// finer ones: the day goes on to the last of them. Bars that open on the full hours cut
+// across the hours' grid. Each of them ends at its own end all the same, and the last one
+// with the day. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -38,7 +39,6 @@ struct Form {
     bool finer() const { return step < width; }
     // The day's last input bar opens here.
     Stamp last() const { return first + (closes - first - 1) / step * step; }
-    bool last_is_short() const { return last() + step > closes; }
 };
 constexpr Form forms[]{{"60", "60", 60 * minute, 60 * minute},
                        {"60", "60", 60 * minute, 60 * minute, 600 * minute},  // on the full hours
@@ -121,7 +121,7 @@ std::vector<Bar> bars_of(const Form& form, int without) {
         for (auto time = form.first; time < closes; time += form.step)
             if (date != without || time != form.last()) add((monday + date) * day + time);
     }
-    // A short chart bar made of finer ones is calculated with the bar after it.
+    // One bar behind the last day. The chart bar that it opens stays open.
     if (form.finer()) add((monday + friday_2 + 3) * day + opens);
     return bars;
 }
@@ -132,12 +132,12 @@ Stamp opening(const std::string& request, Stamp time) {
     return request == "240" ? day_opens + (time - day_opens) / (240 * minute) * 240 * minute : day_opens;
 }
 
-bool ends(const std::string& request, const std::vector<Bar>& bars, std::size_t i, const Form& form) {
-    const auto date = bars[i].timestamp / day, time = bars[i].timestamp % day;
+// Whether a chart bar reaches the end of the requested bar.
+bool ends(const std::string& request, const Bar& bar, const Form& form) {
+    const auto date = bar.timestamp / day, time = bar.timestamp % day;
     constexpr auto second = opens + 240 * minute;  // the day's second bar of 240 minutes opens here
     if (request == "240" && time < second && time + form.step >= second) return true;
-    const bool over = time == form.last() || (i + 1 < bars.size() && bars[i + 1].timestamp / day != date);
-    return over && (request != "W" || (date - monday) % 7 == 4);
+    return time == form.last() && (request != "W" || (date - monday) % 7 == 4);
 }
 
 std::vector<Row> expected_rows(const std::vector<Bar>& bars, const Form& form) {
@@ -147,6 +147,16 @@ std::vector<Row> expected_rows(const std::vector<Bar>& bars, const Form& form) {
         std::optional<Bar> open;
         for (std::size_t i = 0; i < bars.size(); ++i) {
             const auto& bar = bars[i];
+            // expectation corrected: a day without its short last bar, and its last bar of 240
+            // minutes, ended with the bar before -> they end with the next day's first bar,
+            // because a missing bar ends no day, as recorded. docs/pages/timeframes.md: "Where the
+            // chart's bars stop before that, the value comes with the first bar of the next
+            // trading day." The week goes on to its Friday.
+            const bool new_day = i > 0 && bar.timestamp / day != bars[i - 1].timestamp / day;
+            if (open && new_day && std::string(requests[k]) != "W") {
+                held.take(*open);
+                open.reset();
+            }
             if (open) {
                 open->high = std::max(open->high, bar.high);
                 open->low = std::min(open->low, bar.low);
@@ -156,7 +166,7 @@ std::vector<Row> expected_rows(const std::vector<Bar>& bars, const Form& form) {
                 open = bar;
                 open->timestamp = opening(requests[k], bar.timestamp);
             }
-            if (ends(requests[k], bars, i, form)) {
+            if (ends(requests[k], bar, form)) {
                 held.take(*open);
                 open.reset();
             }
@@ -228,8 +238,8 @@ int main() {
             ok &= check(form, "live from the second day" + stop, bars, a_day);
             ok &= check(form, "live from a day's last bar" + stop, bars, 3 * a_day - 1);
         }
-        // A day is over without its last bar only where that one is short.
-        if (!form.last_is_short()) continue;
+        // Without a finer one the chart bar that reaches the close is still there.
+        if (form.finer()) continue;
         const auto hole = bars_of(form, 2);
         ok &= check(form, "all bars at once without the first Wednesday's last one", hole, hole.size());
     }

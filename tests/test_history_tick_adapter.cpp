@@ -36,7 +36,11 @@ const std::vector<Bar> quarter_chart{{100, 102, 96, 99, 10, 0},
 struct Client : PineStrategyHost {
     explicit Client(PineStrategyConfig config) {
         configure_pine_strategy(config);
+        set_syminfo_session("24x7");
+        set_syminfo_timezone("UTC");
         set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
     }
     int snapshots = 0, commits = 0;
     int ordinary = 10, saved = 0, persistent = 10;
@@ -57,7 +61,7 @@ struct Client : PineStrategyHost {
         fills.push_back(event);
         calculations_at_fill.push_back(reads.size());
     }
-    bool cap_active() const { return adapter_.cap.active(); }
+    bool cap_active() const { return adapter_.capture_replay_risk_config().max_intraday_filled_orders > 0; }
     const auto& hashes() const { return broker_state_hashes_; }
     auto report_marks() const { return equity_curve_.size(); }
     double visible_size() const { return signed_position_size(); }
@@ -102,6 +106,8 @@ void chart_transaction_and_terminal_market() {
         CHECK(client.snapshots == 3 && client.commits == 3);
         CHECK(client.hashes().size() == 3 && client.report_marks() == 3);
         CHECK(client.reads.size() == 12);
+        // The driver counts the three before each close at its own points, and nobody counts them twice.
+        CHECK(client.native_recalculation_count() == 9);
         if (client.reads.size() != 12) return;
         for (int i = 0; i < 12; ++i) {
             const auto& r = client.reads[i];
@@ -353,9 +359,16 @@ void projected_timing() {
         config.process_orders_on_close = config.calc_on_order_fills = true;
         const auto spec = adapter.project(config, {}, args);
         CHECK(spec.exact_waypoint_execution && spec.intrabar.is_none());
-        CHECK(spec.calculation == NativeCalculationTrigger::EveryModeledPoint);
+        // expectation corrected: EveryModeledPoint -> EachPointBeforeClose, because the first word
+        // asks for a calculation behind each fill as well ("EveryModeledPoint is
+        // EachFill | EachPoint", native_run_spec.hpp), and this run has none. Its closing
+        // calculation is the one of the last point ("at the price where the bar closes the
+        // closing calculation is the only one", the same header): twelve for three bars above.
+        CHECK(spec.calculation == NativeCalculationTrigger::EachPointBeforeClose);
         CHECK(spec.max_recalculations_per_point == 0);
-        CHECK(spec.close_execution == NativeCloseExecution::NextEligiblePoint);
+        // expectation corrected: NextEligiblePoint -> AfterCalculation, because "The Pine adapter
+        // projects process_orders_on_close onto AfterCalculation" (native_run_spec.hpp).
+        CHECK(spec.close_execution == NativeCloseExecution::AfterCalculation);
     }
     PineStrategyConfig omitted{};
     CHECK(!omitted.calc_on_every_history_tick);
@@ -384,8 +397,10 @@ void projected_timing() {
         config.process_orders_on_close = true;
         config.calc_on_order_fills = true;
         const auto actual = adapter.project(config, staged, args);
-        CHECK(actual.close_execution == NativeCloseExecution::NextEligiblePoint);
-        CHECK(actual.calculation == NativeCalculationTrigger::EveryModeledPoint);
+        // expectation corrected: NextEligiblePoint -> AfterCalculation, and
+        // EveryModeledPoint -> EachPointBeforeClose, as above.
+        CHECK(actual.close_execution == NativeCloseExecution::AfterCalculation);
+        CHECK(actual.calculation == NativeCalculationTrigger::EachPointBeforeClose);
         CHECK(actual.max_recalculations_per_point == 0);
         CHECK(actual.exact_waypoint_execution);
         CHECK(adapter.history_tick_coverage().size() == chart.size());
@@ -415,6 +430,25 @@ void fill_calculation_mark() {
     CHECK(client.reads[2].index == 1 && !client.reads[2].fill_recalculation);
     CHECK(client.reads[2].lot_profit == -1 && client.reads[2].gross == -1);
     CHECK(client.reads[3].index == 2 && !client.reads[3].fill_recalculation);
+}
+
+// strategy.default_entry_qty takes its share of the equity at the price of the calculation, here at the open, the high,
+// the low and the close of the first bar, as in version 1.16.0 (sizing_snapshot() in src/source/pine_adapter.cpp
+// there). Fifty units from 100 have won 100 at 102, lost 200 at 96 and lost 50 at 99.
+void default_size_at_each_price() {
+    auto config = history_config();
+    config.initial_capital = 10000;
+    config.default_qty_type = static_cast<int>(QtyType::PERCENT_OF_EQUITY);
+    config.default_qty_value = 100;
+    Client client(config);
+    std::vector<double> sizes;
+    client.place = [&](Client& h, int execution) {
+        if (execution == 1) h.strategy_entry("long", true, na<double>(), na<double>(), 50);
+        if (execution <= 4) sizes.push_back(h.default_entry_qty(100));
+    };
+    client.walk(chart);
+    CHECK(client.last_error().empty());
+    CHECK((sizes == std::vector<double>{100, 101, 98, 99.5}));
 }
 
 void magnifier_coverage_rows() {
@@ -1466,7 +1500,8 @@ int main(int argc, char** argv) {
     if (argc != 2) return 2;
     const std::string row = argv[1];
     if (row == "projection") projected_timing();
-    else if (row == "fill_mark") fill_calculation_mark();
+    // Both ask at which price a calculation on the way of a bar values what is held.
+    else if (row == "fill_mark") { fill_calculation_mark(); default_size_at_each_price(); }
     else if (row == "omitted_and_disabled") omitted_and_disabled();
     else if (row == "chart_transaction") chart_transaction_and_terminal_market();
     else if (row == "stop_next_crossing") stop_next_crossing();

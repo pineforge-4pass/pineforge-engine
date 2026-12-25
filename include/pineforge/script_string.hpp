@@ -178,20 +178,25 @@ private:
     detail::o1::Store& required_store() const;
     void retain() const;
     void release();
-    void prepare_append(size_type extra);
+    // Makes room for so many bytes behind this text and gives its payload,
+    // whose used part ends where the text does.
+    detail::o1::Id prepare_append(size_type extra);
 };
 
 inline void swap(ScriptString& a, ScriptString& b) noexcept { a.swap(b); }
-inline ScriptString operator+(ScriptString a, const ScriptString& b) { return a.append(b); }
-inline ScriptString operator+(ScriptString a, std::string_view b) { return a.append(b); }
-inline ScriptString operator+(ScriptString a, const char* b) { return a.append(std::string_view(b)); }
-inline ScriptString operator+(ScriptString a, const std::string& b) { return a.append(std::string_view(b)); }
+// Each returns its own text by its name, so that it moves and isn't counted
+// once more and once less.
+inline ScriptString operator+(ScriptString a, const ScriptString& b) { a.append(b); return a; }
+inline ScriptString operator+(ScriptString a, std::string_view b) { a.append(b); return a; }
+inline ScriptString operator+(ScriptString a, const char* b) { a += b; return a; }
+inline ScriptString operator+(ScriptString a, const std::string& b) { a += b; return a; }
 inline ScriptString operator+(ScriptString a, char b) { a += b; return a; }
 inline ScriptString operator+(std::string_view a, const ScriptString& b) {
     ScriptString result(b);
     result.clear();
     result.append(a);
-    return result.append(b);
+    result.append(b);
+    return result;
 }
 inline ScriptString operator+(const std::string& a, const ScriptString& b) {
     return std::string_view(a) + b;

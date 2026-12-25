@@ -130,15 +130,22 @@ void test_own_bars(const Hole& hole, const char* tf, int minutes) {
     if (!host.deliveries.empty()) check_bucket(host.deliveries.front().bar, own.front(), "own bar");
 }
 
+NativeRunSpecValidation judge_own_bar(const char* tf, const Bar& bar) {
+    auto own = series(tf, NativeSeriesSource::Input);
+    own.authoritative_bars = {bar};
+    return validate_native_timeframe_subscriptions({own}, "15", false);
+}
+
 // Only the sign is free, and a missing volume: a finer feed under
 // BatchStructuralBars and own bars of twenty minutes still refuse what is no bar.
+// Own bars of any other period need finite prices only.
 void test_malformed_bars() {
     const double none = std::numeric_limits<double>::quiet_NaN();
-    const struct { const char* name; Bar bar; } rows[] = {
-        {"close is no number", {1, 2, 0, none, 1, origin_ms()}},
-        {"high below the close", {1, 2, 0, 3, 1, origin_ms()}},
-        {"low above the open", {1, 3, 2, 2, 1, origin_ms()}},
-        {"volume below zero", {1, 2, 0, 1, -1, origin_ms()}},
+    const struct { const char* name; Bar bar; bool finite; } rows[] = {
+        {"close is no number", {1, 2, 0, none, 1, origin_ms()}, false},
+        {"high below the close", {1, 2, 0, 3, 1, origin_ms()}, true},
+        {"low above the open", {1, 3, 2, 2, 1, origin_ms()}, true},
+        {"volume below zero", {1, 2, 0, 1, -1, origin_ms()}, true},
     };
     for (const auto& row : rows) {
         scenario = row.name;
@@ -146,11 +153,14 @@ void test_malformed_bars() {
         spec.legacy_tolerance = NativeFeedTolerance::BatchStructuralBars;
         spec.auxiliary_feed = minute_feed({row.bar});
         CHECK(validate_native_run_spec(spec).error == NativeRunSpecError::InvalidAuxiliaryFeedBar);
-        auto own = series("20", NativeSeriesSource::Input);
-        own.authoritative_bars = {row.bar};
-        const auto judged = validate_native_timeframe_subscriptions({own}, "15", false);
-        CHECK(judged.error == NativeRunSpecError::NotFinitePositive);
-        CHECK(judged.field == NativeRunSpecField::SubscriptionBars);
+        const auto uneven = judge_own_bar("20", row.bar);
+        CHECK(uneven.error == NativeRunSpecError::NotFinitePositive);
+        CHECK(uneven.field == NativeRunSpecField::SubscriptionBars);
+        for (const char* tf : {"30", "D"}) {
+            const auto even = judge_own_bar(tf, row.bar);
+            CHECK(even.error == (row.finite ? NativeRunSpecError::None
+                                            : NativeRunSpecError::NotFinitePositive));
+        }
     }
 }
 

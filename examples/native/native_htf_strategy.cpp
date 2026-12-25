@@ -26,7 +26,7 @@
 //
 //   c++ -std=c++17 native_htf_strategy.cpp -lpineforge_kernel -o htf
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 
 #include <pineforge/native_host.hpp>
 

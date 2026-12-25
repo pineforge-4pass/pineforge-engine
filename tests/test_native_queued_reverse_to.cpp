@@ -8,6 +8,8 @@ using namespace r4_terms;
 
 static_assert(std::variant_size_v<no::ExecutionPlan> == 4);
 static_assert(std::variant_size_v<NativeCurrentExecutionResult> == 5);
+// The order machine knows units alone. A target reaches it as a close and an opening.
+static_assert(std::variant_size_v<order_machine::Machine::Action> == 3);
 
 namespace {
 
@@ -177,10 +179,12 @@ void explicit_reverse_rejection_records_only_nonidentity_terms() {
 }
 
 void a_s2_absorbed_close_opposite_flattens_entire_roster() {
-    // Both lots fit the integer book in tenths. The default 1e-8 grid
-    // would require 1e24 steps for the first lot alone.
+    // The first lot is 9e18 steps of 0.00000001. The second adds 100 steps,
+    // which a double this large cannot show.
+    constexpr double large = 9e10;
+    constexpr double tiny = 0.000001;
+    CHECK(bits(large + tiny) == bits(large));
     auto setup = spec("absorbed-whole-close");
-    setup.quantity_grid = 0.1;
     TermsHost whole;
     whole.resolver = [](const NativeExecutionTermsFacts& facts) {
         if (std::holds_alternative<no::HostSized>(facts.definition->request.intent)) {
@@ -193,19 +197,19 @@ void a_s2_absorbed_close_opposite_flattens_entire_roster() {
     bool whole_reached = false;
     whole.calculation = [&](Host& base) {
         auto& h = static_cast<TermsHost&>(base);
-        h.seed(1e16, 100.0, 211);
-        h.append_absorbed_lot(.1, 100.0, 212);
+        h.seed(large, 100.0, 211);
+        h.append_absorbed_lot(tiny, 100.0, 212);
         const auto target = put(h, host_open(no::Side::Short, "absorbed-whole-close"));
         const auto result = h.execute_current(command(target));
         REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(result));
         const auto& applied = std::get<no::ExecutionAppliedEvent>(result);
-        CHECK(bits(applied.closed_units) == bits(1e16));
-        CHECK(bits(applied.filled_working) == bits(1e16));
+        CHECK(bits(applied.closed_units) == bits(large));
+        CHECK(bits(applied.filled_working) == bits(large));
         CHECK(applied.terminal);
         CHECK(applied.terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);
         REQUIRE(h.rows().size() == 2);
-        CHECK(bits(h.rows()[0].qty) == bits(1e16));
-        CHECK(bits(h.rows()[1].qty) == bits(.1));
+        CHECK(bits(h.rows()[0].qty) == bits(large));
+        CHECK(bits(h.rows()[1].qty) == bits(tiny));
         CHECK(h.lots().empty());
         CHECK(h.physical_position().signed_units == 0.0);
         REQUIRE(!h.precommit_views.empty());
@@ -220,20 +224,20 @@ void a_s2_absorbed_close_opposite_flattens_entire_roster() {
     bool reduce_reached = false;
     reduced.calculation = [&](Host& base) {
         auto& h = static_cast<TermsHost&>(base);
-        h.seed(1e16, 100.0, 221);
-        h.append_absorbed_lot(.1, 100.0, 222);
-        const auto target = put(h, reduce(1e16, "absorbed-explicit-reduce"));
+        h.seed(large, 100.0, 221);
+        h.append_absorbed_lot(tiny, 100.0, 222);
+        const auto target = put(h, reduce(large, "absorbed-explicit-reduce"));
         const auto result = h.execute_current(command(target));
         REQUIRE(std::holds_alternative<no::ExecutionAppliedEvent>(result));
         const auto& applied = std::get<no::ExecutionAppliedEvent>(result);
-        CHECK(bits(applied.closed_units) == bits(1e16));
-        CHECK(bits(applied.filled_working) == bits(1e16));
+        CHECK(bits(applied.closed_units) == bits(large));
+        CHECK(bits(applied.filled_working) == bits(large));
         REQUIRE(h.rows().size() == 1);
-        CHECK(bits(h.rows()[h.rows().base()].qty) == bits(1e16));
+        CHECK(bits(h.rows()[h.rows().base()].qty) == bits(large));
         REQUIRE(h.lots().size() == 1);
         CHECK(h.lots().front().entry_incarnation == 222);
-        CHECK(bits(h.lots().front().qty) == bits(.1));
-        CHECK(bits(h.physical_position().signed_units) == bits(.1));
+        CHECK(bits(h.lots().front().qty) == bits(tiny));
+        CHECK(bits(h.physical_position().signed_units) == bits(tiny));
         reduce_reached = true;
     };
     setup.identity.session_key = "absorbed-explicit-reduce";
@@ -329,7 +333,10 @@ void a_r1_exact_queued_reverse_both_signs() {
         CHECK(applied.handle() == reverse_target);
         CHECK(bits(applied.opened_units) == bits(sign * target));
         near(applied.closed_units, 1.3);
-        CHECK(applied.filled_working == applied.closed_units + std::abs(applied.opened_units));
+        // expectation corrected: 1.3 + 0.1, which is 1.4000000000000001 -> 1.4, because a size
+        // "reads as the `double` next to its decimal" (docs/pages/native-engine.md, "How the
+        // account reckons").
+        CHECK(applied.filled_working == 1.4);
         CHECK(host.physical_position().signed_units == sign * target);
         CHECK(host.validator_calls == 1);
         REQUIRE(!host.precommit_views.empty());
@@ -387,6 +394,45 @@ void a_r3_preview_rows_match_current_reverse() {
     CHECK(reached);
 }
 
+// The third bar opens behind the stop of the long position. The stop was sent before the turn,
+// so it trades first.
+void a_turn_at_an_opening_behind_the_old_stop() {
+    for (const bool taken_back : {false, true}) {
+        TermsHost host;
+        no::RequestHandle old_stop;
+        host.beginning = [](Host& h) { put(h, tx(1, "opening")); };
+        host.calculation = [&](Host& h) {
+            if (h.calculations == 1) {
+                auto stop = reduce(1, "old-stop");
+                stop.trigger = no::Stop{95};
+                old_stop = put(h, stop);
+            }
+            if (h.calculations != 2) return;
+            if (taken_back) CHECK(h.cancel(old_stop).status == no::CancelStatus::Cancelled);
+            CHECK(h.physical_position().signed_units == 1.0);
+            put(h, reverse(-1, "turn"));
+        };
+        auto setup = spec(taken_back ? "old-stop-taken-back" : "old-stop-left");
+        setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+        run(host, setup, {100, 100, 90});
+        completed(host);
+        const auto applied = events<no::ExecutionAppliedEvent>(host);
+        const auto refused = events<no::MatchRejectedEvent>(host);
+        REQUIRE(applied.size() == 2);
+        if (taken_back) {
+            CHECK(applied[1].request().label == "turn");
+            CHECK(applied[1].closed_units == 1.0 && applied[1].opened_units == -1.0);
+            CHECK(refused.empty());
+        } else {
+            CHECK(applied[1].request().label == "old-stop");
+            CHECK(host.physical_position().signed_units == 0.0);
+            REQUIRE(refused.size() == 1);
+            CHECK(refused[0].request().label == "turn");
+            CHECK(refused[0].reason == no::MatchRejectReason::NoOppositeExposure);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -400,6 +446,7 @@ int main() {
     test("A-R1 exact queued reverse both signs", a_r1_exact_queued_reverse_both_signs);
     test("A-R2/A-R4 priced and flat reverse", a_r2_priced_stop_reverse_and_r4_no_opposite);
     test("A-R3 current reversal preview", a_r3_preview_rows_match_current_reverse);
+    test("ReverseTo at an opening behind the old stop", a_turn_at_an_opening_behind_the_old_stop);
     std::printf("R4-B reverse: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

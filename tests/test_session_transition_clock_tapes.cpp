@@ -262,6 +262,11 @@ public:
 // expectation corrected: the plain wall clock -> the clock of these tapes, because one
 // text of hours means the same hours, whoever gives it. The bar of 2026-03-29 00:00 UTC
 // shows it: it opens at 02:00 on the new offset, and at 01:00, before the hours, on the old.
+// expectation corrected: na -> the bar's own end, for pine_time_offset on a bar outside the
+// hours, because time_close is the end of the chart's bar there, too (docs/pages/mtf.md).
+// Recorded on TradingView for bars of 15 minutes before the open and behind the close of a chart
+// with early and late hours (tests/test_time_close_outside_the_hours.cpp). These hours open on a
+// quarter hour, so they cut none short. The argument has no bar there.
 bool chart_close_follows_the_clock() {
     const int64_t from = 1774699200000;  // 2026-03-28 12:00 UTC
     const int64_t to = 1774872000000;    // 2026-03-30 12:00 UTC
@@ -287,8 +292,9 @@ bool chart_close_follows_the_clock() {
         const auto same = [](int64_t a, int64_t b) {
             return (pineforge::is_na(a) && pineforge::is_na(b)) || a == b;
         };
+        const int64_t shown = pineforge::is_na(clock) ? bar.timestamp + 15 * 60000 : clock;
         if (!same(host.chart_close(bar.timestamp), clock)
-            || !same(host.offset_close(bar.timestamp), clock)) {
+            || !same(host.offset_close(bar.timestamp), shown)) {
             std::printf("chart close at %lld: host %lld / offset %lld, argument %lld\n",
                         static_cast<long long>(bar.timestamp),
                         static_cast<long long>(host.chart_close(bar.timestamp)),

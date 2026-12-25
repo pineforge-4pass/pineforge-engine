@@ -26,7 +26,7 @@ struct Observer {
     FILE* output = nullptr;
     // Replay runs on the opening thread. Delivery polls on another thread.
     const std::thread::id owner = std::this_thread::get_id();
-    unsigned long long prepared = 0, asked = 0;
+    unsigned long long prepared = 0, asked = 0, batch_steps = 0;
     Observer() {
         if (const auto* path = std::getenv("PINEFORGE_LEDGER_WORK_LOG"))
             output = std::fopen(path, "a");
@@ -37,8 +37,8 @@ struct Observer {
     }
     ~Observer() {
         if (!output) return;
-        std::fprintf(output, "{\"type\":\"questions\",\"prepared\":%llu,\"asked\":%llu}\n",
-                     prepared, asked);
+        std::fprintf(output, "{\"type\":\"questions\",\"prepared\":%llu,\"asked\":%llu,\"batch_steps\":%llu}\n",
+                     prepared, asked, batch_steps);
         std::fclose(output);
     }
 };
@@ -160,14 +160,22 @@ extern "C" int __wrap_sqlite3_prepare_v2(sqlite3* db, const char* sql, int size,
 
 extern "C" int __wrap_sqlite3_exec(sqlite3* db, const char* sql, sqlite3_callback callback,
                                    void* context, char** error) {
-    // Count each direct batch once. During replay these are single transaction
-    // commands. The schema batches are fixed work at open.
+    // Count each direct batch once, and the steps that SQLite takes for all of
+    // them. During replay these are single transaction commands. The schema
+    // batches are fixed work at open.
     auto& value = observer();
-    if (value.output && std::this_thread::get_id() == value.owner) {
-        ++value.prepared;
-        ++value.asked;
-    }
-    return __real_sqlite3_exec(db, sql, callback, context, error);
+    if (!value.output || std::this_thread::get_id() != value.owner)
+        return __real_sqlite3_exec(db, sql, callback, context, error);
+    ++value.prepared;
+    ++value.asked;
+    const auto count_step = [](void* steps) {
+        ++*static_cast<unsigned long long*>(steps);
+        return 0; // go on
+    };
+    sqlite3_progress_handler(db, 1, count_step, &value.batch_steps);
+    const auto result = __real_sqlite3_exec(db, sql, callback, context, error);
+    sqlite3_progress_handler(db, 0, nullptr, nullptr);
+    return result;
 }
 
 extern "C" int __wrap_sqlite3_step(sqlite3_stmt* statement) {

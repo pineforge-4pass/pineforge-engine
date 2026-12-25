@@ -105,7 +105,8 @@ bool check(bool listed, Stamp daily_end) {
         }
         const bool own = site != 2 && listed;
         const bool merged = own && daily_end == end;
-        const bool split = own && daily_end == monday;
+        // Ends behind the listed date, in the evening of the next one, which then belongs to the daily bar.
+        const bool split = own && daily_end == monday - hour;
         const Stamp dates_wanted[] = {merged ? monday + day : monday - day,
                                       own && !split ? monday + day : monday - day, monday + day,
                                       own ? monday + 2 * day : monday + day};
@@ -154,5 +155,9 @@ bool check(bool listed, Stamp daily_end) {
 } // namespace
 
 int main() {
-    return check(true, 0) && check(false, 0) && check(true, next - hour) && check(true, monday) ? 0 : 1;
+    // expectation corrected: a daily bar until Monday, 00:00 took the evening behind its date -> it ends with its date,
+    // as the list says, because a bar of exactly 24 hours is what a file of days without closes gives
+    // (test_days_without_closes_end_with_their_hours). An hour less is a close of the file's own.
+    return check(true, 0) && check(false, 0) && check(true, next - hour) && check(true, monday - hour)
+        && check(true, monday) ? 0 : 1;
 }

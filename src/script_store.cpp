@@ -3,7 +3,8 @@
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/map_capacity.hpp>
-#include <pineforge/ta.hpp>
+
+#include "runtime_ambient.hpp"
 
 #include <cerrno>
 #include <limits>
@@ -14,10 +15,6 @@
 
 namespace pineforge::detail {
 namespace {
-
-thread_local const ListLimits* limits_of_run = nullptr;  // while a call of a run is on
-thread_local ListLimits limits_between_calls{};
-thread_local MapBarContext map_bar_context{};
 
 // Script pages are working state for one run. Leave disk I/O buffered so
 // repeated map operations can reuse pages in the OS cache.
@@ -87,24 +84,25 @@ std::unique_ptr<ScratchBacking> make_script_scratch_backing() {
 }
 
 const ListLimits& list_limits() noexcept {
-    return limits_of_run ? *limits_of_run : limits_between_calls;
+    const auto& ambient = internal::runtime_ambient();
+    return ambient.run_limits ? *ambient.run_limits : ambient.caller_limits;
 }
 
 const ListLimits* exchange_list_limits(const ListLimits* run) noexcept {
-    // A host that is called has been made.
-    if (!limits_of_run) limits_between_calls = limits_between_calls.choices();
-    return std::exchange(limits_of_run, run);
+    return internal::runtime_ambient().exchange_limits(run);
 }
 
 ListLimits newborn_list_limits() noexcept {
-    limits_between_calls = limits_between_calls.choices();
+    auto& between_calls = internal::runtime_ambient().caller_limits;
+    between_calls = between_calls.choices();
     return list_limits().choices();
 }
 
 void show_list_defaults(const ListLimits& host) noexcept {
-    limits_between_calls.array.usual = host.array.usual;
-    limits_between_calls.matrix.usual = host.matrix.usual;
-    limits_between_calls.map.usual = host.map.usual;
+    auto& between_calls = internal::runtime_ambient().caller_limits;
+    between_calls.array.usual = host.array.usual;
+    between_calls.matrix.usual = host.matrix.usual;
+    between_calls.map.usual = host.map.usual;
 }
 
 int set_list_limit_checked(ListLimit ListLimits::*kind, const char* refusal,
@@ -112,33 +110,35 @@ int set_list_limit_checked(ListLimit ListLimits::*kind, const char* refusal,
                            char* error, std::size_t capacity) noexcept {
     return checked_settings::boundary(error, capacity, [&] {
         checked_settings::require(!maximum || *maximum >= 0, refusal);
-        limits_between_calls = limits_between_calls.choices();
-        (limits_between_calls.*kind).chosen = maximum ? *maximum : -1;
+        auto& between_calls = internal::runtime_ambient().caller_limits;
+        between_calls = between_calls.choices();
+        (between_calls.*kind).chosen = maximum ? *maximum : -1;
     });
 }
 
 [[noreturn]] void map_capacity_error(std::uint64_t maximum, std::uint64_t current) {
-    std::int64_t bar = map_bar_context.native_bar ? *map_bar_context.native_bar : -1;
-    if (map_bar_context.use_ambient_context) {
-        const auto& context = ta::bar_context();
-        if (context.installed) bar = context.bar_index;
-    }
+    const auto& ambient = internal::runtime_ambient();
+    const auto& context = ambient.map_bar;
+    std::int64_t bar = context.native_bar ? *context.native_bar : -1;
+    if (context.use_ambient_context && ambient.bar_context.installed)
+        bar = ambient.bar_context.bar_index;
     throw MapCapacityError(maximum, current, bar);
 }
 
 MapBarContext push_map_bar_context(const int* native_bar) noexcept {
-    const auto previous = map_bar_context;
+    auto& context = internal::runtime_ambient().map_bar;
+    const auto previous = context;
     if (native_bar) {
-        map_bar_context.native_bar = native_bar;
-        map_bar_context.use_ambient_context = false;
+        context.native_bar = native_bar;
+        context.use_ambient_context = false;
     } else {
-        map_bar_context.use_ambient_context = true;
+        context.use_ambient_context = true;
     }
     return previous;
 }
 
 void restore_map_bar_context(MapBarContext previous) noexcept {
-    map_bar_context = previous;
+    internal::runtime_ambient().map_bar = previous;
 }
 
 } // namespace pineforge::detail

@@ -1,18 +1,11 @@
 // Each price uses its own rate for both the move and the entry value.
 // Keep the largest percentages, with the opening fee as originally paid.
-#include "../src/source/order_link_run.hpp"
 #include "fx_chart_bar_factor_fixture.hpp"
+
+#include <pineforge/source/pine_strategy_host.hpp>
 
 #include <array>
 #include <stdexcept>
-
-namespace pineforge::source {
-struct OrderLinkTest {
-    static void resume(const OrderLink& from, OrderLink& to) {
-        to.restore(from.snapshot());
-    }
-};
-} // namespace pineforge::source
 
 namespace {
 using namespace pineforge;
@@ -102,17 +95,14 @@ void split_with_fee() {
     // The exit fees are 1% of 105*2 times the respective rates, 3 and 2.
     const double first = (5*2*3 - 4 - 6.30) / 604 * 100;
     h.sold(0, first, up, down);
-    Host next(true, 1, rates);
-    source::OrderLinkTest::resume(h.link_, next.link_);
-    next.counts(1, 1);
     // The rest shows what the sold unit got, for the price and the rate are the same.
     // expectation corrected: 26/604 -> 19.7/604, because the closing fee is taken off too.
-    next.live(first, up, down);
-    next.step(flat_at(5, 105));
-    next.counts(0, 2);
-    next.sold(0, first, up, down);
-    next.sold(1, (5*2*2 - 4 - 4.20) / 404 * 100, up, down);
-    next.link_.end();
+    h.live(first, up, down);
+    h.step(flat_at(5, 105));
+    h.counts(0, 2);
+    h.sold(0, first, up, down);
+    h.sold(1, (5*2*2 - 4 - 4.20) / 404 * 100, up, down);
+    h.link_.end();
 }
 
 void exit_at_a_new_rate(double last, double cash_rise, double rise) {

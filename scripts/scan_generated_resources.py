@@ -30,9 +30,8 @@ GROWTH = {
     "keys", "values", "submatrix", "transpose", "kron", "mult", "eigenvectors",
 }
 ORDERS = {
-    "strategy_entry", "strategy_order", "strategy_exit", "strategy_close",
-    "strategy_close_all", "strategy_exit_with_leg_comments", "strategy_cancel",
-    "strategy_cancel_all",
+    "strategy_entry", "strategy_order", "strategy_exit", "strategy_close", "strategy_close_all",
+    "strategy_exit_with_leg_comments", "strategy_cancel", "strategy_cancel_all",
 }
 ARRAY = re.compile(r"(?:vector|_PFSliceArray\w*|_PFArrayHistoryValue)")
 WORD = re.compile(r"[A-Za-z_]\w*")

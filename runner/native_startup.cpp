@@ -205,7 +205,7 @@ NativeConfigValues parse_native_config(const std::string& text) {
                             "slippage_ticks", "fee_kind", "fee_value", "quantity_grid",
                             "close_execution", "max_abs_units", "max_open_lots",
                             "allowed_open_directions", "initial_margin_fraction",
-                            "limit_fill_penetration_ticks"});
+                            "limit_fill_penetration_ticks", "closing_prints"});
     NativeConfigValues n;
     n.present = true;
     n.session_key = require_text(run, "session_key");
@@ -290,6 +290,13 @@ NativeConfigValues parse_native_config(const std::string& text) {
         n.max_open_lots = execution.at("max_open_lots").integer<std::uint64_t>();
         n.optional_mask |= 8u;
     });
+    // A file without the word is one of a feed that sends no closing prints.
+    if (const auto* prints = execution.find("closing_prints")) {
+        if (prints->kind != Json::Kind::Bool)
+            throw std::runtime_error("native spec closing_prints must be true or false");
+        if (prints->value == "true")
+            n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
+    }
     return n;
 }
 
@@ -333,6 +340,7 @@ pineforge::NativeRunSpec native_run_spec(const NativeConfigValues& native) {
     spec.country = native.country;
     spec.session_corrections = native.session_corrections;
     spec.session_holidays = native.session_holidays;
+    pineforge::take_days_off(spec.session_corrections, spec.session_holidays);
     spec.volumetype = native.volumetype;
     spec.timezone = native.timezone;
     spec.session = native.session;
@@ -355,6 +363,7 @@ pineforge::NativeRunSpec native_run_spec(const NativeConfigValues& native) {
         spec.initial_margin_fraction = native.initial_margin_fraction;
     if (native.optional_mask & 8u)
         spec.max_open_lots = native.max_open_lots;
+    spec.closing_prints = (native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
     // Without a native configuration these are the clocks of a script's chart.
     spec.restart_periods_each_year = !native.present;
     return spec;
@@ -577,14 +586,18 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     // engine takes the array the same way.
     static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar) &&
                   offsetof(pf_bar_t, timestamp) == offsetof(pineforge::Bar, timestamp));
+    const auto* const rows = reinterpret_cast<const pineforge::Bar*>(bars.data());
+    const auto count = static_cast<int>(bars.size());
     // The times are judged here. Which prices and volumes a run takes, the
     // engine says when it begins. Without a native configuration a strategy takes
     // its feed's labels: a week or a month opens with its first day that trades.
+    // In a script's hours every comma starts a new grid.
     auto times = native_run_spec(spec);
     times.legacy_tolerance = pineforge::NativeFeedTolerance::BatchStructuralBars;
-    const auto result = pineforge::preflight_native_inputs(
-        times, reinterpret_cast<const pineforge::Bar*>(bars.data()), static_cast<int>(bars.size()),
-        spec.present ? pineforge::NativeInputPolicy::StreamWarmup : pineforge::NativeInputPolicy::FeedWarmup);
+    const auto result = spec.present
+        ? pineforge::preflight_native_inputs(times, rows, count, pineforge::NativeInputPolicy::StreamWarmup)
+        : pineforge::preflight_native_inputs(times, rows, count, pineforge::NativeInputPolicy::FeedWarmup,
+                                             pineforge::native_calendar::as_written);
     if (result.ok())
         return;
     constexpr auto alignment =
@@ -596,18 +609,28 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     case pineforge::NativeInputPreflightError::Unaligned:
     case pineforge::NativeInputPreflightError::InSessionGap: {
         const auto timestamp = bars[static_cast<std::size_t>(result.index)].timestamp;
+        const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
+        pineforge::native_calendar::SessionDayMemo memo;
+        if (calendar) memo.own_hours(*calendar, spec.session_corrections);
+        const auto trades = [&](std::int64_t ms) {
+            return calendar && pineforge::native_calendar::in_session(*calendar, ms, memo);
+        };
+        const bool prints = (spec.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
         // No interval of the calendar holds an unaligned bar. A gap can point
         // to an interval with no trading, even if earlier bars are missing.
-        if (result.error == pineforge::NativeInputPreflightError::InSessionGap) {
-            const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
-            if (!calendar || pineforge::native_calendar::in_session(*calendar, timestamp))
-                throw std::runtime_error(pineforge::warmup_gap_text(
-                    "native warmup has an in-session gap", times,
-                    bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
-        }
-        throw std::runtime_error(std::string(alignment) + ". The market is closed at timestamp " +
-                                 std::to_string(timestamp) +
-                                 ". A ledger begun with such a bar cannot go on: begin a new one");
+        if (result.error == pineforge::NativeInputPreflightError::InSessionGap
+            && (!calendar || trades(timestamp) || (prints && trades(timestamp - 1))
+                || pineforge::native_calendar::trades_beside_own_hours(*calendar, timestamp, memo)))
+            throw std::runtime_error(pineforge::warmup_gap_text(
+                "native warmup has an in-session gap", "native warmup has a bar outside the trading hours", times,
+                bars[static_cast<std::size_t>(result.index) - 1].timestamp, timestamp));
+        std::string words = std::string(alignment) + ". The market is closed at timestamp " +
+                            std::to_string(timestamp) +
+                            ". A ledger begun with such a bar cannot go on: begin a new one";
+        if (!prints && trades(timestamp - 1))  // the close itself
+            words += std::string(". If the feed sends closing prints, set ") +
+                     (spec.present ? "closing_prints in the native config" : "--syminfo closing_prints=1");
+        throw std::runtime_error(words);
     }
     case pineforge::NativeInputPreflightError::OverlappingSlot:
         throw std::runtime_error("native warmup input intervals overlap");
@@ -728,6 +751,8 @@ static std::string native_identity_document(const NativeConfigValues& native, co
          native.optional_mask & 4u ? json_real(native.initial_margin_fraction) : identity_null()},
         {"max_open_lots", native.optional_mask & 8u ? json_u64(native.max_open_lots) : identity_null()},
     });
+    if (native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS)
+        execution.members["closing_prints"] = Json::boolean(true);
     Json j = Json::object({
         {"schema", Json::string("pineforge-native-run/v1")},
         {"consumer", Json::string(pineforge::kNativeConsumerSemanticVersion)},

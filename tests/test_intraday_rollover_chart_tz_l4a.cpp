@@ -4,10 +4,8 @@
 // test_intraday_rollover_chart_tz.cpp — pin down the chart-timezone
 // rollover semantics of ``BacktestEngine::_decompose_bar_time_chart_tz()``.
 //
-// The loss-day rules and the continuous/unconfigured-session order counter
-// consume this helper. They retain the validated chart-midnight boundary.
-// A timed-session order counter instead uses the unmerged symbol session
-// clock, covered separately by test_intraday_order_session_day.cpp.
+// The daily limits don't use this helper. They count on the symbol's
+// session clock.
 //
 // Surfaced by the validation probe
 // ``corpus/validation/97-tp-sl-gap-reversal-oca`` (UTC+8 chart): 234
@@ -78,9 +76,6 @@ public:
     using BacktestEngine::_bar_month;
     using BacktestEngine::_decompose_bar_time;
     BarTime chart_time() const { return fixture_chart_time(current_bar_.timestamp); }
-    std::int64_t chart_day_key() const {
-        return fixture_chart_day_key(current_bar_.timestamp);
-    }
 };
 
 // Unix ms timestamps used as fixtures. All keyed off 2025-03-31 to
@@ -140,9 +135,8 @@ void test_chart_tz_shifts_hour_and_day_for_taipei() {
 }
 
 void test_chart_tz_rollover_at_16_utc_for_taipei() {
-    // The core regression. Pre-fix the engine's intraday day-key
-    // (``dayofmonth*100 + month``) flipped at 00:00 UTC; post-fix it
-    // must flip at chart 00:00 — i.e. 16:00 UTC for a UTC+8 chart.
+    // The chart's date turns at chart 00:00, i.e. 16:00 UTC for a
+    // UTC+8 chart, not at 00:00 UTC.
     //
     // 15:30 UTC (= 23:30 Taipei, day 31): still on chart day 31.
     // 16:00 UTC (= 00:00 Taipei, day 1):   rolled to chart day 1 (April).
@@ -152,20 +146,15 @@ void test_chart_tz_rollover_at_16_utc_for_taipei() {
 
     eng.set_bar_timestamp(kUtc_1530);
     auto pre = eng.chart_time();
-    const std::int64_t pre_key = eng.chart_day_key();
     CHECK(pre.dayofmonth == 31);
     CHECK(pre.month == 3);
     CHECK(pre.hour == 23);
-    CHECK(pre_key == 3103);  // dayofmonth=31, month=3
 
     eng.set_bar_timestamp(kUtc_1600);
     auto post = eng.chart_time();
-    const std::int64_t post_key = eng.chart_day_key();
     CHECK(post.dayofmonth == 1);
     CHECK(post.month == 4);
     CHECK(post.hour == 0);
-    CHECK(post_key == 104);  // dayofmonth=1, month=4
-    CHECK(pre_key != post_key);  // gate would reset intraday counters here
 }
 
 void test_utc_helper_does_NOT_roll_at_16_utc() {
@@ -206,7 +195,6 @@ void test_chart_tz_late_evening_utc_is_next_chart_day() {
     CHECK(ctz.dayofmonth == 31);
     CHECK(ctz.month == 3);
     CHECK(ctz.hour == 1);
-    CHECK(eng.chart_day_key() == 3103);
 }
 
 void test_bare_var_form_unaffected_by_chart_tz() {

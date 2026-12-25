@@ -1,18 +1,18 @@
-"""A limit of the smallest size costs a run with other symbols little time.
+"""The smallest limit that has room for all that is counted costs a run with other symbols little time.
 
 The closed profile of docker/run_json.py, started as in test_run_json_process_memory.py and
 with the same library. Each symbol has its own one-minute bars in a binary file.
 """
 import pytest
 
-from test_run_json_process_memory import files, number_in, plan_of, same_report, start  # noqa: F401
+from test_run_json_process_memory import FREE, files, number_in, plan_of, same_report, start  # noqa: F401
 
 
 @pytest.mark.parametrize("symbols", [1, 2, 5])
 def test_the_smallest_limit_costs_little_time(files, symbols):  # noqa: F811
     options = files.run([100_000] * symbols, kind="binary", trades=100)
     plan = plan_of(files, options, area=0)
-    limit, area = plan["minimum_bytes"], plan["scratch_area_bytes"]
+    limit, area = plan["total_bytes"] - FREE, plan["scratch_area_bytes"]
     free, limited = (start(files, options, limit=size, area=area) for size in (None, limit))
     assert (free.status, limited.status) == (0, 0), (free.text[-2000:], limited.text[-2000:])
     held = [number_in(run.text, "scratch_arena_high_water_bytes") for run in (free, limited)]

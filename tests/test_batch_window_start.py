@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """A window may start inside a chart bar. Both runners plan it with the built planner.
 
-docs/pages/public-contract.md: "A period cut by T is omitted", and "its rows do not contribute
-to the reported fed counts". include/pineforge/selected_window_plan.hpp: "Feed the suffix at
-that offset; fed counts exclude rows skipped inside the suffix."
+docs/pages/public-contract.md: "A range that starts inside a bar begins with the next whole bar,
+and the warm-up bars are the ones right before it, the cut bar last; without a warm-up the cut
+bar is not run", and "The rows from there to the end are fed".
 """
 import hashlib
 import json
@@ -20,15 +20,18 @@ import test_native_run_bytes as proof
 # Minutes since 00:00. There is one row a minute, a chart bar has 60, the window ends at 06:00.
 END = 360
 CASES = {
-    # Warm-up 01:00 and 02:00, window 04:00 and 05:00: 4 * 60 = 240 rows count. The engine gets
-    # 360 - 60 = 300, those of the 03:00 bar included. The curve has 03:01, 04:00 and 05:00.
-    "cut": dict(rows=360, start=181, warmup=2, trimmed=60, fed=240, last=359, curve=[181, 240, 300]),
+    # Warm-up 02:00 and 03:00, window 04:00 and 05:00: 4 * 60 = 240 rows, all of 360 - 120. The
+    # curve has 03:01, 04:00 and 05:00.
+    # expectation corrected: trimmed 60 -> 120, because the cut 03:00 bar is the last warm-up bar.
+    "cut": dict(rows=360, start=181, warmup=2, trimmed=120, fed=240, last=359, curve=[181, 240, 300]),
     # Without warm-up the first row kept is 04:00: 360 - 240 = 120.
     "no_warmup": dict(rows=360, start=181, warmup=0, trimmed=240, fed=120, last=359,
                       curve=[181, 240, 300]),
-    # The rows end at 03:29. No window bar, so 2 * 60 = 120 of 210 - 60 = 150 rows count, and
-    # the last of them is 02:59.
-    "empty": dict(rows=210, start=181, warmup=2, trimmed=60, fed=120, last=179, curve=[181]),
+    # The rows end at 03:29. No window bar: the warm-up is 02:00 and the 30 rows of 03:00, which
+    # is 60 + 30 = 90, all of 210 - 120, and the last of them is 03:29.
+    # expectation corrected: trimmed 60 -> 120, fed 120 -> 90 and last 02:59 -> 03:29, because the
+    # cut 03:00 bar is the last warm-up bar.
+    "empty": dict(rows=210, start=181, warmup=2, trimmed=120, fed=90, last=209, curve=[181]),
     # A start on an open cuts nothing: (2 + 3) * 60 = 300 rows count, all of 360 - 60.
     "aligned": dict(rows=360, start=180, warmup=2, trimmed=60, fed=300, last=359,
                     curve=[180, 180, 240, 300]),

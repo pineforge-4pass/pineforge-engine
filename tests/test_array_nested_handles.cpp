@@ -115,7 +115,8 @@ void deleted_handles(detail::o1::Store& store) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (!plain_row::read(argc, argv)) return 2;
     try {
         array_test::StoreFixture fixture;
         const auto live = fixture.store->stats().bytes_live;

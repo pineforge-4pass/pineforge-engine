@@ -227,7 +227,7 @@ PercentileWindow::PercentileWindow(int length)
 
 PercentileWindow::PercentileWindow(std::size_t length, ObservedLength) : length_(length) {
     const auto cache = detail::ta_share(2, 1);
-    // Keep the vector's length error for an unrepresentable public result.
+    // Keep the vector's length error for a length that it can't hold.
     if (!length_ || length_ > ranked_.max_size() ||
         (length_ - 1) / detail::WindowValues<double>::kChunk < cache.page_limit())
         ranked_.reserve(length_);
@@ -235,7 +235,6 @@ PercentileWindow::PercentileWindow(std::size_t length, ObservedLength) : length_
         paged_.emplace(0, cache);
 }
 
-// A checkpoint owns the ranks, not a caller's optional vector export.
 // Reserve the full resident length so a later insert cannot double past it.
 PercentileWindow::PercentileWindow(const PercentileWindow& other)
     : length_(other.length_), history_(other.history_), paged_(other.paged_),
@@ -319,65 +318,31 @@ void PercentileWindow::update(double src, bool replace) {
 
 PercentileWindow::RankedView PercentileWindow::push_paged(double src) {
     update(src, false);
-    if (paged_ && !ranked_.empty()) std::vector<double>().swap(ranked_);
     return RankedView(*this);
 }
 
 PercentileWindow::RankedView PercentileWindow::repush_paged(double src) {
     update(src, true);
-    if (paged_ && !ranked_.empty()) std::vector<double>().swap(ranked_);
     return RankedView(*this);
 }
 
-const std::vector<double>* PercentileWindow::export_ranked() {
-    if (!length_ || history_.size() < length_) return nullptr;
-    if (paged_) {
-        ranked_.resize(length_);
-        for (std::size_t i = 0; i < length_; ++i) ranked_[i] = (*paged_)[i];
-    }
-    return &ranked_;
-}
-
-const std::vector<double>* PercentileWindow::push(double src) {
-    update(src, false);
-    return export_ranked();
-}
-
-const std::vector<double>* PercentileWindow::repush(double src) {
-    update(src, true);
-    return export_ranked();
-}
-
-namespace {
-
 // Element ceil(pct/100 * n) - 1 of the ranked window, clamped to its ends.
-template<class Ranks>
-double select_nearest(const Ranks& ranked, double percentage) {
-    const auto n = ranked.size();
-    if (!n) return na<double>();
-    const double rank = std::ceil(percentage / 100.0 * n);
-    if (std::isnan(rank)) return ranked[0];
-    if (rank >= static_cast<double>(n)) return ranked[n - 1];
-    return ranked[static_cast<std::size_t>(std::max(rank, 1.0)) - 1];
-}
-
-}  // namespace
-
-double nearest_rank_of(const std::vector<double>* ranked, double percentage) {
-    return ranked ? select_nearest(*ranked, percentage) : na<double>();
-}
-
 double PercentileWindow::RankedView::nearest_rank(double percentage) const {
-    return select_nearest(*this, percentage);
+    if (!size_) return na<double>();
+    const auto n = size_;
+    const double rank = std::ceil(percentage / 100.0 * n);
+    if (std::isnan(rank)) return (*this)[0];
+    if (rank >= static_cast<double>(n)) return (*this)[n - 1];
+    return (*this)[static_cast<std::size_t>(std::max(rank, 1.0)) - 1];
 }
 
-// The ranked window read at k = pct/100 * n - 0.5, clamped to [0, n - 1]:
+// The ranked window read at k = pct * n/100 - 0.5, clamped to [0, n - 1]:
 // the two elements around k weighted by its fraction (an na one makes the
 // value na, however small its weight), the last element at k = n - 1.
 double PercentileWindow::RankedView::linear_interpolation(double percentage) const {
     if (!size_) return na<double>();
     const auto n = size_;
-    const double k = std::min(std::max(percentage / 100.0 * n - 0.5, 0.0), n - 1.0);
+    const double k = std::min(std::max(percentage * n / 100.0 - 0.5, 0.0), n - 1.0);
     if (std::isnan(k)) return na<double>();
     const auto lo = static_cast<std::size_t>(std::floor(k));
     if (lo >= n - 1) return (*this)[n - 1];
@@ -461,6 +426,16 @@ void pivot_levels_of(PivotLevelsType type, double o, double h, double l, double 
 
 std::vector<double> pivot_point_levels(const std::string& method,
                                        double high, double low, double close) {
+    const auto code = pineforge::detail::input_code(method);
+    // These two are worked out from opening prices, which this form doesn't get.
+    if (code == DiagnosticCode::weighted_levels || code == DiagnosticCode::directional_levels) {
+        throw coded<std::invalid_argument>(
+            RunFailureCode::pine_invalid_argument,
+            {{"function", DiagnosticCode::pivot_levels}, {"argument", DiagnosticCode::kind},
+             {"rule", "unsupported_combination"}},
+            "pivot point levels: the " + method + " type needs the opening prices; call "
+            "pivot_point_levels(method, open, high, low, close, next_open) or use ta::PivotPointLevels");
+    }
     // Codegen lowers `ta.pivot_point_levels(type, anchor)` to pass the
     // PREVIOUS bar's HLC (`_s_high[1]/_s_low[1]/_s_close[1]`), so the very
     // first bar receives NaN inputs. Mirror Pine's na propagation by
@@ -468,11 +443,10 @@ std::vector<double> pivot_point_levels(const std::string& method,
     if (is_na(high) || is_na(low) || is_na(close)) {
         return std::vector<double>(11, na<double>());
     }
-    double P = (high + low + close) / 3.0;
+    const double P = (high + low + close) / 3.0;
     std::vector<double> out(11, na<double>());
     out[0] = P;
 
-    const auto code = pineforge::detail::input_code(method);
     if (code == DiagnosticCode::standard_levels) {
         // The anchored form's formulas, operation by operation.
         pivot_levels_of(PivotLevelsType::Traditional, na<double>(), high, low, close,
@@ -492,23 +466,6 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[5] = R3; out[6] = S3;
         return out;
     }
-    if (code == DiagnosticCode::weighted_levels) {
-        P = (high + low + 2.0 * close) / 4.0;
-        out[0] = P;
-        double S1 = 2.0 * P - high;
-        double R1 = 2.0 * P - low;
-        double S2 = P - (high - low);
-        double R2 = P + (high - low);
-        double S3 = P - 2.0 * (high - low);
-        double R3 = P + 2.0 * (high - low);
-        double S4 = P - 3.0 * (high - low);
-        double R4 = P + 3.0 * (high - low);
-        out[1] = R1; out[2] = S1;
-        out[3] = R2; out[4] = S2;
-        out[5] = R3; out[6] = S3;
-        out[7] = R4; out[8] = S4;
-        return out;
-    }
     if (code == DiagnosticCode::range_levels) {
         double S1 = 2.0 * P - high;
         double R1 = 2.0 * P - low;
@@ -522,18 +479,6 @@ std::vector<double> pivot_point_levels(const std::string& method,
         out[3] = R2; out[4] = S2;
         out[5] = R3; out[6] = S3;
         out[7] = R4; out[8] = S4;
-        return out;
-    }
-    if (code == DiagnosticCode::directional_levels) {
-        double x;
-        if (close == high)       x = high + 2.0 * low + close;
-        else if (close == low)   x = 2.0 * high + low + close;
-        else                     x = high + low + 2.0 * close;
-        P  = x / 4.0;
-        out[0] = P;
-        double S1 = x / 2.0 - high;
-        double R1 = x / 2.0 - low;
-        out[1] = R1; out[2] = S1;
         return out;
     }
     if (code == DiagnosticCode::close_levels) {

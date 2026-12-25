@@ -33,7 +33,7 @@ public:
         entry.entry_comment = "literal";
         entry.max_runup = 4;
         entry.max_drawdown = 2;
-        entry.entry_commission_account = 0.25;
+        entry.entry_commission_paid = 0.25;
         entry.entry_incarnation = 7;
         pyramid_entries_.push_back(entry);
     }
@@ -65,7 +65,7 @@ const Mutation kMutations[] = {
     {"max_drawdown", [](PyramidEntry& e) { e.max_drawdown = 3; }},
     {"skip_entry_bar_high", [](PyramidEntry& e) { e.skip_entry_bar_high = true; }},
     {"skip_entry_bar_low", [](PyramidEntry& e) { e.skip_entry_bar_low = true; }},
-    {"entry_commission_account", [](PyramidEntry& e) { e.entry_commission_account = 0.5; }},
+    {"entry_commission_paid", [](PyramidEntry& e) { e.entry_commission_paid = 0.5; }},
     {"entry_incarnation", [](PyramidEntry& e) { ++e.entry_incarnation; }},
 };
 
@@ -102,7 +102,7 @@ int main() {
 
     // These omitted fields are directly observable without running a bar.
     LiteralBook visible;
-    visible.lot().entry_commission_account = 0.5;
+    visible.lot().entry_commission_paid = 0.5;
     visible.lot().entry_comment = "different";
     visible.lot().max_runup = 8;
     visible.lot().max_drawdown = 7;
@@ -118,7 +118,7 @@ int main() {
     // object bytes. NaN payload/sign and negative zero are canonicalized.
     const std::vector<double PyramidEntry::*> doubles = {
         &PyramidEntry::price, &PyramidEntry::qty, &PyramidEntry::max_runup,
-        &PyramidEntry::max_drawdown, &PyramidEntry::entry_commission_account,
+        &PyramidEntry::max_drawdown, &PyramidEntry::entry_commission_paid,
     };
     for (auto field : doubles) {
         LiteralBook a, b;

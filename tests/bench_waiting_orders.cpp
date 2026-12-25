@@ -20,7 +20,7 @@ struct OrderLinkTest {
 
 namespace {
 using namespace pineforge;
-using Rows = std::vector<order_machine::Order>;
+using Rows = order_machine::OrderQueue;
 
 // On the ELF C++ ABI the first word of a nonvirtual member pointer is
 // the function address. Count iterator and indexed reads, including inlined loops.
@@ -34,7 +34,7 @@ void* address(Method method) {
 void* read_order = address(&Rows::const_iterator::operator*);
 void* edit_order = address(&Rows::iterator::operator*);
 void* edit_pointer = address(&Rows::iterator::operator->);
-using Indexed = Rows::const_reference (Rows::*)(Rows::size_type) const;
+using Indexed = const order_machine::Order& (Rows::*)(std::size_t) const;
 void* read_index = address(static_cast<Indexed>(&Rows::operator[]));
 std::uint64_t visits;
 bool counting;

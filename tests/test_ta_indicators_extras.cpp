@@ -793,7 +793,7 @@ static void test_percentile() {
     CHECK(near(pl.recompute(45.0, 50.0), 40.0));
 
     // Fractional rank → linear interpolation between adjacent sorted values,
-    // at TradingView's rank pct/100 * n - 0.5 (tests/fixtures/percentile_window).
+    // at TradingView's rank pct * n/100 - 0.5 (tests/fixtures/percentile_window).
     ta::PercentileLinearInterpolation pl2(4);
     for (double v : {10.0, 20.0, 30.0, 40.0}) pl2.compute(v, 50.0);
     // Window {20,30,40,50}; 25% rank = 0.5 → halfway between 20 and 30 → 25.
@@ -813,7 +813,7 @@ static void test_percentile() {
 // held element greater than it (na is greater than nothing and nothing is
 // greater than na, so na enters last). The array is na until `length` values
 // are held; nearest rank reads element ceil(pct/100 * n) - 1, linear
-// interpolation the two around pct/100 * n - 0.5. ta.percentrank is na until
+// interpolation the two around pct * n/100 - 0.5. ta.percentrank is na until
 // `length` values precede the bar, then counts the preceding `length` values
 // at most the current one: 0 for an na current value or an all-na lookback.
 // ============================================================================
@@ -1208,7 +1208,9 @@ static void test_pivot_point_levels() {
     CHECK(is_na(fib[7]));
     CHECK(is_na(fib[8]));
 
-    auto wood = ta::pivot_point_levels("Woodie", 110.0, 90.0, 100.0);
+    // Woodie and DM are asked with the period's open and the next one: the form without opens
+    // stops for them (test_ta_pivot_point_levels.cpp).
+    auto wood = ta::pivot_point_levels("Woodie", 95.0, 110.0, 90.0, 100.0, 105.0);
     CHECK(wood.size() == 11);
     CHECK(!is_na(wood[5]));
     CHECK(!is_na(wood[6]));
@@ -1220,18 +1222,18 @@ static void test_pivot_point_levels() {
     CHECK(near(classic[7], P + 3.0 * (110.0 - 90.0)));
     CHECK(near(classic[8], P - 3.0 * (110.0 - 90.0)));
 
-    auto dm = ta::pivot_point_levels("DM", 110.0, 90.0, 100.0);
+    auto dm = ta::pivot_point_levels("DM", 100.0, 110.0, 90.0, 100.0, 105.0);
     CHECK(dm.size() == 11);
     CHECK(near(dm[0], P));
     CHECK(!is_na(dm[1]));
     CHECK(!is_na(dm[2]));
     CHECK(is_na(dm[3]));
 
-    // DM has special-case branches when close == high or close == low.
-    auto dm_high = ta::pivot_point_levels("DM", 110.0, 90.0, 110.0);
-    CHECK(dm_high.size() == 11);
-    auto dm_low = ta::pivot_point_levels("DM", 110.0, 90.0, 90.0);
-    CHECK(dm_low.size() == 11);
+    // DM weights the high of a period that rose and the low of one that fell.
+    auto dm_up = ta::pivot_point_levels("DM", 95.0, 110.0, 90.0, 100.0, 105.0);
+    CHECK(near(dm_up[0], (2.0 * 110.0 + 90.0 + 100.0) / 4.0));
+    auto dm_down = ta::pivot_point_levels("DM", 105.0, 110.0, 90.0, 100.0, 105.0);
+    CHECK(near(dm_down[0], (110.0 + 2.0 * 90.0 + 100.0) / 4.0));
 
     auto cam = ta::pivot_point_levels("Camarilla", 110.0, 90.0, 100.0);
     CHECK(cam.size() == 11);

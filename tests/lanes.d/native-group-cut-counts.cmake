@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_group_cut_counts)
+pineforge_add_unit_test(test_native_group_cut_counts)

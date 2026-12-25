@@ -19,16 +19,18 @@ What it reads
 * KERNEL SEAMS: every `virtual ... source_<name>(` declared in a kernel header
   -- `include/pineforge/**` and `src/*.hpp` outside the `source/` and
   `compat/` trees -- comments stripped.
-* ADAPTER-WRITTEN KERNEL MEMBERS: the data members of `BacktestEngine` (the
-  trailing-underscore fields of its body) and the fields of its row structs
+* ADAPTER-WRITTEN KERNEL MEMBERS: the data members of `NativeStrategyHost` and
+  of the parts it is made of (the trailing-underscore fields of their bodies)
+  and the fields of the row structs
   `Trade` and `PyramidEntry`, that source-layer code (`src/source/**`,
   `src/compat/**`, `include/pineforge/source/**`,
   `include/pineforge/compat/**`, comments stripped) WRITES: an assignment
   (`=`, a compound assignment, an indexed assignment), an increment or
   decrement, or a mutating container call (`push_back`, `clear`, `erase`,
-  ...). A read is not a write. A `BacktestEngine` member is written
+  ...). A read is not a write. A member of the engine is written
   unqualified from a source class's own code, or through an object whose
-  nearest declaration makes it a `PineStrategyHost` or a `BacktestEngine`
+  nearest declaration makes it a `PineStrategyHost` or a `NativeStrategyHost`,
+  under its older name `BacktestEngine` too
   (`host.bar_index_ = index`). A member a source class declares again under
   the same name is that class's own and is skipped. A row-struct field is
   written through the kernel's rows only (see `inventory`). The member reader
@@ -52,8 +54,8 @@ The excursion writers
 A row's two excursion fields, `max_runup` and `max_drawdown`, are held to more
 than a row. ADR-0001 names the order link as the one place where the source
 layer books a fill. It updates surviving lots before a calculation or fill
-notification. A closed trade gets its extremes from ordinary booking or from
-the booking of a matched group of children. A row's first cell matches a field
+notification. A closed trade gets its extremes from the cut that the account has
+booked. A row's first cell matches a field
 by its name alone, so it cannot distinguish the writers. EXCURSION_WRITERS names the
 functions per row struct that may write them, and the gate fails on
 
@@ -102,7 +104,7 @@ each of these passes it unseen:
 * for a `Trade`, a write into the row's serialized image;
 * a macro defined outside the source trees;
 * a file of any other suffix: `.inc`, `.ipp`, `.inl`
-  (`src/source/exit_payload_codec.inc` is one);
+  (`src/run_failure_registry.inc` is one);
 * a row typed through an alias: an explicit type that does not spell `Trade`
   or `PyramidEntry` is read as the source layer's own;
 * a declaration it does not parse: an explicit type with its `*` or `&` set
@@ -147,6 +149,7 @@ import cxxlex
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE = "include/pineforge/engine.hpp"
+HOST = "include/pineforge/native_host.hpp"
 ADR = "docs/adr/0001-kernel-adapter-boundary.md"
 ROW_STRUCTS = ("Trade", "PyramidEntry")
 SOURCE_TREES = ("src/source", "src/compat", "include/pineforge/source",
@@ -293,6 +296,20 @@ def class_body(text: str, kind: str, name: str) -> str:
     return coverage._named_body(strip_comments(text), kind, name)
 
 
+def engine_members(root: Path) -> set[str]:
+    """The data members of the host and of the parts that its head names."""
+    engine, host = read(root, ENGINE), read(root, HOST)
+    head = re.search(r"\bclass\s+NativeStrategyHost\s*:([^{;]*)\{", strip_comments(host))
+    parts = re.findall(r"\bpublic\s+(\w+)", head.group(1)) if head else []
+    if not parts:
+        raise ValueError("NativeStrategyHost names no parts")
+    result = data_fields(class_body(host, "class", "NativeStrategyHost"), trailing_underscore=True)
+    for part in parts:
+        if part != "StrategyHandle":  # the handle has no field (strategy_handle.hpp)
+            result |= data_fields(class_body(engine, "class", part), trailing_underscore=True)
+    return result
+
+
 def source_class_members(root: Path) -> set[str]:
     result: set[str] = set()
     for relative, classes in coverage.SOURCE_CLASSES.items():
@@ -345,8 +362,7 @@ def inventory(root: Path) -> Inventory:
             result.seams.setdefault(match.group(1), header.relative_to(root).as_posix())
 
     engine = read(root, ENGINE)
-    members = data_fields(class_body(engine, "class", "BacktestEngine"), trailing_underscore=True)
-    members -= source_class_members(root)
+    members = engine_members(root) - source_class_members(root)
     fields: set[str] = set()
     for struct in ROW_STRUCTS:
         fields |= data_fields(class_body(engine, "struct", struct), trailing_underscore=False)
@@ -357,7 +373,7 @@ def inventory(root: Path) -> Inventory:
         line = text.count("\n", 0, offset) + 1
         result.written.setdefault(name, []).append(f"{relative}:{line}")
 
-    host_types = re.compile(r"\b(?:source::)?(?:PineStrategyHost|BacktestEngine)\b")
+    host_types = re.compile(r"\b(?:source::)?(?:PineStrategyHost|NativeStrategyHost|BacktestEngine)\b")
     for name in sorted(members):
         n = re.escape(name)
         plain = re.compile(

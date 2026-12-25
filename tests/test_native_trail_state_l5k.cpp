@@ -93,8 +93,10 @@ void observes_activation_best_level_and_ordinal() {
     completed(plain);
     REQUIRE(plain.physical_position().signed_units == 1.0);
     CHECK(strategy_position_avg_price(&plain) == 100.0);
-    CHECK(std::isnan(strategy_trail_best_price(&plain)));
-    CHECK(std::isnan(plain.trail_best_price()));
+    // expectation corrected: nan -> 110, because the best price is the position's and needs
+    // no trail. docs/pages/live-surface.md: the high since the fill for a long.
+    CHECK(strategy_trail_best_price(&plain) == 110.0);
+    CHECK(plain.trail_best_price() == 110.0);
 }
 
 void grouped_opening_trails() {
@@ -146,9 +148,10 @@ void grouped_opening_trails() {
     CHECK(cancelled.front().handle() == late && cancelled.front().reason == no::CancelReason::Group);
     CHECK(cancelled.front().cause && cancelled.front().cause->ordinal == fills.back().ordinal);
 
-    // Reverse sooner instead. At 104 - 3 = 101 the second trail has no
-    // stop, so it isn't a group member yet (rule 14). It can still start
-    // at 110 on the remaining unit, with its own 112 - 7 = 105 stop.
+    // Reverse sooner instead. The first trail closes its unit at 104 - 3 = 101,
+    // before the second one has started at 108. "A completed leg ends its
+    // siblings" (native_toolkit.hpp), started or not, so 110 starts nothing
+    // and the remaining unit stays.
     Host dip;
     dip.beginning = host.beginning;
     dip.calculation = host.calculation;
@@ -157,29 +160,42 @@ void grouped_opening_trails() {
     run(dip, setup, {100, 104, 101, 110});
     completed(dip);
     REQUIRE(a.size() == 4 && b.size() == 4);
-    CHECK(!a[2] && b[2] && !b[2]->activated && b[2]->current_level == 0);
-    CHECK(!a[3] && b[3] && b[3]->activated && b[3]->best_price == 112 && b[3]->current_level == 105);
+    // expectation corrected: the second trail works on and starts at 110 -> it
+    // has ended at 101, because a program declares its group at the call and a
+    // member needs no start (native_toolkit.hpp).
+    CHECK(b[1] && !b[1]->activated);
+    CHECK(!a[2] && !b[2] && !a[3] && !b[3]);
     const auto sooner = events<no::ExecutionAppliedEvent>(dip);
     REQUIRE(sooner.size() == 2);
     CHECK(sooner.back().handle() == early && sooner.back().resolved_price == 101);
-    CHECK(dip.physical_position().signed_units == 1 && events<no::CancelledEvent>(dip).empty());
+    CHECK(dip.physical_position().signed_units == 1);
+    const auto ended = events<no::CancelledEvent>(dip);
+    REQUIRE(ended.size() == 1);
+    CHECK(ended.front().handle() == late && ended.front().reason == no::CancelReason::Group);
+    CHECK(ended.front().cause && ended.front().cause->ordinal == sooner.back().ordinal);
 }
 
 // Only a fill anchor can use zero as a placeholder for the arm price.
+// Without an anchor it is the start, and a short's trail starts at or below it.
 void absolute_zero_arm() {
     Host host;
     no::SubmitResult result;
+    std::optional<NativeTrailState> state;
     host.beginning = [](Host& h) { put(h, tx(-1, "short")); };
     host.calculation = [&](Host& h) {
         auto request = reduce(1, "guard");
         request.trigger = no::Trail{2, 0.0};
         result = h.submit(request);
+        if (result.handle) state = h.trail_state(*result.handle);
     };
     run(host, spec("absolute-zero-arm"), {100});
     completed(host);
     REQUIRE(host.calculations == 1 && host.physical_position().signed_units == -1);
-    CHECK(result.status == no::SubmitStatus::Rejected && !result.handle);
-    CHECK(result.reason == no::RequestRejectReason::InvalidTrigger);
+    // expectation corrected: refused with InvalidTrigger -> taken, and it waits at
+    // 100, because the level of an order is any finite number, below zero too
+    // (docs/pages/native-engine.md, "Acceptance is not a fill").
+    CHECK(result.status == no::SubmitStatus::Accepted && result.handle && !result.reason);
+    CHECK(state && !state->activated);
 }
 
 // Rule 12a: at scale 100 the allowance is 0.0001 price steps.
@@ -203,10 +219,10 @@ void trail_start_near_tick() {
           == start(99.000005, Side::Sell, 0.03, 100));
 }
 
-// "All trails look at every halt (2c) and at the close once more after the calls."
-// The order at 105 is a crossing, not a look. The trail starts at
-// 103 and improves when the walk reaches the high.
-void callback_trail_waits_for_a_halt() {
+// The trail starts at 103, on the way from 99 to 110. The program hears of the order
+// at 105 there, and a running trail has seen the price at which that order trades. It
+// has 110 from the high.
+void callback_trail_has_seen_the_price_of_a_fill() {
     struct Book final : Host {
         no::RequestHandle first, trail;
         std::optional<NativeTrailState> crossing;
@@ -235,16 +251,56 @@ void callback_trail_waits_for_a_halt() {
     host.run(&bar, 1);
     completed(host);
     REQUIRE(crossing && crossing->activated);
-    CHECK(crossing->best_price == 103 && crossing->current_level == 83);
+    // expectation corrected: 103 and 83 -> 105 and 105 - 20 = 85, because "best_price
+    // is the best print since the start" (native_host.hpp), and the program stands at
+    // 105. The fill at a crossing was no look for the trails.
+    CHECK(crossing->best_price == 105 && crossing->current_level == 85);
     REQUIRE(close && close->activated);
     CHECK(close->best_price == 110 && close->current_level == 90);
+}
+
+// The program sells a part at an opening and reads its trail in that notice. "With `order_rules.trail_meets_at_best` an
+// opening and a print move them behind the orders there" (docs/pages/native-engine.md). So the best price is still the
+// 100 from before, and without the word it is the 110 of this opening. `fills_told_at_next_price` speaks of "the fills
+// on the way of a bar" (native_run_spec.hpp), so it changes nothing at an opening.
+void a_notice_at_an_opening() {
+    for (const bool behind : {true, false}) for (const bool later : {true, false}) {
+        Host host;
+        no::RequestHandle trail;
+        std::optional<NativeTrailState> heard, closed;
+        host.calculation = [&](Host& h) {
+            if (h.calculations == 1) put(h, tx(3, "entry"));
+            if (h.calculations == 2) {
+                auto follows = reduce(2, "trail");
+                follows.trigger = no::Trail{5};
+                trail = put(h, follows);
+            }
+            if (h.calculations == 3) put(h, reduce(1, "part"));
+            if (h.calculations == 4) closed = h.trail_state(trail);
+        };
+        host.notification = [&](Host& h, const no::ExecutionAppliedEvent& fill) {
+            if (fill.request().label == "part") heard = h.trail_state(trail);
+        };
+        auto setup = spec("a notice at an opening");
+        setup.price_tick = 1;
+        setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+        setup.order_rules.trail_meets_at_best = behind;
+        setup.order_rules.fills_told_at_next_price = later;
+        run(host, setup, {100, 100, 100, 110});
+        completed(host);
+        REQUIRE(heard && closed);
+        CHECK(heard->activated && heard->best_price == (behind ? 100 : 110));
+        CHECK(heard->current_level == heard->best_price - 5);
+        CHECK(closed->best_price == 110);
+    }
 }
 
 }  // namespace
 
 int main() {
     test("absolute zero arm", absolute_zero_arm);
-    test("callback trail waits for a halt", callback_trail_waits_for_a_halt);
+    test("callback trail has seen the price of a fill", callback_trail_has_seen_the_price_of_a_fill);
+    test("a notice at an opening", a_notice_at_an_opening);
     test("trail state at open and after retrace",
          observes_activation_best_level_and_ordinal);
     test("grouped children of one opening trail independently", grouped_opening_trails);

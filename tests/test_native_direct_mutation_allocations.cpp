@@ -18,6 +18,8 @@
 //     extending its session-day spans, a few times a day, whether the book
 //     fills or not (at most one per 40 bars here); before the lane the fills
 //     added about five allocations each;
+//   * a close of two lots allocates no more than a sale of their units: the lots of a
+//     fill are listed once, at its quote;
 //   * a Full read of the whole record (native_events(0)) budgets one result
 //     vector plus the decoded definitions in spilled journal pages; the
 //     bracket fixture has no nonempty nested vectors or long strings.
@@ -56,7 +58,7 @@ int checks = 0;
     }                                                                          \
 } while (0)
 
-enum class Mode { Bracket, Market, Reissue };
+enum class Mode { Bracket, Market, Reissue, Listed, Sold, Closed };
 // Ten events per completed pair, plus one per stop. At this spacing the
 // full run spills a prefix that fits in the four decoded pages.
 constexpr int kBracketPeriod = 20;
@@ -66,6 +68,9 @@ const char* mode_name(Mode mode) {
     case Mode::Bracket: return "bracket";
     case Mode::Market: return "market";
     case Mode::Reissue: return "re-issue";
+    case Mode::Listed: return "listed";
+    case Mode::Sold: return "sold pair";
+    case Mode::Closed: return "closed pair";
     }
     return "?";
 }
@@ -134,8 +139,11 @@ public:
         stop_.reset();
     }
 
-    void on_native_applied(const no::ExecutionAppliedEvent&, const NativeDecisionContext&) override {
+    void on_native_applied(const no::ExecutionAppliedEvent& applied, const NativeDecisionContext&) override {
         if (counting_) ++fills;
+        if (applied.opened_units == 0.0) return;
+        entry_ = applied.handle();
+        cycle_ = applied.cycle_after;
     }
 
     void on_native_bar(const Bar& bar, const NativeDecisionContext&) override {
@@ -171,11 +179,24 @@ public:
                     command([&] { return submit(stop); });
                 }
             }
-        } else if (mode_ == Mode::Market) {
+        } else if (mode_ == Mode::Market || mode_ == Mode::Listed) {
             if (bar_ % 10 == 0) {
                 no::Request request{no::Transact{1.0}, "m", ""};
                 if (position != 0.0) request.intent = no::Flatten{};
+                command([&] {
+                    if (position == 0.0 || mode_ != Mode::Listed) return submit_market(request);
+                    // submit_market must "reject nondefault trigger, capacity, owner".
+                    request.owner = no::BindOpenings{{*entry_}, cycle_, {}};
+                    return submit(request);
+                });
+            }
+        } else if (mode_ == Mode::Sold || mode_ == Mode::Closed) {
+            // Two lots, then one order for both: a sale of their units, or a close.
+            if (bar_ % 10 == 0) {
+                no::Request request{no::Transact{position == 0.0 ? 1.0 : -2.0}, "m", ""};
+                if (position != 0.0 && mode_ == Mode::Closed) request.intent = no::Flatten{};
                 command([&] { return submit_market(request); });
+                if (position == 0.0) command([&] { return submit_market(request); });
             }
         } else {
             if (bar_ == 1) {
@@ -216,6 +237,7 @@ private:
     bool counting_ = false;
     std::size_t window_start_ = 0;
     std::optional<no::RequestHandle> entry_, take_, stop_;
+    std::int64_t cycle_ = 0;
 };
 
 NativeRunSpec make_spec(NativeEventRetention retention) {
@@ -241,7 +263,8 @@ NativeRunSpec make_spec(NativeEventRetention retention) {
     return spec;
 }
 
-void witness(Mode mode, const std::vector<Bar>& tape) {
+// The kernel's own allocations in the window.
+std::size_t witness(Mode mode, const std::vector<Bar>& tape) {
     const int bars = static_cast<int>(tape.size());
     const int warmup = 1000;
     Book book(mode, warmup, bars);
@@ -259,6 +282,21 @@ void witness(Mode mode, const std::vector<Bar>& tape) {
                 per_command, book.fills, kernel,
                 book.fills ? static_cast<double>(kernel) / static_cast<double>(book.fills) : 0.0,
                 static_cast<double>(kernel) / static_cast<double>(book.bars_seen));
+    if (mode == Mode::Listed) {
+        // A close at a list has the list in its definition. Its fill lists the openings
+        // held, the receipt takes a list of its own, and the result and the hook each copy
+        // that one: four. Five are allowed.
+        // expectation corrected: 10 -> 5, because a fill shares the set that its order
+        // holds, and a turn reads the receipt where it stands.
+        const auto closes = static_cast<std::size_t>(book.fills + 1) / 2;
+        CHECK(kernel <= static_cast<std::size_t>(book.bars_seen) / 40 + 5 * closes);
+        CHECK(book.fills > 100);
+        return kernel;
+    }
+    if (mode == Mode::Sold || mode == Mode::Closed) {
+        CHECK(book.fills > 100);
+        return kernel;
+    }
     // A command allocates its definition and nothing else, besides the
     // amortized doubling of what grows with the run (the chain index keeps a
     // row per replace, V19-B), a handful of times over the window.
@@ -268,6 +306,7 @@ void witness(Mode mode, const std::vector<Bar>& tape) {
     // spans (a few per day, 288 bars here), fills or none.
     CHECK(kernel * 40 <= static_cast<std::size_t>(book.bars_seen));
     if (mode != Mode::Reissue) CHECK(book.fills > 100);
+    return kernel;
 }
 
 // Mirror the private src/native_order.cpp JournalStore constants: there is no
@@ -367,7 +406,11 @@ int main() {
         bracket[i].low = snap(bracket[i].open * 0.994);
     witness(Mode::Bracket, bracket);
     witness(Mode::Market, tape);
+    witness(Mode::Listed, tape);
     witness(Mode::Reissue, tape);
+    const std::size_t sold = witness(Mode::Sold, tape);
+    const std::size_t closed = witness(Mode::Closed, tape);
+    CHECK(closed <= sold + tape.size() / 40);
     full_read_budget_control();
     full_read(bracket);
     std::printf("%d checks\n", checks);

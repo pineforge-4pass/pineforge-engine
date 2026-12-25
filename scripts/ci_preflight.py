@@ -36,7 +36,7 @@ import time
 import unicodedata
 
 from check_abi_pin_guard import NotCompared
-from check_retired_test_sources import _expand_args, parse_cmake_commands
+from check_test_registration import _expand_args, parse_cmake_commands
 from ci_verify import (ROOT, PINNED_SLOW_TEST_ROWS, PRIVATE_FIXTURE_SKIP_LITERAL,
                        private_fixtures_overlay, source_guard_commands)
 from ci_verifier_classes import verifier_class_tier
@@ -50,7 +50,7 @@ RUNNER_ALLOWLIST_REPOSITORY = 'pineforge-4pass/pineforge-engine'
 RUNNER_ALLOWLIST_FILE = '.github/runner-group-allowlist.txt'
 PROTECTED_RUNNER_ALLOWLIST_FILE = '.github/runner-group-15-allowlist.txt'
 # Pin the exact ordered names extracted from the CMake slow-label list.
-# Both CI suites include their covers; the command-after cover runs in every build.
+# Both CI suites include their covers.
 PR_SLOW_ROWS = (
     'test_adapter_live_state_equivalence',
     'test_adapter_live_state_scaling',
@@ -71,20 +71,10 @@ PR_SLOW_ROWS = (
     'test_l10recon1_merge_fill_liveness',
     'test_local_time_fields',
     'test_magnifier_endpoints4',
-    'test_market_admission_schema_mutations',
     'test_native_bar_open_hook',
-    'test_native_command_after_slice_1',
-    'test_native_command_after_slice_2',
-    'test_native_command_after_slice_3',
-    'test_native_command_after_slice_4',
-    'test_native_command_after_slice_5',
-    'test_native_command_after_slice_6',
-    'test_native_command_after_slice_7',
-    'test_native_command_after_slice_8',
     'test_native_cpp_abi',
     'test_native_cpp_versions',
     'test_native_definition_index',
-    'test_native_direct_mutation',
     'test_native_event_retention',
     'test_native_group_absorption',
     'test_native_group_keep_handle',
@@ -686,7 +676,7 @@ echo "$tools_dir" >> "$GITHUB_PATH"'''.splitlines())
 # pytest dependency. The rest are source/documentation/policy checks. A local
 # unfiltered invocation retains every stage; CI runs both disjoint tiers.
 SLOW_PREFLIGHT_STAGES = frozenset((
-    'verifier-tests', 'kernel-residuals-tests', 'retired-test-sources-tests',
+    'verifier-tests', 'kernel-residuals-tests',
     'unittest-shards-tests', 'run-json-harness-tests', 'promote-guard-lookup-tests',
 ))
 GITHUB_ONLY_PREFLIGHT_STAGES = frozenset((
@@ -6293,7 +6283,10 @@ def slow_row_findings(cmake: str) -> list[str]:
                         re.MULTILINE | re.DOTALL)
     names = re.findall(r'^    (test_[A-Za-z0-9_]+)$', blocks[0], re.MULTILINE) if len(blocks) == 1 else []
     # expectation corrected: 83 -> 105, because Release owns 22 more script rows.
-    if (len(blocks) != 1 or len(names) != 105 or len(set(names)) != 105
+    # expectation corrected: 105 -> 104, because the row that compared two forms of the order core went.
+    # expectation corrected: 104 -> 103, because the schema check of the log of admitted orders went with that log.
+    # expectation corrected: 103 -> 95, because the eight rows of a reader without a caller went with it.
+    if (len(blocks) != 1 or len(names) != 95 or len(set(names)) != 95
             or tuple(names) != PR_SLOW_ROWS
             or cmake.count('APPEND PROPERTY LABELS slow') != 1
             or 'set_property(TEST ${_pf_slow_test} APPEND PROPERTY LABELS slow)' not in cmake
@@ -6907,10 +6900,6 @@ def check_commands(source: Path, output: Path | None = None,
          [sys.executable, str(source / 'scripts/ci_preflight.py'),
           '--self-test-docs-workflow']),
         *source_guard_commands(source),
-        ('source-guard-market-admission',
-         [sys.executable, str(source / 'scripts/check_market_admission_schema.py')]),
-        ('source-guard-cancellation',
-         [sys.executable, str(source / 'scripts/check_cancellation_hash_coverage.py')]),
         # The two strategy-module stamps: a change that moves a pinned C ABI
         # layout raises PF_ABI_VERSION, and one that moves a layout the live
         # report reader shares, or the measured pins of that layout, raises
@@ -6921,11 +6910,6 @@ def check_commands(source: Path, output: Path | None = None,
         # touches no source file.
         ('abi-pin-guard',
          [sys.executable, str(source / 'scripts/check_abi_pin_guard.py')]),
-        # Retired test sources: refuse lines added to a test file cut from
-        # TEST_SOURCES in tests/CMakeLists.txt. Same range and tiers as
-        # abi-pin-guard.
-        ('retired-test-sources',
-         [sys.executable, str(source / 'scripts/check_retired_test_sources.py')]),
         # Source bounds: a new growable container in the scanned engine, inline
         # header or generated C++ needs a manifest entry whose bound names only
         # declared fixed inputs; the existing sites are listed OPEN, never PASS
@@ -6972,8 +6956,6 @@ def check_commands(source: Path, output: Path | None = None,
          [sys.executable, str(source / 'scripts/test_ci_native_x86_release.py')]),
         ('kernel-residuals-tests',
          [sys.executable, str(source / 'scripts/test_check_kernel_residuals.py')]),
-        ('retired-test-sources-tests',
-         [sys.executable, str(source / 'scripts/test_check_retired_test_sources.py')]),
         ('corpus-parity-identity-tests',
          [sys.executable, str(source / 'scripts/test_corpus_trades_identity.py')]),
         ('seeded-risk-experiment-tests',
@@ -7194,9 +7176,9 @@ def run_checks(commands: list[tuple], output: Path, *, source: Path = ROOT) -> i
         index, entry = item
         name, argv = entry[0], entry[1]
         advisory = bool(entry[2]) if len(entry) > 2 else False
-        # Stages that judge a range of commits: at main's own tip, outside a
-        # pull request or push event, they have nothing to compare.
-        history_stage = name in ('abi-pin-guard', 'retired-test-sources')
+        # The stage that judges a range of commits: at main's own tip, outside
+        # a pull request or push event, it has nothing to compare.
+        history_stage = name == 'abi-pin-guard'
         with record_lock:
             print(f'ci_preflight: {name}: {shlex.join(argv)}'
                   + (' [advisory]' if advisory else ''), flush=True)

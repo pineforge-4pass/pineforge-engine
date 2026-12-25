@@ -176,7 +176,6 @@ bool check(const Row& row, int side) {
 struct Reported final : order_machine::Money {
     double first = none;
 
-    order_machine::Allowed asked(const order_machine::Asked& call) override { return {call.units}; }
     order_machine::Due booked(const order_machine::Booked&, order_machine::Steps waiting) override {
         return {waiting};
     }
@@ -191,14 +190,14 @@ struct Reported final : order_machine::Money {
 bool single_call(bool jump, int side) {
     using namespace order_machine;
     Reported reported;
-    Machine book({1, 1}, [](const auto&, auto, auto) { return 0u; }, &reported);
+    Machine book({1, 1}, &reported);
     book.jump(at(side, 90));
     book.start();
     book.place(book.quote({"open", "lot"}, side > 0 ? Side::Buy : Side::Sell, 1, {}));
     book.jump(at(side, 90));
     book.start();
     book.protect({{"trail", "lot"}, {"lot"}, QuantityIntent::all(),
-                  {{Price::Trail, 100, false, 3}}}, {{book.lots().at(0).number, 0}});
+                  {{Price::Trail, 100, false, 3}}});
     if (jump) book.jump(at(side, 100.4));
     else book.point(at(side, 100.4));
     const auto best = book.lots().at(0).exits.at(0).trail.best;

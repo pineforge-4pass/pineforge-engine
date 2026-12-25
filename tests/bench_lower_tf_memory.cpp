@@ -104,9 +104,17 @@ int main() {
         if (!warm.last_error().empty() || !warm.valid || warm.delivered != children) return 1;
     }
     // The state that each part must end in: the same numbers on x86 and on ARM.
-    const auto base = measure("chart", false, false, true, 0, 13667491134152511458ULL, ok);
-    measure("request", true, false, false, base, 12156612084367761965ULL, ok);
-    measure("magnifier", false, true, false, base, 17074927298261479880ULL, ok);
-    measure("both", true, true, false, base, 8325741035406172675ULL, ok);
+    // expectation corrected (4 of 4 states), because the state of a script's run folds its
+    // settings, its requests, its used bars and its journal in another form
+    // (docs/pages/abi-stability.md, "Broker v22, consumer v14"). No order is sent here, and the
+    // bars handed out are the same.
+    //   chart 13667491134152511458ULL -> 1116684383507166389ULL
+    //   request 12156612084367761965ULL -> 8679653828830573641ULL
+    //   magnifier 17074927298261479880ULL -> 5610300833299659512ULL
+    //   both 8325741035406172675ULL -> 14315693779123258037ULL
+    const auto base = measure("chart", false, false, true, 0, 1116684383507166389ULL, ok);
+    measure("request", true, false, false, base, 8679653828830573641ULL, ok);
+    measure("magnifier", false, true, false, base, 5610300833299659512ULL, ok);
+    measure("both", true, true, false, base, 14315693779123258037ULL, ok);
     return ok ? 0 : 1;
 }

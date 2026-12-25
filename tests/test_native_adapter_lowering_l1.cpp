@@ -658,7 +658,9 @@ void intrabar_path_witness() {
     CHECK((opens == std::vector<std::int64_t>{kT, kT + 60000, kT + 120000, kT + 180000}));
 }
 
-void flat_lower_rows_walk_four_samples() {
+// "A bar that traded nothing at one price (volume 0) is one point, walked once."
+// (docs/pages/native-engine.md, "The intrabar path")
+void flat_lower_row_without_a_trade_is_one_sample() {
     struct FlatRows final : TermsHost {
         std::vector<int> samples;
         void on_native_sub_bar(const Bar&, const NativeDecisionContext& context) override {
@@ -675,7 +677,9 @@ void flat_lower_rows_walk_four_samples() {
     const Bar chart = bar(kT);
     host.run(&chart, 1);
     CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-    CHECK((host.samples == std::vector<int>{4, 4}));
+    // expectation corrected: {4, 4} -> {1, 4}, because the first row traded nothing;
+    // version 1.16.0 gave it one point, too.
+    CHECK((host.samples == std::vector<int>{1, 4}));
 }
 
 bool coarse_stop_fills_with(
@@ -701,14 +705,16 @@ void distribution_samples_witness() {
         IntrabarPath::SampleEligibility::ContinuousSegments,
         MagnifierDistribution::UNIFORM, &continuous));
 
+    // expectation corrected: UNIFORM, TRIANGLE, FRONT_LOADED and BACK_LOADED miss
+    // the limit at 95 -> all six fill it, because "each retained bar is walked
+    // through its own four turning points, whatever the sampling fields ask for"
+    // (docs/pages/native-engine.md, "The intrabar path"). The second bar turns at 94.5.
     for (auto distribution : {MagnifierDistribution::UNIFORM, MagnifierDistribution::COSINE,
                               MagnifierDistribution::TRIANGLE, MagnifierDistribution::ENDPOINTS,
                               MagnifierDistribution::FRONT_LOADED, MagnifierDistribution::BACK_LOADED}) {
         NativeDecisionContext context{};
         CHECK(coarse_stop_fills_with(
-            IntrabarPath::SampleEligibility::DistributionSamples,
-            distribution, &context) == (distribution == MagnifierDistribution::COSINE
-                                        || distribution == MagnifierDistribution::ENDPOINTS));
+            IntrabarPath::SampleEligibility::DistributionSamples, distribution, &context));
         CHECK(context.driver_statistics.intrabar_path_enabled);
         CHECK(context.driver_statistics.sub_bars_per_script_bar == 1);
         CHECK(context.driver_statistics.samples_per_sub_bar == 4);
@@ -767,8 +773,10 @@ void synthesized_distribution_samples_witness() {
     }
 
     // The retained lower-timeframe path remains the distinct input-feed mode.
+    // expectation corrected: no fill -> a fill, because the samples that miss 95
+    // above count for a synthesized path alone (the same section).
     NativeDecisionContext lower_context{};
-    CHECK(!coarse_stop_fills_with(
+    CHECK(coarse_stop_fills_with(
         IntrabarPath::SampleEligibility::DistributionSamples,
         MagnifierDistribution::UNIFORM, &lower_context));
     CHECK(lower_context.driver_statistics.sub_bars_processed == 2);
@@ -1107,7 +1115,7 @@ int main() {
     membership_permutation_witness();
     pre_open_witness();
     intrabar_path_witness();
-    flat_lower_rows_walk_four_samples();
+    flat_lower_row_without_a_trade_is_one_sample();
     distribution_samples_witness();
     synthesized_distribution_samples_witness();
     intrabar_decision_floor_witness();

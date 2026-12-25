@@ -14,11 +14,6 @@ struct PineLanguageState {
     friend class PineStrategyHost;
 protected:
     // @source-state begin
-    int pos_view_freeze_bar_ = -1;
-    PositionSide pos_view_frozen_side_ = PositionSide::FLAT;
-    double pos_view_frozen_qty_ = 0.0;
-    std::unordered_map<std::string, double> pos_view_frozen_entry_qty_;
-
     bool _src_series_active_ = false;
     Series<double> _src_open_;
     Series<double> _src_high_;

@@ -6,7 +6,7 @@ int main() {
     using namespace pineforge::order_machine;
     const Market market{1e-14, 1};
     Account account(market, {1, 1, 0, 0});
-    Machine book(market, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
+    Machine book(market, &account);
     book.jump(1);
     book.start();
     const auto size = whole_step_size(0.00053, market.step);

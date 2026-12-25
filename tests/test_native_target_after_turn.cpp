@@ -11,10 +11,11 @@ int main() {
             if (h.calculations == 1) put(h, tx(1));
             if (h.calculations != 2) return;
             REQUIRE(h.physical_position().signed_units == 1);
-            // The limit quotes two while long. After the sale it must
-            // buy three to cover the short and open the requested two.
-            target = put(h, {no::ReverseTo{2}, "target", "", no::Limit{99}});
+            // The limit quotes two while long. After the sale it must buy
+            // three to cover the short and open the requested two. The sale is
+            // sent first, so it has its turn first.
             sale = put(h, tx(-2, "sale"));
+            target = put(h, {no::ReverseTo{2}, "target", "", no::Limit{99}});
         };
         auto setup = spec("target-after-turn");
         setup.close_execution = NativeCloseExecution::NextEligiblePoint;

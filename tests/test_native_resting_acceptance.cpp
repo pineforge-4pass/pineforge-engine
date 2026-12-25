@@ -50,7 +50,7 @@ struct Host final : NativeStrategyHost {
         REQUIRE(native_state().kind == NativeLifecycleKind::Running);
     }
     // Read-only physical observations; setup always uses the native producer.
-    const std::vector<PyramidEntry>& lots() const { return pyramid_entries_; }
+    const pineforge::detail::LotBook& lots() const { return pyramid_entries_; }
 };
 
 NativeRunSpec configuration(const char* key, uint64_t run = 1, double fee = 0) {
@@ -139,7 +139,7 @@ void scoped_cost_and_terminal_enrollment(double sign) {
     // A3/cost6 -> reduce A1 -> A2/cost4. Then B3/cost6, behind A.
     const auto a = put(h, tx(sign * 3, "A")); h.tick(0, 100);
     put(h, reduce(1, "prepare-A2")); h.tick(1, 100);
-    near(physical_lot(h, a).qty, 2); near(physical_lot(h, a).entry_fee(3), 6);
+    near(physical_lot(h, a).qty, 2); near(physical_lot(h, a).entry_commission_account, 4);
     const auto b = put(h, tx(sign * 3, "B")); h.tick(2, 100 + sign * 10);
     const auto cycle = opening_cycle(h, b);
     CHECK(cycle == opening_cycle(h, a));
@@ -164,7 +164,7 @@ void scoped_cost_and_terminal_enrollment(double sign) {
     CHECK(row.entry_incarnation == b.incarnation && row.is_long == (sign > 0));
     near(row.entry_price, 100 + sign * 10); near(row.exit_price, 100 + sign * 20);
     near(row.qty, 1); near(row.commission, 8); near(row.pnl, 2);
-    near(physical_lot(h, b).qty, 2); near(physical_lot(h, b).entry_fee(3), 6);
+    near(physical_lot(h, b).qty, 2); near(physical_lot(h, b).entry_commission_account, 4);
     const auto& a_after = physical_lot(h, a);
     CHECK(a_after.entry_incarnation == a_before.entry_incarnation);
     CHECK(a_after.entry_id == a_before.entry_id && a_after.time == a_before.time);
@@ -311,9 +311,9 @@ void flatten_after_add() {
     CHECK(h.physical_position().signed_units == 0);
 }
 
-// Distinct group kinds produce no receipt, even for a deduction too
-// small to change the recipient's remaining units.
-void distinct_group_kinds(double sign) {
+// A deduction too small to change the recipient's remaining units leaves a
+// receipt that took nothing, also when the recipient ends the others itself.
+void group_subtraction_absorbed(double sign) {
     Host h; start(h,sign > 0 ? "G5-subtract-long" : "G5-subtract-short",1,2);
     // expectation corrected: 2^60 and 1 -> 2^36 and 1e-8, because the
     // recipient must fit and subtracting the fill must still round away.
@@ -327,7 +327,14 @@ void distinct_group_kinds(double sign) {
     REQUIRE(fills(h,filler).size() == 1);
     CHECK(fills(h,filler)[0].terminal);
     CHECK(fills(h,filler)[0].filled_working == 1e-8 && fills(h,filler)[0].current_ticket == 2);
-    CHECK(events<no::ReservationReducedEvent>(h).empty());
+    // expectation corrected: 0 -> 1 reductions, because what happens to the others of a group is what the
+    // order that traded names (include/pineforge/native_order.hpp, GroupEffect), as in version 1.16.0.
+    const auto reduced = events<no::ReservationReducedEvent>(h); REQUIRE(reduced.size() == 1);
+    CHECK(reduced[0].recipient == recipient);
+    CHECK(reduced[0].cause.ordinal == fills(h,filler)[0].ordinal);
+    CHECK(reduced[0].requested_delta == 1e-8 && reduced[0].actual_deduction == 0);
+    CHECK(reduced[0].before.q == 0x1p36);
+    CHECK(std::get<no::RemainingProjectionUnits>(reduced[0].after).q == 0x1p36);
     CHECK(events<no::CancelledEvent>(h).empty());
     CHECK(fills(h,recipient).empty());
     bool kept = false;   // the recipient keeps its units
@@ -405,7 +412,7 @@ int main() {
         run_case(sign>0?"OHLC long unrelated insertion":"OHLC short unrelated insertion",[&]{chronological_crossings(sign,true);});
         run_case(sign>0?"C9 long transaction first":"C9 short transaction first",[&]{flat_incarnation_order(sign,true);});
         run_case(sign>0?"C9 long close first":"C9 short close first",[&]{flat_incarnation_order(sign,false);});
-        run_case(sign>0?"long distinct group kinds":"short distinct group kinds",[&]{distinct_group_kinds(sign);});
+        run_case(sign>0?"G5 long postcommit subtraction absorbed":"G5 short postcommit subtraction absorbed",[&]{group_subtraction_absorbed(sign);});
     }
     run_case("G5 waiting across a sub-ulp second fill", [] { waiting_child(1e-8); });
     run_case("G5 waiting across two large fills", [] { waiting_child(0x1p30); });

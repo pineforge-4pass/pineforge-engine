@@ -11,19 +11,19 @@ inputs via the C ABI, and runs a clean backtest.
 ```
 $ python3 sweep.py
 sweeping 12 combos
-  fast=08 slow=21 sig=09  trades= 66  pnl= -3368.61  win=27.3%
-  fast=08 slow=26 sig=09  trades= 64  pnl= -3901.38  win=26.6%
-  fast=08 slow=32 sig=09  trades= 58  pnl= -3534.33  win=27.6%
-  fast=08 slow=40 sig=09  trades= 54  pnl= -3765.04  win=27.8%
-  fast=12 slow=21 sig=09  trades= 54  pnl= -2962.30  win=29.6%
-  fast=12 slow=26 sig=09  trades= 50  pnl= -2575.42  win=30.0%   <- baseline params
+  fast=08 slow=21 sig=09  trades= 63  pnl= -3512.57  win=25.4%
+  fast=08 slow=26 sig=09  trades= 60  pnl= -3801.00  win=26.7%
+  fast=08 slow=32 sig=09  trades= 54  pnl= -3424.44  win=27.8%
+  fast=08 slow=40 sig=09  trades= 50  pnl= -3377.17  win=28.0%
+  fast=12 slow=21 sig=09  trades= 51  pnl= -3052.39  win=29.4%
+  fast=12 slow=26 sig=09  trades= 46  pnl= -2285.80  win=30.4%   <- baseline params
   ...
-12 runs in 6.0 ms (0.5 ms/run)
+12 runs in <time> ms (<time> ms/run)
 
 top 3 by net pnl:
-  (12,32, 9)  pnl=-2189.41
-  (16,21, 9)  pnl=-2309.95
-  (16,26, 9)  pnl=-2541.80
+  (12,32, 9)  pnl=-1515.80
+  (16,21, 9)  pnl=-2272.80
+  (16,26, 9)  pnl=-2274.73
 ```
 
 Numbers depend on the OHLCV snapshot — refresh with

@@ -45,7 +45,7 @@ void scratch_file_io() {
     require(io.total.pread.calls == chunks && io.total.pread.bytes == expected.size()
             && io.total.pwrite.calls == 0 && io.total.fdatasync.calls == 0,
             "ScratchFile wrapper did not observe exactly the real chunk reads");
-    const Context context{chunks, chunks, 0};
+    const Context context{chunks};
     // Each group of k actual reads consumes ONE fixed byte window. RANDOM was
     // issued at open, outside RUN, so every measured advice must be DONTNEED.
     require(io.total.fadvise.calls == io.total.dontneed && io.total.random == 0,
@@ -54,7 +54,7 @@ void scratch_file_io() {
             "Two full read windows never reached the advice wrapper");
     bound("scratch.one_window_dontneed_calls", first_window.total.dontneed,
           ceil_div(first_window.total.pread.bytes, kCacheBytes),
-          {chunks_per_window, chunks, 0});
+          {chunks_per_window});
     bound("scratch.two_window_dontneed_calls", io.total.dontneed,
           ceil_div(io.total.pread.bytes, kCacheBytes), context);
 }

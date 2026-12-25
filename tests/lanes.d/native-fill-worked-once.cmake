@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_native_fill_worked_once)
+pineforge_add_unit_test(test_native_fill_worked_once)

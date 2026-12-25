@@ -113,8 +113,7 @@ public:
         if (pine_bar_index() != 1) return;
         // Two different pairs:
         //   ("a<sep>b", "c") and ("a", "b<sep>c").
-        // For US the adapter's exit/replacement strings are identical.
-        // For NUL source_key hashes identical left + NUL + right bytes.
+        // Joined by the separator, both read a<sep>b<sep>c.
         const std::string left = std::string("a") + separator_ + "b";
         const std::string right = std::string("b") + separator_ + "c";
         strategy_order("c", true, 1, 80);
@@ -256,7 +255,7 @@ int main() {
     for (char separator : {'\x1f', '\0'}) {
         const std::string label = separator == '\0' ? "NUL" : "US";
         // Exercise the same call on bar 1 with and without a window starting there.
-        // Rule 9: only "c" has a waiting order. The malformed selector can't match.
+        // Only "c" has a waiting order. A malformed selector can't match one, and is refused all the same.
         for (bool selected : {false, true}) {
             for (bool from_first : {false, true}) {
                 row = label + "/colliding_exits/"
@@ -264,10 +263,9 @@ int main() {
                     + (selected ? "selected" : "ordinary");
                 CollidingExits host(separator, from_first);
                 run(host, selected);
-                refused(host, "exit.id");
-                // expectation corrected: (1,0) -> (2,1) when the unmatched call goes first.
-                CHECK(host.attempted == (from_first ? 2 : 1));
-                CHECK(host.returned == (from_first ? 1 : 0));
+                refused(host, from_first ? "exit.from_entry" : "exit.id");
+                CHECK(host.attempted == 1);
+                CHECK(host.returned == 0);
             }
             for (const auto& door : doors) {
                 // Check both the length-aware interior and the end positions.
@@ -281,14 +279,6 @@ int main() {
                         + (selected ? "/selected" : "/ordinary");
                     IdDoor host(door.door, values[index]);
                     run(host, selected);
-                    // expectation corrected: refusal -> 1 return, because rule 9
-                    // finds zero lots and zero orders with this selector.
-                    if (door.door == Door::ExitFrom || door.door == Door::BracketFrom) {
-                        CHECK(host.native_state().kind == NativeLifecycleKind::Completed);
-                        CHECK(host.attempted == 1 && host.returned == 1);
-                        CHECK(host.trade_count() == 0);
-                        continue;
-                    }
                     refused(host, door.field);
                     CHECK(host.attempted == 1);
                     // expectation corrected: 1 -> 0, because a bad live argument

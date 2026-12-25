@@ -1,13 +1,14 @@
 #pragma once
-// math.asin, math.acos, math.atan and math.log10 of a running Pine script,
-// with the last digit TradingView gives them.
+// math.asin, math.acos, math.atan, math.log10, math.cos and math.tan of a running
+// Pine script, with the last digit TradingView gives them.
 //
 // Recorded on TradingView 2026-12-23: a running script takes the steps of Sun's
-// fdlibm for asin, acos and atan, and its log10 is the double nearest to the
-// exact logarithm. A C library ends in another digit now and then, and not every
-// C library in the same one. The functions below are made of steps that every
-// machine rounds alike, as long as the compiler fuses none of them
-// (-ffp-contract=off, which the library hands to its users).
+// fdlibm for asin, acos and atan, and its log10, cos and tan are the double
+// nearest to the exact value, but for one recorded cosine, that of 823974.5.
+// A C library ends in another digit now and then, and not every C library in the
+// same one. The functions below are made of steps that every machine rounds
+// alike, as long as the compiler fuses none of them (-ffp-contract=off, which the
+// library hands to its users).
 //
 // pine_asin follows e_asin.c, pine_acos e_acos.c and pine_atan s_atan.c, with
 // the numbers in them. The notice of those files:
@@ -103,6 +104,68 @@ inline double careful_log10(double part, double twos) {
     const TwoPart twos_log =
         product({twos, 0.0}, {0.3010299956639812, -2.8037281277851704e-18});
     return sum(twos_log, part_log).high;
+}
+
+// a + b with nothing lost, whichever is the larger.
+inline TwoPart added(double a, double b) {
+    const double high = a + b;
+    const double taken = high - a;
+    return {high, (a - (high - taken)) + (b - taken)};
+}
+
+// The double nearest to a / b.
+inline double divided(TwoPart a, TwoPart b) {
+    const double high = a.high / b.high;
+    return high + ((std::fma(-high, b.high, a.high) + a.low) - high * b.low) / b.high;
+}
+
+// Below 2^20 quarter turns.
+constexpr double kLargestAngle = 1.6e6;
+
+// An angle is a whole number of quarter turns and a rest of at most an eighth.
+struct Angle {
+    int turns;
+    TwoPart rest;
+};
+
+// Pi / 2 stands here in four pieces. The first three are so short that their
+// products with the number of turns lose nothing.
+inline Angle reduced(double x) {
+    const double turns = std::nearbyint(x * 0.6366197723675814);
+    const TwoPart first = added(x - turns * 0x1.921fb544p+0, -turns * 0x1.0b4611a6p-34);
+    const TwoPart second = added(first.high, -turns * 0x1.3198a2ep-69);
+    const double low = (first.low + second.low) - turns * 0x1.b839a252049c1p-104;
+    return {static_cast<int>(turns), joined(second.high, low)};
+}
+
+// For a rest r and z = r * r the cosine is 1 - z / 2! + z^2 / 4! - z^3 / 6! + ...,
+// and the sine is r * (1 - z / 3! + z^2 / 5! - z^3 / 7! + ...). The first terms and
+// the sums are worked out in two parts each: the error is below a ten-thousandth
+// of the last digit.
+inline TwoPart cosine(TwoPart r) {
+    const TwoPart z = product(r, r);
+    const double t = z.high;
+    const double tail =
+        1.0 / 40320 - t * (1.0 / 3628800 - t * (1.0 / 479001600 - t * (1.0 / 87178291200.0
+        - t * (1.0 / 20922789888000.0 - t * (1.0 / 6402373705728000.0
+        - t * (1.0 / 2432902008176640000.0))))));
+    TwoPart series = sum({-1.0 / 720, 0x1.f49f49f49f49fp-65}, product(z, {tail, 0.0}));
+    series = sum({1.0 / 24, 0x1.5555555555555p-59}, product(z, series));
+    series = sum({-0.5, 0.0}, product(z, series));
+    return sum({1.0, 0.0}, product(z, series));
+}
+
+inline TwoPart sine(TwoPart r) {
+    const TwoPart z = product(r, r);
+    const double t = z.high;
+    const double tail =
+        1.0 / 362880 - t * (1.0 / 39916800 - t * (1.0 / 6227020800.0 - t * (1.0 / 1307674368000.0
+        - t * (1.0 / 355687428096000.0 - t * (1.0 / 121645100408832000.0
+        - t * (1.0 / 51090942171709440000.0))))));
+    TwoPart series = sum({-1.0 / 5040, -0x1.a01a01a01a01ap-73}, product(z, {tail, 0.0}));
+    series = sum({1.0 / 120, 0x1.1111111111111p-63}, product(z, series));
+    series = sum({-1.0 / 6, -0x1.5555555555555p-57}, product(z, series));
+    return product(r, sum({1.0, 0.0}, product(z, series)));
 }
 
 // The numbers from 0.70703125 to 1.4140625 in 64 stretches. The factor of a
@@ -300,6 +363,24 @@ inline double pine_log10(double x) {
     const double edge = r2 * 0x1p-52 + std::fabs(high) * 0x1p-63;
     const double result = high + (low - edge);
     return result == high + (low + edge) ? result : careful_log10(part, twos);
+}
+
+// A larger angle, and what is no number, keeps the answer of the C library.
+inline double pine_cos(double x) {
+    using namespace pine_math_detail;
+    if (!(std::fabs(x) <= kLargestAngle)) return std::cos(x);
+    const Angle angle = reduced(x);
+    const int quarter = angle.turns & 3;
+    const double size = (quarter & 1) ? sine(angle.rest).high : cosine(angle.rest).high;
+    return quarter == 1 || quarter == 2 ? -size : size;
+}
+
+inline double pine_tan(double x) {
+    using namespace pine_math_detail;
+    if (x == 0.0 || !(std::fabs(x) <= kLargestAngle)) return std::tan(x);
+    const Angle angle = reduced(x);
+    const TwoPart above = sine(angle.rest), below = cosine(angle.rest);
+    return (angle.turns & 1) ? -divided(below, above) : divided(above, below);
 }
 
 }  // namespace pineforge::source

@@ -23,7 +23,7 @@ class SpecShadowing(unittest.TestCase):
 
     def test_declaring_a_shadowed_sizing_knob_fails(self):
         for line in ("    margin.sizing = NativeLiquidationSizing::ShortfallMultiple;\n",
-                     "    margin.shortfall_multiple = 4.0;\n",
+                     "    margin.margin_call_multiple = 4.0;\n",
                      "    margin.liquidation_min_units = 1.0;\n"):
             mutated = PROJECT.replace(PROJECT_ANCHOR, PROJECT_ANCHOR + line)
             mutated += UNITS_HOOK.replace("BODY", "return view.position.signed_units;")
@@ -34,7 +34,7 @@ class SpecShadowing(unittest.TestCase):
     def test_a_yielding_hook_makes_the_knob_live(self):
         # The same declaration is legitimate once the hook can return nullopt.
         declared = PROJECT.replace(PROJECT_ANCHOR, PROJECT_ANCHOR
-                                     + "    margin.shortfall_multiple = 4.0;\n")
+                                     + "    margin.margin_call_multiple = 4.0;\n")
         yielding = declared + UNITS_HOOK.replace(
             "BODY", "if (view.mark < 0.0) return std::nullopt;\nreturn view.position.signed_units;")
         self.assertEqual(check(yielding), [])

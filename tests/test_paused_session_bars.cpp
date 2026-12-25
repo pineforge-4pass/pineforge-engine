@@ -67,7 +67,7 @@ Cells controls(int width, bool split) {
 
 bool grid(const char* hours, int width, const Cells& cells) {
     const auto tf = std::to_string(width);
-    const auto calendar = nc::parse_session(hours, "UTC");
+    const auto calendar = nc::parse_session(hours, "UTC", nc::as_written);
     const auto frame = nc::parse_timeframe(tf);
     if (!calendar || !frame) {
         std::cerr << "NOT COMPARED " << hours << ' ' << tf << " expected calendar/frame 1/1 got "
@@ -204,6 +204,35 @@ bool usual_day(const Hours& hours, int width) {
     return true;
 }
 
+// Nor does a text of its own for that day, the 6th of January 1970, that says what the usual one does.
+bool same_text(const Hours& hours, int width) {
+    const std::string text = hours.text, zone = "UTC", tf = std::to_string(width);
+    SymInfo symbol;
+    symbol.timezone = zone;
+    symbol.session = text;
+    symbol.session_corrections.emplace_back(19700106, text);
+    const auto cell = [&](Time t) {
+        return Cell{session_intraday_bucket_open_ms(t, width * 60, zone, text),
+                    session_intraday_bucket_end_ms(t, width * 60, zone, text)};
+    };
+    const auto close = [&](Time t) { return pineforge::detail::symbol_session_time_close(t, tf, text, zone, tf); };
+    for (Time t = hours.day.open; t < hours.day.end; t += minute) {
+        if (t >= hours.rest.open && t < hours.rest.end) continue;
+        const auto usual = cell(t);
+        const auto usual_close = close(t);
+        const internal::TradingCalendarScope dates(nullptr, nullptr, &symbol);
+        const auto own = cell(t);
+        const auto own_close = close(t);
+        if (own.open == usual.open && own.end == usual.end && (is_na(usual_close) || own_close == usual_close))
+            continue;
+        std::cerr << "FAIL own text " << text << ' ' << tf << " at " << t << " expected " << usual.open << '-'
+                  << usual.end << " closing at " << usual_close << " got " << own.open << '-' << own.end
+                  << " closing at " << own_close << '\n';
+        return false;
+    }
+    return true;
+}
+
 // The morning alone: the day's last bar ends with its trading at 11:31.
 bool half_day(int width, Cell last) {
     const auto frame = nc::parse_timeframe(std::to_string(width));
@@ -222,7 +251,8 @@ struct Stream final : NativeStrategyHost {
     }
 };
 
-bool live(int width, Cell crossing, Time prior, bool by_trade) {
+// `quiet` cells of this morning end before the first print.
+bool live(int width, Cell crossing, Time prior, std::size_t quiet, bool by_trade) {
     const auto tf = std::to_string(width);
     const auto label = tf + (by_trade ? " trade" : " clock");
     auto spec = r4_test::spec("paused-session");
@@ -248,8 +278,12 @@ bool live(int width, Cell crossing, Time prior, bool by_trade) {
                   << " and stream end got " << host.last_error() << '\n';
         return false;
     }
-    if (before != 1 || host.confirmed.size() != 2) {
-        std::cerr << "FAIL " << label << " expected 1 bar before and 2 at " << crossing.end
+    // Source: docs/pages/native-engine.md, "Batch OHLCV vs ticks vs quiet". expectation
+    // corrected: 1 bar before and 2 at the end -> one more for each quiet cell,
+    // because the clock makes the bars by default.
+    if (before != 1 + quiet || host.confirmed.size() != 2 + quiet) {
+        std::cerr << "FAIL " << label << " expected " << 1 + quiet << " bars before and "
+                  << 2 + quiet << " at " << crossing.end
                   << " got " << before << '/' << host.confirmed.size() << '\n';
         return false;
     }
@@ -397,7 +431,7 @@ bool across_break(int width, const Cells& cells, std::size_t index) {
     const auto crossing = cells[index];
     bool ok = request(width, crossing);
     ok &= chart(paused, width, cells);
-    for (bool trade : {false, true}) ok &= live(width, crossing, cells.back().open, trade);
+    for (bool trade : {false, true}) ok &= live(width, crossing, cells.back().open, index, trade);
     return ok;
 }
 
@@ -517,7 +551,8 @@ int main() {
                               Hours{restart, {stamp(930), stamp(1501)}, {stamp(1131), stamp(1300)}},
                               Hours{continuous, {stamp(930), stamp(1501)}, {}},
                               Hours{counted, {stamp(900), stamp(1531)}, {stamp(1137), stamp(1230)}}}) {
-        for (int width : {1, 5, 15, 30, 45, 60, 75, 90, 120, 180, 240}) ok &= usual_day(hours, width);
+        for (int width : {1, 5, 15, 30, 45, 60, 75, 90, 120, 180, 240})
+            ok &= usual_day(hours, width) && same_text(hours, width);
     }
     ok &= half_day(15, {stamp(1115), stamp(1131)});
     ok &= half_day(45, {stamp(1100), stamp(1131)});

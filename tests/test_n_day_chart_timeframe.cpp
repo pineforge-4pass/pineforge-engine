@@ -377,8 +377,11 @@ std::vector<std::int64_t> epoch_grid(int n, std::int64_t first,
 }
 
 // Independent UTC 24x7 fixture oracle: scan civil years rather than querying
-// the production calendar bounds. Retain a leading partial period, but publish
-// only periods whose independently clipped close is at or before until.
+// the production calendar bounds. Publish only periods that open in the range
+// and whose independently clipped close is at or before until.
+// expectation corrected: the live chart's bar of 30 November, which opened before
+// the first row -> none, because grid() above holds for a live chart, too:
+// "Backtest and live are modes of one engine" (docs/pages/streaming.md).
 std::vector<std::pair<std::int64_t, std::int64_t>> completed_year_day_periods(
         int n, std::int64_t first, std::int64_t until) {
     assert(n > 0);
@@ -389,7 +392,7 @@ std::vector<std::pair<std::int64_t, std::int64_t>> completed_year_day_periods(
         const auto year_end = date(year + 1, 1, 1);
         for (auto open = date(year, 1, 1); open < year_end; open += n * day) {
             const auto close = std::min(open + n * day, year_end);
-            if (close > first && close <= until) periods.emplace_back(open, close);
+            if (open >= first && close <= until) periods.emplace_back(open, close);
         }
     }
     return periods;
@@ -397,14 +400,12 @@ std::vector<std::pair<std::int64_t, std::int64_t>> completed_year_day_periods(
 
 void stream_tick_labels() {
     // Wrapped sessions use their closing date as the trading date. Start at
-    // the first session of a year-aligned bucket and retain only that bar.
+    // the first session of a bucket and retain only that bar.
     // TradingView's 2D/3D/5D charts restart on 1 January (#811).
-    const auto earliest = date(2024, 1, 15);
-    const auto periods = completed_year_day_periods(3, earliest, date(2024, 2, 1));
-    const auto first_period = std::find_if(periods.begin(), periods.end(),
-        [earliest](const auto& period) { return period.first >= earliest; });
-    assert(first_period != periods.end());
-    const auto trading_date = first_period->first;
+    // expectation corrected: 16 January -> 9 January opens a bar, because a live
+    // chart counts the dates that trade, as the run over all bars does. From
+    // Monday, the 1st, the 9th to the 11th are the third three.
+    const auto trading_date = date(2024, 1, 9);
     const auto local_stamp = [&](int offset, int hour) {
         const auto civil = native_calendar::native_civil_date(trading_date / day - 1 + offset);
         const auto resolved = native_calendar::resolve_civil("America/New_York",
@@ -417,7 +418,7 @@ void stream_tick_labels() {
     strategy_set_syminfo_timezone(handle, "America/New_York");
     strategy_set_syminfo_session(handle, "1800-1700");
     const Bar warmup{100.0, 100.0, 100.0, 100.0, 1.0, local_stamp(0, 18)};
-    // Tick/clock harness: test_streaming.cpp's
+    // Tick/clock harness: test_streaming_l4d.cpp's
     // test_partial_mtf_aggregator_survives_handoff.
     assert(probe.stream_begin(&warmup, 1, "1D", "3D"));
     assert(probe.stream_is_realtime());
@@ -452,7 +453,7 @@ void stream_chart(const std::vector<Bar>& bars) {
     auto handle = static_cast<pf_strategy_t>(&probe);
     strategy_set_syminfo_timezone(handle, "UTC");
     strategy_set_syminfo_session(handle, "24x7");
-    // Public confirmed-bar harness: test_streaming.cpp's
+    // Public confirmed-bar harness: test_streaming_l4d.cpp's
     // test_confirmed_mtf_and_rejected_input. Warmup crosses the year boundary;
     // the pending aggregate must then continue through real stream pushes.
     const auto live = std::lower_bound(bars.begin(), bars.end(), date(2024, 1, 10),
@@ -520,10 +521,11 @@ void selected_chart(const std::vector<Bar>& bars) {
     counts.struct_size = sizeof counts;
     counts.version = 1;
     assert(strategy_selected_window_counts_v1(handle, &counts) == 0);
-    // The start cuts the period of 30 November. Its days in the range, 1 and
-    // 2 December, belong to no chart bar.
-    assert(counts.fed_input_bars == bars.size() - 2);
-    assert(counts.window_input_bars == bars.size() - 2);
+    // The period of 30 November opens before the first row, so it is no chart bar.
+    // Its two days that are there, 1 and 2 December, are rows of the range all the
+    // same: a row counts by its own time.
+    assert(counts.fed_input_bars == bars.size());
+    assert(counts.window_input_bars == bars.size());
     assert(counts.fed_script_bars == opens.size());
     assert(counts.window_script_bars == opens.size());
 }
@@ -584,11 +586,12 @@ void selected_controls(const std::vector<Bar>& bars) {
         closed_fill(held.get_report_trade(0), opens[3], price(opens[3]), opens.back(), price(last));
     };
     // The range is from Friday, 1 December, to Thursday, 6 June. The start cuts
-    // the week of 27 November. The week of 3 June and the month of June do not
-    // end in the range, so they are no chart bars.
+    // the week of 27 November, which runs as the one warm-up bar
+    // (docs/pages/public-contract.md, "Window reports and stability"). The week of
+    // 3 June and the month of June do not end in the range, so they are no chart bars.
     std::vector<std::int64_t> days, weeks, months;
     for (const Bar& bar : bars) days.push_back(bar.timestamp);
-    for (auto stamp = date(2023, 12, 4); stamp <= date(2024, 5, 27); stamp += 7 * day)
+    for (auto stamp = date(2023, 11, 27); stamp <= date(2024, 5, 27); stamp += 7 * day)
         weeks.push_back(stamp);
     months.push_back(date(2023, 12, 1));
     for (int month = 1; month <= 5; ++month) months.push_back(date(2024, month, 1));
@@ -1045,8 +1048,8 @@ void calendar_filled_entry(const CalendarTailProbe& probe,
 
 void calendar_held_report_count(const CalendarTailProbe& probe, int expected_reports) {
     // The held strategy has no realized exit. A historical terminal mark
-    // contributes one report row, with the last calculation left out too.
-    // Warmup and live-horizon modes exclude that mark (pineforge.h).
+    // contributes one report row, also when the last calculation is
+    // suppressed; warmup and live-horizon modes exclude that mark.
     assert(probe.report_trade_count() == expected_reports
            && "F1 held-position report count must follow the terminal-mark policy");
     ReportC report{};
@@ -1351,9 +1354,10 @@ void calendar_stream_and_live_controls() {
         assert(suppressed.rows.size() == 1);
         calendar_rows(suppressed, first_period, test.boundaries, false);
         calendar_filled_entry(suppressed, input, test.boundaries);
-        // expectation corrected: reports 0 -> 1, because the setting leaves out a calculation and
-        // not the open trade. Source: 1.16.0 reports it on a chart whose bars were handed in. The
-        // second period is the last whole one, and the row is marked at its close.
+        // expectation corrected: reports 0 -> 1, because "every lot that is still
+        // open then has its range-end row, as in a run without this flag"
+        // (pineforge.h, strategy_set_probe_suppress_tail_logic). The second
+        // period is the last whole one: it fills the entry and marks the lot.
         calendar_held_report_count(suppressed, 1);
         calendar_open_trade(suppressed, two_periods);
     }
@@ -2086,16 +2090,14 @@ void selected_calendar_bounds() {
     assert(aligned.report_trade_count() == 1);
     closed_fill(aligned.closed_trade(0), 3 * hour, 10.0, 4 * hour, 10.0);
 
-    // expectation corrected: 1 -> 0 warm-up bars, because 01:01 cuts the 01:00 hour.
-    // expectation corrected: 1 -> 2 report rows and invested closes, because
-    // bar zero buys at 02:00, exits at 03:00 and bar two buys again at 04:00.
+    // expectation corrected: 0 -> 1 warm-up bars, because the 01:00 hour that 01:01 cuts is the
+    // last warm-up bar (docs/pages/public-contract.md, "Window reports and stability").
+    // expectation corrected: 2 -> 1 report rows and invested closes, because bar zero is that
+    // warm-up bar and leaves no order: bar two buys at 03:00 and bar three sells at 04:00.
     Probe cut(Action::RoundTrips, true);
-    check_start(cut, hour + minute, {2 * hour, 3 * hour, 4 * hour}, 2);
-    assert(cut.report_trade_count() == 2);
-    closed_fill(cut.closed_trade(0), 2 * hour, 10.0, 3 * hour, 10.0);
-    const auto open = cut.get_report_trade(1);
-    assert(open.open_at_end && open.is_long);
-    closed_fill(open, 4 * hour, 10.0, 4 * hour, 10.0);
+    check_start(cut, hour + minute, {hour, 2 * hour, 3 * hour, 4 * hour}, 1);
+    assert(cut.report_trade_count() == 1);
+    closed_fill(cut.closed_trade(0), 3 * hour, 10.0, 4 * hour, 10.0);
 
     // A chart that shows New York's clock over a market in UTC has the same bars and trades.
     // expectation corrected: window_calendar_unsupported -> the run of `aligned`, because

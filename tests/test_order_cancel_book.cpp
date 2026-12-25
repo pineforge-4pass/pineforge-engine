@@ -84,8 +84,9 @@ struct Book : Host {
             leaving = waiting[at].definition->handle;
         }
         REQUIRE(cancel(leaving).status == no::CancelStatus::Cancelled);
-        // A cancel group of four ends with its member. A reduce group goes on.
-        const std::size_t gone = leaver == Leaver::Market ? 0 : leaver == Leaver::CancelGroup ? 4 : 1;
+        // expectation corrected: 4 -> 1 of a cancel group, because a program's cancel takes the
+        // order it names. Only the fill of a member ends the others.
+        const std::size_t gone = leaver == Leaver::Market ? 0 : 1;
         REQUIRE(queued() + gone == before);
     }
 

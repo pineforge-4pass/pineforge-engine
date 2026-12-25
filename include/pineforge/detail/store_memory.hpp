@@ -14,13 +14,13 @@ namespace pineforge::detail {
 
 // Indices in the run's private accounting array, not descriptor keys.
 enum class Store : unsigned {
-    ledger, trade, dependency, exit, book, position, roots, receipts, segments,
-    equity, history, calendar, recorded, projection, orders, names, matches,
-    output, lots, materialized, fill, opening, report, desk, events, match,
-    order, lot, subscriptions, spans, diagnostics, feeds, ticks, snapshots,
-    points, requests, instruments, sites, delivery, callers, days,
-    notes, definitions, tickets, settlement, inputs, rates, pending, roster,
-    intent, partitions, owners, script, pages, descriptors, journal, rows, count
+    ledger, roots, receipts, segments, equity, history, calendar, recorded,
+    orders, names, matches,
+    output, lots, materialized, fill, opening, report, events, match,
+    order, subscriptions, spans, diagnostics, feeds, ticks, snapshots,
+    points, requests, instruments, sites, delivery, days,
+    notes, definitions, settlement, inputs, rates,
+    intent, partitions, script, pages, descriptors, journal, rows, count
 };
 
 class StoreMemory {
@@ -29,7 +29,6 @@ public:
     // Two chunks can straddle a commit; readers retain four decoded pages.
     static constexpr std::size_t journal_frame = 65536;
     static constexpr std::size_t journal_minimum = 6 * journal_frame;
-    static constexpr std::size_t caller_bytes = 112;
     // Recorded equity, hashes, open and end times, overtaken placements,
     // the live ratio copy, captured equity and a report's two arrays.
     static constexpr std::size_t row_shares = 9;

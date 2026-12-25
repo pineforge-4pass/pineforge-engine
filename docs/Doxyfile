@@ -113,11 +113,12 @@ INPUT                  = groups.dox \
                          ../include/pineforge \
                          ../examples/native \
                          ../src/source \
-                         ../src/compat \
                          pages/index.md \
+                         pages/lessons.md \
                          pages/getting-started.md \
                          pages/install.md \
                          pages/mac-without-docker.md \
+                         pages/upgrading-2.0.md \
                          pages/integration-cmake.md \
                          pages/lifecycle.md \
                          pages/fill-model.md \
@@ -151,8 +152,8 @@ INPUT                  = groups.dox \
                          pages/abi-stability.md \
                          pages/public-contract.md \
                          pages/coverage.md \
-                         pages/exit-leg-activation.md \
                          pages/quantity-intent.md \
+                         order-machine.md \
                          native-settlement.md \
                          ../CONTRIBUTING.md \
                          ../CODE_OF_CONDUCT.md \

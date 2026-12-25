@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Counts the open lots that strategy.cancel puts in order to look at their exits. A
-// grid keeps many lots open, each with an exit, and cancels a name for every level on
-// every bar. Where every exit stays as it is there is no lot to look at: neither when
-// no order has the name, nor when a waiting entry goes, nor right after an exit was
-// sent at another price.
+// Counts the calls and open lots that strategy.cancel goes over, and the lots that it
+// puts in order to look at their exits. A grid keeps many lots open, each with an exit,
+// and cancels a name for every level on every bar. No exit has such a name, so the
+// cancel doesn't ask one after the other for it. And where every exit stays as it is
+// there is no lot to look at: neither when no order has the name, nor when a waiting
+// entry goes, nor right after an exit was sent at another price.
 #include <pineforge/bar.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -51,7 +52,9 @@ public:
                 continue;
             }
             if (way_ == Way::Moved) strategy_exit("X" + number, "L" + number, 1'000 + bar, 1);
+            const auto before = work_.asked;
             strategy_cancel("W" + number);
+            asked_ += work_.asked - before;
             if (way_ == Way::Waiting) strategy_entry("W" + number, true, 10, none, 1);
         }
     }
@@ -68,26 +71,33 @@ public:
         const auto lots = static_cast<std::size_t>(lots_);
         const auto waiting = way_ == Way::Waiting ? lots : 0;
         if (last_run_status() || machine.lots().size() != lots || machine.exit_count() != lots
-            || machine.orders().size() != waiting || !work_.asked) {
+            || machine.orders().size() != waiting || !asked_) {
             std::fprintf(stderr, "NOT COMPARED: status %d/0, error '%s'/'', lots %zu/%zu, exits %zu/%zu, "
-                                 "orders %zu/%zu, lots asked %llu/more than 0\n",
+                                 "orders %zu/%zu, rows gone over %llu/more than 0\n",
                          last_run_status(), last_error().c_str(), machine.lots().size(), lots,
                          static_cast<std::size_t>(machine.exit_count()), lots, machine.orders().size(), waiting,
-                         static_cast<unsigned long long>(work_.asked));
+                         static_cast<unsigned long long>(asked_));
             return false;
         }
-        constexpr std::uint64_t most = 1;
-        const auto each = work_.ranked / (lots * (bars.size() - 1));
-        std::printf("%s %d lots open, cancel of %s: %llu lots put in order a call, at most %llu\n",
-                    each <= most ? "PASS" : "FAIL", lots_, words[static_cast<int>(way_)],
-                    static_cast<unsigned long long>(each), static_cast<unsigned long long>(most));
-        return each <= most;
+        const auto cancels = lots * (bars.size() - 1);
+        const bool ordered = few("lots put in order", work_.ranked / cancels, 1);
+        // An exit at another price can leave another one of its lot too much, so the
+        // next cancel asks every lot once.
+        return (way_ == Way::Moved || few("calls and lots gone over", asked_ / cancels, 20)) && ordered;
     }
 
 private:
+    bool few(const char* what, std::uint64_t each, std::uint64_t most) const {
+        std::printf("%s %d lots open, cancel of %s: %llu %s a call, at most %llu\n",
+                    each <= most ? "PASS" : "FAIL", lots_, words[static_cast<int>(way_)],
+                    static_cast<unsigned long long>(each), what, static_cast<unsigned long long>(most));
+        return each <= most;
+    }
+
     const int lots_;
     const Way way_;
     TradeWork work_;
+    std::uint64_t asked_ = 0;
 };
 } // namespace
 

@@ -306,6 +306,43 @@ void trail_at_small_close() {
         check("trail from the smaller close", 95, s.closed_trade(0).exit_price);
 }
 
+// The rule is recorded on TradingView; the prices here are our own. A stop that the trails' look at
+// a small close puts at that very price trades at the next small open.
+void stop_put_at_small_close() {
+    Strategy s;
+    s.begin(true, true);
+    const auto trail = [&](double offset) {
+        OrderLink::Exit exit{};
+        exit.id = "trail"; // on every lot
+        exit.percent = 100;
+        exit.qty = exit.limit = exit.stop = exit.profit = exit.loss = exit.trail_points = none;
+        exit.trail_price = 105;
+        exit.trail_offset = offset;
+        s.link.exit(exit);
+    };
+    s.link.bar({100, 100, 100, 100, 86'400'000, 0, 0}, [&](const OrderLink::Piece&, bool) {
+        s.link.order("first", true, none, none, 1, {}, {}, 0);
+        // The stop arms on the way up to 107. The limit fills on the way back.
+        s.link.order("second", true, 104, 106, 1, {}, {}, 0);
+        trail(4);
+    });
+    // The first trail starts at 105 and sells at 103. The second takes over that start with its
+    // pause used up, so the way up doesn't halt there, and it starts at the close of 106.
+    const ChartBar day{104, 107, 100, 103, 172'800'000, 1, 1,
+                       {{104, 107, 100, 106}, {102, 104, 101, 103}}};
+    s.link.bar(day, [&](const OrderLink::Piece& point, bool closing) {
+        // Without a distance the stop stands at the best price.
+        if (!closing && point.close == 100) trail(0);
+    });
+    s.link.end();
+    check("two trailing exits", 2u, s.closed_trade_count());
+    if (s.closed_trade_count() != 2) return;
+    check("first trail", 103, s.closed_trade(0).exit_price);
+    const auto second = s.closed_trade(1);
+    check("lot of the second trail", "second", second.entry_id);
+    check("stop put at the small close", 102, second.exit_price);
+}
+
 void small_bars(const ChartBar& day) {
     Strategy s;
     s.begin(true);
@@ -515,6 +552,7 @@ int main() {
     small_bars(day);
     small_close_and_gap();
     trail_at_small_close();
+    stop_put_at_small_close();
     refill_at_small_bars();
     fill_before_small_close(32, true);
     fill_before_small_close(35, false);

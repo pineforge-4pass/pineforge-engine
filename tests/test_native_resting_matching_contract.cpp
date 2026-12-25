@@ -95,9 +95,9 @@ void continuous_stop_limit(double sign,int slip) {
     if(a.size()==1 && f.size()==1) {
         CHECK(a[0].kind==no::ActivationKind::StopLimit && a[0].reached_price==100+sign);
         CHECK(f[0].raw_price==a[0].reached_price);
-        // derived from rule 13: limits have no slippage.
-        // expectation corrected: 102 -> 101 and 98 -> 99, because the limit fills at activation.
-        CHECK(f[0].resolved_price==100+sign);
+        // Two points of slippage pass the limit, which "caps the resolved fill at the level after slippage" (native-engine.md).
+        // expectation corrected: 101 -> 102 and 99 -> 98 with slippage, because the limit takes it up to its own price.
+        CHECK(f[0].resolved_price==100+sign*(slip?2:1));
         CHECK(f[0].cursor.point.ordinal==a[0].cursor.point.ordinal && f[0].cursor.t==a[0].cursor.t);
         CHECK(f[0].cursor.point.provenance==NativePriceProvenance::Confirmed);
     }
@@ -122,8 +122,8 @@ void discrete_stop_limit_partial(double sign,int slip) {
     if(f.size()==2){
         CHECK(f[0].raw_price==100+sign*2 && f[1].raw_price==100);
         CHECK(f[0].resolved_price==100+sign*2);
-        // derived from rule 13: limits have no slippage.
-        // expectation corrected: 102 -> 100 and 98 -> 100, because the second print is better.
+        // Slippage cannot take the second order past its own limit.
+        // expectation corrected: 102 -> 100 and 98 -> 100, because that limit is 100.
         CHECK(f[1].resolved_price==100);
         CHECK(f[0].terminal && f[1].terminal);
     }

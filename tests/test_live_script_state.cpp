@@ -1,4 +1,5 @@
 #include <pineforge/checked_settings.hpp>
+#include <pineforge/drawing.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/ta.hpp>
 
@@ -30,6 +31,7 @@ struct Kept {
     std::vector<double> closes;       // var array<float> closes
     Series<double> price;             // price = close, read as price[1]
     ta::SMA average{2};
+    DrawingArena<LabelRec> labels{50};  // label.new() at every calculation
     double requested = 0;             // request.security on the chart's own timeframe
 };
 
@@ -71,6 +73,7 @@ struct Script final : source::PineStrategyHost {
         ++kept.bars;
         ++kept.object.bars;
         kept.closes.push_back(bar.close);
+        pf_label_new(kept.labels, pine_bar_index(), bar.close, "bar");
         double average = 0;
         if (history_advances_new_bar()) {
             kept.price.push(bar.close);
@@ -140,6 +143,9 @@ void check(const std::string& where, const Read& read, int bar, double price, do
     expect(where, "field of an object", bar + 1, read.kept.object.bars);
     expect(where, "size of an array", bar + 1, static_cast<double>(read.kept.closes.size()));
     expect(where, "last element of the array", price, read.kept.closes.back());
+    // One label for each bar, and no trace of the others: a long live run doesn't grow with its trades.
+    expect(where, "standing labels", bar + 1, static_cast<double>(read.kept.labels.order().size()));
+    expect(where, "labels ever numbered", bar + 1, read.kept.labels.size());
     expect(where, "series", price, read.kept.price[0]);
     if (bar == 0) return;
     expect(where, "series one bar back", before, read.kept.price[1]);

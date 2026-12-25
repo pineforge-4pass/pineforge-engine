@@ -76,7 +76,7 @@ public:
         cohort_.reset();
         commands = max_retained = max_capacity = 0;
         trace.clear();
-        CHECK(core().cohort_receipts().empty());
+        CHECK(core().cohort_receipt_view().empty());
         CHECK(core().cohort_receipt_base() == 0);
         CHECK(core().cohort_receipt_count() == 0);
     }
@@ -224,7 +224,8 @@ void window_mechanics() {
     core.cohort_add(no::CohortHandle{}, origin);
     core.cohort_remove(cohort, origin);
     core.cohort_add(cohort, origin);
-    const auto rows = core.cohort_receipts();
+    const auto receipts = core.cohort_receipt_view(); // reads the core anew each time
+    const std::vector<no::CohortReceipt> rows(receipts.begin(), receipts.end());
     CHECK(rows.size() == 4 && core.cohort_receipt_base() == 0);
     CHECK(core.cohort_receipt_count() == 4);
     const auto last_ordinal = core.last_ordinal();
@@ -232,10 +233,10 @@ void window_mechanics() {
     const auto history_end = core.history_end();
     CHECK(core.retire_cohort_receipts(2) == 2);
     CHECK(core.cohort_receipt_base() == 2 && core.cohort_receipt_count() == 4);
-    CHECK(core.cohort_receipts().size() == 2);
-    if (core.cohort_receipts().size() == 2) {
-        CHECK(same(core.cohort_receipts()[0], rows[2]));
-        CHECK(same(core.cohort_receipts()[1], rows[3]));
+    CHECK(receipts.size() == 2);
+    if (receipts.size() == 2) {
+        CHECK(same(receipts[0], rows[2]));
+        CHECK(same(receipts[1], rows[3]));
     }
     CHECK(core.retire_cohort_receipts(2) == 0);
     CHECK(core.retire_cohort_receipts(0) == 0);
@@ -246,27 +247,27 @@ void window_mechanics() {
     core.cohort_remove(cohort, origin);
     CHECK(!core.cohort_contains(cohort, origin));
     CHECK(core.cohort_receipt_base() == 2 && core.cohort_receipt_count() == 5);
-    CHECK(core.cohort_receipts().back().operation == no::CohortReceiptOperation::Remove);
+    CHECK(receipts.back().operation == no::CohortReceiptOperation::Remove);
     CHECK(core.retire_cohort_receipts(std::numeric_limits<std::size_t>::max()) == 3);
-    CHECK(core.cohort_receipts().empty());
+    CHECK(receipts.empty());
     CHECK(core.cohort_receipt_base() == 5 && core.cohort_receipt_count() == 5);
     core.cohort_add(cohort, origin);
     CHECK(core.cohort_receipt_base() == 5 && core.cohort_receipt_count() == 6);
-    CHECK(core.cohort_receipts().size() == 1);
-    CHECK(core.cohort_receipts().back().status == no::CohortReceiptStatus::Applied);
+    CHECK(receipts.size() == 1);
+    CHECK(receipts.back().status == no::CohortReceiptStatus::Applied);
 
     no::WorkingRequestCore moved(std::move(core));
     CHECK(moved.cohort_receipt_base() == 5 && moved.cohort_receipt_count() == 6);
-    CHECK(moved.cohort_receipts().size() == 1 && moved.cohort_contains(cohort, origin));
+    CHECK(moved.cohort_receipt_view().size() == 1 && moved.cohort_contains(cohort, origin));
     CHECK(core.cohort_receipt_base() == 0 && core.cohort_receipt_count() == 0);
-    CHECK(core.cohort_receipts().empty());
+    CHECK(receipts.empty());
     no::WorkingRequestCore assigned({"discarded-run", 7});
     assigned.cohort_add(no::CohortHandle{}, no::RequestHandle{});
     assigned = std::move(moved);
     CHECK(assigned.cohort_receipt_base() == 5 && assigned.cohort_receipt_count() == 6);
-    CHECK(assigned.cohort_receipts().size() == 1 && assigned.cohort_contains(cohort, origin));
+    CHECK(assigned.cohort_receipt_view().size() == 1 && assigned.cohort_contains(cohort, origin));
     CHECK(moved.cohort_receipt_base() == 0 && moved.cohort_receipt_count() == 0);
-    CHECK(moved.cohort_receipts().empty());
+    CHECK(moved.cohort_receipt_view().empty());
     auto* alias = &assigned;
     assigned = std::move(*alias);
     CHECK(assigned.cohort_receipt_base() == 5 && assigned.cohort_receipt_count() == 6);
@@ -274,7 +275,7 @@ void window_mechanics() {
     CHECK(assigned.retire_cohort_receipts(6) == 0);
     assigned.reset({"reset-run", 2});
     CHECK(assigned.cohort_receipt_base() == 0 && assigned.cohort_receipt_count() == 0);
-    CHECK(assigned.cohort_receipts().empty() && assigned.cohorts().empty());
+    CHECK(assigned.cohort_receipt_view().empty() && assigned.cohort_lookup().size() == 0);
     CHECK(assigned.cohort_open().value == 1);
 }
 }  // namespace

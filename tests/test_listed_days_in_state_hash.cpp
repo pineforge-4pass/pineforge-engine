@@ -39,6 +39,10 @@ const Listed days[] = {
     {"a day with hours of its own before the last bar's day", 12, "1000-1600", at(15, 10)},
 };
 
+// Friday can open at 08:00 by its own hours, in the run with the day and in the one without it.
+// The usual hours say which day a bar counts for here, so Thursday lasts until 10:00.
+const Listed before_early_friday{"a day before one that opens early", 11, "1000-1600", at(12, 10)};
+
 class Chart final : public source::PineStrategyHost {
     void on_source_bar(const Bar&) override {
         // In and out, so that the state moves with every bar.
@@ -49,10 +53,10 @@ class Chart final : public source::PineStrategyHost {
 
 // Thursday the 11th is history. Friday and two bars of Monday arrive live.
 constexpr std::size_t history = 6;
-std::vector<Bar> tape() {
+std::vector<Bar> tape(bool early_friday) {
     std::vector<Bar> bars;
     for (const int date : {11, 12, 15})
-        for (int open = 10; open < (date == 15 ? 12 : 16); ++open) {
+        for (int open = early_friday && date == 12 ? 8 : 10; open < (date == 15 ? 12 : 16); ++open) {
             const double price = 100 + static_cast<double>(bars.size());
             bars.push_back({price, price + 2, price - 1, price + 1, 10, at(date, open)});
         }
@@ -65,6 +69,7 @@ std::vector<std::uint64_t> hashes(const std::vector<Bar>& bars, const std::strin
     chart.set_syminfo_timezone("UTC");
     chart.set_syminfo_session("1000-1600");
     if (!country.empty()) chart.set_syminfo_string("country", country);
+    if (bars[history].timestamp == at(12, 8)) chart.add_session_correction(20010112, "0800-1600");
     if (day && day->hours) chart.add_session_correction(20010100 + day->date, day->hours);
     else if (day) chart.add_session_holiday(20010100 + day->date);
     std::vector<std::uint64_t> all;
@@ -111,11 +116,12 @@ bool settings_name_every_day() {
 }  // namespace
 
 int main() {
-    const auto bars = tape();
+    const auto bars = tape(false), early = tape(true);
     bool ok = settings_name_every_day();
     for (const std::string country : {"", "US"}) {
         const auto plain = hashes(bars, country, nullptr);
         for (const auto& day : days) ok &= check(bars, country, day, plain);
+        ok &= check(early, country, before_early_friday, hashes(early, country, nullptr));
     }
     return ok ? 0 : 1;
 }

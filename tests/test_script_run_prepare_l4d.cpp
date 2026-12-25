@@ -139,7 +139,9 @@ int main() {
     p.prepared = false;
     base.run(bars, 3, "1", "1");
     assert(p.preparations == 3 && !p.allow_precalc);
-    assert(p.configurations == 1);
+    // expectation corrected: 1 -> 2, because the plain run of three bars registers the script's
+    // requests, too: pineforge.h, run_backtest: "Run a backtest with auto-detected timeframe."
+    assert(p.configurations == 2);
     assert((p.observed == std::vector<int>{8, 9, 10}));
     base.run(bars, 3, "", "");
     assert(p.preparations == 4 && p.allow_precalc);

@@ -8,7 +8,7 @@
   "to": {
     "version": null,
     "unreleased": true,
-    "catalogSha256": "5c638ca026026b7c260da14e489be7e754ec983e8a79ab50ae2fa9cd96d838c2"
+    "catalogSha256": "4ffd1bded331a928e58756054211bb143fd4a9ede75f40e53f798f64e6196363"
   },
   "catalogSchema": {
     "before": "pineforge-run-failure-catalog/v1",
@@ -91,6 +91,36 @@
             "requires_xloc_bar_index",
             "unparseable",
             "must_not_exceed_100"
+          ]
+        },
+        {
+          "path": "english",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "line.get_price requires xloc.bar_index",
+            "pivot point levels: the Woodie type has no developing levels (a Woodie period's levels need the open of the period after it)",
+            "pivot point levels: unknown type '{name}'",
+            "stoi",
+            "{bar_prefix}Invalid value of the 'factor' argument ({factor}) in the 'supertrend' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{function}' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument in the '{function}' function. It must not be na",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{caller}'->'{function}' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{function}' function. It must be greater than 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument in the '{caller}'->'{function}' function. It must not be na"
+          ],
+          "after": [
+            "line.get_price requires xloc.bar_index",
+            "pivot point levels: the Woodie type has no developing levels (a Woodie period's levels need the open of the period after it)",
+            "pivot point levels: the {type} type needs the opening prices; call pivot_point_levels(method, open, high, low, close, next_open) or use ta::PivotPointLevels",
+            "pivot point levels: unknown type '{name}'",
+            "stoi",
+            "{bar_prefix}Invalid value of the 'factor' argument ({factor}) in the 'supertrend' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{function}' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument in the '{function}' function. It must not be na",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{caller}'->'{function}' function. It must be > 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument ({value}) in the '{function}' function. It must be greater than 0.",
+            "{bar_prefix}Invalid value of the '{argument}' argument in the '{caller}'->'{function}' function. It must not be na"
           ]
         }
       ]
@@ -695,6 +725,88 @@
       ]
     },
     {
+      "code": "strategy_settings_rejected",
+      "collection": "codes",
+      "fields": [
+        {
+          "path": "args.field.values",
+          "beforePresent": true,
+          "afterPresent": true,
+          "before": [
+            "initial_capital",
+            "slippage_ticks",
+            "fee_kind",
+            "fee_value",
+            "close_execution",
+            "max_abs_units",
+            "max_open_lots",
+            "allowed_open_directions",
+            "initial_margin_fraction",
+            "price_grid",
+            "grid_rounding",
+            "margin_model",
+            "margin_initial",
+            "margin_maintenance",
+            "margin_sizing",
+            "margin_shortfall_multiple",
+            "margin_min_units",
+            "margin_check",
+            "margin_equity_basis",
+            "margin_level_base",
+            "calculation",
+            "open_bar_view",
+            "risk_limits",
+            "risk_drawdown",
+            "risk_intraday_loss",
+            "risk_loss_days",
+            "risk_fills_per_day",
+            "risk_day_basis",
+            "risk_action",
+            "quantity_tolerance",
+            "max_lines_count",
+            "max_boxes_count",
+            "max_labels_count"
+          ],
+          "after": [
+            "initial_capital",
+            "slippage_ticks",
+            "fee_kind",
+            "fee_value",
+            "close_execution",
+            "max_abs_units",
+            "max_open_lots",
+            "allowed_open_directions",
+            "initial_margin_fraction",
+            "price_grid",
+            "grid_rounding",
+            "margin_model",
+            "margin_initial",
+            "margin_maintenance",
+            "margin_sizing",
+            "margin_shortfall_multiple",
+            "margin_call_multiple",
+            "margin_min_units",
+            "margin_check",
+            "margin_equity_basis",
+            "margin_level_base",
+            "calculation",
+            "open_bar_view",
+            "risk_limits",
+            "risk_drawdown",
+            "risk_intraday_loss",
+            "risk_loss_days",
+            "risk_fills_per_day",
+            "risk_day_basis",
+            "risk_action",
+            "quantity_tolerance",
+            "max_lines_count",
+            "max_boxes_count",
+            "max_labels_count"
+          ]
+        }
+      ]
+    },
+    {
       "code": "stream_input_rejected",
       "collection": "codes",
       "fields": [
@@ -749,6 +861,7 @@
             "native duplicate overlapping input slot",
             "native input is not aligned",
             "native stream cannot mix confirmed bars and ticks",
+            "native stream has a bar outside the trading hours",
             "native stream has an in-session gap",
             "native stream warmup requires at least one bar",
             "native stream_push_bar requires realtime",

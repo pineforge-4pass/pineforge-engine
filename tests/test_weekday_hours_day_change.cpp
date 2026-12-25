@@ -226,12 +226,12 @@ bool early_bars_step(int back) {
     return same;
 }
 
-// The symbol is closed from the day after the last bar on, so no bar can
-// follow. Only the return of the run is wanted.
+// The symbol is closed for ten years from the day after the last bar on, so no
+// bar follows in reach. Only the return of the run is wanted.
 bool closed_end_returns() {
     Steps chart;
     chart.bars_back = -1;
-    if (!run_steps(chart, "0930-1600:23456#20240113/x", "60", three_days())) {
+    if (!run_steps(chart, "0930-1600:23456#20240113/#20340102/0930-1600:23456", "60", three_days())) {
         std::cerr << "NOT COMPARED: the run did not finish\n";
         return false;
     }
@@ -259,6 +259,27 @@ bool week_before_a_hole() {
     std::cerr << "FAIL week before the hole: expected " << own.found[2] << ", got " << back.found[3] << '\n';
     return false;
 }
+
+// Friday's hours have a typing error in the script's own text. On Friday no bar has a time then, and each bar inside
+// the hours of the other days has its own. Only the hours that a run is given are refused.
+bool own_text_with_a_wrong_weekday() {
+    Steps chart;
+    chart.window = "0930-1600:2345|0930-13oo:6";
+    const auto bars = three_days();
+    if (!run_steps(chart, "0930-1600:23456", "60", bars)) {
+        std::cerr << "NOT COMPARED: the run did not finish\n";
+        return false;
+    }
+    bool same = true;
+    for (std::size_t bar = 0; bar < bars.size(); ++bar) {
+        const auto stamp = bars[bar].timestamp;
+        const Stamp want = bar % 8 == 0 || stamp >= friday ? na<Stamp>() : stamp;  // the first bar of each day is early
+        if (chart.found[bar] == want) continue;
+        std::cerr << "FAIL bar " << bar << ": expected " << want << ", got " << chart.found[bar] << '\n';
+        same = false;
+    }
+    return same;
+}
 }  // namespace
 
 // Runs one row, so that each shows its own endless search.
@@ -284,6 +305,7 @@ int main(int argc, char** argv) {
     if (row == "time_after") return judged(early_bars_step(-1));
     if (row == "time_closed") return judged(closed_end_returns());
     if (row == "time_hole") return judged(week_before_a_hole());
-    std::cerr << "NOT COMPARED: expected friday, month, change, evening, two_days or a time_ row\n";
+    if (row == "wrong_weekday") return own_text_with_a_wrong_weekday() ? 0 : 1;
+    std::cerr << "NOT COMPARED: expected friday, month, change, evening, two_days, wrong_weekday or a time_ row\n";
     return 1;
 }

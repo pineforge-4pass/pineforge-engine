@@ -9,9 +9,10 @@ namespace {
 using namespace r4_test;
 
 // Orders run on the close: after the closing calculation a second round
-// fills at the closing price each order that price reaches. The first bar
-// supplies a best price for a trail. The second calculation places the
-// order under test at a close of 50. The third bar stands at 49.75.
+// fills the market orders at the closing price. An order at a price has its
+// first turn at the next opening. The first bar supplies a best price for a
+// trail. The second calculation places the order under test at a close of 50.
+// The third bar stands at 49.75.
 template<class Place>
 bool check(const char* name, Place place, bool at_close) {
     Host host;
@@ -115,8 +116,9 @@ bool observed_depth(int send_at, double units, int depth, bool expect_fill) {
     if (!expect_fill) {
         const bool working = order && host.native_working_request(*order);
         if (fills.empty() && working) return true;
-        std::cerr << "FAIL: at " << price << " expected no fill and the order still working, got "
-                  << fills.size() << " fills; working " << working << '\n';
+        std::cerr << "FAIL: submission " << send_at << " at " << price
+                  << " expected no fill and the order still working, got " << fills.size()
+                  << " fills; working " << working << '\n';
         return false;
     }
     if (order && fills.size() == 1 && fills.front().handle() == *order
@@ -132,17 +134,25 @@ bool observed_depth(int send_at, double units, int depth, bool expect_fill) {
 int main() {
     int errors = 0;
     for (double units : {1., -1.}) {
-        // Derived from rule 13: a limit is reached n ticks beyond it, at the open too (corrected: 1 fill -> 0).
-        errors += !observed_depth(1, units, 1, false);
-        for (int send_at : {1, 2}) errors += !observed_depth(send_at, units, 2, true);
+        // The run asks for two ticks "at every price but a bar's opening: on its way, and at
+        // every print, the first of a bar too" (native_run_spec.hpp). The last print is a
+        // price for what the calculation behind it sends as well. expectation corrected:
+        // one tick past the limit, a fill -> none, as in version 1.16.0.
+        for (int send_at : {1, 2}) {
+            errors += !observed_depth(send_at, units, 1, false);
+            errors += !observed_depth(send_at, units, 2, true);
+        }
     }
     // Derived, not measured: the print after the calculation takes the market order.
     errors += !check("market", buy(no::Market{}), true);
-    // The closing price of 50 reaches each of these four priced orders, so
-    // the closing round fills them on bar 1 at 50.
-    errors += !check("buy stop", buy(no::Stop{49.5}), true);
-    errors += !check("buy limit", buy(no::Limit{51}), true);
-    errors += !check("buy stop-limit", buy(no::StopLimit{49.5, 50.5}), true);
-    errors += !check("sell trail", tighten, true);
+    // The closing price of 50 reaches each of these four priced orders, and so does
+    // the next opening. expectation corrected: bar 1 at 50 -> bar 2 at 49.75, because
+    // "Behind a bar's closing calculation only market orders trade: an order at a price
+    // has its first turn at the next opening" (docs/pages/native-engine.md), as in
+    // version 1.16.0.
+    errors += !check("buy stop", buy(no::Stop{49.5}), false);
+    errors += !check("buy limit", buy(no::Limit{51}), false);
+    errors += !check("buy stop-limit", buy(no::StopLimit{49.5, 50.5}), false);
+    errors += !check("sell trail", tighten, false);
     return errors != 0;
 }

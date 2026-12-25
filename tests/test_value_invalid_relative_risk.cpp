@@ -1,8 +1,8 @@
 // D6 rows 17/19 through the public native C ABI. Written before the
 // producers. Main skips non-finite marked equity and derived risk limits;
 // the three G witnesses below must therefore fail their exact code pins.
-// Row 17 is already engine_invariant and is preserved by the brief's explicit
-// "plain or unclassified" condition. Source row 15/16/18 witnesses live in
+// Row 17: a child whose level overflows at its entry's fill ends alone, and the
+// run goes on. Source row 15/16/18 witnesses live in
 // test_value_invalid_relative_risk_source.cpp so this TU stays kernel-only.
 #include <pineforge/native_c_api.h>
 
@@ -162,6 +162,10 @@ struct Run {
             ext.risk_has_max_fills_per_day = risk == Risk::Fills;
             ext.risk_max_fills_per_day = 100;
         }
+        if (shape == Shape::Anchored) { // its row reads the orders' events of the whole run
+            ext.present_mask |= PF_NATIVE_SPEC_EXT_EVENT_RETENTION;
+            ext.event_retention = PF_NATIVE_EVENT_RETENTION_COMMANDS;
+        }
         CHECK(strategy_configure_native_ext_v1(script.host, &spec, &ext) == PF_NATIVE_OK);
         std::vector<pf_bar_t> bars;
         for (std::size_t i = 0; i < prices.size(); ++i) {
@@ -239,34 +243,38 @@ void row19_nonfinite_equity_skip() {
     CHECK(run.script.applied == 1); // The finite opening settled before the bad mark.
 }
 
-void row17_already_typed_arming_overflow() {
+// expectation corrected: a failed run without a trade -> a completed one with its entry, because
+// a leg whose level is no finite number ends alone: its owner has traded, and the run goes on
+// (docs/pages/native-engine.md, "Anchored legs as bracket children"). The level is
+// 2^1023 + 2^1023, more than a double can hold.
+void row17_arming_overflow_ends_the_child() {
     for (const bool restate : {false, true}) {
-        row = restate ? "row17_prepared_arming_keep" : "row17_direct_arming_keep";
+        row = restate ? "row17_prepared_arming" : "row17_direct_arming";
         Run run(Shape::Anchored, Risk::Absent, 0.0, false, 10000.0,
                 std::vector<double>(40, 0x1p1023), 1.0, 0x1p1023, restate);
         CHECK(run.script.commands == 2);
-        CHECK(run.rc == PF_NATIVE_E_RUN_FAILED);
-        CHECK(run.code == "engine_invariant");
-        CHECK(run.args == "{}");
-        CHECK(run.report.trades_len == 0);
+        CHECK(run.rc == PF_NATIVE_OK);
+        CHECK(run.code.empty() && run.args.empty());
         pf_native_state_v1 state{};
         state.struct_size = sizeof(state);
         CHECK(strategy_native_state_v1(run.script.host, &state) == PF_NATIVE_OK);
-        CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_FAILED);
-        CHECK(state.failure_code == PF_NATIVE_FAILURE_SETTLEMENT_FAILURE);
-        CHECK(state.failure_operation == PF_NATIVE_OPERATION_SETTLEMENT);
-        CHECK(state.failure_discriminator == 2); // NonrepresentableQuantity
-        CHECK(run.script.applied == 0);
+        CHECK(state.lifecycle == PF_NATIVE_LIFECYCLE_COMPLETED);
+        CHECK(run.script.applied == 1);
         std::uint64_t lots = 0;
         CHECK(strategy_native_position_v1(run.script.host, nullptr, nullptr, &lots) == PF_NATIVE_OK);
-        CHECK(lots == 0);
+        CHECK(lots == 1);
         pf_native_event_v1 events[64]{};
         const int count = strategy_native_events_v1(run.script.host, 0, events, 64);
         CHECK(count > 0 && count < 64);
+        int applied = 0, ended = 0;
         for (int i = 0; i < count; ++i) {
-            CHECK(events[i].kind != PF_NATIVE_EVENT_APPLIED);
             CHECK(events[i].kind != PF_NATIVE_EVENT_ARMED);
+            if (events[i].kind == PF_NATIVE_EVENT_APPLIED) ++applied;
+            if (events[i].kind != PF_NATIVE_EVENT_CANCELLED) continue;
+            ++ended;
+            CHECK(events[i].reason == PF_NATIVE_CANCEL_UNSUPPORTED_RELATION);
         }
+        CHECK(applied == 1 && ended == 1);
     }
 }
 
@@ -314,7 +322,7 @@ void finite_controls() {
 int main() {
     row19_threshold_overflow();
     row19_nonfinite_equity_skip();
-    row17_already_typed_arming_overflow();
+    row17_arming_overflow_ends_the_child();
     finite_controls();
     std::printf("value-invalid relative/risk native: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

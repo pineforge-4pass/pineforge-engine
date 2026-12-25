@@ -14,6 +14,10 @@ only a dynamically allocated candidate writer, named by the private environment
 PINEFORGE_REPORT_CANDIDATE_FD, and the marker PINEFORGE_REPORT_PRODUCER=supervised/v1.
 An explicit inherited sink adds a private K writer named
 PINEFORGE_REPORT_NATIVE_SINK_FD. U must close its last K writer before C.
+A last private writer, PINEFORGE_REPORT_SHARE_FD, is for a U under one memory
+limit for its whole container. Before its first byte of K or C it writes two
+numbers there: the bytes that K and C together may take here, and the size of
+the container. S stops the run when they need more.
 Both of its stdio writers refer to one private diagnostic pipe.
 
 This first integration has no deployed namespace/seccomp/reservation adapter.
@@ -686,6 +690,50 @@ def validation_worker(candidate_fd, result_fd, operation):
     return 0
 
 
+class WaitingPages:
+    """The copy of a report waits in memory until the disk has it, and in a container with a limit that
+    counts like the programs. So it goes to the disk each time that an eighth of the room beside them was
+    written, and the memory of the container is looked at only behind that. The run keeps to the same
+    rule: run_json.py, include/pineforge/detail/waiting_pages.hpp."""
+
+    def __init__(self, root="/sys/fs/cgroup"):
+        self.root, self.limit, self.since, self.room = root, None, 0, 0
+        self.newer = os.path.exists(f"{root}/memory.max")
+        try:
+            with open(f"{root}/memory.max" if self.newer else f"{root}/memory/memory.limit_in_bytes") as file:
+                limit = int(file.read())
+            if limit < os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE"):
+                self.limit = limit
+                self.look()
+        except (OSError, ValueError):  # the system has set none
+            pass
+
+    def look(self):
+        """The room beside the programs. Where nobody tells, they count with half of the container."""
+        try:
+            with open(f"{self.root}/memory.stat" if self.newer else f"{self.root}/memory/memory.stat") as file:
+                sizes = {word: int(size) for word, size in map(str.split, file)}
+            held = sum(sizes.get(word, 0) for word in (("anon", "shmem", "kernel") if self.newer else ("rss", "shmem")))
+        except (OSError, ValueError):
+            held = self.limit // 2
+        self.room = max(0, self.limit - held)
+
+    def wrote(self, file, count):
+        """So many bytes more went into this file. A page that is lost is an error like a failed write."""
+        self.since += count
+        if self.limit is None or self.since < max(self.room // 8, 1 << 20):
+            return
+        self.since = 0
+        if self.room < 2 << 30:  # with more of it the system itself is in time
+            file.flush()
+            try:
+                os.fdatasync(file.fileno())
+            except OSError as error:
+                if error.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT):
+                    raise
+        self.look()
+
+
 class Channel:
     def __init__(self, limit, *, absent=False):
         self.observed = self.accepted = self.written = 0
@@ -843,6 +891,7 @@ class Supervisor:
         self.process = None
         self.spool = None
         self.charged = 0
+        self.share = self.container = self.share_text = None
         self.run_started = self.run_finished = self.publish_started = None
         self.finalize_started = self.finalize_finished = None
         self.publish_finished = None
@@ -1352,10 +1401,40 @@ class Supervisor:
             if status != 0 or self.failure is not None:
                 self.sink_buffer = None
 
+    def take_share(self, fd):
+        """What U has written about the memory that it shares with this program, if anything."""
+        os.set_blocking(fd, False)
+        try:
+            numbers = os.read(fd, 64)
+        except BlockingIOError:
+            return
+        if numbers:
+            self.share, self.container = map(int, numbers.split())
+
+    def allowance(self, channel):
+        """What may still come in on this channel, with the share for K and C together in it."""
+        left = [remaining_bytes(channel.limit, channel.accepted), remaining_bytes(self.share, self.charged)]
+        return min((size for size in left if size is not None), default=None)
+
+    def latch_share(self, artifact, stage):
+        """The refusal when that share is used up. It comes before the channel's own, because a
+        larger container helps here."""
+        if self.share is None or self.charged < self.share:
+            return
+        share, container = (f"{size >> 20} MiB ({size} bytes)" for size in (self.share, self.container))
+        self.share_text = (f"the report channel's copy of the report needs more than {share}, its share of "
+                           f"a container of {container}: give the run a larger container; run the same "
+                           "command with --memory-plan: it names the size that holds this run")
+        self.diagnostics.append(diagnostic_text(self.share_text))
+        self.latch("run_resource_quota_exceeded", {
+            "resource": "scratch_bytes", "stage": stage, "artifact": artifact, "limit": self.share,
+            "used": self.charged, "requested": 1, "peak": self.charged})
+
     def capture(self):
         candidate_read, candidate_write = pipe()
         diagnostic_read, diagnostic_write = pipe()
-        owned = {candidate_read, candidate_write, diagnostic_read, diagnostic_write}
+        share_read, share_write = pipe()
+        owned = {candidate_read, candidate_write, diagnostic_read, diagnostic_write, share_read, share_write}
         readers = {candidate_read: "candidate", diagnostic_read: "diagnostic"}
         native_read = native_write = relay_fd = validator_read = receipt_read = None
         sink_output_read = None
@@ -1366,8 +1445,13 @@ class Supervisor:
                 environment.pop(name)
         environment["PINEFORGE_REPORT_PRODUCER"] = CONTRACT
         environment["PINEFORGE_REPORT_CANDIDATE_FD"] = str(candidate_write)
+        environment["PINEFORGE_REPORT_SHARE_FD"] = str(share_write)
         environment["PINEFORGE_RUN_JSON_PROFILE"] = self.profile
-        self.spool = tempfile.TemporaryFile(mode="w+b")
+        # The producer refuses another word than disk or memory.
+        in_memory = os.environ.get("PINEFORGE_WORK_FILES") == "memory"
+        self.spool = (os.fdopen(os.memfd_create("pineforge-work"), "w+b") if in_memory
+                      else tempfile.TemporaryFile(mode="w+b"))
+        pages = WaitingPages()
         self.artifacts_removed = False
         diagnostic_pending, relay_pending, receipt = bytearray(), bytearray(), bytearray()
         diagnostic_since = None
@@ -1402,7 +1486,9 @@ class Supervisor:
                     self.sink_buffer = bytearray()
                 else:
                     relay_fd, validator_read = stream_pair()
-                    self.sink_directory = tempfile.TemporaryDirectory(prefix="pf-supervised-sink-")
+                    # The finalizer renames its file, so it needs a folder.
+                    self.sink_directory = tempfile.TemporaryDirectory(
+                        prefix="pf-supervised-sink-", dir="/dev/shm" if in_memory else None)
                     self.sink_target = str(Path(self.sink_directory.name) / "verified.sink")
                 owned.update((native_read, native_write, relay_fd, validator_read,
                               receipt_read, receipt_write))
@@ -1430,12 +1516,13 @@ class Supervisor:
             self.process = subprocess.Popen(
                 self.options.command, stdin=subprocess.DEVNULL,
                 stdout=diagnostic_write, stderr=diagnostic_write, close_fds=True,
-                pass_fds=(candidate_write,) if native_write is None else
-                (candidate_write, native_write), env=environment, start_new_session=True)
+                pass_fds=(candidate_write, share_write) if native_write is None else
+                (candidate_write, share_write, native_write), env=environment, start_new_session=True)
             self.run_started = launch_started
             diagnostic = self.channels["diagnostic"]
             diagnostic.known = diagnostic.complete = False
             release(candidate_write)
+            release(share_write)
             release(diagnostic_write)
             if native_write is not None:
                 release(native_write)
@@ -1494,6 +1581,9 @@ class Supervisor:
                     ready = {key.fd for key, _ in events}
                     if self.cancelled:
                         self.latch("run_aborted", {})
+                    if share_read in owned and (native_read in ready or candidate_read in ready):
+                        self.take_share(share_read)
+                        release(share_read)
 
                     # R19: diagnostic budget, native budget, candidate budget,
                     # independent validator/transport evidence, then W.
@@ -1537,7 +1627,7 @@ class Supervisor:
                     if (native_read in ready and native_read in readers
                             and not relay_pending and self.failure is None):
                         sink = self.channels["sink"]
-                        allowance = remaining_bytes(sink.limit, sink.accepted)
+                        allowance = self.allowance(sink)
                         native_progress = True
                         data = read(native_read, read_size(allowance), "sink")
                         if data == b"":
@@ -1562,6 +1652,7 @@ class Supervisor:
                                 overflow_finish_end = (
                                     None if stop_grace_ms is None
                                     else time.monotonic() + stop_grace_ms / 1000)
+                                self.latch_share("sink", "execution")
                                 self.latch("report_sink_failed", {
                                     "reason": "sink_exhausted", "sink_bytes": sink.observed,
                                     "cap_bytes": sink.limit})
@@ -1610,7 +1701,7 @@ class Supervisor:
                                     self.latch("report_channel_failed", {
                                         "channel": "candidate", "reason": "protocol"})
                         elif self.validator is None or validator_done:
-                            allowance = remaining_bytes(candidate.limit, candidate.accepted)
+                            allowance = self.allowance(candidate)
                             data = read(candidate_read, read_size(allowance), "candidate")
                             candidate_waiting = False
                             if data == b"":
@@ -1622,9 +1713,11 @@ class Supervisor:
                                 candidate.accept(accepted)
                                 if self.spool.write(accepted) != len(accepted):
                                     raise OSError("short candidate spool write")
+                                pages.wrote(self.spool, len(accepted))
                                 self.charged += len(accepted)
                                 if allowance is not None and len(data) > allowance:
                                     candidate.truncated = True
+                                    self.latch_share("json", "publication")
                                     self.latch("report_budget_exceeded", {
                                         "channel": "aggregate" if self.channels["sink"].accepted else "json",
                                         "cap_bytes": self.channels["report"].limit,
@@ -1913,7 +2006,7 @@ class Supervisor:
         if self.failure is None or self.publication_started:
             return None
         code, args = self.failure["code"], self.failure["args"]
-        text = self.catalog[code]["english"][0]
+        text = self.share_text or self.catalog[code]["english"][0]
         value = {"engine": "pineforge", "error": text, "code": code, "args": args}
         allowance = remaining_bytes(self.channels["report"].limit, self.charged)
         if allowance is not None and allowance < 1:

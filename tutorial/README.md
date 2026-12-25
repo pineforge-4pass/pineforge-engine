@@ -32,19 +32,20 @@ bash tutorial/run.sh
 ```
 
 Configures CMake (first time only), builds
-`tutorial/macd/strategy.so`, then runs `tutorial/run.py`. The output looks like
-this; the figures are those of engine 1.0.0, later versions can print others:
+`tutorial/macd/strategy.so`, then runs `tutorial/run.py`. Engine 2.0.0 prints:
 
 ```
 MACD(12,26,9) on BTCUSDT 15m — 672 bars, 2026-04-29 18:15 → 2026-05-06 18:00 UTC
-  trades:    50  (17W / 33L, 34.0% win)
-  net pnl:   +569.97
+  trades:    46  (16W / 30L, 34.8% win)
+  net pnl:   +584.48
   best/worst:+1149.00 / -1111.97
-  max dd:    -4045.15
-  elapsed:   0.4 ms
+  max dd:    -2978.05
+  elapsed:   1.6 ms
 ```
 
-Numbers depend on the OHLCV snapshot.
+The 46th trade is still open when the data end. It stays in the trade list, with
+`open_at_end` 1; the net profit is that of the 45 closed ones. Numbers depend on
+the OHLCV snapshot.
 
 ## Historical warmup → realtime trades
 
@@ -82,8 +83,9 @@ jq '.summary' report.json
 ```
 
 The image transpiles the `.pine` with its own codegen and runs it on its own
-engine, so it gives the numbers of the engine release it carries; the hub's
-1.0.0 image (engine v1.0.0, codegen 1.0.0) gives Path A's numbers above.
+engine, so it gives the numbers of the engine release it carries. The image of
+2.0.0 gives those of Path A. `total_trades` in its `summary` counts closed trades,
+so it says 45; the 46th stands in `trades`, with `open_at_end` true.
 To build the image yourself, use pineforge-release's `docker/Dockerfile`,
 which vendors this tree's `docker/` harness; this repository ships no
 Dockerfile. Full mount/schema reference in
@@ -112,8 +114,8 @@ MACD sweep on BTCUSDT 15m — 672 bars, 8 configs (commission 0.04% each side)
 
 fast slow qty  trades  win%     net_pnl      max_dd     ms
 ----------------------------------------------------------------
-  12   26   1      50 30.0%    -2575.42    -6093.70    0.4
-   8   21   1      66 27.3%    -3368.61    -7270.83    0.7
+  12   26   1      46 30.4%    -2285.80    -4783.74    1.2
+   8   21   1      63 25.4%    -3512.57    -6964.26    1.8
   ...
 ```
 

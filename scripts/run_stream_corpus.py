@@ -32,7 +32,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from run_strategy import (  # noqa: E402
     BarC, ReportC, Strategy, TradeTickC, _market_fields, _report_to_dict,
-    _VALIDATION_META_KEYS, _run_failure_text, _with_run_failure_code,
+    _VALIDATION_META_KEYS, _VERIFIER_META_KEYS, _run_failure_text, _with_run_failure_code,
 )
 
 DEFAULT_DATA_ROOT = Path("/Volumes/PineforgeData/binance_ethusdtp_1y")
@@ -149,7 +149,7 @@ def load_case_config(case_dir: Path) -> dict:
     params = {
         key: value for key, value in data.items()
         if not key.startswith("_") and key not in _VALIDATION_META_KEYS
-        and key not in {"validation_overrides", "expected_tier", "notes"}
+        and key not in {"validation_overrides", "expected_tier", "notes", *_VERIFIER_META_KEYS}
     }
     return {
         "params": params,

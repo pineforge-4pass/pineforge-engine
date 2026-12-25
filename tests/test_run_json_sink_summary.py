@@ -29,7 +29,7 @@ import run_json
 import test_run_json_bin as bars
 import test_run_json_sink as full
 from test_run_json_sink import arena_stats, frozen  # noqa: F401 (shared pytest fixtures)
-from kept_pages import compares_memory
+from kept_pages import compares_memory, on_one_processor
 
 OUTPUT_KEYS = ("schema_version", "message_format", "manifest_sha256",
                "manifest", "constants", "hlines")
@@ -658,8 +658,8 @@ def corpus_projection_run(directory, module, argv, mode):
     ]
     started = time.perf_counter()
     with document_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
-        with subprocess.Popen(command, cwd=ROOT, env=environment,
-                              stdout=stdout, stderr=stderr) as child:
+        with on_one_processor(), subprocess.Popen(command, cwd=ROOT, env=environment,
+                                                  stdout=stdout, stderr=stderr) as child:
             _, status, usage = os.wait4(child.pid, 0)
             child.returncode = os.waitstatus_to_exitcode(status)
     elapsed = time.perf_counter() - started

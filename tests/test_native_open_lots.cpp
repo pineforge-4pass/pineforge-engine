@@ -17,7 +17,7 @@
 //
 // Nothing here reaches a source or compat header: this TU builds and runs in
 // the kernel-only profile.
-#include "native_current_fixture.hpp"
+#include "native_seeded_fixture.hpp"
 #include <pineforge/order_money.hpp>
 
 #include <cmath>
@@ -201,8 +201,9 @@ void expect_lot(const NativeOpenLot& row, no::Side side, const char* label,
     CHECK(row.entry_label == label);
     CHECK(row.entry_comment == comment);
     CHECK(row.entry_bar_index == entry_idx);
-    // expectation corrected: index + 1 -> index, because history uses the bar open.
-    CHECK(row.entry_time_ms == T + static_cast<int64_t>(entry_idx) * 60000);
+    // expectation corrected: index -> index + 1, because a lot carries the time of
+    // its own fill, and these trade after the calculation, at the bar's close.
+    CHECK(row.entry_time_ms == T + static_cast<int64_t>(entry_idx + 1) * 60000);
     near(row.entry_price, entry_price);
     near(row.signed_units, signed_units);
     near(row.entry_commission, fee);
@@ -248,6 +249,7 @@ void split_reversal_entry_fee() {
         Host h;
         auto settings = spec("split reversal", 2);
         settings.report_policy = NativeReportPolicy::KernelRecorded;
+        settings.ten_digit_money = true; // as the account below counts by itself
         h.calculation = [side](Host& host) {
             switch (host.calculations) {
             case 1: put(host, tx(-2.0 * side)); break;
@@ -295,14 +297,20 @@ void split_reversal_entry_fee() {
                 CHECK(row.pnl == -cost);
             }
         }
-        CHECK(h.rows()[2].cumulative_pnl == net);
-        // expectation corrected: -8.0000000002 -> -8.0000000004, because the
-        // account pays the opening share of 1.428571429 once across both cuts.
-        const double booked = -(2 + 0.5714285714) - (1.428571429 - 1.142857143 + 2)
-                              - (1.142857143 + 2);
-        CHECK(report.net_profit == booked);
-        CHECK(h.balance() == settings.initial_capital + booked);
-        CHECK(account.equity(100) == h.balance());
+        // Each trade takes its own rounded share out of the 1.428571429 that the lot has
+        // paid. What they leave over is no trade's. It stays among the losses, so it is in
+        // the equity and in the total behind the last trade. The report of this run counts
+        // a fee with its close, so its net profit is what the trades say
+        // (docs/pages/native-engine.md, "How the account reckons").
+        // expectation corrected: the total -8.0000000002 -> -8.0000000004, and the net
+        // profit -8.0000000004 -> -8.0000000002, because the first close no longer books
+        // what the lot bears less behind it.
+        const double rest = 1.428571429 - 0.2857142858 - 1.142857143;
+        CHECK(h.rows()[2].cumulative_pnl == -(rest - net));
+        CHECK(report.net_profit == net);
+        CHECK(h.balance() == settings.initial_capital + net);
+        CHECK(h.native_marked_equity(100) == settings.initial_capital - (rest - net));
+        CHECK(account.equity(100) == h.native_marked_equity(100));
         BacktestEngine::free_report(&report);
     }
 }
@@ -387,7 +395,8 @@ void grouped_close_keeps_the_fee_until_its_lot_is_cut() {
     for (auto* h : {&grouped, &separate}) {
         REQUIRE(h->lots().size() == 1);
         // expectation corrected: 1.7500000000000002 -> 1.75, because rule 17 rounds the opened lot's share before a part of it is taken.
-        CHECK(h->lots()[0].entry_commission_account == 1.75);
+        CHECK(h->lots()[0].entry_commission_paid == 1.75);
+        CHECK(h->lots()[0].entry_commission_account == kept);
         h->seed(-5, 1, 5);
         REQUIRE(h->rows().size() == 3);
         CHECK(h->rows()[1].entry_commission == share);
@@ -513,7 +522,9 @@ void independent_open_marks() {
     h.fill_report(&report);
     const int count = report.trades_len;
     if (count == 3) {
-        CHECK(float(report.net_profit) == 50.5f);
+        // expectation corrected: 50.5 -> 19.5, because the run asked for the
+        // open rows, and a program's rows count: 50.5 - 20.3 - 10.7.
+        CHECK(float(report.net_profit) == 19.5f);
         CHECK(report.trades[1].open_at_end && float(report.trades[1].pnl) == -20.3f);
         CHECK(report.trades[2].open_at_end && float(report.trades[2].pnl) == -10.7f);
     }
@@ -561,11 +572,14 @@ void open_marks_after_a_partial_close_and_an_addition() {
     ReportC report{};
     h.fill_report(&report);
     REQUIRE(report.trades_len == 3);
-    // The sale pays 1 + 2. The two marks show the remaining half and the new entry.
+    // The sale pays 1 + 2. The two marks count like closes at 106: the
+    // remaining half and the new entry, each with an exit's 2.
+    // expectation corrected: 1, 2 and 6 -> 3, 4 and 10, because each mark's
+    // profit already allows for that exit, and a program's row shows both fees.
     CHECK(report.trades[0].commission == 3.0);
-    CHECK(report.trades[1].commission == 1.0);
-    CHECK(report.trades[2].commission == 2.0);
-    CHECK(report.metrics.all.commission_paid == 6.0);
+    CHECK(report.trades[1].commission == 3.0);
+    CHECK(report.trades[2].commission == 4.0);
+    CHECK(report.metrics.all.commission_paid == 10.0);
     BacktestEngine::free_report(&report);
     std::rewind(file.get());
     int index = 0;
@@ -626,9 +640,12 @@ void pyramided_partial_reversal() {
     // idx 8, mark 99: the reversal closed L2' and L3 at 101 and opened a
     // short lot at 101 in a NEW position cycle. The reversal is ONE execution
     // of 3.5 units (2.5 closed, 1 opened), and its one cash ticket is split by
-    // units over every slice: the short lot carries 2 × (1 / 3.5) of it.
+    // units over every slice: the short lot carries what the two closes leave.
     //   REV @101 ×-1: 101 99 -> fav 2, adv 0; pnl 2 - 4/7
-    const double kRevFee = 0.5714285714;
+    // expectation corrected: 2 * (1 / 3.5) -> 0.57142857142857151, because the last
+    // lot of an order takes what is left of its fee, as in 1.16.0
+    // (docs/native-settlement.md, "Costs and marked equity").
+    constexpr double kRevFee = 0.57142857142857151;
     {
         const auto& rows = h.snaps.at(8);
         REQUIRE(rows.size() == 1);
@@ -655,9 +672,9 @@ void pyramided_partial_reversal() {
     // TradingView reading READ-running-1215: a closed row shows profits
     // so far less the entry fees still held. At the first close
     // the two other lots hold 2 + 2 = 4. By the second, the two rows
-    // earned 1 - 1.333333333 - 0.6666666667. The lots hold 1.5 + 2.
+    // earned 1 less the whole fee of their close. The lots hold 1.5 + 2.
     CHECK(h.rows()[0].cumulative_pnl == h.rows()[0].pnl - 4.0);
-    CHECK(h.rows()[1].cumulative_pnl == 1 - 1.333333333 - 0.6666666667 - 3.5);
+    near(h.rows()[1].cumulative_pnl, 1 - kFee - 3.5);
 
     // Every closed row against the snapshot of its lot at the calculation it
     // exited in: the partial's two rows (idx 6), the reversal's two (idx 7),
@@ -669,14 +686,13 @@ void pyramided_partial_reversal() {
         double exit_fee = 0.0;
         row_from_lot(h.rows()[0], *find_lot(h.snaps.at(6), "L1"), 1.0, 4, &exit_fee);
         row_from_lot(h.rows()[1], *find_lot(h.snaps.at(6), "L2"), 0.5, 1.5, &exit_fee);
-        near(exit_fee, 1.333333333 + 0.6666666667);
+        near(exit_fee, kFee);
         exit_fee = 0.0;
         row_from_lot(h.rows()[2], *find_lot(h.snaps.at(7), "L2"), 1.5, 4.5, &exit_fee);
         row_from_lot(h.rows()[3], *find_lot(h.snaps.at(7), "L3"), 1.0, 0, &exit_fee);
-        near(exit_fee + h.snaps.at(8)[0].entry_commission,
-             0.8571428571 + 0.5714285714 + 0.5714285714);
+        near(exit_fee + h.snaps.at(8)[0].entry_commission, kFee);
         exit_fee = 0.0;
-        row_from_lot(h.rows()[4], *find_lot(h.snaps.at(9), "REV"), 1.0, 1.428571429, &exit_fee);
+        row_from_lot(h.rows()[4], *find_lot(h.snaps.at(9), "REV"), 1.0, 2.0 - kRevFee, &exit_fee);
         near(exit_fee, kFee);
         // The reversal's close and its opening are one execution: the rows it
         // closed and the lot it opened share the exit / entry point.
@@ -774,7 +790,7 @@ struct LiqHost : Host {
         marked[idx] = native_marked_equity(bar.close);
         closed_so_far[idx] = rows().size();
     }
-    void on_margin_call(const no::MarginCallEvent& event) override {
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
         margin_calls.push_back(event);
     }
 };
@@ -787,7 +803,7 @@ NativeRunSpec liquidating_spec(const char* key, double multiple) {
     m.initial_short = 0.5;
     m.maintenance_long = 0.375;
     m.maintenance_short = 0.375;
-    m.shortfall_multiple = multiple;
+    m.margin_call_multiple = multiple;
     s.margin = m;
     return s;
 }
@@ -829,12 +845,16 @@ void liquidation_seen_through_lots(const char* key, double multiple, double fill
     near(fills[1].resolved_price, fill);
     near(fills[1].closed_units, closed);
     CHECK(fills[1].opened_units == 0.0);
-    // The applied fill is on the journal's receipt.
-    const auto receipts = events<no::MarginCallReceipt>(h);
+    // The journal has the same row.
+    const auto receipts = events<no::MarginCallEvent>(h);
     REQUIRE(receipts.size() == 1);
-    CHECK(receipts[0].applied.ordinal == fills[1].ordinal);
-    near(call.fill_price, fill);
+    CHECK(receipts[0].ordinal == call.ordinal);
+    CHECK(call.side == no::Side::Long);
+    CHECK(call.applied.ordinal == fills[1].ordinal);
+    near(call.mark, fill);
     near(call.units, closed);
+    near(call.position_before, 20.0);
+    near(call.position_after, surviving);
 
     // Bar 1's calculation, at the close 78: the lot is gone, or it is the
     // same lot (identity kept) with the survivor's units, marked at 78. The
@@ -853,6 +873,7 @@ void liquidation_seen_through_lots(const char* key, double multiple, double fill
         CHECK(after.empty());
         CHECK(h.physical_position().lot_count == 0);
         CHECK(!h.native_liquidation_price().has_value());
+        CHECK(call.liquidation_price == 0.0);
         near(h.marked.at(1), 1000.0 + realized);
     } else {
         REQUIRE(after.size() == 1);
@@ -869,6 +890,7 @@ void liquidation_seen_through_lots(const char* key, double multiple, double fill
         const double level = (1000.0 + realized - surviving * 100.0) / (surviving * (0.375 - 1.0));
         REQUIRE(h.native_liquidation_price().has_value());
         near(*h.native_liquidation_price(), level);
+        near(call.liquidation_price, level);
         CHECK(*h.native_liquidation_price() < 75.0);
     }
 
@@ -909,7 +931,13 @@ void liquidation_flattens_the_lot() {
 }
 
 void liquidation_shrinks_the_lot() {
-    // One call at the bar's low 75, sized at four times the restore and cut down to 1e-8 units (rule 18c).
+    // One call at the bar's low 75. The shortage is 20 * 75 * 0.375 - 500 = 62.5, worth
+    // 62.5 / 0.375 = 166.666... of position. Four times that at 75 is 8.888... units, and
+    // "a margin call sells the shortage times `margin_call_multiple`, cut to whole steps"
+    // (docs/pages/native-engine.md), here steps of 1e-8.
+    // expectation corrected: 8.88888889 -> 8.88888888 sold, 11.11111111 -> 11.11111112 left,
+    // because a run that does not ask for ten digits rounds no money (the same page, "How the
+    // account reckons").
     liquidation_seen_through_lots("p5-open-lots-restore", 4.0, 75.0, 8.88888888, 11.11111112);
 }
 

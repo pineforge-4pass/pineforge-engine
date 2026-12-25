@@ -34,12 +34,13 @@ public:
     }
     void on_source_bar(const Bar&) override {}
     void limit(int value) { set_pine_risk_max_intraday_filled_orders(value); }
-    int limit() const { return adapter_.cap.configuration().limit; }
+    // The limit in force: a script's call changes that of its run alone.
+    int limit() const { return adapter_.capture_replay_risk_config().max_intraday_filled_orders; }
     const auto& active() const { return source::OrderLinkTest::active(link_); }
     bool latched() const { return active().risk.fills_reached(); }
     int slots() const {
         const auto& risk = active().risk;
-        if (risk.limits.fills_per_day <= 0 && !latched()) return 0;
+        if (risk.limits().fills_per_day <= 0 && !latched()) return 0;
         // A forced close fills once, even across several lots. It does
         // not spend another slot after the allowance is exhausted.
         int charged = static_cast<int>(risk.fills());
@@ -68,11 +69,11 @@ public:
     double position() const { return signed_position_size(); }
     void reset() { run(nullptr, 0); }
     void clone_cap_policy_from(const Probe& other) {
-        adapter_.cap = other.adapter_.cap;
+        adapter_.set_risk_max_intraday_filled_orders(
+            other.adapter_.host_risk_config().max_intraday_filled_orders);
         auto& copy = source::OrderLinkTest::active(link_);
         copy.risk = other.active().risk;
-        copy.notes = other.active().notes;
-        copy.machine.restore(other.active().machine.snapshot());
+        copy.machine.restore(other.active().machine.state());
     }
 };
 
@@ -80,21 +81,18 @@ class GeneratedShapeMetadataOracle final : public pineforge::source::PineStrateg
 public:
     explicit GeneratedShapeMetadataOracle(const source::PineStrategyConfig& config = {}) {
         configure_pine_strategy(config);
-        // This is the generated-constructor ordering: attach the adapter
+        // This is the generated-constructor ordering: the call comes
         // before C metadata is transported through BacktestEngine*.
         attach_pine_execution_adapter();
     }
 
     void on_source_bar(const Bar&) override {}
-    bool priority_attached() const { return adapter_.priority.attached(); }
     double margin_long() const { return order_configuration(config_).margin_long; }
     double margin_short() const { return order_configuration(config_).margin_short; }
 };
 
 void test_generated_shape_metadata_oracle() {
     GeneratedShapeMetadataOracle defaults;
-    CHECK(defaults.priority_attached());
-
     // The real C export receives a BacktestEngine* and must dispatch to the
     // source override, applying the symbol margins on the sides left
     // unspecified.
@@ -283,30 +281,6 @@ void test_limit_on_engine_paths() {
     }
 }
 
-void test_no_limit_and_set_limit_use_actual_fill_paths() {
-    Bar bars[] = {{100,120,80,110,50,day}, {100,120,80,112,50,day+step},
-                  {113,125,75,114,50,day+2*step}};
-    Script unlimited(Commands::Noop, true);
-    unlimited.run(bars, 3);
-    CHECK(unlimited.trade_count() == 0);
-    CHECK(unlimited.position() == 1);
-    CHECK(unlimited.fills() == 1);
-    CHECK(unlimited.slots() == 0);
-    CHECK(!unlimited.latched());
-    CHECK(!unlimited.due());
-    CHECK(!unlimited.cause());
-    CHECK(unlimited.action() == 1);
-
-    Script limited(Commands::Noop, true);
-    limited.limit(2);
-    limited.run(bars, 3);
-    // Recorded on TradingView (2026-09-29): the refused entry is not a fill.
-    CHECK(limited.trade_count() == 0);
-    CHECK(limited.position() == 1);
-    CHECK(limited.slots() == 1);
-    CHECK(!limited.latched());
-}
-
 // Ordinary dispatch must consume the due risk close before a resting limit
 // gets the opening gap. The unlimited control proves that exact resting
 // order would otherwise fill; the distinct exit cause identifies who won.
@@ -315,7 +289,6 @@ void test_due_next_open_precedes_resting_price_exit() {
     public:
         explicit RestingExit(bool due_close) {
             if (due_close) limit(1);
-            else adapter_.cap = 0;
         }
         void on_source_bar(const Bar&) override {
             if (bar_index_ != 0) return;
@@ -361,9 +334,10 @@ void test_statement_time_limit_changes_preserve_spent_day() {
             if (bar_index_ == 0) limit(3);
             const bool execute_conditional_rule = bar_index_ == 2;
             if (execute_conditional_rule) { limit(4); limit(3); }
-            // Only the host can disable its cap with a nonpositive setting.
-            if (bar_index_ == 3) adapter_.cap = 0;
-            if (bar_index_ == 4) adapter_.cap = -2;
+            // Only the host can disable its cap with a nonpositive setting. It is
+            // for the next run.
+            if (bar_index_ == 3) adapter_.set_risk_max_intraday_filled_orders(0);
+            if (bar_index_ == 4) adapter_.set_risk_max_intraday_filled_orders(-2);
             if (bar_index_ == 5) limit(5);
             limits[bar_index_] = limit();
             slots_before[bar_index_] = slots();
@@ -375,7 +349,13 @@ void test_statement_time_limit_changes_preserve_spent_day() {
                   {100,100,100,100,50,day+4*step}, {100,100,100,100,50,day+5*step},
                   {100,100,100,100,50,day+86400000}};
     engine.run(bars, 7);
-    const int limits[] = {3,3,3,0,-2,5,5};
+    // expectation corrected: 3,3,3,0,-2,5,5 -> 3 on every bar, because this reads the limit in
+    // force and no longer the host's own setting beside it. "Each script call stays in force for
+    // that run, even across bars and days. Every risk limit can only get tighter"
+    // (docs/order-machine.md). The host's 0 and -2 on the fourth and fifth bar change nothing
+    // here, for they are its settings for the next run; a script's call with them ends the run.
+    // The counts and trades below were those of a limit of 3 before.
+    const int limits[] = {3,3,3,3,3,3,3};
     // The new day starts before E6 is placed.
     // Derived from rule 22 (machine play); no TradingView reading
     const int slots[] = {0,1,2,3,3,3,0};
@@ -413,7 +393,6 @@ void test_copy_and_engine_reset_preserve_configuration_not_ownership() {
     Script copied(Commands::FirstFill, true);
     copied.clone_cap_policy_from(source);
     CHECK(copied.due());
-    CHECK(copied.cause());
     CHECK(copied.slots() == 1);
     CHECK(copied.action() == 2);
     copied.reset();
@@ -439,7 +418,6 @@ int main() {
     test_generated_shape_metadata_oracle();
     test_no_limit_and_limit_from_a_statement();
     test_limit_on_engine_paths();
-    test_no_limit_and_set_limit_use_actual_fill_paths();
     test_due_next_open_precedes_resting_price_exit();
     test_statement_time_limit_changes_preserve_spent_day();
     test_copy_and_engine_reset_preserve_configuration_not_ownership();

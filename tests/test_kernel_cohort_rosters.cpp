@@ -45,17 +45,22 @@ std::uint64_t roster_fold(const Rosters& rosters) {
     return fold.h;
 }
 
+struct Roster {
+    no::CohortHandle handle;
+    std::vector<no::RequestHandle> origins; // in increasing incarnation order
+};
+
 // The original vector storage and receipt rules, with an independent walk
 // through predecessor links instead of the production successor-root index.
 struct Reference {
     no::RunIdentity run{"kernel-rosters", 1};
-    std::vector<no::CohortRoster> rosters;
+    std::vector<Roster> rosters;
     std::map<std::uint64_t, std::optional<no::RequestHandle>> predecessors;
     std::set<std::uint64_t> working;
 
     no::CohortHandle open() {
         const no::CohortHandle handle{static_cast<std::uint64_t>(rosters.size()) + 1};
-        rosters.push_back(no::CohortRoster{handle, {}});
+        rosters.push_back(Roster{handle, {}});
         return handle;
     }
 
@@ -76,9 +81,9 @@ struct Reference {
         }
     }
 
-    no::CohortRoster* find(no::CohortHandle handle) {
+    Roster* find(no::CohortHandle handle) {
         const auto at = std::lower_bound(rosters.begin(), rosters.end(), handle,
-            [](const no::CohortRoster& row, no::CohortHandle value) {
+            [](const Roster& row, no::CohortHandle value) {
                 return row.handle < value;
             });
         return at != rosters.end() && at->handle == handle ? &*at : nullptr;
@@ -167,12 +172,12 @@ struct Driver {
     }
 
     void verify() {
-        require(core.cohorts().size() == reference.rosters.size(), "logical roster count preserved");
-        require(roster_fold(core.cohorts()) == roster_fold(reference.rosters),
+        const auto rosters = core.cohort_lookup();
+        require(rosters.size() == reference.rosters.size(), "logical roster count preserved");
+        require(roster_fold(rosters) == roster_fold(reference.rosters),
                 "every handle and origin folds in the original order");
-        const auto rosters = core.cohorts();
         std::size_t index = 0;
-        for (const no::CohortRoster& row : rosters) {
+        for (const auto& row : rosters) {
             const auto& expected = reference.rosters[index++];
             require(row.handle == expected.handle && row.origins == expected.origins,
                     "logical roster rows equal the retained-vector reference");
@@ -227,17 +232,10 @@ void many_distinct_and_recurring_handles() {
     driver.edit(false, no::CohortHandle{1}, roots[1]);
     driver.verify();
 
-    // Existing readers use typed predicates and iterator arrow access.
-    const auto rows = driver.core.cohorts();
-    const auto found = std::find_if(rows.begin(), rows.end(), [](const no::CohortRoster& row) {
-        return row.handle == no::CohortHandle{2};
-    });
-    require(found != rows.end() && found->origins.empty(), "empty roster remains findable by iteration");
-    const auto& indexed = driver.core.cohorts()[17];
-    require(!indexed.origins.empty()
-            && indexed.handle == driver.reference.rosters[17].handle
-            && indexed.origins == driver.reference.rosters[17].origins,
-            "indexed live roster preserves its members");
+    require(driver.core.cohort_origins(no::CohortHandle{2}).empty(), "an empty roster can be read");
+    const auto& kept = driver.reference.rosters[17];
+    require(!kept.origins.empty() && driver.core.cohort_origins(kept.handle) == kept.origins,
+            "a live roster preserves its members");
 
     const auto expected = roster_fold(driver.reference.rosters);
     // The hash borrows members in handle order, including empty rosters.
@@ -246,13 +244,13 @@ void many_distinct_and_recurring_handles() {
     global_allocation::refusing = false;
     require(actual == expected, "logical hash walk needs no heap allocation or file I/O");
     no::WorkingRequestCore moved(std::move(driver.core));
-    require(roster_fold(moved.cohorts()) == expected, "move retains live and empty roster identities");
-    require(driver.core.cohorts().empty(), "moved-from roster view is empty");
+    require(roster_fold(moved.cohort_lookup()) == expected, "move retains live and empty roster identities");
+    require(driver.core.cohort_lookup().size() == 0, "moved-from roster view is empty");
     no::WorkingRequestCore assigned({"discard", 1});
     assigned = std::move(moved);
-    require(roster_fold(assigned.cohorts()) == expected, "move assignment transfers nonempty rosters");
+    require(roster_fold(assigned.cohort_lookup()) == expected, "move assignment transfers nonempty rosters");
     assigned.reset({"kernel-rosters", 2});
-    require(assigned.cohorts().empty(), "reset discards old roster identities");
+    require(assigned.cohort_lookup().size() == 0, "reset discards old roster identities");
     require(!assigned.cohort_contains(no::CohortHandle{1}, roots[0]), "old-run membership is absent");
     require(assigned.cohort_open() == no::CohortHandle{1}, "new run restarts handle numbering");
 }
@@ -293,7 +291,7 @@ void distinct_id_heap_is_flat() {
 
     // A historical peak in live rosters must not leave a vector's capacity
     // behind once all those rosters are empty.
-    const std::uint64_t first = static_cast<std::uint64_t>(core.cohorts().size()) + 1;
+    const std::uint64_t first = static_cast<std::uint64_t>(core.cohort_lookup().size()) + 1;
     for (int i = 0; i < 2048; ++i) {
         core.cohort_add(core.cohort_open(), origin);
         core.retire_cohort_receipts(core.cohort_receipt_count());
@@ -343,7 +341,7 @@ void empty_handles_need_no_allocation() {
         throw;
     }
     global_allocation::refusing = false;
-    require(roster_fold(core.cohorts()) == roster_fold(reference.rosters),
+    require(roster_fold(core.cohort_lookup()) == roster_fold(reference.rosters),
             "allocation-free empty rosters retain the independent vector fold");
 }
 

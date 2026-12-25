@@ -10,19 +10,12 @@
 namespace adapter_inputs {
 
 using Adapter = pineforge::source::PineExecutionAdapter;
-using Family = pineforge::source::PineOrderFamily;
-using Row = pineforge::source::PlacementSnapshot;
 
-// Reach the policy counters without changing the production interface.
+// Reach a private rule without changing the production interface.
 template<class Tag, auto Member>
 struct Access {
     friend auto member(Tag) { return Member; }
 };
-
-struct SweepState { friend auto member(SweepState); };
-struct Count { friend auto member(Count); };
-template struct Access<SweepState, &Adapter::retired_row_scratch_>;
-template struct Access<Count, &Adapter::count_live>;
 
 inline void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);

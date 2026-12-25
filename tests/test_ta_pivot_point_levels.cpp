@@ -443,8 +443,8 @@ static void test_woodie_developing_and_names() {
 // feed and on a wide off-tick one: equal on every bar for every slot of
 // Traditional, Fibonacci, Classic and Camarilla (lane B-ENGINE put
 // Traditional's R3..S5 in the reference's operation order; on 8cf3be58 slots
-// 7..10 differed on both feeds and 5..6 on the wide one); Woodie and DM,
-// whose inputs this signature does not carry, are counted and printed. The
+// 7..10 differed on both feeds and 5..6 on the wide one); it refuses Woodie
+// and DM, whose inputs this signature does not carry. The
 // six-argument free function also takes the previous bar's open and this
 // bar's open, and equals the new form in every slot of every type.
 // A feed whose bars sit on no tick and whose high is up to forty times its
@@ -470,6 +470,8 @@ static void free_function_equivalence_on(const Feed& f, const char* feed) {
     std::printf("  %s feed\n", feed);
     const int n = (int)f.o.size();
     for (int ty = 0; ty < 6; ++ty) {
+        const std::string type = kTypes[ty];
+        const bool needs_opens = type == "Woodie" || type == "DM";
         ta::PivotPointLevels p;
         int differ[11] = {0};
         int differ_full[11] = {0};
@@ -479,7 +481,7 @@ static void free_function_equivalence_on(const Feed& f, const char* feed) {
             const double H = t ? f.h[t - 1] : na<double>();
             const double L = t ? f.l[t - 1] : na<double>();
             const double C = t ? f.c[t - 1] : na<double>();
-            const std::vector<double> free_fn = ta::pivot_point_levels(kTypes[ty], H, L, C);
+            const std::vector<double> free_fn = needs_opens ? got : ta::pivot_point_levels(type, H, L, C);
             const std::vector<double> full_fn = ta::pivot_point_levels(kTypes[ty], O, H, L, C, f.o[t]);
             for (int i = 0; i < 11; ++i) if (!same(got[i], free_fn[i])) ++differ[i];
             for (int i = 0; i < 11; ++i) if (!same(got[i], full_fn[i])) ++differ_full[i];
@@ -489,11 +491,7 @@ static void free_function_equivalence_on(const Feed& f, const char* feed) {
         std::printf("; six-argument:");
         for (int i = 0; i < 11; ++i) std::printf(" %d", differ_full[i]);
         std::printf("\n");
-        const std::string type = kTypes[ty];
-        int must_equal = 0;
-        if (type == "Traditional" || type == "Fibonacci" || type == "Classic"
-            || type == "Camarilla") must_equal = 11;
-        for (int i = 0; i < must_equal; ++i)
+        for (int i = 0; i < 11; ++i)
             CHECK(differ[i] == 0, "%s slot %d differs from the free function on %d bars",
                   kTypes[ty], i, differ[i]);
         for (int i = 0; i < 11; ++i)
@@ -528,6 +526,17 @@ static void test_free_function_equivalence() {
         refused = true;
     }
     CHECK(refused, "six-argument form refuses an unknown type name");
+    // expectation corrected: an approximation -> a stop, because the form without opens gets
+    // nothing that Woodie and DM are worked out from (include/pineforge/ta.hpp).
+    for (const char* type : {"Woodie", "DM"}) {
+        refused = false;
+        try {
+            (void)ta::pivot_point_levels(type, 2.0, 0.5, 1.5);
+        } catch (const std::invalid_argument& error) {
+            refused = std::string(error.what()).find("needs the opening prices") != std::string::npos;
+        }
+        CHECK(refused, "the form without opens refuses %s and says why", type);
+    }
 }
 
 // Lane C7's TradingView export (codegen tests/fixtures/c7_tv_evidence, the
@@ -564,8 +573,9 @@ static void test_c7_tradingview_period() {
         const std::string type = tape.type;
         const std::vector<double> full =
             ta::pivot_point_levels(type, 1821.59, 1842.57, 1816.64, 1837.47, 1837.48);
-        const std::vector<double> hlc = ta::pivot_point_levels(type, 1842.57, 1816.64, 1837.47);
         const bool hlc_is_tv = type != "Woodie" && type != "DM";
+        const std::vector<double> hlc =
+            hlc_is_tv ? ta::pivot_point_levels(type, 1842.57, 1816.64, 1837.47) : full;
         for (int i = 0; i < 11; ++i) {
             CHECK(within_cut(full[i], tape.tv[i]), "%s slot %d: %.6f against TradingView %.4f",
                   tape.type, i, full[i], tape.tv[i]);

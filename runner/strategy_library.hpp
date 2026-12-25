@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include <dlfcn.h>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
 
@@ -14,8 +15,9 @@ Function lookup(void* module, const char* name) {
 class Library {
     void* handle_;
 public:
+    // A name without a folder is a file in the current one. The loader alone would look for it in the system's folders.
     explicit Library(const std::string& path)
-        : handle_(dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL)) {
+        : handle_(dlopen(std::filesystem::absolute(path).c_str(), RTLD_NOW | RTLD_LOCAL)) {
         if (!handle_) throw std::runtime_error(dlerror());
     }
     Library(const Library&) = delete;

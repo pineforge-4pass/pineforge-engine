@@ -10,11 +10,13 @@
 //  - A write or resize never fails because the resident window is full; it spills.
 //    Creation obeys a nonzero Shape::max_live_objects, independent of lifetime ids.
 //  - Resident workspace plus kStoreReadCacheBytes is fixed at open,
-//    independent of bars B and of objects created.
+//    independent of bars B and of objects created. What lies in plain memory
+//    besides is bounded by Shape::plain_bytes.
 //  - Ids are stable and never recycled while reachable; a released id is dead, and
 //    reads of a dead id are a caller error, not a silent zero.
 //  - Transaction rollback restores every touched root byte-exactly; version chains
-//    live in the backing, never in a growing in-heap copy.
+//    live in the backing or within Shape::plain_bytes, never in a growing in-heap
+//    copy.
 //  - Every read and write is exact: no approximation, no dropped old element, no
 //    reordering that a script can observe.
 //
@@ -27,7 +29,9 @@
 // chunk's value is its data bytes. Creation records only the header chunk.
 // Unmaterialized data chunks read as zero and are published on first write. The
 // layer keeps no per-object, per-chunk or per-byte heap state: an id counter,
-// a few scalars and fixed buffers only.
+// a few scalars and fixed buffers only. With Shape::plain_bytes the objects lie in
+// plain memory while they fit, and only what doesn't fit becomes records
+// (src/detail/o1_plain.hpp).
 //
 // DECLARATIONS ONLY. The single implementation is src/detail/o1_store.cpp;
 // all store consumers use this header rather than separate implementations.
@@ -41,6 +45,7 @@
 #include <stdexcept>
 #include <type_traits>
 
+#include <pineforge/detail/o1_near.hpp>
 #include <pineforge/detail/scratch_backing.hpp>
 
 namespace pineforge {
@@ -70,6 +75,10 @@ inline constexpr std::size_t kMaxTxHandles = 4;
 inline constexpr std::size_t kStoreReadCacheSlots = 8;
 inline constexpr std::size_t kStoreReadCacheBytes =
     kStoreReadCacheSlots * (3 * sizeof(std::uint64_t) + 3 * sizeof(std::uint64_t));
+
+// With less plain memory than this a store keeps nothing there: a few pieces
+// would only go to and fro.
+inline constexpr std::uint64_t kPlainMinimum = 64 * 1024;
 
 class TxPoolExhausted : public std::runtime_error {
  public:
@@ -146,29 +155,40 @@ struct Shape {
   // Otherwise passed through; ScratchStore's workspace sizing never reads them.
   std::uint32_t journal_slots = 8;
   std::uint32_t index_slots = 8;
+  // EXT: plain_bytes below are set aside for this store alone, as its pages are.
+  // bytes_resident has all of them from the start, and what the run keeps alive
+  // has none of them.
+  bool plain_apart = false;
   // EXT: maximum live objects in the current transaction; 0 is unbounded.
   // Positive limits are exact, including UINT64_MAX. Native embedders/tests
   // set this field; there is no CLI, environment or JSON ingress.
   LiveObjectLimit max_live_objects{};
+  // EXT: objects lie in plain memory while all that the run keeps alive, they
+  // among it, fits into so many bytes. When it doesn't, what wasn't used for the
+  // longest time goes to the backing. 0, or less than kPlainMinimum: everything
+  // goes to the backing at once.
+  std::uint64_t plain_bytes = 0;
 };
 
 static_assert(sizeof(LiveObjectLimit) == sizeof(std::uint64_t));
 static_assert(alignof(LiveObjectLimit) == alignof(std::uint64_t));
 static_assert(std::is_standard_layout<LiveObjectLimit>::value);
 static_assert(std::is_trivially_copyable<LiveObjectLimit>::value);
-static_assert(sizeof(Shape) == 32);
+static_assert(sizeof(Shape) == 40);
 static_assert(alignof(Shape) == 8);
+static_assert(offsetof(Shape, plain_apart) == 20);
 static_assert(offsetof(Shape, max_live_objects) == 24);
+static_assert(offsetof(Shape, plain_bytes) == 32);
 static_assert(std::is_standard_layout<Shape>::value);
 static_assert(std::is_trivially_copyable<Shape>::value);
 
-// Shape crosses the plugin/library boundary by const reference. Its layout is
-// unchanged: no native layout stamp change. An old plugin's explicit 1,048,576
-// remains finite on a new engine; a new plugin's 0 selects the old default on an
-// old engine. The unbounded script default requires recompiling with new headers.
+// Shape crosses the plugin/library boundary by const reference, and Stats by
+// value. Both are longer than in the release before, so a plugin has to be
+// compiled with the headers of the engine it is linked against.
 struct Stats {
   std::uint64_t bytes_live = 0;     // logical bytes held by live ids
-  std::uint64_t bytes_resident = 0; // fixed ScratchStore workspace + Store read cache
+  // fixed ScratchStore workspace + Store read cache, and plain memory that is set aside
+  std::uint64_t bytes_resident = 0;
   std::uint64_t pages_spilled = 0;  // backing pages currently allocated
   std::uint64_t bytes_backing = 0;  // file growth, never charged as resident
   std::uint64_t max_live_handles = 0; // caller high-water, finished handles included
@@ -178,6 +198,7 @@ struct Stats {
   std::uint64_t cleanup_failed = 0;
   std::uint64_t objects_live = 0;     // live ids as seen by the current transaction
   std::uint64_t max_live_objects = 0; // exact Shape policy; 0 unbounded, fixed at open
+  std::uint64_t bytes_plain = 0;      // plain memory held now, with what its blocks cost
 };
 
 // Transactional root for calc-on-fill rollback. All mutations between begin() and
@@ -216,6 +237,7 @@ class Store {
 
   // Resume a committed backing with the same Shape. The owner must retain
   // the next unissued id: released ids cannot be recovered from live keys.
+  // Only for a store without plain_bytes: plain memory isn't in the backing.
   static std::unique_ptr<Store> reopen(const Shape&, ScratchBacking&, Id next_id);
 
   // Object lifecycle. `bytes` is the initial logical size; `align` is a power of two.
@@ -239,6 +261,23 @@ class Store {
   virtual std::size_t read(Id, std::uint64_t off, void* dst, std::size_t n) const = 0;
   virtual std::size_t write(Id, std::uint64_t off, const void* src, std::size_t n) = 0;
 
+  // The same without a call, for bytes of a last used object in plain memory. False:
+  // nothing was done, and the call has to do it. A store without plain memory, or
+  // one that forwards to another, always answers false.
+  bool read_near(Id id, std::uint64_t off, void* dst, std::size_t n) const noexcept {
+    return near_.read(id, off, dst, n);
+  }
+  bool write_near(Id id, std::uint64_t off, const void* src, std::size_t n) noexcept {
+    return near_.write(id, off, src, n);
+  }
+  // read() and write(), with a call only when it takes one.
+  std::size_t load(Id id, std::uint64_t off, void* dst, std::size_t n) const {
+    return read_near(id, off, dst, n) ? n : read(id, off, dst, n);
+  }
+  std::size_t save(Id id, std::uint64_t off, const void* src, std::size_t n) {
+    return write_near(id, off, src, n) ? n : write(id, off, src, n);
+  }
+
   // Successful begin() calls allocate no heap memory: caller handles reuse a
   // pool allocated at open(), with kMaxTxHandles simultaneously outstanding
   // caller handles (including finished ones). Exhaustion throws TxPoolExhausted
@@ -248,7 +287,8 @@ class Store {
   // Pool access and handle destruction are NOT thread-safe, like the store.
   // Destroying a handle returns its slot. The store must outlive unfinished
   // handles; finished handles may outlive it. Other successful operations
-  // reuse the open workspace.
+  // reuse the open workspace. Only plain memory takes blocks from the heap, and
+  // a refusal there sends the bytes to the backing.
   virtual std::unique_ptr<Tx> begin() = 0;
 
   static constexpr std::size_t max_caller_handles() noexcept {
@@ -305,6 +345,10 @@ class Store {
   // the token advances when that outer transaction actually rolls back.
   // Forwarding wrappers must return the inner store's token unchanged.
   virtual std::uint64_t rollback_epoch() const noexcept = 0;
+
+ protected:
+  // Filled by a store that has plain memory. Everyone else leaves it empty.
+  mutable Near near_;
 };
 
 // Allocation-free joined operation. An unfinished joined scope poisons its

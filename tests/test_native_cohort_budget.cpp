@@ -82,9 +82,8 @@ void population(std::size_t count) {
             "empty group still answers a member");
     core.cohort_add(first, roots.front());
     expected.push_back({Operation::Add, Status::Applied, first, roots.front()});
-    const auto again = core.cohort_lookup().at(first.value);
-    require(again.origins.size() == 1 && *again.origins.begin() == roots.front(),
-            "reopened membership");
+    const auto again = core.cohort_origins(first);
+    require(again.size() == 1 && *again.begin() == roots.front(), "reopened membership");
 
     std::size_t row = 0;
     for (const auto& roster : core.cohort_lookup()) {

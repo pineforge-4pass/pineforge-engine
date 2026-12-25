@@ -26,7 +26,7 @@ public:
         initial_capital_ = 1000000;
         default_qty_type_ = QtyType::FIXED;
         default_qty_value_ = 1;
-        adapter_.cap = 6;
+        adapter_.set_risk_max_intraday_filled_orders(6);
         process_orders_on_close_ = true;
         commission_value_ = 0;
         slippage_ = 0;

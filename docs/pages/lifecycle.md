@@ -70,17 +70,25 @@ A chart bar is calculated when it is over, and so is the last one. An unfinished
 bar is not calculated, on every timeframe, with and without a range. So a run
 that joins the chart's bars from smaller ones needs all rows of the last bar.
 Where they stop inside it, the run ends with the bar before: the script does not
-run on the unfinished one, and no order fills in its rows.
+run on the unfinished one, and no order fills in its rows. A native host can ask
+for the unfinished one with `calculate_unfinished_period` (@ref native_engine).
 
 The last bar is over in each of these cases:
 
 - Its rows reach the end of its trading by the market's hours. A print exactly at
   the close is such a row. Hours that name no days mean Monday to Friday, so a
   week of a stock ends with Friday's close. Without hours the market never
-  closes, and the week ends on Sunday at midnight.
+  closes, and the week ends on Sunday at midnight. A date that the hours leave
+  out can trade all the same, such as a Saturday with a special session. Its
+  trading ends at the close that the hours have on any other date. If its rows
+  end earlier, the bar of that day waits for a row of a later date. Give the date
+  its own hours with `strategy_add_syminfo_session_correction`, and the bar is
+  over where these close.
 - The days that the run was given leave no trading in it behind the last row. A
   week ends on Thursday when Friday is a holiday, and a bar of 60 minutes ends
-  with a day that closes early. `strategy_add_syminfo_session_holiday`,
+  with a day that closes early. A daily bar that the exchange has for a holiday
+  and the next trading date together ends with that date (@ref timeframes).
+  `strategy_add_syminfo_session_holiday`,
   `strategy_add_syminfo_session_correction` and a calendar of the trading days
   give them.
 - The chart's own bar was handed in with `strategy_set_chart_bars`, or a later
@@ -121,8 +129,11 @@ for (;;) {
     if (strategy_stream_push_tick(s, &tick) != 0)
         fail(strategy_get_last_error(s));
 
-    /* Call on wall-clock boundaries too, including quiet markets. */
-    strategy_stream_advance_time(s, current_time_ms());
+    /* Also in a quiet market: up to when the provider says that no trade is still to
+       come. With the computer's own time the next trade would lie before it and be refused. */
+    int64_t ms;
+    if (no_trade_before(&ms) && strategy_stream_advance_time(s, ms) != 0)
+        fail(strategy_get_last_error(s));
     if (should_stop()) break;
 }
 
@@ -140,10 +151,12 @@ reduces FFI overhead without changing tick semantics.
 
 The warmup's last bar must be confirmed. Begin normalized trades at or after
 the next input-bar open. Call `strategy_stream_advance_time()` at confirmed boundaries;
-it closes elapsed bars. A bar of a day, a week or a month stays open after the
-day's close until the next one opens or the run ends. Quiet time makes no bar,
-inside the configured session or outside it: only a trade opens one. Normally
-end with `finalize_partial_input_bar = 0` to avoid treating an open bar as confirmed.
+it closes elapsed bars and skips configured out-of-session intervals. A bar of
+a day, a week or a month ends with the trading of its last day, by the session
+and the run's lists. A native host also gets a zero-volume bar at the last
+price for each quiet in-session interval, unless its run sets
+`quiet_interval_bars` to `false`; a Pine strategy gets none. Normally end with
+`finalize_partial_input_bar = 0` to avoid treating an open bar as confirmed.
 
 See [Historical to realtime streaming](@ref streaming) for the complete tick
 validation rules, a contiguous-replay example, and the runnable Python

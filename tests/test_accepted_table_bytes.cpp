@@ -42,7 +42,7 @@ int measure(std::size_t window) {
     // Only the table uses this pool. Its next offset includes spilled bytes.
     auto pool = om::storage::make_pool(window);
     Accepted accepted(pool);
-    om::Machine machine({1, 1}, [](const auto&, auto, auto younger) { return younger; });
+    om::Machine machine({1, 1});
     std::uint64_t first = 0;
     for (int cycle = 1; cycle <= 2000; ++cycle) {
         const auto previous = machine.state().tail;
@@ -96,14 +96,13 @@ int measure(std::size_t window) {
                   << ", expected equal and <= " << budget << '\n';
         return 1;
     }
-    // Requeue keeps the definition. A snapshot must survive the next overwrite.
+    // Requeue keeps the definition. Only the next one at the new place replaces it.
     const auto child = machine.reserve_ticket(), moved = machine.reserve_ticket();
     accepted.set(child, limit(child, 1, 12));
     accepted.requeue(child, moved);
-    const auto saved = accepted;
+    if (!matches(accepted.child(child), child, 12)) return 1;
     accepted.set(moved, limit(child, 1, 13));
-    if (!matches(saved.child(child), child, 12) || !matches(accepted.child(moved), child, 13))
-        return 1;
+    if (!matches(accepted.child(moved), child, 13)) return 1;
     return 0;
 }
 } // namespace

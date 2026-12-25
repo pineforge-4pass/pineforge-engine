@@ -1,8 +1,12 @@
 #include <pineforge/bar.hpp>
+#include <pineforge/pending_order_mirror.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
+#include <cstdint>
 #include <iostream>
 #include <limits>
+#include <optional>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -40,6 +44,12 @@ public:
                 if (order.id == "survivor") remaining = order.units;
                 return true;
             });
+            for (int i = 0; i < pending_order_count(); ++i) {
+                pf_pending_order_v1_t row{};
+                if (pending_intent_view().copy_v1(i, &row) != 0) break;
+                if (std::string_view(row.id) == "armed") armed_ticket = row.incarnation;
+                if (std::string_view(row.id) == "survivor") reduced_ticket = row.incarnation;
+            }
             strategy_cancel("armed");
             // The waiting exit names the parent still working after the peer filled.
             strategy_exit("child", "survivor", absent, absent, absent, absent, absent,
@@ -75,6 +85,7 @@ public:
 
     bool working_limit = false;
     double remaining = absent;
+    std::optional<std::uint64_t> armed_ticket, reduced_ticket;
     std::vector<no::RequestHandle> armed, activated, cancelled, survivors, parents, replaced;
 };
 } // namespace
@@ -105,11 +116,21 @@ int main() {
                   << "/1\n";
         return 1;
     }
+    if (!orders.armed_ticket || !orders.reduced_ticket) {
+        std::cerr << "NOT COMPARED: armed pending rows " << orders.armed_ticket.has_value()
+                  << "/1, reduced pending rows " << orders.reduced_ticket.has_value() << "/1\n";
+        return 1;
+    }
+    const bool mirror = *orders.armed_ticket == orders.armed.front().incarnation
+                     && *orders.reduced_ticket == orders.survivors.front().incarnation;
     const bool cancel = orders.activated == orders.armed && orders.cancelled == orders.armed;
     const bool replace = orders.parents == orders.replaced
                       && orders.parents.front() == orders.survivors.front()
                       && orders.survivors.front() != orders.survivors.back();
+    if (!mirror) std::cerr << "FAIL: pending/accepted tickets after arming " << *orders.armed_ticket
+                           << '/' << orders.armed.front().incarnation << ", after reduction "
+                           << *orders.reduced_ticket << '/' << orders.survivors.front().incarnation << '\n';
     if (!cancel) std::cerr << "FAIL: activation and cancel must name the accepted order\n";
     if (!replace) std::cerr << "FAIL: the replacement must retire the reduced parent\n";
-    return cancel && replace ? 0 : 1;
+    return mirror && cancel && replace ? 0 : 1;
 }

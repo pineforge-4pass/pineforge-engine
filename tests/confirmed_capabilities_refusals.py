@@ -7,9 +7,12 @@ import tempfile
 # The chart period on which a live run takes the library, by docs/strategy-capabilities.md,
 # "Confirmed-bar extension": every request.security of the chart's own symbol whose period isn't
 # below the chart's, with any expression, any gaps and any number of them, on closed bars, and a
-# varip on every chart period, both in every market.
+# varip on every chart period, both in every market. The same page: an empty symbol is a spelling of
+# the chart's own ("Same-chart symbols are spelled ..."), and a period that comes from an input is
+# judged once the run has begun, if the library exports the requested-periods receipt.
 TAKEN = {"refused_clock_5D": "1", "refused_clock_7": "1", "refused_clock_M": "1", "refused_clock_W": "1",
          "refused_expression": "1", "refused_gaps": "1", "refused_two_requests": "1",
+         "refused_empty_symbol": "1", "refused_dynamic": "1",
          "varip": "5", "htf60_close": "60"}
 
 # Two scripts stop by themselves on their first bar, as they do on TradingView: an entry needs an id,

@@ -1,10 +1,11 @@
-// A7 source-side restore and sealed-T translators, through a real source host.
+// A7 sealed-T translator, through a real source host, and the restore of a
+// replaced order's root, through a native one: only its orders have a root.
 // The frozen batch-C compiles these calls; its behavioral red is the lost
 // reason at the actual corruption / socket failure. Lab records fail-before.
 #include "report_sink_failure_fixture.hpp"
+#include <pineforge/detail/disk_id_table.hpp>
 #include <pineforge/detail/scratch_file.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
-#include "cohort_table_fixture.hpp"
 
 #include <algorithm>
 #include <array>
@@ -57,15 +58,53 @@ void poison_root(int arena_fd, const RootBatch& expected) {
     throw std::runtime_error("production successor root batch was not materialized");
 }
 
-enum class Mode { corrupt_cohort, sealed_trade, table_exhaustion };
+class CohortHost final : public pineforge::NativeStrategyHost {
+public:
+    int arena_fd = -1;
+    int callbacks = 0;
+    bool poisoned = false;
+    CohortHost() {
+        pineforge::NativeRunSpec spec;
+        spec.identity = {"W1-corrupted-root", 1};
+        spec.input_tf = spec.script_tf = "1";
+        spec.tickerid = "TEST:W1";
+        spec.timezone = "UTC";
+        spec.session = "24x7";
+        spec.initial_capital = 1000000.0;
+        spec.point_value = spec.account_fx = 1.0;
+        spec.price_tick = 0.25;
+        require(configure_native(spec).status == pineforge::NativeSetupStatus::Applied,
+                "configure native cohort fixture");
+    }
+    void on_native_bar(const pineforge::Bar&, const pineforge::NativeDecisionContext&) override {
+        if (callbacks++ != 32) return;
+        const orders::Request request{orders::Transact{1.0}, retired_id, ""};
+        const auto root = submit(request).handle.value();
+        const auto first = replace(root, request).successor.value();
+        const auto cohort = cohort_open();
+        cohort_add(cohort, first);
+        // The replacement after the last pair spills the entire batch.
+        RootBatch expected{};
+        auto live = first;
+        std::generate(expected.begin(), expected.end(), [&] {
+            const RootRow row{live.incarnation, root.incarnation};
+            live = replace(live, request).successor.value();
+            return row;
+        });
+        poison_root(arena_fd, expected);
+        poisoned = true;
+        // Removing a replaced member must restore its root from scratch.
+        cohort_remove(cohort, first);
+    }
+};
+
+enum class Mode { sealed_trade, table_exhaustion };
 
 class Host final : public pineforge::source::PineStrategyHost {
 public:
     Mode mode;
     Socket* socket = nullptr;
-    int arena_fd = -1;
     int callbacks = 0;
-    bool poisoned = false;
     std::string active;
     explicit Host(Mode selected_mode) : mode(selected_mode) {
         pineforge::source::PineStrategyConfig config;
@@ -76,6 +115,9 @@ public:
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
         set_syminfo_mintick(0.25);
+        // A warning about defaults would take the first chunk of the arena.
+        set_syminfo_pointvalue(1.0);
+        set_syminfo_string("currency", "USD");
     }
     void on_source_bar(const pineforge::Bar&) override {
         const int index = pine_bar_index();
@@ -83,38 +125,17 @@ public:
         const auto na = std::numeric_limits<double>::quiet_NaN();
         if (mode == Mode::table_exhaustion) {
             // Force each labeled store to exhaust the arena in a source callback.
-            cohort_fixture::Table cohorts;
+            detail::DiskIdTable<std::uint64_t> cohorts;
             detail::DiskIdTable<std::uint32_t> ranks;
             cohorts.set_store(detail::ScratchStore::cohort);
             ranks.set_store(detail::ScratchStore::exit_rank);
-            auto row = cohorts.emplace(active, {});
-            row.first->second.handle = cohort_open();
+            cohorts.insert(active, cohort_open().value);
             ranks.insert(active, 1);
-            return;
-        }
-        if (mode == Mode::corrupt_cohort && index == 32) {
-            const orders::Request request{orders::Transact{1.0}, retired_id, ""};
-            const auto root = submit(request).handle.value();
-            const auto first = replace(root, request).successor.value();
-            const auto cohort = cohort_open();
-            cohort_add(cohort, first);
-            // The replacement after the last pair spills the entire batch.
-            RootBatch expected{};
-            auto live = first;
-            std::generate(expected.begin(), expected.end(), [&] {
-                const RootRow row{live.incarnation, root.incarnation};
-                live = replace(live, request).successor.value();
-                return row;
-            });
-            poison_root(arena_fd, expected);
-            poisoned = true;
-            // Removing a replaced member must restore its root from scratch.
-            cohort_remove(cohort, first);
             return;
         }
         if (index % 4 == 0) {
             if (index == 0) {
-                active = mode == Mode::sealed_trade ? std::string(64 * 1024 + 1, 't') : retired_id;
+                active = std::string(64 * 1024 + 1, 't');
                 if (socket) socket->close_peer();
             } else {
                 active = "W1-later-" + std::to_string(index);
@@ -139,7 +160,7 @@ void cohort_restore_translator(bool arena) {
         detail::ScratchArena::attach(backing.value, supplied);
     }
     {
-        Host host(Mode::corrupt_cohort);
+        CohortHost host;
         host.arena_fd = backing.value;
         // Force the first full batch to backing storage. Otherwise the
         // run can keep it resident, with no descriptor to corrupt.

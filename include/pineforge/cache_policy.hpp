@@ -14,7 +14,7 @@
 #include <utility>
 
 namespace pineforge {
-inline namespace engine_script_run_v23 { class BacktestEngine; }
+inline namespace engine_script_run_v23 { class NativeStrategyHost; }
 
 // Successful write traffic per batch for independent bounded disk files.
 // Run scratch is temporary: its pooled spill has no durability barrier.
@@ -293,6 +293,12 @@ struct CacheDefaults {
     // Two order streams: journal, ledger and fill indexes per calculation.
     static constexpr std::size_t default_spill_bytes = std::max(
         default_history_pool_bytes, detail::default_window_bytes(detail::default_order_calculations * 2 * 2048));
+    // The same for a run that streams its report. Each page is taken when a file first needs it,
+    // so a small run never has them all.
+    static constexpr std::size_t streamed_spill_bytes = 4 * 1024 * 1024;
+    // A run that returns its report begins with this much and goes up to the default when it
+    // reads a file back again and again, or when it can't write one.
+    static constexpr std::size_t first_spill_bytes = 256 * 1024;
     static constexpr std::size_t default_history_bytes = default_history_owner_bytes + default_spill_bytes;
     inline static const std::size_t ta_default_pages = CacheCapacity{default_history_bytes}.lines(ta_page_bytes);
     CacheCapacity ta_history_pages{default_history_bytes};
@@ -305,6 +311,9 @@ struct CacheDefaults {
     // replacement ranks and page pointers. Provisional source default: 64 MiB;
     // not measurement-selected/frozen. Valid [0,SIZE_MAX]; tiny values bypass.
     // Explicit ledger_rows takes precedence, preserving its installed range.
+    // The default is the most that a run can take, and so is the ledger's share of one limit for all
+    // stores: a run begins with a few pages, and takes more when a reader comes back to rows that had
+    // to go. Any other number is filled as rows are read and booked.
     std::size_t ledger_cache_max_bytes = TradeLedger::kDefaultLedgerCacheMaxBytes;
 
     // Each allowance is shared by the tables in that part of the book.
@@ -317,16 +326,12 @@ struct CacheDefaults {
     static constexpr std::size_t default_match_pool_bytes =
         detail::default_window_bytes(detail::default_order_calculations * 12288);
     // Independent scratch users, outside the published object layout.
-    static constexpr std::size_t admission_cache_bytes = default_order_bytes;
-    static constexpr std::size_t capture_payload_bytes = 64 * 1024 * 1024;
     static constexpr std::size_t journal_window_bytes = 512;
     static constexpr std::size_t id_window_bytes = default_order_bytes;
     static constexpr std::size_t accounting_window_bytes = default_order_bytes;
-    static constexpr std::size_t resident_id_bytes = 64 * 1024 * 1024;
     static constexpr std::size_t endpoint_slots = 4096;
     static constexpr std::size_t replay_handle_limit = 4096;
     static constexpr std::size_t borrowed_output_bytes = 64 * 1024 * 1024;
-    static constexpr std::size_t hash_cache_bytes = default_order_bytes;
     std::size_t order_cache_bytes = default_order_pool_bytes;
     std::size_t name_cache_bytes = default_order_bytes;
     std::size_t match_cache_bytes = default_match_pool_bytes;
@@ -336,19 +341,12 @@ struct CacheDefaults {
     // Borrowed closed rows, separate from the decoded ledger pages.
     std::size_t materialized_cache_bytes = TradeLedger::kDefaultMaterializedCacheBytes;
 
-    // One allowance for the desk's non-evictable owners, including all
-    // outstanding copies. Keep it outside the installed engine layout.
-    struct DeskWindows {
-        std::size_t desk_owned_bytes = 64 * 1024 * 1024;
-    };
-
     // Like the numeric trade settings, the native portion is stored outside
     // the published CacheDefaults layout. Apply both through the same setter.
     struct NativeWindows {
         std::size_t event_cache_bytes = TradeLedger::kDefaultLedgerCacheMaxBytes;
         std::size_t match_cache_bytes = 64 * 1024;
         std::size_t order_cache_bytes = 64 * 1024;
-        std::size_t lot_cache_bytes = 64 * 1024;
         std::size_t subscription_cache_bytes = 64 * 1024;
         std::size_t calendar_cache_bytes = 64 * 1024;
         std::size_t diagnostic_cache_bytes = 64 * 1024;
@@ -361,10 +359,9 @@ struct CacheDefaults {
         std::size_t feed_window_bytes = 64 * 1024;
         std::size_t site_window_bytes = 64 * 1024;
         std::size_t delivery_window_bytes = 64 * 1024;
-        std::size_t caller_window_runs = 1024;
         std::size_t calendar_window_bytes = 64 * 1024;
     };
-    void apply_native(BacktestEngine& engine, const NativeWindows& windows) const;
+    void apply_native(NativeStrategyHost& engine, const NativeWindows& windows) const;
 
     // Per-run source link windows. As for NativeWindows, keep the settings
     // outside the published CacheDefaults layout and freeze them at begin.
@@ -372,51 +369,26 @@ struct CacheDefaults {
         std::size_t note_window_bytes = default_order_bytes;
         // Two eight-slot ticket indexes and up to two accepted definitions.
         std::size_t order_window_bytes = detail::default_window_bytes(detail::default_order_calculations * 2048);
-        std::size_t lot_window_bytes = default_order_bytes;
         std::size_t settlement_window_bytes = default_order_bytes;
         std::size_t input_window_bytes = default_order_bytes;
         std::size_t fx_window_bytes = default_order_bytes;
-        std::size_t snapshot_window_bytes = default_order_bytes;
-        std::size_t roster_window_bytes = default_order_bytes;
         std::size_t intent_window_bytes = default_order_bytes;
         std::size_t partition_cache_bytes = 256 * 1024;
-        std::size_t exit_window_bytes = 512;
-        std::size_t owner_window_bytes = default_order_bytes;
-        std::size_t snapshot_payload_bytes = 1024 * 1024;
-
-        // The owning API may require more than the optional window. Report
-        // the entire live charge, including that excess, without clipping it.
-        struct RosterBudget {
-            explicit RosterBudget(std::size_t window) : window_bytes(window) {}
-            const std::size_t window_bytes;
-            std::size_t current_bytes = 0;
-            std::size_t peak_bytes = 0;
-
-            std::size_t available_bytes() const noexcept {
-                return current_bytes < window_bytes ? window_bytes - current_bytes : 0;
-            }
-            void acquire(std::size_t bytes) noexcept {
-                current_bytes += bytes;
-                if (current_bytes > peak_bytes) peak_bytes = current_bytes;
-            }
-            void release(std::size_t bytes) noexcept { current_bytes -= bytes; }
-        };
-        mutable std::shared_ptr<RosterBudget> roster_usage;
-        std::shared_ptr<RosterBudget> roster_budget() const {
-            if (!roster_usage || roster_usage->window_bytes != roster_window_bytes)
-                roster_usage = std::make_shared<RosterBudget>(roster_window_bytes);
-            return roster_usage;
-        }
     };
-    void apply_link(BacktestEngine& engine, const LinkWindows& windows) const;
+    void apply_link(NativeStrategyHost& engine, const LinkWindows& windows) const;
 
     // Native admission must invoke this on its frozen per-run policy copy.
     // No conversion of an omitted LedgerCachePolicy into a finite row cap.
     void apply_ledger_cache(TradeLedger& ledger) const {
-        if (ledger_rows.automatic())
-            ledger.set_ledger_cache_max_bytes(ledger_cache_max_bytes);
-        else
+        // With one limit for all stores the number is the ledger's share of it.
+        const auto& stores = detail::StoreMemory::current();
+        const bool share = stores && stores->limited();
+        if (!ledger_rows.automatic())
             ledger.set_cache_rows(ledger_cache_rows(ledger_rows));
+        else if (share || ledger_cache_max_bytes == TradeLedger::kDefaultLedgerCacheMaxBytes)
+            ledger.set_cache_auto(ledger_cache_max_bytes);
+        else
+            ledger.set_ledger_cache_max_bytes(ledger_cache_max_bytes);
         ledger.set_materialized_cache_bytes(materialized_cache_bytes);
     }
 };

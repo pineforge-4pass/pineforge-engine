@@ -756,8 +756,8 @@ inline bool is_na(const GenericMatrix<T>& matrix) noexcept {
 }
 
 // Deprecated spelling, kept as an exact alias template so generated code and
-// the source adapter compile unchanged (the source-runtime extraction, the same treatment
-// session_time.hpp / str_utils.hpp received in lane L11). New code names
+// the source adapter compile unchanged, like the deprecated spellings of
+// session_time.hpp and str_utils.hpp. New code names
 // GenericMatrix<T>.
 template <typename T>
 using PineGenericMatrix = GenericMatrix<T>;

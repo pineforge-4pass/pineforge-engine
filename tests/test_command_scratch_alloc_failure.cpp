@@ -3,7 +3,6 @@
 
 #include <pineforge/run_failure.hpp>
 #include <pineforge/run_failure_codes.hpp>
-#include <pineforge/source/exit_scratch.hpp>
 
 #include <array>
 #include <cerrno>
@@ -19,7 +18,6 @@
 namespace {
 using namespace command_arena_test;
 using pineforge::RunFailureCode;
-namespace exit_scratch = pineforge::source::detail;
 
 constexpr auto kAllocationFaultDisabled = std::numeric_limits<std::size_t>::max();
 
@@ -50,6 +48,13 @@ void require_code(const std::exception& error, RunFailureCode expected) {
             + pineforge::run_failure_code_name(observed));
     require(dynamic_cast<const pineforge::RunFailureInfo*>(&error) != nullptr,
             "the exception must carry a typed run failure");
+}
+
+// A user of the store throws the failure that it carries.
+void check(ScratchStatus status, const CommandScratchStore& store) {
+    if (status == ScratchStatus::ok) return;
+    rethrow_carried_scratch_failure(store.carried_failure());
+    throw std::runtime_error("the failed store carries no failure");
 }
 
 template<class Operation>
@@ -145,11 +150,9 @@ void store_allocation_failure() {
 
     bool caught = false;
     try {
-        exit_scratch::exit_scratch_check(status, store);
+        check(status, store);
     } catch (const std::exception& error) {
         caught = true;
-        // Use the production consumer boundary, including its status-only
-        // fallback, so losing the carrier reports the actual wrong code.
         require_code(error, RunFailureCode::out_of_memory);
         require(store.carried_failure() != nullptr,
                 "the store retains the typed allocation failure for its consumer");
@@ -182,7 +185,6 @@ void unarmed_operations() {
     require(status == ScratchStatus::ok, "the same unarmed commit succeeds with a free chunk");
     require(global_allocation::allocations == allocations_before_commit,
             "healthy commit page I/O has no setup allocation for the hook to intercept");
-    exit_scratch::exit_scratch_check(status, store);
     require(store.stats().page_writes == 1 && store_backing->page_count() == 2
                 && !store.transaction_active() && store.carried_failure() == nullptr,
             "the successful control really writes and publishes the commit page");
@@ -209,7 +211,7 @@ void unarmed_exhaustion_diagnostic() {
     require_arena_exhausted(store.carried_failure());
     bool caught = false;
     try {
-        exit_scratch::exit_scratch_check(status, store);
+        check(status, store);
     } catch (const ReportScratchIoError& error) {
         caught = true;
         require_arena_exhausted(&error);

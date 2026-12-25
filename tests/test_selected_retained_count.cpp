@@ -2,8 +2,8 @@
 //
 // Every expected value below is derived by hand from the count's contract
 // (include/pineforge/selected_window_plan.hpp), the frozen planner semantics and
-// the native consumer's grouping and seal rules. Both counts skip a period
-// cut by T. The batch count reads the supplied rows regardless of the report end.
+// the native consumer's grouping and seal rules. A period cut by T opens before
+// it. The batch count reads the supplied rows regardless of the report end.
 //
 // Black box through the counting calls: rows in, count out. The count reads
 // timestamps only, so the prices are inert. Clocks are UTC 24x7 except where a
@@ -511,17 +511,18 @@ void fixture_request_refusals() {
 }
 
 void fixture_bounds_inside_a_period() {
-    scenario = "the bounded count skips the period cut by T and keeps the one cut by E";
+    scenario = "the bounded count includes the period cut by T and the one cut by E";
     const std::vector<Bar> rows = full_six_hours();
     SelectedRetainedRequest request = six_hour_request();
     request.start_ms = kBase + 3 * kHour + kMin;
-    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-    expect_count(count_of(rows, request), 5);
+    // expectation corrected: 5 -> 6, because the hour cut at 03:01 is the last warm-up bar
+    // (docs/pages/public-contract.md, "Window reports and stability"): hours 0-3 and 4-5.
+    expect_count(count_of(rows, request), 6);
 
     // expectation corrected in the cases with such an E: BoundaryUnaligned -> a count, because "a
     // chart bar belongs to the range in which it opens" (docs/pages/public-contract.md).
     request.end_ms = kBase + 6 * kHour + 5 * kMin;
-    expect_count(count_of(rows, request), 5);
+    expect_count(count_of(rows, request), 6);
     request.start_ms = kBase + 3 * kHour;
     expect_count(count_of(rows, request), 6);
 
@@ -535,8 +536,9 @@ void fixture_bounds_inside_a_period() {
 
     // 240m: 03:00 is on the hour grid but not on the 4-hour grid.
     request = make_request(kBase + 3 * kHour, kBase + 8 * kHour, "1", "240");
-    // derived: one start rule for every path (a start off the period grid runs from the first whole period after it)
-    expect_count(count_of(rows, request), 0);  // The only later bucket is incomplete.
+    // expectation corrected: 0 -> 1, because the bar of 00:00 that 03:00 cuts warms up (same
+    // section). The only later bucket is incomplete.
+    expect_count(count_of(rows, request), 1);
 }
 
 void fixture_row_refusals() {
@@ -594,12 +596,13 @@ void fixture_executed_count_ignores_e() {
     expect_refused(count_of(rows, unbounded), SelectedPlanStatus::RequestInvalid, "end_ms");
     expect_count(executed_of(rows, unbounded), 6);
 
-    // expectation corrected: 6 -> 5, because even the post-T minutes of
-    // the 03:00 hour belong to the cut period. Three earlier hours and two later ones run.
+    // expectation corrected: 5 -> 6 and 0 -> 1, because a run executes every row that it is
+    // given (docs/pages/public-contract.md, "Window reports and stability"). Three hours, the
+    // one cut at 03:01 and two later ones run; of the cut hour alone, its rest is one bar.
     SelectedRetainedRequest off_grid_t = unaligned;
     off_grid_t.start_ms = kBase + 3 * kHour + kMin;
-    expect_count(executed_of(rows, off_grid_t), 5);
-    expect_count(executed_of(span(off_grid_t.start_ms, kBase + 4 * kHour, kMin), off_grid_t), 0);
+    expect_count(executed_of(rows, off_grid_t), 6);
+    expect_count(executed_of(span(off_grid_t.start_ms, kBase + 4 * kHour, kMin), off_grid_t), 1);
     expect_count(executed_of(span(kBase + 4 * kHour, kBase + 5 * kHour, kMin), off_grid_t), 1);
 
     // The rows and array are checked exactly as by the retained count.
@@ -610,13 +613,14 @@ void fixture_executed_count_ignores_e() {
 }
 
 void fixture_unbounded_count_checks_start() {
-    scenario = "an explicitly unbounded batch also skips the period cut by T";
+    scenario = "an explicitly unbounded batch also includes the period cut by T";
     // expectation corrected: BoundaryUnaligned -> 5 bars, because an unbounded
     // end does not change which periods are whole at 03:01.
+    // expectation corrected: 5 -> 6, because the cut hour is the last warm-up bar (same section).
     auto request = six_hour_request();
     request.start_ms += kMin;
     request.end_ms = std::numeric_limits<std::int64_t>::max();
-    expect_count(executed_of(full_six_hours(), request), 5);
+    expect_count(executed_of(full_six_hours(), request), 6);
 }
 
 }  // namespace

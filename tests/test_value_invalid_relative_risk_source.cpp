@@ -112,7 +112,7 @@ public:
             if (shape == Shape::PendingProfit || shape == Shape::PendingLoss) {
                 // Explicit qty deliberately makes this definition unanchorable
                 // (anchorable_relative_exit); exercise fill-point arithmetic,
-                // not the row17 refusal that already has a typed code.
+                // not the level that a program's child gets at the fill.
                 strategy_exit("X", "E", na, na, na, na, na, 100.0, "", 1.0, "",
                               shape == Shape::PendingProfit ? operand : na,
                               shape == Shape::PendingLoss ? operand : na);
@@ -303,7 +303,7 @@ void row18_threshold_overflow() {
             : shape == Shape::Intraday ? "row18_marked_intraday_threshold"
                                        : "row18_preclose_intraday_threshold";
         Run run(shape, 0x1p1023, 10000.0, 100.0);
-        // The percentage times the account balance overflows before division by 100.
+        // A hundredth of the percentage, times the account balance, is above every double.
         CHECK(run.status == 0 && run.code.empty() && run.args.empty()); // moved: an overflow carries on and prints absent
         CHECK(run.host && run.host->calls == (shape == Shape::Preclose ? 3 : 40));
         CHECK(run.report.total_trades == (shape == Shape::Drawdown ? 0 : 1)); // moved: an overflow carries on and prints absent

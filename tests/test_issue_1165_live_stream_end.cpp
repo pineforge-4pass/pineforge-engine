@@ -624,10 +624,13 @@ BatchOracle check_batch_oracle(const std::string& library_path, std::vector<pf_b
     return oracle;
 }
 
+// The rows hold what the end of the run does. So the day's last bar has to wait at the close:
+// the feed says that it sends closing prints, and none comes.
 void write_live_rth_inputs(const fs::path& dir, const std::vector<pf_bar_t>& bars,
-                           fs::path& config, fs::path& warmup, fs::path& feed) {
+                           fs::path& config, fs::path& warmup, fs::path& feed,
+                           bool closing_prints = true) {
     config = dir / "native.json";
-    write_text(config,
+    write_text(config, std::string(
         "{\"run\":{\"session_key\":\"issue-1165-live-end\",\"run_number\":1},"
         "\"clock\":{\"input_tf\":\"1\",\"script_tf\":\"60\",\"timezone\":\"UTC\","
         "\"session\":\"0930-1600:23456\",\"chart_timezone\":\"UTC\"},"
@@ -638,7 +641,8 @@ void write_live_rth_inputs(const fs::path& dir, const std::vector<pf_bar_t>& bar
         "\"price_tick\":0.01,\"slippage_ticks\":0,\"fee_kind\":\"Percent\",\"fee_value\":0,"
         "\"quantity_grid\":null,\"close_execution\":\"NextEligiblePoint\","
         "\"max_abs_units\":null,\"max_open_lots\":null,\"allowed_open_directions\":3,"
-        "\"initial_margin_fraction\":null}}\n");
+        "\"initial_margin_fraction\":null")
+        + (closing_prints ? ",\"closing_prints\":true" : "") + "}}\n");
 
     warmup = dir / "warmup.csv";
     {
@@ -1722,6 +1726,40 @@ void row_r10(const std::string& runner, const std::string& library,
             "r10 refused stream_end feed must commit 0 inputs");
 }
 
+void row_r11(const std::string& runner, const std::string& library,
+             const std::vector<pf_bar_t>& bars, const BatchOracle& oracle) {
+    // Without closing prints the bar of 15:59 ends the day's last hour, and the run goes on.
+    TempDir tmp;
+    fs::path config, warmup, feed;
+    write_live_rth_inputs(tmp.path, bars, config, warmup, feed, false);
+    const fs::path ledger = tmp.path / "orders.sqlite3";
+
+    const auto run_res = run_process_capture_both({
+        runner, "run",
+        "--strategy", library,
+        "--native-config", config.string(),
+        "--warmup", warmup.string(),
+        "--feed", feed.string(),
+        "--ledger", ledger.string(),
+        "--mode", "bars",
+    });
+    require(run_res.exit_code == 0,
+            "r11 run exited with " + std::to_string(run_res.exit_code) + ": " + run_res.stderr_text);
+    const auto out_lines = split_nonempty_lines(run_res.stdout_text);
+    require(!out_lines.empty() && parse_mini_json(out_lines.back()).at("inputs_committed").as_int() == 30,
+            "r11 expected inputs_committed == 30");
+
+    std::string actions_out, report_out;
+    require(run_process_capture({runner, "actions", "--ledger", ledger.string()}, actions_out) == 0,
+            "r11 actions failed");
+    const auto action_lines = split_nonempty_lines(actions_out);
+    require(action_lines.size() == 1, "r11 expected 1 journal action, got: " + actions_out);
+    check_exit_action_matches_oracle(action_lines[0], oracle, "r11 action");
+    require(run_process_capture({runner, "report", "--ledger", ledger.string()}, report_out) == 0,
+            "r11 report failed");
+    check_report_matches_oracle(report_out, oracle, "r11 report");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1749,6 +1787,7 @@ int main(int argc, char** argv) {
             {"r8", [&] { row_r8(runner, library, bars, oracle); }},
             {"r9", [&] { row_r9(runner, library, bars, oracle); }},
             {"r10", [&] { row_r10(runner, library, bars); }},
+            {"r11", [&] { row_r11(runner, library, bars, oracle); }},
         };
 
         int failures = 0;

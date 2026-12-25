@@ -23,22 +23,18 @@ void require(bool value, const char* message) {
 
 void policy_fields(const detail::ScratchManifest& m, std::uint64_t roots) {
     require(m.K_q == 0 && m.B_q == 0, "removed q reserves no data or index");
-    require(m.K_e == 262144 && m.B_e == 25165824, "P0 erased key/byte policy");
-    require(m.K_c == 32768 && m.B_c == 4227072, "P0 consumed key/byte policy");
-    // expectation corrected: 65536/4194304 -> 0/0, because the table has no run writer.
-    require(m.U == 0 && m.B_U == 0, "retired table reserves no rows or bytes");
-    require(m.V == 27 && m.B_V == 6912, "P0 rank row/byte policy");
+    // expectation corrected: 262144/25165824, 32768/4227072, 65536/4194304 and 27/6912 -> 0/0, because
+    // no run writes these tables. docs/pages/scratch-tables.md: "A run writes only the roots".
+    require(m.K_e == 0 && m.B_e == 0 && m.K_c == 0 && m.B_c == 0, "retired pair tables reserve no keys or bytes");
+    require(m.U == 0 && m.B_U == 0 && m.V == 0 && m.B_V == 0, "retired id tables reserve no rows or bytes");
     require(m.R == roots, "replacement policy uses this run's bar count");
 }
 
 void layout_pages(const detail::ScratchManifest& m, std::uint64_t root_pages,
                   std::uint64_t total_pages, std::uint64_t slab_bytes) {
-    // Independent arithmetic, not harvested output:
-    // De=40*262144+25165824=35651584 -> 8704 pages; Ie=16*524288 -> 2048.
-    // Dc=40*32768+4227072=5537792 -> 1352; Ic=16*65536 -> 256.
-    // Rank=1+60*27+6912=8533 -> 3. q=0.
-    // expectation corrected: 14924 -> 12363 fixed pages, because the unused 2561 pages are gone.
-    const std::array<std::uint64_t, 8> pages{{0, 0, 8704, 2048, 1352, 256, 3, root_pages}};
+    // Independent arithmetic, not harvested output.
+    // expectation corrected: 14924 and then 12363 -> 0 fixed pages, because no run writes them.
+    const std::array<std::uint64_t, 8> pages{{0, 0, 0, 0, 0, 0, 0, root_pages}};
     const auto layout = detail::compute_layout(m); // Real layout, no multi-GB allocation.
     std::uint64_t offset = 0;
     for (std::size_t i = 0; i < pages.size(); ++i) {
@@ -50,7 +46,6 @@ void layout_pages(const detail::ScratchManifest& m, std::uint64_t root_pages,
     require(layout.slab_size == slab_bytes, "independent decimal byte total");
     require(layout.regions[0].capacity == 0 && layout.regions[1].capacity == 0,
             "q fields retain zero exact capacity");
-    require(layout.regions[6].capacity == 8533, "rank page padding is not capacity");
     require(layout.regions[7].capacity == 16 * m.R, "exact root capacity");
 }
 
@@ -59,11 +54,13 @@ void finite_batch_layouts() {
     // Roots=32*N bytes. Ceiling pages:
     // 32000 -> 8; 3200000=781*4096+1024 -> 782;
     // 32000000=7812*4096+2048 -> 7813; 3200000000=781250*4096.
+    // expectation corrected: each total was 12363 pages (50638848 bytes) more, for the tables that
+    // no run writes.
     const std::array<Case, 4> cases{{
-        {1000, 2000, 8, 12371, 50671616},
-        {100000, 200000, 782, 13145, 53841920},
-        {1000000, 2000000, 7813, 20176, 82640896},
-        {100000000, 200000000, 781250, 793613, 3250638848ULL},
+        {1000, 2000, 8, 8, 32768},
+        {100000, 200000, 782, 782, 3203072},
+        {1000000, 2000000, 7813, 7813, 32002048},
+        {100000000, 200000000, 781250, 781250, 3200000000ULL},
     }};
     for (const auto& c : cases) {
         const auto m = detail::default_scratch_manifest(c.bars);
@@ -94,33 +91,22 @@ void overflow_and_stream_tier() {
     }
     const auto stream = detail::default_scratch_manifest();
     policy_fields(stream, 65536);
-    // 16*65536=1048576=256 pages; 12363+256=12619.
-    layout_pages(stream, 256, 12619, 51687424);
+    // 16*65536=1048576=256 pages. expectation corrected: 12619 -> 256 pages, for the same reason.
+    layout_pages(stream, 256, 256, 1048576);
     const auto empty_batch = detail::default_scratch_manifest(0);
     policy_fields(empty_batch, 0);
-    layout_pages(empty_batch, 0, 12363, 50638848);
+    // expectation corrected: 12363 -> 1 page: a slab without a table still has one.
+    layout_pages(empty_batch, 0, 1, 4096);
 }
 
-void default_limit_messages() {
-    const auto m = detail::default_scratch_manifest(0);
-    require(detail::scratch_count_limit_message(detail::ScratchResource::cohort, 65536) ==
-        "more than 65,536 distinct order ids in one run; reuse ids, e.g. build the id from a modulo of bar_index",
-        "explicit cohort count text");
-    require(detail::scratch_byte_limit_message(detail::ScratchResource::cohort, 4194304) ==
-        "order ids use more than 4,194,304 bytes in one run; use shorter ids or reuse ids",
-        "explicit cohort byte text");
-    require(detail::scratch_count_limit_message(detail::ScratchResource::erased_index, m.K_e) ==
-        "more than 262,144 retired order-id keys in one run (each retired order uses 2); reuse ids, e.g. a modulo of bar_index",
-        "default retired key text");
-    require(detail::scratch_byte_limit_message(detail::ScratchResource::erased_data, m.B_e) ==
-        "retired order ids use more than 25,165,824 bytes in one run; use shorter ids or reuse ids",
-        "default retired byte text");
-    require(detail::scratch_count_limit_message(detail::ScratchResource::consumed_index, m.K_c) ==
-        "more than 32,768 keys for partially filled exits in one run; reuse ids, e.g. a modulo of bar_index",
-        "default partial exit key text");
-    require(detail::scratch_byte_limit_message(detail::ScratchResource::consumed_data, m.B_c) ==
-        "partially filled exits use more than 4,227,072 bytes in one run; use shorter ids or reuse ids",
-        "default partial exit byte text");
+void limit_numbers() {
+    require(detail::scratch_limit_number(2) == "2"
+            && detail::scratch_limit_number(65536) == "65,536"
+            && detail::scratch_limit_number(4194304) == "4,194,304"
+            && detail::scratch_limit_number(0) == "0"
+            && detail::scratch_limit_number(std::numeric_limits<std::uint64_t>::max())
+                == "18,446,744,073,709,551,615",
+            "one formatter groups limit digits without a locale");
 }
 
 // Exercise the actual prepare boundary. Stop there deliberately, before the
@@ -195,7 +181,7 @@ int main() {
     try {
         finite_batch_layouts();
         overflow_and_stream_tier();
-        default_limit_messages();
+        limit_numbers();
         engine_all_zero_selects_per_run_default();
         std::puts("test_scratch_defaults: OK");
         return 0;

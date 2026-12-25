@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_where_the_samples_lie)
+pineforge_add_unit_test(test_where_the_samples_lie)

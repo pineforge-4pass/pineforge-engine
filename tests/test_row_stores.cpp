@@ -213,14 +213,10 @@ struct Orders final : source::PineStrategyHost {
     }
     void on_source_bar(const Bar&) override {
         if (!placed) native_acknowledge_order_events(0);
-        no::Request order;
-        order.label = "direct";
-        order.intent = no::Transact{1};
-        order.trigger = no::Limit{40};
-        const auto submitted = submit(order);
-        require(submitted.handle.has_value(), "placement");
+        // The cancel enters the journal in front of the order that stays.
+        strategy_order("withdrawn", true, 1, 40);
         strategy_order("placed" + std::to_string(placed++), true, 1, 50);
-        require(cancel(*submitted.handle).status == no::CancelStatus::Cancelled, "cancellation");
+        strategy_cancel("withdrawn");
     }
 };
 

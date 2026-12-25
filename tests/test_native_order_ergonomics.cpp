@@ -1,6 +1,6 @@
 // L7 pure-native witnesses for order ergonomics: the working-request
-// snapshot, bulk cancellation, owner-fill anchored levels, tick-spelled and
-// zero trailing offsets, retained trigger state on replace, and the toolkit
+// snapshot, bulk cancellation, owner-fill anchored levels, tick-spelled
+// trailing offsets, retained trigger state on replace, and the toolkit
 // bracket against the same legs submitted by hand. No generated source host
 // or adapter participates.
 #include <pineforge/native_toolkit.hpp>
@@ -315,44 +315,68 @@ void tick_offset_matches_the_price_offset() {
 }
 
 // The entry bar is flat, two ticks short of the 100 arm on either side.
+// The tick is 1, so both spellings name the same distance.
 void check_trail_print(double units, double ticks, double open, double high, double low,
                        double price, NativePathPhase phase, double t) {
-    TrailHost host;
-    host.trail = no::Trail{0.0, 100.0, no::TrailTicks{ticks}};
-    host.arm(units);
-    auto setup = spec("trail-print");
-    setup.price_tick = 1.0;
-    REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
-    auto bars = flat_bars({100 - 2 * units, open});
-    bars.back().high = high;
-    bars.back().low = low;
-    host.run(bars.data(), int(bars.size()));
-    completed(host);
+    for (const auto& trail : {no::Trail{0.0, 100.0, no::TrailTicks{ticks}}, no::Trail{ticks, 100.0}}) {
+        TrailHost host;
+        host.trail = trail;
+        host.arm(units);
+        auto setup = spec("trail-print");
+        setup.price_tick = 1.0;
+        REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+        auto bars = flat_bars({100 - 2 * units, open});
+        bars.back().high = high;
+        bars.back().low = low;
+        host.run(bars.data(), int(bars.size()));
+        completed(host);
 
-    const auto applied = events<no::ExecutionAppliedEvent>(host);
-    REQUIRE(applied.size() == 2);
-    const auto* exit = applied_for(applied, host.exit);
-    REQUIRE(exit != nullptr);
-    CHECK(exit->resolved_price == price);
-    CHECK(exit->cursor.point.interval_index == 1);
-    CHECK(exit->cursor.point.path_phase == phase);
-    CHECK(exit->cursor.t == t);
-    CHECK(host.physical_position().signed_units == 0.0);
+        const auto applied = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(applied.size() == 2);
+        const auto* exit = applied_for(applied, host.exit);
+        REQUIRE(exit != nullptr);
+        CHECK(exit->resolved_price == price);
+        CHECK(exit->cursor.point.interval_index == 1);
+        CHECK(exit->cursor.point.path_phase == phase);
+        CHECK(exit->cursor.t == t);
+        CHECK(host.physical_position().signed_units == 0.0);
+    }
 }
 
-void zero_offset_fills_on_the_start_print() {
-    // Both trails first see 100 at the open. With zero ticks the stop is
-    // 100 too, before the long can see 101 or the short can see 99.
-    check_trail_print(1, 0, 100, 101, 98, 100, NativePathPhase::Open, 0);
-    check_trail_print(-1, 0, 100, 102, 99, 100, NativePathPhase::Open, 0);
+void part_of_a_tick_counts() {
+    // A tick and a half from 100 is 98.5 and 101.5, and the stops work there, halfway
+    // down to 97 or up to 103.
+    // expectation corrected: 98 -> 98.5, 102 -> 101.5, 99 -> 99.5 and 101 -> 100.5,
+    // because NativePriceGrid::None "rounds nothing" (native_run_spec.hpp).
+    check_trail_print(1, 1.5, 100, 100, 97, 98.5, NativePathPhase::Low, 0.5);
+    check_trail_print(-1, 1.5, 100, 103, 100, 101.5, NativePathPhase::High, 0.5);
+    // Half a tick is a distance too: the stops work at 99.5 and 100.5.
+    check_trail_print(1, 0.5, 100, 100, 99, 99.5, NativePathPhase::Low, 0.5);
+    check_trail_print(-1, 0.5, 100, 101, 100, 100.5, NativePathPhase::High, 0.5);
 }
 
-void zero_offset_rides_one_tick_beyond_the_stop() {
-    // The sell stop rounds 100.75 down to 100; the buy stop rounds 99.25
-    // up to 100. The prints round to 101 and 99. The first return legs
-    // 101 -> 99 and 99 -> 101 each reach 100 halfway through.
-    check_trail_print(1, 0, 100.75, 100.75, 99, 100, NativePathPhase::Low, 0.5);
-    check_trail_print(-1, 0, 99.25, 101, 99.25, 100, NativePathPhase::High, 0.5);
+// Three ticks, computed as a price over a tick, lie one bit below three. They
+// stay three: the stop stands 0.3 behind the best and not 0.2.
+void computed_count_keeps_its_last_tick() {
+    const double three = 0.3 / 0.1;
+    CHECK(three < 3.0);
+    for (const double side : {1.0, -1.0}) {
+        TrailHost host;
+        host.trail.ticks = no::TrailTicks{three};
+        host.arm(side);
+        auto setup = spec("computed-count");
+        setup.price_tick = 0.1;
+        run(host, setup, {100.0, 100 + side * 2.0, 100 + side * 1.8, 100 + side * 1.6});
+        completed(host);
+
+        const auto applied = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(applied.size() == 2);
+        const auto* exit = applied_for(applied, host.exit);
+        REQUIRE(exit != nullptr);
+        CHECK(exit->cursor.point.interval_index == 3);
+        near(exit->resolved_price, 100 + side * 1.6);
+        CHECK(host.physical_position().signed_units == 0.0);
+    }
 }
 
 void one_tick_offset_waits_for_the_stop() {
@@ -362,39 +386,264 @@ void one_tick_offset_waits_for_the_stop() {
     check_trail_print(-1, 1, 100, 102, 100, 101, NativePathPhase::High, 0.5);
 }
 
-void zero_offset_trail_fills_on_the_gap_open() {
-    TrailHost host;
-    host.trail = no::Trail{0.0, 100.5};
-    host.arm();
-    REQUIRE(host.configure_native(spec("l7-trail-zero")).status == NativeSetupStatus::Applied);
-    const auto bars = flat_bars({100.0, 101.0, 102.0, 101.99});
-    host.run(bars.data(), int(bars.size()));
+no::Request close_behind(const no::Trail& trail) {
+    no::Request request{no::Reduce{no::ExplicitUnits{1.0}}, "trail", ""};
+    request.trigger = trail;
+    return request;
+}
 
+// The prices below are those of a long lot. A short one has them mirrored at 100.
+double seen_from(double side, double price) { return side > 0 ? price : 200 - price; }
+
+struct Path { double open, high, low, close; };
+
+std::vector<Bar> path_bars(double side, std::initializer_list<Path> path) {
+    std::vector<Bar> bars;
+    for (const auto& bar : path) {
+        const double high = seen_from(side, side > 0 ? bar.high : bar.low);
+        const double low = seen_from(side, side > 0 ? bar.low : bar.high);
+        bars.push_back({seen_from(side, bar.open), high, low, seen_from(side, bar.close), 1.0,
+                        T + int64_t(bars.size()) * 60000});
+    }
+    return bars;
+}
+
+constexpr Path kFlat{100, 100, 100, 100};
+
+void check_ride_end(const Host& host, const no::RequestHandle& trail, double price, int bar) {
+    completed(host);
     const auto applied = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(applied.size() == 2);
-    const auto* exit = applied_for(applied, host.exit);
+    const auto* exit = applied_for(applied, trail);
     REQUIRE(exit != nullptr);
-    // derived from rule 12: an offset below one tick is no distance, and the round at the stop's price fills it.
-    // expectation corrected: 101.99 on bar 3 -> 101 on bar 1, because the
-    // open jumps past 100.50 and sets both the best and the stop to 101.
-    CHECK(exit->resolved_price == 101.0);
-    CHECK(exit->cursor.point.interval_index == 1);
-    CHECK(exit->cursor.point.path_phase == NativePathPhase::Open);
+    CHECK(exit->resolved_price == price);
+    CHECK(exit->cursor.point.interval_index == bar);
     CHECK(host.physical_position().signed_units == 0.0);
-    completed(host);
+}
 
-    // A negative offset is still not a trail.
-    Host rejects;
-    no::SubmitResult negative;
-    rejects.beginning = [&](Host& base) {
-        no::Request request{no::Reduce{no::ExplicitUnits{1.0}}, "negative", ""};
-        request.trigger = no::Trail{-1.0, 100.5};
-        negative = base.submit(request);
-    };
-    run(rejects, spec("l7-trail-negative"), {100.0});
-    CHECK(negative.status == no::SubmitStatus::Rejected);
-    REQUIRE(negative.reason.has_value());
-    CHECK(*negative.reason == no::RequestRejectReason::InvalidTrigger);
+// 5. A trail with a distance of zero rides the best price. "A price at the best price leaves
+// it alone; the first price beyond it ends the ride, at the best price"
+// (docs/pages/native-engine.md).
+void check_ride(double side, std::initializer_list<Path> path, double price, int bar) {
+    constexpr auto none = NativePriceGrid::None, on_tick = NativePriceGrid::QuantizeFillsAndTriggers;
+    struct Row { NativePriceGrid grid; no::Trail trail; };
+    for (const auto& row : {
+             Row{none, no::Trail{0.0}}, Row{none, no::Trail{0.0, std::nullopt, no::TrailTicks{0.0}}},
+             Row{on_tick, no::Trail{0.0}},
+             // Too small to move the stop.
+             Row{none, no::Trail{1e-20}}, Row{on_tick, no::Trail{1e-9}},
+             // On the way from 102.50 the fill starts at 102.496, and the nearest 0.01 is 102.50.
+             Row{on_tick, no::Trail{0.004}}}) {
+        TrailHost host;
+        host.trail = row.trail;
+        host.arm(side);
+        auto setup = spec("trail-zero");
+        setup.price_grid = row.grid;
+        REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+        const auto bars = path_bars(side, path);
+        host.run(bars.data(), int(bars.size()));
+        check_ride_end(host, host.exit, seen_from(side, price), bar);
+    }
+}
+
+void a_trail_with_a_distance_of_zero_rides_the_best_price() {
+    for (const double side : {1.0, -1.0}) {
+        // Nothing trades while the bars stay at the best of 100. The fourth bar makes 102.50 its
+        // best, and on the way from there to the close of 101 the trail sells at 102.50.
+        check_ride(side, {kFlat, kFlat, kFlat, {100, 102.5, 100, 101}, {101, 101, 100, 100}, kFlat},
+                   102.5, 3);
+        // The same with a best of 102.80.
+        check_ride(side, {kFlat, kFlat, kFlat, {100, 102.8, 100, 101}, {101, 101, 100, 100}, kFlat},
+                   102.8, 3);
+        // The fourth bar ends at its best and the fifth opens there. Only the way down to 101
+        // goes beyond it.
+        check_ride(side, {kFlat, kFlat, kFlat, {100, 102.5, 100, 102.5}, {102.5, 102.5, 101, 101}},
+                   102.5, 4);
+        // Behind a gap the stop trades at the opening's price of 101.50, like every stop.
+        check_ride(side, {kFlat, kFlat, kFlat, {100, 102.5, 100, 102.5}, {101.5, 102, 101, 101}},
+                   101.5, 4);
+    }
+}
+
+// A child starts at the price at which its entry trades, here on the way of the second bar.
+void a_child_with_a_distance_of_zero_rides_from_its_entry() {
+    struct Row { no::Trigger entry; Path bar; double price, t; };
+    for (const double side : {1.0, -1.0}) {
+        for (const auto& row : {
+                 // In at 101. The way goes on up to 103, and from there to the close of 102.
+                 Row{no::Stop{seen_from(side, 101)}, {100, 103, 100, 102}, 103, 0},
+                 // In at 99, halfway down to 98. The very next price lies beyond the best of 99.
+                 Row{no::Limit{seen_from(side, 99)}, {100, 100, 98, 98}, 99, 0.5}}) {
+            Host host;
+            no::RequestHandle child;
+            host.beginning = [&](Host& base) {
+                auto entry = tx(side, "entry");
+                entry.trigger = row.entry;
+                no::Request trail{no::Reduce{no::OwnerOpenedUnits{}}, "trail", ""};
+                trail.owner = no::WaitForApplied{put(base, entry)};
+                trail.trigger = no::Trail{0.0};
+                child = put(base, trail);
+            };
+            REQUIRE(host.configure_native(spec("trail-zero-child")).status == NativeSetupStatus::Applied);
+            const auto bars = path_bars(side, {kFlat, row.bar});
+            host.run(bars.data(), int(bars.size()));
+            completed(host);
+
+            const auto applied = events<no::ExecutionAppliedEvent>(host);
+            REQUIRE(applied.size() == 2);
+            const auto* exit = applied_for(applied, child);
+            REQUIRE(exit != nullptr);
+            CHECK(exit->resolved_price == seen_from(side, row.price));
+            CHECK(exit->cursor.point.interval_index == 1);
+            CHECK(exit->cursor.t == row.t);
+            CHECK(host.physical_position().signed_units == 0.0);
+        }
+    }
+}
+
+// The program sends the next trail in the notice of each fill. It counts from the price there,
+// and the way goes on beyond it, so each one trades there at once: the first behind the entry,
+// and the second and the third behind the trail before them.
+void a_trail_sent_in_the_notice_of_another_leaves_the_same_price() {
+    for (const double side : {1.0, -1.0}) {
+        Host host;
+        std::vector<no::RequestHandle> trails;
+        host.beginning = [&](Host& base) {
+            auto entry = tx(3 * side, "entry");
+            entry.trigger = no::Limit{seen_from(side, 99)};
+            put(base, entry);
+        };
+        host.notification = [&](Host& base, const no::ExecutionAppliedEvent&) {
+            if (trails.size() < 3) trails.push_back(put(base, close_behind(no::Trail{0.0})));
+        };
+        REQUIRE(host.configure_native(spec("trail-zero-notices")).status == NativeSetupStatus::Applied);
+        // In at 99, halfway down to 98.
+        const auto bars = path_bars(side, {kFlat, {100, 100, 98, 98}});
+        host.run(bars.data(), int(bars.size()));
+        completed(host);
+
+        const auto applied = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(applied.size() == 4 && trails.size() == 3);
+        for (const auto& trail : trails) {
+            const auto* exit = applied_for(applied, trail);
+            REQUIRE(exit != nullptr);
+            CHECK(exit->resolved_price == seen_from(side, 99));
+            CHECK(exit->cursor.point.interval_index == 1);
+            CHECK(exit->cursor.t == 0.5);
+        }
+        CHECK(host.physical_position().signed_units == 0.0);
+    }
+}
+
+// On prints every price is one of its own, so the ride ends at the first one beyond the best.
+void a_print_beyond_the_best_price_ends_the_ride() {
+    struct Row { NativePriceGrid grid; double best, at_the_best, beyond, price; };
+    for (const double side : {1.0, -1.0}) {
+        for (const auto& row : {
+                 Row{NativePriceGrid::None, 102, 102, 101.5, 101.5},
+                 // On a grid of 1 the best is 102, which is the tick of 101.60 as well. The tick
+                 // of 101.40 is 101.
+                 Row{NativePriceGrid::QuantizeFillsAndTriggers, 102.4, 101.6, 101.4, 101}}) {
+            Host host;
+            auto setup = spec("trail-zero-prints");
+            setup.close_execution = NativeCloseExecution::NextEligiblePoint;
+            setup.price_grid = row.grid;
+            setup.price_tick = 1;
+            REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
+            const Bar warmup{100, 100, 100, 100, 1, T - 60000};
+            REQUIRE(host.stream_begin(&warmup, 1, "1", "1"));
+            std::uint64_t prints = 0;
+            const auto print = [&](double price) {
+                ++prints;
+                REQUIRE(host.stream_push_tick({T + int64_t(prints), prints, seen_from(side, price), 1}));
+            };
+            print(100);
+            put(host, tx(side, "entry"));
+            print(100);
+            const auto trail = put(host, close_behind(no::Trail{0.0}));
+            print(row.best);
+            print(row.at_the_best);
+            CHECK(host.physical_position().signed_units == side);
+            print(row.beyond);
+            CHECK(host.physical_position().signed_units == 0);
+            const auto applied = events<no::ExecutionAppliedEvent>(host);
+            REQUIRE(applied.size() == 2);
+            const auto* exit = applied_for(applied, trail);
+            REQUIRE(exit != nullptr);
+            CHECK(exit->resolved_price == seen_from(side, row.price));
+            CHECK(exit->cursor.point.effective_time_ms == T + int64_t(prints));
+            REQUIRE(host.stream_end(false));
+        }
+    }
+}
+
+// A trail runs one point behind its best of 104.50, the close of the fifth bar. It is replaced
+// in the calculation there and keeps that best price. The seventh bar opens at its best of
+// 107.50 and goes down to 106.
+void a_running_trail_gets_a_distance_of_zero() {
+    for (const double side : {1.0, -1.0}) {
+        for (const bool keep_handle : {false, true}) {
+            // The second one is too small to move the stop away from the best price.
+            for (const double distance : {0.0, 1e-20}) {
+                TrailHost host;
+                host.trail = no::Trail{1.0};
+                host.arm(side);
+                host.calculation = [&](Host& base) {
+                    if (base.calculations != 5) return;
+                    const auto result = base.replace(host.exit, close_behind(no::Trail{distance}),
+                                                     no::ReplaceOptions{true, keep_handle});
+                    REQUIRE(result.status == no::ReplaceStatus::Replaced && result.successor);
+                    host.exit = *result.successor;
+                    const auto state = base.trail_state(host.exit);
+                    REQUIRE(state.has_value());
+                    CHECK(state->activated);
+                    CHECK(state->best_price == seen_from(side, 104.5));
+                    CHECK(state->current_level == state->best_price);
+                };
+                REQUIRE(host.configure_native(spec("trail-zero-replace")).status
+                        == NativeSetupStatus::Applied);
+                const auto bars = path_bars(side, {kFlat, kFlat, kFlat, {100, 102.5, 100, 102.5},
+                    {102.5, 104.5, 102.5, 104.5}, {104.5, 107.5, 104.5, 107.5}, {107.5, 107.5, 106, 106}});
+                host.run(bars.data(), int(bars.size()));
+                check_ride_end(host, host.exit, seen_from(side, 107.5), 6);
+            }
+        }
+    }
+}
+
+// A submit and a replace refuse a distance below zero in both spellings, and the trail
+// that stands goes on: one tick behind the best, and a price at its stop meets it.
+void a_trail_has_no_distance_below_zero() {
+    for (const double side : {1.0, -1.0}) {
+        const double start = 100 + side;
+        TrailHost host;
+        host.beginning = [&](Host& base) {
+            host.entry = put(base, tx(side, "entry"));
+            host.exit = put(base, close_behind(no::Trail{0.0, start, no::TrailTicks{1.0}}));
+            // expectation corrected: a trail with a distance of zero is refused -> accepted, because
+            // docs/pages/native-engine.md says "A trail with a distance of zero is legal".
+            for (const auto& trail : {no::Trail{-1.0, start}, no::Trail{0.0, start, no::TrailTicks{-1.0}}}) {
+                const auto sent = base.submit(close_behind(trail));
+                CHECK(sent.status == no::SubmitStatus::Rejected && !sent.handle);
+                CHECK(sent.reason == no::RequestRejectReason::InvalidTrigger);
+                const auto replaced = base.replace(host.exit, close_behind(trail));
+                CHECK(replaced.status == no::ReplaceStatus::ReplaceRejected && !replaced.successor);
+                CHECK(replaced.reason == no::RequestRejectReason::InvalidTrigger);
+            }
+        };
+        auto setup = spec("trail-distance");
+        setup.price_tick = 1.0;
+        run(host, setup, {100.0, 100 + side * 2, 100 + side * 4, 100 + side * 3});
+        completed(host);
+
+        const auto applied = events<no::ExecutionAppliedEvent>(host);
+        REQUIRE(applied.size() == 2);
+        const auto* exit = applied_for(applied, host.exit);
+        REQUIRE(exit != nullptr);
+        CHECK(exit->resolved_price == 100 + side * 3);
+        CHECK(exit->cursor.point.interval_index == 3);
+        CHECK(host.physical_position().signed_units == 0.0);
+    }
 }
 
 // 6. Replacement keeps the running extreme only when asked to.
@@ -528,10 +777,18 @@ int main() {
     test("label cancellation is exact", label_cancellation_is_exact);
     test("anchored stop arms at the owner fill", anchored_stop_arms_at_the_owner_fill);
     test("tick offset matches the price offset", tick_offset_matches_the_price_offset);
-    test("zero offset fills on the start print", zero_offset_fills_on_the_start_print);
-    test("zero offset rides one tick beyond the stop", zero_offset_rides_one_tick_beyond_the_stop);
+    test("part of a tick counts", part_of_a_tick_counts);
+    test("computed count keeps its last tick", computed_count_keeps_its_last_tick);
     test("one tick offset waits for the stop", one_tick_offset_waits_for_the_stop);
-    test("zero offset trail fills on the gap open", zero_offset_trail_fills_on_the_gap_open);
+    test("a trail with a distance of zero rides the best price",
+         a_trail_with_a_distance_of_zero_rides_the_best_price);
+    test("a child with a distance of zero rides from its entry",
+         a_child_with_a_distance_of_zero_rides_from_its_entry);
+    test("a trail sent in the notice of another leaves the same price",
+         a_trail_sent_in_the_notice_of_another_leaves_the_same_price);
+    test("a print beyond the best price ends the ride", a_print_beyond_the_best_price_ends_the_ride);
+    test("a running trail gets a distance of zero", a_running_trail_gets_a_distance_of_zero);
+    test("a trail has no distance below zero", a_trail_has_no_distance_below_zero);
     test("replace retains trigger state on request", replace_retains_trigger_state_on_request);
     test("submit_bracket twins the hand written legs",
          submit_bracket_twins_the_hand_written_legs);

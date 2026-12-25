@@ -51,62 +51,74 @@ void partial_balance() {
     CHECK(host.physical_position().average_price == 5);
 }
 
-// Hold both deliveries until the visit ends. The book now shows only the
-// second balance, while the first receipt still has to publish its own.
-void deliver_after_visit(Host& host) {
-    auto& consumer = NativeExecutionConsumer::bound(host);
-    auto& link = *consumer.orders_;
-    REQUIRE(consumer.current_point());
-    const auto& frame = *consumer.current_point();
-    auto at = frame.decision.coordinate;
-    at.source_price_time_ms = at.effective_time_ms;
-    at.path_phase = NativePathPhase::Close;
-    const auto point = consumer.live_close_point(host, at,
-        NativePriceProvenance::AfterCalculationClose, frame.price);
-    consumer.open_match_point_epoch();
-    std::vector<NativeOrderLink::Delivery> pending;
-    link.visit(point, false, [&](auto&, const auto* quote, const auto& take, const auto& first, auto) {
-        REQUIRE(quote && take);
-        const auto& fill = quote->fill;
-        pending.push_back(link.delivery(take(fill.steps, fill.price, first, fill.terms.highest, {}),
-                                        quote->at));
-    }, {}, {});
-    count("booked cuts", pending.size(), 2);
-    count("lot at end of visit", link.state().lots.size(), 1);
-    REQUIRE(link.units(link.state().lots.front().steps) == 1);
-    NativeOrderLink::Activations due(order_machine::storage::make_pool());
-    for (const auto& row : pending)
-        consumer.deliver_turn(host, point, point.raw_price, false, due, &row, {});
-}
-
+// Two sales cut one lot in the same round. Each receipt publishes the balance
+// of its own fill, and each row keeps what the account has booked for that fill.
 void successive_cuts() {
     Ledger host;
     auto setup = spec("one round");
     setup.quantity_grid = 1;
+    std::vector<double> gains;
+    host.notification = [&](Host& h, const no::ExecutionAppliedEvent&) {
+        gains.push_back(NativeExecutionConsumer::bound(h).orders_->balances().gain);
+    };
     host.calculation = [&](Host& h) {
         if (h.calculations == 1) put(h, tx(3));
         if (h.calculations == 2) {
             put(h, tx(-1, "first"));
             put(h, tx(-1, "second"));
             count("lot before both cuts", h.lots().size(), 1);
-            host.stale_copy().price = 9;
-            deliver_after_visit(h);
+            host.stale_copy(); // the size alone: a row names the price at which its lot was opened
         }
     };
     run(host, setup, {5, 7});
     completed(host);
+    const auto& link = *NativeExecutionConsumer::bound(host).orders_;
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     count("round fills", fills.size(), 3);
     count("same-lot cuts", host.rows().size(), 2);
+    count("lot at end of round", link.state().lots.size(), 1);
+    REQUIRE(link.units(link.state().lots.front().steps) == 1);
     count("matching point", fills[2].cursor.point.ordinal, fills[1].cursor.point.ordinal);
     CHECK(host.rows()[0].entry_incarnation == host.rows()[1].entry_incarnation);
+    for (std::size_t i = 0; i < 2; ++i) {
+        // One unit from 5 to 7 wins 2.
+        const auto& row = host.rows()[i];
+        CHECK(row.qty == 1 && row.entry_price == 5 && row.exit_price == 7);
+        CHECK(row.pnl == 2 && row.commission == 0);
+    }
     std::vector<double> balances;
     for (const auto& row : host.native_events(0))
         if (row.account) balances.push_back(row.account->signed_units);
     count("balances by fill", balances.size(), 3);
     CHECK(balances[0] == 3 && balances[1] == 2 && balances[2] == 1);
+    // One unit from 5 to 7 wins 2 for the account, and each fill is told behind its own.
+    CHECK(gains == std::vector<double>({0, 2, 4}));
     CHECK(host.rows()[1].entry_price == 5);
     CHECK(host.physical_position().signed_units == 1);
+}
+
+struct Counted {
+    order_action::TradeWork work;
+    Counted() { order_action::TradeWork::active = &work; }
+    ~Counted() { order_action::TradeWork::active = nullptr; }
+};
+
+// The engine follows the best and the worst result of a program's lots in its own
+// book. The account beside it need not work them out for a cut.
+void cuts_without_extremes() {
+    Ledger host;
+    auto setup = spec("cuts without extremes");
+    setup.quantity_grid = 1;
+    host.calculation = [&](Host& h) { put(h, tx(h.calculations == 1 ? 3 : -1)); };
+    std::uint64_t extremes = 0;
+    {
+        Counted counted;
+        run(host, setup, {5, 7, 4, 6});
+        extremes = counted.work.extremes;
+    }
+    completed(host);
+    count("cuts of one lot", host.rows().size(), 3);
+    count("cuts whose best and worst the account worked out", extremes, 0);
 }
 
 void across_lots() {
@@ -177,95 +189,6 @@ void mixed_lot_balance() {
     CHECK(host.live_position_size() == expected);
 }
 
-struct DirectBook : Host {
-    void trade(double quantity, double expected, std::size_t lots_after) {
-        const ex::Action action = order_action::Transact{quantity};
-        const ex::Fill fill{5, "direct", "", 903, 0};
-        const ex::PhysicalExecutionContext point{current_bar_.timestamp, bar_index_, {}};
-        const auto result = inspect_native_settlement(action, fill);
-        REQUIRE(result.status == ex::Status::Applied);
-        count("direct inspection", result.resulting_lot_count, lots_after);
-        CHECK(result.resulting_abs_units == expected);
-        ex::AccountEffectProjection preview;
-        std::vector<double> profits;
-        REQUIRE(preview_native_settlement_commit(action, fill, point, ex::Book{}, nullptr,
-                                                 preview, profits) == ex::Status::Applied);
-        CHECK(preview.signed_units_after == expected);
-        CHECK(preview.resulting_abs_units == expected);
-        REQUIRE(settle_native_execution_at(action, fill, point).status == ex::Status::Applied);
-        count("direct lots", lots().size(), lots_after);
-        CHECK(live_position_size() == expected);
-        CHECK(physical_position().signed_units == expected);
-        const auto held = project_native_settlement_v1(order_action::Transact{0}, fill);
-        REQUIRE(held.status == ex::Status::NoEffect);
-        CHECK(held.signed_units_after == expected);
-    }
-};
-
-void direct_mixed_balance() {
-    DirectBook host;
-    auto setup = spec("direct mixed lots");
-    setup.quantity_grid = .1;
-    host.calculation = [&](Host& h) {
-        h.seed(.125, 5, 900);
-        h.seed(.1, 5, 901);
-        host.trade(.2, 42'500'000 * 1e-8, 3);
-    };
-    run(host, setup, {5});
-    completed(host);
-    count("direct openings", host.lots().size(), 3);
-}
-
-void direct_sale_then_fill() {
-    DirectBook host;
-    auto setup = spec("direct sale then fill");
-    setup.quantity_grid = .1;
-    host.calculation = [&](Host& h) {
-        h.seed(.1, 5, 899);
-        h.seed(.125, 5, 900);
-        h.seed(.1, 5, 901);
-        h.seed(.2, 5, 902);
-        host.trade(-.1, 42'500'000 * 1e-8, 3);
-        count("direct sale", h.closed_trade_count(), 1);
-        CHECK(h.rows()[0].entry_incarnation == 899);
-        apply(h, put(h, tx(.3, "next")));
-    };
-    run(host, setup, {5});
-    completed(host);
-    count("lots after fill", host.lots().size(), 4);
-    constexpr double expected = 72'500'000 * 1e-8;
-    CHECK(host.live_position_size() == expected);
-    CHECK(host.physical_position().signed_units == expected);
-    count("account after fill", accounts(host), 1);
-    for (const auto& row : host.native_events(0))
-        if (row.account) CHECK(row.account->signed_units == expected);
-}
-
-void direct_large_balance() {
-    DirectBook host;
-    auto setup = spec("direct large balance");
-    setup.quantity_grid = .1;
-    host.calculation = [&](Host& h) {
-        // Selling two lots first makes the turn use the full stage. The
-        // purchase spends four on them and opens 1e16 on a fresh book.
-        h.seed(-2, 5, 898);
-        h.seed(-2, 5, 899);
-        h.seed(1e16 + 4, 5, 900);
-        count("large opening", h.lots().size(), 1);
-        CHECK(h.lots().front().qty == 1e16);
-        const auto& link = *NativeExecutionConsumer::bound(h).orders_;
-        REQUIRE(link.book_unit() == .1);
-        // The two lots hold 100,000,000,000,000,000 and 50 tenths.
-        host.trade(5, link.units(100'000'000'000'000'050), 2);
-        count("large book", link.state().lots.size(), 2);
-        CHECK(link.state().lots[0].steps == 100'000'000'000'000'000);
-        CHECK(link.state().lots[1].steps == 50);
-    };
-    run(host, setup, {5});
-    completed(host);
-    count("large direct lots", host.lots().size(), 2);
-}
-
 void literal_balance() {
     Host host;
     auto setup = spec("literal lot");
@@ -295,6 +218,11 @@ void literal_balance() {
 }
 
 void deferred_cut() {
+    // docs/pages/native-engine.md: "A close that ends inside a lot goes up to the next whole unit."
+    // expectation corrected: 1 -> 1.00000001 closed and 2 -> 1.99999999 left, because the host asks for 1.000000003.
+    // expectation corrected: the counts times 1e-8 -> their decimals, because a size "reads as
+    // the `double` next to its decimal" (the same page, "How the account reckons").
+    constexpr double closed = 1.00000001, left = 1.99999999;
     TermsHost host;
     host.resolver = [](const NativeExecutionTermsFacts& facts) {
         return no::ExecutionTerms{facts.default_resolved_price, 1.000000003, no::OpeningShape::Transact};
@@ -304,9 +232,9 @@ void deferred_cut() {
         const auto target = put(h, host_close());
         const auto preview = h.inspect_current_execution(command(target));
         REQUIRE(preview.settlement_readiness == execution::Status::Applied);
-        CHECK(preview.account.closed_units == 1 && preview.account.signed_units_after == 2);
+        CHECK(preview.account.closed_units == closed && preview.account.signed_units_after == left);
         const auto fill = apply(h, target);
-        CHECK(fill.closed_units == 1 && fill.filled_working == 1);
+        CHECK(fill.closed_units == closed && fill.filled_working == closed);
     };
     run(host, spec("deferred cut"), {5});
     completed(host);
@@ -314,9 +242,9 @@ void deferred_cut() {
     count("deferred trade", host.closed_trade_count(), 1);
     count("deferred ledger lot", host.lots().size(), 1);
     count("deferred machine lot", link.state().lots.size(), 1);
-    CHECK(host.rows()[0].qty == 1);
-    CHECK(host.lots().front().qty == 2 && host.physical_position().signed_units == 2);
-    CHECK(link.units(link.state().lots.front().steps) == 2);
+    CHECK(host.rows()[0].qty == closed);
+    CHECK(host.lots().front().qty == left && host.physical_position().signed_units == left);
+    CHECK(link.units(link.state().lots.front().steps) == left);
 }
 
 void booked_reversal() {
@@ -347,10 +275,12 @@ void margin_turn(Host& host, double next_open) {
     setup.price_tick = 1;
     setup.quantity_grid = 1;
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
-    // Selling five closes two and opens three short. At 100 they need
-    // 3 * 100 * .5 = 150. With no shorts held, the call sets the ceiling
-    // at 180.75 / .5 / 3 = 120.50. The long's later gain cannot raise it.
-    setup.initial_capital = 180.75;
+    // Selling five closes two and opens three short. They are asked for at
+    // the fill, with the long's gain up to there.
+    // expectation corrected: capital 180.75 -> 140.25, and the refused open
+    // 121 -> 119, because no price from the call holds any more
+    // (docs/pages/native-engine.md, "Opening admission", and 1.16.0).
+    setup.initial_capital = 140.25;
     setup.initial_margin_fraction = .5;
     host.beginning = [](Host& h) { put(h, tx(2, "held")); };
     host.calculation = [](Host& h) {
@@ -387,12 +317,11 @@ void limited_turn(TermsHost& host, double side, double named) {
     count("limit deductions", cuts.size(), 1);
     CHECK(cuts.front().before.q == named && cuts.front().actual_deduction == 1);
     CHECK(std::get<no::RemainingProjectionUnits>(cuts.front().after).q == named - 1);
-    // expectation corrected: 3 -> 2 for the turn over the cap, because the hook
-    // is asked "once per execution ready to settle" (docs/pages/native-engine.md,
-    // "Terms, reversal, precommit, FX curve"). Its refusal names the reduced size.
-    const bool fits = named - 1 - 2 <= 3;
-    count("opening, cut and turn previews", host.precommit_views.size(), fits ? 3 : 2);
-    if (!fits) return;
+    // Even a refused offer must be measured at the reduced size.
+    // expectation corrected: 2 -> 3 for the turn over the cap, because "The run's
+    // own limits come after the host" (docs/pages/native-engine.md, "Terms,
+    // reversal, precommit, FX curve").
+    count("opening, cut and turn previews", host.precommit_views.size(), 3);
     const auto& turn = host.precommit_views.back();
     CHECK(turn.target == cuts.front().recipient);
     CHECK(std::get<no::Transact>(turn.definition->request.intent).signed_units == -named * side);
@@ -526,9 +455,9 @@ void reduce_past_two_lots(double sign, bool current) {
     CHECK(host.native_working_requests().empty());
 }
 
-void deferred_stop_keeps_call_money() {
+void deferred_stop_spends_the_later_gain() {
     TermsHost host;
-    auto setup = spec("deferred stop call money");
+    auto setup = spec("deferred stop money");
     setup.initial_capital = 160;
     setup.initial_margin_fraction = .5;
     setup.quantity_grid = 1;
@@ -543,29 +472,31 @@ void deferred_stop_keeps_call_money() {
         order.trigger = no::Stop{200};
         stop = put(h, order);
     };
-    // rules :212,213,216. At 100 the held unit costs 50, leaving 110
-    // for one unit at 50% margin. The gain at 230 cannot raise the 220 ceiling.
+    // expectation corrected: refused -> filled, because the fill is asked with
+    // the gain up to there (docs/pages/native-engine.md, "Opening admission",
+    // and 1.16.0): 2 * 230 * .5 = 230 fits 160 + 130.
     run(host, setup, {100, 230});
     completed(host);
     const auto terms = events<no::TermsResolvedEvent>(host);
     REQUIRE(terms.size() == 1);
     CHECK(terms.front().input.terms.units == 1);
-    const auto rejected = events<no::MatchRejectedEvent>(host);
-    REQUIRE(rejected.size() == 1);
-    CHECK(rejected.front().handle() == stop);
-    CHECK(rejected.front().reason == no::MatchRejectReason::InitialMargin);
-    CHECK(events<no::ExecutionAppliedEvent>(host).size() == 1);
-    // The fill hook hears of the held unit, never of the stop that can't fill.
-    CHECK(host.precommit_views.size() == 1);
-    CHECK(host.physical_position().signed_units == 1);
+    CHECK(events<no::MatchRejectedEvent>(host).empty());
+    const auto fills = events<no::ExecutionAppliedEvent>(host);
+    REQUIRE(fills.size() == 2);
+    CHECK(fills.back().handle() == stop);
+    CHECK(fills.back().opened_units == 1 && fills.back().resolved_price == 230);
+    // expectation corrected: 1 -> 2, because the hook hears of every fill.
+    CHECK(host.precommit_views.size() == 2);
+    CHECK(host.physical_position().signed_units == 2);
     CHECK(host.native_working_requests().empty());
 }
 
-// The smaller bars end at 104, and the chart's own close is 110. A sale
-// limited to 105 is reached by that jump and would be booked at 110.
-void chart_close_above_call_money() {
+// The smaller bars end at 104, and the chart's own close is 110. A sale at
+// market trades there "in the round after the closing calculation in a run
+// that trades there" and would be booked at 110.
+void chart_close_above_the_money() {
     TermsHost host;
-    auto setup = spec("chart close above call money");
+    auto setup = spec("chart close above the money");
     setup.input_tf = setup.script_tf = "2";
     setup.quantity_grid = 1;
     // 53.5 / .5 = 107: the price up to which the money pays for one unit.
@@ -577,10 +508,10 @@ void chart_close_above_call_money() {
                  {100, 100, 100, 100, 1, T + 120000}, {100, 104, 100, 104, 1, T + 180000}};
     setup.intrabar.value = path;
     host.calculation = [](Host& h) {
-        if (h.calculations != 1) return;
-        auto sale = tx(-1, "sale");
-        sale.trigger = no::Limit{105};
-        put(h, sale);
+        // expectation corrected: a limit of 105 -> an order at market, sent one bar later,
+        // because "Behind a bar's closing calculation only market orders trade"
+        // (docs/pages/native-engine.md, "Native requests"). Version 1.16.0 did the same.
+        if (h.calculations == 2) put(h, tx(-1, "sale"));
     };
     REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
     const std::vector<Bar> bars{{100, 100, 100, 100, 2, T}, {100, 110, 100, 110, 2, T + 120000}};
@@ -589,10 +520,15 @@ void chart_close_above_call_money() {
     const auto rejected = events<no::MatchRejectedEvent>(host);
     REQUIRE(rejected.size() == 1);
     CHECK(rejected.front().reason == no::MatchRejectReason::InitialMargin);
-    CHECK(rejected.front().cursor.point.provenance == NativePriceProvenance::ModeledOHLCClose);
+    // expectation corrected: ModeledOHLCClose -> AfterCalculationClose, because the
+    // chart's own close "is then no price for a program's orders" (native-engine.md,
+    // "Sub-bars") before the calculation.
+    CHECK(rejected.front().cursor.point.provenance == NativePriceProvenance::AfterCalculationClose);
     CHECK(events<no::ExecutionAppliedEvent>(host).empty());
-    // A fill that can't happen is no question for the hook.
-    CHECK(host.precommit_views.empty());
+    // expectation corrected: 0 -> 1, because the hook is asked before the money
+    // (docs/pages/native-engine.md, "Opening admission", and 1.16.0). It could
+    // have covered the shortfall.
+    CHECK(host.precommit_views.size() == 1);
 }
 
 void preview_independent_limits() {
@@ -650,24 +586,28 @@ void flatten_from_first_notification() {
     };
     host.notification = [](Host& h, const no::ExecutionAppliedEvent& event) {
         if (event.request().label != "first") return;
-        // renewed: rules 2 and 3, both buys traded before the first reply.
-        CHECK(h.physical_position().signed_units == 3);
-        // renewed: rules 2 and 3, the reply closes the whole book.
-        CHECK(apply(h, put(h, flat())).closed_units == 3);
+        // "The program hears of each fill in on_native_applied before the next
+        // order is taken" (docs/pages/native-engine.md).
+        // expectation corrected: 3 -> 1 held and closed here, because the second
+        // buy has not had its turn yet, as in version 1.16.0.
+        CHECK(h.physical_position().signed_units == 1);
+        CHECK(apply(h, put(h, flat())).closed_units == 1);
     };
-    run(host, spec("reply after both fills"), {100});
+    run(host, spec("reply after the first fill"), {100});
     completed(host);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
     REQUIRE(fills.size() == 3);
     CHECK(fills[0].opened_units == 1);
-    // renewed: rules 2 and 3, the second buy keeps its turn.
-    CHECK(fills[1].opened_units == 2);
-    // renewed: rules 2 and 3, the flatten trades last.
-    CHECK(fills[2].closed_units == 3);
-    // renewed: rules 2 and 3, each opening has its own closed row.
-    CHECK(host.rows().size() == 2);
-    // renewed: rules 2 and 3, neither lot survives the flatten.
-    CHECK(host.lots().empty());
+    // expectation corrected: second, flatten -> flatten, second, because the
+    // reply trades at once and the second buy comes after it.
+    CHECK(fills[1].closed_units == 1);
+    CHECK(fills[2].opened_units == 2);
+    // expectation corrected: 2 closed rows, no lot -> 1 row and the second lot,
+    // because only the first one was held when the reply closed everything.
+    CHECK(host.rows().size() == 1);
+    REQUIRE(host.lots().size() == 1);
+    CHECK(host.lots().front().entry_id == "second");
+    CHECK(host.physical_position().signed_units == 2);
     REQUIRE(host.notified.size() == fills.size());
     for (std::size_t i = 0; i < fills.size(); ++i) CHECK(host.notified[i] == fills[i].ordinal);
 }
@@ -729,38 +669,20 @@ void spent_close_cannot_take_new_lot() {
 int main() {
     test("a partial cut publishes the booked size and price", partial_balance);
     test("each cut in a round publishes its own balance", successive_cuts);
+    test("a program's cuts have no best and worst in the account", cuts_without_extremes);
     test("a cut spends one short lot and part of the next", across_lots);
     test("a planted lot and two fills share one unit count", mixed_lot_balance);
-    test("direct openings count mixed lots together", direct_mixed_balance);
-    test("a fill continues the count after a direct sale", direct_sale_then_fill);
-    test("a small opening shares the large lot's book unit", direct_large_balance);
-    test("a starting lot exceeds the declared step count", [] {
-        DirectBook host{}; // The direct fill reads the timestamp before the first bar.
-        auto setup = spec("large starting lot");
-        setup.quantity_grid = 1e-7;
-        // 1e12 takes 1e20 book units or 1e19 declared steps, both above
-        // 2^63 - 1. At 1e-6, 1e18 steps hold the whole lot exactly.
-        host.beginning = [&](Host&) { host.trade(1e12, 1e12, 1); };
-        run(host, setup, {5});
-        completed(host);
-        count("starting lots", host.lots().size(), 1);
-        CHECK(host.lots().front().qty == 1e12);
-        CHECK(host.physical_position().signed_units == 1e12);
-        const auto& link = *NativeExecutionConsumer::bound(host).orders_;
-        count("starting book", link.state().lots.size(), 1);
-        count("starting account", link.balances().lots.size(), 1);
-        CHECK(link.units(link.state().lots.front().steps) == 1e12);
-        CHECK(link.units(link.balances().lots.front().steps) == 1e12);
-    });
     test("declaring the book unit keeps the same cash size", [] {
         for (bool declared : {false, true}) {
             Host host;
             auto setup = spec("cash at a step boundary");
             if (declared) setup.quantity_grid = 1e-8;
             host.calculation = [](Host& h) {
-                // Rule 18: r(.30) / .10 in double is 2.9999999999999996.
-                // Cut to eight decimal places: 299,999,999 whole units.
-                constexpr double expected = 299'999'999 * 1e-8;
+                // .30 / .10 in double is 2.9999999999999996.
+                // expectation corrected: 2.99999999 -> 3, because a quotient that misses a whole count by
+                // its last bits alone is that count (docs/pages/native-engine.md, "Sizing without a host
+                // override").
+                constexpr double expected = 3;
                 const no::Sized size{no::Side::Long, no::CashValue{.30}};
                 CHECK(h.native_sized_units(size, .10, 10000, 1) == expected);
                 CHECK(apply(h, put(h, {size, "cash", ""})).opened_units == expected);
@@ -772,14 +694,14 @@ int main() {
     test("a partial sale leaves the booked count for the last sale", literal_balance);
     test("a deferred sale spends the booked count in preview and at settlement", deferred_cut);
     test("a reversal keeps only the new opening", booked_reversal);
-    test("a sale above the call ceiling leaves the long whole", [] {
+    test("a turn beyond the money leaves the long whole", [] {
         Host host;
-        margin_turn(host, 121); // 3 * 121 * .5 = 181.50 > 180.75.
+        margin_turn(host, 119); // 3 * 119 * .5 = 178.50 > 140.25 + 2 * 19 = 178.25.
         refused_turn(host, 1, 5, 0, no::MatchRejectReason::InitialMargin);
     });
-    test("a sale one tick lower books both halves", [] {
+    test("a turn one tick higher books both halves", [] {
         Host host;
-        margin_turn(host, 120); // 3 * 120 * .5 = 180 <= 180.75.
+        margin_turn(host, 120); // 3 * 120 * .5 = 180 <= 140.25 + 2 * 20 = 180.25.
         filled_turn(host, 1, 5, 0);
     });
     test("a reduced sale turns long to short at the cap", [] {
@@ -807,8 +729,8 @@ int main() {
     test("current reduction covers both short lots", [] { reduce_past_two_lots(-1, true); });
     test("at-match reduction covers both long lots", [] { reduce_past_two_lots(1, false); });
     test("at-match reduction covers both short lots", [] { reduce_past_two_lots(-1, false); });
-    test("an at-match stop cannot spend a later gain", deferred_stop_keeps_call_money);
-    test("a sale at the chart's own close stays within the call money", chart_close_above_call_money);
+    test("an at-match stop spends a later gain", deferred_stop_spends_the_later_gain);
+    test("a sale at the chart's own close stays within the money", chart_close_above_the_money);
     test("precommit reports the oldest lot despite a resting limit", preview_independent_limits);
     test("the first reply closes only the first fill", flatten_from_first_notification);
     test("the machine spends a seed without filling it again", trade_through_seed);

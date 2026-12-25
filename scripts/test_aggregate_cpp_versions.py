@@ -44,7 +44,7 @@ class AggregateVersions(unittest.TestCase):
         self.assertIn(before, text)
         path.write_text(text.replace(
             before, before.replace("engine_script_run_v23", "engine_script_run_v0"), 1))
-        with self.assertRaisesRegex(ValueError, "BacktestEngine requires engine_script_run_v23"):
+        with self.assertRaisesRegex(ValueError, "the engine requires engine_script_run_v23"):
             checker.check(root)
 
     def test_stream_fold_mutation_rejects(self) -> None:
@@ -68,7 +68,7 @@ class AggregateVersions(unittest.TestCase):
              "    hash_source_extension(sink);\n", "    sink.s(\"source:none\");\n"),
             ("src/engine_state_hash.cpp",
              "sink.s(\"source:none\");", "sink.s(\"host:none\");"),
-            ("include/pineforge/engine.hpp",
+            ("include/pineforge/native_host.hpp",
              "virtual void hash_host_extension(BrokerStateHashSink&) const;",
              "void hash_host_extension(BrokerStateHashSink&) const;"),
             ("include/pineforge/engine.hpp",

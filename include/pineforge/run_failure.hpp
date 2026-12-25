@@ -117,18 +117,18 @@
 //   pine_engine_invariant(const char* english)
 //       -> engine_invariant {}
 //
-//   note_run_failure(BacktestEngine&, const char* entrypoint,
+//   note_run_failure(NativeStrategyHost&, const char* entrypoint,
 //                    const std::exception&)
 //       the generated wrapper's catch: writes "<entrypoint>: <what()>" (the
 //       text it writes today) with the exception's code;
-//   note_run_failure_unknown(BacktestEngine&, const char* entrypoint)
+//   note_run_failure_unknown(NativeStrategyHost&, const char* entrypoint)
 //       its catch (...): "<entrypoint>: unknown C++ exception",
 //       engine_unclassified_error;
-//   note_run_failure(BacktestEngine&, std::string text, RunFailureCode,
+//   note_run_failure(NativeStrategyHost&, std::string text, RunFailureCode,
 //                    const RunFailureArgs&)
 //       a latched setter refusal: setting_rejected with its entrypoint and
 //       reason;
-//   note_run_failure(BacktestEngine&, std::string text,
+//   note_run_failure(NativeStrategyHost&, std::string text,
 //                    const RunFailureValue&)
 //       the same refusal with the value its RunFailureInfo holds.
 //
@@ -167,7 +167,7 @@
 namespace pineforge {
 
 inline namespace engine_script_run_v23 {
-class BacktestEngine;
+class NativeStrategyHost;
 }
 class OwnedStorage;  // include/pineforge/owned_storage.hpp
 
@@ -351,112 +351,44 @@ public:
         : Base(what), RunFailureInfo(std::move(value)) {}
 };
 
-// The record beside BacktestEngine::last_error(): writes the text and the
+// The record beside NativeStrategyHost::last_error(): writes the text and the
 // code together, so they never disagree. Defined with the execution consumer
 // that stores the record (src/run_failure.cpp).
-void note_run_failure(BacktestEngine& engine, std::string text, RunFailureCode code,
+void note_run_failure(NativeStrategyHost& engine, std::string text, RunFailureCode code,
                       const RunFailureArgs& args = {});
 // The same for a literal text (preferred for one): taken by address.
-void note_run_failure(BacktestEngine& engine, const char* text, RunFailureCode code,
+void note_run_failure(NativeStrategyHost& engine, const char* text, RunFailureCode code,
                       const RunFailureArgs& args = {});
-void note_run_failure(BacktestEngine& engine, std::string text, const RunFailureValue& value);
-void note_run_failure(BacktestEngine& engine, const char* entrypoint,
+void note_run_failure(NativeStrategyHost& engine, std::string text, const RunFailureValue& value);
+void note_run_failure(NativeStrategyHost& engine, const char* entrypoint,
                       const std::exception& error);
-void note_run_failure_unknown(BacktestEngine& engine, const char* entrypoint);
-void clear_run_failure(BacktestEngine& engine) noexcept;
+void note_run_failure_unknown(NativeStrategyHost& engine, const char* entrypoint);
+void clear_run_failure(NativeStrategyHost& engine) noexcept;
 
 /// The getters' answers (strategy_get_last_error_code / _args): the stored code
 /// while its text is the engine's last error; engine_unclassified_error for a
 /// non-empty error no coded site wrote; "" when there is no failure.
-const char* run_failure_code_of(const BacktestEngine& engine) noexcept;
-const char* run_failure_args_of(const BacktestEngine& engine) noexcept;
+const char* run_failure_code_of(const NativeStrategyHost& engine) noexcept;
+const char* run_failure_args_of(const NativeStrategyHost& engine) noexcept;
 /// The recorded value under the same rule (none when there is no failure).
-RunFailureValue run_failure_value_of(const BacktestEngine& engine) noexcept;
+RunFailureValue run_failure_value_of(const NativeStrategyHost& engine) noexcept;
 
 // ---------------------------------------------------------------------------
-// The generated-code helpers (the codegen contract above).
+// The generated-code helpers (the codegen contract above; src/run_failure.cpp).
 
-[[noreturn]] inline void pine_no_data_stop(const char* function, const char* call,
-                                           std::int32_t line, const char* english) {
-    throw coded<std::runtime_error>(
-        RunFailureCode::no_data_request,
-        {{"function", function}, {"call", call}, {"line", line}}, english ? english : "");
-}
-
-[[noreturn]] inline void pine_other_symbol_stop(const char* function,
-                                                const char* symbol_literal_or_null,
-                                                const char* call, std::int32_t line,
-                                                const char* english) {
-    RunFailureArgs args{{"function", function}, {"call", call}, {"line", line}};
-    if (symbol_literal_or_null) args.emplace_back("symbol", symbol_literal_or_null);
-    throw coded<std::runtime_error>(RunFailureCode::other_symbol_request, args,
-                                    english ? english : "");
-}
-
-[[noreturn]] inline void pine_array_stop(const char* reason, const char* method_or_null,
-                                         const char* english) {
-    RunFailureArgs args{{"reason", reason}};
-    if (method_or_null) args.emplace_back("method", method_or_null);
-    throw coded<std::runtime_error>(RunFailureCode::pine_array_error, args,
-                                    english ? english : "");
-}
-
-[[noreturn]] inline void pine_collection_stop(const char* collection, const char* reason,
-                                              const char* english) {
-    const char* text = english ? english : "";
-    // Only the contract's two collections: pine_na_reference alone would also
-    // take the other objects of its list.
-    const bool listed = collection && (std::strcmp(collection, "array") == 0
-                                       || std::strcmp(collection, "matrix") == 0);
-    if (listed && reason && std::strcmp(reason, "na_reference") == 0) {
-        throw coded<std::runtime_error>(RunFailureCode::pine_na_reference,
-                                        {{"object", collection}}, text);
-    }
-    if (listed && reason && std::strcmp(reason, "historical_modified") == 0) {
-        throw coded<std::runtime_error>(
-            RunFailureCode::pine_array_error,
-            {{"reason", "historical_modified"}, {"collection", collection}}, text);
-    }
-    throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {}, text);
-}
-
-[[noreturn]] inline void pine_na_stop(const char* object, const char* english) {
-    throw coded<std::runtime_error>(RunFailureCode::pine_na_reference, {{"object", object}},
-                                    english ? english : "");
-}
-
-[[noreturn]] inline void pine_limit_stop(const char* limit, std::int64_t max,
-                                         const char* english) {
-    RunFailureArgs args{{"limit", limit}};
-    if (max >= 0) args.emplace_back("max", max);
-    throw coded<std::runtime_error>(RunFailureCode::pine_runtime_limit, args,
-                                    english ? english : "");
-}
-
-[[noreturn]] inline void pine_unsupported_stop(const char* reason, std::int32_t line,
-                                               const char* english) {
-    RunFailureArgs args{{"reason", reason}};
-    if (line >= 0) args.emplace_back("line", line);
-    throw coded<std::runtime_error>(RunFailureCode::request_unsupported, args,
-                                    english ? english : "");
-}
-
-[[noreturn]] inline void pine_string_stop(const char* reason, const char* english) {
-    throw coded<std::runtime_error>(RunFailureCode::pine_string_error, {{"reason", reason}},
-                                    english ? english : "");
-}
-
-[[noreturn]] inline void pine_timezone_stop(const char* function, const char* zone,
-                                           const char* english) {
-    throw coded<std::runtime_error>(
-        RunFailureCode::pine_timezone_error,
-        {{"bar_index", run_error_bar_index()}, {"function", function}, {"zone", zone}},
-        run_error_bar_prefix() + (english ? english : ""));
-}
-
-[[noreturn]] inline void pine_engine_invariant(const char* english) {
-    throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
-                                    english ? english : "");
-}
+[[noreturn]] void pine_no_data_stop(const char* function, const char* call,
+                                    std::int32_t line, const char* english);
+[[noreturn]] void pine_other_symbol_stop(const char* function, const char* symbol_literal_or_null,
+                                         const char* call, std::int32_t line, const char* english);
+[[noreturn]] void pine_array_stop(const char* reason, const char* method_or_null,
+                                  const char* english);
+[[noreturn]] void pine_collection_stop(const char* collection, const char* reason,
+                                       const char* english);
+[[noreturn]] void pine_na_stop(const char* object, const char* english);
+[[noreturn]] void pine_limit_stop(const char* limit, std::int64_t max, const char* english);
+[[noreturn]] void pine_unsupported_stop(const char* reason, std::int32_t line, const char* english);
+[[noreturn]] void pine_string_stop(const char* reason, const char* english);
+[[noreturn]] void pine_timezone_stop(const char* function, const char* zone, const char* english);
+[[noreturn]] void pine_engine_invariant(const char* english);
 
 }  // namespace pineforge

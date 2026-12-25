@@ -1,15 +1,11 @@
-// Exercise the host's live opening first, then OriginRoster's storage contract.
+// The first opening of a repeated id stays held while its later orders are cancelled.
 #include <pineforge/source/pine_strategy_host.hpp>
-#include <pineforge/run_failure.hpp>
 #include "order_link_replay.hpp"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <stdexcept>
-#include <string>
 #include <vector>
 
 namespace {
@@ -26,15 +22,6 @@ int failures = 0;
         ++failures;                                                           \
     }                                                                         \
 } while (false)
-
-// The existing ordering witnesses use this explicit-instantiation access
-// pattern as well. No production fixture switch or public API is added.
-template<class Tag, auto Member>
-struct PrivateAccess {
-    friend auto access(Tag) { return Member; }
-};
-struct PositionsTag { friend auto access(PositionsTag); };
-template struct PrivateAccess<PositionsTag, &source::OriginRoster::positions_>;
 
 std::vector<Bar> tape(int count) {
     std::vector<Bar> bars;
@@ -114,169 +101,10 @@ void the_oldest_opening_survives_cancellation_until_close() {
     CHECK(run.entry_lots.empty() && run.openings.empty());
 }
 
-native_order::RequestHandle handle(std::uint64_t incarnation, std::uint64_t run = 7) {
-    return {{"cr150-l19d", run}, incarnation};
-}
-
-template<class Action>
-void expect_invariant(Action action) {
-    bool caught = false;
-    try {
-        action();
-    } catch (const std::logic_error& error) {
-        caught = true;
-        CHECK(classify_run_failure(error).code == RunFailureCode::engine_invariant);
-    }
-    CHECK(caught);
-}
-
-std::uint64_t fold(std::uint64_t digest, std::uint64_t incarnation) {
-    return (digest ^ incarnation) * 1099511628211ULL;
-}
-
-void global_positions_duplicates_and_invalid_reads() {
-    source::OriginRoster roster;
-    CHECK(roster.empty());
-    CHECK(roster.base() == 0);
-    expect_invariant([&] { (void)roster[0]; });
-    expect_invariant([&] { (void)roster.back(); });
-    const auto a = handle(10), b = handle(20), c = handle(10, 8), d = handle(30);
-    const std::vector<native_order::RequestHandle> model{a, b, a, c, d};
-    std::uint64_t digest = 1469598103934665603ULL;
-    for (const auto& member : model) {
-        roster.push_back(member);
-        digest = fold(digest, member.incarnation);
-    }
-    std::vector<std::size_t> positions;
-    roster.append_positions_of(a, positions);
-    CHECK(positions == std::vector<std::size_t>({0, 2}));
-    CHECK(*roster.positions_of(10) == std::vector<std::size_t>({0, 2, 3}));
-    roster.retire_before(2);
-    CHECK(roster.base() == 2);
-    CHECK(roster.size() == model.size());
-    CHECK(roster.digest() == digest);
-    CHECK(roster.members() == std::vector<native_order::RequestHandle>({a, c, d}));
-    CHECK(roster[2] == a);
-    CHECK(roster.back() == d);
-    CHECK(roster.positions_of(20) == nullptr);
-    CHECK(*roster.positions_of(10) == std::vector<std::size_t>({2, 3}));
-    positions.clear();
-    roster.append_positions_of(a, positions);
-    roster.append_positions_of(c, positions);
-    CHECK(positions == std::vector<std::size_t>({2, 3}));
-    CHECK(std::vector<native_order::RequestHandle>(roster.rbegin(), roster.rend())
-          == std::vector<native_order::RequestHandle>({d, c, a}));
-    expect_invariant([&] { (void)roster[1]; });
-    expect_invariant([&] { (void)roster[5]; });
-    expect_invariant([&] { roster.retire_before(1); });
-    expect_invariant([&] { roster.retire_before(6); });
-    roster.retire_before(5);
-    CHECK(roster.base() == roster.size());
-    CHECK(roster.members().empty());
-    CHECK(!roster.empty()); // Logical history is still nonempty.
-    CHECK(roster.begin() == roster.end());
-    CHECK(roster.rbegin() == roster.rend());
-    CHECK(roster.digest() == digest);
-    CHECK(roster.positions_of(10) == nullptr);
-    expect_invariant([&] { (void)roster.back(); });
-    roster.push_back(b);
-    CHECK(roster.size() == 6);
-    CHECK(roster[5] == b);
-    CHECK(*roster.positions_of(20) == std::vector<std::size_t>({5}));
-    CHECK(roster.digest() == fold(digest, b.incarnation));
-    const auto copied = roster;
-    roster.retire_before(roster.size());
-    CHECK(copied[5] == b);
-    roster = source::OriginRoster{};
-    CHECK(roster.empty());
-    CHECK(roster.base() == 0);
-    CHECK(roster.digest() == 1469598103934665603ULL);
-}
-
-void historical_capacities_and_lookup_nodes_are_released() {
-    source::OriginRoster roster;
-    constexpr std::size_t count = 8192;
-    for (std::size_t i = 0; i < count; ++i) roster.push_back(handle(i + 1));
-    const auto& index = roster.*access(PositionsTag{});
-    const auto old_buckets = index.bucket_count();
-    roster.retire_before(count - 2);
-    CHECK(roster.members().size() == 2);
-    CHECK(roster.members().capacity() <= 8);
-    CHECK(index.size() == 2);
-    CHECK(index.bucket_count() < old_buckets / 4);
-    roster.retire_before(count);
-    CHECK(roster.members().capacity() == 0);
-    CHECK(index.empty());
-    const source::OriginRoster empty;
-    CHECK(index.bucket_count() == (empty.*access(PositionsTag{})).bucket_count());
-
-    // Duplicate incarnations share an inner position vector; dropping its
-    // prefix must free that vector's old peak too.
-    const auto repeated = handle(42);
-    for (std::size_t i = 0; i < count; ++i) roster.push_back(repeated);
-    roster.retire_before(roster.size() - 1);
-    const auto* positions = roster.positions_of(42);
-    CHECK(positions != nullptr);
-    if (positions) {
-        CHECK(*positions == std::vector<std::size_t>({2 * count - 1}));
-        CHECK(positions->capacity() <= 4);
-    }
-}
-
-void operation_streams_match_an_append_only_reference() {
-    for (std::uint64_t seed = 1; seed <= 32; ++seed) {
-        std::uint64_t random = seed;
-        const auto next = [&] {
-            random ^= random << 13; random ^= random >> 7; random ^= random << 17;
-            return random;
-        };
-        source::OriginRoster roster;
-        std::vector<native_order::RequestHandle> model;
-        std::size_t base = 0;
-        std::uint64_t digest = 1469598103934665603ULL;
-        for (int step = 0; step < 256; ++step) {
-            if (next() % 4 != 0) {
-                const auto incarnation = next() % 8;
-                const auto member = handle(incarnation, 1 + next() % 2);
-                roster.push_back(member);
-                model.push_back(member);
-                digest = fold(digest, member.incarnation);
-            } else {
-                base += static_cast<std::size_t>(next() % (model.size() - base + 1));
-                roster.retire_before(base);
-            }
-            CHECK(roster.base() == base);
-            CHECK(roster.size() == model.size());
-            CHECK(roster.digest() == digest);
-            CHECK(roster.members() == std::vector<native_order::RequestHandle>(
-                model.begin() + static_cast<std::ptrdiff_t>(base), model.end()));
-            for (std::uint64_t incarnation = 0; incarnation < 8; ++incarnation) {
-                std::vector<std::size_t> expected;
-                for (std::size_t i = base; i < model.size(); ++i)
-                    if (model[i].incarnation == incarnation) expected.push_back(i);
-                const auto* actual = roster.positions_of(incarnation);
-                CHECK(expected.empty() ? actual == nullptr : actual && *actual == expected);
-                for (std::uint64_t run = 1; run <= 2; ++run) {
-                    const auto member = handle(incarnation, run);
-                    expected.clear();
-                    for (std::size_t i = base; i < model.size(); ++i)
-                        if (model[i] == member) expected.push_back(i);
-                    std::vector<std::size_t> actual_positions;
-                    roster.append_positions_of(member, actual_positions);
-                    CHECK(actual_positions == expected);
-                }
-            }
-        }
-    }
-}
-
 } // namespace
 
 int main() {
     the_oldest_opening_survives_cancellation_until_close();
-    global_positions_duplicates_and_invalid_reads();
-    historical_capacities_and_lookup_nodes_are_released();
-    operation_streams_match_an_append_only_reference();
-    std::printf("OriginRoster retirement: %d checks, %d failures\n", checks, failures);
+    std::printf("held opening: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

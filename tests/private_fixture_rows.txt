@@ -2,7 +2,7 @@
 // when the private fixtures are absent (removed by the private-fixture PRs). The count also
 // covers the PR 1b batch, whose rows runner/CMakeLists.txt registers the same way.
 // manifest: l44/pr1-manifest.tsv sha256 9a2727d455c1b470d515665428e2c6e090a22ac07f87255d1ca9c20d5528bd62
-// rows: 382
+// rows: 379
 capabilities_equivalence_clock_flags
 capabilities_equivalence_close
 checked_settings_e2e
@@ -205,7 +205,6 @@ test_ltf_lookahead_first_bucket
 test_lv_d8_tick_stop_equivalence
 test_magnified_aggregated_tape
 test_magnified_coof_refill_tape
-test_magnifier_tradingview_intrabars
 test_margin_call_1x_long_entry_fill_l4a
 test_margin_call_rules_tapes
 test_margin_ledger_rules_tapes
@@ -227,7 +226,6 @@ test_native_host_repairs
 test_native_instrument_feed
 test_native_live_observer_exit_order
 test_native_margin_hooks_twin
-test_native_margin_post_fill_path
 test_native_match_hash_witness
 test_native_oracle_day_key_l2
 test_native_oracle_reversal_same_bar_tx_l2
@@ -238,7 +236,6 @@ test_native_price_grid_twin
 test_native_selected_settlement
 test_native_session_day_facts
 test_native_settlement_projection
-test_native_trail_stop_ladder
 test_native_wm_buckets_l4d
 test_nonfinite_entry_qty_tape
 test_o_close_pct_day_anchor

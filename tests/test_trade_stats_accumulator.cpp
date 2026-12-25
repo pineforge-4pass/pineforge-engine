@@ -85,19 +85,21 @@ bool same_trade_stats(const pf_trade_stats_t& got, const pf_trade_stats_t& want,
     return false;
 }
 
+using pineforge::order_action::Arithmetic;
+
 void check_trade_rows(const std::vector<pineforge::TradeC>& rows,
-                      pineforge::metrics::TradeFilter filter, double capital) {
+                      pineforge::metrics::TradeFilter filter, double capital, Arithmetic how) {
     const int n = static_cast<int>(rows.size());
     const auto check_result = [&](auto compute, const pf_trade_stats_t& expected, int count) {
         CHECK(same_trade_stats(compute(), expected, count, filter)); // moved: an overflow carries on and prints absent
     };
     const pf_trade_stats_t want = trade_stats_reference::compute_trade_stats(
-        rows.data(), n, filter, capital);
+        rows.data(), n, filter, capital, how);
     check_result([&] {
-        return pineforge::metrics::compute_trade_stats(rows.data(), n, filter, capital);
+        return pineforge::metrics::compute_trade_stats(rows.data(), n, filter, capital, how);
     }, want, n);
 
-    pineforge::metrics::TradeStatsAccumulator accumulator(filter, capital);
+    pineforge::metrics::TradeStatsAccumulator accumulator(filter, capital, how);
     for (const pineforge::TradeC& row : rows) accumulator.fold(row);
     check_result([&] { return accumulator.finish(); }, want, n);
     const auto& finished = accumulator;
@@ -112,19 +114,20 @@ void check_trade_rows(const std::vector<pineforge::TradeC>& rows,
         splits = {0, 1, 2, n / 2, n - 1, n};
     }
     for (const int split : splits) {
-        pineforge::metrics::TradeStatsAccumulator prefix(filter, capital);
+        pineforge::metrics::TradeStatsAccumulator prefix(filter, capital, how);
         for (int i = 0; i < split; ++i) prefix.fold(rows[i]);
         const pf_trade_stats_t prefix_want = trade_stats_reference::compute_trade_stats(
-            rows.data(), split, filter, capital);
+            rows.data(), split, filter, capital, how);
         check_result([&] { return prefix.finish(); }, prefix_want, split);
 
         auto copied = prefix;
-        // Assignment must replace filter/capital as well as every sum and
-        // streak, even when the destination already folded different rows.
+        // Assignment must replace filter/capital/arithmetic as well as every sum
+        // and streak, even when the destination already folded different rows.
         const auto other_filter = filter == pineforge::metrics::TradeFilter::LONG
             ? pineforge::metrics::TradeFilter::SHORT
             : pineforge::metrics::TradeFilter::LONG;
-        pineforge::metrics::TradeStatsAccumulator assigned(other_filter, -123.0);
+        pineforge::metrics::TradeStatsAccumulator assigned(other_filter, -123.0,
+            how == Arithmetic::Plain ? Arithmetic::TenDigits : Arithmetic::Plain);
         assigned.fold(trade(0, 7, -17.0, -5.0, true, 2.0));
         assigned.fold(trade(8, 9, 23.0, 4.0, false, 1.0));
         assigned = prefix;
@@ -165,8 +168,9 @@ void trade_stats_agree_with_the_reference() {
          trade(9, 9, 3.0, 2.0, true),
          trade(10, 12, -4.0, -3.0, true),
          trade(13, 14, -2.0, -1.0, true)},
-        // expectation corrected: 1 -> 0, because the unit rounds away
-        // when added to the gains before the loss offsets them.
+        // expectation corrected: 1 -> 0 in ten digits, because the unit rounds away
+        // when added to the gains before the loss offsets them. One sum of all
+        // rows keeps the 1.
         {trade(0, 1, 0x1p53, 0x1p53, true, 0x1p53),
          trade(2, 3, -0x1p53, -0x1p53, true, 0.25),
          trade(4, 5, 1.0, 1.0, true, 0.25)}};
@@ -177,7 +181,8 @@ void trade_stats_agree_with_the_reference() {
             for (const double capital : {100000.0, 0.0, -0.0, -100.0,
                                          std::numeric_limits<double>::quiet_NaN(),
                                          std::numeric_limits<double>::infinity()}) {
-                check_trade_rows(rows, filter, capital);
+                for (const auto how : {Arithmetic::Plain, Arithmetic::TenDigits})
+                    check_trade_rows(rows, filter, capital, how);
             }
         }
     }
@@ -208,7 +213,8 @@ void trade_stats_agree_with_the_reference() {
     for (const auto filter : {pineforge::metrics::TradeFilter::ALL,
                              pineforge::metrics::TradeFilter::LONG,
                              pineforge::metrics::TradeFilter::SHORT}) {
-        check_trade_rows(rows, filter, 100000.0);
+        for (const auto how : {Arithmetic::Plain, Arithmetic::TenDigits})
+            check_trade_rows(rows, filter, 100000.0, how);
     }
 
     // Preserve the array entry point's old n <= 0 behavior without reading

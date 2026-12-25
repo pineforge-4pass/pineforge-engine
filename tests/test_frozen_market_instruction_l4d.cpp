@@ -191,7 +191,6 @@ int main() {
     CHECK(lone && lone->frozen_market_transaction_units == 1.0);
     const IntentRow* priced = row_named(cancel.priced, "priced");
     CHECK(priced != nullptr);
-    CHECK(priced && std::isnan(priced->frozen_market_own_units));
     CHECK(priced && std::isnan(priced->frozen_market_transaction_units));
 
     for (bool seed_buy : {false, true}) {

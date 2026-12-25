@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <iostream>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,7 @@ const Bar none{absent, absent, absent, absent, absent, 0};
 struct Requests final : source::PineStrategyHost {
     const Bars& input;
     const std::string timeframe;
+    const bool chooses;  // whether the script makes a request during the run
     std::optional<source::PineRuntimeSecurityCursor> cursor;
     std::size_t next = 0;
     Shown shown{none, none, none};
@@ -59,7 +61,8 @@ struct Requests final : source::PineStrategyHost {
     };
     std::vector<Read> reads;
 
-    Requests(const Bars& rows, const char* tf) : input(rows), timeframe(tf) {
+    Requests(const Bars& rows, const char* tf, bool during_run = true)
+        : input(rows), timeframe(tf), chooses(during_run) {
         attach_pine_execution_adapter();
         configure_pine_strategy(source::PineStrategyConfig{});
     }
@@ -73,7 +76,11 @@ struct Requests final : source::PineStrategyHost {
     }
     void clear_security(int id) override { shown[static_cast<std::size_t>(id)] = none; }
     void on_source_bar(const Bar& bar) override {
-        // A request chosen during the run takes the input up to this chart bar's end.
+        if (chooses) choose();
+        reads.push_back({bar.timestamp, bar.close, shown});
+    }
+    // A request chosen during the run takes the input up to this chart bar's end.
+    void choose() {
         if (!cursor) cursor.emplace(make_runtime_security_cursor(timeframe, false, false, false, false));
         const auto end = chart_time_close();
         for (; next < input.size() && input[next].timestamp < end; ++next) {
@@ -82,7 +89,6 @@ struct Requests final : source::PineStrategyHost {
                 if (complete) shown[Chosen] = value;
             }, [] {});
         }
-        reads.push_back({bar.timestamp, bar.close, shown});
     }
 };
 
@@ -135,8 +141,11 @@ bool check(const Chart& chart, const char* tf, const std::vector<double>& off,
 // A file that begins on Monday, the 8th, inside three days that opened before it.
 struct CutStart {
     const char *input, *hours;
+    std::size_t before;      // so many rows lie before the chart's first bar
     std::vector<int> opens;  // the days on which the chart's bars open. The last one only ends the list.
 };
+enum class Way { whole, bars, trades };
+constexpr const char* way_names[]{"all rows at once", "live, by finished rows", "live, by trades"};
 
 int day_of(Time at) { return static_cast<int>((at - january) / day) + 1; }
 int week_of(int number) { return (number - 8) / 7; }  // counted from the 8th
@@ -149,17 +158,18 @@ Bars rows_of(const CutStart& chart) {
     Bars rows;
     for (Time at = date(8) + (closes ? 19 * hour / 2 : 0); at < date(22); at += step) {
         if (closes && (day_of(at) - 1) % 7 > 4) continue;
-        const bool opens = day_of(at) >= chart.opens[0] && day_of(rows.back().timestamp) < chart.opens[0];
-        const double price = 100 + static_cast<double>(rows.size()), range = opens ? 50 : 1;
+        const double price = 100 + static_cast<double>(rows.size());
+        const double range = rows.size() == chart.before ? 50 : 1;
         rows.push_back({price, price + range, price - range, price, 4, at});
     }
     return rows;
 }
 
-// The bar of a week.
-Bar week_bar(const Bars& rows, int week) {
+// The bar of a week, out of the first `count` rows.
+Bar week_bar(const Bars& rows, int week, std::size_t count) {
     Bar held = none;
-    for (const Bar& row : rows) {
+    for (std::size_t i = 0; i < count; ++i) {
+        const Bar& row = rows[i];
         if (week_of(day_of(row.timestamp)) != week) continue;
         if (is_na(held.open)) {
             held = row;
@@ -173,17 +183,47 @@ Bar week_bar(const Bars& rows, int week) {
     return held;
 }
 
+// Whether the run took every row. A live one begins with the first `known` rows. A row is four trades.
+bool play(Requests& host, const CutStart& chart, Way way, std::size_t known) {
+    const auto& rows = host.input;
+    if (way == Way::whole) {
+        host.run(rows.data(), static_cast<int>(rows.size()), chart.input, "3D");
+        return host.last_run_status() == 0;
+    }
+    if (!host.stream_begin(rows.data(), static_cast<int>(known), chart.input, "3D")) return false;
+    std::uint64_t number = 0;
+    for (std::size_t i = known; i < rows.size(); ++i) {
+        const Bar& row = rows[i];
+        if (way == Way::bars) {
+            if (!host.stream_push_bar(row)) return false;
+            continue;
+        }
+        auto time = row.timestamp;
+        for (const double price : {row.open, row.high, row.low, row.close}) {
+            if (!host.stream_push_tick({time, ++number, price, row.volume / 4})) return false;
+            time += hour / 60;
+        }
+    }
+    return (way == Way::bars || host.stream_advance_time(date(22))) && host.stream_end(false);
+}
+
 // The days before the chart's first bar are no chart bar, but a request for weeks counts their rows
-// and all that follow.
-bool every_row_counts(const CutStart& chart) {
+// and all that follow. 1.16.0 does so, too: the first week of a market that never closes has seven
+// days. A live run that begins among these days or behind them reads and shows the same.
+bool every_row_counts(const CutStart& chart, Way way, std::size_t known) {
     const auto rows = rows_of(chart);
-    Requests host(rows, "1W");
+    const auto rows_before = [&](int number) {
+        return static_cast<std::size_t>(std::lower_bound(rows.begin(), rows.end(), date(number),
+            [](const Bar& row, Time at) { return row.timestamp < at; }) - rows.begin());
+    };
+    const bool live = way != Way::whole;
+    Requests host(rows, "1W", !live);
     host.set_syminfo_timezone("UTC");
     host.set_syminfo_session(chart.hours);
-    host.run(rows.data(), static_cast<int>(rows.size()), chart.input, "3D");
-    const auto label = std::string("1W on 3D from ") + chart.input + ", " + chart.hours;
-    if (host.last_run_status() != 0 || !host.last_error().empty()
-        || host.reads.size() + 1 != chart.opens.size()) {
+    const bool played = play(host, chart, way, known);
+    const auto label = std::string("1W on 3D from ") + chart.input + ", " + chart.hours + ", "
+        + way_names[static_cast<int>(way)] + (live ? " behind row " + std::to_string(known) : "");
+    if (!played || !host.last_error().empty() || host.reads.size() + 1 != chart.opens.size()) {
         std::cerr << "NOT COMPARED " << label << ": expected " << chart.opens.size() - 1
                   << " bars and no error, got " << host.reads.size() << ", '" << host.last_error() << "'\n";
         return false;
@@ -191,10 +231,12 @@ bool every_row_counts(const CutStart& chart) {
     bool ok = true;
     for (std::size_t i = 0; i < host.reads.size(); ++i) {
         const int opens = chart.opens[i], next = chart.opens[i + 1];
-        // With lookahead it is the week that holds the chart bar's first day. Without lookahead it
-        // is the last week that is over by the chart bar's end.
-        const Bar ahead = week_bar(rows, week_of(opens)), over = week_bar(rows, week_of(next) - 1);
+        // With lookahead it is the week that holds the chart bar's first day. A live run knows it
+        // up to the chart bar's end. Without lookahead it is the last week that is over by then.
+        const Bar ahead = week_bar(rows, week_of(opens), live ? rows_before(next) : rows.size());
+        const Bar over = week_bar(rows, week_of(next) - 1, rows.size());
         for (const Site site : {Off, On, Chosen}) {
+            if (live && site == Chosen) continue;
             const Bar& want = site == On ? ahead : over;
             const Bar& got = host.reads[i].bars[site];
             if (day_of(host.reads[i].open) == opens && same(got.open, want.open) && same(got.high, want.high)
@@ -249,10 +291,14 @@ int main() {
 
     // Three days count from 1 January, too. The 8th lies in the 7th to the 9th where the market
     // never closes, and in the 4th, the 5th and the 8th where it trades from Monday to Friday.
-    const std::vector<CutStart> cut_starts{{"1D", "24x7", {10, 13, 16, 19, 22}},
-                                           {"720", "24x7", {10, 13, 16, 19, 22}},
-                                           {"1D", "0930-1600", {9, 12, 17, 22}}};
-    for (const auto& chart : cut_starts) ok &= every_row_counts(chart);
+    const std::vector<CutStart> cut_starts{{"1D", "24x7", 2, {10, 13, 16, 19, 22}},
+                                           {"720", "24x7", 4, {10, 13, 16, 19, 22}},
+                                           {"1D", "0930-1600", 1, {9, 12, 17, 22}}};
+    for (const auto& chart : cut_starts) {
+        ok &= every_row_counts(chart, Way::whole, 0);
+        for (const std::size_t known : std::set<std::size_t>{1, chart.before, chart.before + 1})
+            for (const Way way : {Way::bars, Way::trades}) ok &= every_row_counts(chart, way, known);
+    }
 
     // With Wednesday stated, neither the week nor the pair that opened on Monday counts.
     ok &= check(weeks, "1W", {absent, 14, 21, 28}, {absent, 14, 21, 28}, date(3));

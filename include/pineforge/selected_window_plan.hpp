@@ -26,6 +26,10 @@
 // group's key is the script interval's open_ms, and so is its label, the time
 // that the chart bar shows. Only a bar of several days joined from smaller rows
 // shows its first day that trades, by the hours and the market's own days.
+// A FeedTolerant run that joins rows of days or longer reads each one at the opening
+// of the session that its stamp stands for: at midnight it carries only a date. T,
+// the groups and the counts read it there, too. The order of the rows, E and F are
+// checked on the stamps as supplied, and the data times of the plan are these.
 // A FeedTolerant request on a Passthrough pairing
 // groups on each row's own timestamp; otherwise a failed interval lookup falls
 // back to that raw partition under FeedTolerant and is a refusal without it. The
@@ -48,8 +52,8 @@
 // any number: the rows before T say how many of them there are.
 // T, E and F can lie inside a chart period. A period belongs to the window in
 // which it opens, by its label.
-// A chart period that still trades at T is cut by it: skip that period,
-// preserving earlier pre-roll. One whose trading has ended by T is whole.
+// When T falls inside a chart period, the window begins with the next one, and
+// the cut period is the last pre-roll group.
 // The period that opens last before E is whole too, so its rows can lie at or
 // after E. A row there that opens a later period is refused.
 // T itself stays the report anchor.
@@ -109,6 +113,12 @@ struct SelectedPlanRequest {
     std::string input_tf, script_tf, chart_timezone, engine_timezone, session;
     bool feed_tolerant = true;
     bool restart_periods_each_year = false;  // As in the run's NativeRunSpec.
+    // As in the run of a script: a FeedTolerant chart of days, weeks or months that is joined from
+    // shorter rows holds those inside the hours alone, or all of them where the symbol's session_kind
+    // is "extended" or its hours put a night in front of the day. The numbers and data times of
+    // supplied and fed rows still take in every row that the caller hands over, and so do the counts
+    // of rows before and from T on.
+    bool hours_alone = false;
 };
 struct SelectedPrimaryPlan {
     SelectedPlanStatus status = SelectedPlanStatus::InternalError;
@@ -118,7 +128,7 @@ struct SelectedPrimaryPlan {
     std::uint64_t supplied_input_bars = 0, supplied_script_bars = 0;
     std::uint64_t available_script_bars = 0, used_script_bars = 0;
     // trim_index is an offset in the supplied rows. Feed the suffix at
-    // that offset; fed counts exclude rows skipped inside the suffix.
+    // that offset. Input rows count by their own time against T.
     std::uint64_t trimmed_script_bars = 0, trim_index = 0;
     std::uint64_t fed_input_bars = 0, fed_script_bars = 0;
     std::uint64_t preroll_input_bars = 0, window_input_bars = 0, window_script_bars = 0;
@@ -157,7 +167,7 @@ SelectedPrimaryPlan plan_selected_primary_with_days(const Bar* rows, std::size_t
 // further, taken from the same clock admission and consumer
 // bucket walk (no second calendar), with no F and no pre-roll
 // request: a native caller's retained prehistory is its own. Every group
-// wholly before T is counted (each is executed, a last pending one by the
+// that opens before T is counted (each is executed, a last pending one by the
 // completion at the accepted T) together with every window group the consumer's
 // seal rules execute; an unsealed window tail adds none. Pure and read-only like
 // the planner: it constructs no strategy or consumer and reads only timestamps.
@@ -167,9 +177,9 @@ SelectedPrimaryPlan plan_selected_primary_with_days(const Bar* rows, std::size_t
 // T < E; the row array; the native session,
 // timezone and timeframe grammar and the pairing, exactly as the planner
 // admits them; then the rows (strictly increasing, one at or after E only in
-// a period that opens before E). The period cut by T is omitted, as in the
-// planner. A refusal keeps the planner's status, option and bound values and
-// leaves script_bars zero. No boundary snaps. As in the planner, std::bad_alloc
+// a period that opens before E). A refusal keeps the planner's status, option
+// and bound values and leaves script_bars zero. No boundary snaps. As in the
+// planner, std::bad_alloc
 // propagates and other native calendar exceptions become a status.
 struct SelectedRetainedRequest {
     std::int64_t start_ms, end_ms;

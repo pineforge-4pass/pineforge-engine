@@ -69,16 +69,19 @@ bool fill_and_mark(bool rich) {
     }
     SymInfo symbol;
     symbol.mintick = spec.price_tick;
-    symbol.tick_table = {{100}, {0.5, 5}};
     const Bar chart[] = {
         {99, 99, 99, 99, 1000, 1704067200000LL},
         {102.75, 103, 102, 102.75, 1000, 1704068100000LL},
         {99, 99, 98, 98.5, 1000, 1704069000000LL},
     };
+    const double thresholds[] = {100};
+    const double ticks[] = {0.5, 5};
+    host.set_price_tick_table(thresholds, ticks, 1);
     if (rich) {
+        // The facts of this call are shown to prepare_native_begin and change
+        // nothing by themselves, so the host keeps the table it was given.
         host.run(chart, 3, "15", "15", InputsMap{}, symbol);
     } else {
-        host.set_price_tick_table(symbol.tick_table.thresholds.data(), symbol.tick_table.ticks.data(), 1);
         host.run(chart, 3);
     }
     const char* path = rich ? "rich" : "setter";
@@ -95,10 +98,18 @@ bool fill_and_mark(bool rich) {
     const auto row = host.get_report_trade(0);
     const bool below = host.check(98.625, 0.5, 98.5);
     const bool above = host.check(102.75, 5, 105);
-    // derived from the declared-tick rule: both entries and the closing mark
-    // use the unit tick. The bands above are metadata queries only.
-    if (!row.open_at_end || row.entry_price != 103 || row.exit_price != 99) {
-        std::cerr << "FAIL native " << path << ": expected open row, fill 103, mark 99; got "
+    // The run's own grid has the unit tick. The order that trades at once asks
+    // for the quote "on the instrument's nearest tick" (native_host.hpp,
+    // NativeCurrentPriceRule), and at 102.75 that tick is 5. The mark of the
+    // position still open takes the instrument's tick as well: 0.5 at 98.5.
+    // expectation corrected: 103 -> 105 for it, because the rule reads the
+    // instrument's own tick again, as in 1.16.0, and not the run's.
+    // expectation corrected: 99 -> 98.5 for the mark, because "a price is
+    // rounded with the tick of the band that holds it" (pineforge.h of 1.16.0,
+    // strategy_set_syminfo_tick_table).
+    const double entry = rich ? 105 : 103;
+    if (!row.open_at_end || row.entry_price != entry || row.exit_price != 98.5) {
+        std::cerr << "FAIL native " << path << ": expected open row, fill " << entry << ", mark 98.5; got "
                   << row.open_at_end << ' ' << row.entry_price << ' ' << row.exit_price << '\n';
         return false;
     }

@@ -17,9 +17,12 @@
 
 #include "../src/native_calendar_memo.hpp"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <map>
 #include <optional>
@@ -67,11 +70,11 @@ struct Reference {
             out.index = static_cast<int>(index);
             return out;
         };
+        nc::SessionDayMemo memo;
         // No feed here lists a date of its own.
         SymInfo symbol;
         symbol.timezone = calendar.timezone();
         symbol.session = calendar.literal();
-        nc::SessionDayMemo memo;
         std::int64_t last_open = 0;
         for (std::size_t i = 0; i < bars.size(); ++i) {
             const Bar& bar = bars[i];
@@ -202,10 +205,106 @@ void both_refuse_the_same_bar() {
     }
 }
 
+// The hourly bars of a run over lunch pass, and so do those of hours read as they
+// are written, where a comma begins a new grid. Neither feed passes as the other.
+void a_comma_joins_the_hours_as_in_a_run() {
+    NativeRunSpec spec;
+    spec.identity = {"preflight-comma", 1};
+    spec.input_tf = spec.script_tf = "60";
+    spec.session = "0930-1130,1300-1600";
+    spec.timezone = "UTC";
+    const auto feed = [](std::initializer_list<int> minutes) {
+        std::vector<Bar> bars;
+        for (int minute : minutes)  // from 2025-01-06 09:30 UTC
+            bars.push_back({100.0, 101.0, 99.0, 100.0, 1.0, 1736155800000LL + minute * 60'000LL});
+        return bars;
+    };
+    const auto joined = feed({0, 60, 210, 240, 300, 360});  // 13:00 is the bar of 12:30, then 13:30
+    const auto written = feed({0, 60, 210, 270, 330});      // 13:00, then 14:00
+    for (auto policy : {NativeInputPolicy::Batch, NativeInputPolicy::StreamWarmup}) {
+        const auto check = [&](const std::vector<Bar>& bars, auto... reading) {
+            return preflight_native_inputs(
+                spec, bars.data(), static_cast<int>(bars.size()), policy, reading...);
+        };
+        CHECK(check(joined).error == Error::None);
+        CHECK(check(written, nc::as_written).error == Error::None);
+        const auto off = check(written);
+        CHECK(off.error == Error::OffGridLabel && off.index == 3);
+        const auto apart = check(joined, nc::as_written);
+        CHECK(apart.error == Error::OffGridLabel && apart.index == 3);
+    }
+}
+
+// The numbers of one bar, in every mixture of a few that matter, against what
+// the headers say of them: finite prices, the open and the close between the low
+// and the high, a finite volume not below zero, and above zero unless the feed's
+// tolerance says otherwise. A feed whose prices can go below zero can also have no
+// volume, which is NaN.
+void a_bar_is_judged_by_its_own_numbers() {
+    constexpr double none = std::numeric_limits<double>::quiet_NaN();
+    constexpr double endless = std::numeric_limits<double>::infinity();
+    const double numbers[] = {none, -endless, -1.0, -0.0, 0.0, 1.0,
+                              std::numeric_limits<double>::max(), endless};
+    const auto mixtures = [&numbers](auto&& look) {
+        for (double open : numbers) for (double high : numbers) for (double low : numbers)
+            for (double close : numbers) for (double volume : numbers) {
+                const Bar bar{open, high, low, close, volume, 1735689600000LL};
+                const bool shaped = std::isfinite(open) && std::isfinite(high) && std::isfinite(low)
+                    && std::isfinite(close) && high >= std::max(open, close)
+                    && low <= std::min(open, close);
+                look(bar, shaped, std::isfinite(volume) && volume >= 0.0);
+            }
+    };
+    NativeRunSpec spec;
+    spec.identity = {"preflight-numbers", 1};
+    spec.input_tf = spec.script_tf = "1";
+    spec.session = "24x7";
+    spec.timezone = "UTC";
+    for (auto tolerance : {NativeFeedTolerance::None, NativeFeedTolerance::BatchStructuralBars,
+                           NativeFeedTolerance::WarmupNonNegativeOHLC}) {
+        spec.legacy_tolerance = tolerance;
+        const bool signed_prices = tolerance == NativeFeedTolerance::BatchStructuralBars;
+        mixtures([&](const Bar& bar, bool shaped, bool counted) {
+            const bool signed_bar = shaped && (counted || std::isnan(bar.volume));
+            const bool priced_bar = shaped && counted && bar.low > 0.0;
+            CHECK(native_signed_bar_structurally_valid(bar) == signed_bar);
+            CHECK(native_bar_structurally_valid(bar) == priced_bar);
+            CHECK(native_live_bar_structurally_valid(spec, bar) == (signed_prices ? signed_bar : priced_bar));
+        });
+        // The bars that pass make one feed. Of the others every seventh is read
+        // as a feed of its own.
+        for (auto policy : {NativeInputPolicy::Batch, NativeInputPolicy::StreamWarmup}) {
+            const bool warmup = policy == NativeInputPolicy::StreamWarmup;
+            std::vector<Bar> passed, refused;
+            mixtures([&](Bar bar, bool shaped, bool counted) {
+                const bool priced = signed_prices || bar.low > 0.0
+                    || (warmup && tolerance == NativeFeedTolerance::WarmupNonNegativeOHLC
+                        && bar.low == 0.0);
+                const bool volume = counted || (signed_prices && std::isnan(bar.volume));
+                auto& bars = shaped && priced && volume ? passed : refused;
+                bar.timestamp += static_cast<std::int64_t>(bars.size()) * 60'000;
+                bars.push_back(bar);
+            });
+            CHECK(!passed.empty() && !refused.empty());
+            const auto whole = preflight_native_inputs(
+                spec, passed.data(), static_cast<int>(passed.size()), policy);
+            CHECK(whole.error == Error::None);
+            if (whole.error != Error::None)
+                std::fprintf(stderr, "  bar %d of the good ones refused\n", whole.index);
+            for (std::size_t i = 0; i < refused.size(); i += 7) {
+                const auto got = preflight_native_inputs(spec, &refused[i], 1, policy);
+                CHECK(got.error == Error::StructuralInvalid && got.index == 0);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
+    a_bar_is_judged_by_its_own_numbers();
     both_refuse_the_same_bar();
+    a_comma_joins_the_hours_as_in_a_run();
     if (failures) std::fprintf(stderr, "%d checks failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

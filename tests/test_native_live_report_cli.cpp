@@ -149,6 +149,7 @@ public:
                 _exit(126);
             close(intake[0]); close(intake[1]);
             close(stdout_pipe[0]); close(stdout_pipe[1]); close(error_fd);
+            if (measure_rss) kept_pages::stay_on_one_processor();
             execve(argv[0], argv.data(), environment.empty() ? environ : environment.data());
             _exit(127);
         }
@@ -1416,12 +1417,13 @@ void event_retention_option(Fixture& fixture) {
 
 #if defined(__linux__) && defined(__x86_64__)
 // SHA-256 of the default run's equity export. The fixture charges 6 per
-// execution. The entry fee comes out of equity when the entry fills, even
-// while the lot is still open. Open profit stays gross
-// (docs/order-machine.md:853-854).
-// The curve takes equity at the last fill of a bar.
+// execution. A program's point is its capital, its closed trades and the gross
+// open profit at the bar's close; an entry's fee counts with its close.
+// expectation corrected: f313c912...f6d0ad -> 7ffe927a...9c2807, because the
+// points stand at the closes again. Version 1.16.0 pins this digest for the
+// same run, printed by a build of 1.13.0.
 constexpr const char* kDefaultEquityExportSha256 =
-    "f313c9122f24390bfe6d9ebac50553d6e1e480805ff142b0ac75074459f6d0ad";
+    "7ffe927ae86c56bc3f4250f66268a06f812615e4bbac66559d1f4262a59c2807";
 
 // With no retention option, 1000 seeded inputs take the run past cursor 512.
 // The fold and stdout lines are spooled, but the engine keeps the curve in

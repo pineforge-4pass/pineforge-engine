@@ -140,6 +140,18 @@ def run(case, runner, module, work):
                 assert runtime["syminfo"] == expected, (host, runtime)
                 assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == {
                     **texts, **numbers, **table}, (host, runtime)
+    elif case == "ticker_from_id":
+        # A record without a ticker names it in its tickerid.
+        settings = '={"session":"extended","symbol":"SYN:LANTERN"}'
+        info = work / "syminfo.json"
+        for given, ticker in (({"tickerid": "SYN:LANTERN"}, "LANTERN"),
+                              ({"tickerid": settings, "ticker": None}, "LANTERN"),
+                              ({"tickerid": "LANTERN", "ticker": ""}, "LANTERN"),
+                              ({"tickerid": "SYN:LANTERN", "ticker": "LAMP"}, "LAMP")):
+            info.write_text(json.dumps(given))
+            for host in ([runner], [sys.executable, "-B", DOCKER / "run_json.py"]):
+                runtime = json.loads(invoke([*host, *command[1:], "--syminfo", info]))["applied_runtime"]
+                assert runtime["syminfo"] == {**given, "ticker": ticker}, (host, runtime)
     elif case == "refused_fact":
         # The kind of a session is no hours. Both programs pass on what the engine says.
         index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": {"session": "regular"}}}}))

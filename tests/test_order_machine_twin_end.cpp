@@ -1,10 +1,15 @@
 #include <orders/call.hpp>
+#include <pineforge/order_run.hpp>
 
 #include <cstddef>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 using namespace pineforge::order_machine;
@@ -20,7 +25,7 @@ void expect(const char* what, T actual, U expected) {
 }
 
 Machine holding_b(Side side, Money* money) {
-    Machine m({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; }, money);
+    Machine m({1, 1}, money);
     m.start_calculation(100);
     m.order({"B", "B"}, side, 2);
     expect("NOT COMPARED: opening fills for B", m.jump(100).size(), 1u);
@@ -32,7 +37,7 @@ void close_b_and_add(Machine& m, const char* id, double price) {
     const auto side = m.held() > 0 ? Side::Buy : Side::Sell;
     const auto b = m.lots().at(0).number;
     const auto y = m.lots().at(1).exits.at(0).number;
-    m.restore(m.snapshot());
+    m.restore(m.state());
     const auto fills = m.point(price);
     expect("NOT COMPARED: fills at B's price", fills.size(), 1u);
     expect("NOT COMPARED: closing exit", fills[0].terms.key, "X");
@@ -105,7 +110,8 @@ void zero_units(Side side, bool fifo, const Group& next) {
     expect("children on P after the reduction", m.lots()[1].exits.size(), next == pair ? 1u : 0u);
 }
 
-// A price made without a level or grant, or put to sleep, loses its name.
+// A price made without a level or grant has no name. One made anew after a sleep
+// has the name of the call that makes it, and here that call names no entry.
 void fresh_price(Side side, bool fifo) {
     const double d = side == Side::Buy ? 1 : -1;
     const auto check = [&](unsigned later, auto interrupt) {
@@ -208,6 +214,74 @@ void unnamed_closes(Side side, bool fifo, Price::Kind made, Price::Kind leg) {
     expect("P's units under the named call", children[0].made, 4);
 }
 
+// docs/order-machine.md, "What an exit covers". X for all lots and X for T set the
+// same exit on T's lot, and its price trades there. If X for T has made that price,
+// the call for all lots ends: the next T has no exit, and Z closes it. Otherwise that
+// call covers the next T, and Z gets nothing. The shapes are recorded on TradingView,
+// long and short, under both close rules; the prices are our own.
+void who_made_the_price(Side side, bool fifo) {
+    const double d = side == Side::Buy ? 1 : -1;
+    using Legs = std::vector<Leg>;
+    const Legs far_stop{{Price::Stop, 100 - 50*d}}, met_stop{{Price::Stop, 100 + 5*d}};
+    const Legs far_limit{{Price::Limit, 100 + 50*d}}, met_limit{{Price::Limit, 100 - 5*d}};
+    // One trail never starts. The others start at the call: without a distance
+    // the stop is met at once, twenty ticks behind it waits.
+    const Legs idle_trail{{Price::Trail, 100 + 50*d, false, 5}};
+    const Legs met_trail{{Price::Trail, 100 - 10*d}}, other_start{{Price::Trail, 100 - 5*d}};
+    const Legs waiting_trail{{Price::Trail, 100 - 10*d, false, 20}};
+    const Legs stop_and_idle_trail{far_stop[0], idle_trail[0]};
+    const Scope all{}, t{"T"};
+    const Group alone{}, g{Group::Reduce, "G"}, h{Group::Reduce, "H"};
+    struct Sent { Scope scope; Group group; Legs legs; };
+    const struct { const char* what; Sent first, second; const char* closer; } rows[] = {
+        {"a stop in a new group", {all, alone, far_stop}, {t, g, met_stop}, "Z"},
+        {"a trail in a new group", {all, alone, far_stop}, {t, g, met_trail}, "Z"},
+        {"a trail after an idle one", {all, alone, idle_trail}, {t, alone, met_trail}, "Z"},
+        {"a stop after an idle trail", {all, alone, idle_trail}, {t, alone, met_stop}, "Z"},
+        {"all lots after T's idle trail", {t, alone, idle_trail}, {all, alone, met_trail}, "X"},
+        {"a stop in another group", {all, g, far_stop}, {t, h, met_stop}, "Z"},
+        {"a stop out of the group", {all, g, far_stop}, {t, alone, met_stop}, "Z"},
+        {"a limit in a new group", {all, alone, far_limit}, {t, g, met_limit}, "Z"},
+        // Here X for T only moves the price.
+        {"a trail moves a stop", {all, alone, far_stop}, {t, alone, met_trail}, ""},
+        {"a stop moves a stop", {all, alone, far_stop}, {t, alone, met_stop}, ""},
+        {"a trail with the same start", {all, alone, waiting_trail}, {t, alone, met_trail}, ""},
+        {"a trail with another start", {all, alone, waiting_trail}, {t, alone, other_start}, ""},
+        {"a trail moves a stop beside an idle trail",
+         {all, alone, stop_and_idle_trail}, {t, alone, met_trail}, ""},
+    };
+    for (const auto& row : rows) {
+        Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
+        Machine m({1, 1}, &account);
+        m.start_calculation(100);
+        m.order({"K", "K"}, side, 20);
+        m.order({"T", "T"}, side, 10);
+        expect("NOT COMPARED: opening fills for K and T", m.jump(100).size(), 2u);
+        m.start();
+        m.exit({"W", "W"}, {"K"}, QuantityIntent::all(), far_stop); // holds the units of K
+        for (const auto& x : {row.first, row.second})
+            m.exit({"X", "X", 0, 0, From::NextPoint, x.group}, x.scope,
+                   QuantityIntent::all(), x.legs);
+        const auto first_t = m.lots().at(1).number;
+        const auto fills = m.jump(100);
+        expect("NOT COMPARED: fills of X", fills.size(), 1u);
+        expect("NOT COMPARED: owner of X", fills[0].owner, first_t);
+        expect("NOT COMPARED: units left", std::abs(m.held()), 20);
+        std::string closer;
+        const auto trade = [&] {
+            for (const auto& fill : m.jump(100)) if (!fill.taken.empty()) closer = fill.terms.key;
+            m.start();
+        };
+        m.start();
+        m.order({"T", "T"}, side, 10);
+        trade();
+        m.exit({"Z", "Z"}, {"T"}, QuantityIntent::all(), met_limit);
+        trade();
+        expect(row.what, closer, row.closer);
+        expect(row.what, std::abs(m.held()), *row.closer ? 20 : 30);
+    }
+}
+
 // docs/order-machine.md, "What an exit covers": B's price fills after a close has
 // taken B in the same round. No lot of that name is left, so the unnamed call ends.
 void own_lot_gone(Side side, bool fifo) {
@@ -246,7 +320,7 @@ void own_lot_gone(Side side, bool fifo) {
 // from B, and the entry opens a lot that the unnamed X must not cover any more.
 void lot_opened_in_the_round(bool fifo) {
     Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, fifo});
-    Machine m({1, 1}, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
+    Machine m({1, 1}, &account);
     m.start_calculation(100);
     m.order({"C", "C"}, Side::Sell, 6);
     m.order({"B", "B"}, Side::Sell, 5);
@@ -266,6 +340,106 @@ void lot_opened_in_the_round(bool fifo) {
     expect("lots open", m.lots().size(), 2u);
     for (const auto& lot : m.lots()) expect("exits on the lots of B", lot.exits.size(), 0u);
 }
+
+struct Bars final : Host {
+    std::function<void()> script; // of the next closing calculation
+    bool passed(double) override { return false; }
+    void calculate(double, bool) override { if (script) std::exchange(script, {})(); }
+    void filled(const Fill&) override {}
+};
+
+// docs/order-machine.md, "What an exit covers", for closes under ANY, which are market
+// exits. Each written close is one id. Called for all lots and then for T, it has one
+// exit on T, made by the call for T. When that exit has filled and no T is left, the
+// call for all lots ends too, and a lot that opens later stays whole. Otherwise that
+// call takes its units from the later lot as well. The first shape is recorded on
+// TradingView; sizes and prices are our own.
+void one_close_for_all_lots_and_for_one(Side side) {
+    struct Sent { const char* close; const char* entry; QuantityIntent wish; };
+    const auto all = QuantityIntent::all();
+    const auto three = QuantityIntent::units(3), four = QuantityIntent::units(4);
+    const struct {
+        const char* what;
+        Sent first, second;
+        const char* later; // the lot that opens behind both
+        bool fifo;
+        int held;
+    } rows[] = {
+        // T goes whole and the next T keeps its 10: 17 + 10.
+        {"all lots, then T", {"close", "", three}, {"close", "T", all}, "T", false, 27},
+        // Another written close is another id. It is first on T and takes it whole, and the
+        // call for all lots goes on. The next T gives 3 units: 17 + 7.
+        {"two written closes", {"other", "T", all}, {"close", "", three}, "T", false, 24},
+        // A part of T is still open, so the first call goes on: 17 + 6 + 7.
+        {"a part of T", {"close", "", three}, {"close", "T", four}, "N", false, 30},
+        // The call for all lots has made the exit on T. It goes on and closes N: 17.
+        {"T, then all lots", {"close", "T", all}, {"close", "", all}, "N", false, 17},
+        // The same call once more. It takes 3 units from T and from N: 17 + 7 + 7.
+        {"all lots twice", {"close", "", three}, {"close", "", three}, "N", false, 31},
+        // Under FIFO the second call replaces the first. 10 units go and 10 come.
+        {"all lots, then T under FIFO", {"close", "", three}, {"close", "T", all}, "T", true, 27},
+    };
+    for (const auto& row : rows) {
+        Account account({1, 1}, {10000, 1, 1, 1, Terms::Percent, 0, row.fifo});
+        Machine m({1, 1}, &account);
+        Bars bars;
+        Run run(m, {}, bars);
+        const auto close = [&](const Sent& sent) {
+            m.close({sent.close, sent.close, 0, 0, From::ThisPoint}, {sent.entry}, sent.wish,
+                    !row.fifo);
+        };
+        m.start_calculation(100);
+        m.order({"K", "K"}, side, 20);
+        run.open(100);
+        // An id takes from a lot once. This one has had its units from K.
+        bars.script = [&] {
+            close({"close", "K", three});
+            m.order({"T", "T"}, side, 10);
+        };
+        run.close(100);
+        run.open(100);
+        expect("NOT COMPARED: units before the two calls", std::abs(m.held()), 27);
+        bars.script = [&] {
+            close(row.first);
+            m.order({row.later, row.later}, side, 10);
+            close(row.second);
+        };
+        run.close(100);
+        run.open(100);
+        expect(row.what, std::abs(m.held()), row.held);
+    }
+}
+
+// On a bare machine the exits themselves say that their key takes from a lot once. When the
+// exit for A has closed the last A, the call of that key for all lots then ends: B keeps its
+// exit, a new lot gets none. Unsaid, the call goes on and covers the new lot.
+void on_a_bare_machine(Side side, bool once) {
+    using Bare = pineforge::order_machine::Machine;
+    const double d = side == Side::Buy ? 1 : -1;
+    Bare m({1, 1});
+    const auto send = [&](const char* id) {
+        m.start();
+        m.place(m.quote({id, id}, side, 2, {}));
+    };
+    const auto open = [&](const char* id, double price) {
+        send(id);
+        expect("NOT COMPARED: opening fills", m.jump(price).size(), 1u);
+    };
+    // Both exits are sent before A opens, so A gets one of each.
+    send("A");
+    Instruction x{"X", "X"};
+    x.once_per_lot = once;
+    m.protect({x, {"A"}, QuantityIntent::all(), {{Price::Limit, 100 + 4*d}}});
+    m.protect({x, {}, QuantityIntent::all(), {{Price::Limit, 100 + 8*d}}});
+    expect("NOT COMPARED: opening fills", m.jump(100).size(), 1u);
+    open("B", 100);
+    expect("NOT COMPARED: exits on A", m.lots().at(0).exits.size(), 2u);
+    expect("NOT COMPARED: fills at A's price", m.point(100 + 4*d).size(), 1u);
+    expect("calls left after the last A", m.cover().size(), once ? 0u : 1u);
+    expect("exits on B", m.lots().at(0).exits.size(), 1u);
+    open("C", 100 + 4*d);
+    expect("exits on C", m.lots().at(1).exits.size(), once ? 0u : 1u);
+}
 } // namespace
 
 int main() {
@@ -281,9 +455,14 @@ int main() {
                 for (auto leg : {Price::Limit, Price::Stop}) unnamed_closes(side, fifo, made, leg);
             for (bool named : {true, false}) trail_moves_stop(side, fifo, named);
             for (bool again : {false, true}) cancels_take_turns(side, fifo, again);
+            who_made_the_price(side, fifo);
             own_lot_gone(side, fifo);
         }
         for (bool fifo : {true, false}) lot_opened_in_the_round(fifo);
+        for (auto side : {Side::Buy, Side::Sell}) {
+            for (bool once : {true, false}) on_a_bare_machine(side, once);
+            one_close_for_all_lots_and_for_one(side);
+        }
     } catch (const std::exception& e) {
         std::cerr << "failed: " << e.what() << '\n';
         return 1;

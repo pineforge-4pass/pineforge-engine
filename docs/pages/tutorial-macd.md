@@ -81,18 +81,20 @@ bash tutorial/run.sh
 ```
 
 Configures CMake (first time only), builds
-`tutorial/macd/strategy.so`, then runs the harness. The output below is the
-recorded engine v1.0.0 / codegen 1.0.0 result on the frozen feed; it has not
-been re-measured for 1.4.0:
+`tutorial/macd/strategy.so`, then runs the harness. Engine 2.0.0 prints this on
+the frozen feed:
 
 ```
 MACD(12,26,9) on BTCUSDT 15m — 672 bars, 2026-04-29 18:15 → 2026-05-06 18:00 UTC
-  trades:    50  (17W / 33L, 34.0% win)
-  net pnl:   +569.97
+  trades:    46  (16W / 30L, 34.8% win)
+  net pnl:   +584.48
   best/worst:+1149.00 / -1111.97
-  max dd:    -4045.15
-  elapsed:   0.4 ms
+  max dd:    -2978.05
+  elapsed:   1.6 ms
 ```
+
+The 46th trade is still open when the data end. It stays in the trade list, with
+`open_at_end` 1; the net profit is that of the 45 closed ones.
 
 Numbers depend on the OHLCV snapshot — refresh with
 `python3 tutorial/data/fetch_btcusdt.py` to get current Binance bars.
@@ -113,9 +115,16 @@ docker run --rm \
 jq '.summary' report.json
 ```
 
+The report also holds a warning, `symbol_facts_by_default`. The container knows the
+prices alone, so it took trading around the clock and a price step of 0.01. Both are
+right for this symbol. For another one give its facts in a file, because hours and
+price step decide which orders fill: `PINEFORGE_SYMINFO`, described in
+[`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md).
+
 The image transpiles the `.pine` with its own codegen and runs it on its own
-engine, so it gives the numbers of the engine release it carries; the hub's
-1.0.0 image (engine v1.0.0, codegen 1.0.0) gives Path A's numbers above.
+engine, so it gives the numbers of the engine release it carries. The image of
+2.0.0 gives those of Path A. `total_trades` in its `summary` counts closed trades,
+so it says 45; the 46th stands in `trades`, with `open_at_end` true.
 To build the image yourself, use pineforge-release's `docker/Dockerfile`,
 which vendors this tree's `docker/` harness; this repository ships no
 Dockerfile.
@@ -220,6 +229,7 @@ is a self-contained, runnable example targeting a specific use case.
 
 ## What to read next
 
+- [Lessons](@ref lessons) — this strategy on your own bars, then a strategy of your own
 - [Lifecycle](@ref lifecycle) — the four-step strategy-handle pipeline
 - [Configuration](@ref configuration) — every override knob
 - [Report schema](@ref report_schema) — every field in `pf_report_t`

@@ -257,6 +257,7 @@ import pf_sink
 import pineforge_sink_to_json as converter
 import run_json
 import test_run_json_sink as fixtures
+from kept_pages import on_one_processor
 
 
 def finite(value):
@@ -428,7 +429,7 @@ def test_paid_open_entry_conversion(tmp_path):
     assert report["metrics"]["shorts"]["net_profit"] == -1
 
 
-def convert_open_mark(tmp_path, *, with_entry_commission):
+def convert_open_mark(tmp_path, *, with_entry_commission, **printed):
     sink, metadata = tmp_path / "case.sink", tmp_path / "stdout.json"
     header = fixtures.header(outputs=False)
     rows = [
@@ -447,14 +448,18 @@ def convert_open_mark(tmp_path, *, with_entry_commission):
     # net 8 - 3 = 5, average 5 / 2 = 2.5, full commissions 2 + 4 = 6.
     metadata.write_bytes(wire({"metrics": {"all": {
         "gross_profit": 8., "gross_loss": 3., "net_profit": 5.,
-        "avg_trade": 2.5, "commission_paid": 6.}}}))
+        "avg_trade": 2.5, "commission_paid": 6., **printed}}}))
     result = invoke(sink, metadata)
     assert result.returncode == 0, result.stderr.decode()
     return json.loads(result.stdout)
 
 
-def test_open_mark_without_entry_commission(tmp_path):
-    report = convert_open_mark(tmp_path, with_entry_commission=False)
+@pytest.mark.parametrize("run", [
+    dict(with_entry_commission=False),               # as 1.16.0 wrote it
+    dict(with_entry_commission=True, num_trades=2),  # a native run whose totals count the open trade
+])
+def test_open_mark_that_counts(tmp_path, run):
+    report = convert_open_mark(tmp_path, **run)
     # 1.16.0 folds both rows: +8 then -3 gives one win, one loss (50%),
     # one of each in a row, no evens. The path 0 -> 8 -> 5 draws down 3.
     assert report["summary"] == dict(total_trades=2, wins=1, losses=1, win_rate_pct=50.,
@@ -1046,9 +1051,10 @@ def test_large_interleaved_sink_has_bounded_memory_across_replays(tmp_path):
     header_path.write_bytes(wire(fixtures.header(outputs=True)))
     results = []
     for count in (1024, LARGE_ROWS):
-        result = subprocess.run([sys.executable, "-B", "-S", str(SELF), "--rss-probe",
-            str(tmp_path / str(count)), str(header_path), str(count)],
-            stdin=subprocess.DEVNULL, capture_output=True)
+        with on_one_processor():  # the probe's child stays there, too
+            result = subprocess.run([sys.executable, "-B", "-S", str(SELF), "--rss-probe",
+                str(tmp_path / str(count)), str(header_path), str(count)],
+                stdin=subprocess.DEVNULL, capture_output=True)
         assert result.returncode == 0, result.stderr.decode()
         measured = json.loads(result.stdout)
         assert measured["returncode"] == 0, measured

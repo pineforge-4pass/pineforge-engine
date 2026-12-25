@@ -103,7 +103,8 @@ bool missing_day() {
         static_cast<BacktestEngine*>(&chart), 20300103, "0800-0900");
     if (!read(chart, result, {start, start + 5 * step, start + day, start + day + step,
                               start + day + 2 * step, start + 2 * day})) return false;
-    // Rule: an unowned bar has no daily open or change; made-up dates and prices.
+    // Rule: an unowned bar has no daily open or change; made-up dates and prices. The day before had
+    // no print at its close, so the bar at the early one is trading behind it (docs/pages/mtf.md).
     // Behind it the next day begins without a change. Recorded on TradingView with bars behind
     // an early close, on a chart of the regular hours.
     // expectation corrected: 1 -> 0, because the value before was taken from a recording with
@@ -114,6 +115,25 @@ bool missing_day() {
     std::cerr << "FAIL: expected missing open, changes 0/0, confirmed 43/43; got "
               << rows[4].open << ", " << rows[4].change << '/' << rows[5].change << ", "
               << rows[3].confirmed << '/' << rows[4].confirmed << '\n';
+    return false;
+}
+
+bool early_print() {
+    Chart chart;
+    const auto result = strategy_add_syminfo_session_correction(
+        static_cast<BacktestEngine*>(&chart), 20300103, "0800-0900");
+    if (!read(chart, result, {start, start + 5 * step, start + 6 * step, start + day, start + day + step,
+                              start + day + 2 * step, start + 2 * day})) return false;
+    // Rule: the bar at the early close, with no other behind it on that date, is the print there and
+    // belongs to the day that ends, where the day before ended with its print as well
+    // (docs/pages/mtf.md); made-up dates and prices. What comes behind such a bar has no day: that
+    // is in short_friday.
+    const auto& rows = chart.rows;
+    if (rows[5].open == rows[4].open && !is_na(rows[5].open) && !rows[5].change && rows[6].change
+        && rows[4].confirmed == 42 && rows[5].confirmed == 45) return true;
+    std::cerr << "FAIL: expected the daily open " << rows[4].open << ", changes 0/1, confirmed 42/45; got "
+              << rows[5].open << ", " << rows[5].change << '/' << rows[6].change << ", "
+              << rows[4].confirmed << '/' << rows[5].confirmed << '\n';
     return false;
 }
 
@@ -218,6 +238,7 @@ int main() {
     bool ok = piece_edges();
     ok &= piece_day();
     ok &= missing_day();
+    ok &= early_print();
     // Trading dates through Friday: 236 starts 2D and 4D on Monday, 235 starts
     // 5D, 234 starts 2D and 3D, and 228 starts 2D, 3D and 4D together.
     for (const int off : {0, 1, 2, 8}) {

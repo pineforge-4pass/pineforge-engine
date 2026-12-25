@@ -639,8 +639,11 @@ void scenario(const Directory& directory, bool read_history = false) {
         static_cast<unsigned long long>(index.pread_bytes),
         static_cast<unsigned long long>(payload.pread_bytes));
 
-    // The first pass above populated every decoded row in the touched pages.
-    // A second full-history read must require no disk reads.
+    // The first pass above goes by and leaves the newest rows in memory. The
+    // second one asks again for the rows that had to go, and from then on all of
+    // them stay (trade_ledger.hpp, set_cache_auto). A third full-history read
+    // must require no disk reads.
+    for (std::size_t i = 0; i < golden.rows.size(); ++i) (void)host.closed_trade(i);
     ledger_io::Measure warm_measurement;
     for (std::size_t i = 0; i < golden.rows.size(); ++i) {
         const auto row = host.closed_trade(i);

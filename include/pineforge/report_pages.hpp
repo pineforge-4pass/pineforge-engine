@@ -1,8 +1,8 @@
 #pragma once
 
-// O1 report contract v1: C++ reader declarations, not a support probe.
+// Report contract v1: C++ reader declarations, not a support probe.
 // Modes/metadata remain in report_mode.h; see docs/design/o1-report-contract.md.
-// Ledger and metrics lanes supply the providers, with no storage defined here.
+// The providers stand elsewhere; no storage is defined here.
 #include <pineforge/report_mode.h>
 
 #include <cstddef>
@@ -38,21 +38,10 @@ struct VisitResultV1 {
 
 // Values, including callback arguments, never alias a refillable/retired page.
 using TradeVisitorV1 = bool (*)(void*, LogicalIndexV1, TradeRowV1);
-using EquityVisitorV1 = bool (*)(void*, LogicalIndexV1, pf_equity_point_t);
 
-// A single frozen final presented point, also available in SUMMARY_ONLY.
-// present is independent of sequence capture and does not certify completion.
-// If present, index == logical point count - 1; otherwise index/value are zero.
-// During execution the metrics owner holds an editable last point and its
-// pre-tail fold snapshot, finalizing it only after presentation is settled.
-struct HeldEquityPointV1 {
-    LogicalIndexV1 index = 0;
-    pf_equity_point_t value{};
-    bool present = false;
-};
-
-// One source describes a fixed logical generation. Engine accessors return
-// caller-owned adapters, not pointers/references to rows or resident pages.
+// One source describes a fixed logical generation. The adapters over a ledger
+// and over an engine's report (trade_text_source.hpp) belong to their caller,
+// without pointers/references to rows or resident pages.
 // Their engine context is borrowed: use only until the next execution/config
 // mutation and while the engine lives. Read-cache refills do not change the
 // logical generation. Completed history is readable at a committed
@@ -96,23 +85,6 @@ public:
     virtual std::size_t read_text(LogicalIndexV1 index, TradeTextV1 field,
                                   std::uint64_t byte_offset, char* out,
                                   std::size_t capacity) const = 0;
-};
-
-// Same by-value/index/page/forward-visit/error rules as TradeSourceV1. Points
-// are final presented values in report order, including a selected anchor.
-// A source supports repeated ordered passes through bounded buffers, never an
-// execution restart per at(). SUMMARY_ONLY has no captured point source:
-// the metrics lane instead feeds final values to EquityVisitorV1 during its
-// fixed ordered passes and keeps only the held point/folds/replay witnesses.
-class EquityPointSourceV1 {
-public:
-    virtual ~EquityPointSourceV1() = default;
-    virtual LogicalIndexV1 size() const = 0;
-    virtual pf_equity_point_t at(LogicalIndexV1 index) const = 0;
-    virtual std::size_t read_page(LogicalIndexV1 from, pf_equity_point_t* out,
-                                  std::size_t capacity) const = 0;
-    virtual VisitResultV1 visit(LogicalIndexV1 from, LogicalIndexV1 count,
-                                void* context, EquityVisitorV1 visitor) const = 0;
 };
 
 } // namespace report

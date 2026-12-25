@@ -69,8 +69,10 @@ struct Tape {
     Pieces pieces;
     std::vector<Start> starts;
     // An evening before a day off that trades opens the next week and month. Only its
-    // own bars tell that it does. Before this first one a live run can't name the end
-    // of the week and of the month, so those two values are not compared there.
+    // own bars tell that it does. Ahead of them a live run goes by the usual hours, on
+    // which these open on the evening right before their first date, or with hours of its
+    // own. Before this first one of them the end of the week and of the month is not
+    // compared.
     Stamp opened = 0;
 };
 
@@ -251,6 +253,27 @@ const std::vector<Tape> tapes{
       {"the Thursday's day part", at(march(29), 1000)},
       {"the Thursday's evening", at(march(29), 1900)}},
      at(march(29), 1500)},
+    {"Friday off, the evening before it trades", {20010330}, {},
+     joined({days(march(19), march(29)), {evening(march(29))}, days(april(2), april(6))}),
+     {{"the middle of that week", at(march(28), 1100)},
+      {"the Thursday's day part", at(march(29), 1000)},
+      {"the Thursday's evening", at(march(29), 1900)}},
+     at(march(29), 1500)},
+    {"Friday off, but it trades, and so do the evenings beside it", {20010330}, {}, days(march(19), april(6)),
+     {{"the middle of that week", at(march(28), 1100)},
+      {"the Thursday's day part", at(march(29), 1000)},
+      {"the Thursday's evening", at(march(29), 1900)},
+      {"the day part of the day off", at(march(30), 1000)},
+      {"the evening of the day off", at(march(30), 1900)},
+      {"the Monday's day part", at(april(2), 1000)}},
+     at(march(29), 1500)},
+    // The Monday opens its week and April. Their first four bars come ahead of the usual evening, and the
+    // requested bars hold them. Before, a live run gave the first one out as a week and a month of its own.
+    {"Monday has a night of its own, an hour early on Sunday", {}, {{20010402, "1400-0500,0845-1345"}},
+     joined({days(march(19), march(30), 2), {{at(april(1), 1400), at(april(2), 445)}}, days(april(2), april(6))}),
+     {{"the middle of the week before", at(march(28), 1100)},
+      {"the Friday's day part", at(march(30), 1000)},
+      {"the day part after the weekend", at(april(2), 1000)}}},
 };
 }  // namespace
 

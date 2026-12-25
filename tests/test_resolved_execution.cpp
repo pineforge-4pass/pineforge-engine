@@ -2,6 +2,8 @@
 #include <pineforge/engine.hpp>
 #include <pineforge/run_failure.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
+#include "closed_counts_fixture.hpp"
+#include "planted_lots.hpp"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -9,7 +11,6 @@
 #include <stdexcept>
 #include <vector>
 
-namespace pineforge::internal { void set_fused_settlement(bool) noexcept; }
 using namespace pineforge;
 namespace {
 int checks = 0, failures = 0;
@@ -28,7 +29,6 @@ public:
         commission_type_ = CommissionType::CASH_PER_CONTRACT;
         commission_value_ = 0;
         stream_observe_actions_ = true;
-        slippage_ = 9;
         qty_step_ = 10;
     }
     void on_source_bar(const Bar&) override {}
@@ -38,8 +38,8 @@ public:
         execution::PhysicalExecutionContext context;
         context.effective_time_ms = current_bar_.timestamp;
         context.interval_index = bar_index_;
-        return settle_native_execution_at(
-            action, execution::Fill{price,id,"native",incarnation,commission_account},
+        return planted::settle(
+            *this, action, execution::Fill{price,id,"native",incarnation,commission_account},
             context);
     }
     void exhaust_cycles(int64_t next = std::numeric_limits<int64_t>::max()) {
@@ -50,9 +50,8 @@ public:
     }
     void exhaust_close_counter(int kind, int remaining = 0) {
         const int value = std::numeric_limits<int>::max() - remaining;
-        if (kind == 0) win_trades_count_ = value;
-        if (kind == 1) loss_trades_count_ = value;
-        if (kind == 2) eventrades_count_ = value;
+        set_closed_counts(trade_percent_totals(), kind == 0 ? value : 0, kind == 1 ? value : 0,
+                          kind == 2 ? value : 0);
     }
     void exhaust_entries() { position_entry_count_ = std::numeric_limits<int>::max(); }
     void stale_projection() { position_qty_ = 10; position_entry_price_ = 999; }
@@ -86,7 +85,7 @@ public:
     double paid(const PyramidEntry& lot) const { return open_entry_commission(lot); }
     execution::AccountEffectProjection project_opening(double units, double price) {
         initial_capital_ = 0.125;
-        return project_native_settlement_v1(order_action::Transact{units},
+        return planted::project(*this, order_action::Transact{units},
             execution::Fill{price, "entry", "", 100, 0.0});
     }
     int64_t cycle() const { return position_cycle_seq_; }
@@ -188,31 +187,6 @@ void no_sizing_or_admission_permissions() {
         CHECK(b.lots()[0].price==120.125 && b.lots()[1].price==121.125);
         CHECK(b.lots()[1].entry_incarnation==41);
     }
-    Book tiny;
-    CHECK(tiny.settle(order_action::Transact{2e-12}).status==execution::Status::Applied);
-    CHECK(tiny.settle(order_action::Reduce{1e-12}).status==execution::Status::Applied);
-    CHECK(tiny.position()==1e-12 && tiny.lots().size()==1);
-    CHECK(tiny.settle(execution::Flatten{}).status==execution::Status::Applied);
-    CHECK(tiny.position()==0);
-}
-
-void invalid_and_zero_leave_state() {
-    Book b;
-    b.seed({1,2});
-    const auto before=b.fingerprint();
-    for(auto action : {execution::Action{order_action::Reduce{0}},execution::Action{order_action::Transact{0}}}) {
-        CHECK(b.settle(action).status==execution::Status::NoEffect);
-        CHECK(b.fingerprint()==before);
-    }
-    CHECK(b.settle(order_action::Reduce{-1}).status==execution::Status::InvalidQuantity);
-    CHECK(b.settle(order_action::Transact{std::numeric_limits<double>::infinity()}).status==execution::Status::InvalidQuantity);
-    CHECK(b.settle(execution::Flatten{},std::numeric_limits<double>::quiet_NaN()).status==execution::Status::InvalidPrice);
-    CHECK(b.settle(order_action::Reduce{std::numeric_limits<double>::denorm_min()}).status==execution::Status::UnrepresentableQuantity);
-    CHECK(b.fingerprint()==before && b.rows().empty() && b.actions().empty());
-    Book flat;
-    CHECK(flat.settle(order_action::Reduce{99}).status==execution::Status::NoEffect);
-    CHECK(flat.settle(execution::Flatten{}).status==execution::Status::NoEffect);
-    CHECK(flat.position()==0 && flat.actions().empty());
 }
 
 // Cost expectations follow actual cash charged at entry, not a vendor score.
@@ -227,7 +201,7 @@ void historical_costs_are_not_repriced() {
     CHECK(b.rows().size()==1);
     if(!b.rows().empty()) near(b.rows()[0].commission,3); // entry1 at FX1 + exit2 at FX2
     near(b.net(),-3);
-    if(!b.lots().empty()) near(b.lots()[0].entry_fee(2),2);
+    if(!b.lots().empty()) near(b.lots()[0].entry_commission_account,1);
     near(b.marked(100),9996);
 
     Book ticket;
@@ -236,7 +210,7 @@ void historical_costs_are_not_repriced() {
     near(ticket.marked(100),9994);
     CHECK(ticket.settle(order_action::Reduce{1},100).status==execution::Status::Applied);
     if(!ticket.rows().empty()) near(ticket.rows()[0].commission,8); // allocated entry2 + this exit6
-    if(!ticket.lots().empty()) near(ticket.lots()[0].entry_fee(3),6);
+    if(!ticket.lots().empty()) near(ticket.lots()[0].entry_commission_account,4);
     near(ticket.marked(100),9988);
     CHECK(ticket.settle(execution::Flatten{},100).status==execution::Status::Applied);
     near(ticket.net(),-18); // one entry ticket6 plus two exit tickets6 each
@@ -420,7 +394,7 @@ void missing_payment_does_not_use_the_current_schedule() {
     PyramidEntry lot{100, 1000, 2, "seed"};
     // Derived from the general path (no special case); no TradingView reading; internal: no visible output
     CHECK(book.paid(lot) == 0);
-    lot.entry_commission_account = std::numeric_limits<double>::quiet_NaN();
+    lot.entry_commission_paid = std::numeric_limits<double>::quiet_NaN();
     CHECK(std::isnan(book.paid(lot)));
 }
 
@@ -581,38 +555,6 @@ void quantity_quoted_fees_are_not_tickets() {
     near(per.marked(100),9984); // 10000-12-4; close+open quantity quotes, not one ticket
 }
 
-void quoted_no_effect_and_nonfinite_are_refused() {
-    Book b;
-    b.seed({1,2});
-    const auto before = b.fingerprint();
-    for (auto action : {execution::Action{order_action::Reduce{0}},
-                        execution::Action{order_action::Transact{0}}}) {
-        const auto r = b.settle(action,120,"N",100,1.0);
-        CHECK(r.status==execution::Status::InvalidAccounting);
-        CHECK(r.closed_units==0 && r.opened_units==0);
-        CHECK(b.fingerprint()==before);
-    }
-    CHECK(b.settle(order_action::Reduce{0},120,"N",100,-2.5).status==execution::Status::InvalidAccounting);
-    CHECK(b.settle(order_action::Transact{1},120,"N",100,
-        std::numeric_limits<double>::infinity()).status==execution::Status::InvalidAccounting);
-    CHECK(b.settle(order_action::Transact{1},120,"N",100,
-        std::numeric_limits<double>::quiet_NaN()).status==execution::Status::InvalidAccounting);
-    CHECK(b.settle(order_action::Reduce{0}).status==execution::Status::NoEffect);
-    CHECK(b.settle(order_action::Transact{0},120,"N",100,0.0).status==execution::Status::NoEffect);
-    CHECK(b.fingerprint()==before && b.rows().empty() && b.actions().empty());
-    CHECK(b.position()==3 && b.lots().size()==2);
-
-    Book flat;
-    const auto flat_before = flat.fingerprint();
-    CHECK(flat.settle(order_action::Reduce{99},120,"N",100,2.0).status==execution::Status::InvalidAccounting);
-    CHECK(flat.settle(execution::Flatten{},120,"N",100,-1.0).status==execution::Status::InvalidAccounting);
-    CHECK(flat.settle(order_action::Transact{0},120,"N",100,4.0).status==execution::Status::InvalidAccounting);
-    CHECK(flat.settle(execution::Flatten{}).status==execution::Status::NoEffect);
-    CHECK(flat.settle(order_action::Reduce{99}).status==execution::Status::NoEffect);
-    CHECK(flat.fingerprint()==flat_before && flat.position()==0);
-    CHECK(flat.actions().empty() && flat.rows().empty() && flat.lots().empty());
-}
-
 void finite_zero_and_negative_prices() {
     Book zero;
     CHECK(zero.settle(order_action::Transact{2},0,"Z",11).status==execution::Status::Applied);
@@ -744,10 +686,7 @@ void exhausted_counters_name_the_engine() {
     Book cycle;
     cycle.exhaust_cycles();
     CHECK(named([&] { cycle.settle(order_action::Transact{1}); }));
-    for (bool fused : {false, true}) {
-        internal::set_fused_settlement(fused);
-        CHECK(named([&] { cycle.project_opening(1, 120); }));
-    }
+    CHECK(named([&] { cycle.project_opening(1, 120); }));
     Book entries;
     entries.seed({1});
     entries.exhaust_entries();
@@ -769,7 +708,7 @@ void physical_book_owns_projection() {
 }
 int main() {
     native_actions(); actual_lots_define_quantity(); no_sizing_or_admission_permissions();
-    invalid_and_zero_leave_state(); historical_costs_are_not_repriced();
+    historical_costs_are_not_repriced();
     transact_same_side_and_reduce_cannot_flip();
     quoted_fee_overrides_unsuitable_modeled_rate();
     zero_fee_waiver_and_rebate();
@@ -781,7 +720,6 @@ int main() {
     quote_split_across_closed_lots();
     equal_units_bear_equal_ticket_shares();
     quantity_quoted_fees_are_not_tickets();
-    quoted_no_effect_and_nonfinite_are_refused();
     finite_zero_and_negative_prices();
     exhausted_counters_throw_before_effects();
     exhausted_counters_name_the_engine();

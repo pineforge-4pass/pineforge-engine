@@ -283,7 +283,11 @@ constexpr std::int64_t kWindowMinute = 60000LL;
 // expectation corrected: 0xe4325fa53fcb4269 -> 0xb50e2f4f592fc7b8, because
 // the state folds the order machine's working order and no longer the empty
 // adapter tables; no order has traded here and no amount moves.
-constexpr std::uint64_t kRetainedStateHash = 0xb9b49e3df996ce67ULL;
+// expectation corrected: kRetainedStateHash 0xb9b49e3df996ce67ULL -> 0xa0d89a6ed516cd46ULL, because
+// a script's settings, account, orders and used bars are folded in another form
+// (docs/pages/abi-stability.md, "Broker v22, consumer v14"). No order has traded here and no amount
+// moves.
+constexpr std::uint64_t kRetainedStateHash = 0xa0d89a6ed516cd46ULL;
 
 std::vector<Bar> flat_bars(int count) {
     std::vector<Bar> bars;
@@ -300,7 +304,7 @@ void test_a_retained_pre_roll_order_without_a_comment_has_its_digest() {
     pf_selected_window_config_v1 window{};
     window.struct_size = static_cast<std::uint32_t>(sizeof window);
     window.version = 1;
-    // Source: derived: rules :251, keep the same warmup inputs strictly before the selected day.
+    // docs/order-machine.md, rule 25 (recorded on TradingView): keep the same warmup inputs strictly before the selected day.
     window.start_ms = kWindowT0 + kWindowMinute * 1440;
     window.end_ms = kWindowT0 + kWindowMinute * 1445;
     CHECK(strategy_set_selected_window_v1(static_cast<BacktestEngine*>(&probe), &window) == 0);

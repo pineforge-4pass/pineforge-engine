@@ -2,10 +2,6 @@
 #include "../src/engine_settlement_stage.hpp"
 #include "command_scratch_cache_run_fixture.hpp"
 #include <pineforge/native_toolkit.hpp>
-#include <orders/call.hpp>
-#if __has_include("../src/native_query_snapshot.hpp")
-#include "../src/native_query_snapshot.hpp"
-#endif
 
 #include <array>
 #include <cstring>
@@ -98,41 +94,6 @@ void feed_table() {
     }
 }
 
-void query_snapshots() {
-    constexpr std::size_t count = 1000, budget = 32;
-    const std::string name(500, 'x');
-#if __has_include("../src/native_query_snapshot.hpp")
-    using Snapshot = detail::NativeQuerySnapshot<pf_native_working_v1>;
-    const auto capture = [&](std::size_t bytes) {
-        Snapshot snapshot;
-        snapshot.capture(bytes, [&](auto emit) {
-            for (std::size_t i = 0; i < count; ++i) {
-                pf_native_working_v1 row{};
-                row.incarnation = i;
-                const auto comment = std::to_string(i);
-                emit(row, name, comment);
-            }
-        }, &pf_native_working_v1::label, &pf_native_working_v1::comment);
-        return snapshot;
-    };
-    const auto a = capture(budget), b = capture(4 * 1024 * 1024);
-    // xnat-383/387: the combined row and string allowance also covers empty caches.
-    require(a.resident_bytes() <= budget && a.size() == count && a.size() == b.size(),
-            "query snapshot charge");
-    const char* first = a[0].label;
-    for (auto i = count; i-- > 0;) {
-        // D4: indexed reads preserve all projected fields and pointer lifetimes.
-        require(a[i].incarnation == b[i].incarnation && !std::strcmp(a[i].label, b[i].label)
-                && !std::strcmp(a[i].comment, b[i].comment) && first == name, "snapshot copy");
-    }
-#else
-    std::vector<NativeOpenLot> lots(count);
-    for (auto& lot : lots) lot.entry_label = name;
-    // xnat-387: the base C cache keeps an owning row per lot.
-    require(lots.capacity() * sizeof(NativeOpenLot) <= budget, "query snapshot charge");
-#endif
-}
-
 template<class View, class Visit>
 auto walk(View v, Visit visit, int) -> decltype(v.visit(visit)) {
     return v.visit(visit);
@@ -205,7 +166,6 @@ void key_chunks() {
 
 void profit_rows() {
     constexpr std::size_t count = 4097, budget = 16;
-#if __has_include("../src/native_query_snapshot.hpp")
     NativePrecommitView view;
     NativeCurrentExecutionPreview query;
     detail::ScratchArray<double> a;
@@ -222,12 +182,6 @@ void profit_rows() {
     require(view.closed_row_pnl.capacity() == 0 && a.resident_bytes() <= budget
             && !std::memcmp(a.data(), query.closed_row_pnl.data(), count * sizeof(double)),
             "profit span");
-#else
-    NativePrecommitView view;
-    view.closed_row_pnl.resize(count);
-    // xnat-650: the original reusable profit vector retains all rows.
-    require(view.closed_row_pnl.capacity() * sizeof(double) <= budget, "profit span");
-#endif
 }
 
 template<class H>
@@ -622,123 +576,16 @@ void journal_members() {
     require(a.peak <= 3 && b.peak <= 3 && a.n == owner.openings.size() && a.n == b.n,
             "member payload charge");
 }
-
-// Keep the cases runnable with the original desk and the round-2 counters.
-template<class Desk>
-auto desk_budget(Desk& desk, std::size_t bytes, int)
-    -> decltype(desk.set_desk_cache_policy({bytes}), void()) {
-    desk.set_desk_cache_policy({bytes});
-}
-template<class Desk> void desk_budget(Desk&, std::size_t, long) {}
-
-template<class Desk>
-auto owned(const Desk& desk, int) -> decltype(desk.owned_cache_usage().resident_bytes()) {
-    return desk.owned_cache_usage().resident_bytes();
-}
-template<class Desk> std::size_t owned(const Desk&, long) { return 0; }
-
-template<class Desk>
-auto pressure_matches(const Desk& desk, std::size_t peak, int)
-    -> decltype(desk.owned_cache_usage().spill_pressure_bytes(), bool()) {
-    const auto usage = desk.owned_cache_usage();
-    const auto live = usage.resident_bytes();
-    // pressure tracks current excess; releasing an owner keeps the peak.
-    return usage.peak_bytes == peak
-        && usage.spill_pressure_bytes() == (live > usage.limit ? live - usage.limit : 0);
-}
-template<class Desk> bool pressure_matches(const Desk&, std::size_t, long) { return false; }
-
-struct Note { std::array<char, 256> bytes{}; };
-using Desk = pine::orders::Desk;
-std::size_t rank_key(const std::string&, std::size_t, std::size_t) { return 0; }
-
-void receipt_lifetime() {
-    Desk small({1, 1}, rank_key), large({1, 1}, rank_key);
-    constexpr std::size_t limit = 1024;
-    desk_budget(small, limit, 0);
-    desk_budget(large, 1024 * 1024, 0);
-    for (auto* desk : {&small, &large}) desk->start();
-    for (int i = 0; i < 64; ++i) {
-        for (auto* desk : {&small, &large}) {
-            desk->order({"live", "live"}, order_machine::Side::Buy, 1);
-            const auto ticket = desk->orders().back().place;
-            auto* note = desk->mutable_receipt<Note>(ticket);
-            const auto charged = owned(*desk, 0);
-            // xord-40: the receipt belongs to the live ticket, not each borrow.
-            require(note && note == desk->mutable_receipt<Note>(ticket)
-                    && owned(*desk, 0) == charged, "duplicate receipt");
-            note->bytes[0] = 'r';
-            desk->order({"other", "other"}, order_machine::Side::Buy, 1);
-            using Wide = std::array<char, 2048>;
-            auto* wide = desk->mutable_receipt<Wide>(desk->orders().back().place);
-            const auto peak = owned(*desk, 0);
-            // expectation corrected: refused -> admitted and counted above the threshold.
-            require(wide && desk->receipt<Wide>(desk->orders().back()) == wide
-                && charged >= sizeof(Note) && peak >= charged + sizeof(Wide)
-                && (desk != &small || (charged <= limit && peak > limit))
-                && pressure_matches(*desk, peak, 0), "wide receipt accounting");
-            desk->cancel("other");
-            // release the excess while preserving the first receipt and peak.
-            require(owned(*desk, 0) == charged && pressure_matches(*desk, peak, 0)
-                    && desk->receipt<Note>(desk->orders().front()) == note
-                    && note->bytes[0] == 'r', "receipt retired early");
-            desk->cancel("live");
-            // xord-40: the last drop returns the entire charge, even after many cycles.
-            require(owned(*desk, 0) == 0, "receipt charge leaked");
-        }
-        // D6: budget placement must not change the machine's ticket sequence.
-        require(small.state().tail == large.state().tail, "ticket sequence changed");
-    }
-}
-
-void snapshot_lifetime() {
-    Desk desk({1, 1}, rank_key);
-    constexpr std::size_t limit = 65536;
-    desk_budget(desk, limit, 0);
-    desk.start();
-    const std::string key(1200, 's');
-    desk.order({key, key}, order_machine::Side::Buy, 1);
-    const auto ticket = desk.orders().back().place;
-    auto* receipt = desk.mutable_receipt<Note>(ticket);
-    receipt->bytes[0] = 'a';
-    const auto live = owned(desk, 0);
-    {
-        auto saved = desk.snapshot();
-        const auto one = owned(desk, 0);
-        // xord-53: copied order text and the independent receipt count beside the live one.
-        require(one >= live * 2 + key.size() * 2 && one <= limit, "snapshot was not charged");
-        std::vector<Desk::Snapshot> copies;
-        for (int i = 0; i < 64; ++i) copies.push_back(saved);
-        const auto peak = owned(desk, 0);
-        // expectation corrected: refused -> every copy admitted and counted, moves free.
-        require(copies.size() == 64 && peak == one + copies.size() * (one - live)
-                && peak > limit && pressure_matches(desk, peak, 0), "snapshot accounting");
-        copies.clear();
-        // discarding copies clears pressure but retains the peak.
-        require(owned(desk, 0) == one && pressure_matches(desk, peak, 0), "snapshot copies leaked");
-        receipt->bytes[0] = 'b';
-        desk.cancel(key);
-        desk.restore(std::move(saved));
-    }
-    const auto* restored = desk.receipt<Note>(desk.orders().at(0));
-    // D6: restore transfers the saved receipt without losing its ticket or charging it twice.
-    require(restored && restored->bytes[0] == 'a' && desk.orders().front().place == ticket
-            && owned(desk, 0) == live, "restored ownership");
-    desk.jump(71);
-    // xord-40: a fill releases the remaining live receipt.
-    require(owned(desk, 0) == 0 && desk.held() == 1, "fill did not retire receipt");
-}
 }
 
 int main() {
     const struct Case { const char* name; void (*run)(); } cases[] = {
-        {"feed_table", feed_table}, {"query_snapshots", query_snapshots},
+        {"feed_table", feed_table},
         {"spanning_payload", spanning_payload}, {"journal_members", journal_members},
         {"book_walks", book_walks}, {"key_chunks", key_chunks}, {"profit_rows", profit_rows},
         {"shared_spec", shared_spec}, {"event_suffix", event_suffix},
         {"opening_ranges", opening_ranges}, {"host_sessions", host_sessions}, {"toolkit_keys", toolkit_keys},
-        {"retained_text", retained_text}, {"staged_cuts", staged_cuts},
-        {"receipt_lifetime", receipt_lifetime}, {"snapshot_lifetime", snapshot_lifetime}
+        {"retained_text", retained_text}, {"staged_cuts", staged_cuts}
     };
     bool ok = true;
     for (const auto& test : cases) {

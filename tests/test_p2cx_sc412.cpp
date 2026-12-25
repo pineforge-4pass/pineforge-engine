@@ -8,15 +8,11 @@
 #include "p2cx_sc412_io.hpp"
 
 #include <pineforge/detail/disk_id_table.hpp>
-#include "standalone_tree_slab.hpp"
-#include <pineforge/detail/disk_resident_id_table.hpp>
 #include <pineforge/detail/id_pair_store.hpp>
 
 #include <algorithm>
 #include <csignal>
 #include <limits>
-#include <map>
-#include <memory>
 #include <optional>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -55,13 +51,6 @@ std::size_t allocation_capacity(std::size_t payload) {
 #endif
 }
 
-struct Row {
-    struct Record { std::uint64_t value = 0; };
-    std::uint64_t value = 0;
-    Record retired_record() const { return {value}; }
-    static Row restore_record(Record r) { return {r.value}; }
-    bool spillable() const { return true; }
-};
 struct Result {
     std::uint64_t lookups = basis, image_hash = basis;
     std::array<Traffic, families> io{};
@@ -73,9 +62,7 @@ struct Result {
 namespace base_goldens {
 struct Table { std::uint64_t lookups, image_hash; };
 inline constexpr std::optional<Table> tree = Table{0x8b7b92445630d923ULL, 0x5f9518b3d89a682cULL};
-inline constexpr std::optional<Table> resident = Table{0xd00155b9ab1a8583ULL, 0xee32b160e9d134ceULL};
 inline constexpr std::optional<Table> pair = Table{0x2a6f8c34c7514e03ULL, 0x7913519b58888fe5ULL};
-inline constexpr std::optional<Table> consumed = Table{0xeb90d13fa4587903ULL, 0xadd26779183235b4ULL};
 }
 template<class Populate, class Lookup>
 Result observe(Populate populate, Lookup lookup) {
@@ -132,19 +119,6 @@ void repeated_lookups() {
             return table.get(*at);
         });
     };
-    const auto resident = [](std::size_t bytes) {
-        return observe([&] {
-            auto table = table_with_cache<DiskResidentIdTable<Row>>(bytes);
-            table.set_directory(".");
-            for (int n = 0; n < 24; ++n) table.emplace("r-" + std::to_string(n), Row{std::uint64_t(n)});
-            table.spill();
-            return table;
-        }, [](auto& table, int n) {
-            const auto at = table.find("r-" + std::to_string(n % 24));
-            require(at != table.end(), "retired row restored");
-            return at->second.value;
-        });
-    };
     const auto pair = [](std::size_t bytes) {
         return observe([&] {
             auto table = table_with_cache<IdPairStore<std::uint64_t>>(bytes);
@@ -164,26 +138,10 @@ void repeated_lookups() {
             return *a ^ (*b << 32);
         });
     };
-    const auto consumed = [](std::size_t bytes) {
-        return observe([&] {
-            auto table = table_with_cache<IdPairStore<std::int64_t, true>>(bytes);
-            table.set_directory(".");
-            for (int n = 0; n < 12; ++n) table.insert_or_assign("cycle-" + std::to_string(n), n);
-            return table;
-        }, [](auto& table, int n) {
-            const auto value = table.lookup("cycle-" + std::to_string(n % 12));
-            require(value.has_value(), "consumed-cycle key present");
-            pineforge::BrokerStateHashSink sink;
-            table.fold_sorted(sink);
-            return sink.h ^ static_cast<std::uint64_t>(*value);
-        });
-    };
-    const std::array<Result, 4> cached{
-        tree(budget), resident(budget), pair(budget / 2), consumed(budget / 2)};
-    const std::array<Result, 4> direct{tree(0), resident(0), pair(0), consumed(0)};
-    const std::array<const char*, 4> names{"tree", "resident", "pair", "consumed"};
-    const std::array<std::optional<base_goldens::Table>, 4> goldens{
-        base_goldens::tree, base_goldens::resident, base_goldens::pair, base_goldens::consumed};
+    const std::array<Result, 2> cached{tree(budget), pair(budget / 2)};
+    const std::array<Result, 2> direct{tree(0), pair(0)};
+    const std::array<const char*, 2> names{"tree", "pair"};
+    const std::array<std::optional<base_goldens::Table>, 2> goldens{base_goldens::tree, base_goldens::pair};
     // Emit every observation even when frozen-base engagement is RED.
     // These diagnostics are never read back as expected values by a test.
     for (std::size_t i = 0; i < cached.size(); ++i)
@@ -191,7 +149,7 @@ void repeated_lookups() {
                     static_cast<unsigned long long>(cached[i].lookups),
                     static_cast<unsigned long long>(cached[i].image_hash));
     for (std::size_t i = 0; i < cached.size(); ++i)
-        golden_and_fewer(names[i], cached[i], direct[i], i < 2 ? ids : pairs, goldens[i]);
+        golden_and_fewer(names[i], cached[i], direct[i], i == 0 ? ids : pairs, goldens[i]);
 }
 
 // Isolate the exact production read helper over a real ScratchFile so reads
@@ -270,61 +228,6 @@ void append_reads() {
     require(image(path.file.descriptor()) == expected, "all appended physical bytes match independent input");
     std::printf("sc412 append earlier_read_bytes=%llu tail_read_bytes=%llu\n",
                 static_cast<unsigned long long>(earlier_bytes), static_cast<unsigned long long>(tail_bytes));
-}
-void fold_append_reads() {
-    auto table = table_with_cache<IdPairStore<std::int64_t, true>>(budget / 2);
-    table.set_directory(".");
-    std::map<std::string, std::int64_t> expected;
-    const auto check_fold = [&] {
-        pineforge::BrokerStateHashSink actual, reference;
-        table.fold_sorted(actual);
-        reference.u(expected.size());
-        for (const auto& row : expected) { reference.s(row.first); reference.i(row.second); }
-        require(actual.h == reference.h, "ordered fold matches independent input-map spelling");
-    };
-    std::uint64_t earlier_bytes = 0;
-    for (int n = 0; n < 64; ++n) {
-        const auto key = std::string(200, 'p') + std::to_string(10000 + n);
-        const std::int64_t value = n * 19 - 517;
-        table.insert_or_assign(key, value);
-        expected[key] = value;
-        // publish_fold reads older keys before data_bytes_ advances; its
-        // OLD-end clipped data tail must be invalidated again on publication.
-        require(table.at(key) == value, "new fold-store key readable immediately after publication");
-        check_fold();
-        if (n == 47) require(table.at(expected.begin()->first) == expected.begin()->second, "prime early page");
-        if (n >= 48) {
-            // No index replacement at 48..64 rows, and data pages 0..3 plus
-            // the one index page occupy distinct slots in the 32 KiB cache.
-            Measure earlier;
-            require(table.at(expected.begin()->first) == expected.begin()->second, "earlier fold key unchanged");
-            const auto io = earlier.finish()[pairs];
-            earlier_bytes += io.read_bytes;
-            require(io.reads == 0 && io.read_requests == 0 && io.read_bytes == 0,
-                    "fold append publication retains complete early pages and index lines");
-        }
-        for (const auto& row : expected) require(table.at(row.first) == row.second, "all interleaved fold reads");
-    }
-    const auto key = expected.begin()->first;
-    table.insert_or_assign(key, 9301);
-    expected[key] = 9301;
-    require(table.at(key) == 9301, "fold pending overwrite visible");
-    check_fold();
-    require(table.erase(key), "fold erase");
-    expected.erase(key);
-    require(!table.lookup(key), "fold pending erase visible");
-    check_fold();
-    table.insert_or_assign(key, -41);
-    expected[key] = -41;
-    require(table.at(key) == -41, "fold resurrection");
-    check_fold();
-    // Flush the pending overwrite with a different mutation, then check disk reads.
-    const auto last = expected.rbegin()->first;
-    table.insert_or_assign(last, 17);
-    expected[last] = 17;
-    require(table.at(key) == -41, "flushed fold header invalidates cached data");
-    check_fold();
-    std::printf("sc412 fold_append earlier_read_bytes=%llu\n", static_cast<unsigned long long>(earlier_bytes));
 }
 void write_through() {
     reset_files();
@@ -646,22 +549,16 @@ struct AllocationWindow {
 void default_disabled() {
     require_disk_cache(); // Negative guards must not bless a no-op cache.
     DiskIdTable<std::uint64_t> tree;
-    DiskResidentIdTable<Row> resident;
     IdPairStore<std::uint64_t> erased;
-    IdPairStore<std::int64_t, true> cycles;
-    tree.set_directory("."); resident.set_directory(".");
-    erased.set_directory("."); cycles.set_directory(".");
+    IdPairStore<std::int64_t> cycles;
+    tree.set_directory("."); erased.set_directory("."); cycles.set_directory(".");
     AllocationWindow allocations;
     const auto at = tree.insert("id", 11).first;
-    resident.emplace("id", Row{13});
     erased.insert_or_assign("id", 17); cycles.insert_or_assign("id", 19);
     Measure measure;
-    // A resident row is answered by its directory without a disk read, so the
-    // resident table is also asked for an absent key, which must consult the
-    // authoritative disk tree on every pass.
+    // The search and the value are read from the disk on every pass.
     for (int n = 0; n < 64; ++n)
-        require(tree.get(at) == 11 && resident.find("id")->second.value == 13
-                && resident.find("absent") == resident.end()
+        require(tree.find("id") == at && tree.get(at) == 11
                 && erased.at("id") == 17 && cycles.at("id") == 19, "all default tables read real bytes");
     const auto io = measure.finish();
     require(cache_blocks == 0 && cache_bytes == 0 && io[ids].reads >= 128 && io[pairs].reads >= 128,
@@ -882,20 +779,17 @@ void fixed_budget() {
     require(pair_small == pair_large
             && 2 * small + 2 * pair_small == allocation_capacity(192 * 1024),
             "two trees plus two pair-store halves retain 192 KiB payload plus shared metadata");
-    auto tree = table_with_cache<DiskResidentIdTable<Row>>(budget);
+    auto tree = table_with_cache<DiskIdTable<std::uint64_t>>(budget);
     auto ranks = table_with_cache<DiskIdTable<std::uint32_t>>(budget);
     auto erased = table_with_cache<IdPairStore<std::uint64_t>>(budget / 2);
-    auto cycles = table_with_cache<IdPairStore<std::int64_t, true>>(budget / 2);
+    auto cycles = table_with_cache<IdPairStore<std::int64_t>>(budget / 2);
     tree.set_directory("."); ranks.set_directory(".");
     erased.set_directory("."); cycles.set_directory(".");
     AllocationWindow window;
-    tree.emplace("id", Row{3});
+    const auto at = tree.insert("id", 3).first;
     const auto rank = ranks.insert("id", 4).first;
     erased.insert_or_assign("id", 5); cycles.insert_or_assign("id", 6);
-    // A resident row is answered by its directory without a disk read, so the
-    // resident table is also asked for an absent key, which must consult the
-    // authoritative disk tree through its read cache.
-    require(tree.find("id")->second.value == 3 && tree.find("absent") == tree.end()
+    require(tree.get(at) == 3
             && ranks.get(rank) == 4 && erased.at("id") == 5 && cycles.at("id") == 6,
             "all four real table constructions are read");
     require(cache_blocks == 4 && cache_bytes == allocation_capacity(192 * 1024),
@@ -903,31 +797,6 @@ void fixed_budget() {
 }
 void bypass() {
     require_disk_cache(); // Establish the private-disk positive control first.
-    ScratchManifest manifest;
-    manifest.U = 4; manifest.B_U = 32;
-    manifest.K_e = 4; manifest.B_e = 32;
-    auto slab = std::make_shared<cohort_fixture::TreeSlab>(manifest);
-    const auto slab_run = [&](std::size_t bytes) {
-        auto tree = table_with_cache<DiskIdTable<std::uint64_t>>(bytes);
-        tree.bind_scratch(slab, ScratchResource::cohort);
-        auto pair = table_with_cache<IdPairStore<std::uint64_t>>(bytes / 2);
-        pair.bind_scratch_tables(slab, ScratchResource::erased_data, ScratchResource::erased_index);
-        AllocationWindow allocations;
-        Measure measure;
-        const auto at = tree.insert("slab", 19).first;
-        pair.insert_or_assign("slab", 23);
-        for (int n = 0; n < 1000; ++n)
-            require(tree.get(*tree.find("slab")) == 19 && pair.at("slab") == 23, "slab bytes");
-        const auto io = measure.finish();
-        require(tree.bounded_cohorts() && !tree.arena_backed()
-                && slab->region(ScratchResource::cohort).logical_extent == at + 56 + 8 + 4,
-                "constructed shape is the slab region, not an anonymous disk file");
-        require(cache_blocks == 0 && cache_bytes == 0, "slab allocates no page cache");
-        return io;
-    };
-    const auto a = slab_run(budget), b = slab_run(0);
-    require(a[ids].reads == b[ids].reads && a[pairs].reads == b[pairs].reads
-            && a[ids].reads == 0 && a[pairs].reads == 0, "slab bypass has uncached syscall count");
     for (const bool sealed : {false, true}) {
         int backing = -1;
         if (sealed) backing = ::memfd_create("sc412-arena", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -984,7 +853,6 @@ int main(int argc, char** argv) {
         if (row == "all") {
             repeated_lookups();
             append_reads();
-            fold_append_reads();
             write_through();
             write_failure();
             invalidation();
@@ -997,7 +865,6 @@ int main(int argc, char** argv) {
         }
         else if (row == "io") repeated_lookups();
         else if (row == "append") append_reads();
-        else if (row == "fold_append") fold_append_reads();
         else if (row == "write") write_through();
         else if (row == "fsize") write_failure();
         else if (row == "invalidate") invalidation();

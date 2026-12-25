@@ -3,6 +3,7 @@
 // source-exit scratch I/O test. Before the resident prefix existed, the
 // construction overload used below was absent.
 #include "../src/command_scratch_cache.hpp"
+#include "../src/native_execution_consumer.hpp"
 #include "command_scratch_arena_share_fixture.hpp"
 #include "command_scratch_extent_probe.hpp"
 #include "command_scratch_cache_run_fixture.hpp"
@@ -38,6 +39,7 @@ bool measuring = false;
 std::uint64_t fail_write_at = 0;
 int write_error = 0; // Zero selects a real short write instead of errno.
 bool fail_next_array = false;
+std::size_t fail_array_bytes = 0; // Zero refuses the next array of any size.
 std::uint64_t allocation_faults = 0;
 std::size_t allocation_fault_bytes = 0;
 std::uint64_t array_allocation_attempts = 0;
@@ -53,7 +55,8 @@ extern "C" void* __real__ZnamRKSt9nothrow_t(std::size_t, const std::nothrow_t&) 
 extern "C" void* __wrap__ZnamRKSt9nothrow_t(
         std::size_t size, const std::nothrow_t& tag) noexcept {
     ++spill_test::array_allocation_attempts;
-    if (spill_test::fail_next_array) {
+    if (spill_test::fail_next_array
+        && (!spill_test::fail_array_bytes || size == spill_test::fail_array_bytes)) {
         spill_test::fail_next_array = false; // Error construction can allocate.
         ++spill_test::allocation_faults;
         spill_test::allocation_fault_bytes = size;
@@ -419,6 +422,9 @@ public:
                 "configure the native cache-allocation run");
         set_broker_state_hash_recording(true);
     }
+    // No run opens a command store of its own any more. This host opens one, and the run counts it.
+    void on_native_run_begin() override { backing_ = make_command_scratch_backing(page); }
+    void release_store() { backing_.reset(); }
     void on_native_bar(const pineforge::Bar&, const pineforge::NativeDecisionContext&) override {
         namespace no = pineforge::native_order;
         const auto bar = callbacks++;
@@ -433,6 +439,8 @@ public:
     }
     const std::vector<std::uint64_t>& recorded_hashes() const { return broker_state_hashes_; }
     unsigned callbacks = 0;
+private:
+    std::unique_ptr<ScratchBacking> backing_;
 };
 
 void append_double(std::vector<std::byte>& output, double value) {
@@ -462,7 +470,13 @@ std::vector<std::byte> native_allocation_run(bool fault) {
         bars[i] = {price, price, price, price, 1,
                    INT64_C(1704067200000) + static_cast<std::int64_t>(i) * INT64_C(60000)};
     }
+    // The 64-KiB payload and every shared-cache tag are one request. The run
+    // asks for other arrays before this one, so it is refused by its size.
+    const auto slab_bytes = CachedScratchBacking::kCacheBytes
+        + (CachedScratchBacking::kCacheBytes / page)
+            * (ReadThroughCache::line_bytes(page) - page);
     const auto before = allocation_faults;
+    fail_array_bytes = slab_bytes;
     fail_next_array = fault;
     try {
         host.run(bars.data(), static_cast<int>(bars.size()));
@@ -474,11 +488,8 @@ std::vector<std::byte> native_allocation_run(bool fault) {
         throw;
     }
     fail_next_array = false;
-    // RunCommandScratch's immutable geometry is 512 bytes. Preserve its
-    // 64-KiB payload and include every shared-cache tag in the real request.
-    const auto slab_bytes = CachedScratchBacking::kCacheBytes
-        + (CachedScratchBacking::kCacheBytes / page)
-            * (ReadThroughCache::line_bytes(page) - page);
+    fail_array_bytes = 0;
+    host.release_store();
     require(allocation_faults == before + (fault ? 1 : 0)
             && (!fault || allocation_fault_bytes == slab_bytes),
             "native allocation fixture refuses exactly the real payload-plus-metadata cache slab");

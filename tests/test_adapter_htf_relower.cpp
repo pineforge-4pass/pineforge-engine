@@ -35,7 +35,7 @@
 #include <pineforge/na.hpp>
 #include <pineforge/native_host.hpp>
 #include <pineforge/native_run_spec.hpp>
-#include <pineforge/runtime_context.hpp>
+#include <pineforge/runtime_children.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <cmath>
@@ -537,7 +537,7 @@ void test_lower_timeframe() {
     // Fifteen minutes beside each chart bar, on the path of its four prices.
     std::vector<Bar> minutes;
     for (const Bar& bar : bars)
-        for (const Bar& minute : runtime_subdivide(bar, {15, 60})) minutes.push_back(minute);
+        for (const Bar& minute : runtime_children(bar, {15, 60})) minutes.push_back(minute);
     GeneratedShape host;
     host.sites = {Site{"1", false, false, false, true}};
     prime(host);

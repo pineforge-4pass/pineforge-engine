@@ -12,7 +12,8 @@
 // days says when a day ends: the days that it names at their own close, the others at the
 // usual one. Where the chart's bars stop before that, the first bar of the next day shows it.
 // Without a list the kind of the symbol says whether the last bar of a day that stops early
-// ends its requested bars. The hours, the dates and the prices are made up.
+// ends its requested bars. It does for no kind where the hours leave no close between two
+// days. The hours, the dates and the prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -77,7 +78,7 @@ struct Kind {
     const char* name;
     bool ends_early;  // without a list the last bar of a day that stops early ends its requested bars
 };
-constexpr Kind kinds[]{{"stock", true}, {"futures", true}, {"index", true}, {"fund", true},
+constexpr Kind kinds[]{{"stock", true}, {"futures", true}, {"index", true}, {"fund", true}, {"bond", true},
                        {"forex", false}, {"cfd", false}, {"crypto", false}, {"", false}};
 
 // What the run knows: nothing, a holiday on a later date, or the day's own close.
@@ -158,8 +159,9 @@ bool check(const Row& row, const Kind& type, bool alone) {
     const int clock = std::atoi(row.hours), width = std::atoi(row.chart);
     std::vector<Bar> chart;
     for (std::size_t d = 0; d < row.days.size(); ++d) {
-        const auto open = monday + static_cast<std::int64_t>(d / 5 * 7 + d % 5) * kMsPerDay
-            + (clock / 100 * 60 + clock % 100) * minute;
+        // Hours that begin in the evening open on the date before.
+        const auto date = static_cast<std::int64_t>(d / 5 * 7 + d % 5) - (clock >= 1200 ? 1 : 0);
+        const auto open = monday + date * kMsPerDay + (clock / 100 * 60 + clock % 100) * minute;
         for (int i = 0; i < row.days[d]; ++i) {
             const double price = static_cast<double>(chart.size() + 1);
             chart.push_back({price, price, price, price, 1, open + i * width * minute});
@@ -217,7 +219,10 @@ int main() {
     // The rule at the top on charts of 15 and 60 minutes. Recorded are days and weeks of both
     // groups of kinds, and minutes of those that wait.
     constexpr const char *two_hours = "0800-1000:23456", *uneven = "0800-1546:23456",
-                         *long_day = "0200-2200:23456", *shares = "0800-1430:23456";
+                         *long_day = "0200-2200:23456", *shares = "0800-1430:23456",
+                         *one_break = "1700-1600:23456", *no_close = "1700-1700:23456";
+    // Days whose bars stop hours before the day ends, but for the second one, which is whole.
+    const std::vector<int> of_23_hours{18, 23, 20, 20, 19, 18}, of_24_hours{18, 24, 20, 20, 19, 18};
     const Row rows[]{
         // On every day of a week the bars stop an hour before the hours end.
         {"bars that stop early", two_hours, "15", "D", {4, 4, 4, 4, 4, 4},
@@ -247,7 +252,28 @@ int main() {
         {"a half day in no list", shares, "15", "240", {26, 14, 26},
          {{16, 16}, {25, 16}, {26, 26}, {40, 26}, {41, 40}},
          {{16, 16}, {25, 16}, {26, 26}, {39, 26}, {40, 40}, {41, 40}}},
-        {"a listed half day", shares, "15", "240", {26, 14, 26}, {{26, 26}, {39, 26}, {40, 40}}, {}, "0800-1130"}};
+        {"a listed half day", shares, "15", "240", {26, 14, 26}, {{26, 26}, {39, 26}, {40, 40}}, {}, "0800-1130"},
+        // An hour's break is a close, and the kind decides. Pairs of days count from 1 January 2035, a
+        // Monday: the Monday of these bars is the second day of a pair that began before the chart, and
+        // no bar shows that one.
+        {"an hour's break", one_break, "60", "240", of_23_hours,
+         {{16, 16}, {18, 16}, {19, 18}, {41, 41}, {61, 61}, {100, 97}, {101, 100}},
+         {{16, 16}, {17, 16}, {18, 18}, {41, 41}, {61, 61}, {99, 97}, {100, 100}}},
+        {"an hour's break", one_break, "60", "D", of_23_hours,
+         {{18, 0}, {19, 18}, {40, 18}, {41, 41}, {61, 41}, {62, 61}, {100, 81}, {101, 100}},
+         {{17, 0}, {18, 18}, {40, 18}, {41, 41}, {60, 41}, {61, 61}, {99, 81}, {100, 100}}},
+        {"an hour's break", one_break, "60", "2D", of_23_hours,
+         {{19, 0}, {61, 0}, {62, 61}, {100, 61}, {101, 100}}, {{18, 0}, {60, 0}, {61, 61}, {99, 61}, {100, 100}}},
+        {"an hour's break", one_break, "60", "W", of_23_hours, {{100, 0}, {101, 100}}, {{99, 0}, {100, 100}}},
+        // Without a close between two days every kind waits: for the bar that reaches the end, as on the
+        // whole day, or for the first one behind it. Recorded for a bond.
+        {"no close between two days", no_close, "60", "240", of_24_hours,
+         {{16, 16}, {18, 16}, {19, 18}, {42, 42}, {62, 62}, {101, 98}, {102, 101}}},
+        {"no close between two days", no_close, "60", "D", of_24_hours,
+         {{18, 0}, {19, 18}, {41, 18}, {42, 42}, {62, 42}, {63, 62}, {101, 82}, {102, 101}}},
+        {"no close between two days", no_close, "60", "2D", of_24_hours,
+         {{19, 0}, {62, 0}, {63, 62}, {101, 62}, {102, 101}}},
+        {"no close between two days", no_close, "60", "W", of_24_hours, {{101, 0}, {102, 101}}}};
     for (const Row& row : rows)
         for (const Kind& kind : kinds)
             for (const bool alone : {true, false}) ok &= check(row, kind, alone);

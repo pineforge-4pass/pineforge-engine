@@ -685,10 +685,14 @@ def restart_ledger_work(f):
         if f.options.base_runner:
             assert status.read_bytes() == reference, "compare with the same clock and free space"
         questions, = (row for row in work if row["type"] == "questions")
-        measurements.append(questions)
+        measurements.append({**questions, "events": len(before["events"])})
     print("restart ledger work:", dict(zip(counts, measurements)), flush=True)
     short, long = measurements
     assert short["prepared"] > 0 and short["prepared"] == long["prepared"], measurements
+    # The batches that bring an older ledger up to date have nothing to do here,
+    # and they don't go through the orders to find that out.
+    assert short["events"] < long["events"], f"NOT COMPARED: as many orders in both: {measurements}"
+    assert short["batch_steps"] == long["batch_steps"] > 0, measurements
     # At most three input reads, two admission checks, two transaction commands,
     # two digests, the deployment and the ordered event witness per extra bar.
     assert 0 < long["asked"] - short["asked"] <= 11 * (counts[1] - counts[0]), measurements
@@ -770,7 +774,7 @@ def report_doubles(delta):
         yield point["open_profit"]
     for trade in delta["arrays"]["trades"]["items"]:
         for key in ("entry_price", "exit_price", "pnl", "pnl_pct", "max_runup",
-                    "max_drawdown", "qty", "commission"):
+                    "max_drawdown", "qty", "commission", "entry_commission"):
             yield trade[key]
 
 

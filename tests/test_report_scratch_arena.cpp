@@ -8,11 +8,6 @@
 #include <pineforge/native_host.hpp>
 #include <pineforge/report_sink.h>
 
-#ifdef PINEFORGE_L22P_SOURCE
-#include "../src/source/pine_position_tail.hpp"
-#include <pineforge/source/pine_adapter.hpp>
-#endif
-
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -350,101 +345,6 @@ Bytes curve_replay(const std::string& directory, int backing_fd) {
     return result;
 }
 
-#ifdef PINEFORGE_L22P_SOURCE
-using pineforge::execution::CloseCause;
-using pineforge::source::detail::PositionTailSpill;
-
-pineforge::Trade trade(std::size_t index, std::size_t id_size) {
-    pineforge::Trade row{};
-    row.entry_id.resize(id_size);
-    for (std::size_t i = 0; i < id_size; ++i)
-        row.entry_id[i] = static_cast<char>((i * 37 + index * 19) % 256);
-    row.exit_time = static_cast<std::int64_t>((index * 71) % 101) - 50;
-    row.qty = index % 3 == 0 ? -0.0 : index / 8.0 + 0.125;
-    row.entry_incarnation = index * 7919 + 1;
-    row.is_long = index % 3 != 0;
-    row.exit_id = index % 2 ? "Close position order" : "ordinary";
-    row.close_cause = index % 2 ? CloseCause::Liquidation : CloseCause::Unspecified;
-    return row;
-}
-
-void model_tail(Bytes& bytes, const pineforge::Trade& row) {
-    // Independent, explicitly field-by-field model of the frozen 30-byte footer.
-    append_bytes(bytes, row.entry_id.data(), row.entry_id.size());
-    append_bytes(bytes, &row.exit_time, 8);
-    append_bytes(bytes, &row.qty, 8);
-    append_bytes(bytes, &row.entry_incarnation, 8);
-    bytes.push_back(row.is_long ? 1 : 0);
-    bytes.push_back(row.close_cause == CloseCause::Liquidation ? 1 : 0);
-    const auto length = static_cast<std::uint32_t>(row.entry_id.size());
-    append_bytes(bytes, &length, 4);
-}
-
-void check_tail(const PositionTailSpill& spill, const std::vector<pineforge::Trade>& rows) {
-    require(spill.row_count() == rows.size(), "tail publishes exactly the accepted row count");
-    for (int pass = 0; pass < 2; ++pass) {
-        auto cursor = spill.size_bytes();
-        for (auto at = rows.rbegin(); at != rows.rend(); ++at) {
-            PositionTailSpill::Row row;
-            require(spill.previous(cursor, row), "backwards footer walk finds every row");
-            require(row.exit_time == at->exit_time && row.entry_incarnation == at->entry_incarnation
-                        && std::memcmp(&row.qty, &at->qty, sizeof(row.qty)) == 0
-                        && row.is_long == at->is_long
-                        && row.margin_call == (at->close_cause == CloseCause::Liquidation)
-                        && row.entry_id_size == at->entry_id.size()
-                        && spill.entry_id_equals(row, at->entry_id),
-                    "real tail reader matches original fields and arbitrary binary ids");
-        }
-        PositionTailSpill::Row extra;
-        require(cursor == 0 && !spill.previous(cursor, extra), "backwards walk ends at byte zero");
-    }
-    check_window();
-}
-
-Bytes tail_replay(const std::string& directory, int backing_fd) {
-    Observe observe;
-    Bytes result;
-    {
-        PositionTailSpill spill(directory);
-        const auto warmup = trade(0, 2 * PositionTailSpill::kWindowBytes + 17);
-        spill.append(warmup);
-        Bytes expected;
-        model_tail(expected, warmup);
-        auto stored = read_bytes(backing_fd, spill.size_bytes());
-        require(stored == expected, "warmup tail has exactly the independent footer bytes");
-        append_bytes(result, stored.data(), stored.size());
-        spill.clear();
-        require(spill.size_bytes() == 0 && spill.row_count() == 0, "tail clear resets logical end");
-        check_released();
-        expected.clear();
-        std::vector<pineforge::Trade> rows;
-        const std::size_t lengths[]{0, 1, 29, 65505, 65535, 65536, 65537, 196625, 524291};
-        for (std::size_t i = 0; i < 36; ++i) {
-            rows.push_back(trade(i + 1, lengths[i % std::size(lengths)]));
-            spill.append(rows.back());
-            model_tail(expected, rows.back());
-            require(spill.size_bytes() == expected.size(), "tail end is the same sum of ids and footers");
-            check_window();
-        }
-        check_tail(spill, rows);
-        stored = read_bytes(backing_fd, spill.size_bytes());
-        require(stored == expected, "complete actual tail bytes equal independent field encoding");
-        append_bytes(result, stored.data(), stored.size());
-    }
-    check_observation(backing_fd >= 0);
-    return result;
-}
-#endif
-
-Bytes replay(bool tail, const std::string& directory, int backing_fd = -1) {
-#ifdef PINEFORGE_L22P_SOURCE
-    if (tail) return tail_replay(directory, backing_fd);
-#else
-    require(!tail, "position-tail proof requires the source layer");
-#endif
-    return curve_replay(directory, backing_fd);
-}
-
 template<class Operation>
 void child(Operation operation) {
     const pid_t pid = ::fork();
@@ -490,9 +390,9 @@ void address_limit(std::uint64_t arena_bytes) {
     require(::setrlimit(RLIMIT_AS, &limit) == 0, "apply real bounded RLIMIT_AS");
 }
 
-void byte_identity(bool tail, const std::string& proof) {
+void byte_identity(const std::string& proof) {
     Directory directory;
-    const auto expected = replay(tail, directory.path);
+    const auto expected = curve_replay(directory.path, -1);
     directory.check_empty();
     const auto missing = directory.path + "/no-writable-scratch-directory";
     for (const auto backend : kBackends) {
@@ -519,7 +419,7 @@ void byte_identity(bool tail, const std::string& proof) {
             // The only region is allocated from the lowest free chunks, in
             // order, after each clear. Its physical prefix is therefore also
             // a direct, independent view of the complete logical scratch.
-            const auto actual = replay(tail, missing, backing.fd);
+            const auto actual = curve_replay(missing, backing.fd);
             require(actual == expected, "all scratch snapshots are byte-identical to file mode");
             directory.check_empty();
         });
@@ -567,30 +467,7 @@ void curve_exhaustion(const Backing& backing, const std::string& directory) {
     require(writer.region().point_count == 1, "cleared curve can reuse the same capped arena");
 }
 
-#ifdef PINEFORGE_L22P_SOURCE
-void tail_exhaustion(const Backing& backing, const std::string& directory) {
-    PositionTailSpill spill(directory);
-    std::vector<pineforge::Trade> rows;
-    rows.push_back(trade(1, static_cast<std::size_t>(2 * kChunk - 1 - PositionTailSpill::kFooterBytes)));
-    spill.append(rows.back());
-    const auto before = read_bytes(backing.fd, spill.size_bytes());
-    const auto refused = trade(2, 0); // Footer alone crosses the arena capacity.
-    for (int retry = 0; retry < 2; ++retry)
-        expect_exhaustion([&] { spill.append(refused); }, "position_tail", backing.bytes);
-    require(spill.size_bytes() == before.size() && spill.row_count() == 1,
-            "failed footer write publishes neither a row nor a new logical end");
-    require(read_bytes(backing.fd, spill.size_bytes()) == before,
-            "refused tail extension preserves every committed byte");
-    check_tail(spill, rows);
-    spill.clear();
-    check_released();
-    spill.append(trade(3, 17));
-    require(spill.row_count() == 1 && spill.size_bytes() == 47,
-            "cleared position tail reuses its chunks with the same record lengths");
-}
-#endif
-
-void capped(bool tail) {
+void capped() {
     Directory directory;
     const auto missing = directory.path + "/missing";
     for (const auto backend : kBackends) {
@@ -600,15 +477,7 @@ void capped(bool tail) {
             Environment temporary("TMPDIR", missing.c_str());
             Attachment attachment(backing);
             Observe observe;
-            if (tail) {
-#ifdef PINEFORGE_L22P_SOURCE
-                tail_exhaustion(backing, missing);
-#else
-                throw std::runtime_error("position-tail proof requires the source layer");
-#endif
-            } else {
-                curve_exhaustion(backing, missing);
-            }
+            curve_exhaustion(backing, missing);
             check_observation(true);
             directory.check_empty();
         });
@@ -719,15 +588,14 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::strcmp(argv[1], "startup") == 0) {
             startup();
         } else {
-            require(argc == 3, "expected curve|position_tail bytes|fsize|exhaustion|address_space");
-            const bool tail = std::strcmp(argv[1], "position_tail") == 0;
-            require(tail || std::strcmp(argv[1], "curve") == 0, "unknown scratch user");
+            require(argc == 3 && std::strcmp(argv[1], "curve") == 0,
+                    "expected curve bytes|fsize|exhaustion|address_space");
             const std::string proof = argv[2];
-            if (proof == "exhaustion") capped(tail);
+            if (proof == "exhaustion") capped();
             else {
                 require(proof == "bytes" || proof == "fsize" || proof == "address_space",
                         "unknown scratch proof");
-                byte_identity(tail, proof);
+                byte_identity(proof);
             }
         }
         std::puts("report scratch arena: requested proof passed on memfd and regular backing");

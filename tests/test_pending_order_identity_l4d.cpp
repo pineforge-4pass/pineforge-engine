@@ -70,9 +70,11 @@ int main() {
     REQUIRE(b->oca_type == 1 && std::strcmp(b->oca_name, "G") == 0);
     REQUIRE(c->oca_type == 0 && c->oca_name[0] == '\0');
     for (const auto& row : probe.after_placement) {
-        // Derived from the general path (no special case); no TradingView reading; probe P-LL-oca-identity filed
-        REQUIRE(row.incarnation == 0 && row.created_seq == 0);
+        // expectation corrected: 0 -> a ticket for each of the three accepted orders.
+        REQUIRE(row.incarnation != 0 && row.created_seq == 0);
     }
+    REQUIRE(a->incarnation == probe.a_incarnation && c->incarnation == probe.c_incarnation);
+    REQUIRE(b->incarnation != a->incarnation && b->incarnation != c->incarnation);
     REQUIRE(probe.a_incarnation != probe.c_incarnation);
     REQUIRE(probe.a_ordinal != 0 && probe.a_ordinal == probe.a_incarnation);
     REQUIRE(probe.c_ordinal != 0 && probe.c_ordinal == probe.c_incarnation);

@@ -14,13 +14,13 @@ The retired same-bar market transaction selector used this placement snapshot:
 | --- | --- | --- |
 | Ordinary | None | Ordinary sizing and execution state |
 | Transaction | Own units; frozen total transaction units | Requested side; immutable placement-cap snapshot |
-| TargetedClose | Explicit target entry ID | Original QuantityRequest Units; immutable created-position side |
+| TargetedClose | Explicit target entry ID | Units first asked for; immutable created-position side |
 
 Only complete role construction and whole-operation revocation are supported.
 Transaction and TargetedClose are mutually exclusive; there are no independent
 membership, cap-retention or close-side switches. Revocation destroys the active
 payload. A targeted close has no second quantity authority: later reservation
-changes leave QuantityRequest's original Units amount intact.
+changes leave the units first asked for intact.
 
 A source transaction captures the same expression as before:
 
@@ -69,18 +69,12 @@ default. A refused amendment leaves that size in place. When only the
 closing leg is affordable, `qty` preserves an explicit request. Read
 `pine_frozen_market_instruction_transaction_units` for the whole transaction,
 including any units that close the opposite position. The broker hash folds the kind and
-only its live payload; QuantityRequest and placement facts are already folded
+only its live payload; the request and the placement facts are already folded
 at their owning order. Metadata mutation checks refuse hidden nested fields,
 changed variant/enum alternatives, removed or conditional folds, and waivers.
 The representation is now adapter-owned over native requests. The frozen public
 mirror layout remains append-only and is projected from those facts.
-The public C layouts and stream API 1 are unchanged; `PF_ABI_VERSION` holds the C ABI version.
 
-`test_frozen_market_instruction` pinned role construction, amounts in both
-orientations, quantity ownership, whole-book revocation, replacement,
-cancellation, hash sensitivity, string truncation and the full public prefix
-with literal price-100 fixtures and direct native command transitions. It left
-the build with the legacy owner; the registered row is its native-route twin
-`test_frozen_market_instruction_l4d`, which takes the frozen transaction facts
-from real source commands. Neither uses external tapes, expected provider
-trades or a grader.
+`test_frozen_market_instruction_l4d` takes the frozen transaction facts from
+real source commands. It uses no external tapes, expected provider trades or
+grader.

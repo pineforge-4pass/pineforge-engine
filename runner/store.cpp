@@ -152,9 +152,15 @@ private:
 
 class Transaction {
 public:
+    // The way back is compiled before the way in. Once memory has run out it could not be any more:
+    // the transaction would stay open, and the connection's next writer would fail at BEGIN.
     explicit Transaction(Queries db, std::function<void()> admission = {})
-        : db_(db), admission_(std::move(admission)) { Statement(db_, "BEGIN IMMEDIATE").done(); }
-    ~Transaction() { if (!committed_) sqlite3_exec(db_.db, "ROLLBACK", nullptr, nullptr, nullptr); }
+        : db_(db), admission_(std::move(admission)), back_(db, "ROLLBACK") {
+        Statement(db_, "BEGIN IMMEDIATE").done();
+    }
+    ~Transaction() {
+        if (!committed_) try { back_.done(); } catch (...) {} // SQLite can have gone back by itself.
+    }
     void commit() {
         if (admission_) admission_();
         Statement(db_, "COMMIT").done();
@@ -163,6 +169,7 @@ public:
 private:
     Queries db_;
     std::function<void()> admission_;
+    Statement back_;
     bool committed_ = false;
 };
 
@@ -1399,9 +1406,12 @@ Ledger::Ledger(const std::string& path, const std::string& deployment_identity,
         "UNIQUE(event_id,attempt,phase));"
         "CREATE INDEX IF NOT EXISTS delivery_results ON delivery_log(event_id,phase,log_id);"
         "CREATE TRIGGER IF NOT EXISTS delivery_log_no_update BEFORE UPDATE ON delivery_log BEGIN SELECT RAISE(ABORT,'delivery log is append-only'); END;"
-        "CREATE TRIGGER IF NOT EXISTS delivery_log_no_delete BEFORE DELETE ON delivery_log BEGIN SELECT RAISE(ABORT,'delivery log is append-only'); END;"
-        "INSERT INTO event_routes(ordinal,target_id,delivery_id) SELECT ordinal,'default',event_id FROM events "
-        "WHERE ordinal NOT IN (SELECT ordinal FROM event_routes);");
+        "CREATE TRIGGER IF NOT EXISTS delivery_log_no_delete BEFORE DELETE ON delivery_log BEGIN SELECT RAISE(ABORT,'delivery log is append-only'); END;");
+    // Only orders that an older runner wrote have no route, and looking for them reads every order.
+    if (scalar(impl_->db, "SELECT COUNT(*) FROM events") != scalar(impl_->db, "SELECT COUNT(*) FROM event_routes"))
+        exec(impl_->db,
+            "INSERT INTO event_routes(ordinal,target_id,delivery_id) SELECT ordinal,'default',event_id FROM events "
+            "WHERE ordinal NOT IN (SELECT ordinal FROM event_routes);");
     if (!has_column(impl_->db, "events", "created_at_ms"))
         exec(impl_->db, "ALTER TABLE events ADD COLUMN created_at_ms INTEGER NOT NULL DEFAULT 0");
     if (!has_column(impl_->db, "delivery_log", "request_id"))
@@ -1624,13 +1634,14 @@ void Ledger::verify_report(std::uint64_t cursor, const std::string& report_json,
     transaction.commit();
 }
 
-std::optional<std::uint64_t> Ledger::verified_report_checkpoint(std::uint64_t target) const {
+std::optional<std::uint64_t> Ledger::verified_report_checkpoint(std::uint64_t target,
+                                                                std::uint64_t loaded) const {
     std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
     if (scalar(impl_->db,
                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='report_checkpoints'") != 1)
         return std::nullopt;
     const auto checkpoint = nearest_checkpoint(impl_->db, target, nullptr);
-    if (!checkpoint) return std::nullopt;
+    if (!checkpoint || checkpoint->cursor <= loaded) return std::nullopt;
     verify_checkpoint(impl_->db, *checkpoint, nullptr, false);
     return checkpoint->cursor;
 }

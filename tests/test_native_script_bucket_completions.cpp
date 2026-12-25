@@ -6,11 +6,10 @@
  * complete one: the Pine scheduler counts its expected source bars and keys
  * request.security's calling-bar completion on it (PineScheduler::run_begin).
  * It used to run a TimeframeAggregator of its own over the retained bars; the
- * kernel now answers the question for any host:
- * NativeExecutionConsumer::script_bucket_completions, the kernel's timeframe
- * aggregator (the completion rules ADR-0001 section B rules generic, and the
- * bucketing the kernel's own timeframe subscriptions run) under the running
- * spec's timeframes, zone and session.
+ * kernel now answers the question for any host: ScriptBucketCursor, the
+ * kernel's timeframe aggregator (the completion rules ADR-0001 section B rules
+ * generic, and the bucketing the kernel's own timeframe subscriptions run)
+ * under the spec's timeframes, zone and session.
  *
  * Section 1: the answer equals the preview the scheduler ran -- restated here
  * verbatim from src/source/pine_scheduler_native.cpp@db98990c:130-141 --
@@ -39,7 +38,6 @@
 
 #include <pineforge/bar.hpp>
 #include <pineforge/native_calendar.hpp>
-#include <pineforge/native_host.hpp>
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/timeframe.hpp>
 
@@ -61,11 +59,6 @@ int failures = 0;
             std::printf("  FAIL  %s:%d  %s\n", __FILE__, __LINE__, #expr);     \
         }                                                                      \
     } while (0)
-
-class Host : public NativeStrategyHost {
-public:
-    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
-};
 
 NativeRunSpec spec_for(const std::string& zone, const std::string& session,
                        const std::string& script_tf, const std::string& input_tf) {
@@ -94,7 +87,7 @@ void preview(const std::vector<Bar>& bars, const NativeRunSpec& spec,
              std::vector<unsigned char>& completes, std::vector<unsigned char>& boundary) {
     completes.assign(bars.size(), 1U);
     boundary.assign(bars.size(), 0U);
-    TimeframeAggregator preview(spec.script_tf, spec.input_tf, spec.timezone, spec.session);
+    TimeframeAggregator preview(spec.script_tf, spec.input_tf, spec.timezone, spec.session, nc::as_written);
     for (std::size_t i = 0; i < bars.size(); ++i) {
         const AggregatedBar aggregate = preview.feed(bars[i]);
         completes[i] = aggregate.is_complete ? 1U : 0U;
@@ -187,15 +180,6 @@ void the_kernel_answers_the_preview() {
                 if (calendar_target) spans.assign(std::begin(calendar_spans), std::end(calendar_spans));
                 else spans.assign(std::begin(intraday_spans), std::end(intraday_spans));
                 const NativeRunSpec spec = spec_for(zone, session, tf.first, tf.second);
-                Host host;
-                const auto setup = host.configure_native(spec);
-                CHECK(setup.status == NativeSetupStatus::Applied);
-                if (setup.status != NativeSetupStatus::Applied) {
-                    std::printf("  configure_native %s %s %s<-%s: %s\n", zone.c_str(),
-                                session.c_str(), tf.first.c_str(), tf.second.c_str(),
-                                host.last_error().c_str());
-                    continue;
-                }
                 for (const Span& span : spans) {
                     for (const bool gaps : {false, true}) {
                         auto bars = feed(*calendar, *input, span.start, span.end, rng, gaps);
@@ -205,10 +189,12 @@ void the_kernel_answers_the_preview() {
                         std::vector<unsigned char> want_complete, want_boundary;
                         preview(bars, spec, want_complete, want_boundary);
                         std::vector<unsigned char> got_complete, got_boundary;
-                        const bool answered = NativeExecutionConsumer::bound(host)
-                            .script_bucket_completions(bars.data(), bars.size(), got_complete,
-                                                       got_boundary);
-                        CHECK(answered);
+                        ScriptBucketCursor cursor(spec);
+                        for (const Bar& bar : bars) {
+                            const auto flags = cursor.next(bar);
+                            got_complete.push_back(flags.complete);
+                            got_boundary.push_back(flags.boundary);
+                        }
                         CHECK(got_complete == want_complete);
                         CHECK(got_boundary == want_boundary);
                         if (got_complete != want_complete || got_boundary != want_boundary) {
@@ -232,13 +218,6 @@ void the_kernel_answers_the_preview() {
                 configurations, inputs, completions, boundaries);
     CHECK(configurations >= 500);
     CHECK(boundaries > 0);
-    // A host with no spec gets no answer and keeps what it holds.
-    Host bare;
-    std::vector<unsigned char> untouched(3, 7U), also(3, 7U);
-    const Bar bar{};
-    CHECK(!NativeExecutionConsumer::bound(bare).script_bucket_completions(&bar, 1, untouched,
-                                                                           also));
-    CHECK(untouched == std::vector<unsigned char>(3, 7U));
 }
 
 // The calendar's sealing, as the consumer reports it per input during a run

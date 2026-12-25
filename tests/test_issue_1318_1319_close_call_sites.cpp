@@ -20,7 +20,7 @@ constexpr std::uint64_t kFunctionSite = (21ULL << 32) | 9ULL;
 constexpr std::uint64_t kDirectFirstSite = (31ULL << 32) | 5ULL;
 constexpr std::uint64_t kDirectSecondSite = (32ULL << 32) | 5ULL;
 
-enum class Calls { CloseThenEntry, EntryThenClose, SharedNoQty, SharedQty, DirectQty };
+enum class Calls { CloseThenEntry, EntryThenClose, SharedNoQty, SharedEmptyName, SharedQty, DirectQty };
 
 class Host final : public source::PineStrategyHost {
 public:
@@ -75,6 +75,10 @@ private:
             close_it("A", "u3kA1");
             close_it("A", "u3kA2");
             break;
+        case Calls::SharedEmptyName: // the short form is one written close too
+            strategy_close("A", "named", 1.0);
+            strategy_close("", "empty");
+            break;
         case Calls::SharedQty:
             close_it("A", "u4kA1", 1.0);
             close_it("A", "u4kA2", 1.0);
@@ -116,6 +120,13 @@ constexpr Expected kEntryThenClose = {
 // measured on TradingView with owned scripts (2026-12-05)
 constexpr Expected kSharedNoQty = {
     2.0, 3, {{"A", 1.0, 1, 3, "u3kA2"}, {"A", 1.0, 1, 5}, {"B", 1.0, 2, 5}},
+};
+
+// docs/order-machine.md, rules 5c and 7: the second call corrects the first. It gets
+// the least of its request, what its scope holds and what the position still shows:
+// 2 of 3 units behind a first call for 1. They come from the lots of the first call.
+constexpr Expected kSharedEmptyName = {
+    1.0, 2, {{"A", 2.0, 1, 3, "empty"}, {"B", 1.0, 2, 5}},
 };
 
 struct Row {
@@ -180,6 +191,7 @@ int main() {
         {"close_then_same_id_entry", Calls::CloseThenEntry, &kCloseThenEntry},
         {"same_id_entry_then_close", Calls::EntryThenClose, &kEntryThenClose},
         {"one_close_site_twice_no_qty", Calls::SharedNoQty, &kSharedNoQty},
+        {"one_close_site_named_then_empty", Calls::SharedEmptyName, &kSharedEmptyName},
         {"one_close_site_twice_qty_one", Calls::SharedQty, nullptr},
         {"two_close_sites_qty_one", Calls::DirectQty, nullptr},
     };

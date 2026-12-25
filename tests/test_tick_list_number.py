@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """The number before the run, for a run that calculates at every tick of history.
 
-The run's warnings hold a list with a row for each chart bar then. The case "limit" holds
-such a run to the least that its plan allows, and the case "closed" does so in the closed
+The run's warnings hold a list with a row for each chart bar then. The case "limit" holds such a
+run to the least that has room for all its plan counts, and the case "closed" does so in the closed
 profile, with an area of the size in its plan. The case "files" compares the files of the
 run with the room that the plan has for them. In the last two a trade closes on every bar,
 the most that the plan counts for one. The case "growth" gives a run in the closed profile
@@ -22,8 +22,8 @@ import tempfile
 from kept_pages import compares_memory
 from test_batch_memory_limit import FIXED_CLOCK, RUN_JSON
 from test_batch_process_memory import (BAR, CONTAINER, HIGH_WATER, JAILED, LIMIT, MIB, STARTER,
-                                       WORK_LIMIT, area, closed_trades, left_in_files, measured, plan,
-                                       without)
+                                       WORK_LIMIT, all_in_memory, area, closed_trades, left_in_files,
+                                       measured, plan, without)
 from test_tick_list_report import FEW, MANY, SMALL, chart, rows_of
 
 TRADES = {"TEST_TRADES": "1"}
@@ -34,9 +34,9 @@ DESCRIPTOR = ["--report-channel", "supervised/v1", "--terminal-status-fd=98", "-
 
 
 def within_minimum(command, work, settings=(), *fields):
-    """The least that the plan allows is enough, and it changes no more in the report than
-    these fields."""
-    limit = plan(command)["minimum_bytes"]
+    """The least that has room for all the plan counts is enough, and it changes no more in the
+    report than these fields."""
+    limit = all_in_memory(plan(command))
     usual, *_ = measured(command, work, settings)
     output, code, peak = measured([*command, LIMIT, str(limit)], work, settings)
     assert code == 0, output[:2000]
@@ -81,17 +81,17 @@ def grows_by_its_bars(script, work):
 def no_memory_for_the_list(command, program):
     """The list stays in the engine's file. So neither the closed profile nor a descriptor for
     the rows of the run adds its text to the memory of a bar."""
-    usual, closed, beside = (plan([*command, *options])["formula"]["chart_bar_bytes"]
-                             for options in ([], JAILED, DESCRIPTOR))
+    usual, closed, beside = (formula["chart_bar_bytes"] + formula["closed_trade_bytes"] for formula in (
+        plan([*command, *options])["formula"] for options in ([], JAILED, DESCRIPTOR)))
     # In the closed profile the order tables have two places of 16 bytes for each bar, and
     # pineforge-run keeps the text of the bar, 64 bytes, and of a trade, 640, until the end.
     more = {"runner": 2 * 16 + 64 + 640, "harness": 2 * 16}[program]
     assert (closed - usual, beside - usual) == (more, 0), (usual, closed, beside)
 
 
-def files_fit(command, work, settings, least):
+def files_fit(command, work, settings, least, names=0):
     """So does the program's own limit for its work files, which stops a run above it."""
-    _, trades, fits = left_in_files(command, work, MANY, settings)
+    _, trades, fits = left_in_files(command, work, MANY, settings, names=names)
     assert trades >= least, f"NOT COMPARED: {trades} closed trades"
     rows_of(json.loads((work / "report.json").read_bytes())["diagnostics"]["warnings"], MANY)
     assert fits, "more in files than the plan has room for"
@@ -141,7 +141,9 @@ if __name__ == "__main__":
         elif case == "report":
             counts_its_report(script, work)
         elif case == "files":
-            files_fit(command, work, TRADES, MANY - 1)
+            # The library doesn't say how long its names are, so each closed trade has room for new
+            # ones of 64 letters. This run closes all trades under one short name.
+            files_fit(command, work, TRADES, MANY - 1, names=1_132)
         else:
             assert case == "orders", case
             files_fit(command, work, {}, 0)

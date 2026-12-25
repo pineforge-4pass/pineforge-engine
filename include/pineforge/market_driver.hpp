@@ -3,7 +3,6 @@
 #include <pineforge/bar.hpp>
 #include <pineforge/native_calendar.hpp>
 
-#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -14,20 +13,8 @@ inline namespace native_driver_v5 {
 
 // Semantic versions hashed into native continuation identity.
 inline constexpr const char* kNativeDriverSemanticVersion = "native-driver/v5";
-inline constexpr const char* kNativeConsumerSemanticVersion = "native-consumer/v13";
+inline constexpr const char* kNativeConsumerSemanticVersion = "native-consumer/v14";
 inline constexpr const char* kNativeCalendarSemanticVersion = "native-calendar/v1";
-
-// Stable driver byte and whether the price belongs to a modeled bar path.
-#define PF_NATIVE_PRICE_ORIGINS(X) \
-    X(Confirmed,             0, true)  \
-    X(ObservedPrint,         1, false) \
-    X(ModeledOHLCOpen,       2, true)  \
-    X(ModeledOHLCClose,      3, true)  \
-    X(CarriedOpen,           4, true)  \
-    X(AfterCalculationClose, 5, true)  \
-    X(PartialFinalized,      6, false) \
-    X(Calculation,           7, false) \
-    X(CurrentExecution,      8, false)
 
 /// Where a driver point's price came from. Confirmed is a confirmed input bar's
 /// own label; ObservedPrint a realtime tick; the two ModeledOHLC values and
@@ -48,29 +35,6 @@ enum class NativePriceProvenance : std::uint8_t {
     CurrentExecution = 8,
 };
 
-#define PF_CHECK_PRICE_TAG(name, byte, modeled) \
-    static_assert(static_cast<std::uint8_t>(NativePriceProvenance::name) == byte);
-PF_NATIVE_PRICE_ORIGINS(PF_CHECK_PRICE_TAG)
-#undef PF_CHECK_PRICE_TAG
-
-struct NativePriceOrigin {
-    bool modeled;
-};
-
-// Metadata belongs to the origin, not to each stored coordinate.
-inline constexpr auto kNativePriceOrigins = [] {
-    std::array<NativePriceOrigin, UINT8_MAX + 1> origins{};
-#define PF_PRICE_ORIGIN(name, byte, modeled) origins[byte] = {modeled};
-    PF_NATIVE_PRICE_ORIGINS(PF_PRICE_ORIGIN)
-#undef PF_PRICE_ORIGIN
-    return origins;
-}();
-#undef PF_NATIVE_PRICE_ORIGINS
-
-constexpr NativePriceOrigin native_price_origin(NativePriceProvenance provenance) noexcept {
-    return kNativePriceOrigins[static_cast<std::uint8_t>(provenance)];
-}
-
 /// Which leg of a modeled OHLC walk a point sits on. None is a discrete point (a
 /// calculation, an observed print); Open, High, Low and Close are the waypoints,
 /// in the order NativeRunSpec::path_order resolves. A margin check point's
@@ -83,12 +47,12 @@ enum class NativePathPhase : std::uint8_t {
     Close = 4,
 };
 
-/// How a script interval or a higher-timeframe bucket was closed. Confirmed means
-/// its own last contributing bar closed it. LazyComplete seals the available
-/// aggregate when an input reveals a close without a closing feed bar, or at
-/// an opted-in batch horizon for a script interval. A session-clipped bucket
-/// is Confirmed when its own last feed bar reaches the close. PartialFinalized
-/// marks a forming observed slot finalized at stream end; no path produces SessionShortened.
+/// How a script interval or a higher-timeframe bucket was closed. Confirmed means its own last
+/// contributing bar closed it. LazyComplete seals the available aggregate when an input reveals a
+/// close without a closing feed bar, when a live run on bars is told that a script interval's
+/// trading is over, or at an opted-in batch horizon for one. A session-clipped bucket is Confirmed
+/// when its own last feed bar reaches the close. PartialFinalized marks a forming observed slot
+/// finalized at stream end; no path produces SessionShortened.
 /// Delivered on NativeTimeframeBarContext::completion or calculation coordinates.
 enum class NativeCompletionKind : std::uint8_t {
     Confirmed = 0,
@@ -169,11 +133,11 @@ struct NativeDecisionContext {
     bool is_terminal_sub_bar = true;
     // Session-day facts of the script bar under delivery, read off the run's
     // own calendar (NativeRunSpec::session / ::timezone) and session day
-    // (native_calendar::session_day_ordinal: the cycle that rolls at the first
-    // window's start, keyed to its trading date — an overnight session is one
-    // day across local midnight). Every callback of the bar carries the same
-    // four: its open, its sub-bars and ticks, its calculation, and every fill
-    // and recalculation on it.
+    // (native_calendar::session_day_at: the cycle that rolls at the first
+    // window's start — an overnight session is one day across local midnight,
+    // and the night before a weekend ends one). Every callback of the bar
+    // carries the same four: its open, its sub-bars and ticks, its
+    // calculation, and every fill and recalculation on it.
     //   in_session         in session at the bar's label, or at its interval's
     //                      first eligible instant when later (a break's reopen).
     //   opens_session_day  in session after a day boundary, also at the next
@@ -181,9 +145,9 @@ struct NativeDecisionContext {
     //   closes_session_day in session before a day boundary, also on that clipped
     //                      opening bar if the overlapping cell reaches the day's close.
     // "The bar before / after" is the one the run holds — the batch input or
-    // stream warmup being consumed — and otherwise the calendar's previous
-    // or next eligible input slot, across declared breaks. At the run's own
-    // edges nothing is held: its first bar opens its session day, and a
+    // stream warmup, live the last bar that came — and otherwise the calendar's
+    // previous or next eligible input slot, across declared breaks. At the run's
+    // own edges nothing is held: its first bar opens its session day, and a
     // batch's final bar closes it (complete input); a stream reads on.
     //   closes_session_day_open_ended
     //                      closes_session_day for a run whose input goes on
@@ -204,26 +168,6 @@ struct NativeDecisionContext {
     int64_t sub_bar_open_ms = 0;
     int64_t script_bar_open_ms = 0;
     NativeDriverStatistics driver_statistics{};
-};
-
-// Pump-produced events obtain ordinals from the consumer allocator.
-class INativeDriverSink {
-public:
-    virtual ~INativeDriverSink() = default;
-    /// The consumer's ordinal allocator, called by the pump for every event it
-    /// produces. Implemented by the kernel's own consumer; a host never implements
-    /// this interface.
-    virtual uint64_t allocate_native_ordinal() = 0;
-    /// A point at which live requests may match. The consumer runs the matching pass
-    /// here; excursion-only points do not reach it.
-    virtual void on_native_matching_point(const NativeDriverPoint& point) = 0;
-    /// A point that updates open lots' favorable and adverse excursions without
-    /// offering a match.
-    virtual void on_native_excursion(const NativeDriverPoint& point) = 0;
-    /// The script bar's calculation point, with the complete script bar and its
-    /// coordinate. The consumer turns it into the host's on_native_bar /
-    /// on_native_recalculate call.
-    virtual void on_native_calculation(const Bar& script_bar, const NativeCoordinate& coordinate) = 0;
 };
 
 /// Whether a bar can be admitted at all: finite positive OHLC with
@@ -328,10 +272,19 @@ NativeInputPreflightResult preflight_native_inputs(
         const Bar* bars,
         int n,
         NativeInputPolicy policy);
+/// The same with the spec's hours read as written: every comma starts a new grid
+/// (native_calendar::parse_session).
+NativeInputPreflightResult preflight_native_inputs(
+        const NativeRunSpec& spec,
+        const Bar* bars,
+        int n,
+        NativeInputPolicy policy,
+        native_calendar::AsWritten);
 
 /// The calendar of a run: the hours and the zone of its spec, and its count of
-/// several weeks or months. The run and the check in front of it both ask this one.
-/// Absent when the hours or the zone cannot be read.
+/// several weeks or months. The hours are read as written: when a program configures
+/// its run, the text says already where a comma joins two windows. Absent when the
+/// hours or the zone cannot be read.
 std::optional<native_calendar::SessionCalendar> run_calendar(const NativeRunSpec& spec);
 
 }  // inline namespace native_driver_v5

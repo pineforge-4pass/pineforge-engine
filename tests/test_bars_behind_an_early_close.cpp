@@ -95,6 +95,17 @@ Bar bar_at(Stamp time, std::size_t before) {
     return {price, price, price, price, 1, time};
 }
 
+// All bars at once, or live behind the first `known` ones.
+bool play(Reader& host, const std::vector<Bar>& bars, const char* timeframe, std::size_t known) {
+    if (!known) {
+        host.run(bars.data(), static_cast<int>(bars.size()), timeframe, timeframe);
+        return true;
+    }
+    bool taken = host.stream_begin(bars.data(), static_cast<int>(known), timeframe, timeframe);
+    for (auto i = known; taken && i < bars.size(); ++i) taken = host.stream_push_bar(bars[i]);
+    return taken && host.stream_end(false);
+}
+
 bool ran(const std::string& name, const Reader& host, bool ready, std::size_t bars) {
     if (ready && !host.last_run_status() && host.last_error().empty() && host.looks.size() == bars) return true;
     std::cerr << "NOT COMPARED " << name << ": expected " << bars << " bars without an error, got "
@@ -122,14 +133,8 @@ bool check(const Market& market, bool listed, bool live) {
     for (const auto& place : places) bars.push_back(bar_at(at(place.day, place.at), bars.size()));
 
     Reader host(market);
-    bool ready = !listed || host.add_session_correction(20310718, market.on_friday);
-    if (live) {
-        ready = ready && host.stream_begin(bars.data(), static_cast<int>(first_day), "15", "15");
-        for (auto i = first_day; ready && i < bars.size(); ++i) ready = host.stream_push_bar(bars[i]);
-        ready = ready && host.stream_end(false);
-    } else if (ready) {
-        host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-    }
+    const bool ready = (!listed || host.add_session_correction(20310718, market.on_friday))
+        && play(host, bars, "15", live ? first_day : 0);
     if (!ran(name, host, ready, bars.size())) return false;
 
     bool ok = true;
@@ -165,6 +170,33 @@ bool check(const Market& market, bool listed, bool live) {
     return ok;
 }
 
+// A bar of 60 minutes can open in a break of the hours, such as the one of 12:00, and trade behind it.
+// Recorded for a share whose hours have a break (tests/fixtures/session_windows of version 1.16.0): it is in
+// the market, too.
+// So all of these bars are, also on the Friday whose own hours end before the break.
+bool bars_from_a_break(bool live) {
+    constexpr Market split{"with a break", "0900-1130U1230-1500", "0900-1130", 540};
+    const auto name = std::string("60 minutes, ") + split.name + (live ? ", live" : "");
+    std::vector<Bar> bars;
+    std::size_t first_day = 0;
+    for (const int day : dates) {
+        for (int time = split.opens; time < 900; time += 60) bars.push_back(bar_at(at(day, time), bars.size()));
+        if (!first_day) first_day = bars.size();
+    }
+    Reader host(split);
+    const bool ready = host.add_session_correction(20310718, split.on_friday)
+        && play(host, bars, "60", live ? first_day : 0);
+    if (!ran(name, host, ready, bars.size())) return false;
+    bool ok = true;
+    for (std::size_t bar = 0; bar < bars.size(); ++bar) {
+        if (host.looks[bar].flags.back() == '1') continue;
+        std::cerr << "FAIL " << name << ": session.ismarket on the " << dates[bar / first_day] << ". at "
+                  << split.opens / 60 + bar % first_day << ":00: expected 1, got 0\n";
+        ok = false;
+    }
+    return ok;
+}
+
 // A daily bar can show the time of its close, on Friday 13:00. It has its day.
 bool daily_bars() {
     Reader host(by_day);
@@ -193,6 +225,7 @@ int main() {
         // Nothing says that Friday ended: every bar has that day, and Monday changes it.
         ok &= check(market, false, false);
     }
+    for (const bool live : {false, true}) ok &= bars_from_a_break(live);
     ok &= daily_bars();
     return ok ? 0 : 1;
 }

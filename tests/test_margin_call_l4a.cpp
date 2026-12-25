@@ -371,9 +371,11 @@ void test_margin_call_after_fill_calculation() {
             if (pine_bar_index() == 0 && position() == 0)
                 strategy_entry("L", true, kNaN, kNaN, 15);
         }
-        void on_margin_call(const native_order::MarginCallEvent& call) override {
+        void on_native_margin_call(const native_order::MarginCallEvent& call) override {
             ++calls;
-            CHECK(call.required == 450 && call.equity == 400);
+            // expectation corrected: required 450 -> 330, because the event tells what the sale
+            // leaves (native_order.hpp, MarginCallEvent): half of 11 * 60.
+            CHECK(call.required == 330 && call.equity == 400);
             CHECK(call.fill_price == 60 && call.units == 4);
         }
     };

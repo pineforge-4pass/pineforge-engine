@@ -7,9 +7,8 @@
 // run's configuration, and give back the replaced request's source-key node
 // only to allocate a new one for its successor. The row is now read in place
 // (its legs, the one field reset before the last read, move out at the
-// reset), the candidate list is built only when OrderPriority::select could
-// answer with it, and the key's node is carried over to the successor. The
-// witness is data:
+// reset), no candidate list is built, and the key's node is carried over to
+// the successor. The witness is data:
 //
 //   * three scripts that re-issue commands at every bar -- an exit bracket
 //     re-priced every bar (the runtime replay's script), a limit entry
@@ -390,23 +389,33 @@ constexpr Script kScripts[] = {Script::ExitReissue, Script::FarReissue, Script::
 // hashes, because 0ee64a896 changed the domain before the fixed execution
 // input (src/engine_state_hash.cpp:78, docs/pages/abi-stability.md:810-811).
 // Recorded by this test on train-1219-a, Release, 6c3d008a plus round 1.
+// expectation corrected (kPins, 32 of 32 values), because a script's settings, account, orders,
+// open lots and used bars are folded in another form (docs/pages/abi-stability.md, "Broker v22,
+// consumer v14"): a call's id, comment and text, for one, as words and no longer as the numbers
+// under which a run keeps them. Trades and both counts did not move.
+// expectation corrected (rows_digest of the four TrailReissue rows), because whether a start of a trail has had
+// its pause is part of the state's number. Trades, both counts and the final hashes did not move.
+//   false/false: 0x54c611188ecd366f -> 0x26383b231933b6a6
+//   false/true: 0x44282d73aef10f38 -> 0x17f38d304f6967b1
+//   true/false: 0x860e3ba26d4fc26d -> 0x5883832bdd0374e7
+//   true/true: 0xc6a84a19f95a64c2 -> 0x7aa7c2c673f238f0
 const Pin kPins[] = {
-    {Script::ExitReissue, false, false, 0xdf1d0e664a002432ull, 60ull, 6836457430338349706ull, 0x584fc4b9ebbba609ull, 4},
-    {Script::ExitReissue, false, true, 0x2e4f10eb21c40da7ull, 60ull, 17501635768771472932ull, 0x584fc4b9ebbba609ull, 4},
-    {Script::ExitReissue, true, false, 0xe0f6c8915e260a8cull, 60ull, 9456635208044906925ull, 0x41e6c3b1e0481c20ull, 4},
-    {Script::ExitReissue, true, true, 0x24ea2db21cf11bb5ull, 60ull, 11395863548083850899ull, 0x41e6c3b1e0481c20ull, 4},
-    {Script::FarReissue, false, false, 0xb0a2eb18e01bdb4dull, 60ull, 13846704097353230116ull, 0x7aac154ea6a8629aull, 4},
-    {Script::FarReissue, false, true, 0x05711b6554836aafull, 60ull, 7127778851412984078ull, 0x7aac154ea6a8629aull, 4},
-    {Script::FarReissue, true, false, 0xfac2915534232ccfull, 60ull, 12473895350005720365ull, 0xfdb435b76f2571b6ull, 4},
-    {Script::FarReissue, true, true, 0xf9a3286b3ea72615ull, 60ull, 3222051202544981423ull, 0xfdb435b76f2571b6ull, 4},
-    {Script::EntryReissue, false, false, 0x15b62acf871cc64full, 60ull, 14107790480264398168ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, false, true, 0x76f0cef48ee3ead5ull, 60ull, 14592260628192117654ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, true, false, 0x2cf94d803d3bf4f0ull, 60ull, 9405195305545276926ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::EntryReissue, true, true, 0x2125a9f36cded9a5ull, 60ull, 17032539299985914020ull, 0xfa79a63a9a8de06aull, 29},
-    {Script::TrailReissue, false, false, 0x10e6f3a8d4748fe9ull, 60ull, 3866281464549280199ull, 0x8eb5bdb429f6a089ull, 3},
-    {Script::TrailReissue, false, true, 0x2c36645acd176367ull, 60ull, 5638865401025636377ull, 0x8eb5bdb429f6a089ull, 3},
-    {Script::TrailReissue, true, false, 0x2ed1538c1dfebcebull, 60ull, 17042451969138051344ull, 0x8b0ddde366eb3a4cull, 3},
-    {Script::TrailReissue, true, true, 0xb9b023420ce81411ull, 60ull, 13113440376705520070ull, 0x8b0ddde366eb3a4cull, 3},
+    {Script::ExitReissue, false, false, 0x91be9492b5979dbbull, 60ull, 3867840961411814308ull, 0x584fc4b9ebbba609ull, 4},
+    {Script::ExitReissue, false, true, 0x91368978a3b639d5ull, 60ull, 10217935297160206572ull, 0x584fc4b9ebbba609ull, 4},
+    {Script::ExitReissue, true, false, 0x8c1536a39a958f30ull, 60ull, 5982851963523473241ull, 0x41e6c3b1e0481c20ull, 4},
+    {Script::ExitReissue, true, true, 0x35450c4e4a79e55full, 60ull, 1167461603535444209ull, 0x41e6c3b1e0481c20ull, 4},
+    {Script::FarReissue, false, false, 0x2181a79e06bc4480ull, 60ull, 18230767914944395412ull, 0x7aac154ea6a8629aull, 4},
+    {Script::FarReissue, false, true, 0x7a268411864d1a9aull, 60ull, 16552988125544727052ull, 0x7aac154ea6a8629aull, 4},
+    {Script::FarReissue, true, false, 0xfb41af06ddcd5da3ull, 60ull, 11332389122153354887ull, 0xfdb435b76f2571b6ull, 4},
+    {Script::FarReissue, true, true, 0x5f0b2c29183e7bbbull, 60ull, 9654156731306714703ull, 0xfdb435b76f2571b6ull, 4},
+    {Script::EntryReissue, false, false, 0x73dc6ee994103ad9ull, 60ull, 552525095232057559ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::EntryReissue, false, true, 0x338af163650250eaull, 60ull, 13399620555403297999ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::EntryReissue, true, false, 0x931f0fdb45fe7d34ull, 60ull, 4706762419933983225ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::EntryReissue, true, true, 0xf8011bf53c871d57ull, 60ull, 16680396071075556881ull, 0xfa79a63a9a8de06aull, 29},
+    {Script::TrailReissue, false, false, 0x26383b231933b6a6ull, 60ull, 13438988329603266119ull, 0x8eb5bdb429f6a089ull, 3},
+    {Script::TrailReissue, false, true, 0x17f38d304f6967b1ull, 60ull, 9163597686007403727ull, 0x8eb5bdb429f6a089ull, 3},
+    {Script::TrailReissue, true, false, 0x5883832bdd0374e7ull, 60ull, 5140949435927615017ull, 0x8b0ddde366eb3a4cull, 3},
+    {Script::TrailReissue, true, true, 0x7aa7c2c673f238f0ull, 60ull, 5423322853789658593ull, 0x8b0ddde366eb3a4cull, 3},
 };
 
 void the_scripts_produce_the_values_pinned_before_the_lane() {

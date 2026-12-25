@@ -300,7 +300,8 @@ public:
         const auto events = native_events(0).size();
         const PineStrategyHost& view = *this;
         answer = view.default_entry_qty(price_);
-        assert(view.default_entry_qty(price_) == answer);
+        const double again = view.default_entry_qty(price_);
+        assert(again == answer || (std::isnan(again) && std::isnan(answer)));
         assert(broker_state_hash() == hash);
         assert(native_decision_floor() == floor);
         assert(physical_position().signed_units == position.signed_units);
@@ -322,8 +323,8 @@ void check_percentage_budget_rounding() {
     const auto feed = bars();
     host.run(feed.data(), 1);
     assert(host.last_error().empty() && host.calculations == 1);
-    // expectation corrected: 500000001 -> 500000000, because an amount of cash counts as it
-    // is written, not rounded to ten digits (recorded on TradingView on 22 December 2026).
+    // expectation corrected: 500000001 -> 500000000, because cash counts as it is written
+    // (recorded on TradingView). 1000000001.625 / 2 is 500000000.8125, cut to whole units.
     assert(host.answer == 500000000.0);
     // Recorded there with this amount: at a price of 1 the quote is the amount itself.
     TickRoundingQueryHost written(QtyType::CASH, 100000000000.0, 12345678902.5, 1);
@@ -403,11 +404,11 @@ void check_chart_open_cost() {
 }
 
 void check_tick_rounding_queries() {
-    // derived from recorded rule 18 (machine play)
-    // The last digits of a share of the equity, 9999.9999996, round up to a budget of 10000
-    // before division. An amount of cash keeps them.
-    // expectation corrected: 100 and 100 -> 99.9999 and 99.75 for cash, because it counts as
-    // it is written (recorded on TradingView on 22 December 2026).
+    // Derived: the last digits of a share of the equity, 9999.9999996, round up to a budget
+    // of 10000 before division.
+    // Recorded on TradingView: cash counts as it is written and is not rounded.
+    // expectation corrected: 100 -> 99.9999 and 99.75 for cash, because the budget is not 10000.
+    // 9999.9999996 / 100 is cut to six digits without a step, and to steps of 0.25.
     const auto feed = bars();
     struct Tail {
         QtyType type;
@@ -418,7 +419,7 @@ void check_tick_rounding_queries() {
     const Tail tails[] = {
         {QtyType::PERCENT_OF_EQUITY, 24.999999999, 0.0, 100.0},
         {QtyType::PERCENT_OF_EQUITY, 24.999999999, 0.25, 100.0},
-        {QtyType::CASH, 9999.9999996, 0.0, 99.9999},
+        {QtyType::CASH, 9999.9999996, 0.0, 9'999'990'000 * 1e-8},
         {QtyType::CASH, 9999.9999996, 0.25, 99.75},
     };
     for (const auto& tail : tails) {
@@ -436,7 +437,10 @@ void check_tick_rounding_queries() {
     //   (rounding up to 1204.40 would give 8.3028).
     // - Off-tick 1204.396 rounds up to 1204.40 -> 8.3028 (unrounded, 10000 / 1204.396 = 8.302917... -> 8.3029).
     // - On-tick 1204.40 stays 1204.40 -> 8.3028.
-    // - Negative -1204.395 rounds its magnitude 1204.395 to 1204.40 -> -8.3028.
+    // - expectation corrected: -8.3028 -> -8.3029 at -1204.395, because the price keeps its sign
+    //   and a half tick goes up, to -1204.39 (docs/order-machine.md: "It puts the price on its
+    //   nearest tick, a half going up, and divides the money by what one unit costs there.").
+    //   These hosts give a tick alone. Below zero this is worked out, not read on TradingView.
     // - Fixed sizing ignores the price argument.
     struct Row {
         const char* name;
@@ -454,8 +458,8 @@ void check_tick_rounding_queries() {
         {"percent_half_tick_1204_395", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.395, 8.3028},
         {"percent_off_tick_not_half_1204_391", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.391, 8.3029},
         {"percent_on_tick_control_1204_40", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, 1204.40, 8.3028},
-        {"cash_negative_half_tick_neg_1204_395", QtyType::CASH, 100000.0, 10000.0, -1204.395, -8.3028},
-        {"percent_negative_half_tick_neg_1204_395", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, -1204.395, -8.3028},
+        {"cash_negative_half_tick_neg_1204_395", QtyType::CASH, 100000.0, 10000.0, -1204.395, -8.3029},
+        {"percent_negative_half_tick_neg_1204_395", QtyType::PERCENT_OF_EQUITY, 40000.0, 25.0, -1204.395, -8.3029},
         {"fixed_ignores_half_tick_1204_395", QtyType::FIXED, 100000.0, 7.0, 1204.395, 7.0},
         {"fixed_ignores_off_tick_1204_391", QtyType::FIXED, 100000.0, 7.0, 1204.391, 7.0},
         {"fixed_ignores_negative_neg_1204_395", QtyType::FIXED, 100000.0, 7.0, -1204.395, 7.0},
@@ -469,6 +473,46 @@ void check_tick_rounding_queries() {
         assert(host.physical_position().lot_count == 0);
         assert(row.name != nullptr && std::abs(host.answer - row.expected) < 1e-8
                && "tick-rounding default_entry_qty mismatch");
+    }
+}
+
+// The question ends no run. Recorded on TradingView with other amounts: a size past the range of a
+// double has no answer, and where the count of its steps comes back as 0 the answer is 0. The count
+// of a price stops at the end of its 64 bits, so with ticks of 0.01 a price past
+// 92233720368547758.07 counts as that one. The plain quotient would be 80 at 5e304.
+void check_sizes_past_the_range() {
+    struct Row {
+        QtyType type;
+        double capital;
+        double value;
+        double price;
+        double expected;
+    };
+    constexpr double none = std::numeric_limits<double>::quiet_NaN();
+    const Row rows[] = {
+        {QtyType::CASH, 100000.0, 4e306, 0.02, none},
+        {QtyType::CASH, 100000.0, 4e306, 25.0, 0.0},
+        {QtyType::CASH, 100000.0, 4e306, 5e304, 0.0},
+        {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 0.02, none},
+        {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 25.0, 0.0},
+        {QtyType::PERCENT_OF_EQUITY, 4e306, 100.0, 5e304, 0.0},
+        // 4e22 / 9.2e16, still below the end, and then 4e22 / 92233720368547758.07 each time. The
+        // plain quotients of the last two would be 430107.5268 and 0.
+        {QtyType::CASH, 100000.0, 4e22, 9.2e16, 434782.6086},
+        {QtyType::CASH, 100000.0, 4e22, 9.3e16, 433680.8689},
+        {QtyType::CASH, 100000.0, 4e22, 1e27, 433680.8689},
+    };
+    const auto feed = bars();
+    for (const auto& row : rows) {
+        for (const double price : {row.price, -row.price}) {
+            TickRoundingQueryHost host(row.type, row.capital, row.value, price);
+            host.run(feed.data(), static_cast<int>(feed.size()));
+            assert(host.last_error().empty());
+            assert(host.calculations == static_cast<int>(feed.size()));
+            assert(std::isnan(row.expected) ? std::isnan(host.answer)
+                                            : std::abs(host.answer - std::copysign(row.expected, price)) < 1e-6);
+            assert(host.trade_count() == 0);
+        }
     }
 }
 
@@ -577,6 +621,7 @@ void check_query(const Inputs& inputs) {
 int main() {
     check_negative_grid_queries();
     check_tick_rounding_queries();
+    check_sizes_past_the_range();
     check_percentage_budget_rounding();
     check_fee_inclusive_unit_cost();
     check_chart_open_cost();

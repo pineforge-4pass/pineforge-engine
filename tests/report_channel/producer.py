@@ -138,6 +138,11 @@ def main():
             document.pop("equity_curve")
         candidate = json.dumps(document, separators=(",", ":"), allow_nan=False,
                                ensure_ascii=False).encode() + b"\n"
+    if "share" in request and not reference:
+        # A run under one limit for its container names this before its first byte of K or C.
+        share_fd = int(os.environ["PINEFORGE_REPORT_SHARE_FD"])
+        os.write(share_fd, request["share"].encode("ascii"))
+        os.close(share_fd)
     sink_fd = None
     if request.get("inherited_sink"):
         if "native_release_path" in request:

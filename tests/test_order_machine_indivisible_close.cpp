@@ -6,7 +6,7 @@ int main() {
     using namespace pineforge::order_machine;
     const Market market{0.000000003, 1};
     Account account(market, {1, 1, 0, 0});
-    Machine book(market, [](const auto&, auto, auto) { return std::size_t{0}; }, &account);
+    Machine book(market, &account);
     book.jump(1);
     book.start();
     // Eighteen steps display as five units and three steps as one.

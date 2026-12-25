@@ -111,7 +111,9 @@ struct LossMeans final : source::PineStrategyHost {
         // Exclude the +50 win. ((100 - 90) + (200 - 170)) / 2 = 20.
         // ((-10 / 100) + (-30 / 200)) * 100 / 2 = (-10% - 15%) / 2 = -12.5%.
         check(amount == 20, "Pine mean loss amount is +20");
-        check(engine_amount == 20, "engine mean loss amount is +20");
+        // expectation corrected: +20 -> -20, because the engine's own losses are
+        // below zero. The script reads the amount.
+        check(engine_amount == -20, "engine mean loss amount is -20");
         check(percent == -12.5 && engine_percent == -12.5, "mean loss return is -12.5%");
     }
 };
@@ -187,7 +189,7 @@ struct Samples final : source::PineStrategyHost {
         check(is_na(avg_winning_trade()) && is_na(avg_winning_trade_percent()), "empty win means");
         check(is_na(avg_losing_trade()) && is_na(avg_losing_trade_percent()), "empty loss means");
         initial_capital_ = 0;
-        min_equity_ = max_equity_ = max_runup_ = 0;
+        keep_extremes({}, 0, 0);
         check(max_runup_percent() == 0, "no recovery at zero capital");
         // The first rise still gives 4/4 * 100 = 100%; there is no drop.
         observe_equity(0.0, 0.0, 4.0);
@@ -218,7 +220,8 @@ struct Samples final : source::PineStrategyHost {
     }
 
     void negative_capital() {
-        initial_capital_ = min_equity_ = max_equity_ = -3;
+        initial_capital_ = -3;
+        keep_extremes({}, -3, -3);
         observe_equity(-3, 0, 2);
         check(max_runup_percent() == 0, "nonpositive high contributes zero");
         // expectation corrected: 0 -> 250, because 5/2 beats the later 10/7.
@@ -240,12 +243,12 @@ struct Samples final : source::PineStrategyHost {
         lot.entry_commission_account = 0;
         lot.max_runup = 8;
         lot.max_drawdown = 6;
-        lot.sampled_max_runup = 4;
+        lot.sampled_max_runup_pct = 4;
         pyramid_entries_.push_back(lot);
         near(open_trade_max_runup_percent(0), 4, "sampled run-up");
         near(open_trade_max_drawdown_percent(0), 6, "carried drawdown");
-        pyramid_entries_.front().sampled_max_runup = na<double>();
-        pyramid_entries_.front().sampled_max_drawdown = 3;
+        pyramid_entries_.front().sampled_max_runup_pct = na<double>();
+        pyramid_entries_.front().sampled_max_drawdown_pct = 3;
         near(open_trade_max_runup_percent(0), 8, "carried run-up");
         near(open_trade_max_drawdown_percent(0), 3, "sampled drawdown");
     }
@@ -261,9 +264,9 @@ struct Samples final : source::PineStrategyHost {
                                                 true, 1, 3, context);
         trades_.push_back(row);
         // expectation corrected: 19 -> 12, because the lot's percentage is already measured.
-        near(trades_.read(0).sampled_max_runup, 12, "sampled trail run-up");
+        near(trades_.read(0).sampled_max_runup_pct, 12, "sampled trail run-up");
         // expectation corrected: 9 -> 8, because the slice takes the whole percentage.
-        near(trades_.numeric_at(0).sampled_max_drawdown, 8, "sampled slice drawdown");
+        near(trades_.numeric_at(0).sampled_max_drawdown_pct, 8, "sampled slice drawdown");
         near(closed_trade_max_runup(0), row.max_runup, "booked run-up");
         near(closed_trade_max_drawdown(0), row.max_drawdown, "booked drawdown");
     }
@@ -276,7 +279,7 @@ struct Samples final : source::PineStrategyHost {
         PyramidEntry lot{};
         lot.price = price;
         lot.qty = 4;
-        lot.entry_commission_account = fee / lot.qty;
+        lot.entry_commission_paid = fee / lot.qty;
         lot.max_drawdown = open_loss;
         pyramid_entries_.push_back(lot);
         current_bar_.close = mark;

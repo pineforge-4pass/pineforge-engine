@@ -26,13 +26,18 @@ struct Daily final : source::PineStrategyHost {
     std::vector<Bar> chart, hours;
     std::vector<Fill> fills;
 
-    explicit Daily(Orders place, bool on_close = false, double fee_percent = 0) : orders(place) {
+    explicit Daily(Orders place, bool on_close = false, double fee_percent = 0, bool every_tick = false)
+        : orders(place) {
         source::PineStrategyConfig config{};
         config.initial_capital = 1100;
         config.margin_long = config.margin_short = 50;
         config.commission_value = fee_percent;
         config.process_orders_on_close = on_close;
         config.src_series_active = true;
+        if (every_tick) {
+            config.calc_on_every_history_tick = true;
+            config.varip_storage = source::PineVaripStorage::OutsideStore;
+        }
         configure_pine_strategy(config);
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
@@ -69,6 +74,34 @@ struct Daily final : source::PineStrategyHost {
         }
     }
 };
+
+// docs/pages/magnifier.md: "The final execution reports the served chart bar's high and low,
+// even when that brings an extreme back inside its earlier range." A served chart bar gives its
+// open, close and volume too. The hours of the second day don't reach the day's own high and
+// low, and those of the third day pass them.
+void every_tick_ends_with_the_daily_bar() {
+    Daily host([](Daily&, int) {}, false, 0, true);
+    const std::vector<Bar> days{send, {101, 112, 90, 104, 50, 2 * day}, {104, 107, 100, 103, 60, 3 * day}};
+    const std::vector<Bar> minutes{send, {102, 106, 99, 105, 1, 2 * day + hour},
+                                   {104, 109, 98, 103, 2, 3 * day + hour}};
+    CHECK(host.set_chart_bars(days.data(), static_cast<int>(days.size())));
+    host.run(minutes.data(), static_cast<int>(minutes.size()), "1", "1D", true);
+    CHECK(host.last_run_status() == 0 && host.last_error().empty());
+    // Four prices a day. The second day also opens and closes at a price of its own.
+    CHECK(host.chart.size() == 4 + 6 + 4);
+    if (host.chart.size() != 4 + 6 + 4) return;
+    const std::size_t closing[]{3, 9, 13};
+    for (std::size_t i = 0; i < days.size(); ++i) {
+        const auto& got = host.chart[closing[i]];
+        const auto& want = days[i];
+        if (got.timestamp == want.timestamp && got.open == want.open && got.high == want.high
+            && got.low == want.low && got.close == want.close && got.volume == want.volume) continue;
+        ++failures;
+        std::cerr << __func__ << ": day " << i + 1 << " ends with " << got.open << ' ' << got.high << ' '
+                  << got.low << ' ' << got.close << " volume " << got.volume << ", expected " << want.open << ' '
+                  << want.high << ' ' << want.low << ' ' << want.close << " volume " << want.volume << '\n';
+    }
+}
 
 void order_at_daily_open() {
     // derived from the stated rule: 101 is a halt before the first hour opens at 105.
@@ -368,6 +401,7 @@ void rebuilt_days_match_minutes_alone() {
 } // namespace
 
 int main() {
+    every_tick_ends_with_the_daily_bar();
     order_at_daily_open();
     daily_low_is_not_a_halt();
     stop_and_limit_at_daily_close();

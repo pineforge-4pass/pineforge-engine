@@ -120,10 +120,10 @@ public:
 
     // Borrow the run's chart until clear_ranges() or the next preparation.
     // Its timestamps must stay valid and fixed. Each open starts a slice;
-    // a fixed period also bounds it. The last bar of a chart of days, weeks
-    // or months ends at `chart_end`; without it the bar's nominal period, if
-    // it has one, bounds it. Ignore wider coverage outside the chart.
-    // On a refusal no range is left.
+    // a fixed period also bounds it. The last bar ends at `chart_end`, and
+    // one of a fixed period at the end of that if it comes first; without
+    // it the bar's nominal period, if it has one, bounds it. Ignore wider
+    // coverage outside the chart. On a refusal no range is left.
     Refusal prepare_ranges(const Bar* chart_bars, int n_chart,
                            const std::string& chart_timeframe,
                            const std::string& coarser_timeframe,

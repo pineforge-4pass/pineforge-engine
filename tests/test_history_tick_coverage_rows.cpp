@@ -18,6 +18,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -43,6 +44,8 @@ struct EveryTick final : PineStrategyHost {
         set_syminfo_session("24x7");
         set_syminfo_timezone("UTC");
         set_syminfo_mintick(1);
+        set_syminfo_pointvalue(1);
+        set_syminfo_string("currency", "USD");
     }
     void snapshot_script_state() override {}
     void restore_script_state() override {}
@@ -268,21 +271,20 @@ bool text_in_pieces() {
 }
 
 // A run refused before its first calculation reports one row, the first that
-// failed, and how many rows there are. Minute 2 has no bar: the rows are the
-// two bars before the hole, the hole and the bar after it.
+// failed, and how many rows there are. The magnifier wants bars of 30 seconds
+// on a chart of five minutes, and bars of a minute are too long for it.
 bool refused_run() {
-    auto bars = minutes(4);
-    bars.erase(bars.begin() + 2);
+    const auto bars = minutes(15);
     EveryTick host;
-    host.walk(bars);
+    host.run(bars.data(), static_cast<int>(bars.size()), "1", "5", true);
     const std::string row =
-        R"([{"chart_open_ms":120000,"chart_end_ms":180000,"available_from_ms":null,)"
-        R"("available_to_ms":null,"missing_from_ms":120000,"missing_to_ms":180000,)"
-        R"("session":"24x7","timezone":"UTC","required_input_clock":"1m","actual_input_clock":"1m",)"
-        R"("lower_clock":"none","path_kind":"unavailable","phase":"unavailable",)"
-        R"("reason":"missing chart interval in history tick input","required_slots":null,)"
-        R"("actual_slots":null,"required_points":null,"actual_points":null,"bodies":null,)"
-        R"("observations":[],"coverage_rows":4}])";
+        R"([{"chart_open_ms":0,"chart_end_ms":300000,"available_from_ms":0,)"
+        R"("available_to_ms":300000,"missing_from_ms":0,"missing_to_ms":300000,)"
+        R"("session":"24x7","timezone":"UTC","required_input_clock":"30s","actual_input_clock":"1m",)"
+        R"("lower_clock":"30s","path_kind":"unavailable","phase":"aligned open",)"
+        R"("reason":"missing lower-timeframe feed","required_slots":10,)"
+        R"("actual_slots":0,"required_points":40,"actual_points":null,"bodies":null,)"
+        R"("observations":[],"coverage_rows":3}])";
     // The arguments of a failure carry the rows as a string.
     std::string expected = R"("history_tick_coverage":")";
     for (const char c : row) {
@@ -296,6 +298,106 @@ bool refused_run() {
     std::cerr << "FAIL refused run: code " << code << ", calculations " << host.calculations
               << "/0, arguments\n  " << facts << "\nexpected in them\n  " << expected << '\n';
     return false;
+}
+
+// A market that trades round the clock can be without a bar: behind the early end of a date with
+// hours of its own, on a day off, at a weekend that its hours leave out, and where one is missing.
+// The chart has the bars that are there, as in a run that calculates once a bar.
+bool closed_time() {
+    constexpr std::int64_t hour = 3'600'000;
+    // The bars are hours from Thursday, 1 January 1970, on. None opens from `from` until `until`.
+    struct Case { const char *name, *hours; bool lists; int from, until; };
+    const Case cases[]{
+        {"an early end and a day off", "24x7", true, 13, 48},
+        {"a weekend", "24x7:23456", false, 48, 96},
+    };
+    bool ok = true;
+    for (const auto& c : cases)
+        for (const int lost : {0, 1}) {
+            std::vector<Bar> bars;
+            for (int i = 0; i < c.until + 24; ++i)
+                if (i < c.from || i >= c.until + lost) bars.push_back({100, 102, 96, 99, 10, i * hour});
+            EveryTick host;
+            host.set_syminfo_session(c.hours);
+            const bool told = !c.lists || (host.add_session_correction(19700101, "0000-1300")
+                                           && host.add_session_holiday(19700102));
+            if (told) host.run(bars.data(), static_cast<int>(bars.size()), "60", "60", false);
+            if (told && host.last_error().empty()
+                && host.calculations == 4 * static_cast<int>(bars.size())) continue;
+            std::cerr << "FAIL " << c.name << (lost ? ", without the bar behind it" : "")
+                      << (told ? "" : ", but the lists were refused") << ": expected " << 4 * bars.size()
+                      << " calculations; got code " << run_failure_code_of(host) << ", error '"
+                      << host.last_error() << "', " << host.calculations << " calculations\n";
+            ok = false;
+        }
+    return ok;
+}
+
+// A chart that is joined from shorter inputs has the bars that it has in a run that calculates once
+// a bar: where the hours pause inside one, where their close counts for a moment longer than the
+// inputs go, where an input is missing, and beside early and late inputs.
+bool paused_hours() {
+    constexpr std::int64_t minute = 60'000;
+    struct Case {
+        const char *name, *hours;
+        int step;                                    // the minutes of an input
+        const char* chart;
+        std::vector<std::pair<int, int>> stretches;  // a day's inputs, from one time until before another
+        int bars;                                    // of the chart, on each day
+        int lost;                                    // an input that the second run is without
+        bool magnified = false;
+    };
+    constexpr char pause[] = "1000-1200U1245-1500", longer[] = "0845-1345E0845-1346";
+    const Case cases[]{
+        {"a pause inside a bar of the chart", "0930-1200U1300-1600", 15, "240",
+         {{930, 1200}, {1300, 1600}}, 2, 1300},
+        {"an input whose bar opens in the pause", pause, 30, "240",
+         {{1000, 1200}, {1230, 1500}}, 2, 1230},
+        {"the same input with the time of the first trade", pause, 30, "240",
+         {{1000, 1200}, {1245, 1246}, {1300, 1500}}, 2, 1245},
+        {"a bar of the chart that opens in the pause", pause, 30, "120",
+         {{1000, 1200}, {1230, 1500}}, 3, 1230},
+        {"a minute that belongs to the last input", longer, 1, "15", {{845, 1345}}, 20, 1344},
+        {"the same minute with an input of its own", longer, 1, "15", {{845, 1346}}, 20, 1343},
+        {"the first input of a bar round the clock", "24x7", 15, "60", {{0, 2400}}, 24, 1200},
+        {"early and late inputs beside the hours", "0930-1600", 30, "60", {{800, 1830}}, 11, 1630},
+        {"the same with the magnifier", "0930-1600", 5, "60", {{800, 1830}}, 11, 1630, true},
+    };
+    const auto minutes_of = [](int clock) { return clock / 100 * 60 + clock % 100; };
+    bool ok = true;
+    for (const auto& c : cases)
+        for (const bool lost : {false, true}) {
+            // Thursday, 1 January 1970, and the Friday behind it, which loses the input.
+            std::vector<Bar> bars;
+            for (const int day : {0, 1})
+                for (const auto& stretch : c.stretches)
+                    for (int at = minutes_of(stretch.first); at < minutes_of(stretch.second); at += c.step)
+                        if (!lost || day == 0 || at != minutes_of(c.lost))
+                            bars.push_back({100, 102, 96, 99, 10, (day * 1440 + at) * minute});
+            EveryTick every, once(false);
+            for (EveryTick* host : {&every, &once}) {
+                host->set_syminfo_session(c.hours);
+                host->run(bars.data(), static_cast<int>(bars.size()), std::to_string(c.step), c.chart, c.magnified);
+            }
+            // The report has a row for each bar of the chart, with the points at which it was calculated.
+            const auto& rows = every.history_tick_coverage();
+            bool walked = rows.size() == static_cast<std::size_t>(once.calculations);
+            int points = 0;
+            for (const auto& row : rows) {
+                walked = walked && row.reason.empty() && row.bodies == row.actual_points;
+                points += row.actual_points;
+            }
+            if (once.last_error().empty() && every.last_error().empty() && walked && points > 0
+                && every.calculations == points && (c.magnified || points == 4 * once.calculations)
+                && (lost || once.calculations == 2 * c.bars)) continue;
+            std::cerr << "FAIL " << c.name << (lost ? ", without an input" : "") << ": once a bar "
+                      << once.calculations << " calculations of " << 2 * c.bars << ", error '" << once.last_error()
+                      << "'; at every tick " << every.calculations << " at " << points << " points of "
+                      << rows.size() << " bars, code " << run_failure_code_of(every) << ", error '"
+                      << every.last_error() << "'\n";
+            ok = false;
+        }
+    return ok;
 }
 
 // Without a folder for scratch every script run is refused at its start. The
@@ -326,7 +428,11 @@ int main(int argc, char** argv) {
     if (row == "text") return whole_text() ? 0 : 1;
     if (row == "pieces") return text_in_pieces() ? 0 : 1;
     if (row == "refused") return refused_run() ? 0 : 1;
+    if (row == "closed") {
+        const bool days = closed_time(), pauses = paused_hours();
+        return days && pauses ? 0 : 1;
+    }
     if (row == "no_folder") return run_without_folder() ? 0 : 1;
-    std::cerr << "usage: test_history_tick_coverage_rows held|highest|text|pieces|refused|no_folder\n";
+    std::cerr << "usage: test_history_tick_coverage_rows held|highest|text|pieces|refused|closed|no_folder\n";
     return 1;
 }

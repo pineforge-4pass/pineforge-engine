@@ -418,7 +418,8 @@ double ref_nearest(const std::vector<double>* ranked, double percentage) {
 double ref_linear(const std::vector<double>* ranked, double percentage) {
     if (ranked == nullptr) return na<double>();
     const int n = static_cast<int>(ranked->size());
-    const double k = std::min(std::max(percentage / 100.0 * n - 0.5, 0.0),
+    // expectation corrected: percentage / 100 * n -> percentage * n / 100 (recorded on TradingView).
+    const double k = std::min(std::max(percentage * n / 100.0 - 0.5, 0.0),
                               n - 1.0);
     if (std::isnan(k)) return na<double>();
     const int lower = static_cast<int>(std::floor(k));

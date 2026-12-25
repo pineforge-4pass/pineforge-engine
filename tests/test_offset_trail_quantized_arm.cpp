@@ -19,7 +19,7 @@
  *                           27.05: exits @25.04 / 26.04 / 27.04
  *   6 of 6 exit on that bar, so the arm is tested on the QUANTIZED path, like
  *   the one-shot's (the controls, trail_offset 0: the same six bars, at
- *   the activation, the rule test_trail_activation_tick_bar pins). Every
+ *   the activation, the rule test_trail_activation_tick_bar_l4c pins). Every
  *   booked exit is activation -/+ one tick although the raw extreme sits
  *   inside the cell: the running best starts at the activation.
  *

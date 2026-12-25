@@ -11,9 +11,9 @@
 namespace pine::orders {
 
 inline SizedOrder entry_size(const Desk& machine, const Settings& settings, const Moment& moment,
-                             const OrderCall& call, double margin) {
+                             const OrderCall& call) {
     return order_size(settings, moment, call.side, terms(call.limit, call.stop), call.qty,
-                      "strategy.entry", &machine.price_steps(), margin);
+                      "strategy.entry", &machine.price_steps());
 }
 
 // A limit needs only a count. As for an order, a count that prints
@@ -28,10 +28,28 @@ inline std::optional<om::Steps> entry_room(
     return om::whole_step_size(limit, step).steps;
 }
 
-// The limit on the position, in units and, if the book can hold it, in steps.
+inline om::OrderSize count_limit(double most, const QuantityStep& step) {
+    // Declared steps are counted like those of a size in a call. Too many for 64 bits come
+    // back at the other end, also as 0 or below.
+    if (step.declared && most < infinity && !entry_room(most, step)) {
+        const auto size = cut_size(most, step);
+        if (bounded_units(size, step) <= maximum_units) return size;
+    }
+    const double units = std::min(maximum_units, most);
+    return {units, entry_room(units, step)};
+}
+
+namespace detail {
+inline thread_local pineforge::order_action::money_detail::Recent<om::OrderSize, 3, 2> limits;
+} // namespace detail
+
+// The limit on the position, in units and, if the book can hold it, in steps. Every entry of
+// a run asks for the same one, so it is counted once.
 inline om::OrderSize position_limit(const Settings& settings) {
-    const double units = std::min(maximum_units, std::abs(settings.most_units));
-    return {units, entry_room(units, settings.step)};
+    const auto& step = settings.step;
+    const double most = std::abs(settings.most_units);
+    return detail::limits.get({most, step.declared, static_cast<double>(step.declared.arithmetic())},
+                              [&] { return count_limit(most, step); });
 }
 
 template<class Label = KeepLabel>
@@ -48,8 +66,8 @@ inline om::Outcome::Why place_entry(Desk& machine, const Settings& settings,
 }
 
 inline om::Outcome::Why entry(Desk& machine, const Settings& settings, const Moment& moment,
-                              const OrderCall& call, double margin = 0) {
-    return place_entry(machine, settings, call, entry_size(machine, settings, moment, call, margin),
+                              const OrderCall& call) {
+    return place_entry(machine, settings, call, entry_size(machine, settings, moment, call),
                        position_limit(settings));
 }
 

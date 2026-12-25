@@ -7,7 +7,7 @@
 // explicit timeframe, no magnifier and no stream), computes its top-level chart
 // TA for the whole feed and reads that cache in the per-bar callback instead
 // of computing per bar. GeneratedStyleHost below is that shape written by hand.
-// The existing test_chart_ema_na_warmup covers the per-bar callback only.
+// The existing test_chart_ema_na_warmup_l4d covers the per-bar callback only.
 //
 // Public synthetic bars only: no TradingView measurement and no private data.
 // Every expectation comes from the definition (oracle_ema, oracle_run) and

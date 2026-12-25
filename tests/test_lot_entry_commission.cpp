@@ -71,7 +71,9 @@ struct CashNative final : NativeStrategyHost {
     }
 };
 
-bool check_cash(const char* label, BacktestEngine& book, const Readings& seen) {
+// `lost` is what the net profit and the report count, `drop` the drawdown at the last
+// look of the strategy itself.
+bool check_cash(const char* label, BacktestEngine& book, const Readings& seen, double lost, double drop) {
     if (book.last_run_status() || !book.last_error().empty() || book.closed_trade_count() != 2
         || book.live_position_size() != 0) {
         std::cerr << label << " NOT COMPARED: status " << book.last_run_status() << "/0 error '"
@@ -92,22 +94,22 @@ bool check_cash(const char* label, BacktestEngine& book, const Readings& seen) {
     book.fill_report(&report);
     const auto& all = report.metrics.all;
     const bool ok = seen.first == 5'999'999'998 && seen.second == 3'999'999'997
-        && seen.net == -6'000'000'003 && seen.drawdown == 6'000'000'003
-        && report.net_profit == seen.net && all.net_profit == -6'000'000'003
-        && all.commission_paid == 6'000'000'003
-        && all.gross_profit == 0 && all.gross_loss == 6'000'000'003
-        && report.metrics.equity.max_equity_drawdown == seen.drawdown
+        && seen.net == -lost && seen.drawdown == drop
+        && report.net_profit == seen.net && all.net_profit == -lost
+        && all.commission_paid == lost
+        && all.gross_profit == 0 && all.gross_loss == lost
+        && report.metrics.equity.max_equity_drawdown == lost
         && a.entry_commission == 1'000'000'001 && b.entry_commission == 1'000'000'001
         && a.exit_commission == ticket && b.exit_commission == ticket
         && a.commission + b.commission == 6'000'000'004
         && a.pnl == -3'000'000'002 && b.pnl == -3'000'000'002;
     if (!ok)
         std::cerr << label << " FAIL: equity " << seen.first << "/5999999998 "
-                  << seen.second << "/3999999997 net " << seen.net << "/-6000000003 drawdown "
-                  << seen.drawdown << "/6000000003 report " << report.net_profit << ' '
+                  << seen.second << "/3999999997 net " << seen.net << '/' << -lost << " drawdown "
+                  << seen.drawdown << '/' << drop << " report " << report.net_profit << ' '
                   << all.net_profit << ' ' << report.metrics.equity.max_equity_drawdown
-                  << " paid " << all.commission_paid << "/6000000003 gross "
-                  << all.gross_profit << "/0 loss " << all.gross_loss << "/6000000003"
+                  << '/' << lost << " paid " << all.commission_paid << '/' << lost << " gross "
+                  << all.gross_profit << "/0 loss " << all.gross_loss << '/' << lost
                   << " fees " << a.entry_commission << '+' << a.exit_commission << ' '
                   << b.entry_commission << '+' << b.exit_commission << '\n';
     BacktestEngine::free_report(&report);
@@ -120,7 +122,7 @@ bool cash_orders() {
         bars[i] = {100, 100, 100, 100, 1, 1704067200000LL + i * 60000};
     CashScript script;
     script.run(bars, 4, "1", "1");
-    const bool source_ok = check_cash("Pine", script, script.seen);
+    const bool source_ok = check_cash("Pine", script, script.seen, 6'000'000'003, 6'000'000'003);
     // The remaining half still carries 1000000001 after the first sale.
     // The mean loss measures the two rows, each rounded independently.
     // expectation corrected: negative -> positive, because a loss total is an amount, as in the report.
@@ -146,6 +148,7 @@ bool cash_orders() {
     spec.report_policy = NativeReportPolicy::KernelRecorded;
     spec.fee_kind = NativeFeeKind::CashPerExecution;
     spec.fee_value = ticket;
+    spec.ten_digit_money = true; // both books round money alike
     CashNative native;
     const auto setup = native.configure_native(spec);
     if (setup.status != NativeSetupStatus::Applied) {
@@ -154,7 +157,18 @@ bool cash_orders() {
         return false;
     }
     native.run(bars, 4);
-    return check_cash("native", native, native.seen) && source_ok && losses_ok;
+    // A program's extremes are measured at the closes. Its last look comes
+    // before the last close, so it has seen the first sale alone: 1000000001
+    // of the entry's ticket and one exit ticket.
+    // expectation corrected: 6000000003 -> 3000000001, because the second
+    // sale is measured at the close behind that look.
+    // This run counts a fee with its close, so it counts the two trades as they
+    // are listed. Its equity has paid the ticket once, as the script's.
+    // expectation corrected: 6000000003 -> 6000000004 and 3000000001 ->
+    // 3000000002, because the first sale no longer books what its lot bears less
+    // behind it (docs/pages/native-engine.md, "How the account reckons").
+    return check_cash("native", native, native.seen, 6'000'000'004, 3'000'000'002)
+        && source_ok && losses_ok;
 }
 
 class Lot final : public source::PineStrategyHost {
@@ -218,7 +232,10 @@ public:
             && live_position_size() == 30'000'000
             && a.entry_commission == 1'100'000'006 && b.entry_commission == a.entry_commission
             && a.pnl == -2'200'000'012 && b.pnl == a.pnl
-            && a.cumulative_pnl == -3'300'000'018 && b.cumulative_pnl == -4'400'000'024
+            // expectation corrected: -3300000018 -> -3300000017 and -4400000024 -> -4400000023,
+            // because the total behind each trade is the net profit there, and one ticket of
+            // 2200000011 is all that was paid at the entry (docs/order-machine.md, Equity).
+            && a.cumulative_pnl == -3'300'000'017 && b.cumulative_pnl == -4'400'000'023
             // expectation corrected: -4400000024 -> 7400000023, because a loss is an amount,
             // the account pays one entry ticket and the new order has paid 3000000000.
             && gross_loss() == 7'400'000'023) return true;
@@ -229,10 +246,63 @@ public:
         return false;
     }
 };
+
+// The equity is the capital plus one number: what was won, less what was lost together with what
+// the open lots have paid. That is recorded on TradingView, the numbers here are our own. One unit
+// loses its two fees, 0.2, and the two units still held have paid 0.2. Together that is 0.4, and
+// 1,000,000 - 0.4 is the double nearest to 999,999.6. Taken off one after the other, the two leave
+// the next double above it, which is less than 0.4 below the capital.
+class SmallFees final : public source::PineStrategyHost {
+    const bool limited_;
+    double equity_ = none;
+
+    void on_source_bar(const Bar& bar) override {
+        const auto i = pine_bar_index();
+        if (i == 0) {
+            strategy_order("lost", true, 1);
+            strategy_order("held", true, 2);
+        }
+        if (i == 1) strategy_close("lost");
+        if (i == 2) equity_ = current_equity() + open_profit(bar.close);
+    }
+
+public:
+    explicit SmallFees(bool limited) : limited_(limited) {
+        source::PineStrategyConfig config;
+        config.initial_capital = 1'000'000;
+        config.commission_type = static_cast<int>(CommissionType::CASH_PER_CONTRACT);
+        config.commission_value = 0.1;
+        configure_pine_strategy(config);
+        set_syminfo_mintick(1);
+        set_syminfo_metadata("qty_step", 1);
+        // Derived: the limit looks at the same equity when the close has booked its fee.
+        if (limited) set_pine_risk_max_drawdown(0.4, false);
+    }
+
+    bool check() {
+        Bar bars[4];
+        for (int i = 0; i < 4; ++i) bars[i] = {100, 100, 100, 100, 1, (i + 1) * 60000};
+        run(bars, 4, "1", "1");
+        const std::size_t closed = limited_ ? 2 : 1;
+        const double held = limited_ ? 0 : 2;
+        if (!last_run_status() && last_error().empty() && script_bars_processed() == 4
+            && closed_trade_count() == closed && live_position_size() == held
+            && (limited_ || equity_ == 999'999.6)) return true;
+        std::cerr << "FAIL small fees" << (limited_ ? " with a drawdown limit" : "") << ": status "
+                  << last_run_status() << "/0 error '" << last_error() << "'/'' bars "
+                  << script_bars_processed() << "/4 rows " << closed_trade_count() << '/' << closed
+                  << " held " << live_position_size() << '/' << held << " equity " << equity_;
+        if (!limited_) std::cerr << '/' << 999'999.6;
+        std::cerr << '\n';
+        return false;
+    }
+};
 } // namespace
 
 int main() {
     std::cerr << std::setprecision(17);
+    const bool read = SmallFees(false).check(), limited = SmallFees(true).check();
+    if (!read || !limited) return 1;
     if (!cash_orders()) return 1;
     if (!Lot(true, false, false).check()) return 1;
     for (bool any : {false, true})

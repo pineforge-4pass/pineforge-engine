@@ -345,7 +345,7 @@ def read_ledger(path):
     return {'identity': ident, 'inputs': inputs, 'events': events}
 
 
-def run_live(runner, strategy, warmup, feed, ledger, native_cfg=None, extra=None, expect_ok=True):
+def run_live(runner, strategy, warmup, feed, ledger, native_cfg=None, extra=None, expect_ok=True, env=None):
     cmd = [runner, 'run', '--strategy', str(strategy), '--warmup', str(warmup),
            '--mode', 'bars', '--ledger', str(ledger),
            '--webhook-url', 'http://127.0.0.1:1/unused', '--allow-insecure-http',
@@ -356,7 +356,7 @@ def run_live(runner, strategy, warmup, feed, ledger, native_cfg=None, extra=None
         cmd += ['--script-tf', '1', '--symbol', 'TEST:MOCK', '--syminfo', 'mintick=1']
     if extra:
         cmd += extra
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if expect_ok:
         assert proc.returncode == 0, (cmd, proc.returncode, proc.stdout, proc.stderr)
     else:
@@ -373,9 +373,9 @@ def action_fills(ledger_data):
 
 
 def main():
-    assert len(sys.argv) >= 2, 'usage: test_native_live_limit_fill_penetration.py <pineforge-live> [repo-root]'
-    runner = sys.argv[1]
-    repo_root = Path(sys.argv[2]).resolve() if len(sys.argv) >= 3 else Path(__file__).resolve().parent.parent
+    assert len(sys.argv) == 4, 'usage: test_native_live_limit_fill_penetration.py <pineforge-live> <repo-root> <module>'
+    runner, repo_root = sys.argv[1], Path(sys.argv[2]).resolve()
+    module = sys.argv[3]  # built with the engine, without a receipt
 
     # Buy limit rests at 100.0 with mintick=1.0:
     # Bar 0 (ts=60000):  low=100 (0-tick touch)
@@ -433,7 +433,7 @@ def main():
             assert 'backtest_fill_limits_assumption' in proc.stderr, (label, proc.stderr)
             assert not bad_ledger.exists()
 
-        # Row 2: Receipt-absent libraries without an engine that the runner knows:
+        # Row 2: Receipt-absent libraries. Without an engine that the runner knows:
         # (2a) cannot report -> refused, and the user's number settles it.
         # expectation corrected: runs with N taken as 0 -> refused, because a script that
         # declares another number would fill its limits too early without a word.
@@ -454,6 +454,13 @@ def main():
         ledger_r2b = root / 'row2b.sqlite3'
         run_live(runner, so_set1, warmup, feed_3, ledger_r2b)
         assert action_fills(read_ledger(ledger_r2b)) == [(1, 120000, 'buy', 100)]
+
+        # (2c) built with this engine and N=2 -> that N, as in a batch run: 100 - 2 = 98 trades first.
+        ledger_r2c = root / 'row2c.sqlite3'
+        run_live(runner, module, warmup, feed_3, ledger_r2c,
+                 env=dict(os.environ, PINEFORGE_TEST_LIMIT_TICKS='2'))
+        fills = [(index, side, price) for index, _, side, price in action_fills(read_ledger(ledger_r2c))]
+        assert fills == [(2, 'buy', 100)], fills
 
         # Row 3: --native-config execution.limit_fill_penetration_ticks accepted, defaulted, and applied.
         so_native = build_plugin(root, include_dirs, 'native_limit', {'PLUGIN_NATIVE': None})

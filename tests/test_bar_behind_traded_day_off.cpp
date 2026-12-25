@@ -9,9 +9,9 @@
 
 // A market has days of 24 hours and rests at weekends. The run lists a Friday as a day off, and
 // until noon it trades all the same. That trading counts for Monday, whose day has begun on
-// Thursday evening then. The bar of the next week still opens with the hours, on Sunday evening,
-// and so does Monday's own daily bar where the file has one for the day off. No session ends at
-// this stamp, since Sunday has none. So such a bar closes with its own period, not with the one
+// Thursday evening then, and so it opens the bar of the next week. Where the file has a daily bar
+// for the day off, Monday's own still opens with the hours, on Sunday evening. No session ends at
+// this stamp, since Sunday has none. So such a bar closes with its own day, not with the one
 // before the weekend, and the array of days on the weekly chart has every day of its week.
 // The dates and the prices are made up.
 
@@ -38,6 +38,12 @@ constexpr Stamp last_of_week(Stamp date) {
     const auto friday = date - weekday(date) + 4;
     return friday == day_off ? friday - 1 : friday;
 }
+
+// Where the bar of the week from `monday` on opens.
+// expectation corrected: behind the day off Sunday evening -> Thursday evening, because "Trading on
+// any other date that is off belongs to the next trading date" (docs/pages/timeframes.md), and "with
+// "1W" it opens the next week" (tests/test_request_day_of_two_bars.cpp, recorded on TradingView).
+constexpr Stamp week_open(Stamp monday) { return begin_of(monday == day_off + 3 ? day_off : monday); }
 
 constexpr double price_of(Stamp date) { return static_cast<double>(date - first_monday + 1); }
 
@@ -110,8 +116,8 @@ bool check(const Way& way) {
             add(stamp);
             if (!way.hourly) break;
         }
-        if (!way.weekly || weekday(date) == 0)
-            wanted.push_back({begin_of(date), way.weekly ? week_close : day_close, day_close, week_close, {}});
+        if (!way.weekly) wanted.push_back({begin_of(date), day_close, day_close, week_close, {}});
+        else if (weekday(date) == 0) wanted.push_back({week_open(date), week_close, day_close, week_close, {}});
         if (way.hourly && date != day_off) wanted.back().days.push_back(price);
         if (date == first_monday + 4) known = bars.size();
     }

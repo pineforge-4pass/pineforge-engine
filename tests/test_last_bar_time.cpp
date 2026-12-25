@@ -105,7 +105,8 @@ bool three_days() {
     return expect("a chart of three days", chart, 5 * day);
 }
 
-// The bar of 23:45 is cut by the start of the range and does not run.
+// The bar of 23:45 is cut by the start of the range, so it is the last one before it, and it runs
+// ("a bar that opens before T is a warm-up bar", docs/pages/public-contract.md).
 bool cut_by_a_range() {
     Chart chart;
     pf_selected_window_config_v1 range{};
@@ -115,7 +116,7 @@ bool cut_by_a_range() {
     range.end_ms = monday + 2 * day;
     if (strategy_set_selected_window_v1(static_cast<pf_strategy_t>(&chart), &range) == 0)
         chart.play(bars_of(eleven, eleven + 3 * quarter, quarter), "15", "15");
-    return expect("a last bar that a range cuts", chart, eleven + 2 * quarter);
+    return expect("a last bar that a range cuts", chart, eleven + 3 * quarter);
 }
 
 // The history ends inside the bar of 23:45, and the live bars complete it.

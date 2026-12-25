@@ -1,6 +1,7 @@
 // The N-day period that holds a bar takes N trading dates, counted from the first
 // one of the year: time() reads the opening of its first date, and an offset in
-// timeframe bars leads that many periods on. On a chart shorter than a day
+// timeframe bars goes N trading dates on for each of them, to the period that holds
+// the date it comes to. On a chart shorter than a day
 // time_close() is the opening of the next period, in a one-day request the end of
 // the last date's session. All prices, holidays and early closes are made up.
 #include <pineforge/native_calendar.hpp>
@@ -117,7 +118,12 @@ struct Reader final : source::PineStrategyHost {
 // Reports the first wrong bar of each question. The word "extended" keeps the dates
 // of a period, but on the chart both ends come `early`.
 bool compare(const std::string& name, const std::vector<Reader::Row>& rows, std::size_t questions,
-             const std::vector<Question>& asked, const std::vector<Period>& periods, Stamp early) {
+             const std::vector<Question>& asked, const std::vector<Period>& periods,
+             const std::vector<Period>& dates, int days, Stamp early) {
+    const auto holding = [](const std::vector<Period>& all, Stamp at) {
+        return std::upper_bound(all.begin(), all.end(), at,
+            [](Stamp ms, const Period& period) { return ms < period.open; }) - 1;
+    };
     bool ok = true;
     for (std::size_t q = 0; q < questions; ++q) {
         const auto bars_back = static_cast<std::size_t>(asked[q].bars_back);
@@ -126,9 +132,16 @@ bool compare(const std::string& name, const std::vector<Reader::Row>& rows, std:
             // No bar lies before the chart's first one.
             Period want{na<Stamp>(), na<Stamp>()};
             if (i >= bars_back) {
-                const auto next = std::upper_bound(periods.begin(), periods.end(), rows[i - bars_back].at,
-                    [](Stamp at, const Period& period) { return at < period.open; });
-                want = *(next - 1 - asked[q].periods_back);
+                // expectation corrected: so many periods from the bar's own -> the period N times so many trading dates
+                // from the bar's own date, because TradingView counts dates. The two part where a year ends with a
+                // shorter period: on 1 January, one step of "2D" back from it is recorded round the clock as 29
+                // December, not as the 31st, the one day of the last period. On a share's hours it is the same.
+                // With hours written in the call nothing is recorded, and a step goes from period to period there.
+                const Stamp at = rows[i - bars_back].at;
+                const int back = asked[q].periods_back;
+                const bool written = asked[q].session[0] >= '0' && asked[q].session[0] <= '9';
+                want = written ? *(holding(periods, at) - back)
+                               : *holding(periods, (holding(dates, at) - days * back)->open);
                 want.open -= shift;
                 want.close -= shift;
             }
@@ -214,10 +227,13 @@ bool check(const Market& market, int days, bool listed, const Market* other = nu
                   << reader.chart.size() << " and " << reader.requested.size() << '\n';
         return false;
     }
-    const auto periods = count_periods(market, days, listed, true);
-    const auto requested = count_periods(other ? *other : market, days, listed, false);
-    const bool chart = compare(name, reader.chart, reader.questions.size(), reader.questions, periods, market.early);
-    return compare(name + ", in a one-day request", reader.requested, 1, reader.questions, requested, 0) && chart;
+    const Market& asked = other ? *other : market;
+    const bool chart = compare(name, reader.chart, reader.questions.size(), reader.questions,
+                               count_periods(market, days, listed, true), count_periods(market, 1, listed, true),
+                               days, market.early);
+    return compare(name + ", in a one-day request", reader.requested, 1, reader.questions,
+                   count_periods(asked, days, listed, false), count_periods(asked, 1, listed, false), days, 0)
+        && chart;
 }
 }  // namespace
 

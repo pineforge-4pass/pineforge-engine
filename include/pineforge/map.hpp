@@ -255,8 +255,8 @@ struct MapReadCache {
     }
     const std::uint64_t references = 1;
     const o1::Id id = store.create(sizeof references + text.size(), 8);
-    if (store.write(id, 0, &references, sizeof references) != sizeof references ||
-        store.write(id, sizeof references, text.data(), text.size()) != text.size()) {
+    if (store.save(id, 0, &references, sizeof references) != sizeof references ||
+        store.save(id, sizeof references, text.data(), text.size()) != text.size()) {
         map_invariant_error<std::runtime_error>(kMapStoreTransferError);
     }
     rep.external = id;
@@ -270,7 +270,7 @@ struct MapReadCache {
         if (rep.length != 0) std::memcpy(&text[0], rep.inline_bytes, text.size());
         return text;
     }
-    if (store.read(rep.external, sizeof(std::uint64_t), &text[0], text.size()) != text.size()) {
+    if (store.load(rep.external, sizeof(std::uint64_t), &text[0], text.size()) != text.size()) {
         map_invariant_error<std::runtime_error>(kMapStoreTransferError);
     }
     return text;
@@ -287,7 +287,7 @@ struct MapReadCache {
     while (done < rep.length) {
         const std::size_t want =
             static_cast<std::size_t>(std::min<std::uint64_t>(sizeof chunk, rep.length - done));
-        if (store.read(rep.external, sizeof(std::uint64_t) + done, chunk, want) != want) {
+        if (store.load(rep.external, sizeof(std::uint64_t) + done, chunk, want) != want) {
             map_invariant_error<std::runtime_error>(kMapStoreTransferError);
         }
         if (std::memcmp(chunk, text.data() + done, want) != 0) return false;
@@ -338,7 +338,7 @@ struct MapVisitor {
             visit_script_bytes(rep.length, [&](std::uint64_t offset, char* dst, std::size_t n) {
                 if (rep.length <= kMapInlineBytes)
                     std::memcpy(dst, rep.inline_bytes + offset, n);
-                else if (store.read(rep.external, sizeof(std::uint64_t) + offset, dst, n) != n)
+                else if (store.load(rep.external, sizeof(std::uint64_t) + offset, dst, n) != n)
                     map_invariant_error<std::runtime_error>(kMapStoreTransferError);
             }, emit);
         } else {
@@ -353,11 +353,11 @@ void map_retain(o1::Store& store, const MapRepOf<T>& rep) {
     if constexpr (is_map_string_v<T>) {
         if (rep.length <= kMapInlineBytes) return;
         std::uint64_t references = 0;
-        if (store.read(rep.external, 0, &references, sizeof references) != sizeof references ||
+        if (store.load(rep.external, 0, &references, sizeof references) != sizeof references ||
             references == UINT64_MAX)
             map_invariant_error<std::runtime_error>(kMapStoreTransferError);
         ++references;
-        if (store.write(rep.external, 0, &references, sizeof references) != sizeof references)
+        if (store.save(rep.external, 0, &references, sizeof references) != sizeof references)
             map_invariant_error<std::runtime_error>(kMapStoreTransferError);
     } else if constexpr (MapExternalCodec<PineMapBare<T>>::enabled) {
         MapExternalCodec<PineMapBare<T>>::retain(store, rep);
@@ -369,11 +369,11 @@ void map_release(o1::Store& store, const MapRepOf<T>& rep) {
     if constexpr (is_map_string_v<T>) {
         if (rep.length <= kMapInlineBytes) return;
         std::uint64_t references = 0;
-        if (store.read(rep.external, 0, &references, sizeof references) != sizeof references ||
+        if (store.load(rep.external, 0, &references, sizeof references) != sizeof references ||
             references == 0)
             map_invariant_error<std::runtime_error>(kMapStoreTransferError);
         if (--references == 0) store.release(rep.external);
-        else if (store.write(rep.external, 0, &references, sizeof references) != sizeof references)
+        else if (store.save(rep.external, 0, &references, sizeof references) != sizeof references)
             map_invariant_error<std::runtime_error>(kMapStoreTransferError);
     } else if constexpr (MapExternalCodec<PineMapBare<T>>::enabled) {
         MapExternalCodec<PineMapBare<T>>::release(store, rep);
@@ -500,7 +500,7 @@ public:
 private:
     Rep read_rep(std::size_t index) const {
         Rep rep{};
-        if (image_->holder->store->read(image_->id, index * sizeof(Rep), &rep, sizeof(Rep)) !=
+        if (image_->holder->store->load(image_->id, index * sizeof(Rep), &rep, sizeof(Rep)) !=
             sizeof(Rep)) {
             map_invariant_error<std::runtime_error>(kMapStoreTransferError);
         }
@@ -812,6 +812,11 @@ public:
         Storage& storage = require_storage();
         std::lock_guard<std::recursive_mutex> lock(storage.holder->mutex);
         const std::uint64_t hash = hash_key(key);
+        if (Located seen; locate_near(storage, key, hash, seen)) {
+            if (seen.slot == 0) return pineforge::na<Value>();
+            if constexpr (kHeapValue) return storage.heap_values->get(seen.slot - 1);
+            else return detail::map_decode<Value>(storage.store(), seen.value, storage.holder);
+        }
         if (const auto* cached = find_cached(storage, key, hash))
             return read_cached_value(storage, *cached);
         const detail::MapHeader header = load_header(storage);
@@ -910,6 +915,7 @@ public:
         Storage& storage = require_storage();
         std::lock_guard<std::recursive_mutex> lock(storage.holder->mutex);
         const std::uint64_t hash = hash_key(key);
+        if (Located seen; locate_near(storage, key, hash, seen)) return seen.slot != 0;
         if (find_cached(storage, key, hash) != nullptr) return true;
         const detail::MapHeader header = load_header(storage);
         const Located found = locate<true>(storage, header, key, hash);
@@ -1231,14 +1237,14 @@ private:
 
     static void read_exact(const detail::o1::Store& store, StoreId id, std::uint64_t offset,
                            void* destination, std::size_t bytes) {
-        if (store.read(id, offset, destination, bytes) != bytes) {
+        if (store.load(id, offset, destination, bytes) != bytes) {
             detail::map_invariant_error<std::runtime_error>(detail::kMapStoreTransferError);
         }
     }
 
     static void write_exact(detail::o1::Store& store, StoreId id, std::uint64_t offset,
                             const void* source, std::size_t bytes) {
-        if (store.write(id, offset, source, bytes) != bytes) {
+        if (store.save(id, offset, source, bytes) != bytes) {
             detail::map_invariant_error<std::runtime_error>(detail::kMapStoreTransferError);
         }
     }
@@ -1455,6 +1461,37 @@ private:
         return found;
     }
 
+    // Finds a key with its value while all that it has to read lies near. This is
+    // no slower than a look into the read cache, so that one isn't used. False:
+    // something doesn't lie near, and nothing is known.
+    static bool locate_near(Storage& storage, const Key& key, std::uint64_t hash,
+                            Located& found) {
+        auto& store = storage.store();
+        detail::MapHeader header;
+        if (!store.read_near(storage.entries.id, 0, &header, sizeof header)) return false;
+        const std::uint64_t bucket = bucket_of(hash, header.bucket_bits);
+        std::uint64_t at = 0;
+        if (!store.read_near(storage.index.id, bucket * sizeof at, &at, sizeof at)) return false;
+        while (at != 0 && at <= header.high_water) {
+            unsigned char raw[kSlotBytes];
+            if (!store.read_near(storage.entries.id, slot_offset(at - 1), raw, sizeof raw))
+                return false;
+            detail::MapLinks links;
+            std::memcpy(&links, raw, sizeof links);
+            if (links.bucket != bucket) break;
+            if (links.hash == hash) {
+                std::memcpy(&found.key, raw + kKeyOffset, sizeof(KeyRep));
+                std::memcpy(&found.value, raw + kValueOffset, sizeof(ValueRep));
+                if (key_matches(store, found.key, key)) {
+                    found.slot = at;
+                    break;
+                }
+            }
+            at = links.chain;
+        }
+        return true;
+    }
+
     static Value put_locked(Storage& storage, const Key& key, Value value,
                             detail::ScriptCacheCharge* previous_pin,
                             bool* inserted = nullptr) {
@@ -1509,9 +1546,10 @@ private:
         if (before.tail == 0) after.head = slot + 1;
         save_slot(storage, slot, links, key_rep, value_rep);
         if (before.tail != 0) {
-            detail::MapLinks last = load_links(storage, before.tail - 1);
-            last.next = slot + 1;
-            save_links(storage, before.tail - 1, last);
+            const std::uint64_t next = slot + 1;
+            write_exact(storage.store(), storage.entries.id,
+                        slot_offset(before.tail - 1) + offsetof(detail::MapLinks, next), &next,
+                        sizeof next);
         }
         save_bucket(storage, found.bucket, slot + 1);
         save_header(storage, after);

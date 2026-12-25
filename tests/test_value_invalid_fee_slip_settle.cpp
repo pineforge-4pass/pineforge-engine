@@ -87,6 +87,7 @@ pf_native_run_spec_v1 spec() {
 struct Script {
     pf_strategy_t host = nullptr;
     bool current = false;
+    bool ten_digits = false; // the run counts its money in ten digits
     bool invalid_terms = false;
     bool invalid_excursion = false;
     bool preview = false;
@@ -178,7 +179,12 @@ Outcome run(Script& script, const pf_native_run_spec_v1& configuration,
     Outcome out;
     CHECK(script.host != nullptr);
     if (!script.host) { out.rc = PF_NATIVE_E_HANDLE; return out; }
-    CHECK(strategy_configure_native_v1(script.host, &configuration) == PF_NATIVE_OK);
+    pf_native_run_spec_ext_v1 ext{};
+    ext.struct_size = sizeof ext;
+    ext.version = PF_NATIVE_API_VERSION;
+    ext.present_mask = PF_NATIVE_SPEC_EXT_TEN_DIGIT_MONEY;
+    ext.ten_digit_money = script.ten_digits;
+    CHECK(strategy_configure_native_ext_v1(script.host, &configuration, &ext) == PF_NATIVE_OK);
     pf_report_t report{};
     out.rc = strategy_native_run_v1(script.host, tape.data(), static_cast<int>(tape.size()), &report);
     read_failure(out, script.host);
@@ -211,27 +217,26 @@ void expect_g(const Outcome& out, const char* field, const char* stage, const ch
 }
 
 void fee_abi_overflow() {
-    struct Case { const char* name; bool fused; bool pinned = false; };
+    // Ordinary next-bar fills, and orders executed at once behind a preview.
+    struct Case { const char* name; bool fused; bool current = false; };
     const Case cases[] = {
         {"d6_11_modeled_staged", false},
         {"d6_11_modeled_fused", true},
-        {"d6_11_pinned_ticket_staged", false, true},
-        {"d6_11_pinned_ticket_fused", true, true}
+        {"d6_11_current_ticket_staged", false, true},
+        {"d6_11_current_ticket_fused", true, true}
     };
     for (const auto& test : cases) {
         if (!row(test.name)) continue;
         FixtureScope scope(test.fused);
         Script script;
         script.quantity = 2.0;
-        // Current execution pins its inspected ticket before the machine
-        // hands the fill back. The other cases use ordinary next-bar fills.
-        script.current = script.preview = test.pinned;
+        script.current = script.preview = test.current;
         auto configuration = spec();
         configuration.fee_kind = PF_NATIVE_FEE_CASH_PER_UNIT;
         configuration.fee_value = std::numeric_limits<double>::max();
         // Two units times the largest finite charge overflow on both fills.
         const auto out = run(script, configuration, bars());
-        CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty());
+        CHECK(out.rc == PF_NATIVE_OK && out.status == 0 && out.code.empty() && out.args.empty());
         CHECK(script.commands == 2 && script.calculations == 40);
         CHECK(out.trades.size() == 1 && std::isnan(out.net_profit));
         if (out.trades.size() == 1) {
@@ -313,8 +318,10 @@ void current_and_candidate_prices() {
         CHECK(out.code.empty());
         CHECK(out.trades.size() == 1);
         if (out.trades.size() == 1) {
-            // expectation corrected: 100.1 -> 100.10000000000001, because rules 1 and 13 book (1000 + 1) * 0.1.
-            const double expected_double = 0x1.9066666666667p+6;
+            // expectation corrected: 100.10000000000001 -> 100.1, because without a price grid a fill
+            // is "the raw modeled one plus the slippage", 100 + 0.1, and not 1001 * 0.1
+            // (docs/pages/native-engine.md, "Price grid"), as in 1.16.0.
+            const double expected_double = 0x1.9066666666666p+6;
             const double price = out.trades.front().entry_price;
             CHECK(price == expected_double);
         }
@@ -332,16 +339,17 @@ void finite_fee_slippage_bits() {
             configuration.price_tick = 0.03;
             const double price = 97.13;
             const double quantity = 1.234567;
-            // Rules 1 and 13: 97.13 is nearest to tick 3238; the entry fills three ticks above it, at 3241 ticks.
-            const double entry = 3241 * 0.03;
-            // Rules 1 and 13: the exit fills three ticks below tick 3238, at 3235 ticks.
-            const double exit = 3235 * 0.03;
+            // expectation corrected: 97.23 and 97.05 -> 97.22 and 97.04, because `None` "rounds nothing"
+            // (docs/pages/native-engine.md, "Price grid"): 97.13 is not moved to a tick of 0.03 before
+            // the three ticks of slippage. Both sums are 1.16.0's.
+            const double entry = price + 3 * 0.03;
+            const double exit = price - 3 * 0.03;
             // Rule 6c cuts each double to ten significant digits, half up, first per unit and then for the fill.
-            // At entry, one unit pays 97.23 * 0.07 / 100 = 0.068061. Multiplying by 1.234567 gives 0.08402586459 after the cut.
-            // At exit, one unit pays 97.05 * 0.07 / 100 = 0.067935. Multiplying by 1.234567 would give 0.083870309145
-            // in decimal, but the double product lies just below halfway, so the cut gives 0.08387030914.
+            // At entry, one unit pays 97.22 * 0.07 / 100 = 0.068054. Times 1.234567 that is 0.084017222618,
+            // 0.08401722262 after the cut. At exit, one unit pays 97.04 * 0.07 / 100 = 0.067928. Times 1.234567
+            // that is 0.083861667176, 0.08386166718 after the cut.
             const auto fee = [&](double fill) {
-                if (fee_kind == 0) return fill == entry ? 0.08402586459 : 0.08387030914;
+                if (fee_kind == 0) return fill == entry ? 0.08401722262 : 0.08386166718;
                 if (fee_kind == PF_NATIVE_FEE_CASH_PER_EXECUTION) return configuration.fee_value;
                 return configuration.fee_value * quantity;
             };
@@ -351,6 +359,7 @@ void finite_fee_slippage_bits() {
                 FixtureScope scope(use_fused);
                 Script script;
                 script.current = current;
+                script.ten_digits = true;
                 script.quantity = quantity;
                 auto out = run(script, configuration, bars(price));
                 CHECK(out.rc == PF_NATIVE_OK);
@@ -386,6 +395,7 @@ void fee_evaluation_order_bits() {
     for (const bool fused : {false, true}) {
         FixtureScope scope(fused);
         Script script;
+        script.ten_digits = true;
         script.quantity = 0.2;
         auto configuration = spec();
         configuration.fee_value = 30.0;
@@ -405,14 +415,14 @@ void fee_evaluation_order_bits() {
 
 class SourceScript final : public pineforge::source::PineStrategyHost {
 public:
-    enum class Mode { Default, RecalcClose, GrossFee };
+    enum class Mode { Default, RecalcClose, GrossFee, EndlessSlippage };
     explicit SourceScript(Mode selected_mode) : mode(selected_mode) {
         pineforge::source::PineStrategyConfig configuration;
         configuration.initial_capital = 100000.0;
         configuration.default_qty_type = static_cast<int>(pineforge::QtyType::PERCENT_OF_EQUITY);
         configuration.default_qty_value = 10.0;
         configuration.margin_long = configuration.margin_short = 0.0;
-        configuration.slippage = 1;
+        configuration.slippage = mode == Mode::EndlessSlippage ? 2 : 1;
         configuration.calc_on_order_fills = mode == Mode::RecalcClose;
         if (mode == Mode::GrossFee) {
             configuration.process_orders_on_close = true;
@@ -424,8 +434,12 @@ public:
     Mode mode;
     int calls = 0;
     // Without the fee, the price is the last tick below 2^1024: one more is infinite.
-    double tick() const { return mode == Mode::GrossFee ? 0.01 : 0x1p1000; }
-    double price() const { return mode == Mode::GrossFee ? 100.0 : 16777215 * tick(); }
+    double tick() const {
+        return mode == Mode::GrossFee ? 0.01 : mode == Mode::EndlessSlippage ? 0x1p1023 : 0x1p1000;
+    }
+    double price() const {
+        return mode == Mode::GrossFee ? 100.0 : mode == Mode::EndlessSlippage ? tick() : 16777215 * tick();
+    }
     void on_source_bar(const pineforge::Bar& bar) override {
         ++calls;
         if (calls == 1) {
@@ -481,6 +495,8 @@ void adapter_rows() {
     const Case cases[] = {
         // 10000 over an infinite price is no unit, so there is no order.
         {"d6_14_default_snapshot", SourceScript::Mode::Default, 0},
+        // Two ticks of 2^1023 are already infinite, and so is every price with them.
+        {"d6_14_endless_slippage", SourceScript::Mode::EndlessSlippage, 0},
         // The close buys one tick up. The trade stays in the list without an exit price.
         {"d6_14_recalc_close", SourceScript::Mode::RecalcClose, 1},
         // One unit costs 100.01 * (1 + fee / 100), again no unit for 10000.

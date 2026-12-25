@@ -99,14 +99,14 @@ bool two_windows(const char* session, int night_minute, bool sunday_evening) {
     // starts on a listed day and stays open past midnight until 05:00.
     tape.span(fri - day + evening, fri + 5 * 60 * minute, true, true, false);
     tape.span(fri + morning, fri + afternoon, true, false, true);
-    // Derived, not measured: a session day is keyed to its trading date (native_c_api.h).
-    // Friday's night and Monday's daytime are both Monday's: the night opens that day and the
-    // daytime closes it.
-    tape.span(fri + evening, fri + day + 5 * 60 * minute, true, true, false);
-    tape.span(fri + 3 * day + morning, fri + 3 * day + afternoon, true, false, true);
-    // No window opens on a Saturday. Derived: the evening before a trading date is in the
-    // session where the hours name no days (native_calendar.hpp), so a lone bar on Sunday
-    // evening is Monday's. It is the first one, and the last one because the data end there.
+    // With or without a mask, the next held bar after that night is Monday's
+    // day open: the last night bar closes its cycle and Monday opens another.
+    tape.span(fri + evening, fri + day + 5 * 60 * minute, true, true, true);
+    tape.span(fri + 3 * day + morning, fri + 3 * day + afternoon, true, true, true);
+    // On the following weekend, sample Saturday's day open and Sunday's night
+    // open. The mask excludes both. Hours that name no days leave out Saturday
+    // alone: Sunday's evening opens Monday, and its only held bar here is both
+    // first and last.
     const auto sat_open = fri + 8 * day + morning;
     const auto sun_open = fri + 9 * day + evening;
     tape.span(sat_open, sat_open + step, false, false, false);
@@ -484,6 +484,10 @@ bool unmasked_nominal_equals_trading() {
 int main() {
     bool ok = two_windows("1500-0500,0845-1345:23456", 15 * 60, false);
     ok &= two_windows("1725-0500,0845-1345:23456", 17 * 60 + 25, false);
+    // expectation corrected: false -> true for Sunday's evening, because "An evening
+    // in front of a day part opens on Friday and on Sunday alike, and both belong to
+    // Monday". Saturday stays closed: "Hours that name no days mean Monday to Friday"
+    // (both docs/pages/native-engine.md).
     ok &= two_windows("1500-0500,0845-1345", 15 * 60, true);
     ok &= single_overnight();
     ok &= trading_periods("1500-0500,0845-1345:23456", 15 * 60, 4 * 60 + 45, true);

@@ -14,8 +14,8 @@
 //      The complete fold, including continuation, is compared between two
 //      runs in the same semantic domain. Where a projected-field write is
 //      caught is pinned hook by hook by tests/test_native_projection_witness.
-//   3. A callback's current execution frame is constructed in place from its
-//      parts. Each parts constructor must build exactly the aggregate the
+//   3. A callback takes up its current execution frame at the context that
+//      stands in it already. The frame must be exactly the aggregate the
 //      callbacks built before, field for field, over random contexts.
 //
 // Fail-before: at the lane's base the frame has no parts constructor, so this
@@ -47,10 +47,14 @@ struct NativeExecutionConsumerProbe {
     using Frame = NativeExecutionConsumer::CurrentExecutionFrame;
     static Frame parts(const NativeDecisionContext& decision, double price,
                        NativeCurrentQuoteKind kind, uint64_t origin, uint64_t cutoff) {
-        return Frame(decision, price, kind, origin, cutoff);
+        NativeExecutionConsumer::FrameSlot slot;
+        slot.context() = decision;
+        slot.emplace(price, kind, origin, cutoff);
+        return slot.value();
     }
     static Frame from_point(const NativeCurrentPointView& point, uint64_t cutoff) {
-        return Frame(point, cutoff);
+        return parts(point.decision, point.price, point.quote_kind, point.quote_origin_ordinal,
+                     cutoff);
     }
 #endif
 };
@@ -156,11 +160,6 @@ struct AbortHost final : NativeStrategyHost {
         poke(Tick);
         if (calls[Tick] % 3 == 1) (void)submit({no::Transact{1.0}, "t", ""});
         boundary(ctx.decision.coordinate.ordinal);
-    }
-    void use_prepared_orders() {
-        // The prepare/install pairs and direct commits must publish the
-        // same state (native_execution_consumer.hpp:791-798).
-        as_native_consumer(execution_consumer()).set_direct_mutation(false);
     }
 };
 
@@ -305,9 +304,10 @@ bool matches_boundary(const AbortHost& host, const AbortHost& control,
 }
 
 void aborts_are_caught_where_they_were() {
-    // market_driver.hpp:17 and CHANGELOG.md:45: revisit these abort boundaries
-    // when the continuation identity advances beyond native-consumer/v13.
-    CHECK(std::strcmp(kNativeConsumerSemanticVersion, "native-consumer/v13") == 0);
+    // Revisit these abort boundaries when the continuation identity advances
+    // beyond native-consumer/v14. That step moved none of them: it changed what
+    // the fold takes in, not when a native host is called.
+    CHECK(std::strcmp(kNativeConsumerSemanticVersion, "native-consumer/v14") == 0);
     const bool dump = std::getenv("PF_POINT_CHECKS_DUMP") != nullptr;
     static_assert(sizeof(kAbortPins) / sizeof(kAbortPins[0]) == static_cast<int>(Run::Count));
     int compared = 0;
@@ -340,7 +340,6 @@ void aborts_are_caught_where_they_were() {
                         continue;
                     }
                     AbortHost replay;
-                    replay.use_prepared_orders();
                     replay.target = host.target;
                     replay.trigger = trigger;
                     const bool replay_accepted = drive(replay, mode, silent);
@@ -350,7 +349,7 @@ void aborts_are_caught_where_they_were() {
                     const auto expected = abort_outcome(replay, replay_accepted);
                     const bool ok = outcome == expected;
                     if (!ok) std::fprintf(stderr,
-                        "  abort outcome moved: %s (%s) direct=%llu prepared=%llu\n",
+                        "  abort outcome moved: %s (%s) first=%llu second=%llu\n",
                         name.c_str(), kNativeConsumerSemanticVersion,
                         static_cast<unsigned long long>(outcome),
                         static_cast<unsigned long long>(expected));

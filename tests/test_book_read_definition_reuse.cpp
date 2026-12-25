@@ -237,7 +237,10 @@ int main() {
         // expectation corrected: 504 -> 496, because removing the per-point
         // budget leaves only ImmediateRemaining (CHANGELOG.md:132-133).
         // Capacity now occupies one aligned word before Owner instead of two.
-        CHECK(definition_allocation_bytes == 496);
+        // expectation corrected: 496 -> 504, because Request::batch
+        // adds eight bytes to the request stored in RequestDefinition.
+        // expectation corrected: 504 -> 480, because a request has no destination any more.
+        CHECK(definition_allocation_bytes == 480);
 #endif
         exercise(false, live_allocation_bytes);
         exercise(true, live_allocation_bytes);

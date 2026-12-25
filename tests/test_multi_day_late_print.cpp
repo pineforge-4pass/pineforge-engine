@@ -149,7 +149,7 @@ bool weekend(const char* name, Week week, const std::vector<int>& starts,
         const auto& bar = bars[i];
         const auto& clock = chart.clocks[i];
         const int d = static_cast<int>(bar.open);
-        if ((week == Week::weekdays || week == Week::late) && d == 6) {
+        if (week == Week::late && d == 6) {
             // An omitted Saturday contributes neither prices nor a change.
             if (!expect(name, bar.timestamp, chart.readings[i], wanted)) return false;
             if (is_na(clock.open) && !clock.changed) continue;
@@ -164,10 +164,12 @@ bool weekend(const char* name, Week week, const std::vector<int>& starts,
         // Monday with Wednesday off). Those earlier readings stay as given.
         const Stamp next = live && (d == 5 || (holiday && d == 4))
             ? open(holiday ? 8 : 9) : open(starts[group + 1]);
-        if (clocks_ok && (clock.date != midnight(d) || clock.open != stamp
+        // time_tradingday goes on to the next day that the hours name.
+        const Stamp date = midnight(week == Week::weekdays && d == 6 ? 8 : d);
+        if (clocks_ok && (clock.date != date || clock.open != stamp
                           || clock.next != next || clock.changed != changed)) {
             std::cerr << name << " FAIL at " << bar.timestamp << ": expected date/time/next/change "
-                      << midnight(d) << '/' << stamp << '/' << next << '/' << changed << ", got "
+                      << date << '/' << stamp << '/' << next << '/' << changed << ", got "
                       << clock.date << '/' << clock.open << '/' << clock.next << '/' << clock.changed << '\n';
             clocks_ok = false;
         }
@@ -316,11 +318,14 @@ int main() {
     const Bar end{18, 29, 18, 29, 4, at(8)};
     const Bar ninth{19, 29, 19, 29, 2, at(9)};
     const std::vector<Bar> regular{pair, {14, 27, 14, 27, 4, at(4)}, end};
-    const std::vector<Bar> missing{pair, {17, 28, 17, 28, 4, at(7)}, ninth};
     const std::vector<Bar> extended{pair, {99, 101, 1, 27, 12, at(3)}, end};
-    // A list says which days trade, so the dated 3rd counts without a bar of its own: the pairs
+    // Its own hours say that the dated 3rd trades, so it counts without a bar of its own: the pairs
     // are 1-2, 3-4, 7-8 and 9, and the triples 1-3, 4-8 and 9. No recording shows it. Before,
     // these rows left it out, as the rows without a list still do.
+    // expectation corrected: without a bar on the 4th the pairs 3-4 and 7-8 -> 3-7 and 8-9, because
+    // a weekday without a bar counts only beside a listed day off (docs/pages/public-contract.md).
+    // The hours of the 3rd list none.
+    const std::vector<Bar> missing{pair, {17, 27, 17, 27, 2, at(3)}, end};
     const std::vector<Bar> pairs{pair, {14, 24, 14, 24, 2, at(3)}, {17, 28, 17, 28, 4, at(7)}, ninth};
     const std::vector<Bar> triples{pair, {14, 28, 14, 28, 6, at(4)}, ninth};
     bool ok = check("dated", true, true, true, "regular", pairs);
@@ -344,9 +349,12 @@ int main() {
     ok &= weekend("Saturday opens a live pair", Week::holiday, without_wednesday, true);
     ok &= weekend("hours stop naming days on Saturday", Week::new_hours, without_wednesday);
     ok &= weekend("Sunday evening opens Monday", Week::evening, without_wednesday);
+    // expectation corrected: {1, 3, 5, 9, 11} -> with_saturday, because a date with bars counts
+    // also where the hours name other days ("Any other date with bars in the hours counts too",
+    // src/source/multi_day_periods.hpp).
+    ok &= weekend("named weekdays", Week::weekdays, with_saturday);
     // Without Saturday: Fri/Mon, Tue/Wed. In threes with Saturday:
     // Mon/Tue/Wed, Thu/Fri/Sat, Mon/Tue/Wed.
-    ok &= weekend("named weekdays", Week::weekdays, {1, 3, 5, 9, 11});
     ok &= weekend("after Saturday hours", Week::late, {1, 3, 5, 9, 11});
     ok &= weekend("Saturday closes a triple", Week::ordinary, {1, 4, 8, 11}, false, "3D");
     constexpr auto saturday = native_calendar::native_civil_days(2033, 1, 1) * kMsPerDay + 480 * minute;

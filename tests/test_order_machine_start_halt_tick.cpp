@@ -8,7 +8,7 @@
 // both passes, so the best price is 100.4 after it.
 int main() {
     using namespace pineforge::order_machine;
-    Machine book({1, 1}, [](const auto&, auto, auto) { return 0u; });
+    Machine book({1, 1});
     book.jump(90);
     book.start();
     book.place(book.quote({"open", "lot"}, Side::Buy, 1, {}));
@@ -19,7 +19,7 @@ int main() {
 
     book.start();
     book.protect({{"trail", "lot"}, {"lot"}, pineforge::QuantityIntent::all(),
-                  {{Price::Trail, 100, false, 3}}}, {{book.lots().front().number, 0}});
+                  {{Price::Trail, 100, false, 3}}});
     if (book.lots().front().exits.size() != 1 || book.lots().front().exits.front().trail.best) {
         std::cerr << "Expected one trail that has not started below its start\n";
         return 1;

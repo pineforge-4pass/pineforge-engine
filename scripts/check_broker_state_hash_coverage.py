@@ -28,36 +28,24 @@ SOURCE_CLASSES = {
 }
 NESTED_STRUCTS = {
     "PineStrategyConfig", "StrategyOverrides", "StagedConfiguration", "StagedInstrumentFeed",
-    "PineExitLevels", "PineCancellationReceipt", "PineSizingSnapshot",
-    "PlacementSnapshot", "ShortSeedPlan", "PendingShortSeedPlan",
-    "DroppedCloseReceipt", "OpenEntryFeeFact", "SourceDayLedger",
-    "PineRiskState", "PendingBracketLeg", "PendingEntry",
-    "DelayedMarketOrder", "PendingSameBarCommand", "SourceShadowPending",
-    "PendingRelativeExit", "PendingCoofRequest", "PendingMarginRevival",
-    "RetainedBegin", "DeferredBoundaryInput", "PineSecurityEvalState",
+    "PineRiskState",
+    "RetainedBegin", "PineSecurityEvalState",
     "HistoricalSecurityProjection", "DeferredAuxBar",
 }
 
-# These three DELTA-review defects belong to the concurrently landing hash
-# projection repair.  Naming their exact bad forms here makes this checker
-# reject every *new* void/constant/out-of-region fold now and fail closed as
-# soon as the sibling repair removes one (the integration merge then deletes
-# the stale debt row rather than silently preserving it).
-PINNED_HASH_DEBT: set[str] = set()  # L8g settled the three sibling-lane debts (A41(2)); keep empty
+# Faults of the hash projection that are known and not mended yet, each by its
+# exact bad form. The check refuses every other void, constant or out-of-region
+# fold, and it fails as soon as a mend removes a listed one. There is none: keep
+# it empty.
+PINNED_HASH_DEBT: set[str] = set()
 
-# R4-D L10z review fix 7: explicit waivers for PineScheduler caches that live
+# Explicit waivers for PineScheduler caches that live
 # outside the @source-state regions (so `durable_members` never sees them) and
 # are pure derived lookups over already-hashed state. Each entry is enforced
 # fail-closed below: the member must still exist as a mutable cache field in
 # the scheduler header and must NOT be folded into pine_state_hash.cpp (fold it
 # and delete the row instead of leaving a stale waiver).
 SCHEDULER_CACHE_WAIVERS: dict[str, str] = {
-    "broker_bar_cursor": (
-        "Derived bar-lookup cursor over the hashed retained_.bars prefix; "
-        "broker_bar() rebuilds it by reset-and-rescan "
-        "(pine_scheduler.hpp:72-95), so it is never next-decision state "
-        "(L10c)."
-    ),
     "input_script_cursor": (
         "Derived completion lookup over retained_.bars and the run's timeframe "
         "configuration; input() answers a repeated index from the last flags "
@@ -73,32 +61,6 @@ SOURCE_HEADERS = (
     "include/pineforge/source/pine_strategy_host.hpp",
     "include/pineforge/source/pine_language_state.hpp",
 )
-
-# The run owner is storage/lifetime, not another broker-state leaf. Its exit
-# context is folded through the adapter's existing borrowed binding. Pin every
-# decision-relevant context field, including callback *presence*, never an
-# address or a shared_ptr reference count.
-EXIT_SCRATCH_CONTEXT_FOLDS = {
-    "store": "hash_scratch_store(f, &scratch->store);",
-    "run": "hash_source_run_identity(f, scratch->run);",
-    "versions": "f.b(scratch->versions != nullptr);",
-    "lots": "f.b(scratch->lots != nullptr);",
-    "working": "f.b(scratch->working != nullptr);",
-}
-EXIT_SCRATCH_OBSERVATION_WAIVERS = {
-    "next_scope": (
-        "scope-allocation counter, not state; retained records, "
-        "store digest and run identity are folded"
-    ),
-    "observation": "Borrowed instrumentation context; no trading decision reads it.",
-    "observe_rows": "Reports temporary scope row counts; does not supply trading state.",
-    "observe_lookup": "Reports lookup work; does not supply trading state.",
-    "teardown_failure": (
-        "Run-local failure memory of a failed scope teardown, rethrown at the next "
-        "entry point; the run then ends in a typed failure, no trading decision "
-        "reads it and no durable state carries it."
-    ),
-}
 
 
 def clean(text: str) -> str:
@@ -266,114 +228,6 @@ def require_once(text: str, value: str, label: str) -> None:
         raise ValueError(label + " must appear exactly once")
 
 
-def scratch_store_state_digest_leaf(root: Path) -> str:
-    """Cover the logical 24-byte prefix, independently of physical storage."""
-    # X25-X27 select order id 0x5832355832370002. The generic implementation
-    # must fold the selected runtime id, not a constant substituted for it.
-    label = ("CommandScratchStore.state_digest prefix "
-             "(24 bytes: order.id [X25-X27=0x5832355832370002], next_handle, record_count)")
-    implementation = executable_hash_text(
-        (root / "include/pineforge/detail/scratch_store_impl.hpp").read_text())
-    digest = _function_body(
-        implementation, r"\bStatus\s+digest\s*\(\s*bool\s+with_state\b", label)
-    # The count is shared with ordered_digest; only the state digest prefixes
-    # it with the ordering schema and allocator state. Check the live sequence,
-    # not mere mentions of these fields elsewhere in the implementation.
-    prefix = re.sub(r"\s+", "", digest.split("std::uint64_t leaf", 1)[0])
-    expected = (
-        "Fold fold;"
-        "if (with_state) {"
-        "fold.le64(order_.id);"
-        "fold.le64(cur_.next_handle);"
-        "}"
-        "fold.le64(cur_.record_count);"
-    )
-    require_once(prefix, re.sub(r"\s+", "", expected), label)
-    wrapper = _function_body(
-        implementation, r"\bScratchStatus\s+CommandScratchStore::state_digest\s*\(",
-        "CommandScratchStore.state_digest entry point")
-    require_once(wrapper, "state_->digest(true, page, result)",
-                 "CommandScratchStore.state_digest state-prefix dispatch")
-    encoder = _function_body(
-        implementation, r"\bvoid\s+le64\s*\(\s*std::uint64_t\s+v\s*\)",
-        "CommandScratchStore LE64 encoder")
-    if re.sub(r"\s+", "", encoder) != "Byteraw[8];st64(raw,v);bytes(raw,8);":
-        raise ValueError(label + " must use an eight-byte LE64 encoder")
-    little_endian = _function_body(
-        implementation, r"\bvoid\s+st64\s*\(", "CommandScratchStore LE64 byte order")
-    if re.sub(r"\s+", "", little_endian) != (
-        "for(inti=0;i<8;++i)p[i]=static_cast<Byte>((value>>(8*i))&0xFF);"
-    ):
-        raise ValueError(label + " must use little-endian byte order")
-    return label
-
-
-def exit_scratch_context_fields(root: Path, source_hash: str) -> int:
-    label = "ExitScratchContext"
-    header = clean((root / "include/pineforge/source/exit_scratch.hpp").read_text())
-    context = _named_body(header, "struct", label)
-    fields = _data_fields(context, trailing_underscore=False)
-    # Function-pointer members are deliberately excluded by the general
-    # declaration parser. Here their presence changes the available service,
-    # so classify them too, including any newly added reader.
-    fields.update(re.findall(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", context))
-    classified = set(EXIT_SCRATCH_CONTEXT_FOLDS) | set(EXIT_SCRATCH_OBSERVATION_WAIVERS)
-    if fields != classified:
-        raise ValueError(label + " fields: unclassified="
-                         + repr(sorted(fields - classified)) + ", stale="
-                         + repr(sorted(classified - fields)))
-    fold = _function_body(source_hash, r"\bvoid\s+hash_exit_scratch\s*\(", label + " fold")
-    require_once(fold, "f.b(scratch != nullptr);", label + " binding presence")
-    require_once(fold, "if (!scratch) return;", label + " unbound guard")
-    for field, statement in EXIT_SCRATCH_CONTEXT_FOLDS.items():
-        require_once(fold, statement, label + "." + field + " fold")
-    for field, reason in EXIT_SCRATCH_OBSERVATION_WAIVERS.items():
-        if re.search(r"\bscratch\s*->\s*" + re.escape(field) + r"\b", fold):
-            raise ValueError(label + "." + field + " is waived, not folded: " + reason)
-    identity = _function_body(
-        source_hash, r"\bvoid\s+hash_source_run_identity\s*\(", label + " run identity")
-    require_once(identity, "f.s(identity.session_key);", label + " run identity session key")
-    adapter = _function_body(
-        source_hash, r"\bvoid\s+source::PineExecutionAdapter::hash_state\s*\(",
-        "source adapter hash")
-    require_once(adapter, "hash_exit_scratch(f, exit_scratch_.get());",
-                 label + " adapter exit_scratch_ binding fold")
-    return len(EXIT_SCRATCH_CONTEXT_FOLDS)
-
-
-def trade_scratch_folds(source_hash: str) -> None:
-    # A mention in the branch condition is not coverage. Pin both alternative
-    # folds and their shared digest path without changing the emitted bytes.
-    host = _function_body(
-        source_hash, r"\bvoid\s+source::PineStrategyHost::hash_host_extension\s*\(",
-        "trade_scratch_ host extension")
-    expected = (
-        "const auto released = NativeExecutionConsumer::bound(*this).released_command_scratch("
-        "NativeExecutionConsumer::CommandScratchBinding::Trade);"
-        "if (!trade_scratch_ && released) {"
-        "f.b(true);"
-        "hash_scratch_digest(f, released->status, released->digest);"
-        "} else {"
-        "hash_scratch_store(f, trade_scratch_);"
-        "}"
-    )
-    require_once(re.sub(r"\s+", "", host), re.sub(r"\s+", "", expected),
-                 "trade_scratch_ live/released folds")
-    for name, statements in (
-        ("hash_scratch_store", (
-            "f.b(store != nullptr);",
-            "if (!store) return;",
-            "const auto status = store->state_digest({page.data(), page.size()}, digest);",
-            "hash_scratch_digest(f, status, digest);",
-        )),
-        ("hash_scratch_digest", ("f.u(digest);",)),
-    ):
-        fold = _function_body(source_hash, r"\bvoid\s+" + re.escape(name) + r"\s*\(",
-                              "trade_scratch_ " + name)
-        for statement in statements:
-            require_once(fold, statement, "trade_scratch_ " + name + " fold `" + statement + "`")
-
-
 def main(root: Path = ROOT) -> int:
     try:
         engine_hash = executable_hash_text((root / "src/engine_state_hash.cpp").read_text())
@@ -381,15 +235,16 @@ def main(root: Path = ROOT) -> int:
         source_hash = executable_hash_text(source_hash_raw)
         adapter_header = (root / "include/pineforge/source/pine_adapter.hpp").read_text()
         stream_hash = clean((root / "src/engine_stream.cpp").read_text())
-        require_once(engine_hash, 'f.s("pineforge-broker-state/v21")', "generic hash domain")
-        require_once(adapter_header, 'kSourceAdapterDomain[] = "pineforge-source-adapter/v5"',
+        require_once(engine_hash, 'f.s("pineforge-broker-state/v22")', "generic hash domain")
+        require_once(adapter_header, 'kSourceAdapterDomain[] = "pineforge-source-adapter/v6"',
                      "source hash domain")
         require_once(stream_hash, "integer(20); integer(broker_state_hash());",
                      "stream v20 fold")
         host_header = (root / "include/pineforge/source/pine_strategy_host.hpp").read_text()
-        # expectation corrected: v6 -> v8 (issue 871 domain bump)
+        # expectation corrected: v8 -> v9, because a request's record holds no words
+        # for retired fields any more.
         require_once(host_header,
-                     'kSourceSecurityDomain[] = "pineforge-source-security/v8"',
+                     'kSourceSecurityDomain[] = "pineforge-source-security/v9"',
                      "source request.security hash domain")
         # expectation corrected: 1 -> 3, because #871 folds runtime, site and caller state.
         if source_hash.count("f.s(kSourceSecurityDomain);") != 3:
@@ -419,19 +274,6 @@ def main(root: Path = ROOT) -> int:
             raise ValueError("source extension does not fold adapter state")
         if "scheduler_.hash_state(f);" not in source_hash:
             raise ValueError("source extension does not fold scheduler state")
-        # L4c restores durable adapter policy receipts.  The generic core
-        # remains source-blind, so their complete fold must be visible in the
-        # source placement traversal rather than waived as retired book state.
-        for fold in (
-            "value.legs.visit(f);",
-            "value.reservation_expansion.capture()",
-            "value.reservation_growth_source.reservation_owner()",
-            "value.stop_limit_activated",
-            "value.cancellation.cause",
-            "last_applied_ordinal_",
-        ):
-            if fold not in source_hash:
-                raise ValueError("L4c adapter policy hash fold is missing: " + fold)
 
         # R5 L7b: the generic broker-state hash folds the native request table
         # through the execution continuation hash, so a request-state field
@@ -452,10 +294,6 @@ def main(root: Path = ROOT) -> int:
             "f.u(static_cast<uint64_t>(value.scope));",
         ):
             require_once(consumer_hash, fold, "native request-state fold `" + fold + "`")
-
-        scratch_leaf = scratch_store_state_digest_leaf(root)
-        exit_context_fields = exit_scratch_context_fields(root, source_hash)
-        trade_scratch_folds(source_hash)
 
         # The broker hash includes position peaks. Only a new lot can raise
         # them, and another fill can reduce the book before a report mark.
@@ -526,7 +364,7 @@ def main(root: Path = ROOT) -> int:
             field for field in nested
             if not re.search(rf"\.{re.escape(field)}\b", source_hash)
         )
-        debt_errors: list[str] = []  # the L8d sibling-lane pins were settled by L8g (A41(2)) and removed at MERGE-L8
+        debt_errors: list[str] = []  # there is no known debt
         if missing or unknown or redundant or nested_missing or debt_errors or cache_errors:
             print("check_broker_state_hash_coverage: "
                   f"missing={missing}, unknown_waivers={unknown}, redundant_waivers={redundant}",
@@ -545,9 +383,7 @@ def main(root: Path = ROOT) -> int:
               f"{len(generic)} generic members, {len(source)} source-adapter members, "
               f"{len(nested)} nested fields, {len(waivers)} waivers, "
               f"{len(SCHEDULER_CACHE_WAIVERS)} scheduler cache waivers, "
-              f"{len(PINNED_HASH_DEBT)} pinned sibling-lane debts, "
-              f"{exit_context_fields} exit-context fields, "
-              f"leaf={scratch_leaf}, OK")
+              f"{len(PINNED_HASH_DEBT)} pinned debts, OK")
         return 0
     except (OSError, ValueError) as error:
         print("check_broker_state_hash_coverage: " + str(error), file=sys.stderr)

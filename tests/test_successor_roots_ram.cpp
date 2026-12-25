@@ -74,7 +74,11 @@ struct WorkingRequestCorePreBindLayout {
     std::vector<ReceiptKey> receipts_;
     std::size_t receipts_base_ = 0;
     std::uint64_t next_cohort_handle_ = 1;
-    std::map<std::uint64_t, no::CohortRoster> cohorts_;
+    struct CohortRoster {
+        no::CohortHandle handle{};
+        std::vector<no::RequestHandle> origins;
+    };
+    std::map<std::uint64_t, CohortRoster> cohorts_;
     std::vector<no::CohortReceipt> cohort_receipts_;
     std::size_t cohort_receipts_base_ = 0;
 };
@@ -132,18 +136,8 @@ struct Driver {
         require(core.history().empty(), "command journal retired");
     }
 
-    no::RequestHandle submit(bool direct = false) {
-        no::SubmitResult result;
-        if (direct) {
-            result = core.apply_submit(request(), context, incarnation, ordinal).result;
-        } else {
-            auto prepared = core.prepare_submit(request(), context, incarnation, ordinal);
-            RefuseAllocations guard;
-            auto installed = core.install_submit(std::move(prepared));
-            require(std::holds_alternative<no::CommandInstalled<no::SubmitResult>>(installed),
-                    "prepared submit installed without allocation");
-            result = std::move(std::get<no::CommandInstalled<no::SubmitResult>>(installed).result);
-        }
+    no::RequestHandle submit() {
+        const auto result = core.apply_submit(request(), context, incarnation, ordinal).result;
         require(result.status == no::SubmitStatus::Accepted && result.handle, "submit accepted");
         ++incarnation;
         ++ordinal;
@@ -151,18 +145,9 @@ struct Driver {
         return *result.handle;
     }
 
-    no::RequestHandle replace(no::RequestHandle target, bool direct, no::ReplaceOptions options = {}) {
-        no::ReplaceResult result;
-        if (direct) {
-            result = core.apply_replace(target, request(), context, incarnation, ordinal, options).result;
-        } else {
-            auto prepared = core.prepare_replace(target, request(), context, incarnation, ordinal, options);
-            RefuseAllocations guard;
-            auto installed = core.install_replace(std::move(prepared));
-            require(std::holds_alternative<no::CommandInstalled<no::ReplaceResult>>(installed),
-                    "prepared replacement installed without allocation");
-            result = std::move(std::get<no::CommandInstalled<no::ReplaceResult>>(installed).result);
-        }
+    no::RequestHandle replace(no::RequestHandle target, no::ReplaceOptions options = {}) {
+        const auto result =
+            core.apply_replace(target, request(), context, incarnation, ordinal, options).result;
         require(result.status == no::ReplaceStatus::Replaced && result.successor, "replace accepted");
         ++incarnation;
         ++ordinal;
@@ -220,7 +205,7 @@ void binding_owns_the_slab_before_commands() {
     auto tail = driver.submit();
     no::RequestHandle first;
     for (std::size_t i = 0; i < 65; ++i) {
-        tail = driver.replace(tail, i % 2 == 0);
+        tail = driver.replace(tail);
         if (i == 0) first = tail;
     }
     const auto cohort = driver.core.cohort_open();
@@ -246,7 +231,7 @@ void binding_owns_the_slab_before_commands() {
     driver.core.reset({"roots", 4});
 }
 
-void old_successor_matches_disk(bool direct) {
+void old_successor_matches_disk() {
     // A genuine rooted replacement adds one 16-byte row; 16,384 replacements
     // need exactly R=16,384, independent of the single live request.
     constexpr std::size_t replacements = 16384;
@@ -259,8 +244,8 @@ void old_successor_matches_disk(bool direct) {
     require(disk_tail == root, "same original incarnation");
     no::RequestHandle oldest;
     for (std::size_t i = 0; i < replacements; ++i) {
-        ram_tail = ram.replace(ram_tail, direct);
-        disk_tail = disk.replace(disk_tail, direct);
+        ram_tail = ram.replace(ram_tail);
+        disk_tail = disk.replace(disk_tail);
         require(ram_tail == disk_tail, "disk/RAM replacement identities agree");
         if (i == 0) oldest = ram_tail;
     }
@@ -303,8 +288,8 @@ void interleaved_roots_match_disk() {
     for (std::size_t i = 0; i < 2054; ++i) {
         const auto slot = i % tails.size();
         previous[slot] = tails[slot];
-        tails[slot] = ram.replace(tails[slot], i % 2 == 0);
-        disk_tails[slot] = disk.replace(disk_tails[slot], i % 2 == 0);
+        tails[slot] = ram.replace(tails[slot]);
+        disk_tails[slot] = disk.replace(disk_tails[slot]);
         require(tails[slot] == disk_tails[slot], "interleaved successor identities agree");
         if (i < tails.size()) oldest[slot] = tails[slot];
         if (i == 99) {
@@ -369,14 +354,14 @@ void same_image(const pd::ScratchSlab& slab, const SlabImage& before) {
     }
 }
 
-void exact_limit_is_atomic(std::uint64_t limit, bool direct) {
+void exact_limit_is_atomic(std::uint64_t limit) {
     auto owner = slab_for(limit, true);
     Driver driver(owner);
-    const auto root = driver.submit(direct);
+    const auto root = driver.submit();
     auto tail = root;
     auto first = root;
     for (std::uint64_t i = 0; i < limit; ++i) {
-        tail = driver.replace(tail, direct);
+        tail = driver.replace(tail);
         if (i == 0) first = tail;
     }
     const auto cohort = driver.core.cohort_open();
@@ -397,9 +382,6 @@ void exact_limit_is_atomic(std::uint64_t limit, bool direct) {
         }
         owner->extend(region.resource, region.capacity);
     }
-    // An already prepared cancellation is an independent epoch witness:
-    // a capacity refusal must not invalidate it, even with a full tail.
-    auto pending_cancel = driver.core.prepare_cancel(tail, driver.ordinal);
     const auto before = image(*owner);
     const auto incarnation = driver.incarnation;
     const auto ordinal = driver.ordinal;
@@ -410,11 +392,7 @@ void exact_limit_is_atomic(std::uint64_t limit, bool direct) {
     const auto receipt_count = driver.core.cohort_receipt_count();
     const auto definition = driver.core.find_live(tail)->definition;
     expect_capacity([&] {
-        if (direct) {
-            (void)driver.core.apply_replace(tail, request(), driver.context, driver.incarnation, driver.ordinal);
-        } else {
-            (void)driver.core.prepare_replace(tail, request(), driver.context, driver.incarnation, driver.ordinal);
-        }
+        (void)driver.core.apply_replace(tail, request(), driver.context, driver.incarnation, driver.ordinal);
     });
     require(driver.incarnation == incarnation && driver.ordinal == ordinal
             && driver.core.last_incarnation() == last_incarnation && driver.core.last_ordinal() == last_ordinal
@@ -425,60 +403,36 @@ void exact_limit_is_atomic(std::uint64_t limit, bool direct) {
     require(driver.core.cohort_contains(cohort, first) && driver.core.cohort_contains(cohort, root),
             "capacity refusal retains both prefix and inline aliases");
     same_image(*owner, before);
-    {
-        RefuseAllocations guard;
-        const auto installed = driver.core.install_cancel(std::move(pending_cancel));
-        require(std::holds_alternative<no::CommandInstalled<no::CancelResult>>(installed),
-                "capacity refusal leaves the previous prepared epoch valid");
-    }
+    require(driver.core.cancel(tail, driver.ordinal).status == no::CancelStatus::Cancelled,
+            "the core takes the next command after a capacity refusal");
     require(!driver.core.find_live(tail) && driver.core.cohort_contains(cohort, tail),
             "refused flush did not drop the terminal tail's canonical root");
 }
 
-void rootless_and_kept_plans_are_free(bool direct, std::uint64_t limit) {
+void rootless_and_kept_commands_are_free(std::uint64_t limit) {
     auto owner = slab_for(limit);
     Driver driver(owner);
-    auto tail = driver.submit(direct);
+    auto tail = driver.submit();
     no::RequestHandle first = tail;
     for (std::uint64_t i = 0; i < limit; ++i) {
-        tail = driver.replace(tail, direct);
+        tail = driver.replace(tail);
         if (i == 0) first = tail;
     }
-    // Even R=0 admits rootless incarnations. At R=64 either submission may
+    // Even R=0 admits rootless incarnations. At R=64 a submission may
     // flush all 64 rows but must not claim a nonexistent sixty-fifth root.
-    const auto plain_prepared = driver.submit(false);
-    const auto plain_direct = driver.submit(true);
-    require(plain_prepared != plain_direct, "rootless plans still issue distinct incarnations");
+    const auto plain = driver.submit();
+    require(driver.submit() != plain, "rootless commands still issue distinct incarnations");
     no::ReplaceOptions options;
     options.keep_handle = true;
-    require(driver.replace(tail, false, options) == tail, "prepared kept handle consumes no root row");
-    require(driver.replace(tail, true, options) == tail, "direct kept handle consumes no root row");
+    require(driver.replace(tail, options) == tail, "a kept handle consumes no root row");
     const auto cohort = driver.core.cohort_open();
     driver.core.cohort_add(cohort, tail);
-    require(driver.core.cohort_contains(cohort, first), "rootless/kept plans preserve chain lookup");
+    require(driver.core.cohort_contains(cohort, first), "rootless/kept commands preserve chain lookup");
     const auto flushed_rows = 64 * (limit / 64);
     require(owner->region(pd::ScratchResource::successor_roots).logical_extent == 16 * flushed_rows,
-            "rootless preparations publish full batches without charging another root");
+            "rootless commands publish full batches without charging another root");
     expect_capacity([&] {
-        (void)driver.core.prepare_replace(tail, request(), driver.context, driver.incarnation, driver.ordinal);
-    });
-}
-
-void abandoned_ticket_does_not_consume_capacity() {
-    auto owner = slab_for(1);
-    Driver driver(owner);
-    const auto root = driver.submit();
-    {
-        auto abandoned = driver.core.prepare_replace(root, request(), driver.context,
-                                                      driver.incarnation, driver.ordinal);
-        require(static_cast<bool>(abandoned), "a real replacement was prepared");
-    }
-    require(owner->region(pd::ScratchResource::successor_roots).logical_extent == 0
-            && driver.core.last_incarnation() == root.incarnation, "reservation publishes no logical row");
-    const auto tail = driver.replace(root, false);
-    require(tail.incarnation == root.incarnation + 1, "chosen ticket consumes the single row");
-    expect_capacity([&] {
-        (void)driver.core.prepare_replace(tail, request(), driver.context, driver.incarnation, driver.ordinal);
+        (void)driver.core.apply_replace(tail, request(), driver.context, driver.incarnation, driver.ordinal);
     });
 }
 
@@ -543,7 +497,7 @@ void ram_needs_neither_directory_nor_file_extent() {
     auto tail = driver.submit();
     no::RequestHandle first;
     for (std::size_t i = 0; i < 129; ++i) {
-        tail = driver.replace(tail, i % 2 == 0);
+        tail = driver.replace(tail);
         if (i == 0) first = tail;
     }
     const auto cohort = driver.core.cohort_open();
@@ -565,22 +519,22 @@ void disk_failures_are_typed() {
     auto tail = driver.submit();
     no::RequestHandle first;
     for (std::size_t i = 0; i < 64; ++i) {
-        tail = driver.replace(tail, false);
+        tail = driver.replace(tail);
         if (i == 0) first = tail;
     }
-    expect_io([&] { (void)driver.replace(tail, true); }, ENOENT, "native successor roots create");
+    expect_io([&] { (void)driver.replace(tail); }, ENOENT, "native successor roots create");
     driver.core.set_successor_roots_directory(scratch.path);
     {
         // 96 bytes admit six rows of a 64-row batch, then EFBIG. The tail
         // remains authoritative until the entire original batch is retried.
         FileSizeLimit limit(96);
-        expect_io([&] { (void)driver.replace(tail, false); }, EFBIG, "native successor roots write");
+        expect_io([&] { (void)driver.replace(tail); }, EFBIG, "native successor roots write");
     }
     const int partial = root_descriptor(96);
     const auto cohort = driver.core.cohort_open();
     driver.core.cohort_add(cohort, tail);
     require(driver.core.cohort_contains(cohort, first), "failed partial flush retains the inline roots");
-    tail = driver.replace(tail, true);
+    tail = driver.replace(tail);
     require(root_descriptor(64 * 16) == partial, "disk retry overwrites the original partial prefix");
     require(driver.core.cohort_contains(cohort, first), "successful disk retry preserves old aliases");
     const auto healthy = driver.core.tail_read_cache_stats(no::TailWindowKind::successor_roots);
@@ -602,6 +556,12 @@ void disk_failures_are_typed() {
     require(driver.core.tail_read_cache_stats(no::TailWindowKind::successor_roots).io_errors
                 == corrupt_read.io_errors + 1,
             "truncated backing reaches the cache reader and propagates");
+    // A row may count a turn that came again, but none that is as long as a batch.
+    const std::array<std::uint64_t, 2> endless{{34, 34 + 64}};
+    require(::pwrite(partial, endless.data(), sizeof(endless), 32 * 16)
+                == static_cast<ssize_t>(sizeof(endless)), "test writes a count that no batch holds");
+    expect_io([&] { (void)driver.core.cohort_contains(cohort, first); }, EIO,
+              "native successor roots invalid row");
 }
 
 } // namespace
@@ -609,20 +569,12 @@ void disk_failures_are_typed() {
 int main() {
     try {
         binding_owns_the_slab_before_commands();
-        old_successor_matches_disk(true);
-        old_successor_matches_disk(false);
+        old_successor_matches_disk();
         interleaved_roots_match_disk();
         // Every cap below 64 must fail before the 65th-row flush trigger;
         // 64 and 128 test refusal BEFORE a flush, 65 tests a nonempty prefix.
-        for (const std::uint64_t limit : {0, 1, 7, 63, 64, 65, 128}) {
-            exact_limit_is_atomic(limit, true);
-            exact_limit_is_atomic(limit, false);
-        }
-        for (const std::uint64_t limit : {0, 1, 64}) {
-            rootless_and_kept_plans_are_free(true, limit);
-            rootless_and_kept_plans_are_free(false, limit);
-        }
-        abandoned_ticket_does_not_consume_capacity();
+        for (const std::uint64_t limit : {0, 1, 7, 63, 64, 65, 128}) exact_limit_is_atomic(limit);
+        for (const std::uint64_t limit : {0, 1, 64}) rootless_and_kept_commands_are_free(limit);
         ram_needs_neither_directory_nor_file_extent();
         disk_failures_are_typed();
         std::puts("successor roots RAM: PASS");

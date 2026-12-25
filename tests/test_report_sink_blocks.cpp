@@ -141,6 +141,11 @@ void write_deal(sink::LineWriter& writer, std::size_t number, const Deal& deal) 
         });
 }
 
+// A run hands over its plotted values one by one.
+sink::LineWriter::ValueAt values_of(const double* values) {
+    return [values](std::size_t i) { return values[i]; };
+}
+
 sink::Trailer write(sink::LineWriter& writer, const Rows& rows) {
     writer.write_header({rows.outputs, !rows.notes.empty(), !rows.hashes.empty(),
                          static_cast<std::int64_t>(rows.slots),
@@ -152,8 +157,9 @@ sink::Trailer write(sink::LineWriter& writer, const Rows& rows) {
         if (i < rows.deals.size()) write_deal(writer, i, rows.deals[i]);
         if (i < rows.plots.size()) {
             const auto& plot = rows.plots[i];
-            writer.write_o(static_cast<std::int64_t>(i), plot.open, plot.close, plot.values.data(),
-                           static_cast<std::int64_t>(plot.values.size()));
+            writer.write_o_from(static_cast<std::int64_t>(i), plot.open, plot.close,
+                                values_of(plot.values.data()),
+                                static_cast<std::int64_t>(plot.values.size()));
         }
         if (i < rows.events.size()) {
             auto event = rows.events[i].event;
@@ -168,7 +174,8 @@ sink::Trailer write(sink::LineWriter& writer, const Rows& rows) {
         if (i < rows.hashes.size()) writer.write_h(rows.hashes[i]);
     }
     if (rows.outputs)
-        writer.write_k(rows.constants.data(), static_cast<std::int64_t>(rows.constants.size()));
+        writer.write_k_from(values_of(rows.constants.data()),
+                            static_cast<std::int64_t>(rows.constants.size()));
     return writer.write_trailer();
 }
 
@@ -654,9 +661,9 @@ void constants_between_rows() {
         writer.write_header({true, false, false, 2, 3});
         const double constants[] = {1.5, none, -7.25};
         for (std::int64_t row = 0; row < 6; ++row) {
-            if (row == 3) writer.write_k(constants, 3);
+            if (row == 3) writer.write_k_from(values_of(constants), 3);
             const double values[] = {static_cast<double>(row) / 4.0, 100.0 - static_cast<double>(row)};
-            writer.write_o(row, start + row * step, start + row * step + step, values, 2);
+            writer.write_o_from(row, start + row * step, start + row * step + step, values_of(values), 2);
         }
         writer.write_trailer();
     }
@@ -671,7 +678,8 @@ void same_refusals() {
     using Act = std::function<void(sink::LineWriter&)>;
     const sink::RecordSet all{true, true, true, 1, 1};
     const pf_equity_point_t point{start, 1.0, 0.0};
-    const double values[] = {1.0, 2.0};
+    const double numbers[] = {1.0, 2.0};
+    const auto values = values_of(numbers);
     const auto open = [&](sink::LineWriter& out) { out.write_header(all); };
     const struct { const char* what; Act act; } acts[] = {
         {"a row before the head", [&](auto& out) { out.write_e(point); }},
@@ -682,10 +690,10 @@ void same_refusals() {
         {"fewer than no constants", [&](auto& out) { out.write_header({true, false, false, 0, -1}); }},
         {"a time that goes back", [&](auto& out) { open(out); out.write_e(point); out.write_e({start - 1, 1.0, 0.0}); }},
         {"a trade with the wrong number", [&](auto& out) { open(out); out.write_t(2, {}, 0, 0, "", "", ""); }},
-        {"a bar with the wrong number", [&](auto& out) { open(out); out.write_o(1, 0, 0, values, 1); }},
-        {"a bar with too many values", [&](auto& out) { open(out); out.write_o(0, 0, 0, values, 2); }},
-        {"a bar without its values", [&](auto& out) { open(out); out.write_o(0, 0, 0, nullptr, 1); }},
-        {"constants twice", [&](auto& out) { open(out); out.write_k(values, 1); out.write_k(values, 1); }},
+        {"a bar with the wrong number", [&](auto& out) { open(out); out.write_o_from(1, 0, 0, values, 1); }},
+        {"a bar with too many values", [&](auto& out) { open(out); out.write_o_from(0, 0, 0, values, 2); }},
+        {"a bar without its values", [&](auto& out) { open(out); out.write_o_from(0, 0, 0, nullptr, 1); }},
+        {"constants twice", [&](auto& out) { open(out); out.write_k_from(values, 1); out.write_k_from(values, 1); }},
         {"a table that the head doesn't name",
          [&](auto& out) { out.write_header({false, false, false, 0, 0}); out.write_h(1); }},
         {"a row behind the end", [&](auto& out) { open(out); out.write_trailer(); out.write_e(point); }},

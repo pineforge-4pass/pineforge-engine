@@ -21,7 +21,8 @@ struct Host final : NativeStrategyHost {
         row.is_long = true;
         row.pnl = result;
         record_close_trade(row);
-        const native_order::Sized all{native_order::Side::Long, native_order::EquityFraction{1}};
+        const native_order::Sized all{native_order::Side::Long, native_order::EquityFraction{1},
+                                      native_order::SizeTime::AtAcceptance};
         (void)submit({all, "next", ""});
     }
 };

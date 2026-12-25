@@ -72,6 +72,9 @@ PF_API int native_order_events_pine_abi_version() { return pf_abi_version(); }
 
 namespace {
 
+// Any finite number is a price. A limit at infinity is refused.
+constexpr double kNoPrice = std::numeric_limits<double>::infinity();
+
 pineforge::native_order::Request make_transact(const char* label, const char* comment,
                                                double signed_units,
                                                pineforge::native_order::Trigger trigger) {
@@ -104,14 +107,14 @@ public:
         }
         if (ev.definition && ev.definition->request.label == "fill_trigger") {
             pineforge::native_order::Limit bad_sub{};
-            bad_sub.price = -5.0;
+            bad_sub.price = kNoPrice;
             const auto rsub = submit(make_transact(
                 "fill_bad_submit", "submit reject at fill", 1.0, bad_sub));
             assert(rsub.status == pineforge::native_order::SubmitStatus::Rejected);
 
             assert(fill_rep_target_.has_value());
             pineforge::native_order::Limit bad_rep{};
-            bad_rep.price = -5.0;
+            bad_rep.price = kNoPrice;
             const auto rrep = replace(
                 *fill_rep_target_,
                 make_transact("fill_bad_replace", "replace reject at fill", 1.0, bad_rep));
@@ -129,7 +132,6 @@ public:
         if (bar.open >= 500.0) {
             if (idx == 1) {
                 // A limit reached at the next open can cancel its group.
-                // A market order never joins one.
                 auto trig = make_transact(
                     "fill_trigger", "trigger fill at bar 2 open", 1.0,
                     pineforge::native_order::Limit{bar.open});
@@ -261,9 +263,11 @@ public:
                 pineforge::native_order::Trail tr{};
                 tr.offset = 5.0;
                 tr.arm_price = 290.0;
-                pineforge::native_order::Request tr_req{
-                    pineforge::native_order::Reduce{pineforge::native_order::ExplicitUnits{1.0}},
-                    "trail_buy", "resting trail", tr};
+                // Nothing is held here. A trail that names its units "waits for no lot"
+                // (docs/pages/native-engine.md, "Brackets and trailing"), so it rests until
+                // the cancel. A Reduce would find no lot at its first turn and end there.
+                pineforge::native_order::Request tr_req = make_transact(
+                    "trail_buy", "resting trail", 1.0, tr);
                 const auto rtr = submit(tr_req);
                 assert(rtr.status == pineforge::native_order::SubmitStatus::Accepted && rtr.handle);
                 aux_handle_2_ = rtr.handle;
@@ -361,7 +365,7 @@ public:
             limit_handle_ = rep.successor;
 
             pineforge::native_order::Limit bad_rep{};
-            bad_rep.price = -5.0;
+            bad_rep.price = kNoPrice;
             const auto rrej = replace(
                 *limit_handle_, make_transact("lim_entry", "invalid replace price", 1.0, bad_rep));
             assert(rrej.status == pineforge::native_order::ReplaceStatus::ReplaceRejected);
@@ -372,7 +376,7 @@ public:
             stop_handle_.reset();
         } else if (idx == 4) {
             pineforge::native_order::Limit bad{};
-            bad.price = -5.0;
+            bad.price = kNoPrice;
             const auto rej = submit(make_transact("bad_limit", "invalid limit price", 1.0, bad));
             assert(rej.status != pineforge::native_order::SubmitStatus::Accepted);
 
@@ -1233,7 +1237,7 @@ void test_named_reasons_and_non_emitted() {
         make_cmd_event(ord++, no::ReservationReducedEvent{}),
         make_cmd_event(ord++, no::DeferredGroupAdjustmentEvent{}),
         make_cmd_event(ord++, no::TermsResolvedEvent{}),
-        make_cmd_event(ord++, no::MarginCallReceipt{}),
+        make_cmd_event(ord++, no::MarginCallEvent{}),
         make_cmd_event(ord++, no::NativeRiskEvent{}),
     };
     std::vector<Event> out;

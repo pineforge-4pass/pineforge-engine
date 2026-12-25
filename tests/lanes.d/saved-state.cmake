@@ -1,0 +1,23 @@
+list(APPEND TEST_SOURCES test_saved_values)
+pineforge_add_unit_test(test_saved_values)
+list(APPEND TEST_SOURCES test_saved_file)
+pineforge_add_unit_test(test_saved_file)
+list(APPEND TEST_SOURCES test_saved_indicators)
+pineforge_add_unit_test(test_saved_indicators)
+if(PINEFORGE_BUILD_SOURCE_LAYER)
+    list(APPEND TEST_SOURCES test_saved_collections)
+    pineforge_add_unit_test(test_saved_collections)
+    list(APPEND TEST_SOURCES test_saved_pine_indicators)
+    pineforge_add_unit_test(test_saved_pine_indicators)
+    list(APPEND TEST_SOURCES test_saved_script_members)
+    pineforge_add_unit_test(test_saved_script_members)
+    list(APPEND TEST_SOURCES test_saved_orders)
+    pineforge_add_unit_test(test_saved_orders)
+    list(APPEND TEST_SOURCES test_saved_run)
+    pineforge_add_unit_test(test_saved_run)
+endif()
+add_test(NAME test_check_saved_members
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_check_saved_members.py)
+add_test(NAME test_saved_types_of_the_library
+    COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/scripts/check_saved_members.py
+        --library $<TARGET_FILE:pineforge> --nm ${CMAKE_NM})

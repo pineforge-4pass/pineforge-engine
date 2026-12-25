@@ -162,7 +162,10 @@ public:
     // to 1 MiB it is stored as TEXT, above that in pieces, as a BLOB.
     void verify_first_report(const ReportPayloadSource& report,
                              const std::function<std::string()>& legacy_report = {});
-    std::optional<std::uint64_t> verified_report_checkpoint(std::uint64_t target) const;
+    // The newest checkpoint up to `target`. A run that was loaded stands behind `loaded` inputs
+    // and plays none of them again. A checkpoint of these is of no use to it and is not read.
+    std::optional<std::uint64_t> verified_report_checkpoint(std::uint64_t target,
+                                                            std::uint64_t loaded = 0) const;
     void verify_report_checkpoint(std::uint64_t cursor, const std::string& report_json) const;
     void verify_report_checkpoint(std::uint64_t cursor, const ReportPayloadSource& report) const;
     // Startup retry after replay has populated legacy reports or digests.

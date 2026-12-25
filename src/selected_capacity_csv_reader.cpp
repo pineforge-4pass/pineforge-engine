@@ -256,7 +256,7 @@ int CsvReader::read_byte(CsvRead& result, bool peek) {
     // the same invariant path as the driver's aggregate counters.
     if (result.csv_bytes == std::numeric_limits<std::uint64_t>::max()) {
         throw coded<std::runtime_error>(
-            RunFailureCode::engine_invariant, {}, "Pine native run counter exhausted");
+            RunFailureCode::engine_invariant, {}, "run counter exhausted");
     }
     ++result.csv_bytes;
     if (utf8_remaining_ != 0) {

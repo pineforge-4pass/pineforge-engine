@@ -3,6 +3,8 @@
 // machine's book holds at once. A working order leaves the book when it
 // trades, is cancelled or is replaced, so none of them has filled any part.
 // An exit instruction counts beside them while it stands.
+#include "cancel_by_number.hpp"
+
 #include <pineforge/native_run_spec.hpp>
 #include <pineforge/native_order_link.hpp>
 #include <pineforge/order_machine.hpp>
@@ -14,7 +16,6 @@
 #include <exception>
 #include <iostream>
 #include <memory>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,7 +30,7 @@ constexpr Market market{1, 1}; // one unit a step, one point a tick
 
 struct Book {
     Account account{market, {1e9, 1, 1, 1}};
-    Machine machine{market, [](const auto&, auto, auto) { return std::size_t{0}; }, &account};
+    Machine machine{market, &account};
 
     Book() {
         machine.jump(100);
@@ -123,12 +124,12 @@ bool replaced_and_cancelled_orders_leave_the_count() {
     book.rest("rest 0");
     const Ticket second = book.rest("rest 1");
     const Ticket third = book.rest("rest 2");
-    book.machine.replace(second, book.machine.quote({"rest 1", "rest 1"}, Side::Buy, 1,
-                                                    {Price::Limit, 49}));
+    book.machine.place(book.machine.quote({"rest 1", "rest 1"}, Side::Buy, 1, {Price::Limit, 49}),
+                       second);
     if (book.machine.orders().size() != 3)
         return fail("expected 3 working orders after the replacement, got "
                     + std::to_string(book.machine.orders().size()));
-    book.machine.cancel(std::set<Ticket>{third});
+    cancel_by_number(book.machine, {third});
     book.rest("rest 3");
     if (book.machine.orders().size() != 3)
         return fail("expected 3 working orders after the cancel and a new order, got "
@@ -146,8 +147,7 @@ bool exits_and_orders_share_the_count() {
     if (machine.jump(100).size() != 1) return fail("the lot did not open");
     machine.start();
     const auto exit = [&](const std::string& key) {
-        machine.protect({{key, key}, {"lot"}, pineforge::QuantityIntent::all(), {{Price::Limit, 200}}},
-                        {{machine.lots().front().number, 0}});
+        machine.protect({{key, key}, {"lot"}, pineforge::QuantityIntent::all(), {{Price::Limit, 200}}});
     };
     // The first exit has the lot's one unit and the second has none.
     exit("first");
@@ -195,10 +195,12 @@ bool default_parameter() {
 bool native_run_raises_the_cap() {
     namespace no = pineforge::native_order;
     pineforge::NativeRunSpec spec;
+    spec.identity = {"open-order-cap", 1};
     spec.initial_capital = 1e9;
     spec.point_value = spec.account_fx = 1;
     spec.max_unfilled_orders = 100001;
-    pineforge::NativeOrderLink link(spec, fill_run_grid(1, 1), {});
+    const no::WorkingRequestCore journal(spec.identity);
+    pineforge::NativeOrderLink link(journal, spec, fill_run_grid(1, 1));
     link.start(100);
     const auto rest = [&](std::uint64_t incarnation) {
         auto definition = std::make_shared<no::RequestDefinition>();
@@ -210,6 +212,7 @@ bool native_run_raises_the_cap() {
         live.remaining = no::RemainingUnits{1};
         live.authority = no::BookTransaction{};
         live.trigger_state = no::LimitReady{};
+        live.traits = no::order_trait::limited;
         link.place(live);
     };
     for (std::uint64_t i = 1; i <= spec.max_unfilled_orders; ++i) rest(i);

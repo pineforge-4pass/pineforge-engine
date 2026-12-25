@@ -66,11 +66,12 @@ NativeRunSpec specification(const char* key) {
     s.fee_kind=NativeFeeKind::CashPerExecution; s.fee_value=0;
     return s;
 }
-void configure(Host& h,const char* key) {
-    REQUIRE(h.configure_native(specification(key)).status == NativeSetupStatus::Applied);
+void configure(Host& h,const char* key,uint32_t slippage_ticks=0) {
+    auto spec=specification(key); spec.slippage_ticks=slippage_ticks;
+    REQUIRE(h.configure_native(spec).status == NativeSetupStatus::Applied);
 }
-void start_stream(Host& h,const char* key,double first=100) {
-    configure(h,key);
+void start_stream(Host& h,const char* key,double first=100,uint32_t slippage_ticks=0) {
+    configure(h,key,slippage_ticks);
     auto beginning=std::exchange(h.beginning,{});
     const Bar warmup{first,first,first,first,1,T-60000};
     REQUIRE(h.stream_begin(&warmup,1,"1","1"));
@@ -125,17 +126,23 @@ void trail_at_call(double sign) {
     auto request = reduce(1, "trail");
     request.trigger = no::Trail{1, price - sign};
     const auto trail = put(h, request);
-    // Rule 12b: the current print has already reached the start.
-    // expectation corrected: T+60000 -> T+1, because the call precedes the seal.
+    CHECK(events<no::ActivatedEvent>(h, trail).empty());
+    h.tick(2, price - .5 * sign);
+    // The print of the call has reached the start and counts for nothing. The one
+    // at T+2 is half a point worse and past the start as well.
+    // expectation corrected: T+1 -> T+2, and its price is start and best, because
+    // a trail counts from the first price after its call.
     const auto notices = events<no::ActivatedEvent>(h, trail);
     REQUIRE(notices.size() == 1);
     CHECK(notices[0].kind == no::ActivationKind::TrailArm);
-    observed(notices[0].cursor, T+1);
-    exact_price(notices[0].reached_price, price);
+    observed(notices[0].cursor, T+2);
+    exact_price(notices[0].reached_price, price - .5 * sign);
     REQUIRE(std::holds_alternative<no::TrailTrack>(notices[0].after));
-    exact_price(std::get<no::TrailTrack>(notices[0].after).best, price);
+    exact_price(std::get<no::TrailTrack>(notices[0].after).best, price - .5 * sign);
     h.advance(120000);
-    CHECK(carried(h).empty());
+    // Source: docs/pages/native-engine.md, a quiet tradable interval has a carried
+    // open. expectation corrected: none -> 1, because the clock makes the bars.
+    CHECK(carried(h).size() == 1);
     CHECK(events<no::ActivatedEvent>(h, trail).size() == 1);
     finish(h);
 }
@@ -145,26 +152,29 @@ void pending_kinds_on_carried(double sign) {
     const double price=100-sign*3;
     start_stream(h,sign>0?"T2-pending-long":"T2-pending-short",price);
     put(h,tx(sign*5,"seed")); h.tick(1,price);
-    // Place after the real closing print so all four are pending during the gap.
-    h.advance(60000);
     auto l=reduce(1,"limit"); l.trigger=no::Limit{price-sign}; const auto limit=put(h,l);
     auto s=reduce(1,"stop"); s.trigger=no::Stop{price+sign}; const auto stop=put(h,s);
     auto sl=reduce(1,"stop-limit"); sl.trigger=no::StopLimit{price+sign,price-sign};
     const auto stop_limit=put(h,sl);
     auto t=reduce(1,"trail"); t.trigger=no::Trail{1,price-sign}; const auto trail=put(h,t);
     h.advance(120000);
-    // Source: derived: rules :224, no price or activation in the empty minute; all five units remain.
-    CHECK(carried(h).empty());
-    for(const auto& handle:{limit,stop,stop_limit,trail}) {
+    // Source: this row as version 1.16.0 has it. expectation corrected: no carried
+    // open and the limit at T+120001 -> one, where the limit alone trades, because
+    // the clock makes the bars and nobody traded at a carried price.
+    const auto points=carried(h); REQUIRE(points.size()==1);
+    CHECK(points[0].coordinate.effective_time_ms==T+60000);
+    exact_price(points[0].raw_price,price);
+    const auto lf=fills(h,limit); REQUIRE(lf.size()==1);
+    CHECK(lf[0].cursor.point.ordinal==points[0].coordinate.ordinal);
+    CHECK(lf[0].cursor.point.provenance==NativePriceProvenance::CarriedOpen && lf[0].cursor.t==0);
+    exact_price(lf[0].raw_price,price);
+    for(const auto& handle:{stop,stop_limit,trail}) {
         CHECK(fills(h,handle).empty());
         CHECK(events<no::ActivatedEvent>(h,handle).empty());
         CHECK(events<no::CloseBoundEvent>(h,handle).empty());
     }
-    near(h.physical_position().signed_units,sign*5);
+    near(h.physical_position().signed_units,sign*4);
     h.tick(120001,price);
-    // Source: derived: rules :224, the first print after the gap is at T+120001 at price.
-    const auto lf=fills(h,limit); REQUIRE(lf.size()==1);
-    observed(lf[0].cursor,T+120001); exact_price(lf[0].raw_price,price);
     for(const auto& handle:{stop,stop_limit}) {
         const auto f=fills(h,handle); REQUIRE(f.size()==1);
         observed(f[0].cursor,T+120001); exact_price(f[0].raw_price,price);
@@ -190,6 +200,67 @@ void pending_kinds_on_carried(double sign) {
     near(h.physical_position().signed_units,sign); finish(h);
 }
 
+// The last price, 100, has reached all four openings. The quiet minute opens at it.
+// Source: docs/pages/native-engine.md, "Batch OHLCV vs ticks vs quiet": a carried open
+// takes market orders and limits, a stop and a stop-limit wait for a print.
+void pending_openings_on_carried(double sign) {
+    Host h; start_stream(h,sign>0?"T2-openings-long":"T2-openings-short");
+    h.tick(1,100);
+    const auto market=put(h,tx(sign,"market"));
+    auto l=tx(sign,"limit"); l.trigger=no::Limit{100+sign}; const auto limit=put(h,l);
+    auto s=tx(sign,"stop"); s.trigger=no::Stop{100-sign}; const auto stop=put(h,s);
+    auto sl=tx(sign,"stop-limit"); sl.trigger=no::StopLimit{100-sign,100+sign};
+    const auto stop_limit=put(h,sl);
+    h.advance(120000);
+    const auto points=carried(h); REQUIRE(points.size()==1);
+    for(const auto& handle:{market,limit}) {
+        const auto f=fills(h,handle); REQUIRE(f.size()==1);
+        CHECK(f[0].cursor.point.ordinal==points[0].coordinate.ordinal);
+        exact_price(f[0].raw_price,100);
+    }
+    for(const auto& handle:{stop,stop_limit}) {
+        CHECK(fills(h,handle).empty());
+        CHECK(events<no::ActivatedEvent>(h,handle).empty());
+    }
+    // The next print is 3 farther on. The stop pays it. It meets the stop of the
+    // stop-limit too, whose limit, 1 from 100, trades when a print comes back to it.
+    h.tick(120001,100+sign*3);
+    const auto sf=fills(h,stop); REQUIRE(sf.size()==1);
+    observed(sf[0].cursor,T+120001); exact_price(sf[0].raw_price,100+sign*3);
+    CHECK(fills(h,stop_limit).empty());
+    const auto met=events<no::ActivatedEvent>(h,stop_limit); REQUIRE(met.size()==1);
+    observed(met[0].cursor,T+120001);
+    h.tick(120002,100+sign);
+    const auto slf=fills(h,stop_limit); REQUIRE(slf.size()==1);
+    observed(slf[0].cursor,T+120002); exact_price(slf[0].raw_price,100+sign);
+    near(h.physical_position().signed_units,sign*4); finish(h);
+}
+
+// The print 2 from 100 meets the stop. The replacement keeps that, and its new limit,
+// 3 from 100, is already reached at that price. It is still a stop-limit: it waits
+// for a print, and the first one, 4 from 100, is past its limit. Source: the same page.
+void kept_stop_limit_on_carried(double sign) {
+    Host h; start_stream(h,sign>0?"T2-kept-long":"T2-kept-short");
+    h.tick(1,100);
+    auto request=tx(sign,"stop-limit"); request.trigger=no::StopLimit{100+sign*2,100+sign};
+    const auto sent=put(h,request);
+    h.tick(2,100+sign*2);
+    REQUIRE(events<no::ActivatedEvent>(h,sent).size()==1); CHECK(fills(h,sent).empty());
+    request.trigger=no::StopLimit{100+sign*2,100+sign*3};
+    no::ReplaceOptions options; options.retain_trigger_state=true;
+    const auto replaced=h.replace(sent,request,options);
+    REQUIRE(replaced.status==no::ReplaceStatus::Replaced && replaced.successor.has_value());
+    const auto kept=*replaced.successor;
+    h.advance(120000);
+    CHECK(carried(h).size()==1); CHECK(fills(h,kept).empty());
+    h.tick(120001,100+sign*4);
+    CHECK(fills(h,kept).empty());
+    h.tick(120002,100+sign*3);
+    const auto f=fills(h,kept); REQUIRE(f.size()==1);
+    observed(f[0].cursor,T+120002); exact_price(f[0].raw_price,100+sign*3);
+    near(h.physical_position().signed_units,sign); finish(h);
+}
+
 void active_remainders_on_carried(double sign) {
     Host h; start_stream(h,sign>0?"T2-active-long":"T2-active-short");
     put(h,tx(sign*7)); h.tick(1,100);
@@ -207,8 +278,10 @@ void active_remainders_on_carried(double sign) {
     const auto before_sl=events<no::ActivatedEvent>(h,stop_limit).size();
     const auto before_trail=events<no::ActivatedEvent>(h,trail).size();
     h.advance(120000);
-    // Source: derived: rules :224, no carried price follows the real close.
-    CHECK(carried(h).empty());
+    // Source: this row as version 1.16.0 has it. expectation corrected: no carried
+    // open -> one at the last price, because the clock makes the bars.
+    const auto points=carried(h); REQUIRE(points.size()==1);
+    exact_price(points[0].raw_price,100-sign);
     for(const auto& handle:{stop,stop_limit,trail}) CHECK(fills(h,handle).size()==1);
     CHECK(events<no::ActivatedEvent>(h,stop).size()==before_stop);
     CHECK(events<no::ActivatedEvent>(h,stop_limit).size()==before_sl);
@@ -218,6 +291,31 @@ void active_remainders_on_carried(double sign) {
     CHECK(events<no::ActivatedEvent>(h,stop_limit).size()==before_sl);
     CHECK(events<no::ActivatedEvent>(h,trail).size()==before_trail);
     near(h.physical_position().signed_units,sign); finish(h);
+}
+
+// The trail starts 2 from 100. The add of the quiet minute books 3 from it, 300 ticks
+// of slippage. Nobody traded there: the trail waits for the first print at or past its
+// start, the one 5 from 100. Source: docs/pages/native-engine.md, "Batch OHLCV vs ticks
+// vs quiet": at a carried open a trail waits for the next print.
+void add_on_carried_starts_no_trail(double sign) {
+    Host h; start_stream(h,sign>0?"T2-add-long":"T2-add-short",100,300);
+    put(h,tx(sign*5,"seed")); h.tick(1,100);
+    auto request=reduce(1,"trail"); request.trigger=no::Trail{1,100+sign*2};
+    const auto trail=put(h,request);
+    h.tick(2,100);
+    const auto add=put(h,tx(sign,"add"));
+    h.advance(120000);
+    const auto points=carried(h); REQUIRE(points.size()==1);
+    const auto f=fills(h,add); REQUIRE(f.size()==1);
+    CHECK(f[0].cursor.point.ordinal==points[0].coordinate.ordinal);
+    near(f[0].resolved_price,100+sign*3);
+    h.tick(120001,100);
+    CHECK(events<no::ActivatedEvent>(h,trail).empty());
+    h.tick(120002,100+sign*5);
+    const auto a=events<no::ActivatedEvent>(h,trail); REQUIRE(a.size()==1);
+    CHECK(a[0].kind==no::ActivationKind::TrailArm);
+    observed(a[0].cursor,T+120002); exact_price(a[0].reached_price,100+sign*5);
+    near(h.physical_position().signed_units,sign*6); finish(h);
 }
 
 void trail_arm_and_competing_hit(double sign) {
@@ -314,8 +412,9 @@ void late_bind_cannot_replay_old_bar(double sign) {
 void exact_stop_activation_price() {
     Host h; no::RequestHandle order;
     constexpr double tick=.0001;
-    // expectation corrected: .2055 -> 2055 * .0001, because rule 1 uses the tick product at the crossing.
-    constexpr double level=2055*tick;
+    // expectation corrected: 2055 * .0001 -> .2055, the row as version 1.16.0 has it, because
+    // without a grid a crossing starts from the level as it was written.
+    constexpr double level=.2055;
     h.beginning=[&](Host& self){auto r=tx(1,"exact-threshold");r.trigger=no::Stop{level};order=put(self,r);};
     auto s=specification("exact-stop-threshold");
     s.price_tick=tick;
@@ -348,10 +447,13 @@ int main(){
     for(double sign:{1.0,-1.0}){
         run_case(sign>0?"T2 trail call long":"T2 trail call short",[&]{trail_at_call(sign);});
         run_case(sign>0?"T2 pending carried long":"T2 pending carried short",[&]{pending_kinds_on_carried(sign);});
+        run_case(sign>0?"T2 openings carried long":"T2 openings carried short",[&]{pending_openings_on_carried(sign);});
+        run_case(sign>0?"T2 kept stop carried long":"T2 kept stop carried short",[&]{kept_stop_limit_on_carried(sign);});
         run_case(sign>0?"T2 active carried long":"T2 active carried short",[&]{active_remainders_on_carried(sign);});
         run_case(sign>0?"T8 trail chronology long":"T8 trail chronology short",[&]{trail_arm_and_competing_hit(sign);});
         run_case(sign>0?"T9 causative suffix long":"T9 causative suffix short",[&]{wait_child_does_not_replay_suffix(sign);});
         run_case(sign>0?"T9 late Bind long":"T9 late Bind short",[&]{late_bind_cannot_replay_old_bar(sign);});
+        run_case(sign>0?"T2 add carried long":"T2 add carried short",[&]{add_on_carried_starts_no_trail(sign);});
     }
     run_case("exact .2055 Stop threshold",[]{exact_stop_activation_price();});
     std::printf("%s native resting driver: %d cases, %d checks, %d failures\n",failures?"FAIL":"PASS",cases,checks,failures);

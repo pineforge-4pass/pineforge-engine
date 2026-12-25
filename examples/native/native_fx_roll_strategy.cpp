@@ -1,8 +1,9 @@
-// Pine-free native example: an account-currency FX curve and a margin call.
+// Pine-free native example: an account-currency FX curve, and the margin
+// call a step of it brings (NativeFxCurve).
 //
 // A JPY account (3,000,000 JPY) holds 750 shares of a USD-quoted stock on a
 // maintenance-only margin model: no opening requirement on the long side,
-// a 10 % maintenance requirement.
+// a 10 % maintenance requirement, and a call that sells the whole position.
 // Every money figure converts quote -> account at the rate in force, and the
 // run declares that rate as a curve rather than one scalar:
 //
@@ -12,22 +13,23 @@
 //
 // The requirement carries the rate -- required(P) = Q * P * fx * 10 % -- so the
 // step moves the account toward its maintenance line while no price moves.
-// Each bar keeps the rate at its open. Bar 3 still uses 150 at its close,
-// even though that instant is also bar 4's open. The roll belongs to bar 4.
+// Each price takes the rate of its own moment. Bar 3's close has the moment of
+// bar 4's open, so it is the first price at 160; the rest of bar 3 is at 150.
 //
 // The liquidation level is the price where the marked equity meets the
-// requirement. With K = 3,000,000 - 20,250 (the entry fee, paid at 150):
+// requirement. With K = 3,000,000 - 23,968.125 (the entry fee, paid at 150):
 //
-//   L(fx) = (180.00 * 750 * fx - K) / (750 * fx * 0.9)
-//   L(150) = 170.5703...     L(160) = 172.4097...
+//   L(fx) = (213.05 * 750 * fx - K) / (750 * fx * 0.9)
+//   L(150) = 207.3293...     L(160) = 209.1663...
 //
-// Bar 5 crashes to 171.50: through L(160), not through L(150). With the step
-// the machine sells 140 shares; the same run with a curve that never steps
-// liquidates nothing. The rate moved the line, not the price.
+// Bar 5 crashes to 208.40: through L(160), not through L(150). With the step
+// the kernel liquidates the whole position at that low, the first corner of
+// the way beyond L(160); the same run with a curve that never steps (only the
+// restating point) liquidates nothing. The rate moved the line, not the price.
 //
 //   c++ -std=c++17 native_fx_roll_strategy.cpp -lpineforge_kernel -o fx_roll
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 
 #include <pineforge/native_host.hpp>
 
@@ -43,11 +45,10 @@ namespace no = pineforge::native_order;
 
 constexpr std::int64_t kQuarter = 15LL * 60LL * 1000LL;
 constexpr double kUnits = 750.0;
-constexpr double kEntryPrice = 180.00;
+constexpr double kEntryPrice = 213.05;
 constexpr double kFeePercent = 0.1;          // 0.1 % of the account notional
 constexpr double kCapital = 3000000.0;       // JPY
 constexpr double kMaintenance = 0.10;
-constexpr int kRollBar = 4;
 
 // The account after the entry: the capital less the entry fee, paid at 150.
 constexpr double kBase = kCapital - kUnits * kEntryPrice * 150.0 * kFeePercent / 100.0;
@@ -77,15 +78,11 @@ private:
         ++bar_;
         if (bar_ == 0) submit({no::Transact{kUnits}, "entry", "fx-roll"});
         if (bar_ == 2) level_bar2 = native_liquidation_price();
-        if (bar_ == 3) assert(native_liquidation_price() == level_bar2);
-        if (bar_ == kRollBar) {
-            assert(physical_position().signed_units == kUnits);
-            level_bar4 = native_liquidation_price();
-        }
+        if (bar_ == 4) level_bar4 = native_liquidation_price();
     }
 
-    void on_margin_call(const no::MarginCallEvent& event) override {
-        if (!margin_call) margin_call = event;
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
+        margin_call = event;
     }
 };
 
@@ -117,23 +114,21 @@ pineforge::NativeRunSpec make_spec() {
     margin.initial_long = 0.0;
     margin.initial_short = 0.5;
     margin.maintenance_long = kMaintenance;
-    // At 171.50 the shortfall is 98,250 JPY. Cutting just 35 whole
-    // shares would leave the account short (rules :220, :223).
-    // At 2,744 JPY per share, selling 4 * 35 leaves 610 shares covered.
-    margin.shortfall_multiple = 4.0;
+    // A call sells the shortage times this, at most what is held: here it all.
+    margin.margin_call_multiple = 1000.0;
     spec.margin = margin;
     return spec;
 }
 
 // open, high, low, close, volume, timestamp (Unix milliseconds).
 const pineforge::Bar kBars[] = {
-    {179.85, 180.10, 179.70, 179.95,  900.0, 0 * kQuarter},   // submit 750 shares
-    {180.00, 180.20, 179.80, 180.10, 1200.0, 1 * kQuarter},   // filled at 180.00
-    {180.10, 180.30, 179.85, 180.15,  900.0, 2 * kQuarter},   // the restating point
-    {180.15, 180.35, 179.80, 179.90,  900.0, 3 * kQuarter},   // 150 through the close
-    {179.90, 180.05, 179.65, 179.70, 1200.0, 4 * kQuarter},   // 160 from this open
-    {179.40, 179.45, 171.50, 172.00, 3000.0, 5 * kQuarter},   // the crash
-    {172.00, 172.35, 171.70, 172.15,  900.0, 6 * kQuarter},
+    {212.95, 213.10, 212.85, 213.02,  900.0, 0 * kQuarter},   // submit 750 shares
+    {213.05, 213.20, 212.90, 213.10, 1200.0, 1 * kQuarter},   // filled at 213.05
+    {213.10, 213.25, 212.95, 213.15,  900.0, 2 * kQuarter},   // the restating point
+    {213.15, 213.30, 212.90, 213.00,  900.0, 3 * kQuarter},   // its Close: the roll
+    {213.00, 213.10, 212.75, 212.80, 1200.0, 4 * kQuarter},   // 160 from this open
+    {212.60, 212.70, 208.40, 208.90, 3000.0, 5 * kQuarter},   // the crash
+    {208.90, 209.20, 208.60, 209.00,  900.0, 6 * kQuarter},
 };
 constexpr int kBarCount = 7;
 
@@ -172,21 +167,28 @@ int main() {
     assert(stepped.level_bar2 && near(*stepped.level_bar2, level(150.0), 1e-9));
     assert(stepped.level_bar4 && near(*stepped.level_bar4, level(160.0), 1e-9));
 
-    // Bar 5 crosses L(160). Match the first notice to its closed row.
+    // Bar 5 crosses L(160): the kernel closes the book at the low, and books
+    // the loss and the exit fee at 160. The event carries the account behind
+    // the sale, at the NEW rate:
+    //   equity   = K + (208.40 - 213.05) * 750 * 160 - 25,008 = K - 583,008
+    //   required = 0, as nothing is left
     assert(stepped.margin_call.has_value());
     const auto& call = *stepped.margin_call;
-    std::printf("%s: %g units at %.6f, equity %.4f, required %.4f\n", call.id.c_str(),
-                call.units, call.fill_price, call.equity, call.required);
-    assert(call.id == "Margin call 0" && call.units == 140.0);
-    assert(call.required > call.equity && stepped.trade_count() >= 1);
+    std::printf("margin call: %g units at %.6f, equity %.4f, required %.4f, ticket %s\n",
+                call.units, call.fill_price, call.equity, call.required, call.id.c_str());
+    assert(call.units == kUnits && call.id == "Margin call 0");
+    assert(near(call.fill_price, 208.40, 1e-9));
+    assert(near(call.equity, kBase - 583008.0, 1e-6));
+    assert(call.required == 0.0);
+    assert(stepped.trade_count() == 1);
     const auto& trade = stepped.get_trade(0);
-    const double entry_fee = call.units * kEntryPrice * 150.0 * kFeePercent / 100.0;
-    const double exit_fee = call.units * call.fill_price * 160.0 * kFeePercent / 100.0;
+    const double entry_fee = kUnits * kEntryPrice * 150.0 * kFeePercent / 100.0;
+    const double exit_fee = kUnits * trade.exit_price * 160.0 * kFeePercent / 100.0;
     std::printf("  row: %s -> %s, commission %.4f, pnl %.4f\n", trade.entry_id.c_str(),
                 trade.exit_id.c_str(), trade.commission, trade.pnl);
-    assert(trade.exit_id == call.id && trade.exit_price == call.fill_price && trade.qty == call.units);
+    assert(trade.exit_id == call.id && trade.exit_price == call.fill_price);
     assert(near(trade.commission, entry_fee + exit_fee, 1e-6));
-    assert(near(trade.pnl, (call.fill_price - kEntryPrice) * call.units * 160.0 - entry_fee - exit_fee,
+    assert(near(trade.pnl, (trade.exit_price - kEntryPrice) * kUnits * 160.0 - entry_fee - exit_fee,
                 1e-6));
 
     // --- the same run, the curve never steps ---------------------------------
@@ -198,11 +200,8 @@ int main() {
     assert(!flat.margin_call.has_value() && flat.trade_count() == 0);
     assert(flat.physical_position().signed_units == kUnits);
 
-    // Observe the rate change through the account's levels. A restatement
-    // of the rate leaves the level at the same price.
-    assert(flat.level_bar2 == flat.level_bar4);
-    std::printf("FxRoll units=%g bar=%d  no-step FxRoll points: %d, margin calls: %d  closed trades: %d\n",
-                kUnits, kRollBar, flat.level_bar2 != flat.level_bar4,
-                flat.margin_call ? 1 : 0, stepped.trade_count());
+    // The summary line, printed only once every check above has passed.
+    std::printf("FxRoll units=%g price=%.2f  no-step margin calls: %d  closed trades: %d\n",
+                call.units, call.fill_price, flat.margin_call ? 1 : 0, stepped.trade_count());
     return 0;
 }

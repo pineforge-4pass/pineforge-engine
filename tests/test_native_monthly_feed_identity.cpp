@@ -83,12 +83,14 @@ public:
         return false;
     }
 
+    // Whether a feed ends the bars of a request that its inputs don't divide.
+    // expectation corrected: no aggregator until such a feed is prepared -> one from the
+    // registration on, because rows are put together by their length and no longer by a whole
+    // ratio. So this asks for the clock itself.
     bool fractional_clock() {
         auto& state = register_one("1440", "1000");
-        if (state.aggregator.is_active())
-            throw std::runtime_error("fractional evaluator already active before preparation");
         prepare_native_security_feeds(&chart, 1);
-        return state.aggregator.is_active();
+        return native_fixed_security_clock(state);
     }
 
     std::int64_t first_hour_open() {

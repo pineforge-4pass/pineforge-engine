@@ -44,7 +44,7 @@ public:
         const double missing = std::numeric_limits<double>::quiet_NaN();
         // NativeExecutionConsumer::closed_rows_sealable keeps the entire
         // newest exit-time group AND one predecessor row (keep_from=tail-1),
-        // bounded by row/phase/money finality and exit_time<script_bar_open.
+        // bounded by the rows whose fill has been told and exit_time<script_bar_open.
         // With distinct exit times, three finalized closes permit one row
         // to seal; there is no spill-chunk threshold. Use the sibling A1
         // fixture's six entry/close cycles, four bars apart, to retire a
@@ -152,9 +152,9 @@ inline void require_quote_rows(const QuoteHost& host, const ReportC& report) {
     const double fill = report.trades[0].exit_price;
     require(same_bits(last.open_profit, (fill - position.average_price) * position.signed_units),
             "FULL terminal point lost the remaining units at the partial sale");
-    double paid = 0.0;
-    for (const auto& lot : host.native_open_lots(112.0)) paid += lot.entry_commission;
-    require(same_bits(last.equity, 10000.0 + (host.raw_net_profit_sum() + (last.open_profit - paid))),
+    // expectation corrected: the lots' fees off the open profit -> among the losses, because an
+    // entry's fee is lost until its trade takes its share out (docs/order-machine.md, Equity).
+    require(same_bits(last.equity, (10000.0 + report.net_profit) + last.open_profit),
             "FULL terminal equity differs from the held account");
 }
 } // namespace report_modes_fix

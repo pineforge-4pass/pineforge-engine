@@ -4,8 +4,6 @@
 #include <pineforge/native_host.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
-#include "../src/broker_state_hash_internal.hpp"
-
 #include <cstdio>
 
 using namespace pineforge;
@@ -67,10 +65,7 @@ public:
         adapter_.set_risk_max_position_size(7.0);
     }
 
-    void mutate_cap_and_priority() {
-        adapter_.attach_execution_adapter();
-        adapter_.cap = 2;
-    }
+    void mutate_cap() { adapter_.set_risk_max_intraday_filled_orders(2); }
 
     void mutate_scheduler() {
         const Bar bars[] = {{100.0, 101.0, 99.0, 100.5, 1.0, 60000}};
@@ -129,7 +124,7 @@ int main() {
         {"configuration", &SourceProbe::mutate_configuration},
         {"staged ingress", &SourceProbe::mutate_staged_ingress},
         {"risk", &SourceProbe::mutate_risk},
-        {"priority/cap", &SourceProbe::mutate_cap_and_priority},
+        {"cap", &SourceProbe::mutate_cap},
         {"scheduler", &SourceProbe::mutate_scheduler},
     };
     for (const Group& group : groups) check_group(group);
@@ -144,7 +139,7 @@ int main() {
         source.mutate_configuration();
         source.mutate_staged_ingress();
         source.mutate_risk();
-        source.mutate_cap_and_priority();
+        source.mutate_cap();
         source.mutate_scheduler();
     }
     CHECK(native.source_extension_hash() == source_none.h);

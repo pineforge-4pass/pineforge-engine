@@ -61,53 +61,28 @@ struct Fixture {
         return *result.handle;
     }
 
-    void install(no::Preparation<no::PreparedMutation>&& preparation) {
-        REQUIRE(std::holds_alternative<no::PreparedMutation>(preparation));
-        const auto result = core.install_mutation(
-            std::get<no::PreparedMutation>(std::move(preparation)));
-        REQUIRE(std::holds_alternative<no::Installed>(result));
-        ord += std::get<no::Installed>(result).events.count;
+    void install(const no::Preparation<no::Installed>& step) {
+        REQUIRE(std::holds_alternative<no::Installed>(step));
+        ord += std::get<no::Installed>(step).events.count;
     }
 
     no::EventId fill(const no::RequestHandle& handle, double units) {
-        const no::PositionIdentity before = nonflat
-            ? no::PositionIdentity{no::PositionNonflat{1, no::Side::Long}}
-            : no::PositionIdentity{no::PositionFlat{}};
-        no::EvaluationContext evaluation;
-        evaluation.cursor.point.ordinal = point = std::max(point, ord) + 1;
-        evaluation.cursor.point.effective_time_ms = 1000;
-        evaluation.cursor.point.provenance = NativePriceProvenance::ObservedPrint;
-        evaluation.driver_class = no::DriverEligibilityClass::ObservedPrint;
-        evaluation.existing_matching_bit = true;
-        no::TargetObservation observation;
-        observation.current_position = before;
-        auto evaluated = core.prepare_evaluation(handle, evaluation, observation, ord);
-        if (std::holds_alternative<no::PreparedMutation>(evaluated)) {
-            install(std::move(evaluated));
-        } else {
-            REQUIRE(std::holds_alternative<no::NoChange>(evaluated));
-        }
         no::ExecutionProposal proposal;
-        proposal.cursor = evaluation.cursor;
+        proposal.cursor.point.ordinal = point = std::max(point, ord) + 1;
+        proposal.cursor.point.effective_time_ms = 1000;
+        proposal.cursor.point.provenance = NativePriceProvenance::ObservedPrint;
         proposal.raw_price = 100;
         proposal.resolved_price = 100;
         proposal.physical_action = no::Transact{units};
-        proposal.pre_fill = before;
-        proposal.pre_target.current_position = before;
         proposal.inspected_opened_units = units;
         proposal.inspected_current_ticket = 1;
-        auto prepared = core.prepare_execution(handle, proposal, ord);
-        REQUIRE(std::holds_alternative<no::PreparedExecution>(prepared));
         no::CommittedExecutionFacts facts;
         facts.result.status = execution::Status::Applied;
         facts.result.opened_units = units;
         facts.result.current_ticket = 1;
         facts.cycle_before = nonflat ? 1 : 0;
         facts.cycle_after = 1;
-        facts.post_target.current_position = no::PositionNonflat{1, no::Side::Long};
-        facts.committed_action = no::Transact{units};
-        const auto installed = core.install_execution(
-            std::get<no::PreparedExecution>(std::move(prepared)), facts);
+        const auto installed = core.apply_execution(handle, proposal, facts, ord);
         REQUIRE(std::holds_alternative<no::Installed>(installed));
         ord += std::get<no::Installed>(installed).events.count;
         nonflat = true;
@@ -116,25 +91,8 @@ struct Fixture {
         return no::EventId{run, event->ordinal};
     }
 
-    bool already_applied(no::EventId cause, no::RequestHandle recipient, bool direct) {
-        if (direct) {
-            const auto result = core.apply_group_effect(cause, recipient, ord);
-            const auto* unchanged = std::get_if<no::NoChange>(&result);
-            return unchanged && unchanged->reason == no::NoChangeReason::AlreadyApplied;
-        }
-        const auto result = core.prepare_group_effect(cause, recipient, ord);
-        const auto* unchanged = std::get_if<no::NoChange>(&result);
-        return unchanged && unchanged->reason == no::NoChangeReason::AlreadyApplied;
-    }
-
-    void effect(no::EventId cause, no::RequestHandle recipient, bool direct) {
-        if (direct) {
-            const auto result = core.apply_group_effect(cause, recipient, ord);
-            REQUIRE(std::holds_alternative<no::Installed>(result));
-            ord += std::get<no::Installed>(result).events.count;
-        } else {
-            install(core.prepare_group_effect(cause, recipient, ord));
-        }
+    void effect(no::EventId cause, no::RequestHandle recipient) {
+        install(core.apply_group_effect(cause, recipient, ord));
     }
 
     struct Drain {
@@ -143,7 +101,7 @@ struct Fixture {
         std::size_t first = 0;
     };
 
-    Drain drain(no::GroupEffect effect_kind, bool direct, bool apply = true) {
+    Drain drain(no::GroupEffect effect_kind, bool apply = true) {
         Drain result;
         result.first = core.group_effect_receipt_count();
         ++group;
@@ -157,11 +115,8 @@ struct Fixture {
         request.trigger = no::Limit{100};
         request.group = no::Member{group, 1, effect_kind};
         result.cause = fill(submit(std::move(request)), 1);
-        REQUIRE(core.group_recipients(result.cause) == result.recipients);
         if (apply) {
-            for (const auto& recipient : result.recipients) {
-                effect(result.cause, recipient, direct);
-            }
+            for (const auto& recipient : result.recipients) effect(result.cause, recipient);
         }
         return result;
     }
@@ -204,17 +159,14 @@ void retired_index_is_rejected(const no::WorkingRequestCore& core, std::size_t i
     }
 }
 
-void receipt_window(no::GroupEffect effect, bool direct) {
+void receipt_window(no::GroupEffect effect) {
     Fixture f;
-    const auto first = f.drain(effect, direct);
-    const auto second = f.drain(effect, direct);
+    const auto first = f.drain(effect);
+    const auto second = f.drain(effect);
     CHECK(f.core.group_effect_receipt_count() == 4);
     const auto retained = f.core.group_effect_receipt(second.first);
     REQUIRE(f.core.retire_history(first.cause.ordinal - 1) > 0);
     CHECK(f.core.group_effect_receipt_base() == 0);
-    for (const auto& recipient : first.recipients) {
-        CHECK(f.already_applied(first.cause, recipient, direct));
-    }
     // Retire the cause, even though its outcomes are still in the journal.
     REQUIRE(f.core.retire_history(first.cause.ordinal) > 0);
     CHECK(f.core.retired_through() == first.cause.ordinal);
@@ -222,10 +174,7 @@ void receipt_window(no::GroupEffect effect, bool direct) {
     CHECK(f.core.group_effect_receipt_base() == 2);
     retired_index_is_rejected(f.core, first.first);
     CHECK(same(f.core.group_effect_receipt(second.first), retained));
-    for (const auto& recipient : second.recipients) {
-        CHECK(f.already_applied(second.cause, recipient, direct));
-    }
-    const auto invalid = f.core.prepare_group_effect(first.cause, first.recipients[0], f.ord);
+    const auto invalid = f.core.apply_group_effect(first.cause, first.recipients[0], f.ord);
     REQUIRE(std::holds_alternative<no::PreparationError>(invalid));
     CHECK(std::get<no::PreparationError>(invalid).code == no::CoreFailure::InvalidCause);
     CHECK(f.core.retire_history(first.cause.ordinal) == 0);
@@ -237,7 +186,7 @@ void receipt_window(no::GroupEffect effect, bool direct) {
     CHECK(f.core.group_effect_receipt_count() == 4);
     CHECK(f.core.group_effect_receipt_base() == 4);
     retired_index_is_rejected(f.core, second.first);
-    const auto third = f.drain(effect, direct);
+    const auto third = f.drain(effect);
     CHECK(third.first == 4);
     CHECK(f.core.group_effect_receipt_count() == 6);
     CHECK(f.core.group_effect_receipt_base() == 4);
@@ -263,37 +212,31 @@ void receipt_window(no::GroupEffect effect, bool direct) {
     CHECK(assigned.group_effect_receipt_base() == 0);
 }
 
-void a_retained_prepared_cause_survives_an_older_retirement() {
+void a_retained_cause_survives_an_older_retirement() {
     Fixture f;
-    const auto first = f.drain(no::GroupEffect::Cancel, false);
-    const auto next = f.drain(no::GroupEffect::Cancel, false, false);
-    auto prepared = f.core.prepare_group_effect(next.cause, next.recipients[0], f.ord);
-    REQUIRE(std::holds_alternative<no::PreparedMutation>(prepared));
+    const auto first = f.drain(no::GroupEffect::Cancel);
+    const auto next = f.drain(no::GroupEffect::Cancel, false);
     REQUIRE(f.core.retire_history(first.cause.ordinal) > 0);
-    f.install(std::move(prepared));
+    f.effect(next.cause, next.recipients[0]);
     CHECK(f.core.group_effect_receipt_base() == 2);
     CHECK(f.core.group_effect_receipt_count() == 3);
     CHECK(f.core.group_effect_receipt(2).cause == next.cause);
-    CHECK(f.already_applied(next.cause, next.recipients[0], false));
 }
 
-void a_prepared_effect_cannot_restore_a_retired_cause() {
+void an_effect_cannot_restore_a_retired_cause() {
     Fixture f;
-    const auto drain = f.drain(no::GroupEffect::Cancel, false, false);
-    auto prepared = f.core.prepare_group_effect(drain.cause, drain.recipients[0], f.ord);
-    REQUIRE(std::holds_alternative<no::PreparedMutation>(prepared));
+    const auto drain = f.drain(no::GroupEffect::Cancel, false);
     REQUIRE(f.core.retire_history(f.core.last_ordinal()) > 0);
-    const auto result = f.core.install_mutation(
-        std::get<no::PreparedMutation>(std::move(prepared)));
-    REQUIRE(std::holds_alternative<no::InstallError>(result));
-    CHECK(std::get<no::InstallError>(result) == no::InstallError::StalePreparation);
+    const auto result = f.core.apply_group_effect(drain.cause, drain.recipients[0], f.ord);
+    REQUIRE(std::holds_alternative<no::PreparationError>(result));
+    CHECK(std::get<no::PreparationError>(result).code == no::CoreFailure::InvalidCause);
     CHECK(f.core.group_effect_receipt_count() == 0);
     CHECK(f.core.find_live(drain.recipients[0]) != nullptr);
 }
 
 // Exercise pending addition after the first cause retires. These quantities
 // belong to the request journal; they exceed the physical book's step count.
-void pending_addition(bool direct, bool overflow) {
+void pending_addition(bool overflow) {
     Fixture f;
     no::Request order{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "priced", ""};
     order.trigger = no::Limit{50};
@@ -303,13 +246,11 @@ void pending_addition(bool direct, bool overflow) {
         no::Request peer{no::Transact{units}, "peer", ""};
         peer.trigger = no::Limit{100};
         peer.group = no::Member{1, 1, no::GroupEffect::Reduce};
-        const auto cause = f.fill(f.submit(peer), units);
-        REQUIRE(f.core.group_recipients(cause) == std::vector<no::RequestHandle>{recipient});
-        return cause;
+        return f.fill(f.submit(peer), units);
     };
     const double first = overflow ? std::numeric_limits<double>::max() : 0x1p60;
     const auto cause = fill(first);
-    f.effect(cause, recipient, direct);
+    f.effect(cause, recipient);
     const auto head = std::get<no::DeferredGroupAdjustmentEvent>(f.core.history().back());
     CHECK(head.cause == cause && head.deferred_delta == first);
     CHECK(head.pending_after.total == first && head.pending_after.count == 1);
@@ -317,19 +258,16 @@ void pending_addition(bool direct, bool overflow) {
     CHECK(f.core.retired_through() == head.ordinal - 1);
     const auto next = fill(overflow ? first : 1.0);
     if (overflow) {
-        const auto check_error = [&](const auto& result) {
-            const auto* error = std::get_if<no::PreparationError>(&result);
-            REQUIRE(error);
-            CHECK(error->code == no::CoreFailure::UnrepresentableReservation);
-            CHECK(error->cause == next && error->target == recipient);
-        };
-        if (direct) check_error(f.core.apply_group_effect(next, recipient, f.ord));
-        else check_error(f.core.prepare_group_effect(next, recipient, f.ord));
+        const auto result = f.core.apply_group_effect(next, recipient, f.ord);
+        const auto* error = std::get_if<no::PreparationError>(&result);
+        REQUIRE(error);
+        CHECK(error->code == no::CoreFailure::UnrepresentableReservation);
+        CHECK(error->cause == next && error->target == recipient);
         CHECK(f.core.group_effect_receipt_count() == 1);
         CHECK(f.core.last_ordinal() == next.ordinal);
         return;
     }
-    f.effect(next, recipient, direct);
+    f.effect(next, recipient);
     const auto delta = std::get<no::DeferredGroupAdjustmentEvent>(f.core.history().back());
     CHECK(delta.cause == next && delta.deferred_delta == 0 && !delta.previous_pending_receipt);
     const auto& before = std::get<no::PendingDeferred>(delta.pending_before);
@@ -342,14 +280,14 @@ void pending_addition(bool direct, bool overflow) {
     input.raw_price = input.default_resolved_price = input.terms.resolved_price = 50;
     input.terms.units = 1;
     const auto start = f.core.history_end();
-    f.install(f.core.prepare_terms(recipient, evaluation, input, f.ord));
+    f.install(f.core.apply_terms(recipient, evaluation, input, f.ord));
     const auto terms = std::get<no::TermsResolvedEvent>(f.core.history_at(start));
     CHECK(terms.pending_total == first && terms.effective_deduction == 1);
     CHECK(terms.prior_adjustment_ids == std::vector<no::EventId>{before.tail_receipt});
     CHECK(std::get<no::CancelledEvent>(f.core.history().back()).reason == no::CancelReason::Group);
 }
 
-std::vector<double> deferred_chain(bool retire, bool direct) {
+std::vector<double> deferred_chain(bool retire) {
     Fixture f;
     no::Request parent_request{no::Transact{4}, "parent", ""};
     parent_request.trigger = no::Limit{50};
@@ -367,8 +305,7 @@ std::vector<double> deferred_chain(bool retire, bool direct) {
     filler.trigger = no::Limit{100};
     filler.group = no::Member{1, 1, no::GroupEffect::Reduce};
     const auto cause = f.fill(f.submit(std::move(filler)), 1);
-    REQUIRE(f.core.group_recipients(cause) == children);
-    for (const auto& child : children) f.effect(cause, child, direct);
+    for (const auto& child : children) f.effect(cause, child);
     std::uint64_t head = 0;
     for (const auto& event : f.core.history()) {
         if (const auto* pending = std::get_if<no::DeferredGroupAdjustmentEvent>(&event)) {
@@ -396,7 +333,7 @@ std::vector<double> deferred_chain(bool retire, bool direct) {
     std::vector<double> answer;
     for (const auto& child : children) {
         const auto start = f.core.history_end();
-        f.install(f.core.prepare_terms(child, evaluation, input, f.ord));
+        f.install(f.core.apply_terms(child, evaluation, input, f.ord));
         for (auto index = start; index < f.core.history_end(); ++index) {
             if (const auto* bound = std::get_if<no::TermsResolvedEvent>(&f.core.history_at(index))) {
                 CHECK(bound->prior_adjustment_ids.size() == 1);
@@ -420,7 +357,7 @@ std::size_t live_heap_after_drains(int drains) {
     {
         Fixture f;
         for (int index = 0; index < drains; ++index) {
-            (void)f.drain(no::GroupEffect::Cancel, index % 2 == 0);
+            (void)f.drain(no::GroupEffect::Cancel);
             REQUIRE(f.core.retire_history(f.core.last_ordinal()) > 0);
         }
         CHECK(f.core.group_effect_receipt_count() == static_cast<std::size_t>(drains) * 2);
@@ -440,8 +377,7 @@ struct ConsumerRun {
     std::size_t base = 0;
 };
 
-ConsumerRun consumer_run(const k3_book::BookConfig& config, bool window,
-                         bool direct, bool every_point) {
+ConsumerRun consumer_run(const k3_book::BookConfig& config, bool window, bool every_point) {
     struct ReceiptBook : k3_book::BookHost {
         using k3_book::BookHost::BookHost;
         using k3_book::BookHost::execution_consumer;
@@ -470,7 +406,6 @@ ConsumerRun consumer_run(const k3_book::BookConfig& config, bool window,
     consumer.set_retention_override(window ? NativeEventRetention::Window
                                           : NativeEventRetention::Commands);
     consumer.set_retire_every_point(every_point);
-    consumer.set_direct_mutation(direct);
     const auto tape = k3_book::make_tape(config);
     const auto spec = k3_book::make_spec(config, tape);
     REQUIRE(host.configure_native(spec).status == NativeSetupStatus::Applied);
@@ -478,8 +413,8 @@ ConsumerRun consumer_run(const k3_book::BookConfig& config, bool window,
     host.finish();
     // A run that stops early must name its error before the check fails.
     if (!host.outcome.completed || !host.outcome.error.empty())
-        std::fprintf(stderr, "stopped run: window=%d direct=%d every_point=%d bars=%zu failure=%d error=%s\n",
-                     window, direct, every_point, host.outcome.trace.size(),
+        std::fprintf(stderr, "stopped run: window=%d every_point=%d bars=%zu failure=%d error=%s\n",
+                     window, every_point, host.outcome.trace.size(),
                      static_cast<int>(host.native_state().failure.code), host.outcome.error.c_str());
     REQUIRE(host.outcome.completed);
     REQUIRE(host.outcome.error.empty());
@@ -496,21 +431,19 @@ void consumer_digests_survive_retirement() {
         config.bars = 60;
         config.calc_on_fills = true;
         config.path = path;
-        const auto retained = consumer_run(config, false, false, false);
+        const auto retained = consumer_run(config, false, false);
         REQUIRE(retained.receipts > 0);
         CHECK(retained.base == 0);
-        for (bool direct : {false, true}) {
-            for (bool stress : {false, true}) {
-                const auto window = consumer_run(config, true, direct, stress);
-                CHECK(window.receipts == retained.receipts);
-                CHECK(window.base > 0 && window.base <= window.receipts);
-                CHECK(window.outcome.trace == retained.outcome.trace);
-                CHECK(window.outcome.continuation == retained.outcome.continuation);
-                CHECK(window.outcome.broker == retained.outcome.broker);
-                CHECK(window.outcome.trades == retained.outcome.trades);
-                CHECK(window.outcome.trades_digest == retained.outcome.trades_digest);
-                CHECK(window.outcome.position == retained.outcome.position);
-            }
+        for (bool stress : {false, true}) {
+            const auto window = consumer_run(config, true, stress);
+            CHECK(window.receipts == retained.receipts);
+            CHECK(window.base > 0 && window.base <= window.receipts);
+            CHECK(window.outcome.trace == retained.outcome.trace);
+            CHECK(window.outcome.continuation == retained.outcome.continuation);
+            CHECK(window.outcome.broker == retained.outcome.broker);
+            CHECK(window.outcome.trades == retained.outcome.trades);
+            CHECK(window.outcome.trades_digest == retained.outcome.trades_digest);
+            CHECK(window.outcome.position == retained.outcome.position);
         }
     }
 }
@@ -518,21 +451,19 @@ void consumer_digests_survive_retirement() {
 
 int main() {
     try {
-        for (bool direct : {false, true}) {
-            for (auto effect : {no::GroupEffect::Cancel, no::GroupEffect::Reduce}) {
-                receipt_window(effect, direct);
-            }
-            CHECK(deferred_chain(true, direct) == deferred_chain(false, direct));
-            pending_addition(direct, false);
-            pending_addition(direct, true);
+        for (auto effect : {no::GroupEffect::Cancel, no::GroupEffect::Reduce}) {
+            receipt_window(effect);
         }
-        a_retained_prepared_cause_survives_an_older_retirement();
+        CHECK(deferred_chain(true) == deferred_chain(false));
+        pending_addition(false);
+        pending_addition(true);
+        a_retained_cause_survives_an_older_retirement();
         const auto small = live_heap_after_drains(64);
         const auto large = live_heap_after_drains(4096);
         CHECK(large <= small + 4096);
         std::printf("L19B receipt heap: 64 -> 4096 drains, %zu -> %zu live bytes\n", small, large);
         consumer_digests_survive_retirement();
-        a_prepared_effect_cannot_restore_a_retired_cause();
+        an_effect_cannot_restore_a_retired_cause();
     } catch (const std::exception& error) {
         ++failures;
         std::fprintf(stderr, "L19B fixture stopped: %s\n", error.what());

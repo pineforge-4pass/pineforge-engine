@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -81,7 +82,7 @@ NativeMarginModel model(double initial_long, double initial_short,
     m.initial_short = initial_short;
     m.maintenance_long = maintenance;
     m.maintenance_short = maintenance;
-    m.shortfall_multiple = multiple;
+    m.margin_call_multiple = multiple;
     return m;
 }
 
@@ -110,9 +111,8 @@ struct MarginHost final : Host {
         Host::on_native_applied(event, context);
         order.push_back("applied:" + std::to_string(event.ordinal));
     }
-    // The notice carries no applied ordinal; the journal's receipt does.
-    void on_margin_call(const no::MarginCallEvent& event) override {
-        order.push_back("margin");
+    void on_native_margin_call(const no::MarginCallEvent& event) override {
+        order.push_back("margin:" + std::to_string(event.applied.ordinal));
         margin_calls.push_back(event);
     }
 };
@@ -279,29 +279,22 @@ void per_side_initial_margin() {
         auto s = margin_spec(units > 0 ? "l4-init-long" : "l4-init-short");
         s.margin = model(0.5, 2.0, std::nullopt);
         MarginHost host;
-        if (units > 0) {
-            host.open_units = units;
-        } else {
-            host.calculation = [units](Host& h) {
-                // expectation corrected: accepted with handle -> rejected without handle, rules :642, :654
-                if (h.calculations == 1) expect_placement_refusal(h, tx(units, "entry"));
-            };
-        }
+        host.open_units = units;
         drive(host, s, twin_tape());
         const auto fills = events<no::ExecutionAppliedEvent>(host);
-        const auto rejects = events<no::RejectedEvent>(host);
-        // expectation corrected: one short match rejection -> zero, rules :654, :684
-        REQUIRE(events<no::MatchRejectedEvent>(host).empty());
+        const auto rejects = events<no::MatchRejectedEvent>(host);
+        // expectation corrected: the short refused at the call -> accepted and
+        // refused at its fill, because a stated size is asked for its money
+        // there (docs/pages/native-engine.md, "Opening admission", and 1.16.0).
+        REQUIRE(events<no::RejectedEvent>(host).empty());
         if (units > 0) {
             CHECK(fills.size() == 1);
             CHECK(rejects.empty());
             near(host.physical_position().signed_units, 10.0);
         } else {
             CHECK(fills.empty());
-            // expectation corrected: one match rejection -> one placement rejection, rules :654, :684
             REQUIRE(rejects.size() == 1);
-            // expectation corrected: InitialMargin -> PlacementAdmission, rules :654
-            CHECK(rejects.front().reason == no::RequestRejectReason::PlacementAdmission);
+            CHECK(rejects.front().reason == no::MatchRejectReason::InitialMargin);
             near(host.physical_position().signed_units, 0.0);
         }
     }
@@ -311,6 +304,7 @@ void per_side_initial_margin() {
 // "A later look that finds nothing missing leaves a waiting call as it is; one that finds something missing counts it anew."
 void a_rounded_requirement_is_covered() {
     auto s = margin_spec("covered-to-ten-digits");
+    s.ten_digit_money = true;
     s.margin = model(.5, .5, std::nextafter(.5, 1.));
     MarginHost host;
     host.open_units = 20;
@@ -319,14 +313,20 @@ void a_rounded_requirement_is_covered() {
     CHECK(host.physical_position().signed_units == 20);
 }
 
-void count_steps_before_multiplying() {
-    // A restore of 1.6 gives four steps. Below a step the call is
-    // one whole unit, expressed in the book's steps.
-    // derived from rule 18c: every size is cut down to whole units (1e-8 without a declared step), never rounded up.
-    // On the .3 grid, convert the 20 - 3 remaining steps to units once (rule 18).
+void cut_the_multiple_to_steps() {
+    // Four times a shortage of 1.6 has six whole steps, all that is held.
+    // Four times .5 has two, four times .1 none, and one step of .3.
+    // Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+    // `margin_call_multiple`, cut to whole steps and at most what is held. If that
+    // leaves none, there is no call."
+    // expectation corrected: 4 units and 2 left -> 6 and none left, because the
+    // multiple is taken before the cut to whole steps, not after it.
+    // On the .3 grid, convert the 20 - 1 remaining steps to units once.
+    // expectation corrected: their counts times 1e-8 -> .3 and 5.7, because a size "reads
+    // as the `double` next to its decimal" (the same page, "How the account reckons").
     struct Row { double capital, step, expected, remaining; };
-    for (const Row row : {Row{220, 1, 4, 2}, Row{275, 1, 1, 5}, Row{295, 1, 1, 5},
-                          Row{295, .3, (3 * 30'000'000.0) * 1e-8, (17 * 30'000'000.0) * 1e-8}}) {
+    for (const Row row : {Row{220, 1, 6, 0}, Row{275, 1, 2, 4}, Row{295, 1, 0, 6},
+                          Row{295, .3, .3, 5.7}}) {
         auto s = margin_spec("shortage-in-steps");
         s.quantity_grid = row.step;
         s.initial_capital = row.capital;
@@ -335,8 +335,8 @@ void count_steps_before_multiplying() {
         host.open_units = 6;
         drive(host, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100)});
         const auto fills = liquidations(host);
-        REQUIRE(fills.size() == 1);
-        CHECK(fills.front().closed_units == row.expected);
+        REQUIRE(fills.size() == (row.expected ? 1u : 0u));
+        if (row.expected) CHECK(fills.front().closed_units == row.expected);
         CHECK(host.physical_position().signed_units == row.remaining);
     }
 }
@@ -348,9 +348,9 @@ void maintenance_breach_sizes_by_policy() {
     //   equity   = 1000 + 20 * (95 - 100)                        = 900
     //   required = 20 * 95 * 0.5                                 = 950
     //   restore  = (950 - 900) / (95 * 0.5)                      = 20/19
-    // The shortage spans 105263157 whole steps and a fraction. One more
-    // step leaves 18.94736842 units, whose ceiling rounds to 95.00000001.
-    const double fourfold = 105263157.0 * 4.0 * 1e-8;
+    // Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+    // `margin_call_multiple`, cut to whole steps and at most what is held."
+    // 20/19 is 1.0526315789, and four times that is 4.2105263157.
     // 2.0.0 sizes every call from the shortfall: the restore-minimum and
     // flatten cases left with their policies.
     struct Case {
@@ -359,9 +359,10 @@ void maintenance_breach_sizes_by_policy() {
         double units;
     };
     const Case cases[] = {
-        // expectation corrected: 0 -> 1.05263158, because the sale covers the last fraction of a step.
-        {"l4-mult1", 1.0, 1.05263158},
-        {"l4-mult4", 4.0, fourfold},
+        // expectation corrected: 1.05263158 -> 1.05263157 and 4.21052628 -> 4.21052631,
+        // because the call multiplies first and then cuts to whole steps.
+        {"l4-mult1", 1.0, 1.05263157},
+        {"l4-mult4", 4.0, 4.21052631},
     };
     for (const auto& row : cases) {
         auto s = margin_spec(row.key);
@@ -370,7 +371,7 @@ void maintenance_breach_sizes_by_policy() {
         host.open_units = 20.0;
         drive(host, s, twin_tape());
         const auto rows = liquidations(host);
-        // expectation corrected: zero fills at one -> one, because the remaining units fit at 95.
+        // A call has no highest price. The part of a step it leaves makes no second call.
         CHECK(rows.size() == 1);
         if (rows.size() == 1) {
             // expectation corrected: 100 -> 95, rules :463, :482
@@ -408,10 +409,11 @@ void liquidation_price_accessor() {
     CHECK(host.level_at_calculation.size() == 2);
     if (host.level_at_calculation.size() == 2) {
         REQUIRE(host.level_at_calculation[1].has_value());
-        // expectation corrected: 100 -> 94.99999999472, because bar 1 sells 1.05263158 units at 95.
-        // 18.94736842 units and 994.7368421 in cash are left; half the value is required.
+        // expectation corrected: 94.99999999472 -> 95.00000004486, because bar 1 sells 1.05263157
+        // units at 95 and not 1.05263158: the call is cut to whole steps.
+        // 18.94736843 units and 994.73684215 in cash are left; half the value is required.
         near(*host.level_at_calculation[1],
-             (18.94736842 * 100.0 - 994.7368421) / (18.94736842 * 0.5));
+             (18.94736843 * 100.0 - 994.73684215) / (18.94736843 * 0.5));
     }
 }
 
@@ -505,7 +507,7 @@ void successive_levels_on_one_leg() {
     MarginHost host;
     host.open_units = 17;
     drive(host, s, {ohlc(0, 96, 96, 96, 96), ohlc(1, 98, 99, 45, 98)});
-    const auto receipts = events<no::MarginCallReceipt>(host);
+    const auto receipts = events<no::MarginCallEvent>(host);
     REQUIRE(!receipts.empty());
     const auto ordinal = receipts.front().cursor.point.ordinal;
     std::size_t calls = 0;
@@ -514,23 +516,23 @@ void successive_levels_on_one_leg() {
     // expectation corrected: 8 -> 1, rules :207, :219, :718
     CHECK(calls == 1);
     CHECK(receipts.size() == 1);
-    near(receipts.front().call.units, 17.0);
+    near(receipts.front().units, 17.0);
 }
 
 // ------------------------------------------------------------------- 7
-void margin_call_precedes_applied() {
+void applied_precedes_margin_call() {
     auto s = margin_spec("l4-order");
     s.margin = model(0.5, 0.5, 0.5);
     MarginHost single;
     single.open_units = 20.0;
     drive(single, s, twin_tape());
-    // expectation corrected: 0 -> 1 fill, notice and receipt, because the covering sale fits at 95.
+    // One fill, notice and receipt: a call has no highest price.
     REQUIRE(liquidations(single).size() == 1);
     CHECK(single.margin_calls.size() == 1);
-    CHECK(events<no::MarginCallReceipt>(single).size() == 1);
+    CHECK(events<no::MarginCallEvent>(single).size() == 1);
 
-    // Exercise the applied/notice ordering with a sale that fits the ceiling.
-    s.margin->shortfall_multiple = 4.0;
+    // Exercise the applied/notice ordering with a multiple of four.
+    s.margin->margin_call_multiple = 4.0;
     MarginHost host;
     host.open_units = 20.0;
     drive(host, s, twin_tape());
@@ -538,7 +540,7 @@ void margin_call_precedes_applied() {
     REQUIRE(rows.size() == 1);
     REQUIRE(host.margin_calls.size() == 1);
     const auto applied_tag = "applied:" + std::to_string(rows[0].ordinal);
-    const std::string margin_tag = "margin";
+    const auto margin_tag = "margin:" + std::to_string(rows[0].ordinal);
     std::size_t applied_at = host.order.size();
     std::size_t margin_at = host.order.size();
     for (std::size_t i = 0; i < host.order.size(); ++i) {
@@ -546,13 +548,17 @@ void margin_call_precedes_applied() {
         if (host.order[i] == margin_tag) margin_at = i;
     }
     CHECK(applied_at < host.order.size());
-    // Settlement reports this liquidation before the halt offers its fill.
-    CHECK(margin_at + 1 == applied_at);
-    // The cursor and the applied fill are on the journal's receipt.
-    const auto receipts = events<no::MarginCallReceipt>(host);
+    // Source: docs/pages/native-engine.md: "The host hears of a liquidation like of
+    // every other fill, through `on_native_applied`. `on_native_margin_call` follows it
+    // directly". 1.16.0 tells the two in this order.
+    // expectation corrected: the margin notice first -> second, because its fill comes first.
+    CHECK(applied_at + 1 == margin_at);
+    // The host reads the event that the journal keeps.
+    const auto receipts = events<no::MarginCallEvent>(host);
     REQUIRE(receipts.size() == 1);
-    CHECK(receipts[0].cursor == rows[0].cursor);
-    CHECK(receipts[0].applied.ordinal == rows[0].ordinal);
+    CHECK(host.margin_calls[0].ordinal == receipts[0].ordinal);
+    CHECK(host.margin_calls[0].cursor == rows[0].cursor);
+    CHECK(host.margin_calls[0].applied.ordinal == rows[0].ordinal);
 }
 
 // Derived from rule 21 (machine play); no TradingView reading
@@ -560,6 +566,7 @@ void margin_call_precedes_applied() {
 // A raw comparison would send a sale.
 void rounded_requirement_at_equity() {
     auto s = margin_spec("rounded-requirement");
+    s.ten_digit_money = true;
     s.margin = model(0.5, 0.5, 0.50000000001);
     MarginHost host;
     host.open_units = 20;
@@ -571,16 +578,19 @@ void rounded_requirement_at_equity() {
 }
 
 // ------------------------------------------------------------------- 9
-// "Otherwise the orders wait for the next open, also a margin call that the account sends only now."
-void late_shortage_waits_for_open() {
+// The closing calculation opens at once, and its fee leaves the account short at
+// that same close. No order of the program can trade there any more, the call can.
+void late_shortage_sells_at_its_close() {
     auto s = margin_spec("late-shortage");
     s.close_execution = NativeCloseExecution::NextEligiblePoint;
     s.quantity_grid = 1e-8;
-    s.margin = model(.5, .5, .5, 4);
+    // expectation corrected: initial .5 -> .45, because the entry is asked at
+    // its fill with its fee taken off (docs/pages/native-engine.md, "Opening
+    // admission", and 1.16.0): 20 * 95 * .45 = 855 fits 1000 - 100, 950 doesn't.
+    s.margin = model(.45, .45, .5, 4);
     s.fee_value = 100;
     MarginHost host;
-    // Rule 21a: the entry's own look sees 1000 against 950. Only the
-    // closing look counts the fee, leaving 900 against 950.
+    // Behind the entry and its fee the look has 900 against 950.
     host.calculation = [](Host& h) {
         if (h.calculations == 2) apply(h, put(h, tx(20, "entry")));
     };
@@ -593,15 +603,20 @@ void late_shortage_waits_for_open() {
                      f.interval_index(), int(f.cursor.point.path_phase), f.resolved_price, f.closed_units);
     // Source: derived: rule 21b, 950 - 900 = 50 sends one call.
     REQUIRE(fills.size() == 1);
-    // Source: derived: rule 3d, the first look with the fee follows the take, so wait for the open.
-    CHECK(fills[0].cursor.point.path_phase == NativePathPhase::Open);
-    // Source: derived: rule 3d, bar 1 + 1 = bar 2.
-    CHECK(fills[0].cursor.point.interval_index == 2);
-    // expectation corrected: 98 -> 95, because the new opening follows a shortage first seen after the fee.
-    // Source: derived: rule 21e, 900 / .5 / 15.78947372 = 113.99999974 covers 95 with no slip.
+    // Source: docs/pages/native-engine.md: "A margin call trades at once, at the price at
+    // which the account's look finds the shortage: ... a close".
+    // expectation corrected: the open of bar 2 -> the close of bar 1, because the call no
+    // longer waits. Both prices are 95.
+    CHECK(fills[0].cursor.point.path_phase == NativePathPhase::Close);
+    CHECK(fills[0].cursor.point.interval_index == 1);
     CHECK(fills[0].resolved_price == 95);
-    // Source: derived: rule 21b, floor(50 / 47.5 * 1e8) * 4 / 1e8 = 4.21052628.
-    near(fills[0].closed_units, 4.21052628);
+    // Four times (50 + 100) / 47.5 is 12.6315789473.
+    // Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+    // `margin_call_multiple`, cut to whole steps and at most what is held." and "A fee per
+    // order is added to the missing money."
+    // expectation corrected: 4.21052628 -> 4.21052631, because the cut comes after the multiple.
+    // expectation corrected: 4.21052631 -> 12.63157894, because a call also covers its own fee.
+    near(fills[0].closed_units, 12.63157894);
 }
 
 void mutually_exclusive_configuration() {
@@ -793,13 +808,38 @@ void maintenance_only_model() {
     CHECK(native_run_spec_digest(restated) == native_run_spec_digest(folded));
 }
 
+// Two fractions of 0 leave a side no margin, if its maintenance is set by hand. No other maintenance of 0 or
+// below stands: beside an opening requirement a side that is never liquidated leaves it unset. Red before: the
+// first row was refused as well.
+void a_side_without_a_margin() {
+    const struct {
+        double initial, maintenance;
+        bool stands;
+    } rows[]{{0.0, 0.0, true}, {0.5, 0.0, false}, {0.0, -0.25, false},
+             {0.0, std::numeric_limits<double>::quiet_NaN(), false}};
+    for (const auto& row : rows)
+        for (const bool longs : {true, false}) {
+            auto s = margin_spec("no-margin");
+            auto& margin = s.margin.emplace(model(0.5, 0.5, 0.25));
+            (longs ? margin.initial_long : margin.initial_short) = row.initial;
+            (longs ? margin.maintenance_long : margin.maintenance_short) = row.maintenance;
+            MarginHost host;
+            const auto setup = host.configure_native(s);
+            CHECK(setup.status == (row.stands ? NativeSetupStatus::Applied : NativeSetupStatus::Failed));
+            if (row.stands) continue;
+            CHECK(setup.validation.error == NativeRunSpecError::NotFinitePositive);
+            CHECK(setup.validation.field == NativeRunSpecField::MarginMaintenance);
+        }
+}
+
 // ------------------------------------------------------------------ TWIN
 // tests/test_margin_call_l4a.cpp::test_leveraged_long_adverse_low drives the
 // SAME tape through the Pine adapter with margin_long = 50 %: 20 units opened
 // at 100 on a process-orders-on-close bar, then O100 H101 L95 C96. The adapter
 // books 4 * 1.05263157 units of "Margin call" at 95.
 //
-// The native model counts the same whole steps and trades at the low.
+// The native model multiplies before it cuts to whole steps: 4.21052631 units,
+// three steps more. It trades at the low as well.
 void twin_of_adapter_margin_call() {
     auto s = margin_spec("l4-twin");
     s.margin = model(0.5, 0.5, 0.5, 4.0);
@@ -810,8 +850,11 @@ void twin_of_adapter_margin_call() {
     REQUIRE(rows.size() == 1);
     // Same bar as the adapter's row (entry bar + 1).
     CHECK(rows[0].cursor.point.interval_index == 1);
-    // Rule 21b: floor((950 - 900) / (95 * 0.5) / 1e-8) = 105263157 steps before multiplying by four.
-    const double closed = 105263157.0 * 4.0 * 1e-8;
+    // 4 * (950 - 900) / (95 * 0.5) is 4.2105263157.
+    // Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+    // `margin_call_multiple`, cut to whole steps and at most what is held."
+    // expectation corrected: 4.21052628 -> 4.21052631, because the cut comes after the multiple.
+    const double closed = 4.21052631;
     near(rows[0].closed_units, closed);
     near(host.physical_position().signed_units, 20.0 - closed);
     // expectation corrected: 100 -> 95, rules :463, :482
@@ -830,16 +873,25 @@ void full_cut_at_fractional_rate() {
     host.open_units = 8;
     drive(host, s, {ohlc(0, 1, 1, 1, 1), ohlc(1, 1, 1, 1, 1),
                     ohlc(2, .46, .46, .46, .46)});
-    // The rounded shortage of 1.025 buys two steps at .5125 each.
+    // The shortage of 1.025 buys two steps at .5125 each.
     const auto fills = liquidations(host);
     REQUIRE(fills.size() == 1);
-    CHECK(fills[0].interval_index() == 1);
+    // expectation corrected: bar 1 -> bar 0, because "a margin call trades at once, at the price at which
+    // the account's look finds the shortage: ... a close" (docs/pages/native-engine.md). The entry trades
+    // at the first bar's close, and 3.075 is short of 8 * .5125 = 4.1 there.
+    CHECK(fills[0].interval_index() == 0);
     // read: mcall-c (copy o :101); page :708-:709, :718, :762
     CHECK(fills[0].closed_units == 8);
     CHECK(host.physical_position().signed_units == 0);
 
-    // Four units remain after the first cut. At 24 the shortage
-    // is two, less than a quarter of the twelve needed per unit.
+    // Four units remain after the first cut. At 24 the shortage is two, less
+    // than a quarter of the twelve needed per unit. Four times it has no whole
+    // step, so there is no second call.
+    // Source: docs/pages/native-engine.md: "A margin call sells the shortage times
+    // `margin_call_multiple`, cut to whole steps and at most what is held. If that
+    // leaves none, there is no call."
+    // expectation corrected: two cuts -> one and 3 units left -> 4, because a
+    // program's call below one step is no longer one whole unit.
     s.initial_capital = 350;
     s.margin->maintenance_long = .5;
     MarginHost partial;
@@ -847,23 +899,21 @@ void full_cut_at_fractional_rate() {
     drive(partial, s, {ohlc(0, 100, 100, 100, 100), ohlc(1, 100, 100, 100, 100),
                        ohlc(2, 24, 24, 24, 24)});
     const auto cuts = liquidations(partial);
-    REQUIRE(cuts.size() == 2);
-    CHECK(cuts[0].interval_index() == 1);
+    REQUIRE(cuts.size() == 1);
+    // expectation corrected: bar 1 -> bar 0, for the same reason: 350 is short of 8 * 50 = 400 at that close.
+    CHECK(cuts[0].interval_index() == 0);
     CHECK(cuts[0].resolved_price == 100);
     CHECK(cuts[0].closed_units == 4);
-    CHECK(cuts[1].interval_index() == 2);
-    CHECK(cuts[1].resolved_price == 24);
-    CHECK(cuts[1].closed_units == 1);
-    CHECK(partial.physical_position().signed_units == 3);
+    CHECK(partial.physical_position().signed_units == 4);
 }
 
 }  // namespace
 
 int main() {
     test("full cut at a fractional rate", full_cut_at_fractional_rate);
-    test("count steps before multiplying", count_steps_before_multiplying);
+    test("cut the multiple to steps", cut_the_multiple_to_steps);
     test("rounded requirement", a_rounded_requirement_is_covered);
-    test("late shortage", late_shortage_waits_for_open);
+    test("late shortage", late_shortage_sells_at_its_close);
     test("neutral-without-margin", neutral_without_margin);
     test("neutral-rich-population", neutral_rich_population);
     test("per-side-initial-margin", per_side_initial_margin);
@@ -872,10 +922,11 @@ int main() {
     test("near-full-maintenance", nearly_parallel_slopes);
     test("repriced-superseded", repriced_under_superseded);
     test("successive-levels", successive_levels_on_one_leg);
-    test("margin-call-order", margin_call_precedes_applied);
+    test("margin-call-order", applied_precedes_margin_call);
     test("rounded-requirement", rounded_requirement_at_equity);
     test("configuration-conflict", mutually_exclusive_configuration);
     test("maintenance-only-model", maintenance_only_model);
+    test("side-without-a-margin", a_side_without_a_margin);
     test("twin-adapter-margin-call", twin_of_adapter_margin_call);
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

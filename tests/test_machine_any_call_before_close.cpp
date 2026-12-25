@@ -22,7 +22,7 @@ struct Script {
 struct Book final : Host {
     Market market{0.0001, 1};
     Account account;
-    pine::orders::Desk machine{market, order_words::lot_rank, &account};
+    pine::orders::Desk machine{market, &account};
     QuantityIntent wish;
     Script script;
     std::vector<Fill> fills;
@@ -37,7 +37,8 @@ struct Book final : Host {
     void calculate(double, bool) override {
         if (++closes == 1) {
             const auto& orders = machine.orders();
-            if (orders.size() == 1 && orders.front().margin && orders.front().terms.lot_id == "0")
+            if (orders.size() == 1 && orders.front().margin
+                && orders.front().terms.lot_id == "Margin call 0")
                 waiting = orders.front().steps;
             if (script.cancels) machine.cancel_all();
             machine.close({"U", "U"}, {"N"}, wish, true);
@@ -130,22 +131,28 @@ bool play(const char* name, const std::vector<std::string>& lots, double capital
 int main() {
     // Each lot loses 40 and needs 500 at the close. In both accounts the
     // deficit is 10.0125, so the call gets 4 * floor(10.0125 / 50 / 0.0001) = 8008.
-    const std::vector<Sale> capped{{100, "M", "0", 8008}, {101, "N", "U", 91992},
-                                   {102, "N", "0", 8008}};
+    // expectation corrected in the rows below: 0 -> Margin call 0 and 1 -> Margin call 1,
+    // because the machine gives a call its whole name. docs/order-machine.md, rule 21:
+    // "Number calls from `Margin call 0`".
+    const std::vector<Sale> capped{{100, "M", "Margin call 0", 8008}, {101, "N", "U", 91992},
+                                   {102, "N", "Margin call 0", 8008}};
     bool ok = play("all of N", {"N", "M"}, 1069.9875, QuantityIntent::all(), capped, 91992, 1);
     ok &= play("less than the call left", {"N", "M"}, 1069.9875, QuantityIntent::units(9.6),
                capped, 91992, 1);
     ok &= play("small close, N alone", {"N"}, 529.9875, QuantityIntent::units(0.4004),
-               {{101, "N", "1", 8008}, {103, "N", "U", 4004}}, 87988, 2);
+               {{101, "N", "Margin call 1", 8008}, {103, "N", "U", 4004}}, 87988, 2);
     ok &= play("small close, two lots", {"N", "M"}, 1069.9875, QuantityIntent::units(0.4004),
-               {{100, "M", "0", 8008}, {101, "N", "U", 4004}, {102, "N", "0", 8008}},
+               {{100, "M", "Margin call 0", 8008}, {101, "N", "U", 4004},
+                {102, "N", "Margin call 0", 8008}},
                179980, 1);
     // Call 1 spends its own exit only. Call 0 and U sleep on N with their
     // units, so closing everything gets 100000 - 8008 - 8008 - 4004 = 79980.
     ok &= play("call 0 keeps its units", {"N"}, 529.9875, QuantityIntent::units(0.4004),
-               {{101, "N", "1", 8008}, {103, "N", "all", 79980}}, 12012, 2, {false, true});
+               {{101, "N", "Margin call 1", 8008}, {103, "N", "all", 79980}}, 12012, 2,
+               {false, true});
     // cancel_all takes call 0 off N, which leaves 100000 - 8008 - 4004 = 87988.
     ok &= play("call 0 cancelled", {"N"}, 529.9875, QuantityIntent::units(0.4004),
-               {{101, "N", "1", 8008}, {103, "N", "all", 87988}}, 4004, 2, {true, true});
+               {{101, "N", "Margin call 1", 8008}, {103, "N", "all", 87988}}, 4004, 2,
+               {true, true});
     return ok ? 0 : 1;
 }

@@ -72,5 +72,21 @@ int main() {
     CHECK(v.last_error().empty());
     CHECK(v.bars_seen == 7);
 
+    // --- A live run behind three bars, fed with whole bars or with one trade
+    // a minute, which ends the bar before it. The word is heard behind the
+    // same calculation as above, and says no more. ---
+    for (const bool trades : {false, true}) {
+        AbortAtFive w;
+        bool goes_on = w.stream_begin(bars.data() + 1, 3, "1", "1");
+        CHECK(goes_on);
+        for (std::size_t i = 4; goes_on && i < bars.size(); ++i)
+            goes_on = trades ? w.stream_push_tick({bars[i].timestamp, i, bars[i].close, 1.0})
+                             : w.stream_push_bar(bars[i]);
+        CHECK(!goes_on);
+        CHECK(w.last_run_status() == 1);
+        CHECK(w.last_error().empty());
+        CHECK(w.bars_seen == 6);
+    }
+
     return failures == 0 ? 0 : 1;
 }

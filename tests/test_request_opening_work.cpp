@@ -171,7 +171,7 @@ bool right_cells() {
                     return session_intraday_bucket_end_ms(at, seconds, market.zone, market.session, cells...);
                 };
                 const TimeframeAggregator request(std::to_string(bucket), std::to_string(input), market.zone,
-                                                  market.session);
+                                                  market.session, native_calendar::as_written);
                 internal::BarGrid own, buckets;
                 for (auto at = from; at < from + 11 * day_ms; at += 3 * minute) {
                     const auto expected_end = end_of(at), expected = request.bucket_open_ms(expected_end - 1);

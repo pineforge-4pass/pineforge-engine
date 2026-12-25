@@ -1,10 +1,9 @@
-# O1 selected and observed capture handoff
+# O1 selected and observed capture
 
-Base: `583c2217d2524e8f2bc4c8a77dfa336309d741fc`.
-Rows: R03 and R04. This slice is groundwork plus capture-time metric freezing;
-it does **not** establish working SUMMARY_ONLY execution or close R03/R04.
-No remote fail-before, build, unit, corpus or charged-memory result has been
-obtained. No command requiring a local compiler or script was run.
+A working record for the project's maintainers; the pages for users are in `docs/pages`.
+It describes one change; the base is the engine before it. The change works
+out the metrics of a capture once, when it is made. It does **not** establish
+working SUMMARY_ONLY execution.
 
 ## Runtime changes
 
@@ -48,23 +47,20 @@ have a fixed 64 KiB window. FULL capture and FULL report arrays are still
 O(M) / O(Bs); scratch-backed STREAMED output remains a per-point external
 sequence. Neither qualifies as SUMMARY_ONLY.
 
-Batch-B already supplied finalizable sink recording, L17a selected validation
-latches, the two-point selected presentation, L9s sink assembly and bounded
+The base already had finalizable sink recording, selected validation
+latches, the two-point selected presentation, sink assembly and bounded
 scratch readers. Those pieces were extended rather than replaced. The
 range-end held-point rewrite and extrema prefix restore were already present;
-this lane did not change equity recording, sealing, digests or their headers.
+equity recording, sealing, digests and their headers stayed as they were.
 
 ## Exact metric integration boundary
 
-The metrics lane's `metrics_fold.hpp` and `tests/test_metrics_fold.cpp` WIP
-specify the calls below. The new capture test includes that header and
+`<pineforge/metrics_fold.hpp>` and `tests/test_metrics_fold.cpp`
+specify the calls below. `test_selected_capture_latches` includes that header and
 exercises both exact passes through the held window, comparing all 768 bytes
-to the frozen array oracle for 96 additional curves. That unit requires the
-supervisor to consume the metrics lane's header and implementation first;
-neither has been copied into this lane.
+to the frozen array oracle for 96 additional curves.
 
-The expected runtime integration calls, already exercised by the new unit
-using that WIP's exact spellings, are:
+The expected runtime integration calls, already exercised by that test, are:
 
 1. Construct `metrics::EquityMetricsFold first` before execution.
 2. Insert the selected anchor with
@@ -92,19 +88,15 @@ using that WIP's exact spellings, are:
    performs none of these calls.
 
 Do not infer exposure from nonzero open profit. Do not hold a non-recursive
-timezone guard across dispatch or replay. The recording lane must preserve
+timezone guard across dispatch or replay. The recording must preserve
 the two still-editable points and their flags until presentation is final;
 folding the penultimate selected point before its possible edit is incorrect.
 
-Still needed from the runtime integration owner: the stored/admitted
+Not part of this change: the stored/admitted
 SUMMARY_ONLY mode; its selected/observed capture branch and frozen logical
 counts; the pre-bar-zero point/replay provider; execution and trade witness
-gates; exact exposure flags; and output suppression. These require engine or
-consumer declarations outside this lane's assigned function ranges. No new
+gates; exact exposure flags; and output suppression. No new
 per-run global registry, alternate mode API or implicit fallback was added.
-The integration owner must also update the read-time metric descriptions in
-`src/native_execution_consumer.hpp` and `include/pineforge/metrics_stream.hpp`;
-this lane did not edit those shared headers.
 
 ## Presentation hooks and compatibility
 
@@ -125,7 +117,7 @@ an additional whole-array presentation hook.
 | Same file `InvalidWindowHost` | Deliberately replaces storage, grows/negates the length or throws after replacement. |
 | Same file `StorageHost` | Reads the presented first and last points and length. |
 | Same file `TradeStorageHost` | Reads/edits open-at-end trade rows, net PnL and final equity point. |
-| Same file `RandomCaptureHost` added here | Edits the last two points and hides zero, one or two points. |
+| Same file `RandomCaptureHost` | Edits the last two points and hides zero, one or two points. |
 | `tests/test_selected_window_report_integration.cpp` fixture | Counts calls, throws or sets the published length to one. |
 | `tests/test_selected_production_routes.cpp` and `tests/test_selected_window_routes.cpp` fixtures | Record the presentation event; no array reads. |
 
@@ -137,50 +129,35 @@ any custom hook. The conservative default for an arbitrary override is
 whole-array access; C++ cannot discover which indexes an override will read.
 
 For a whole-array-only presenter, summary negotiation must return
-`PF_REPORT_MODE_REPLAY_UNAVAILABLE` before execution, as specified by the
-contract lane's `docs/design/o1-report-contract.md`, “Exact second replay for
+`PF_REPORT_MODE_REPLAY_UNAVAILABLE` before execution, as specified by
+`docs/design/o1-report-contract.md`, “Exact second replay for
 SUMMARY_ONLY.”
 The provider/transport must surface the requested mode's documented error
-rather than invoke the hook with a shorter array. This declaration/error
-boundary and the required successful-summary-versus-FULL hook test remain
-unimplemented here; a documentation entry is not runtime coverage.
+rather than invoke the hook with a shorter array. This change has neither that
+declaration/error boundary nor a hook test of a successful summary against FULL.
 
-## Verification and remaining acceptance
-
-No tests in this slice have been executed. Expected fail-before behavior:
+## Tests
 
 | Test | Expected failure on the base |
 | --- | --- |
 | `test_selected_metrics_l17b` / `captured_metrics_are_frozen` | Repeated reads recompute percentages/exposure/CAGR from deliberately changed execution metric inputs, changing the raw metric block. |
 | Same executable / `frozen_sink_reads_need_no_metric_storage` | A selected read allocates a `SpillCurve` reader and trade folds; an observed read allocates a scratch reader and trade folds. The allocation-refusal interval detects both. |
-| `test_selected_capture_latches` | The frozen previous-epoch header closure lacks the new latch/window and metric-fold headers. The test also compares all failure combinations and 2,048 random arrays against the independent original scan. No remote first diagnostic is recorded yet. |
+| `test_selected_capture_latches` | It doesn't compile, because the base lacks the latch/window and metric-fold headers. The test also compares all failure combinations and 2,048 random arrays against the independent original scan. |
 
 The added random engine captures assert actual window-script counts, compare
 all 768 metric bytes to frozen array reference functions across 72 curves
 including M=0/M=1 and three timezones, and compare every published sink point.
 The helper tests assert 100,000 and 400,000 consumed points before checking
-allocation counts. These helper populations are **not** the requested real
-script-bar SUMMARY_ONLY growth test. The inherited selected sink fixture
-asserts real M at 1,000 and 1,000,000 bars; it is already bounded in Batch-B.
+allocation counts. These helper populations are **not** a growth test of
+SUMMARY_ONLY on real script bars. The selected sink fixture
+asserts real M at 1,000 and 1,000,000 bars.
 
-Outstanding: real SUMMARY_ONLY capture at M=100,000 and M=400,000 with a
-growing-before/fixed-after receipt; whole-array presenter negotiation in
-SUMMARY_ONLY and successful FULL behavior; complete B1 replay/witness
-integration; and all remote verification. Do not promote R03 or R04 to a
-complete O(1) verdict from this slice.
-
-Lab CTest rows to run are `test_selected_capture_latches`,
+The rows that walk these paths are `test_selected_capture_latches`,
 `test_selected_metrics_l17b`, `test_report_sink_selected_l17a`,
 `test_selected_window_report_integration`, `test_report_sink_equity`,
 `test_report_sink_scratch_curve` and `test_selected_production_routes`.
-The supervisor must also run preflight, complete all-target release/debug
-verification and the full corpus on the final integrated tree.
 
-No ABI exports, declaration counts, existing document anchors or hash leaves
-were changed. The new latches/window are local report state, not new durable
+No ABI exports, declaration counts or hash leaves
+were changed. The latches and the window are local report state, not new durable
 execution state. The existing report-only metric field remains under its
-existing output-state waiver. Other lanes must preserve the bodies of
-`capture_presentation` and `fill_selected_report`, the two new internal
-headers, this document, the new test unit/registration and the added capture
-tests when merging. The only edits outside the owned function bodies are
-their two include directives; no other lane's function or header was edited.
+existing output-state waiver.

@@ -21,15 +21,22 @@ int main() {
     // The same amount can be priced at several precisions and with either sign.
     const double amount = 1.235;
     const double coarse = rounded_money(amount, 3);
-    const double fine = rounded_money(amount, 4);
+    const double fine = rounded_money(amount, 15);
     const double debit = rounded_money(-amount, 3);
     if (coarse != 1.24 || fine != amount || debit != -1.24) return 1;
-    const auto again = money_detail::amounts.get({amount, 3, double(std::fegetround())}, [&] {
-        ++misses;
-        return 0.0;
-    });
-    if (misses || std::memcmp(&again, &coarse, sizeof coarse)) return 1;
-    for (int i = 2; i < 12; ++i) rounded_money(i * amount, 3);
-    const auto after = rounded_money(amount, 3);
-    if (std::memcmp(&after, &coarse, sizeof coarse) || !std::signbit(rounded_money(-0.0))) return 1;
+    // Up to fourteen digits an amount is cut where it stands and keeps
+    // nothing. Only the longer cut is kept for the next time.
+    const auto asked = [&](double digits) {
+        return money_detail::amounts.get({amount, digits, double(std::fegetround())}, [&] {
+            ++misses;
+            return 0.0;
+        });
+    };
+    const auto again = asked(15);
+    if (misses || std::memcmp(&again, &fine, sizeof fine)) return 1;
+    asked(3);
+    if (misses != 1) return 1;
+    for (int i = 2; i < 12; ++i) rounded_money(i * amount, 15);
+    const auto after = rounded_money(amount, 15);
+    if (std::memcmp(&after, &fine, sizeof fine) || !std::signbit(rounded_money(-0.0))) return 1;
 }

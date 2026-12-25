@@ -72,7 +72,7 @@ void partial(const BacktestEngine& h, bool buy) {
 // buys three more and sells two, so four are held between two calculations.
 // `told` is the largest position as each calculation reads it, behind its mark.
 void marked(bool (*marks)(int calculation), bool in_notices,
-            const std::vector<double>& told, double largest) {
+            const std::vector<double>& told, double largest, bool every_look = false) {
     std::vector<Bar> path;
     for (int i = 0; i < 5; ++i) path.push_back({100, 100, 100, 100, 1, T + i * 60000});
     path[2].high = 103;
@@ -82,6 +82,7 @@ void marked(bool (*marks)(int calculation), bool in_notices,
     settings.close_execution = NativeCloseExecution::NextEligiblePoint;
     settings.path_order = NativePathOrder::LowFirst;
     settings.report_policy = NativeReportPolicy::KernelRecordedAtHostMarks;
+    settings.report_every_look = every_look;
     REQUIRE(h.configure_native(settings).status == NativeSetupStatus::Applied);
     const auto mark = [](Host& host) {
         CHECK(host.mark_native_report_point(T + host.calculations * 60000));
@@ -188,6 +189,10 @@ int main() {
     });
     test("h: native, a mark in every notice of a fill", [] {
         marked([](int) { return false; }, true, {0, 1, 4, 4, 4}, 4);
+    });
+    // With report_every_look each fill counts, wherever the host marks.
+    test("i: native, every look, a mark in every calculation", [] {
+        marked([](int) { return true; }, false, {0, 1, 4, 4, 4}, 4, true);
     });
     return failures ? 1 : 0;
 }

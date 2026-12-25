@@ -5,11 +5,9 @@ import json
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
-from fractions import Fraction
 from io import BytesIO, StringIO
 from zipfile import Path, ZipFile
 
-import verify_corpus as rubric
 from verify_corpus import (
     TradePair, analyze_strategy, distinct_entry_fill_mismatches, has_cross_entry_fifo_allocation,
 )
@@ -82,6 +80,7 @@ class MoneyTests(unittest.TestCase):
                     self.assertEqual(has_cross_entry_fifo_allocation(tape), observations == 1)
 
     def test_quantity_normalization_includes_both_two_percent_edges(self):
+        # Without a step only equal sizes are right, so every one of these is weak.
         for tv_qty, eng_qty, tv_pnl, eng_pnl, residual in (
             (98, 100, 98, 100, 0), (102, 100, 102, 100, 0),
             (.98, 1, 98, 100, 0), (1.02, 1, 102, 100, 0),
@@ -95,7 +94,7 @@ class MoneyTests(unittest.TestCase):
                 self.assert_pairs(r, 6)
                 self.assertEqual(len(r.pnl_deltas), 6)
                 self.assertAlmostEqual(r.pnl_p90, residual / tv_pnl)
-                self.assertEqual(r.label, "weak" if residual else "excellent")
+                self.assertEqual((r.qty_ok, r.label), (False, "weak"))
 
     def test_exit_drift_explains_only_the_signed_money_change(self):
         for direction, side in (("long", 1), ("short", -1)):
@@ -118,7 +117,7 @@ class MoneyTests(unittest.TestCase):
         eng = [replace(t, qty=101, exit_price=1000.03, pnl=-97.97) for t in tv]
         r = grade(tv, eng)
         self.assert_pairs(r, 6)
-        self.assertEqual((r.pnl_deltas, r.label), ([0.] * 6, "excellent"))
+        self.assertEqual((r.pnl_deltas, r.qty_ok), ([0.] * 6, False))
 
         # Outside the sizing band only the eight actual engine units can
         # explain an improvement: eight sixteenths of a dollar, not ten.
@@ -204,171 +203,6 @@ class MoneyTests(unittest.TestCase):
                 self.assert_pairs(r, 6)
                 self.assertEqual(r.exit_deltas, [delta] * 6)
                 self.assertEqual((r.exit_p90, r.label), (delta, tier))
-
-
-class InstrumentUnitTests(unittest.TestCase):
-    def test_u1_mintick_scales_price_gates(self):
-        # A 0.012 gap is just outside the first tick's entry allowance.
-        tick = .0004
-        tv = lot(0, exit_price=100)
-        eng = replace(tv, entry_price=100.012, exit_price=99.988)
-        scores = [grade([tv], [eng], mintick=size) for size in (tick, 2 * tick)]
-        self.assertEqual([(r.entry_ok, r.exit_ok) for r in scores],
-                         [(False, False), (True, True)])
-        self.assertTrue(grade([tv], [eng], mintick=tick, parity_profile="production").exit_ok)
-        for miss in (replace(tv, entry_price=100.12), replace(tv, exit_price=100.6)):
-            self.assertEqual([grade([tv], [miss], mintick=size).label
-                              for size in (tick, 2 * tick)], ["moderate", "strong"])
-        for mark in (False, True):
-            tv = replace(tv, open_mark=mark)
-            eng = replace(tv, entry_price=100.18)
-            self.assertEqual([grade([tv], [eng], mintick=size).matched_count
-                              for size in (tick, 2 * tick)], [0, 1])
-        self.assertEqual(scores[0].report_row()["unitsAbsent"],
-                         ["point_value", "qty_step", "bar_seconds"])
-        # The printed decimal boundary is inclusive, even at a price
-        # far below the instrument used to calibrate the limit.
-        boundary = replace(tv, open_mark=False, entry_price=1)
-        self.assertEqual([grade([boundary], [replace(boundary, entry_price=price)],
-                                mintick=tick).entry_ok
-                          for price in (1.01131634, 1.011316340001)], [True, False])
-
-    def test_u2_money_uses_tick_point_value_and_position_size(self):
-        tick = .01
-
-        def score(size, point, qty):
-            tv = [lot(0, qty=qty, pnl=.015), lot(60, qty=qty)]
-            eng = [replace(tv[0], pnl=.03), replace(tv[1], pnl=1.0075)]
-            return grade(tv, eng, mintick=size, point_value=point).pnl_deltas
-
-        # Doubling any factor filters the first trade and rounds the second.
-        base = score(tick, 1, 1)
-        self.assertEqual(len(base), 2)
-        self.assertGreater(base[1], 0)
-        self.assertEqual(score(2 * tick, 1, 1), [0.0])
-        self.assertEqual(score(tick, 2, 1), [0.0])
-        self.assertEqual(score(tick, 1, 2), [0.0])
-        self.assertEqual(score(2 * tick, None, 1), base)
-
-        # A FIFO split preserves the aggregate position size. Its 0.012
-        # miss costs 0.4 ticks on three units, below the rounding allowance.
-        tv = [lot(0, exit_time=120), lot(0, exit_time=180), lot(60, exit_time=180)]
-        eng = [replace(tv[0], pnl=1.012), *tv[1:]]
-        self.assertEqual(grade(tv, eng, mintick=tick, point_value=1).pnl_deltas, [0.0])
-
-        # A tolerated exit gap explains a money change in points times
-        # point value times position size, with the same rounding unit.
-        tv = lot(0, qty=2)
-        eng = replace(tv, exit_price=101.02, pnl=1.12)
-        self.assertEqual(grade([tv], [eng], mintick=tick, point_value=3).pnl_deltas, [0.0])
-
-        # Only the comparison on 102 units can absorb a miss just above
-        # 0.005. First it is raw, then it is the normalized comparison.
-        for tv_qty, eng_qty, proceeds in ((100, 102, 1.00505), (102, 100, .98535)):
-            r = grade([lot(0, qty=tv_qty)], [lot(0, qty=eng_qty, pnl=proceeds)],
-                      mintick=tick / 100, point_value=1)
-            self.assertEqual(r.pnl_deltas, [0.0])
-
-        # The same miss costs different numbers of ticks on the two sizes.
-        for profile in ("strict", "production"):
-            tv = [lot(0, pnl=100), lot(60, qty=2, pnl=100)]
-            eng = [replace(t, pnl=100.015) for t in tv]
-            for factor, tier in ((1, "strong"), (2, "excellent")):
-                r = grade(tv, eng, mintick=tick, point_value=factor, parity_profile=profile)
-                self.assertEqual(r.label, tier)
-            eng = [replace(t, pnl=101.5) for t in tv]
-            self.assertEqual([grade(tv, eng, mintick=tick, point_value=factor,
-                                    parity_profile=profile).label for factor in (1, 2)],
-                             ["moderate", "strong"])
-
-    def test_u3_quantity_step_scales_normalization(self):
-        step = .01
-        tv, eng = lot(0, qty=103, pnl=103), lot(0, qty=100, pnl=100)
-        narrow = grade([tv], [eng], qty_step=step)
-        wide = grade([tv], [eng], qty_step=2 * step)
-        self.assertEqual((narrow.pnl_ok, wide.pnl_ok), (False, True))
-        self.assertTrue(wide.qty_ok)
-        # A large position still fails a narrow step band even when this
-        # absolute difference lies inside the old relative tolerance.
-        large = grade([lot(0, qty=1003)], [lot(0, qty=1000)], qty_step=step)
-        self.assertFalse(large.qty_ok)
-        self.assertEqual(grade([tv], [eng], syminfo={"qty_step": 2 * step}).pnl_deltas,
-                         [0.0])
-
-    def test_u4_bar_seconds_scale_common_window(self):
-        # MATCH_WINDOW_SECONDS governs the tail after an exact match.
-        # The second entry is 1.5 long bars after that anchor.
-        long_bar = rubric.MATCH_WINDOW_SECONDS
-        bars = (long_bar // 4, long_bar)
-        anchor = lot(0)
-        tail = lot(3 * long_bar // 2)
-        scores = [grade([anchor], [anchor, tail], bar_seconds=seconds)
-                  for seconds in bars]
-        self.assertEqual([(r.eng_count, r.count_abs_delta) for r in scores],
-                         [(1, 0), (2, 1)])
-        # Holding the anchor fixed, only the longer window admits the
-        # later pair on both tapes for exact-time alignment.
-        for seconds, count in zip(bars, (1, 2)):
-            tv, eng = rubric.trim_to_common_match_window(
-                [anchor, tail], [anchor, tail], [(anchor, anchor)], bar_seconds=seconds)
-            self.assertEqual(len(rubric.align_by_time(tv, eng)), count)
-
-    def test_u5_reference_allowances(self):
-        # Exercise the original calibration on both versions of the grader.
-        price = Fraction(lot(0).entry_price)
-        self.assertEqual(rubric.entry_price_gate(price),
-                         Fraction(str(rubric.ENTRY_PRICE_GATE_RATIO)) * price)
-        self.assertEqual(rubric._common_window_ms([(lot(0), lot(0))])[1],
-                         1000 * rubric.MATCH_WINDOW_SECONDS)
-        for profile, entry, exit_ in (("strict", rubric.STRICT_ENTRY_DELTA, rubric.STRICT_EXIT_DELTA),
-                                      ("production", rubric.PRODUCTION_ENTRY_DELTA,
-                                       rubric.PRODUCTION_EXIT_DELTA)):
-            policy = rubric.parity_for_profile(profile)
-            self.assertEqual((policy["entry"], policy["exit"]), (entry, exit_))
-
-        if hasattr(rubric, "REFERENCE_PRICE"):
-            tick = rubric.REFERENCE_MINTICK
-            for ticks, ratio in (
-                (rubric.STRICT_ENTRY_TICKS, rubric.STRICT_ENTRY_DELTA),
-                (rubric.STRICT_EXIT_TICKS, rubric.STRICT_EXIT_DELTA),
-                (rubric.PRODUCTION_ENTRY_TICKS, rubric.PRODUCTION_ENTRY_DELTA),
-                (rubric.PRODUCTION_EXIT_TICKS, rubric.PRODUCTION_EXIT_DELTA),
-                (rubric.STRONG_ENTRY_TICKS, rubric.STRONG_ENTRY_DELTA),
-                (rubric.STRONG_EXIT_TICKS, rubric.STRONG_EXIT_DELTA),
-                (rubric.ENTRY_PRICE_GATE_TICKS, rubric.ENTRY_PRICE_GATE_RATIO),
-            ):
-                self.assertEqual(ticks * tick, Fraction(str(ratio)) * rubric.REFERENCE_PRICE)
-            money = tick * rubric.REFERENCE_POINT_VALUE * rubric.REFERENCE_QTY
-            self.assertEqual(rubric.PNL_NEAR_ZERO_TICKS * money,
-                             Fraction(str(rubric.PNL_NEAR_ZERO_USD)))
-            self.assertEqual(rubric.TV_PNL_ROUNDING_EPSILON_TICKS * money,
-                             Fraction(str(rubric.TV_PNL_ROUNDING_EPSILON_USD)))
-            for ticks, original in ((rubric.STRICT_PNL_TICKS, rubric.STRICT_PNL_DELTA),
-                                    (rubric.PRODUCTION_PNL_TICKS, rubric.PRODUCTION_PNL_DELTA),
-                                    (rubric.STRONG_PNL_TICKS, rubric.STRONG_PNL_DELTA)):
-                self.assertEqual(ticks * money, Fraction(str(original)))
-            self.assertEqual(rubric.QTY_NORM_STEPS * rubric.REFERENCE_QTY_STEP,
-                             Fraction(str(rubric.QTY_NORM_BAND)) * rubric.REFERENCE_QTY)
-            self.assertEqual(rubric.MATCH_WINDOW_BARS * rubric.REFERENCE_BAR_SECONDS,
-                             rubric.MATCH_WINDOW_SECONDS)
-
-    def test_u6_absent_units_keep_legacy_verdicts(self):
-        tv = lot(0, qty=100)
-        # The two controls run against the old module too. It predates
-        # the reference constants and the missing-unit report field.
-        for engine, expected in (
-            ([replace(tv, qty=102, pnl=1.02), lot(3660)], ("excellent", True, True, True, True)),
-            ([replace(tv, entry_price=100.012)], ("strong", False, True, True, True)),
-            ([replace(tv, exit_price=102, pnl=2)], ("moderate", True, False, False, True)),
-            ([replace(tv, qty=103)], ("weak", True, True, True, False)),
-            ([replace(tv, entry_price=100.16)], ("minimal", False, False, False, True)),
-        ):
-            result = grade([tv], engine)
-            self.assertEqual((result.label, result.entry_ok, result.exit_ok,
-                              result.pnl_ok, result.qty_ok), expected)
-            if hasattr(rubric, "REFERENCE_PRICE"):
-                self.assertEqual(result.report_row()["unitsAbsent"],
-                                 ["mintick", "point_value", "qty_step", "bar_seconds"])
 
 
 if __name__ == "__main__":

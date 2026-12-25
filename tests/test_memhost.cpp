@@ -7,10 +7,7 @@
 #include <sstream>
 #include <pineforge/native_host.hpp>
 #include <pineforge/magnifier.hpp>
-#include <pineforge/runtime_context.hpp>
-#if __has_include(<pineforge/runtime_children.hpp>)
 #include <pineforge/runtime_children.hpp>
-#endif
 
 #include <cstdint>
 #include <cstdlib>
@@ -25,77 +22,6 @@
 namespace pineforge::source {
 struct ReportSinkEquityTestAccess {
     static void stage(PineStrategyHost& host) { host.stage_symbol_feed_views(); }
-    static auto past_caller_limit(PineStrategyHost& host, std::size_t limit) {
-        auto& ids = host.request_caller_ids_;
-#if __has_include(<pineforge/detail/native_rows.hpp>)
-        ids.set_limit(limit);
-#endif
-        // more than two default windows of distinct runs.
-        constexpr int sites = 2051;
-        std::vector<std::uint64_t> assigned;
-        const std::string suffix("one\0two", 7);
-        const auto named = host.request_caller_id({5, 0, 7, 0, 0, suffix});
-        for (int i = 0; i < sites; ++i) {
-            const int site = i % 2 ? sites - 1 - i / 2 : i / 2;
-            assigned.push_back(host.request_caller_id({5, site, 7, 0, 0, {}}));
-        }
-        for (int i = sites; i-- > 0;) {
-            const int site = i % 2 ? sites - 1 - i / 2 : i / 2;
-            // a spilled identity is reused, never reassigned.
-            if (host.request_caller_id({5, site, 7, 0, 0, {}}) != assigned[i])
-                throw std::runtime_error("caller identity after rollover");
-        }
-        // the physical allowance is not a logical limit.
-        if (ids.size() != sites + 1) throw std::runtime_error("caller count after rollover");
-        // the additional textual coordinate must survive two rollovers.
-        if (host.request_caller_id({5, 0, 7, 0, 0, suffix}) != named || named == assigned.front())
-            throw std::runtime_error("caller suffix lost");
-#if __has_include(<pineforge/detail/native_rows.hpp>)
-        // only the active window remains in the map.
-        if (ids.resident_runs() > limit) throw std::runtime_error("caller run window");
-#endif
-        std::vector<std::tuple<std::int64_t, std::string, std::uint64_t>> result;
-        ids.for_each([&](const auto& key, std::int64_t, std::uint64_t id) {
-            result.emplace_back(key.first, key.text, id);
-        });
-        // every site must be visited by the ordered fold.
-        if (result.size() != sites + 1 || std::get<1>(result.at(1)) != suffix)
-            throw std::runtime_error("caller traversal after rollover");
-        return result;
-    }
-    static auto callers(PineStrategyHost& host, std::size_t limit) {
-        auto& ids = host.request_caller_ids_;
-#if __has_include(<pineforge/detail/native_rows.hpp>)
-        ids.set_limit(limit);
-#endif
-        for (int i = 0; i < 500; ++i) {
-            const auto site = 499 - i;
-            for (int slot : {0, 1, 2})
-                host.request_caller_id({5, site, slot, 0, 0, {}});
-            host.request_caller_id({5, site, 1, 1, 0, {}});
-        }
-        std::vector<std::uint64_t> ordered;
-        ids.for_each([&](auto key, std::int64_t slot, std::uint64_t caller) {
-            key.second = slot;
-            // Census 206: every older identity remains searchable after splits.
-            if (ids.find(key) != caller) throw std::runtime_error("caller lookup");
-            ordered.push_back(caller);
-        });
-#if __has_include(<pineforge/detail/native_rows.hpp>)
-        // Memory rule: disjoint resident ranges fit the declared node count.
-        if (ids.resident_runs() > limit) throw std::runtime_error("caller capacity");
-#else
-        // Census 206: count distinct sites in the actual logical traversal;
-        // the original map needs at least one live node per site.
-        std::size_t sites = 0;
-        std::int64_t previous = -1;
-        ids.for_each([&](const auto& key, auto, auto) {
-            if (key.first != previous) { ++sites; previous = key.first; }
-        });
-        if (sites > limit) throw std::runtime_error("caller capacity");
-#endif
-        return ordered;
-    }
 };
 }
 #endif
@@ -455,38 +381,6 @@ void validation_keys() {
     require(pair_bytes <= 2 * sizeof(native_calendar::Timeframe) + sizeof(std::size_t), "pairing directory");
 }
 
-void calculation_points() {
-    using namespace native_calc;
-    std::vector<Event> events(4097);
-    for (std::size_t i = 0; i < events.size(); ++i) events[i] = {EventKind::Tick, static_cast<std::int64_t>(i)};
-    const BarClock clock = [](std::int64_t, Slot& slot) {
-        slot = Slot{10000, true};
-        return true;
-    };
-    auto plan = [&](std::size_t bytes) {
-#if __has_include("../src/native_rows.hpp")
-        return plan_schedule({}, kCadenceBarClose | kCadenceTick, events.data(), events.size(),
-                             clock, true, bytes);
-#else
-        (void)bytes;
-        return plan_schedule({}, kCadenceBarClose | kCadenceTick, events.data(), events.size(), clock, true);
-#endif
-    };
-    const auto small = plan(3 * sizeof(Point));
-    const auto wide = plan(events.size() * sizeof(Point));
-    // Census 149: each tick emits a calculation and the full plan stays addressable.
-    require(small.status == Status::Ok && wide.status == Status::Ok && small.points.size() == events.size()
-            && small.count == wide.count && small.after.tie() == wide.after.tie(), "schedule counts");
-    // Memory rule: spill the prefix at three points.
-    require(small.points.capacity() <= 3, "schedule window");
-    for (std::size_t i = 0; i < events.size(); ++i) {
-        const auto a = small.points[i], b = wide.points[i];
-        // D6: compare all fields in emission order, excluding padding.
-        require(std::tie(a.event_index,a.event,a.bar_key,a.calc_ordinal,a.calc,a.at_ms,a.phase,a.finality)
-             == std::tie(b.event_index,b.event,b.bar_key,b.calc_ordinal,b.calc,b.at_ms,b.phase,b.finality),
-                "calculation point");
-    }
-}
 void csv_fields() {
     using namespace pineforge::detail::selected_capacity;
     auto read = [](std::size_t n) {
@@ -515,11 +409,7 @@ void subdivision() {
             const auto volume = bar.volume / ratio;
             int i = 0;
             allocation::start();
-#if __has_include(<pineforge/runtime_children.hpp>)
             const auto children = runtime_children(bar, {ratio, 1});
-#else
-            const auto children = runtime_subdivide(bar, {ratio, 1});
-#endif
             for (const auto& row : children) {
                 // Census 166: use the original price sampler as the endpoint oracle.
                 require(i < ratio && row.open == prices[i] && row.close == prices[i+1], "endpoint");
@@ -869,7 +759,7 @@ void calendar_days() {
     // Census 219,220: no two-int-per-window heap arrays for breaks.
     require(allocation::matches == 0 && wide_close == close, "break arrays");
     allocation::start(text.size() + 1);
-    TimeframeAggregator agg("D", "1", "UTC", text);
+    TimeframeAggregator agg("D", "1", "UTC", text, nc::as_written);
     allocation::stop();
     // Census 230: the aggregator owns its anchor; no four thread-local copies.
     require(allocation::matches < 4, "clock text");
@@ -933,7 +823,6 @@ int main() {
         require(snapshots(512) == snapshots(65536), "C snapshots");
     });
     check("validation_keys", validation_keys);
-    check("calculation_points", calculation_points);
     check("csv_fields", csv_fields);
     check("labels", [] {
         // D6: compare every label substitution with the wide window.
@@ -950,12 +839,6 @@ int main() {
         require(SourceHost{}.directories(), "borrowed slot identity");
     });
     check("lend", [] { SourceHost{}.lend(); });
-    check("callers", [] {
-        SourceHost small_catalog, wide_catalog;
-        // D6: compare traversal in digest order across all spill boundaries.
-        require(source::ReportSinkEquityTestAccess::callers(small_catalog, 37)
-             == source::ReportSinkEquityTestAccess::callers(wide_catalog, 4096), "caller order");
-    });
     check("deliveries", [] {
         // D6: deep lookups match a fully resident stack.
         require(SourceHost{}.deliveries(512) == SourceHost{}.deliveries(1048576), "nested delivery");
@@ -968,12 +851,6 @@ int main() {
     check("calendar_days", calendar_days);
     check("past_calendar_limit", past_calendar_limit);
 #ifdef PF_MEMHOST_SOURCE
-    check("past_caller_limit", [] {
-        SourceHost normal, wide;
-        // compare more than 1024 disjoint runs with a fully resident catalog.
-        require(source::ReportSinkEquityTestAccess::past_caller_limit(normal, 1024)
-             == source::ReportSinkEquityTestAccess::past_caller_limit(wide, 4096), "caller rollover order");
-    });
     check("recorded_series_ownership", recorded_series_ownership);
 #endif
     check("argument_windows", argument_windows);

@@ -32,42 +32,37 @@ struct Looks final : om::Money {
         // Install the counter while the book is empty. The same desk
         // and the same account still receive the calls and fills.
         account = &run;
-        om::Machine empty(run.market,
-            [](const std::string&, std::size_t, std::size_t age) { return age; },
-            this, [&run] { return run.risk.call_steps(); }, run.machine.price_steps());
+        om::Machine empty(run.market, this, &run.risk, run.machine.price_steps());
         empty.restore(run.machine.state());
         static_cast<om::Machine&>(run.machine) = empty;
     }
-    om::Allowed asked(const om::Asked& call) override { return account->asked(call); }
+    const om::Account* payer() const override { return account->payer(); }
     om::Due booked(const om::Booked& lot, om::Steps waiting) override {
         return account->booked(lot, waiting);
     }
-    void traded(const om::Fill& fill) override { account->traded(fill); }
-    void observe_lot(om::Ticket lot, double price) override { account->observe_lot(lot, price); }
     void activated(const om::Instruction& terms, om::Ticket place, om::Trigger trigger,
                    double at, om::Side side, om::Steps units, om::Ticket lot) override {
         account->activated(terms, place, trigger, at, side, units, lot);
     }
-    std::string margin_call_id(om::Ticket number) const override {
-        return account->margin_call_id(number);
-    }
-    om::ExitLevel exit_level() const override { return account->exit_level(); }
+    void sees_zero(om::Ticket lot) override { account->sees_zero(lot); }
+    void call_issued(om::Ticket number) override { account->call_issued(number); }
     om::Due look(double price, om::Steps waiting) override {
         ++count;
         auto due = account->look(price, waiting);
-        sent += due.sent || due.close.has_value();
+        sent += due.sent || due.close;
         return due;
     }
 };
 
 enum class Change { Once, Repeat, Move };
 constexpr std::int64_t first_time = 1736121600000LL;
+constexpr std::int64_t minute = 60000, day = 1440 * minute;
 constexpr int inside = 1000;
 constexpr double absent = std::numeric_limits<double>::quiet_NaN();
 
 class Held final : public source::PineStrategyHost {
 public:
-    Held(Change change, bool quick) : change_(change) {
+    Held(Change change, bool quick, std::int64_t step) : change_(change) {
         attach_pine_execution_adapter();
         set_syminfo_timezone("UTC");
         set_syminfo_session("24x7");
@@ -75,6 +70,7 @@ public:
         source::PineStrategyConfig config;
         config.initial_capital = 10000;
         configure_pine_strategy(config);
+        if (step == day) set_pine_risk_max_intraday_loss(200, false);
         NativeExecutionConsumer::bound(*this).set_quiet_point_match(quick);
     }
     void on_source_bar(const Bar&) override {
@@ -99,12 +95,14 @@ private:
     Change change_;
 };
 
-void count_looks(Change change) {
+// The first bar of a day is as quiet as any other: its opening sets what the
+// day's loss is measured from, and three points are far from 200.
+void count_looks(Change change, std::int64_t step) {
     std::vector<Bar> bars;
     for (int i = 0; i < inside + 2; ++i)
-        bars.push_back({100, 103, 98, 101, 1, first_time + i * 60000});
+        bars.push_back({100, 103, 98, 101, 1, first_time + i * step});
     for (bool quick : {false, true}) {
-        Held host(change, quick);
+        Held host(change, quick, step);
         host.run(bars.data(), static_cast<int>(bars.size()));
         if (host.counts.size() != inside || !host.last_error().empty()) {
             std::fprintf(stderr, "NOT COMPARED: calculations %zu/%d, error [%s]\n",
@@ -113,8 +111,8 @@ void count_looks(Change change) {
         }
         int quiet = 0;
         for (int count : host.counts) quiet += count == 1;
-        std::printf("calls %d, band %d: %d quiet bars, first count %d\n",
-                    static_cast<int>(change), quick, quiet, host.counts.front());
+        std::printf("calls %d, days %d, band %d: %d quiet bars, first count %d\n",
+                    static_cast<int>(change), step == day, quick, quiet, host.counts.front());
         for (int count : host.counts)
             require(count == (quick ? 1 : 5), "unexpected number of account looks");
     }
@@ -130,7 +128,7 @@ void numbers(Words& words, std::initializer_list<double> values) {
 }
 
 void record_book(Words& row, std::vector<std::string>& names,
-                 const std::vector<PyramidEntry>& lots, const TradeLedger& trades) {
+                 const pineforge::detail::LotBook& lots, const TradeLedger& trades) {
     row.push_back(lots.size());
     for (const auto& lot : lots) {
         row.push_back(lot.entry_incarnation);
@@ -140,8 +138,8 @@ void record_book(Words& row, std::vector<std::string>& names,
         row.push_back(lot.skip_entry_bar_low);
         row.push_back(lot.closes_before_entry);
         numbers(row, {lot.price, lot.qty, lot.max_runup, lot.max_drawdown,
-                      lot.sampled_max_runup, lot.sampled_max_drawdown,
-                      lot.entry_commission_account, lot.entry_commission_count});
+                      lot.sampled_max_runup_pct, lot.sampled_max_drawdown_pct,
+                      lot.entry_commission_account, lot.entry_commission_paid, lot.entry_commission_count});
         names.insert(names.end(), {lot.entry_id, lot.entry_comment});
     }
     row.push_back(trades.size());
@@ -160,7 +158,7 @@ void record_book(Words& row, std::vector<std::string>& names,
         numbers(row, {trade.entry_price, trade.exit_price, trade.qty, trade.commission,
                       trade.pnl, trade.pnl_pct, trade.max_runup, trade.max_drawdown,
                       trade.entry_commission, trade.exit_commission, trade.cumulative_pnl,
-                      trade.sampled_max_runup, trade.sampled_max_drawdown});
+                      trade.sampled_max_runup_pct, trade.sampled_max_drawdown_pct});
         names.insert(names.end(), {trade.entry_id, trade.exit_id, trade.entry_comment,
                                    trade.exit_comment});
     }
@@ -170,7 +168,7 @@ void record_book(Words& row, std::vector<std::string>& names,
 // the calculation. Compare price and money bits, including signed zero.
 class Series final : public source::PineStrategyHost {
 public:
-    Series(unsigned variant, bool buy, double margin, bool quick)
+    Series(unsigned variant, bool buy, double margin, bool quick, std::int64_t step)
         : variant_(variant), buy_(buy) {
         attach_pine_execution_adapter();
         set_syminfo_timezone("UTC");
@@ -183,17 +181,18 @@ public:
         config.commission_type = static_cast<int>(CommissionType::CASH_PER_ORDER);
         config.commission_value = 0.125;
         config.process_orders_on_close = variant == 2;
-        config.calc_on_order_fills = variant == 3;
+        config.calc_on_order_fills = after_fills();
         config.close_entries_rule_any = variant == 3;
         configure_pine_strategy(config);
         if (variant == 4) set_pine_risk_max_intraday_loss(8, false);
         if (variant == 5) set_pine_risk_max_drawdown(5, false);
         if (variant == 6) set_pine_risk_max_intraday_filled_orders(3);
         if (variant == 7) {
-            const std::int64_t times[]{first_time, first_time + 600000, first_time + 960000};
+            const std::int64_t times[]{first_time, first_time + 10 * step, first_time + 16 * step};
             const double rates[]{1, 2, 0.5};
             set_account_currency_fx_series(times, rates, 3);
         }
+        if (variant == 10) set_pine_risk_max_cons_loss_days(2);
         fixture_retain_all_events();
         set_broker_state_hash_recording(true);
         NativeExecutionConsumer::bound(*this).set_quiet_point_match(quick);
@@ -225,14 +224,36 @@ public:
         return hash;
     }
 
+    // An entry waits at a stop on either side, and each has an exit of its own. Variant 11 sends
+    // them once in 24 bars. The other two send the exits at every calculation, and the entries as
+    // long as nothing is held.
+    void either_side(int i) {
+        const int step = i % 24;
+        if (step == 22) {
+            strategy_cancel_all();
+            strategy_close_all();
+        }
+        if (step > 21 || (variant_ == 11 && step)) return;
+        const bool flat = source::OrderLinkTest::active(link_).machine.lots().empty();
+        for (const bool up : {buy_, !buy_}) {
+            const double d = up ? 1 : -1;
+            const std::string id = up ? "up" : "down";
+            if (flat) strategy_entry(id, up, absent, 100 + 6 * d, 1);
+            strategy_exit("from " + id, id, 100 + 14 * d, 100 - 7 * d);
+        }
+    }
+
     void on_source_bar(const Bar& bar) override {
         const int i = pine_bar_index();
-        if (last_ == i) return;
-        last_ = i;
-        auto& run = source::OrderLinkTest::active(link_);
-        if (!i) looks.install(run);
-        if (i && variant_ != 3 && looks.count == (variant_ == 2 ? 2 : 1)) ++quiet;
-        looks.count = 0;
+        const bool again = last_ == i;
+        if (!again) {
+            last_ = i;
+            if (!i) looks.install(source::OrderLinkTest::active(link_));
+            if (i && !after_fills() && looks.count == (variant_ == 2 ? 2 : 1)) ++quiet;
+            looks.count = 0;
+        }
+        if (variant_ > 10) return either_side(i);
+        if (again) return;
         const double d = buy_ ? 1 : -1;
         switch (i % 24) {
         case 0:
@@ -286,13 +307,14 @@ public:
     mutable std::vector<std::string> names;
     int quiet = 0;
 private:
+    bool after_fills() const { return variant_ == 3 || variant_ == 13; }
     Looks looks;
     unsigned variant_;
     bool buy_;
     int last_ = -1;
 };
 
-std::vector<Bar> path(unsigned seed, unsigned variant) {
+std::vector<Bar> path(unsigned seed, unsigned variant, std::int64_t step) {
     std::mt19937 random(seed);
     std::vector<Bar> bars;
     for (int i = 0; i < 48; ++i) {
@@ -300,7 +322,7 @@ std::vector<Bar> path(unsigned seed, unsigned variant) {
         const double high = open + (random() % 16) * 0.25;
         const double low = open - (random() % 16) * 0.25;
         const double last = random() % 2 ? high : low;
-        const auto time = first_time + i * 60000;
+        const auto time = first_time + i * step;
         Bar bar{open, high, low, last, 1, time};
         switch (i % 24) {
         case 0: case 1: case 2:
@@ -324,14 +346,14 @@ std::vector<Bar> path(unsigned seed, unsigned variant) {
     return bars;
 }
 
-void compare_bars() {
+void compare_bars(std::int64_t step) {
     int quiet = 0;
-    for (unsigned variant = 0; variant < 10; ++variant) {
+    for (unsigned variant = 0; variant < 14; ++variant) {
         for (double margin : {50., 100., 150.}) {
             for (bool buy : {false, true}) {
                 const auto seed = 12773U + 1000 * variant + static_cast<unsigned>(margin) + buy;
-                const auto bars = path(seed, variant);
-                Series quick(variant, buy, margin, true), full(variant, buy, margin, false);
+                const auto bars = path(seed, variant, step);
+                Series quick(variant, buy, margin, true, step), full(variant, buy, margin, false, step);
                 for (auto* host : {&quick, &full}) {
                     const int n = static_cast<int>(bars.size());
                     if (variant == 1)
@@ -357,11 +379,18 @@ void compare_bars() {
                 require(quick.native_continuation_hash() == full.native_continuation_hash(),
                         "final continuation diverged");
                 require(full.quiet == 0, "the walk missed a look");
+                // Of the 47 bars behind the first one four trade: 3 and 11, and each 24 later. An
+                // entry gets its units at its call, and then nothing was held. So the second one
+                // closes the lot of the first and opens none. No other bar comes to a level.
+                if ((variant == 11 || variant == 12) && quick.quiet != 43) {
+                    std::fprintf(stderr, "variant %u: %d quiet bars, 43 expected\n", variant, quick.quiet);
+                    throw std::runtime_error("an exit for an entry that waits had a bar walked");
+                }
                 quiet += quick.quiet;
             }
         }
     }
-    std::printf("seeded paths: %d quiet bars\n", quiet);
+    std::printf("seeded paths, days %d: %d quiet bars\n", step == day, quiet);
     require(quiet > 0, "no quiet bar on the seeded paths");
 }
 
@@ -545,14 +574,57 @@ void native_bars() {
         require(quick.trade_count() >= 2, "opening call or reached offer missing");
     }
 }
+
+// A script trades at the close. As that fill is told, its host sends an order of its own, which waits
+// far away, so every bar behind it is quiet. Each calculation reads the digest of the bar before it.
+class Beside final : public source::PineStrategyHost {
+public:
+    explicit Beside(bool quick) {
+        attach_pine_execution_adapter();
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("24x7");
+        set_syminfo_mintick(0.01);
+        source::PineStrategyConfig config;
+        config.initial_capital = 10000;
+        config.process_orders_on_close = true;
+        configure_pine_strategy(config);
+        NativeExecutionConsumer::bound(*this).set_quiet_point_match(quick);
+    }
+    void on_source_bar(const Bar&) override {
+        digests.push_back(broker_state_hash());
+        if (!pine_bar_index()) strategy_entry("held", true, absent, absent, 1);
+    }
+    void on_native_applied_event(const native_order::ExecutionAppliedEvent&, const NativeDecisionContext&) override {
+        native_order::Request own{native_order::Transact{1}, "own", ""};
+        own.trigger = native_order::Limit{50};
+        sent += submit(own).handle.has_value();
+    }
+    std::vector<std::uint64_t> digests;
+    int sent = 0;
+};
+
+void order_behind_the_close() {
+    std::vector<Bar> bars;
+    for (int i = 0; i < 6; ++i) bars.push_back({100, 103, 98, 101, 1, first_time + i * minute});
+    Beside quick(true), full(false);
+    for (auto* host : {&quick, &full}) {
+        host->run(bars.data(), static_cast<int>(bars.size()));
+        require(host->last_error().empty() && host->sent == 1 && host->digests.size() == bars.size(),
+                "the host has sent no order behind the close");
+    }
+    require(quick.digests == full.digests, "digests behind a host's own order diverged");
+}
 } // namespace
 
 int main() try {
-    count_looks(Change::Once);
-    count_looks(Change::Repeat);
-    count_looks(Change::Move);
-    compare_bars();
+    count_looks(Change::Once, minute);
+    count_looks(Change::Repeat, minute);
+    count_looks(Change::Move, minute);
+    count_looks(Change::Once, day);
+    compare_bars(minute);
+    compare_bars(day);
     native_bars();
+    order_behind_the_close();
     check_edges();
     return 0;
 } catch (const std::exception& error) {

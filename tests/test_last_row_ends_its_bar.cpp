@@ -107,6 +107,7 @@ bool check(const Rows& kind, const char* chart, Close close, bool whole, bool ra
         request.script_tf = chart;
         request.engine_timezone = symbol.timezone;
         request.session = symbol.session;
+        request.hours_alone = true;  // as the run of a script takes its rows
         plan = plan_selected_primary_with_days(rows.data(), rows.size(), request, {symbol, listed, {}});
         if (plan.status != SelectedPlanStatus::Ok) return fail("the plan refuses the rows, '" + plan.option + "'");
         if (strategy_set_selected_window_v1(handle, &range) != 0) return fail("the range isn't taken");

@@ -462,31 +462,35 @@ constexpr Point kCalcOnOrderFills_curve[] = {
 // exit records. Trades, equity curves, marks and counts did not move.
 // expectation corrected: state hashes only
 // The state hash now folds the account's highest and lowest equity.
+// expectation corrected (kCalcOnOrderFills_hashes, 24 of 24 values), because a script's settings,
+// account, orders, open lots and used bars are folded in another form (docs/pages/abi-stability.md,
+// "Broker v22, consumer v14"): a call's id, comment and text, for one, as words and no longer as
+// the numbers under which a run keeps them. Trades, curve and marks did not move.
 constexpr std::uint64_t kCalcOnOrderFills_hashes[] = {
-    4605639051500467497ull,
-    46482518034775707ull,
-    9765502950839951906ull,
-    3806873012053397830ull,
-    7727703262111046103ull,
-    14872856765981727843ull,
-    4811022574256453783ull,
-    5931029821000822339ull,
-    7165289199552123813ull,
-    10697004455704599268ull,
-    17676995178129640887ull,
-    1436060399630379284ull,
-    13410994409028645083ull,
-    4977453119386128330ull,
-    6509248740422005900ull,
-    15319325248785872917ull,
-    6125628025292826579ull,
-    292855244237143482ull,
-    12802820590246396920ull,
-    3451821842982931941ull,
-    17890676309351560204ull,
-    4532143260508892308ull,
-    10736292439107372263ull,
-    6805911359182116709ull,
+    7859065855930407080ull,
+    3343452381535075563ull,
+    2452880420571362418ull,
+    6566117054744116119ull,
+    9690496829348782513ull,
+    4992100655651497927ull,
+    16095490779468480757ull,
+    7704323897416961398ull,
+    6207075413635558293ull,
+    13239866134484244342ull,
+    861834411066418921ull,
+    13021992775457346672ull,
+    1204348250692875249ull,
+    5964550298353470958ull,
+    9180432269766721033ull,
+    4047074887097809211ull,
+    10778581125115361369ull,
+    8564153082428010323ull,
+    8154345285351943386ull,
+    13386503130213037575ull,
+    17536959504730023077ull,
+    16677458803404338713ull,
+    15751737974736905098ull,
+    14355980617640965302ull,
 };
 constexpr Row kCalcOnOrderFills_rows[] = {
     {1736121780000LL, 1736122080000LL, 101.5, 100.5, 2, -6, 4, 0.5, 4.5, 1, 0},
@@ -577,6 +581,8 @@ void adapter_states_the_policy() {
     const auto state = probe.native_state();
     REQUIRE(state.spec != nullptr);
     CHECK(state.spec->report_policy == NativeReportPolicy::KernelRecordedAtHostMarks);
+    // A script's account looks at every price and pays an entry's fee at the fill.
+    CHECK(state.spec->report_every_look && state.spec->report_entry_fee_when_paid);
     // TradingView's range-end report is report shape, not a mark-to-market
     // row, so the kernel's own range-end producer stays off (§1.8 RP5).
     CHECK(state.spec->report_open_position_at_end == false);

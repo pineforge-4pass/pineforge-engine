@@ -6,8 +6,8 @@ namespace pineforge {
 
 enum class MagnifierDistribution {
     UNIFORM,          // Equal spacing along path length
-    COSINE,           // Dense at segment endpoints (Chebyshev-like)
-    TRIANGLE,         // Dense at midpoints of each segment
+    COSINE,           // Dense at both ends of the whole path
+    TRIANGLE,         // Dense in the middle of the whole path
     ENDPOINTS,        // Always include exact O,H,L,C + uniform fill between (default)
     FRONT_LOADED,     // Dense near O (simulates opening-impulse price action)
     BACK_LOADED,      // Dense near C (simulates closing-impulse price action)

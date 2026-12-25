@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_trails_move_alone)
+pineforge_add_unit_test(test_trails_move_alone)

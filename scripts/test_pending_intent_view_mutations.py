@@ -39,8 +39,12 @@ class ProjectionCoverage(unittest.TestCase):
         self.assertEqual(result["mirror"], 406)
         # Waiting exits now show seven live definition fields: incarnation,
         # revision, value present, stop price, loss ticks, trail price and offset.
-        self.assertEqual(result["dynamic"], 109)
-        self.assertEqual(result["debt"], 295)
+        # expectation corrected: 109 -> 103 and 295 -> 301, because every waiting order shows
+        # four more (its incarnation, its birth cause, the units that a market order asked for
+        # itself and whether it was called in a position), and the ten fields of the
+        # cancellation receipt, which no run ever filled, are fixed values since it went.
+        self.assertEqual(result["dynamic"], 103)
+        self.assertEqual(result["debt"], 301)
         self.assertEqual(result["rule_constants"], 2)
 
     def test_arbitrary_field_cannot_be_folded_to_zero(self):

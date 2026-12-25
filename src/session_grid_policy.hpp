@@ -12,25 +12,6 @@
 
 namespace pineforge::session_grid_policy {
 
-// One declared window in minutes after local midnight; a close before its open runs over midnight.
-struct WindowMinutes {
-    int open = -1, close = -1;
-    bool runs_overnight() const { return close > 0 && close <= open; }
-};
-
-// The first declared window sets the day's stamp, even before the first trade.
-inline WindowMinutes first_window(const native_calendar::SessionCalendar& calendar) {
-    if (calendar.windows().empty()) return {};
-    const auto& window = calendar.windows().front();
-    return {window.start_minutes(), window.end_minutes()};
-}
-
-inline WindowMinutes first_window(std::string_view session, std::string_view timezone,
-                                  std::int64_t ms) {
-    const auto* cal = native_calendar::kept_calendar(session, timezone);
-    return cal ? first_window(native_calendar::schedule_at(*cal, ms)) : WindowMinutes{};
-}
-
 // Offsets from the regular first open, in local minutes. A comma restarts
 // the count, U counts the break and S pauses until the next regular open.
 struct Grid {
@@ -39,6 +20,7 @@ struct Grid {
     int close = 1440;
     int extended = 1440;
     int next = 1440;
+    bool later_day = false;  // by the windows that open on a later day alone (grid_at)
 };
 
 inline int offset(const native_calendar::SessionCalendar& cal, int minute) {
@@ -73,12 +55,45 @@ inline int regular_end(const native_calendar::SessionCalendar& cal) {
     return cal.all_day() ? 1440 : std::min(end, 1440);
 }
 
-inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std::int64_t bucket_ms) {
+// The day on which a window opens, counted from the one on which the first window does.
+// Only the hours of a single date can open on more than one. Below 0 before the first.
+inline int opens_on(const native_calendar::SessionCalendar& cal, const native_calendar::SessionWindow& w) {
+    const int night = native_calendar::night_from(cal);
+    const auto opening = [night](const native_calendar::SessionWindow& window) {
+        return native_calendar::opening_day(window.start_day_offset(), window.start_minutes(), night) * 1440
+            + window.start_minutes();
+    };
+    const int behind = opening(w) - opening(cal.windows().front());
+    return behind < 0 ? -1 : behind / 1440;
+}
+
+// `day` is the one that `minute` lies in, counted in the same way, where it is known. Two
+// nights can open at the same minute of different days: while windows of this day trade
+// and commas part them from the others, the others have no say.
+inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std::int64_t bucket_ms,
+                    int day = -1) {
     Grid result;
     const auto& windows = cal.windows();
     if (windows.empty()) return result;
-    std::size_t first = 0;
-    for (std::size_t i = 1; i < windows.size(); ++i) {
+    std::size_t first = 0, count = windows.size();
+    if (day >= 0) {
+        const auto today = [&](const auto& w) { return opens_on(cal, w) == day; };
+        const auto from = std::find_if(windows.begin(), windows.end(), today);
+        const auto to = std::find_if_not(from, windows.end(), today);
+        const auto apart = [&](auto at) {
+            return at == windows.begin() || at == windows.end() || at->separator_before() == ',';
+        };
+        if (apart(from) && apart(to) && std::any_of(from, to, [&](const auto& w) {
+                const int start = offset(cal, w.start_minutes());
+                return start <= minute && minute < start + grid_minutes(w, w.extended_end_minutes());
+            })) {
+            first = static_cast<std::size_t>(from - windows.begin());
+            count = static_cast<std::size_t>(to - windows.begin());
+            result.open = offset(cal, from->start_minutes());
+            result.later_day = day > 0;
+        }
+    }
+    for (std::size_t i = first + 1; i < count; ++i) {
         const auto& w = windows[i];
         if (w.separator_before() != ',') continue;
         const int start = offset(cal, w.start_minutes());
@@ -92,7 +107,7 @@ inline Grid grid_at(const native_calendar::SessionCalendar& cal, int minute, std
     result.anchor = result.open - (head.start_minutes() - head.anchor_minutes() + 1440) % 1440;
     result.close = result.extended = result.open;
     int paused = 0;
-    for (std::size_t i = first; i < windows.size(); ++i) {
+    for (std::size_t i = first; i < count; ++i) {
         const auto& w = windows[i];
         if (i != first && w.separator_before() == ',') break;
         const int start = offset(cal, w.start_minutes());
@@ -194,6 +209,33 @@ inline std::optional<std::tuple<std::int64_t, std::int64_t, std::int64_t>> count
         if (end > stop) end = advance(end, resume - stop);
     })) return std::nullopt;
     return result;
+}
+
+struct HoursCell {
+    std::int64_t ordinal = 0;
+    std::int64_t open = 0;
+    std::int64_t end = 0;
+    std::int64_t point = 0;  // the time that it was counted with
+
+    // Whether the cell reaches its group's close, and so runs on through the extension.
+    bool closes(std::int64_t close) const { return point < close && end >= close; }
+};
+
+// The cell of a day's hours that holds `ms`: one rule for the two readers of intraday bars,
+// the native calendar's and the timeframe one. The group opens at `start` and trades to
+// `close`; its extension ends at `extended`, which is `close` without one. A time inside the
+// extension is counted in front of the close, and no cell opens before its group. Where a
+// cell that does not close the group ends is for its reader to say.
+template<class Wall>
+inline std::optional<HoursCell> hours_cell(
+        const native_calendar::SessionCalendar* cal, const Grid& group, std::int64_t origin,
+        std::int64_t start, std::int64_t close, std::int64_t extended, std::int64_t ms,
+        std::int64_t width, Wall wall) {
+    const auto point = ms >= close && ms < extended ? close - 1 : ms;
+    const auto cell = counted_cell(cal, group, origin, point, width, wall);
+    if (!cell) return std::nullopt;
+    const auto [ordinal, open, end] = *cell;
+    return HoursCell{ordinal, std::max(open, start), end, point};
 }
 
 inline bool has_restart(const native_calendar::SessionCalendar& cal) {

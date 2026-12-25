@@ -31,7 +31,6 @@ void text(std::string& out, const std::string& value) {
 }
 
 // Serialize values, never addresses or the padding of a Trade/string.
-// This is the report_image contract used by test_id_adapter_storage.
 std::string report_image(const BacktestEngine& host) {
     ReportC report{};
     host.fill_report(&report);

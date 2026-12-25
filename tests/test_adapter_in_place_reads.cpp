@@ -118,10 +118,6 @@ public:
         const NativeExecutionConsumer& consumer = pd::run_consumer(*this);
         CHECK(&consumer == &as_native_consumer(execution_consumer()));
         const NativeStateView view = native_state();
-        const pd::RunState state = pd::run_state(*this);
-        CHECK(state.kind == view.kind);
-        CHECK(state.spec == view.spec);
-        CHECK(state.phase == view.phase);
         CHECK(pd::run_kind(*this) == view.kind);
         CHECK(pd::run_spec(*this) == view.spec);
         CHECK(pd::run_phase(*this) == view.phase);

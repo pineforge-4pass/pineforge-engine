@@ -1076,8 +1076,9 @@ private:
 // projects it toward the extreme by the acceleration, reverses it when it
 // passes the bar's low (long) or high (short), steps the acceleration when the
 // bar sets a new extreme (never on a first trend bar), and holds it behind the
-// previous two bars' lows (highs). min and max are exact. With no compared pair
-// inside the band, a call on every bar gives the bits of ta::SAR.
+// lows (highs) of the two bars before. A bar that skips the call shows those of
+// the last call before it. min and max are exact. With no compared pair inside
+// the band, a call on every bar gives the bits of ta::SAR.
 class PineSar {
 public:
     PineSar(double start, double increment, double maximum)

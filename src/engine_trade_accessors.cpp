@@ -2,7 +2,7 @@
  * engine_trade_accessors.cpp — open-trade introspection methods.
  *
  * Carved out of engine.cpp during the v0.1 file-split (phase 6) so the
- * BacktestEngine implementation becomes navigable. These are the
+ * engine's implementation becomes navigable. These are the
  * Pine `strategy.opentrades.*` accessors — getters that report stats
  * about the *currently open* pyramid entries (in contrast to
  * `closed_trade_*` accessors which are inline in engine.hpp because
@@ -19,16 +19,13 @@ namespace pineforge {
 
 double BacktestEngine::calculation_mark(double chart_price) const {
     // A fill reply publishes its own point while the chart retains its close.
-    const double price = NativeExecutionConsumer::bound(*this).calculation_price(chart_price);
+    const double price = NativeExecutionConsumer::Unmoved(*this).calculation_price(chart_price);
     return position_mark(price);
 }
 
 double BacktestEngine::open_trade_profit(int idx) const {
     const auto* lot = open_trade_lot(idx);
-    if (!lot) return na<double>();
-    return lot_profit(lot->price, chart_close_mark(), lot->qty,
-                      position_side_ == PositionSide::LONG, active_account_currency_fx())
-        - open_entry_commission(*lot);
+    return lot ? marked_lot(*lot).profit : na<double>();
 }
 
 double BacktestEngine::open_trade_profit_percent(int idx) const {
@@ -54,12 +51,12 @@ double BacktestEngine::open_trade_commission(int idx) const {
     return lot ? open_entry_commission(*lot) : na<double>();
 }
 
-int BacktestEngine::open_trade_entry_bar_index(int idx) const {
+int StrategyPosition::open_trade_entry_bar_index(int idx) const {
     const auto* lot = open_trade_lot(idx);
     return lot ? lot->entry_bar_index : na<int>();
 }
 
-void BacktestEngine::visit_open_trade_entry(int idx, report::TradeTextV1 field,
+void StrategyPosition::visit_open_trade_entry(int idx, report::TradeTextV1 field,
         const std::function<void(std::string_view)>& emit, std::size_t window) const {
     using Field = report::TradeTextV1;
     if (!window || (field != Field::EntryComment && field != Field::EntryId))
@@ -75,27 +72,27 @@ void BacktestEngine::visit_open_trade_entry(int idx, report::TradeTextV1 field,
     }
 }
 
-std::string BacktestEngine::open_trade_entry_comment(int idx) const {
+std::string StrategyPosition::open_trade_entry_comment(int idx) const {
     const auto* lot = open_trade_lot(idx);
     return lot ? lot->entry_comment : std::string{};
 }
 
-std::string BacktestEngine::open_trade_entry_id(int idx) const {
+std::string StrategyPosition::open_trade_entry_id(int idx) const {
     const auto* lot = open_trade_lot(idx);
     return lot ? lot->entry_id : std::string{};
 }
 
-double BacktestEngine::open_trade_entry_price(int idx) const {
+double StrategyPosition::open_trade_entry_price(int idx) const {
     const auto* lot = open_trade_lot(idx);
     return lot ? lot->price : na<double>();
 }
 
-int64_t BacktestEngine::open_trade_entry_time(int idx) const {
+int64_t StrategyPosition::open_trade_entry_time(int idx) const {
     const auto* lot = open_trade_lot(idx);
     return lot ? lot->time : 0;
 }
 
-double BacktestEngine::open_trade_size(int idx) const {
+double StrategyPosition::open_trade_size(int idx) const {
     const auto* lot = open_trade_lot(idx);
     if (!lot) return na<double>();
     return position_side_ == PositionSide::LONG ? lot->qty : -lot->qty;
@@ -123,18 +120,22 @@ ClosedLotExcursion open_percentages(const PyramidEntry* lot) {
 } // namespace
 
 double BacktestEngine::open_trade_max_drawdown(int idx) const {
+    NativeExecutionConsumer::note_question(*this);
     return open_amounts(open_trade_lot(idx), syminfo_.pointvalue, active_account_currency_fx()).adverse;
 }
 
 double BacktestEngine::open_trade_max_drawdown_percent(int idx) const {
+    NativeExecutionConsumer::note_question(*this);
     return open_percentages(open_trade_lot(idx)).adverse;
 }
 
 double BacktestEngine::open_trade_max_runup(int idx) const {
+    NativeExecutionConsumer::note_question(*this);
     return open_amounts(open_trade_lot(idx), syminfo_.pointvalue, active_account_currency_fx()).favorable;
 }
 
 double BacktestEngine::open_trade_max_runup_percent(int idx) const {
+    NativeExecutionConsumer::note_question(*this);
     return open_percentages(open_trade_lot(idx)).favorable;
 }
 

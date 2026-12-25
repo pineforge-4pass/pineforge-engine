@@ -1,6 +1,6 @@
 // Bounded R2 group/validity acceptance. Real host commands and observations.
-// Core section is only internal duplicate delivery, which is not a public host
-// operation. No injected lots, history mutation, or test-only production hooks.
+// Core section is only what a cut leaves on a member and on its successor.
+// No injected lots, history mutation, or test-only production hooks.
 #include <pineforge/native_host.hpp>
 
 #include <cmath>
@@ -38,6 +38,9 @@ struct StopCase {};
     } while (0)
 
 constexpr int64_t T = 1736121600000LL;
+// A stop here is an invalid trigger. One below zero is a price like any other
+// (docs/pages/native-engine.md, "Acceptance is not a fill").
+constexpr double kNoPrice = std::numeric_limits<double>::infinity();
 
 void near(double actual, double expected) {
     const bool ok = std::isfinite(actual) && std::isfinite(expected)
@@ -211,8 +214,14 @@ void g1_partial_cancel_until_terminal(double sign) {
     CHECK(ff[2].terminal);
     CHECK(ff[2].terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);
     CHECK(cancellations(h, same_cohort).empty());
-    // rules :87,177,179-182. expectation corrected: one group cancel -> none, because a market order is in no group.
-    CHECK(cancellations(h, other_cohort).empty());
+    // expectation corrected: no group cancel -> one, because "a market order is a member of its group
+    // like any other order" (include/pineforge/native_order.hpp, Member), as in version 1.16.0.
+    const auto ce = cancellations(h, other_cohort);
+    REQUIRE(ce.size() == 1);
+    CHECK(ce[0].reason == no::CancelReason::Group);
+    REQUIRE(ce[0].cause);
+    CHECK(ce[0].cause->ordinal == ff[2].ordinal);
+    CHECK(ce[0].cause->run == emit.run);
 
     h.tick(3, far_open(sign));
     CHECK(fills(h, same_cohort).size() == 1);
@@ -239,12 +248,10 @@ void compensated_group_remainder(double sign) {
     put(h, debit);
     h.tick(1, 100);
     const auto reductions = events<no::ReservationReducedEvent>(h, handle);
-    // rules :87,177,179-182. expectation corrected: 1 -> 0, because a market debit belongs to no group.
-    CHECK(reductions.empty());
-    double deducted = 0.0;
-    for (const auto& reduction : reductions) deducted += reduction.actual_deduction;
-    // rules :87,177,179-182. expectation corrected: 1 -> 0, because no member filled.
-    CHECK(deducted == 0.0);
+    // expectation corrected: 0 reductions and 0 units -> 1 and 1, because the market debit's fill lowers
+    // the others of its group (include/pineforge/native_order.hpp, Member).
+    REQUIRE(reductions.size() == 1);
+    CHECK(reductions[0].actual_deduction == 1.0);
     for (int i = 2; i <= 3; ++i) {
         put(h, reduce(0.5, "cut"));
         h.tick(i, 100);
@@ -256,31 +263,34 @@ void compensated_group_remainder(double sign) {
     REQUIRE(applied.size() == 3);
     CHECK(applied[0].closed_units == 0.5 && applied[0].opened_units == 0.0);
     CHECK(applied[1].closed_units == 0.5 && applied[1].opened_units == 0.0);
-    // rules :87,148,177,179-182,189,192. expectation corrected: 0.1 -> 1.1, because both cuts leave the book flat.
-    CHECK(applied[2].closed_units == 0.0 && applied[2].opened_units == sign * 1.1);
-    // rules :87,177,179-182,189,192. expectation corrected: 0.1 -> 1.1, because the full limit opens.
-    CHECK(applied[2].terminal && h.physical_position().signed_units == sign * 1.1);
+    // The book is flat: -2 + 1 + 0.5 + 0.5 = 0. expectation corrected: 1.1 -> 0.1 opened and held, because
+    // the debit has taken one unit off the limit: 1.1 - 1 = 0.1.
+    CHECK(applied[2].closed_units == 0.0 && applied[2].opened_units == sign * 0.1);
+    CHECK(applied[2].terminal && h.physical_position().signed_units == sign * 0.1);
     finish(h);
 }
 
-void fill_priority_uses_queue_sequence() {
+// The orders go "one at a time: of those that can trade there, the one that was
+// sent first, whatever its kind" (docs/pages/native-engine.md, "Native requests").
+void one_print_takes_the_orders_as_sent() {
     Host h;
-    start(h, "fill-priority");
+    start(h, "as-sent");
     auto request = tx(1.0);
-    // Market before limits, then queue order at one limit (rules :150).
     request.trigger = no::Limit{100.0};
     const auto first = put(h, request);
     const auto second = put(h, request);
-    const auto ahead = put(h, tx(1.0));
+    const auto third = put(h, tx(1.0));
     h.tick(0, 100);
     const auto applied = events<no::ExecutionAppliedEvent>(h);
     REQUIRE(applied.size() == 3);
-    CHECK(applied[0].handle() == ahead && applied[1].handle() == first && applied[2].handle() == second);
+    // expectation corrected: the market order first -> last, because it was sent last, as in 1.16.0.
+    CHECK(applied[0].handle() == first && applied[1].handle() == second && applied[2].handle() == third);
     finish(h);
 }
 
-// A clipped cancel order leaves the other group's resting order live.
-void clipped_cancel_leaves_reduce(double sign) {
+// A close that ends the others does so when its target ran out, also to an
+// order that lowers the others itself.
+void g1_target_exhausted_cancel_emits(double sign) {
     Host h;
     start(h, sign > 0 ? "G1-exhausted-L" : "G1-exhausted-S", 1, 2);
     put(h, tx(sign, "seed"));
@@ -303,10 +313,17 @@ void clipped_cancel_leaves_reduce(double sign) {
     CHECK(unused->q == 4);
     CHECK(ff[0].current_ticket == 2);
     CHECK(h.trade_count() == trades_before + 1);
-    CHECK(cancellations(h, other).empty());
+    // expectation corrected: 0 -> 1 group cancellations and Cancelled -> NotWorking, because what
+    // happens to the others is what the order that traded names (include/pineforge/native_order.hpp,
+    // GroupEffect). These are the values of version 1.16.0 again.
+    const auto ce = cancellations(h, other);
+    REQUIRE(ce.size() == 1);
+    CHECK(ce[0].reason == no::CancelReason::Group);
+    REQUIRE(ce[0].cause);
+    CHECK(ce[0].cause->ordinal == ff[0].ordinal);
     CHECK(events<no::ReservationReducedEvent>(h).empty());
     CHECK(fills(h, other).empty());
-    CHECK(h.cancel(other).status == no::CancelStatus::Cancelled);
+    CHECK(h.cancel(other).status == no::CancelStatus::NotWorking);
     near(h.physical_position().signed_units, 0);
     finish(h);
 }
@@ -352,8 +369,9 @@ void parent_binds_full_child_quantity(double sign) {
     finish(h);
 }
 
-// A larger fill in a reduce group cannot consume a cancel group's units.
-void larger_reduce_leaves_cancel(double sign) {
+// A fill of five takes the two units of an order that ends the others itself,
+// and that order goes.
+void g4_delta_clips_units_and_cancels(double sign) {
     Host h;
     start(h, sign > 0 ? "G4-L" : "G4-S", 1, 2);
     auto waiting = tx(sign * 2, "units2");
@@ -369,34 +387,41 @@ void larger_reduce_leaves_cancel(double sign) {
     CHECK(ff[0].filled_working == 5 && ff[0].opened_units == sign * 5);
     CHECK(ff[0].current_ticket == 2);
     CHECK(fills(h, recipient).empty());
-    CHECK(events<no::ReservationReducedEvent>(h).empty());
-    CHECK(cancellations(h, recipient).empty());
-    const auto cancel = h.cancel(recipient);
-    CHECK(cancel.status == no::CancelStatus::Cancelled);
+    // expectation corrected: 0 -> 1 reductions, User -> Group as the reason and Cancelled -> NotWorking,
+    // because what happens to the others is what the order that traded names
+    // (include/pineforge/native_order.hpp, GroupEffect). These are the values of version 1.16.0 again.
+    const auto reduced = events<no::ReservationReducedEvent>(h);
+    REQUIRE(reduced.size() == 1);
+    CHECK(reduced[0].cause.ordinal == ff[0].ordinal);
+    CHECK(reduced[0].recipient == recipient);
+    CHECK(reduced[0].effect == no::GroupEffect::Reduce);
+    CHECK(reduced[0].requested_delta == 5 && reduced[0].actual_deduction == 2);
+    CHECK(reduced[0].before.q == 2);
+    const auto* after = std::get_if<no::RemainingProjectionUnits>(&reduced[0].after);
+    REQUIRE(after);
+    CHECK(after->q == 0);
     const auto ce = cancellations(h, recipient);
     REQUIRE(ce.size() == 1);
-    CHECK(ce[0].reason == no::CancelReason::User);
-    // derived from rule 14: the other kind's fill did not cancel this order.
-    // Rule 8 leaves cancellation to the user. The native receipt names
-    // that command as its own cause.
+    CHECK(ce[0].reason == no::CancelReason::Group);
     REQUIRE(ce[0].cause);
-    CHECK(ce[0].cause->run == recipient.run);
-    CHECK(ce[0].cause->ordinal == cancel.event_ordinal);
+    CHECK(ce[0].cause->ordinal == ff[0].ordinal);
+    CHECK(ce[0].ordinal == reduced[0].ordinal + 1);
     const auto* unexecuted = std::get_if<no::RemainingProjectionUnits>(&ce[0].unexecuted);
     REQUIRE(unexecuted);
     CHECK(unexecuted->q == 2);
     CHECK(h.trade_count() == 0);
+    CHECK(h.cancel(recipient).status == no::CancelStatus::NotWorking);
     h.tick(1, far_open(sign));
     CHECK(fills(h, recipient).empty());
-    CHECK(events<no::ReservationReducedEvent>(h).empty());
+    CHECK(events<no::ReservationReducedEvent>(h).size() == 1);
     CHECK(cancellations(h, recipient).size() == 1);
     near(h.physical_position().signed_units, sign * 5);
     near(h.native_marked_equity(100), 9998);
     finish(h);
 }
 
-// Rules :179-180. Only a priced fill affects standing peers. Neither
-// fill can deduct from waiting children or their later successors.
+// A fill at a price or at market affects standing peers. Neither can deduct
+// from waiting children or their later successors.
 void g7_two_recipients_and_later_successor(double sign, no::Trigger trigger) {
     Host h;
     start(h, sign > 0 ? "G7-L" : "G7-S");
@@ -411,18 +436,15 @@ void g7_two_recipients_and_later_successor(double sign, no::Trigger trigger) {
     c2.trigger = no::Limit{far_close(sign)};
     c2.group = no::Member{7, 3, no::GroupEffect::Reduce};
     const auto second = put(h, c2);
-    // Only standing prices participate (rules :179-180). The two waiting
-    // children have the same group and cohorts but no live prices yet.
-    const bool priced = std::holds_alternative<no::Limit>(trigger);
+    // An exit waiting for its parent receives no group adjustment. The two
+    // waiting children have the same group and cohorts as the peers.
     std::vector<no::RequestHandle> peers;
-    if (priced) {
-        auto peer = tx(sign * 5, "peer");
-        peer.trigger = no::Limit{far_open(sign)};
-        peer.group = c1.group;
-        peers.push_back(put(h, peer));
-        peer.group = c2.group;
-        peers.push_back(put(h, peer));
-    }
+    auto peer = tx(sign * 5, "peer");
+    peer.trigger = no::Limit{far_open(sign)};
+    peer.group = c1.group;
+    peers.push_back(put(h, peer));
+    peer.group = c2.group;
+    peers.push_back(put(h, peer));
     auto f10 = tx(sign * 2, "F10");
     f10.trigger = trigger;
     f10.group = no::Member{7, 1, no::GroupEffect::Reduce};
@@ -433,18 +455,18 @@ void g7_two_recipients_and_later_successor(double sign, no::Trigger trigger) {
     REQUIRE(ff.size() == 1);
     CHECK(fills(h, parent).empty());
     const auto reduced = events<no::ReservationReducedEvent>(h);
-    if (priced) {
-        REQUIRE(reduced.size() == 2);
-        CHECK(reduced[0].cause.ordinal == ff[0].ordinal && reduced[1].cause.ordinal == ff[0].ordinal);
-        CHECK(reduced[0].recipient == peers[0] && reduced[1].recipient == peers[1]);
-        CHECK(reduced[0].actual_deduction == 2 && reduced[1].actual_deduction == 2);
-        CHECK(reduced[0].ordinal != reduced[1].ordinal);
-        for (const auto& row : reduced) {
-            CHECK(row.before.q == 5);
-            const auto* remaining = std::get_if<no::RemainingProjectionUnits>(&row.after);
-            REQUIRE(remaining);
-            CHECK(remaining->q == 3);
-        }
+    // expectation corrected: a market fill reduces nobody -> both peers, 5 - 2 = 3, because it is a member
+    // like a fill at a price (include/pineforge/native_order.hpp, Member).
+    REQUIRE(reduced.size() == 2);
+    CHECK(reduced[0].cause.ordinal == ff[0].ordinal && reduced[1].cause.ordinal == ff[0].ordinal);
+    CHECK(reduced[0].recipient == peers[0] && reduced[1].recipient == peers[1]);
+    CHECK(reduced[0].actual_deduction == 2 && reduced[1].actual_deduction == 2);
+    CHECK(reduced[0].ordinal != reduced[1].ordinal);
+    for (const auto& row : reduced) {
+        CHECK(row.before.q == 5);
+        const auto* remaining = std::get_if<no::RemainingProjectionUnits>(&row.after);
+        REQUIRE(remaining);
+        CHECK(remaining->q == 3);
     }
     auto deferred = events<no::DeferredGroupAdjustmentEvent>(h);
     // rules :179-180. expectation corrected: 2 -> 0, because neither child is standing.
@@ -459,7 +481,7 @@ void g7_two_recipients_and_later_successor(double sign, no::Trigger trigger) {
     REQUIRE(replaced.successor);
     const auto successor = *replaced.successor;
     CHECK(successor.incarnation != second.incarnation);
-    if (priced) CHECK(events<no::ReservationReducedEvent>(h).size() == 2);
+    CHECK(events<no::ReservationReducedEvent>(h).size() == 2);
     REQUIRE(events<no::DeferredGroupAdjustmentEvent>(h).size() == 0);
     CHECK(cancellations(h, first).empty());
 
@@ -467,7 +489,7 @@ void g7_two_recipients_and_later_successor(double sign, no::Trigger trigger) {
     const auto pf = fills(h, parent);
     REQUIRE(pf.size() == 1);
     CHECK(pf[0].opened_units == sign * 5);
-    if (priced) CHECK(events<no::ReservationReducedEvent>(h).size() == 2);
+    CHECK(events<no::ReservationReducedEvent>(h).size() == 2);
     REQUIRE(events<no::DeferredGroupAdjustmentEvent>(h).size() == 0);
     const auto first_bound = events<no::QuantityBoundEvent>(h, first);
     const auto successor_bound = events<no::QuantityBoundEvent>(h, successor);
@@ -584,7 +606,7 @@ void v3_rejection_precedence() {
     expect_reject(h, qty_then_trig, no::RequestRejectReason::InvalidQuantity);
 
     auto trig_then_owner = tx(1, "trig-first");
-    trig_then_owner.trigger = no::Stop{-1.0};
+    trig_then_owner.trigger = no::Stop{kNoPrice};
     trig_then_owner.owner = no::WaitForApplied{no::RequestHandle{{"V3-precedence", 1}, 0}};
     expect_reject(h, trig_then_owner, no::RequestRejectReason::InvalidTrigger);
 
@@ -642,24 +664,24 @@ void v4_self_wait_and_invalid_trigger_preserve_dependents() {
     CHECK(owner_reject.back().target() == parent);
 
     auto bad_trig = tx(1, "bad-stop");
-    bad_trig.trigger = no::Stop{-1.0};
+    bad_trig.trigger = no::Stop{kNoPrice};
     const auto trig = h.replace(parent, bad_trig);
     CHECK(trig.status == no::ReplaceStatus::ReplaceRejected);
     CHECK(trig.reason == no::RequestRejectReason::InvalidTrigger);
     CHECK(!trig.successor);
 
     auto still_parent = tx(1, "still-live");
-    still_parent.trigger = no::Stop{-1.0};
+    still_parent.trigger = no::Stop{kNoPrice};
     const auto parent_probe = h.replace(parent, still_parent);
     CHECK(parent_probe.status == no::ReplaceStatus::ReplaceRejected);
     CHECK(parent_probe.reason == no::RequestRejectReason::InvalidTrigger);
     auto still_child = reduce(1, "child-live");
-    still_child.trigger = no::Stop{-1.0};
+    still_child.trigger = no::Stop{kNoPrice};
     const auto child_probe = h.replace(child, still_child);
     CHECK(child_probe.status == no::ReplaceStatus::ReplaceRejected);
     CHECK(child_probe.reason == no::RequestRejectReason::InvalidTrigger);
     auto still_grand = reduce(1, "grand-live");
-    still_grand.trigger = no::Stop{-1.0};
+    still_grand.trigger = no::Stop{kNoPrice};
     const auto grand_probe = h.replace(grandchild, still_grand);
     CHECK(grand_probe.status == no::ReplaceStatus::ReplaceRejected);
     CHECK(grand_probe.reason == no::RequestRejectReason::InvalidTrigger);
@@ -677,7 +699,7 @@ void v4_foreign_invalid_nonworking_beat_candidate() {
     live_req.trigger = no::Limit{far_open(1)};
     const auto live = put(h, live_req);
     auto bad = tx(1, "candidate");
-    bad.trigger = no::Stop{-1.0};
+    bad.trigger = no::Stop{kNoPrice};
 
     no::RequestHandle foreign{{"other-run", 1}, live.incarnation};
     const auto foreign_result = h.replace(foreign, bad);
@@ -712,8 +734,8 @@ void v4_foreign_invalid_nonworking_beat_candidate() {
     finish(h);
 }
 
-// Internal duplicate delivery is not a public host operation.
-void core_duplicate_delivery_and_successor_exclusion(no::Trigger trigger) {
+// Each of two members has its own cut. The successor of one starts without it.
+void core_two_cuts_and_successor_exclusion(no::Trigger trigger) {
     const no::RunIdentity run{"group-core", 1};
     no::WorkingRequestCore core(run);
     uint64_t inc = 1;
@@ -722,13 +744,9 @@ void core_duplicate_delivery_and_successor_exclusion(no::Trigger trigger) {
     parent_req.trigger = no::Limit{50};
     const auto parent = core.submit(parent_req, 0, inc, ord);
     REQUIRE(parent.status == no::SubmitStatus::Accepted);
-    const bool priced = std::holds_alternative<no::Limit>(trigger);
     const auto member = [&](const char* label) {
-        auto request = event_reduce(*parent.handle, label);
-        if (priced) {
-            request = no::Request{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, label, ""};
-            request.trigger = no::Limit{50};
-        }
+        no::Request request{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, label, ""};
+        request.trigger = no::Limit{50};
         return request;
     };
     auto first_req = member("first");
@@ -745,150 +763,52 @@ void core_duplicate_delivery_and_successor_exclusion(no::Trigger trigger) {
     const auto filler = core.submit(filler_req, 0, inc, ord);
     REQUIRE(filler.status == no::SubmitStatus::Accepted);
 
-    auto eval = core.prepare_evaluation(*filler.handle,
-                                        [] {
-                                            no::EvaluationContext ctx;
-                                            ctx.cursor.point.ordinal = 20;
-                                            ctx.cursor.point.effective_time_ms = 1000;
-                                            ctx.cursor.point.provenance =
-                                                    NativePriceProvenance::ObservedPrint;
-                                            ctx.driver_class = no::DriverEligibilityClass::ObservedPrint;
-                                            ctx.existing_matching_bit = true;
-                                            return ctx;
-                                        }(),
-                                        [] {
-                                            no::TargetObservation obs;
-                                            obs.current_position = no::PositionFlat{};
-                                            return obs;
-                                        }(),
-                                        ord);
-    REQUIRE(std::holds_alternative<no::PreparedMutation>(eval));
-    auto eval_installed = core.install_mutation(std::get<no::PreparedMutation>(std::move(eval)));
-    REQUIRE(std::holds_alternative<no::Installed>(eval_installed));
-    ord += std::get<no::Installed>(eval_installed).events.count;
-
     no::ExecutionProposal proposal;
-    const auto* live = core.find_live(*filler.handle);
-    REQUIRE(live);
-    proposal.cursor.point.ordinal = std::get<no::AllowanceUnits>(live->allowance).point_ordinal;
+    proposal.cursor.point.ordinal = 20;
     proposal.cursor.point.effective_time_ms = 1000;
+    proposal.cursor.point.provenance = NativePriceProvenance::ObservedPrint;
     proposal.raw_price = 100;
     proposal.resolved_price = 100;
     proposal.physical_action = no::Transact{2};
     proposal.inspected_opened_units = 2;
     proposal.inspected_current_ticket = 1;
-    auto prep = core.prepare_execution(*filler.handle, proposal, ord);
-    REQUIRE(std::holds_alternative<no::PreparedExecution>(prep));
     no::CommittedExecutionFacts facts;
     facts.result.status = execution::Status::Applied;
     facts.result.opened_units = 2;
     facts.result.current_ticket = 1;
     facts.cycle_after = 1;
-    facts.post_target.current_position = no::PositionNonflat{1, no::Side::Long};
-    facts.committed_action = no::Transact{2};
-    auto installed = core.install_execution(std::get<no::PreparedExecution>(std::move(prep)), facts);
+    const auto installed = core.apply_execution(*filler.handle, proposal, facts, ord);
     REQUIRE(std::holds_alternative<no::Installed>(installed));
     ord += std::get<no::Installed>(installed).events.count;
     const auto* applied = std::get_if<no::ExecutionAppliedEvent>(&core.history().back());
     REQUIRE(applied);
     const no::EventId cause{run, applied->ordinal};
 
-    auto recipients = core.group_recipients(cause);
-    if (!priced) {
-        // rules :179 (here :514). expectation corrected: 2 -> 0 recipients, because a market transaction joins no reduce group.
-        REQUIRE(recipients.size() == 0);
-
-        // rules :179 (here :514). expectation corrected: mutations -> no transition, because a market transaction joins no reduce group.
-        const std::size_t before_delivery = core.history().size();
-        const uint64_t ord_before_delivery = ord;
-        auto d1 = core.prepare_group_effect(cause, *first.handle, ord);
-        REQUIRE(std::holds_alternative<no::NoChange>(d1));
-        CHECK(std::get<no::NoChange>(d1).reason == no::NoChangeReason::NoTransition);
-        auto d2 = core.prepare_group_effect(cause, *second.handle, ord);
-        REQUIRE(std::holds_alternative<no::NoChange>(d2));
-        CHECK(std::get<no::NoChange>(d2).reason == no::NoChangeReason::NoTransition);
-
-        // rules :179 (here :514). expectation corrected: already applied -> no transition, because a market transaction joins no reduce group.
-        auto replay_first = core.prepare_group_effect(cause, *first.handle, ord);
-        REQUIRE(std::holds_alternative<no::NoChange>(replay_first));
-        CHECK(std::get<no::NoChange>(replay_first).reason == no::NoChangeReason::NoTransition);
-        auto replay_second = core.prepare_group_effect(cause, *second.handle, ord);
-        REQUIRE(std::holds_alternative<no::NoChange>(replay_second));
-        CHECK(std::get<no::NoChange>(replay_second).reason == no::NoChangeReason::NoTransition);
-        CHECK(core.history().size() == before_delivery);
-        CHECK(ord == ord_before_delivery);
-
-        auto successor_req = no::Request{no::Reduce{no::OwnerOpenedUnits{}}, "second", ""};
-        successor_req.owner = no::WaitForApplied{*parent.handle};
-        successor_req.group = no::Member{7, 3, no::GroupEffect::Reduce};
-        const auto successor = core.replace(*second.handle, successor_req, 0, inc, ord);
-        REQUIRE(successor.status == no::ReplaceStatus::Replaced);
-        REQUIRE(successor.successor);
-        auto after_replace = core.group_recipients(cause);
-        // rules :179 (here :514). expectation corrected: 1 -> 0 recipients, because a market transaction joins no reduce group.
-        REQUIRE(after_replace.size() == 0);
-        auto late = core.prepare_group_effect(cause, *successor.successor, ord);
-        REQUIRE(std::holds_alternative<no::NoChange>(late));
-        CHECK(std::get<no::NoChange>(late).reason == no::NoChangeReason::NoTransition);
-        CHECK(core.history().size() == before_delivery + 1);
-        // rules :179 (here :514). expectation corrected: already applied -> no transition, because a market transaction joins no reduce group.
-        auto replay_dead = core.prepare_group_effect(cause, *second.handle, ord);
-        REQUIRE(std::holds_alternative<no::NoChange>(replay_dead));
-        CHECK(std::get<no::NoChange>(replay_dead).reason == no::NoChangeReason::NoTransition);
-        CHECK(core.find_live(*first.handle));
-        CHECK(!core.find_live(*second.handle));
-        CHECK(core.find_live(*successor.successor));
-        return;
-    }
-    REQUIRE(recipients.size() == 2);
-    CHECK(recipients[0] == *first.handle);
-    CHECK(recipients[1] == *second.handle);
-
-    auto d1 = core.prepare_group_effect(cause, *first.handle, ord);
-    REQUIRE(std::holds_alternative<no::PreparedMutation>(d1));
-    auto d1i = core.install_mutation(std::get<no::PreparedMutation>(std::move(d1)));
-    REQUIRE(std::holds_alternative<no::Installed>(d1i));
-    ord += std::get<no::Installed>(d1i).events.count;
+    // expectation corrected: a market cause makes no transition -> a cut for each of the two,
+    // because its fill lowers the others of its group
+    // (include/pineforge/native_order.hpp, Member), as in version 1.16.0.
+    const auto d1 = core.apply_group_effect(cause, *first.handle, ord);
+    REQUIRE(std::holds_alternative<no::Installed>(d1));
+    ord += std::get<no::Installed>(d1).events.count;
     REQUIRE(std::holds_alternative<no::DeferredGroupAdjustmentEvent>(core.history().back()));
     const auto adjustment = std::get<no::DeferredGroupAdjustmentEvent>(core.history().back());
     CHECK(adjustment.cause == cause && adjustment.recipient == *first.handle);
     CHECK(adjustment.deferred_delta == 2);
-    auto d2 = core.prepare_group_effect(cause, *second.handle, ord);
-    REQUIRE(std::holds_alternative<no::PreparedMutation>(d2));
-    auto d2i = core.install_mutation(std::get<no::PreparedMutation>(std::move(d2)));
-    REQUIRE(std::holds_alternative<no::Installed>(d2i));
-    ord += std::get<no::Installed>(d2i).events.count;
+    const auto d2 = core.apply_group_effect(cause, *second.handle, ord);
+    REQUIRE(std::holds_alternative<no::Installed>(d2));
+    ord += std::get<no::Installed>(d2).events.count;
     REQUIRE(std::holds_alternative<no::DeferredGroupAdjustmentEvent>(core.history().back()));
     const auto other = std::get<no::DeferredGroupAdjustmentEvent>(core.history().back());
     CHECK(other.cause == cause && other.recipient == *second.handle);
     CHECK(other.deferred_delta == 2 && other.ordinal != adjustment.ordinal);
 
     const std::size_t after_both = core.history().size();
-    const uint64_t ord_before_replay = ord;
-    auto replay_first = core.prepare_group_effect(cause, *first.handle, ord);
-    REQUIRE(std::holds_alternative<no::NoChange>(replay_first));
-    CHECK(std::get<no::NoChange>(replay_first).reason == no::NoChangeReason::AlreadyApplied);
-    auto replay_second = core.prepare_group_effect(cause, *second.handle, ord);
-    REQUIRE(std::holds_alternative<no::NoChange>(replay_second));
-    CHECK(std::get<no::NoChange>(replay_second).reason == no::NoChangeReason::AlreadyApplied);
-    CHECK(core.history().size() == after_both);
-    CHECK(ord == ord_before_replay);
-
     auto successor_req = second_req;
     successor_req.comment = "reused-text";
     const auto successor = core.replace(*second.handle, successor_req, 0, inc, ord);
     REQUIRE(successor.status == no::ReplaceStatus::Replaced);
     REQUIRE(successor.successor);
-    auto after_replace = core.group_recipients(cause);
-    REQUIRE(after_replace.size() == 1);
-    CHECK(after_replace[0] == *first.handle);
-    auto late = core.prepare_group_effect(cause, *successor.successor, ord);
-    REQUIRE(std::holds_alternative<no::PreparationError>(late));
-    CHECK(std::get<no::PreparationError>(late).code == no::CoreFailure::InvalidCause);
     CHECK(core.history().size() == after_both + 1);
-    auto replay_dead = core.prepare_group_effect(cause, *second.handle, ord);
-    REQUIRE(std::holds_alternative<no::NoChange>(replay_dead));
-    CHECK(std::get<no::NoChange>(replay_dead).reason == no::NoChangeReason::AlreadyApplied);
     CHECK(core.find_live(*first.handle));
     CHECK(!core.find_live(*second.handle));
     CHECK(core.find_live(*successor.successor));
@@ -901,10 +821,6 @@ void core_duplicate_delivery_and_successor_exclusion(no::Trigger trigger) {
         at.cursor.point.effective_time_ms = 2000;
         at.cursor.point.provenance = NativePriceProvenance::ObservedPrint;
         at.driver_class = no::DriverEligibilityClass::ObservedPrint;
-        at.existing_matching_bit = true;
-        auto evaluation = core.apply_evaluation(handle, at, facts.post_target, ord);
-        REQUIRE(std::holds_alternative<no::Installed>(evaluation));
-        ord += std::get<no::Installed>(evaluation).events.count;
         no::TermsResolvedInput input;
         input.raw_price = input.default_resolved_price = input.terms.resolved_price = 50;
         input.terms.units = 5;
@@ -946,22 +862,22 @@ void run_case(const char* name, const std::function<void()>& body) {
 }  // namespace
 
 int main() {
-    run_case("common fill priority and queue sequence", fill_priority_uses_queue_sequence);
+    run_case("one print takes the orders as sent", one_print_takes_the_orders_as_sent);
     for (double sign : {1.0, -1.0}) {
         run_case("group deduction and partial fill preserve the final fraction",
                  [&] { compensated_group_remainder(sign); });
         run_case(sign > 0 ? "G1 long partial Cancel silent until terminal"
                           : "G1 short partial Cancel silent until terminal",
                  [&] { g1_partial_cancel_until_terminal(sign); });
-        run_case(sign > 0 ? "long clipped cancel leaves reduce working"
-                          : "short clipped cancel leaves reduce working",
-                 [&] { clipped_cancel_leaves_reduce(sign); });
+        run_case(sign > 0 ? "G1 long clipped TargetExhausted Cancel emits"
+                          : "G1 short clipped TargetExhausted Cancel emits",
+                 [&] { g1_target_exhausted_cancel_emits(sign); });
         run_case(sign > 0 ? "long parent binds full child quantity"
                           : "short parent binds full child quantity",
                  [&] { parent_binds_full_child_quantity(sign); });
-        run_case(sign > 0 ? "long larger reduce leaves cancel working"
-                          : "short larger reduce leaves cancel working",
-                 [&] { larger_reduce_leaves_cancel(sign); });
+        run_case(sign > 0 ? "G4 long delta clips units and cancels"
+                          : "G4 short delta clips units and cancels",
+                 [&] { g4_delta_clips_units_and_cancels(sign); });
         run_case(sign > 0 ? "G7 long two recipients and later successor"
                           : "G7 short two recipients and later successor",
                  [&] { g7_two_recipients_and_later_successor(sign, no::Limit{100}); });
@@ -974,10 +890,10 @@ int main() {
              [] { v4_self_wait_and_invalid_trigger_preserve_dependents(); });
     run_case("V4 foreign/invalid/nonworking replace target beats candidate",
              [] { v4_foreign_invalid_nonworking_beat_candidate(); });
-    run_case("G7 core duplicate key and successor exclusion",
-             [] { core_duplicate_delivery_and_successor_exclusion(no::Limit{100}); });
-    run_case("G7 market cause has no group transition",
-             [] { core_duplicate_delivery_and_successor_exclusion(no::Market{}); });
+    run_case("G7 core two cuts and successor exclusion",
+             [] { core_two_cuts_and_successor_exclusion(no::Limit{100}); });
+    run_case("G7 core two cuts and successor exclusion behind a market cause",
+             [] { core_two_cuts_and_successor_exclusion(no::Market{}); });
     std::printf("%s native resting group contract: %d cases, %d checks, %d failures\n",
                 failures ? "FAIL" : "PASS", cases, checks, failures);
     return failures ? 1 : 0;

@@ -6,16 +6,8 @@
 namespace {
 using namespace r4_test;
 
-template<no::CloseOrder Order>
-struct BookHost final : Host {
-    void prepare_native_begin(const NativeBeginArgs&) override {
-        as_native_consumer(execution_consumer()).request_core().stage_close_order(Order);
-    }
-};
-
-template<no::CloseOrder Order>
 void priced_book_close() {
-    BookHost<Order> host;
+    Host host;
     host.calculation = [](Host& h) {
         if (h.calculations == 1) {
             put(h, tx(2, "older"));
@@ -37,36 +29,33 @@ void priced_book_close() {
         ++failures;
         return;
     }
-    constexpr std::size_t cuts = Order == no::CloseOrder::OldestFirst ? 1 : 2;
     CHECK(fills.back().request().label == "sale" && fills.back().terminal);
-    CHECK(fills.back().closed_units == cuts && fills.back().opened_units == 0);
-    CHECK(fills.back().closed_trade_count == cuts && fills.back().current_ticket == cuts);
-    CHECK(host.physical_position().signed_units == 5 - cuts);
-    CHECK(host.lots()[0].qty == 1 && host.lots()[1].qty == 4 - cuts);
-    REQUIRE(host.rows().size() == cuts);
-    for (std::size_t i = 0; i < cuts; ++i) {
-        CHECK(host.rows()[i].entry_incarnation == fills[i].handle().incarnation);
-        CHECK(host.rows()[i].qty == 1 && host.rows()[i].exit_price == 105);
-    }
+    CHECK(fills.back().closed_units == 1 && fills.back().opened_units == 0);
+    CHECK(fills.back().closed_trade_count == 1 && fills.back().current_ticket == 1);
+    CHECK(host.physical_position().signed_units == 4);
+    CHECK(host.lots()[0].qty == 1 && host.lots()[1].qty == 3);
+    REQUIRE(host.rows().size() == 1);
+    CHECK(host.rows()[0].entry_incarnation == fills[0].handle().incarnation);
+    CHECK(host.rows()[0].qty == 1 && host.rows()[0].exit_price == 105);
 }
 
-void market_sale_sleeps_only_its_lot() {
+void market_sale_beside_a_limit() {
     Host host;
     host.calculation = [](Host& h) {
         if (h.calculations == 1) {
             put(h, tx(1, "first"));
             put(h, tx(1, "second"));
         } else if (h.calculations == 2) {
+            // The market sale is sent first, so it has its turn first.
+            put(h, tx(-1, "market"));
             auto sale = flat("limit");
             sale.trigger = no::Limit{105};
             put(h, sale);
-            put(h, tx(-1, "market"));
-            // Rules 6 and 7: projecting -1 spends the oldest unit. Its
-            // claim sleeps until the market fill removes that whole lot.
+            // The limit is one order for both lots. It takes at its turn what
+            // the market has left; no lot carries a claim of its own for it.
             const auto* book = NativeExecutionConsumer::settlement_book(h);
             REQUIRE(book && book->state().lots.size() == 2);
-            const auto& first = book->state().lots.front().exits;
-            CHECK(first.size() == 1 && first.front().asleep);
+            for (const auto& lot : book->state().lots) CHECK(lot.exits.empty());
         }
     };
     auto setup = spec("market-sale-one-lot");
@@ -266,9 +255,8 @@ void refused_turn_then_sale(double side, Next next = Next::Market) {
         }
     };
     host.notification = [&](Host& h, const no::ExecutionAppliedEvent& e) {
-        // Rule 2 f: an order sent when the host is told of a fill on the way
-        // trades in the second round at the end of that move, the high; one
-        // sent in the calculation at the bar's close waits for the next open.
+        // A market order sent when the host is told of a fill on the way, or
+        // in the calculation at the bar's close, waits for the next open.
         if (next == Next::Market && e.request().label == "add") market = put(h, tx(-side, "market"));
     };
     auto setup = spec("refused-turn-then-sale");
@@ -310,129 +298,73 @@ void refused_turn_then_sale(double side, Next next = Next::Market) {
     CHECK(host.native_working_requests().empty());
 }
 
-// A fixed size is one balance for the book, or each lot's own size.
-template<no::CloseOrder Order>
-void refused_turn_then_fixed_close() {
+// A close has one size for all the lots. It takes the oldest lot first, in one
+// fill with one notice, and the refused sale behind it changes nothing. The
+// sale sent from that notice trades at the next opening. The values are those
+// of version 1.16.0.
+void refused_turn_then_fixed_close(double side, double units) {
     struct Book : Host {
-        void prepare_native_begin(const NativeBeginArgs&) override {
-            as_native_consumer(execution_consumer()).request_core().stage_close_order(Order);
-        }
         NativePrecommitVerdict validate_execution_precommit(const NativePrecommitView& v) const override {
             return v.definition->request.label == "veto" ? NativePrecommitVerdict::Refuse
                                                          : NativePrecommitVerdict::Admit;
         }
     } host;
-    constexpr double size = Order == no::CloseOrder::OldestFirst ? 2 : 1;
-    no::RequestHandle close_id;
+    const double limit = 100 + side * 5;
+    const double open = 100 + side * 6;
+    no::RequestHandle close_id, market;
+    int notices = 0;
     host.calculation = [&](Host& h) {
         if (h.calculations == 1) {
-            put(h, tx(3, "A"));
-            put(h, tx(1, "B"));
+            put(h, tx(3 * side, "A"));
+            put(h, tx(side, "B"));
         } else if (h.calculations == 2) {
-            auto close = reduce(size, "close");
-            close.trigger = no::Limit{105};
+            auto close = reduce(units, "close");
+            close.trigger = no::Limit{limit};
             close_id = put(h, close);
-            put(h, tx(-1, "veto"));
+            put(h, tx(-side, "veto"));
         }
     };
     host.notification = [&](Host& h, const no::ExecutionAppliedEvent& e) {
-        if (e.handle() == close_id && !e.terminal) put(h, tx(-1, "market"));
+        if (e.handle() != close_id) return;
+        ++notices;
+        market = put(h, tx(-side, "market"));
     };
     auto setup = spec("refused-turn-then-fixed-close", 1);
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
     REQUIRE(host.configure_native(setup).status == NativeSetupStatus::Applied);
     const Bar bars[] = {{100,100,100,100,1,T}, {100,100,100,100,1,T+60000},
-                        {100,105,100,105,1,T+120000}, {106,106,106,106,1,T+180000}};
+                        {100,std::max(limit,100.),std::min(limit,100.),limit,1,T+120000},
+                        {open,open,open,open,1,T+180000}};
     host.run(bars, 4);
     completed(host);
     REQUIRE(events<no::MatchRejectedEvent>(host).size() == 1);
     const auto fills = events<no::ExecutionAppliedEvent>(host);
-    if constexpr (Order == no::CloseOrder::OldestFirst) {
-        require_count("fills", fills.size(), 3); // renewed: rule 13, one shared order spends its full balance.
-        CHECK(fills[2].handle() == close_id && fills[2].terminal); // renewed: rule 13, no conditional reply.
-        CHECK(fills[2].closed_units == 2 && fills[2].resolved_price == 105); // renewed: rule 15, A supplies both.
-        require_count("rows", host.rows().size(), 1); // renewed: rule 15, one lot cut.
-        CHECK(host.rows()[0].entry_id == "A" && host.rows()[0].qty == 2); // renewed: rule 15, A precedes B.
-        require_count("lots", host.lots().size(), 2); // renewed: rule 15, neither lot is exhausted.
-        CHECK(host.lots()[0].entry_id == "A" && host.lots()[0].qty == 1); // renewed: rule 15, A has 3 - 2.
-        CHECK(host.lots()[1].entry_id == "B" && host.lots()[1].qty == 1); // renewed: rule 15, B keeps its unit.
-        CHECK(host.native_working_requests().empty());
-        return;
+    require_count("fills", fills.size(), 4); // two opens, the close and the sale from its notice
+    CHECK(notices == 1);
+    CHECK(fills[2].handle() == close_id && fills[2].terminal);
+    CHECK(fills[2].closed_units == units && fills[2].resolved_price == limit);
+    CHECK(fills[3].handle() == market && fills[3].resolved_price == open);
+    require_count("rows", host.rows().size(), 2);
+    require_count("lots", host.lots().size(), 1);
+    CHECK(host.rows()[0].entry_id == "A" && host.rows()[0].exit_price == limit);
+    if (units == 2) { // A keeps 3 - 2 = 1 for the sale, and B stays as it was
+        CHECK(host.rows()[0].qty == 2);
+        CHECK(host.rows()[1].entry_id == "A" && host.rows()[1].qty == 1);
+        CHECK(host.lots()[0].entry_id == "B" && host.lots()[0].qty == 1);
+    } else { // 4 = 3 + 1 closes both lots, and the sale opens the other side
+        CHECK(host.rows()[0].qty == 3);
+        CHECK(host.rows()[1].entry_id == "B" && host.rows()[1].qty == 1);
+        CHECK(host.rows()[1].exit_price == limit);
+        CHECK(host.lots()[0].entry_incarnation == market.incarnation);
+        CHECK(host.physical_position().signed_units == -side);
     }
-    // With separate grants, B trades first. The callback sale wakes A's own grant.
-    REQUIRE(fills.size() == 5);
-    CHECK(fills[2].handle() == close_id && !fills[2].terminal);
-    CHECK(fills[2].closed_units == 1 && fills[2].resolved_price == 105);
-    CHECK(fills[3].request().label == "market" && fills[3].closed_units == 1 && fills[3].resolved_price == 105);
-    CHECK(fills[4].handle() == close_id && fills[4].terminal);
-    CHECK(fills[4].closed_units == 1 && fills[4].resolved_price == 105);
-    REQUIRE(host.rows().size() == 3);
-    CHECK(host.rows()[0].entry_id == "B" && host.rows()[1].entry_id == "A" && host.rows()[2].entry_id == "A");
-    REQUIRE(host.lots().size() == 1);
-    CHECK(host.lots()[0].qty == 1 && host.native_working_requests().empty());
-}
-
-void priced_share_on_whole_lots() {
-    BookHost<no::CloseOrder::OwnFirst> host;
-    host.calculation = [](Host& h) {
-        if (h.calculations == 1) {
-            put(h, tx(3, "first"));
-            put(h, tx(3, "second"));
-        } else if (h.calculations == 2) {
-            put(h, {no::Reduce{no::ScopeFraction{0.5}}, "half", "", no::Limit{105}});
-        }
-    };
-    auto setup = spec("priced-share");
-    setup.quantity_grid = 1;
-    setup.close_execution = NativeCloseExecution::NextEligiblePoint;
-    run(host, setup, {100, 100, 105, 105});
-    completed(host);
-    // Each original opening grants floor(3 * .5) = 1. The combined
-    // exposure would grant 3, as would two cuts on the storage grid.
-    REQUIRE(host.rows().size() == 2);
-    CHECK(host.rows()[0].qty == 1 && host.rows()[1].qty == 1);
-    CHECK(host.physical_position().signed_units == 4);
-}
-
-// Rule 10: a share cuts each lot by its own part. What is left of a lot
-// stays open at its own price, also when the sale takes an older lot whole.
-void a_share_keeps_the_rest_of_each_lot() {
-    struct Lot { double held, price, sold; };
-    for (const auto& book : {std::vector<Lot>{{4, 100, 2}, {6, 102, 3}},
-                             std::vector<Lot>{{1, 100, 1}, {6, 102, 3}}}) {
-        BookHost<no::CloseOrder::OwnFirst> host;
-        host.calculation = [&](Host& h) {
-            if (h.calculations == 1) put(h, tx(book[0].held, "first"));
-            if (h.calculations == 2) put(h, tx(book[1].held, "second"));
-            if (h.calculations == 3)
-                put(h, {no::Reduce{no::ScopeFraction{0.5}}, "half", "", no::Limit{105}});
-        };
-        auto setup = spec("priced-share-rest");
-        setup.quantity_grid = 1;
-        setup.close_execution = NativeCloseExecution::NextEligiblePoint;
-        run(host, setup, {100, 100, 102, 105, 105});
-        completed(host);
-        REQUIRE(host.rows().size() == book.size());
-        std::size_t open = 0;
-        double units = 0;
-        for (std::size_t i = 0; i < book.size(); ++i) {
-            CHECK(host.rows()[i].qty == book[i].sold && host.rows()[i].entry_price == book[i].price);
-            const double left = book[i].held - book[i].sold;
-            if (left == 0) continue;
-            REQUIRE(open < host.lots().size());
-            CHECK(host.lots()[open].qty == left && host.lots()[open].price == book[i].price);
-            units += left;
-            ++open;
-        }
-        CHECK(host.lots().size() == open && host.physical_position().signed_units == units);
-    }
+    CHECK(host.native_working_requests().empty());
 }
 } // namespace
 
 int main() {
-    test("FIFO priced book", priced_book_close<no::CloseOrder::OldestFirst>);
-    test("ANY priced book", priced_book_close<no::CloseOrder::OwnFirst>);
-    test("a market sale leaves the other lot's limit working", market_sale_sleeps_only_its_lot);
+    test("FIFO priced book", priced_book_close);
+    test("a market sale leaves the other lot's limit working", market_sale_beside_a_limit);
     test("a limit sells all lots before a waiting sale", [] { priced_close_before_waiting_market(1, false); });
     test("a limit covers all lots before a waiting buy", [] { priced_close_before_waiting_market(-1, false); });
     test("a cancelled sale leaves every unit for the limit", [] { priced_close_before_waiting_market(1, true); });
@@ -445,9 +377,9 @@ int main() {
     test("a spent close cannot trade on a retouch", [] { refused_turn_then_sale(1, Next::BelowLimit); });
     test("cancelling market leaves the book flat", [] { refused_turn_then_sale(1, Next::CancelMarket); });
     test("a spent close cannot be cancelled", [] { refused_turn_then_sale(1, Next::CancelClose); });
-    test("a shared size spends both units on A", refused_turn_then_fixed_close<no::CloseOrder::OldestFirst>);
-    test("each lot keeps its own size through a refused turn", refused_turn_then_fixed_close<no::CloseOrder::OwnFirst>);
-    test("each priced share uses the declared step", priced_share_on_whole_lots);
-    test("a share keeps the rest of each lot", a_share_keeps_the_rest_of_each_lot);
+    test("a long close of two takes both units from A", [] { refused_turn_then_fixed_close(1, 2); });
+    test("a short close of two takes both units from A", [] { refused_turn_then_fixed_close(-1, 2); });
+    test("a long close of four takes A, then B", [] { refused_turn_then_fixed_close(1, 4); });
+    test("a short close of four takes A, then B", [] { refused_turn_then_fixed_close(-1, 4); });
     return failures == 0 ? 0 : 1;
 }

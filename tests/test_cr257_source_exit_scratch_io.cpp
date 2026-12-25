@@ -9,10 +9,7 @@
 #endif
 
 #include "cr257_io.hpp"
-#include "../src/command_scratch_production.hpp"
-#include "../src/source/exit_scratch_versions_production.hpp"
 
-#include <pineforge/source/exit_scratch.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 
 #include <algorithm>
@@ -38,14 +35,6 @@ Counters counters{};
 int failures = 0;
 
 namespace {
-struct LastPageIo {
-    bool valid = false;
-    bool write = false;
-    int fd = -1;
-    off_t offset = 0;
-};
-LastPageIo last_page_io;
-
 struct FdIdentity {
     int fd = -1;
     std::uintmax_t device = 0, inode = 0;
@@ -137,7 +126,7 @@ bool anonymous_page(const FdIdentity* file, std::size_t bytes) noexcept {
     } else if (!page_identity(*file)) counters.multiple_page_fds = true;
     return true;
 }
-void data_io(int fd, std::size_t bytes, off_t offset, ssize_t result, bool write) noexcept {
+void data_io(int fd, std::size_t bytes, ssize_t result, bool write) noexcept {
     if (!measuring) return;
     const int saved = errno;
     (write ? counters.total.pwrite : counters.total.pread).record(bytes, result);
@@ -148,9 +137,8 @@ void data_io(int fd, std::size_t bytes, off_t offset, ssize_t result, bool write
         auto& io = counters.classes[class_index(file->file_class)];
         (write ? io.pwrite : io.pread).record(bytes, result);
     }
-    const bool page = anonymous_page(file, bytes);
-    if (page) (write ? counters.pages.pwrite : counters.pages.pread).record(bytes, result);
-    last_page_io = {page && result == static_cast<ssize_t>(bytes), write, fd, offset};
+    if (anonymous_page(file, bytes))
+        (write ? counters.pages.pwrite : counters.pages.pread).record(bytes, result);
     errno = saved;
 }
 void alternate_read(int fd, Count AlternateReads::*calls) noexcept {
@@ -209,7 +197,6 @@ Measure::Measure() {
     require(!measuring && platform_page != 0, "Invalid/nested measurement");
     counters = {};
     fd_cache = {};
-    last_page_io = {};
     measuring = true;
 }
 Measure::~Measure() { measuring = false; }
@@ -244,13 +231,10 @@ void validate(const Counters& io) {
 void bound(const char* metric, Count actual, Count allowed, Context context) {
     require(context.n != 0, "Missing measured bar/chunk count");
     const bool ok = actual <= allowed;
-    std::printf("X257 %s total=%llu per_bar=%.9Lf allowed=%llu"
-                " extent_pages=%llu records_changed=%llu N=%llu %s\n",
+    std::printf("X257 %s total=%llu per_bar=%.9Lf allowed=%llu N=%llu %s\n",
         metric, static_cast<unsigned long long>(actual),
         static_cast<long double>(actual) / context.n,
         static_cast<unsigned long long>(allowed),
-        static_cast<unsigned long long>(context.extent_pages),
-        static_cast<unsigned long long>(context.records_changed),
         static_cast<unsigned long long>(context.n), ok ? "PASS" : "FAIL");
     if (!ok) ++failures;
 }
@@ -269,19 +253,6 @@ void total_info(const char* metric, Count actual, Context context) {
         static_cast<long double>(actual) / context.n,
         static_cast<unsigned long long>(context.n));
 }
-// Informational twin of bound(): printed, never counted as a failure.
-// The 1.7.0 scope erase batching is enforced by bound() in both the direct
-// scope test and the engine run; info() is for optional diagnostics only.
-void info(const char* metric, Count actual, Count allowed, Context context) {
-    std::printf("X257 %s total=%llu per_bar=%.9Lf allowed=%llu"
-                " extent_pages=%llu records_changed=%llu N=%llu INFO(layer c)\n",
-        metric, static_cast<unsigned long long>(actual),
-        static_cast<long double>(actual) / context.n,
-        static_cast<unsigned long long>(allowed),
-        static_cast<unsigned long long>(context.extent_pages),
-        static_cast<unsigned long long>(context.records_changed),
-        static_cast<unsigned long long>(context.n));
-}
 } // namespace cr257
 
 extern "C" ssize_t __real_pread(int, void*, std::size_t, off_t);
@@ -296,12 +267,12 @@ extern "C" int __real_fdatasync(int);
 
 extern "C" ssize_t __wrap_pread(int fd, void* data, std::size_t bytes, off_t offset) {
     const auto result = __real_pread(fd, data, bytes, offset);
-    cr257::data_io(fd, bytes, offset, result, false);
+    cr257::data_io(fd, bytes, result, false);
     return result;
 }
 extern "C" ssize_t __wrap_pwrite(int fd, const void* data, std::size_t bytes, off_t offset) {
     const auto result = __real_pwrite(fd, data, bytes, offset);
-    cr257::data_io(fd, bytes, offset, result, true);
+    cr257::data_io(fd, bytes, result, true);
     return result;
 }
 extern "C" ssize_t __wrap_read(int fd, void* data, std::size_t bytes) {
@@ -369,202 +340,6 @@ namespace cr257 {
 namespace {
 using namespace pineforge;
 namespace pd = pineforge::detail;
-namespace sd = pineforge::source::detail;
-
-// Typed access, as in the adapter and payload-codec fixtures. The scoped
-// comparator observer forwards unchanged operations without adding I/O or
-// editing records; it needs no layout cast or new production API.
-template<class Tag, auto Member> struct MemberAccess {
-    friend auto member(Tag) { return Member; }
-};
-struct AdapterMember { friend auto member(AdapterMember); };
-template struct MemberAccess<AdapterMember, &source::PineStrategyHost::adapter_>;
-struct StoreMember { friend auto member(StoreMember); };
-template struct MemberAccess<StoreMember, &pd::CommandScratchStore::state_>;
-
-source::PineExecutionAdapter& adapter(source::PineStrategyHost& host) {
-    return host.*member(AdapterMember{});
-}
-pd::scratch_impl::Core& core(pd::CommandScratchStore& store) {
-    auto* state = store.*member(StoreMember{});
-    require(state != nullptr, "Command store has no workspace");
-    return *state;
-}
-
-struct ScopeEraseAccounting {
-    Count cleared_scopes = 0, commit_allowance = 0;
-    Count scope = 0, rows = 0;
-
-    void inserted() noexcept { scope = 0; rows = 0; }
-    void erased(Count erased_scope, Count removed) noexcept {
-        // A helper's batches are contiguous; an intervening insertion starts
-        // another clear, including when the caller refills the same scope.
-        if (scope != erased_scope) {
-            scope = erased_scope;
-            rows = 0;
-            ++cleared_scopes;
-        }
-        static_assert(sd::kExitScopeEraseBatch == 64,
-                      "Scope erase commits are bounded by ceil(records/64)");
-        constexpr Count batch = sd::kExitScopeEraseBatch;
-        const Count before = rows / batch + (rows % batch != 0);
-        rows += removed;
-        commit_allowance += rows / batch + (rows % batch != 0) - before;
-    }
-};
-
-void check_scope_erase_accounting() {
-    constexpr Count batch = sd::kExitScopeEraseBatch;
-    ScopeEraseAccounting batched, per_row, separate;
-    batched.erased(1, batch);
-    batched.erased(1, 1);
-    for (Count row = 0; row < batch + 1; ++row) per_row.erased(1, 1);
-    require(batched.cleared_scopes == 1 && batched.commit_allowance == 2
-            && per_row.cleared_scopes == 1 && per_row.commit_allowance == 2
-            && per_row.commit_allowance < batch + 1,
-            "Per-row teardown must not inflate the 65-row scope allowance");
-    separate.erased(1, 1);
-    separate.erased(2, 1);
-    require(separate.cleared_scopes == 2 && separate.commit_allowance == 2,
-            "Distinct partial scopes must each receive one commit");
-    per_row.inserted();
-    per_row.erased(1, 1);
-    require(per_row.cleared_scopes == 2 && per_row.commit_allowance == 3,
-            "Refilled scope must be counted as a separate clear");
-}
-
-struct CommandObserver {
-    pd::scratch_impl::Core* store = nullptr;
-    Count reads = 0, writes = 0, syncs = 0, extent_pages = 0;
-    Count commits = 0, inserts = 0, created = 0, erased = 0;
-    Count writes_at_commit = 0, maximum_commit_writes = 0;
-    ScopeEraseAccounting scopes;
-    Count transaction_scope = 0;
-    bool mixed_scopes = false;
-    bool invalid = false;
-    pd::ScratchIoObserver previous;
-
-    // compare_with passes its probe as the left source. Forward the original
-    // comparator's reads exactly once and copy only the words it already read:
-    // no extra backing/cache reads, retained sources or replacement comparator.
-    struct ScopeProbe final : pd::ScratchByteSource {
-        CommandObserver& observer;
-        const pd::ScratchByteSource& source;
-        ScopeProbe(CommandObserver& measured, const pd::ScratchByteSource& input)
-            : observer(measured), source(input) {}
-        std::uint64_t size() const noexcept override { return source.size(); }
-        const pd::ReportScratchIoError* carried_failure() const noexcept override {
-            return source.carried_failure();
-        }
-        pd::ScratchStatus read(std::uint64_t offset, pd::ScratchBuffer destination) const noexcept override {
-            const auto status = source.read(offset, destination);
-            if (status == pd::ScratchStatus::ok && measuring && observer.store->active_
-                && offset == 0 && destination.size >= sizeof(sd::ExitScratchKeyWords)) {
-                sd::ExitScratchKeyWords words{};
-                std::memcpy(words.data(), destination.data, sizeof(words));
-                if (observer.transaction_scope == 0) observer.transaction_scope = words[0];
-                else observer.mixed_scopes |= observer.transaction_scope != words[0];
-            }
-            return status;
-        }
-    };
-    struct ScopeOrder {
-        CommandObserver& observer;
-        pd::ScratchKeyOrder previous;
-        explicit ScopeOrder(CommandObserver& measured) : observer(measured) {
-            require(observer.store != nullptr, "Scope observation needs a live store");
-            previous = observer.store->order_;
-            require(previous.id == sd::exit_scratch_key_order().id && previous.compare,
-                    "Scope observation needs the exit-scratch key order");
-            observer.store->order_ = {previous.id, this, &compare};
-        }
-        ~ScopeOrder() { observer.store->order_ = previous; }
-        ScopeOrder(const ScopeOrder&) = delete;
-        ScopeOrder& operator=(const ScopeOrder&) = delete;
-        static pd::ScratchStatus compare(void* opaque, const pd::ScratchByteSource& left,
-                                        const pd::ScratchByteSource& right, int& order) noexcept {
-            auto& self = *static_cast<ScopeOrder*>(opaque);
-            const ScopeProbe probe(self.observer, left);
-            return self.previous.compare(self.previous.context, probe, right, order);
-        }
-    };
-
-    // Backings snapshot this registration. Construct BEFORE the host and all
-    // its stores, and keep the context alive until AFTER host destruction.
-    CommandObserver()
-        : previous(pd::set_command_scratch_io_observer({this, &receive})) {}
-    ~CommandObserver() { pd::set_command_scratch_io_observer(previous); }
-    static void receive(void* opaque, const pd::ScratchIoCharge& charge) noexcept {
-        if (!measuring) return;
-        auto& self = *static_cast<CommandObserver*>(opaque);
-        if (!self.store || charge.kind != pd::ScratchBackingKind::disk
-            || charge.status != pd::ScratchStatus::ok) {
-            self.invalid = true;
-            return;
-        }
-        if (charge.operation == pd::ScratchIoOperation::sync) {
-            ++self.syncs;
-            self.invalid |= charge.page != pd::scratch_no_page || charge.bytes != 0;
-            return;
-        }
-        const bool write = charge.operation == pd::ScratchIoOperation::write_page;
-        // The outer backing charges every logical read AND write, including
-        // resident hits that issue no syscall. When physical I/O occurred,
-        // retain its page/direction/descriptor checks; the resident workloads
-        // below additionally require exactly zero physical calls and bytes.
-        const bool cache_hit = !last_page_io.valid;
-        self.invalid |= charge.bytes != platform_page
-            || (!cache_hit && (!last_page_io.valid
-                || last_page_io.write != write || last_page_io.fd != counters.page_fd
-                || last_page_io.offset < 0
-                || static_cast<Count>(last_page_io.offset) != charge.page * platform_page));
-        last_page_io.valid = false;
-        if (!write) {
-            ++self.reads;
-            return;
-        }
-        ++self.writes;
-        self.extent_pages = std::max(self.extent_pages, charge.page + 1);
-        if (charge.page >= 2) return;
-
-        // Buffered commit_impl on THIS head makes NO sync call. Its exactly
-        // one publication is the alternating superblock write (pages 0/1).
-        // Read the in-flight logical counters only; doing a store read here
-        // would contaminate the measurement and recurse into this observer.
-        const auto& now = self.store->cur_;
-        const auto& before = self.store->snap_;
-        self.invalid |= !self.store->active_ || self.store->poisoned_
-            || charge.page != ((before.seq + 1) & 1)
-            || now.next_handle < before.next_handle;
-        const Count made = now.next_handle - before.next_handle;
-        if (before.record_count + made < now.record_count) {
-            self.invalid = true;
-            return;
-        }
-        const Count removed = before.record_count + made - now.record_count;
-        // Scope teardown batches pure erasures. Mixed insert/erase
-        // transactions would require a separately stated accounting contract.
-        self.invalid |= made != 0 && removed != 0;
-        // An empty commit cannot inflate the insertion allowance. A genuine
-        // replacement has touched/journalled existing storage even though it
-        // allocates no new handle (the adapter's groups.set() path).
-        self.invalid |= made == 0 && removed == 0 && self.store->used_count_ == 0;
-        self.created += made;
-        self.erased += removed;
-        self.inserts += removed == 0; // Includes a genuine upsert transaction.
-        if (removed != 0) {
-            self.invalid |= self.transaction_scope == 0 || self.mixed_scopes;
-            if (self.transaction_scope != 0 && !self.mixed_scopes)
-                self.scopes.erased(self.transaction_scope, removed);
-        } else self.scopes.inserted();
-        self.transaction_scope = 0;
-        self.mixed_scopes = false;
-        ++self.commits;
-        self.maximum_commit_writes = std::max(self.maximum_commit_writes,
-                                              self.writes - self.writes_at_commit);
-        self.writes_at_commit = self.writes;
-    }
-};
 
 constexpr Count kPeriod = 20;
 constexpr Count kExitPhase = kPeriod - 2;
@@ -655,35 +430,13 @@ struct Driver {
     }
 };
 
-// Independent reference: batch ingress and caller-owned memory backing with
-// a full fixed-window store cache, versus streaming ingress, production disk
-// backing and the host's two-page store cache. Both execute the SAME signals.
-struct ReferenceScratch {
-    std::vector<std::byte> bytes;
-    pd::FixedMemoryScratchBacking backing;
-    pd::CommandScratchStore store;
-    sd::ExitScratchVersionsProduction versions;
-    sd::ExitScratchContext context;
-    ReferenceScratch()
-        : bytes(2 * kCacheBytes),
-          backing({bytes.data(), bytes.size()}, platform_page),
-          store({kCacheBytes / platform_page, platform_page, 1, 1,
-                 sd::exit_scratch_key_order(), pd::ScratchOpenMode::create_empty}, &backing),
-          versions(store), context{store, {}} {
-        require(backing.status() == pd::ScratchStatus::ok
-                && store.status() == pd::ScratchStatus::ok,
-                "Reference scratch geometry failed");
-        context.versions = &versions;
-    }
-};
-
+// The measured run streams its bars and the reference takes them in one batch.
+// Both execute the SAME signals.
 class TradingHost final : public source::PineStrategyHost {
 public:
     const Driver& driver;
-    ReferenceScratch* reference;
     Count callbacks = 0, opens = 0, closes = 0, pending_observations = 0;
-    explicit TradingHost(const Driver& input, ReferenceScratch* ref = nullptr)
-        : driver(input), reference(ref) {
+    explicit TradingHost(const Driver& input) : driver(input) {
         // Keep the pooled extent directory but force ledger writes during
         // the measured loop: a 32 KiB share cannot hold the index alone.
         CacheDefaults cache;
@@ -709,28 +462,14 @@ public:
                 && pine_bar_index() == static_cast<int>(index)
                 && bar.timestamp == driver.bars[static_cast<std::size_t>(index)].timestamp,
                 "Strategy skipped, duplicated or ignored an input bar");
-        if (index == 0 && reference) {
-            auto& execution = adapter(*this);
-            const auto& original = sd::exit_scratch(execution);
-            reference->context.run = original.run;
-            reference->context.lots = original.lots;
-            reference->context.working = original.working;
-            execution.bind_exit_scratch(reference->context);
-        }
         const auto& signal = driver.signals[static_cast<std::size_t>(index)];
         if (signal.bracket && !signal.entry && pending_order_count() > 0)
             ++pending_observations;
         if (signal.entry)
             strategy_entry(kEntryId, signal.is_long, kNaN, kNaN, 1.0, "X257 entry");
-        if (signal.bracket) {
-            // The link takes prices directly. Stage the two legs together
-            // in the host's exit store, and drive the trade from its reads.
-            sd::ExitScratchRows<double> levels(adapter_);
-            levels.push_back(signal.limit);
-            levels.push_back(signal.stop);
-            strategy_exit(kExitId, kEntryId, levels[0], levels[1],
+        if (signal.bracket)
+            strategy_exit(kExitId, kEntryId, signal.limit, signal.stop,
                           kNaN, kNaN, kNaN, 100.0, "X257 exit");
-        }
     }
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& event,
                                  const NativeDecisionContext&) override {
@@ -860,7 +599,6 @@ void validate_trading(const TradingHost& host, const Driver& driver) {
 } // namespace
 
 SourceRun source_run(Count n) {
-    check_scope_erase_accounting();
     Driver driver(n);
     SourceRun result;
     result.context.n = n;
@@ -871,20 +609,12 @@ SourceRun source_run(Count n) {
         for (std::size_t i = 0; i < ledger_classes.size(); ++i)
             ledger[i].prefix = kClassNames[class_index(ledger_classes[i])];
         pd::ScratchRun::IoScope ledger_scope(ledger);
-        CommandObserver observer; // BEFORE stores; AFTER host on destruction.
         TradingHost host(driver);
         require(host.stream_begin(driver.bars.data(), static_cast<int>(kWarmup), "1", "1"),
                 "Trading warmup failed");
-        auto& context = sd::exit_scratch(adapter(host));
-        observer.store = &core(context.store);
-        CommandObserver::ScopeOrder scope_order(observer); // Restored before host destruction.
-        const auto before = context.store.stats();
-        const auto sequence_before = observer.store->cur_.seq;
-        const auto handles_before = observer.store->cur_.next_handle;
         const auto closes_before = host.closed_trade_count();
-        require(context.store.record_count() == 0 && !context.store.transaction_active()
-                && closes_before > 0 && host.pending_order_count() == 0,
-                "Warmup did not finish with a settled, trading source store");
+        require(closes_before > 0 && host.pending_order_count() == 0,
+                "Warmup did not finish with a settled, trading source");
         Measure run;
         for (Count i = kWarmup; i < driver.bars.size(); ++i)
             require(host.stream_push_bar(driver.bars[static_cast<std::size_t>(i)]),
@@ -895,124 +625,24 @@ SourceRun source_run(Count n) {
             add(io.pread, ledger[i].pread);
             add(io.pwrite, ledger[i].pwrite);
         }
-        const auto after = context.store.stats();
-        result.page_reads = observer.reads;
-        result.page_writes = observer.writes;
-        result.sync_charges = observer.syncs;
-        result.commits = observer.commits;
-        result.insert_commits = observer.inserts;
-        result.records_created = observer.created;
-        result.cleared_scopes = observer.scopes.cleared_scopes;
-        result.erase_commit_allowance = observer.scopes.commit_allowance;
-        result.context.extent_pages = observer.extent_pages;
-        result.context.records_changed = observer.erased;
         validate(result.io);
-        require(!observer.invalid && observer.extent_pages > 0 && observer.writes > 0
-                && result.io.page_fd == -1
-                && result.io.pages.pwrite.calls == 0 && result.io.pages.pwrite.bytes == 0
-                // The <=64-KiB extent premise below keeps every page resident.
-                // Logical reads/writes must still equal the store's counters;
-                // the forwarding syscall wrappers must see no page traffic.
-                && result.io.pages.pread.calls == 0 && result.io.pages.pread.bytes == 0
-                && observer.writes == after.page_writes - before.page_writes
-                && observer.reads == after.page_reads - before.page_reads
-                && observer.syncs == after.syncs - before.syncs
-                && observer.commits == observer.store->cur_.seq - sequence_before
-                && observer.created == observer.store->cur_.next_handle - handles_before,
-                "Observer/wrappers/actual source store disagree or missed RUN I/O");
-        require(observer.commits > 0 && observer.created > 0 && observer.erased == observer.created
-                && observer.inserts > 0 && context.store.record_count() == 0
-                && result.cleared_scopes > 0 && result.cleared_scopes <= observer.erased
-                && result.erase_commit_allowance >= result.cleared_scopes
-                && !context.store.transaction_active() && host.closed_trade_count() > closes_before
-                && observer.extent_pages <= after.backing_pages,
-                "Temporary records/commits or measured trades are vacuous");
-        // This is the geometric premise of the cold-once read bound, not a
-        // population-tuned allowance. Check the actual backing as well as the
-        // max page+1 of write charges produced INSIDE RUN.
-        require(after.backing_pages * platform_page <= kCacheBytes,
-                "Fixture working set does not fit the fixed read cache");
-        bound("command.pages_per_commit", observer.maximum_commit_writes,
-              pd::kPagesPerCommit, result.context);
+        result.trades = host.closed_trade_count();
+        require(result.trades > closes_before, "The measured trades are vacuous");
         require(host.stream_end(), "Trading stream end failed");
         validate_trading(host, driver);
         measured = canonical(host);
     }
     require(!measuring, "Reference accidentally measured");
-    ReferenceScratch memory; // Independent bytes/cache, fixed size, unrelated to N.
-    TradingHost reference(driver, &memory);
+    TradingHost reference(driver);
     reference.run(driver.bars.data(), static_cast<int>(driver.bars.size()), "1", "1", false);
     validate_trading(reference, driver);
     const Canonical expected = canonical(reference);
     require(measured.bytes == expected.bytes,
-            "ZERO-DIFF: disk/stream full report differs from independent memory/batch report");
+            "ZERO-DIFF: the streamed full report differs from the batch report");
     std::printf("X257 zero_diff bytes=%zu trades=%zu pending_bars=%llu N=%llu PASS\n",
         measured.bytes.size(), driver.trades.size(),
         static_cast<unsigned long long>(driver.pending_bars),
         static_cast<unsigned long long>(n));
-    return result;
-}
-
-SourceRun scope_erase_run(Count records) {
-    check_scope_erase_accounting();
-    require(records > sd::kExitScopeEraseBatch,
-            "Erase fixture must exercise a full batch and a partial batch");
-    CommandObserver observer; // Register before creating the actual backing.
-    auto backing = pd::make_command_scratch_backing(platform_page);
-    pd::CommandScratchStore store({2, platform_page, 1, 1, sd::exit_scratch_key_order(),
-                                   pd::ScratchOpenMode::create_empty}, backing.get());
-    require(store.status() == pd::ScratchStatus::ok, "Erase fixture store failed");
-    sd::ExitScratchContext context{store, {}};
-    sd::ExitScratchRows<Count> rows(context);
-    for (Count i = 0; i < records; ++i) rows.push_back(i * 17 + 3);
-    require(rows.size() == records && store.record_count() == records,
-            "Erase fixture did not insert its real temporary records");
-    for (Count i = 0; i < records; ++i)
-        require(rows[static_cast<std::size_t>(i)] == i * 17 + 3,
-                "Erase fixture ignored its stored payloads");
-    observer.store = &core(store);
-    CommandObserver::ScopeOrder scope_order(observer); // Restored while store is still alive.
-    const auto before = store.stats();
-    const auto sequence_before = observer.store->cur_.seq;
-    SourceRun result;
-    result.context.n = records;
-    Measure run;
-    rows.clear(); // The actual production helper, with no local imitation.
-    result.io = run.finish();
-    const auto after = store.stats();
-    validate(result.io);
-    require(!observer.invalid && observer.erased == records && observer.created == 0
-            && observer.inserts == 0 && observer.commits > 0
-            && observer.scopes.cleared_scopes == 1
-            && observer.scopes.commit_allowance == ceil_div(records, sd::kExitScopeEraseBatch)
-            && observer.extent_pages > 0 && observer.writes > 0
-            && after.backing_pages * platform_page <= kCacheBytes
-            && result.io.page_fd == -1
-            && result.io.pages.pwrite.calls == 0 && result.io.pages.pwrite.bytes == 0
-            && result.io.pages.pread.calls == 0 && result.io.pages.pread.bytes == 0
-            && observer.writes == after.page_writes - before.page_writes
-            && observer.reads == after.page_reads - before.page_reads
-            && observer.syncs == after.syncs - before.syncs
-            && observer.commits == observer.store->cur_.seq - sequence_before
-            && store.record_count() == 0 && rows.empty() && !store.transaction_active(),
-            "Actual scope clear missed records, publications or wrapped I/O");
-    result.context.extent_pages = observer.extent_pages;
-    result.context.records_changed = observer.erased;
-    result.page_reads = observer.reads;
-    result.page_writes = observer.writes;
-    result.sync_charges = observer.syncs;
-    result.commits = observer.commits;
-    result.cleared_scopes = observer.scopes.cleared_scopes;
-    result.erase_commit_allowance = observer.scopes.commit_allowance;
-    // Clear must leave the store reusable, including its free lists. These
-    // writes/readbacks are outside RUN and use different values and a new scope.
-    sd::ExitScratchRows<Count> reused(context);
-    for (Count i = 0; i < records; ++i) reused.push_back(i * 29 + 7);
-    for (Count i = 0; i < records; ++i)
-        require(reused[static_cast<std::size_t>(i)] == i * 29 + 7,
-            "Batched erase damaged subsequent scope reuse");
-    require(store.record_count() == records && rows.empty(),
-            "Cleared scope retained new scope membership");
     return result;
 }
 
@@ -1037,13 +667,12 @@ void source_bounds(const SourceRun& run) {
             static_cast<long double>(reads.calls) / context.n,
             static_cast<unsigned long long>(context.n));
     }
-    const Count read_calls = kReadFactor * context.extent_pages;
-    bound("command.page_pread_calls", pages.pread.calls, read_calls, context);
-    class_bound(FileClass::command, "pread_calls", command.pread.calls, read_calls, context);
+    // The order link holds the exits: RUN moves no page of the command store.
+    bound("command.page_pread_calls", pages.pread.calls, 0, context);
+    class_bound(FileClass::command, "pread_calls", command.pread.calls, 0, context);
     total_info("total_pread_calls", io.pread.calls, context);
-    bound("command.page_pread_bytes", pages.pread.bytes, read_calls * platform_page, context);
-    class_bound(FileClass::command, "pread_bytes", command.pread.bytes,
-                read_calls * platform_page, context);
+    bound("command.page_pread_bytes", pages.pread.bytes, 0, context);
+    class_bound(FileClass::command, "pread_bytes", command.pread.bytes, 0, context);
     total_info("total_pread_bytes", io.pread.bytes, context);
     // One position closes per cycle. RUN's event/money readers consume the
     // newest rows; the full historical validate_trading/canonical reads happen
@@ -1051,17 +680,8 @@ void source_bounds(const SourceRun& run) {
     // so no nonresident-row allowance or per-bar literal belongs here.
     class_bound(FileClass::trade_payload, "pread_calls", payload.pread.calls, 0, context);
     class_bound(FileClass::trade_payload, "pread_bytes", payload.pread.bytes, 0, context);
-    // The batching rule allows insert_commits + sum over non-empty scope clears of
-    // ceil(rows_in_scope / kExitScopeEraseBatch), rounding each scope separately.
-    require(run.erase_commit_allowance < context.records_changed,
-            "Source fixture must reject one teardown commit per erased row");
-    const Count allowed_commits = run.insert_commits + run.erase_commit_allowance;
-    const Count write_calls = allowed_commits * pd::kPagesPerCommit;
-    bound("command.commits", run.commits, allowed_commits, context);
-    bound("command.page_pwrite_calls", pages.pwrite.calls, write_calls, context);
-    bound("command.total_pwrite_calls", io.pwrite.calls, write_calls, context);
-    bound("command.page_pwrite_bytes", pages.pwrite.bytes, write_calls * platform_page, context);
-    bound("command.total_pwrite_bytes", io.pwrite.bytes, write_calls * platform_page, context);
+    bound("command.page_pwrite_calls", pages.pwrite.calls, 0, context);
+    bound("command.page_pwrite_bytes", pages.pwrite.bytes, 0, context);
     require(pages.pread.bytes <= io.pread.bytes && pages.pwrite.bytes <= io.pwrite.bytes,
             "Command page bytes exceed total RUN bytes");
     const Count scratch_read_bytes = io.pread.bytes - pages.pread.bytes;
@@ -1074,18 +694,6 @@ void source_bounds(const SourceRun& run) {
           context);
     bound("command.fdatasync_calls", io.fdatasync.calls,
           ceil_div(scratch_write_bytes, kCacheBytes) + 1, context);
-    std::printf("X257 command.charges read=%llu write=%llu sync=%llu commits=%llu"
-                " insert_commits=%llu records_created=%llu cleared_scopes=%llu"
-                " erase_commit_allowance=%llu N=%llu\n",
-        static_cast<unsigned long long>(run.page_reads),
-        static_cast<unsigned long long>(run.page_writes),
-        static_cast<unsigned long long>(run.sync_charges),
-        static_cast<unsigned long long>(run.commits),
-        static_cast<unsigned long long>(run.insert_commits),
-        static_cast<unsigned long long>(run.records_created),
-        static_cast<unsigned long long>(run.cleared_scopes),
-        static_cast<unsigned long long>(run.erase_commit_allowance),
-        static_cast<unsigned long long>(context.n));
 }
 } // namespace cr257
 
@@ -1102,7 +710,6 @@ int main(int argc, char** argv) {
         if (mode == "source") cr257::source_bounds(cr257::source_run(cr257::kSmallN));
         else if (mode == "source-100k") cr257::source_100k();
         else if (mode == "dontneed") cr257::scratch_file_io();
-        else if (mode == "erase-scope") cr257::exit_scope_io();
         else throw std::runtime_error("Unknown test mode");
         return cr257::failures == 0 ? 0 : 1;
     } catch (const std::exception& error) {

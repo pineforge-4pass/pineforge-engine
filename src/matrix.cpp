@@ -1,4 +1,5 @@
 #include <pineforge/matrix.hpp>
+#include <pineforge/detail/heap_files.hpp>
 #include <pineforge/detail/matrix_buffer.hpp>
 #include <pineforge/run_failure.hpp>
 #include <algorithm>
@@ -71,7 +72,10 @@ struct NumericMatrix::Storage {
         const auto bytes = detail::matrix_bytes(count, sizeof(double));
         if (!count || (count <= budget->policy.matrix_cells && charge.acquire(budget, bytes))) {
             if (result) dense.swap(*result);
-            else dense.resize(r, c);
+            else {
+                detail::HeapFiles::prepare(bytes); // Eigen asks malloc
+                dense.resize(r, c);
+            }
         } else {
             detail::ScratchFile::check_extent(bytes, 0);
             file = std::make_unique<detail::ScratchFile>();
@@ -218,6 +222,7 @@ struct NumericMatrix::Storage {
         constexpr auto maximum = std::numeric_limits<std::size_t>::max();
         detail::ScriptCacheCharge result;
         result.pin(budget, bytes >= maximum ? maximum : static_cast<std::size_t>(bytes));
+        if (bytes < maximum) detail::HeapFiles::prepare(static_cast<std::size_t>(bytes));
         return result;
     }
     const Eigen::MatrixXd& read_dense(DenseInput& input) const {
@@ -1276,11 +1281,13 @@ bool dependent_rows(const Eigen::MatrixXd& m) {
 // input, and the product comes at once. Here, too, the last digits depend on the
 // order of the sums.
 //
-// The scale keeps the squares in range.
+// The scale keeps the squares in range. An infinite side counts before a missing one.
 double length(double x, double y) {
-    const double top = std::max(std::abs(x), std::abs(y));
-    if (top == 0.0 || !std::isfinite(top)) return top;
-    const int scale = std::ilogb(top);
+    x = std::abs(x);
+    y = std::abs(y);
+    if (std::isinf(x) || std::isinf(y)) return std::numeric_limits<double>::infinity();
+    if (!(x + y > 0.0)) return x + y;
+    const int scale = std::ilogb(std::max(x, y));
     x = std::scalbn(x, -scale);
     y = std::scalbn(y, -scale);
     return std::scalbn(std::sqrt(x * x + y * y), scale);
@@ -1425,8 +1432,10 @@ void singular_values(Eigen::MatrixXd& u, Eigen::VectorXd& s, Eigen::MatrixXd& v)
             }
             continue;
         }
-        const double scale = std::max({std::abs(s[p - 1]), std::abs(s[p - 2]), std::abs(e[p - 2]),
-                                       std::abs(s[first]), std::abs(e[first])});
+        // The largest of them, or missing when one is.
+        double scale = 0.0;
+        for (const double x : {s[p - 1], s[p - 2], e[p - 2], s[first], e[first]})
+            if (std::isnan(x) || std::abs(x) > scale) scale = std::abs(x);
         const double sp = s[p - 1] / scale, spm1 = s[p - 2] / scale, epm1 = e[p - 2] / scale;
         const double sk = s[first] / scale, ek = e[first] / scale;
         const double b = ((spm1 + sp) * (spm1 - sp) + epm1 * epm1) / 2.0;
@@ -1516,6 +1525,9 @@ NumericMatrix NumericMatrix::inv() const {
 
 NumericMatrix NumericMatrix::pinv() const {
     const auto& s = require_storage();
+    // Unless it is square, the matrix is multiplied by its transpose first. That product has as
+    // many rows and columns as the matrix has rows, and it has to fit even where it is spared.
+    if (s.rows() != s.cols()) (void)detail::matrix_extent(s.rows(), s.rows());
     DenseInput input;
     const auto& matrix = s.read_dense(input);
     if (matrix.rows() == matrix.cols()) {
@@ -1523,8 +1535,6 @@ NumericMatrix NumericMatrix::pinv() const {
         Eigen::MatrixXd result;
         if (try_inverse(matrix, result)) return NumericMatrix(std::move(result), s);
     }
-    if (!all_coeffs_finite(matrix))
-        return NumericMatrix(s.generate(s.cols(), s.rows(), [](int, int) { return MISSING; }));
     const long double r = s.rows(), c = s.cols(), least = std::min(r, c);
     const auto work = s.workspace(3 * s.cells() + least * least + 3 * (r + c));
     if (matrix.rows() != matrix.cols() && !dependent_rows(matrix)) {

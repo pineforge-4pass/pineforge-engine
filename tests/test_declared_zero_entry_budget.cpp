@@ -16,9 +16,12 @@ struct OrderLinkTest {
     // on a copy at the next calculation, without changing the script's cap.
     static bool counted(const OrderLink& link, int fills) {
         auto risk = link.run_->risk;
-        risk.limits.fills_per_day = fills;
+        auto limits = risk.limits();
+        limits.fills_per_day = fills;
+        risk.declare(limits);
         if (!risk.refuses()) return false;
-        ++risk.limits.fills_per_day;
+        ++limits.fills_per_day;
+        risk.declare(limits);
         return !risk.refuses();
     }
 };

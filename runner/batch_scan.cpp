@@ -7,6 +7,7 @@ namespace pineforge::batch {
 Wire scan(const string& path, const string& schema, const string& identity,
           const std::function<void(char, Value&&)>& consume, const TakeLines& take) {
     std::ifstream stream(path, std::ios::binary);
+    stream.seekg(0); // on macOS the path of a descriptor goes on where the last reader stopped
     Wire result;
     Sha256 hash;
     string line;
@@ -47,32 +48,13 @@ Wire scan(const string& path, const string& schema, const string& identity,
               names.items.size() == descriptor.at("units").items.size(), "invalid sink columns");
         fields[static_cast<unsigned char>(tag[0])] = &names;
     }
-    if (take) {
-        string window(64*1024, '\0');
-        std::size_t have = 0, used = 1;
-        auto at = stream.tellg();
-        // A line that is longer than the window makes it grow. A line that stays ends this.
-        while (stream && (used || (have == window.size() && have < 1024*1024))) {
-            if (!used) window.resize(2*have);
-            stream.read(window.data()+have, window.size()-have);
-            have += stream.gcount();
-            used = take({window.data(),have}, result.counts);
-            hash.update({window.data(),used});
-            at += used;
-            have -= used;
-            std::memmove(window.data(), window.data()+used, have);
-        }
-        stream.clear();
-        stream.seekg(at);
-    }
-    for (;;) {
-        next();
-        auto item = parse(line, true);
+    // Says no at the trailer, which is no row.
+    auto parse_row = [&](string_view text) {
+        auto item = parse(text, true);
         if (item.kind == Value::Kind::Object) {
             result.trailer = std::move(item);
-            break;
+            return false;
         }
-        include();
         check(item.kind == Value::Kind::Array && !item.items.empty() && item.items[0].value.size() == 1,
               "invalid sink row");
         const auto tag = static_cast<unsigned char>(item.items[0].value[0]);
@@ -87,7 +69,35 @@ Wire scan(const string& path, const string& schema, const string& identity,
             row.items.push_back(std::move(item.items[i+1]));
         }
         consume(static_cast<char>(tag), std::move(row));
+        return true;
+    };
+    if (take) {
+        string window(64*1024, '\0');
+        std::size_t have = 0, used = 1;
+        auto at = stream.tellg();
+        // A line that is longer than the window makes it grow. The trailer ends this.
+        while (stream && (used || (have == window.size() && have < 1024*1024))) {
+            if (!used) window.resize(2*have);
+            stream.read(window.data()+have, window.size()-have);
+            have += stream.gcount();
+            used = 0;
+            for (std::size_t taken = 1; taken; used += taken) {
+                const string_view text(window.data()+used, have-used);
+                taken = take(text, result.counts);
+                if (taken || text.empty() || text[0] != '[') continue;
+                // A row that stays is parsed here, when the whole of it is here.
+                taken = text.find('\n')+1;
+                if (taken) parse_row(text.substr(0, taken-1));
+            }
+            hash.update({window.data(),used});
+            at += used;
+            have -= used;
+            std::memmove(window.data(), window.data()+used, have);
+        }
+        stream.clear();
+        stream.seekg(at);
     }
+    for (next(); parse_row(line); next()) include();
     const auto& trailer = result.trailer;
     if (stream.peek() != EOF || stream.bad()) fail("bytes or read error after trailer");
     if (trailer.at("trailer").value != schema || trailer.at("version").integer() != 1 ||

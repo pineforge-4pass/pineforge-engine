@@ -152,32 +152,33 @@ def _mask_cpp(text: str) -> str:
     return "".join(chars)
 
 
-def _class_extent(masked: str) -> tuple[int, int] | None:
+# The host and the parts it is made of, and the headers that hold them.
+_ENGINE_CLASS = r"(?:NativeStrategyHost|Strategy[A-Z]\w*)"
+_ENGINE_HEADERS = ("include/pineforge/engine.hpp", "include/pineforge/native_host.hpp")
+
+
+def _class_extents(masked: str) -> list[tuple[int, int]]:
+    extents: list[tuple[int, int]] = []
     # A forward declaration must not borrow the next class's opening brace.
-    match = re.search(r"\bclass\s+BacktestEngine\b\s*(?::[^{;]*)?\{", masked)
-    if not match:
-        return None
-    opening = masked.find("{", match.start(), match.end())
-    depth = 1
-    index = opening + 1
-    while index < len(masked):
-        if masked[index] == "{":
-            depth += 1
-        elif masked[index] == "}":
-            depth -= 1
-            if depth == 0:
-                return opening + 1, index
-        index += 1
-    return None
+    for match in re.finditer(r"\bclass\s+" + _ENGINE_CLASS + r"\b\s*(?::[^{;]*)?\{", masked):
+        depth = 1
+        index = match.end()
+        while index < len(masked) and depth:
+            depth += (masked[index] == "{") - (masked[index] == "}")
+            index += 1
+        if not depth:
+            extents.append((match.end(), index - 1))
+    return extents
 
 
 def _member_declarations(text: str) -> list[tuple[int, str]]:
-    """Return top-level, non-inline BacktestEngine function declarations."""
+    """Return the top-level, non-inline function declarations of the host and its parts."""
     masked = _mask_cpp(text)
-    extent = _class_extent(masked)
-    if extent is None:
-        return []
-    start, end = extent
+    return [declaration for extent in _class_extents(masked)
+            for declaration in _class_declarations(text, masked, *extent)]
+
+
+def _class_declarations(text: str, masked: str, start: int, end: int) -> list[tuple[int, str]]:
     segment_start = start
     brace_depth = 0
     paren_depth = 0
@@ -260,7 +261,7 @@ def _defined_member_names(root: Path) -> set[str]:
             continue
         masked = _mask_cpp(text)
         for match in re.finditer(
-                r"\bBacktestEngine\s*::\s*(~?[A-Za-z_]\w*)\s*\(", masked):
+                r"\b(?:BacktestEngine|" + _ENGINE_CLASS + r")\s*::\s*(~?[A-Za-z_]\w*)\s*\(", masked):
             # A qualified call can look like a definition.  Require a body
             # (or an explicitly defaulted definition) before accepting it.
             close = masked.find(")", match.end())
@@ -274,15 +275,17 @@ def _defined_member_names(root: Path) -> set[str]:
     return names
 
 
-def _declared_but_undefined(root: Path) -> list[tuple[int, str]]:
-    header = root / "include/pineforge/engine.hpp"
-    try:
-        declarations = _member_declarations(
-            header.read_text(encoding="utf-8", errors="replace"))
-    except OSError:
-        return []
+def _declared_but_undefined(root: Path) -> list[tuple[str, int, str]]:
     defined = _defined_member_names(root)
-    return sorted((line, name) for line, name in declarations if name not in defined)
+    undefined: list[tuple[str, int, str]] = []
+    for header in _ENGINE_HEADERS:
+        try:
+            text = (root / header).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        undefined += [(header, line, name) for line, name in _member_declarations(text)
+                      if name not in defined]
+    return sorted(undefined)
 
 
 def run_scan(pattern: re.Pattern[str], paths: list[Path], label: str,
@@ -661,7 +664,7 @@ def self_test() -> int:
         header.parent.mkdir(parents=True)
         source.parent.mkdir(parents=True)
         header.write_text(
-            "class BacktestEngine {\n"
+            "class StrategyTrades {\n"
             "public:\n"
             "  void missing_member(int value = 1);\n"
             "  void defined_member();\n"
@@ -670,17 +673,25 @@ def self_test() -> int:
             "  int initialized = std::numeric_limits<int>::min();\n"
             "  const char* text = \"void fake_member();\";\n"
             "};\n", encoding="utf-8")
-        source.write_text("void BacktestEngine::defined_member() {}\n", encoding="utf-8")
+        source.write_text("void StrategyTrades::defined_member() {}\n"
+                          "void BacktestEngine::defined_in_host() {}\n", encoding="utf-8")
+        host = root / "include/pineforge/native_host.hpp"
+        host.write_text(
+            "class NativeStrategyHost : public StrategyTrades {\n"
+            "  void defined_in_host();\n"
+            "  void missing_in_host();\n"
+            "};\n", encoding="utf-8")
+        missing_in_host = (_ENGINE_HEADERS[1], 3, "missing_in_host")
         missing = _declared_but_undefined(root)
-        if missing != [(3, "missing_member")]:
+        if missing != [(_ENGINE_HEADERS[0], 3, "missing_member"), missing_in_host]:
             print("native source guard: member-declaration self-test failed: "
                   + repr(missing), file=sys.stderr)
             return 1
-        # The unrelated row-source members have no BacktestEngine definitions.
+        # The unrelated row-source members have no definitions in the engine.
         # A forward declaration before them must still lead to the actual
-        # engine definition, including its genuinely missing member.
+        # class definition, including its genuinely missing member.
         header.write_text(
-            "class BacktestEngine;\n"
+            "class StrategyTrades;\n"
             "class OpenReportRowSource {\n"
             "public:\n"
             "  void clear();\n"
@@ -689,7 +700,7 @@ def self_test() -> int:
             "  void materialize();\n"
             "};\n" + header.read_text(encoding="utf-8"), encoding="utf-8")
         missing = _declared_but_undefined(root)
-        if missing != [(11, "missing_member")]:
+        if missing != [(_ENGINE_HEADERS[0], 11, "missing_member"), missing_in_host]:
             print("native source guard: forward-declaration self-test failed: "
                   + repr(missing), file=sys.stderr)
             return 1
@@ -720,11 +731,10 @@ def main() -> int:
         return 1
     undefined = _declared_but_undefined(ROOT)
     if undefined:
-        print("native source guard: declared-but-undefined BacktestEngine "
+        print("native source guard: declared-but-undefined engine "
               "member(s) found", file=sys.stderr)
-        for line, name in undefined:
-            print(f"{ROOT / 'include/pineforge/engine.hpp'}:{line}: {name}",
-                  file=sys.stderr)
+        for header, line, name in undefined:
+            print(f"{ROOT / header}:{line}: {name}", file=sys.stderr)
         return 1
     return 0
 

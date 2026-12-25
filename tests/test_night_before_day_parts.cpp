@@ -306,6 +306,17 @@ bool check(const Market& market, const Zone& zone) {
     if (!play(name, whole, feed.bars)) return false;
     bool ok = same(name, whole.reads, feed.stated);
     ok &= requested(name, whole, feed);
+    // A chart that begins with the day part of a Wednesday or of a Monday says of its first
+    // day, week and month what the whole one does: a Monday and its week opened on the evening
+    // before the weekend.
+    const std::pair<const char*, Stamp> later[]{{"a Wednesday", on(3, 21)}, {"a Monday", on(3, 26)}};
+    for (const auto& [day, date] : later) {
+        const auto first = static_cast<std::ptrdiff_t>(feed.bar_at(feed.at(date, 900)));
+        Chart rest(market.hours, zone);
+        const auto part = name + ", from " + day + " on";
+        ok &= play(part, rest, std::vector<Bar>(feed.bars.begin() + first, feed.bars.end()))
+            && same(part, rest.reads, Rows(feed.stated.begin() + first, feed.stated.end()));
+    }
     if (market.like) {
         Chart like(market.like, zone);
         const auto beside = name + ", beside one night and one day part";
@@ -362,8 +373,17 @@ private:
     int count_ = 0;
 };
 
+class DayChart final : public source::PineStrategyHost {
+public:
+    std::vector<Stamp> opens;
+
+private:
+    void on_source_bar(const Bar& bar) override { opens.push_back(bar.timestamp); }
+};
+
 // The day of 21 March has hours of its own, with a night and an early end at 10:45. The hour
-// from 10:00 on ends there. A live run knows it from the list, with the bar of 10:30.
+// from 10:00 on ends there. A live run knows it from the list, with the bar of 10:30. Its night
+// opens on the evening before, as on any other day: there a daily chart's bar of that date begins.
 bool early_end(const Zone& zone) {
     const auto at = [&](int day, int hhmm) {
         return (on(3, day) * 1440 + (hhmm / 100 - zone.hours_east) * 60 + hhmm % 100) * minute;
@@ -394,7 +414,17 @@ bool early_end(const Zone& zone) {
         std::cerr << "FAIL " << name << ": expected one hour that ends with the bar of 10:30, got " << got << '\n';
         ok = false;
     }
-    return ok;
+
+    DayChart days;
+    days.set_syminfo_timezone(zone.name);
+    days.set_syminfo_session("2100-2300,0900-1130,1330-1500");
+    const bool listed = days.add_session_correction(20010321, "2100-2300,0900-1045");
+    if (listed) days.run(bars.data(), static_cast<int>(bars.size()), "15", "D");
+    const auto got = days.opens.size() > 1 ? days.opens[1] : 0;
+    if (listed && days.last_error().empty() && got == at(20, 2100)) return ok;
+    std::cerr << "FAIL a day with an early end, " << zone.name << ", a daily chart: expected its second bar at "
+              << at(20, 2100) << ", got " << got << ", '" << days.last_error() << "'\n";
+    return false;
 }
 
 // On a daily chart Monday's bar is stamped on Friday's evening, where its night opens. Friday,

@@ -200,14 +200,17 @@ AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
     // calendar chart's bars are the partition themselves: each owns the time
     // up to the next chart bar's open, and the last one the time up to
     // chart_end. Only without it is the last one's nominal period taken.
+    // On a fixed chart the last one ends there if that comes first.
     const int chart_seconds = fixed_seconds(chart_timeframe);
     const bool fixed_chart = chart_seconds > 0
         && calendar_period_for(chart_timeframe) == CalendarPeriod::NONE;
-    Chart chart{chart_bars, static_cast<std::size_t>(n_chart),
-                static_cast<std::uint64_t>(chart_seconds) * 1000};
-    if (chart_end && !fixed_chart)
-        chart.period_ms = static_cast<std::uint64_t>(*chart_end)
+    const auto period_ms = static_cast<std::uint64_t>(chart_seconds) * 1000;
+    Chart chart{chart_bars, static_cast<std::size_t>(n_chart), period_ms};
+    if (chart_end) {
+        const auto last_ms = static_cast<std::uint64_t>(*chart_end)
             - static_cast<std::uint64_t>(chart_bars[n_chart - 1].timestamp);
+        chart.period_ms = fixed_chart ? std::min(period_ms, last_ms) : last_ms;
+    }
     const auto first = bars_.lower_bound_time(chart_bars[0].timestamp);
 
     // Preserve aux_digest's column order without materializing either column.
@@ -228,7 +231,7 @@ AuxFinerFeed::Refusal AuxFinerFeed::prepare_ranges(
             // fixed open, the last row in this slice also falls there.
             if (!ends && fixed_chart && i + 1 < chart.count
                 && static_cast<std::uint64_t>(bars_.timestamp(row - 1))
-                     - static_cast<std::uint64_t>(chart_bars[i].timestamp) >= chart.period_ms)
+                     - static_cast<std::uint64_t>(chart_bars[i].timestamp) >= period_ms)
                 return Refusal::unmapped;
             f.u(ends ? row : begin);
         }

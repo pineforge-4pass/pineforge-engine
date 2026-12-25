@@ -7,7 +7,7 @@ namespace {
 using namespace pineforge::order_machine;
 
 struct Tape final : Host {
-    Machine book{{1, 0.25}, [](const auto&, auto, auto) { return std::size_t{0}; }};
+    Machine book{{1, 0.25}};
     std::vector<double> prices, prints;
 
     bool passed(double) override { return false; }

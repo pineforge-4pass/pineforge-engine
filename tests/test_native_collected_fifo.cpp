@@ -27,10 +27,10 @@ void collected_close_precedes_reply() {
     auto setup = spec("collected close");
     setup.quantity_grid = 1;
     setup.close_execution = NativeCloseExecution::NextEligiblePoint;
-    // At a confirmed bucket open the reply is born at the halt, so it
-    // can trade on departure. Each pair makes one flat bar: 100, 100, 95.
+    // Each pair makes one flat bar: 100, 100, 95, 95. The stops trade at
+    // the third opening, the market reply at the fourth.
     setup.script_tf = "2";
-    run(host, setup, {100, 100, 100, 100, 95, 95});
+    run(host, setup, {100, 100, 100, 100, 95, 95, 95, 95});
     completed(host);
 
     const auto fills = events<no::ExecutionAppliedEvent>(host);
@@ -45,7 +45,10 @@ void collected_close_precedes_reply() {
     REQUIRE(fills[2].handle() == first && fills[3].handle() == selected && fills[4].handle() == reply);
     CHECK(fills[2].cursor.point.ordinal == fills[3].cursor.point.ordinal);
     CHECK(fills[4].cursor.point.ordinal > fills[3].cursor.point.ordinal);
-    CHECK(fills[4].interval_index() == fills[3].interval_index());
+    // native_host.hpp, on_native_applied: "A market order sent here waits for the next opening".
+    // expectation corrected: the bar of the stops -> the bar after it, because
+    // the second round at a price has no market orders any more.
+    CHECK(fills[4].interval_index() == fills[3].interval_index() + 1);
     for (std::size_t i = 0; i < 3; ++i) {
         CHECK(fills[i + 2].closed_units == 1 && fills[i + 2].closed_trade_count == 1);
         CHECK(rows[i].qty == 1 && rows[i].exit_id == fills[i + 2].request().label);

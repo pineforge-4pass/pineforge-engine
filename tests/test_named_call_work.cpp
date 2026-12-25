@@ -33,7 +33,7 @@ public:
 
         desk_.start_calculation(100);
         const auto before = work_.asked;
-        pine::orders::close(desk_, settings_, {100, 1e6, 1, false}, {name(0), 1});
+        pine::orders::close(desk_, settings_, {name(0), 1});
         good &= few("a close by name", work_.asked - before, 1);
         trade(1);
         closed_ = 1;
@@ -81,7 +81,7 @@ private:
     const int lots_;
     int closed_ = 0;
     Settings settings_{1, 1, 1};
-    Desk desk_{{1, 1}, [](const auto&, auto, auto younger) { return younger; }};
+    Desk desk_{{1, 1}};
     TradeWork work_;
 };
 } // namespace

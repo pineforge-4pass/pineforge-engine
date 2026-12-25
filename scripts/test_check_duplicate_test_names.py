@@ -55,7 +55,7 @@ INVENTORY_PATHS = (
     'scripts/test_sample.py',
     'scripts/derive_corpus_feeds_self_test.py',
     'scripts/live_flags_lane.py',
-    'scripts/check_market_admission_schema.py',
+    'scripts/check_c_abi_runtime.py',
     'docker/sample_test.py',
     'tests/test_sample.py',
     'tests/ownership/test_sample.py',

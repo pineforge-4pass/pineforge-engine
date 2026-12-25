@@ -1,8 +1,9 @@
 // R5 lane PERF-K1: the session-day memo answers exactly what the memo-free
 // calendar answers.
 //
-// native_calendar_memo.hpp gives interval_containing, session_day_at and
-// in_session a caller-owned memo of the calendar's resolved session days. The
+// native_calendar_memo.hpp gives interval_containing, session_day_at,
+// session_day_ordinal and in_session a caller-owned memo of the calendar's
+// resolved session days. The
 // memo-free functions of native_calendar.hpp are the reference, unchanged:
 // this row asks both, for the same calendar, timeframes and instant, and
 // requires the same answer bit for bit -- presence and every field.
@@ -105,7 +106,7 @@ void show(const char* what, const std::string& label, std::int64_t ms) {
                  static_cast<long long>(ms));
 }
 
-// Asks the memo-free calendar and the memo the same three questions about
+// Asks the memo-free calendar and the memo the same questions about
 // `ms`. Reports the first few differences of a batch by name.
 struct Pair {
     const SessionCalendar* calendar = nullptr;
@@ -119,6 +120,7 @@ struct Pair {
         const auto iv_memo = interval_containing(*calendar, script, input, ms, memo);
         const auto day_plain = session_day_at(*calendar, ms);
         const auto day_memo = session_day_at(*calendar, ms, memo);
+        const auto date_memo = session_day_ordinal(*calendar, ms, memo);
         // in_session is session_day_at's spans read at one instant; asked on
         // every fourth instant.
         const bool ask_in = compared++ % 4 == 0;
@@ -127,14 +129,18 @@ struct Pair {
         const bool iv_ok = same(iv_plain, iv_memo);
         const bool day_ok = same(day_plain, day_memo);
         const bool in_ok = in_plain == in_memo;
-        if ((!iv_ok || !day_ok || !in_ok) && shown++ < 3) {
+        // The day carries the date that session_day_ordinal tells.
+        const bool date_ok = day_plain ? date_memo == day_plain->ordinal : !date_memo;
+        if ((!iv_ok || !day_ok || !in_ok || !date_ok) && shown++ < 3) {
             if (!iv_ok) show("interval_containing", label, ms);
             if (!day_ok) show("session_day_at", label, ms);
             if (!in_ok) show("in_session", label, ms);
+            if (!date_ok) show("session_day_ordinal", label, ms);
         }
         CHECK(iv_ok);
         CHECK(day_ok);
         CHECK(in_ok);
+        CHECK(date_ok);
     }
 };
 
@@ -145,7 +151,7 @@ Timeframe tf(const char* text) {
 }
 
 SessionCalendar calendar(const char* session, const char* zone) {
-    auto parsed = parse_session(session, zone);
+    auto parsed = parse_session(session, zone, as_written);
     CHECK(parsed.has_value());
     return parsed ? *parsed : SessionCalendar{};
 }

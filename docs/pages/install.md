@@ -22,7 +22,7 @@ sudo cmake --install build --prefix /usr/local
 | Option | Default | Effect |
 | --- | --- | --- |
 | `CMAKE_BUILD_TYPE` | `Release` | Set to `Debug` for assertions and unstripped symbols. |
-| `PINEFORGE_BUILD_TESTS` | `ON` | Build the `ctest` suite (several hundred test binaries). Disable in package builds. |
+| `PINEFORGE_BUILD_TESTS` | `ON` | Build the `ctest` suite (more than two thousand programs). Disable in package builds. |
 | `PINEFORGE_BUILD_TUTORIAL` | `ON` | Build `tutorial/macd/strategy.so`. |
 | `PINEFORGE_BUILD_CORPUS_STRATEGIES` | `OFF` | Build one `strategy.so` per probe of the parity corpus submodule (`git submodule update --init corpus`; 312 probes at its pinned commit). |
 | `PINEFORGE_ENABLE_COVERAGE` | `OFF` | Instrument runtime + tests for source coverage (Clang/GCC). |
@@ -47,8 +47,9 @@ cmake --build build -j 4
 cmake --build build --target pineforge_profile
 ```
 
-The last line trains once more and stops if a report changed. The training programs are
-all in this repository and make their own bars:
+The last line trains once more and stops if a report changed. The five lines take about two
+and a half times as long as a plain build. The training programs are all in this repository
+and make their own bars:
 
 - `tools/usual_orders.cpp`, for both libraries: ten native strategies. One buys and holds,
   one leaves a limit waiting far below the price, one turns where two averages cross, one
@@ -63,9 +64,13 @@ all in this repository and make their own bars:
 
 ```
 ${prefix}/
+├── bin/
+│   ├── pineforge-run           # runs a compiled strategy over a price file
+│   └── ...                     # helpers of pineforge-run and of docker/run_json.py
 ├── lib/
 │   ├── libpineforge.a          # kernel + Pine adapter (PineForge::pineforge)
 │   ├── libpineforge_kernel.a   # the kernel alone (PineForge::kernel)
+│   ├── libpineforge_window_plan.so   # for docker/run_json.py with --report-policy
 │   └── cmake/PineForge/
 │       ├── PineForgeConfig.cmake
 │       ├── PineForgeConfigVersion.cmake
@@ -79,6 +84,9 @@ ${prefix}/
     ├── source/            # Pine adapter headers (internal; not in a kernel-only build)
     └── compat/pine/       # Pine adapter headers (internal; not in a kernel-only build)
 ```
+
+If CMake had to fetch Eigen, its headers and its CMake package are installed, too
+(`include/eigen3`, `share/eigen3`).
 
 ## Prebuilt tarballs
 

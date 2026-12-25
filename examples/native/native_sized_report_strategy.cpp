@@ -22,7 +22,7 @@
 //
 //   c++ -std=c++17 native_sized_report_strategy.cpp -lpineforge_kernel -o sized_report
 //
-// Nothing here is PineScript: no codegen, no `src/source`, no `src/compat`.
+// Nothing here is PineScript: no codegen, no `src/source`.
 
 #include <pineforge/native_host.hpp>
 

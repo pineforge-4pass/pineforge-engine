@@ -33,6 +33,7 @@ struct Output {
     std::size_t used = 0;
     off_t offset = 0;
     bool unsynced = false;
+    bool nameless = false; // our file, but no name leads to it any more
 
     explicit Output(const char* name); // a file of our own, made later by create()
     explicit Output(int stream);       // a stream that stays the caller's

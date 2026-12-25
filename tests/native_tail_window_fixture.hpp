@@ -33,50 +33,34 @@ struct Driver {
     explicit Driver(no::TailWindowConfig windows) : core(run, windows) {}
 
     no::RequestHandle submit(no::Request request) {
-        auto prepared = core.prepare_submit(request, {}, incarnation, ordinal);
-        const auto prediction = prepared.predicted();
-        require(prediction.handle.has_value(), "source command accepts its requested identity");
-        auto installed = core.install_submit(std::move(prepared));
-        require(std::holds_alternative<no::CommandInstalled<no::SubmitResult>>(installed),
-                "source submit installs");
-        ordinal += std::get<no::CommandInstalled<no::SubmitResult>>(installed).events.count;
-        incarnation = prediction.handle->incarnation + 1;
-        return *prediction.handle;
+        const auto made = core.apply_submit(request, {}, incarnation, ordinal);
+        require(made.result.handle.has_value(), "source command accepts its requested identity");
+        ordinal += made.events.count;
+        incarnation = made.result.handle->incarnation + 1;
+        return *made.result.handle;
     }
 
-    no::EvaluationContext evaluate(const no::RequestHandle& handle) {
+    no::EvaluationContext here() const {
         no::EvaluationContext context;
         context.cursor.point.ordinal = ordinal;
         context.cursor.point.effective_time_ms = 1000;
         context.driver_class = no::DriverEligibilityClass::ObservedPrint;
-        context.existing_matching_bit = true;
-        no::TargetObservation flat;
-        flat.current_position = no::PositionFlat{};
-        auto prepared = core.prepare_evaluation(handle, context, flat, ordinal);
-        if (auto* mutation = std::get_if<no::PreparedMutation>(&prepared))
-            install(std::move(*mutation));
-        else require(std::holds_alternative<no::NoChange>(prepared), "evaluation is valid");
         return context;
     }
 
-    void install(no::PreparedMutation mutation) {
-        auto installed = core.install_mutation(std::move(mutation));
-        require(std::holds_alternative<no::Installed>(installed), "mutation installs");
-        ordinal += std::get<no::Installed>(installed).events.count;
+    void install(const no::Preparation<no::Installed>& step, const char* message) {
+        require(std::holds_alternative<no::Installed>(step), message);
+        ordinal += std::get<no::Installed>(step).events.count;
     }
 
     no::EventId fill(const no::RequestHandle& handle, double units) {
-        const auto context = evaluate(handle);
         no::ExecutionProposal proposal;
-        proposal.cursor = context.cursor;
+        proposal.cursor = here().cursor;
         proposal.raw_price = proposal.resolved_price = 100.0;
         proposal.physical_action = no::Transact{units};
         proposal.scope = ex::Book{};
-        proposal.pre_fill = no::PositionFlat{};
         proposal.inspected_opened_units = units;
         proposal.inspected_current_ticket = 3.0;
-        auto prepared = core.prepare_execution(handle, proposal, ordinal);
-        require(std::holds_alternative<no::PreparedExecution>(prepared), "prepare source fill");
         no::CommittedExecutionFacts facts;
         facts.result.status = ex::Status::Applied;
         facts.result.opened_units = units;
@@ -84,10 +68,7 @@ struct Driver {
         facts.result.first_trade_index = 7;
         facts.cycle_before = 1;
         facts.cycle_after = 2;
-        facts.post_target.current_position = no::PositionNonflat{2, no::Side::Long};
-        facts.committed_action = proposal.physical_action;
-        auto installed = core.install_execution(
-            std::get<no::PreparedExecution>(std::move(prepared)), facts);
+        const auto installed = core.apply_execution(handle, proposal, facts, ordinal);
         require(std::holds_alternative<no::Installed>(installed), "install source fill");
         ordinal += std::get<no::Installed>(installed).events.count;
         return {run, std::get<no::ExecutionAppliedEvent>(core.history().back()).ordinal};
@@ -136,13 +117,14 @@ inline Output run(no::TailWindowConfig windows) {
     constexpr auto links = no::WorkingRequestCore::kInlineAdjustmentIds + 1;
     for (std::size_t cycle = 0; cycle != cycles; ++cycle) {
         no::Request deferred{no::HostSized{no::HostSizedKind::Open, no::Side::Long}, "deferred", ""};
-        // Only priced orders join the reduction group. Use the same print
-        // for both limits as for the fill and the deferred terms below.
+        // Use the same print for both limits as for the fill and the
+        // deferred terms below.
         deferred.trigger = no::Limit{100.0};
         deferred.group = no::Member{44, 2, no::GroupEffect::Reduce};
         const auto target = driver.submit(deferred);
         std::vector<std::uint64_t> expected;
-        double total = 0.0;
+        // The book counts units of 0.00000001, and so do a group's cuts.
+        std::int64_t cuts = 0;
         for (std::size_t i = 0; i != links; ++i) {
             const double units = i % 3 == 0 ? 0.1 : i % 3 == 1 ? 0.2 : 0.3;
             no::Request request{no::Transact{units}, "source", ""};
@@ -150,13 +132,15 @@ inline Output run(no::TailWindowConfig windows) {
             request.group = no::Member{44, 1, no::GroupEffect::Reduce};
             const auto source = driver.submit(request);
             const auto cause = driver.fill(source, units);
-            auto prepared = core.prepare_group_effect(cause, target, driver.ordinal);
-            require(std::holds_alternative<no::PreparedMutation>(prepared), "prepare deferred receipt");
-            driver.install(std::get<no::PreparedMutation>(std::move(prepared)));
+            driver.install(core.apply_group_effect(cause, target, driver.ordinal),
+                           "install deferred receipt");
             expected.push_back(core.last_ordinal());
-            total += units;
+            cuts += static_cast<std::int64_t>(i % 3 + 1) * 10'000'000;
         }
-        const auto context = driver.evaluate(target);
+        // expectation corrected: a running binary sum -> the count times 1e-8,
+        // because "the book counts 1e-8 units" (docs/pages/native-engine.md).
+        const double total = static_cast<double>(cuts) * 1e-8;
+        const auto context = driver.here();
         no::TermsResolvedInput terms;
         terms.price_kind = no::NativeCandidatePriceKind::PointPrice;
         terms.raw_price = terms.default_resolved_price = 100.0;
@@ -164,9 +148,8 @@ inline Output run(no::TailWindowConfig windows) {
         terms.terms.units = 1000000.0;
         terms.terms.shape = no::OpeningShape::Transact;
         const auto first = core.history_end();
-        auto prepared = core.prepare_terms(target, context, terms, driver.ordinal);
-        require(std::holds_alternative<no::PreparedMutation>(prepared), "prepare long resolution");
-        driver.install(std::get<no::PreparedMutation>(std::move(prepared)));
+        driver.install(core.apply_terms(target, context, terms, driver.ordinal),
+                       "install long resolution");
         const auto& event = std::get<no::TermsResolvedEvent>(core.history_at(first));
         require(event.pending_total == total && event.effective_deduction == total
                     && event.prior_adjustment_ids.empty(),
@@ -222,14 +205,10 @@ inline Output run(no::TailWindowConfig windows) {
     auto tail = root;
     std::vector<no::RequestHandle> aliases{root};
     for (std::size_t i = 0; i != 129; ++i) {
-        auto prepared = core.prepare_replace(tail, moving, {}, driver.incarnation, driver.ordinal);
-        const auto prediction = prepared.predicted();
-        require(prediction.successor.has_value(), "replacement predicts successor");
-        auto installed = core.install_replace(std::move(prepared));
-        require(std::holds_alternative<no::CommandInstalled<no::ReplaceResult>>(installed),
-                "replacement installs");
-        driver.ordinal += std::get<no::CommandInstalled<no::ReplaceResult>>(installed).events.count;
-        tail = *prediction.successor;
+        const auto made = core.apply_replace(tail, moving, {}, driver.incarnation, driver.ordinal);
+        require(made.result.successor.has_value(), "replacement names its successor");
+        driver.ordinal += made.events.count;
+        tail = *made.result.successor;
         driver.incarnation = tail.incarnation + 1;
         aliases.push_back(tail);
     }

@@ -1,2 +1,2 @@
 list(APPEND TEST_SOURCES test_o1_store_wrapper)
-pineforge_add_unit_test(test_o1_store_wrapper)
+pineforge_add_unit_test(test_o1_store_wrapper ROWS test_o1_store_wrapper_plain --plain)

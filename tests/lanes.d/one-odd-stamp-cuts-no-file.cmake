@@ -1,0 +1,2 @@
+list(APPEND TEST_SOURCES test_one_odd_stamp_cuts_no_file)
+pineforge_add_unit_test(test_one_odd_stamp_cuts_no_file)

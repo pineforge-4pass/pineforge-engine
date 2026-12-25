@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // How many whole steps the share of a lot has, for a close and for an exit.
-// "Count a share from the lot's original units. Cut it to whole steps, with a
-// minimum of one step." (docs/order-machine.md)
+// "Count a share from the lot's original units, sign and all, and cut it
+// towards zero to whole steps" (docs/order-machine.md, rule 10). "The percent
+// counts as the number that the script holds, exactly", and "a share that comes
+// to nothing is one step" (the same place).
 //
-// The percent is the double that the script's number has, and nothing is
-// rounded before the cut. The double for 33.3 lies a hair below 33.3, so 33.3
-// percent of 10,000 steps is 3,329. A trade list recorded on TradingView has
-// that size. Counting the percent by its digits, or adding a little before the
-// cut, gives 3,330.
+// Nothing is rounded before the cut. The double for 33.3 lies a hair below 33.3,
+// so 33.3 percent of 10,000 steps is 3,329. A trade list recorded on TradingView
+// has that size. Counting the percent by its digits, or adding a little before
+// the cut, gives 3,330.
 #include <pineforge/bar.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
 

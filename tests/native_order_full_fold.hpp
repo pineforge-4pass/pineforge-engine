@@ -8,9 +8,8 @@
 // match cursor and its coordinate, the definition behind every DefinitionRef
 // (handle, request, birth, predecessor, origin, chain root, queue priority and
 // carried binding) and the run behind every handle and event id. Two values
-// that differ anywhere fold to different words (up to the 64-bit fold), so
-// the differential of test_native_direct_mutation.cpp compares the staged and
-// the direct order core through it after every command.
+// that differ anywhere fold to different words (up to the 64-bit fold), so a
+// row compares two cores through it after every command.
 //
 // Source-free.
 #pragma once
@@ -336,15 +335,11 @@ inline void fold(Fold& f, const no::LiveRequest& live) {
     fold(f, live.remaining);
     fold(f, live.authority);
     fold(f, live.trigger_state);
-    fold(f, live.allowance);
     fold(f, live.pending);
     fold_optional_double(f, live.sizing_units);
     fold_optional_double(f, live.sizing_scope);
     fold_optional_double(f, live.sizing_price);
-    if (live.opening_fx) {
-        f.u(no::LiveRequest::format_version);
-        f.d(*live.opening_fx);
-    }
+    if (live.asked_units != 0.0) f.d(live.asked_units);
 }
 
 // ---- events ---------------------------------------------------------------
@@ -451,10 +446,11 @@ inline void fold_payload(Fold& f, const no::TermsResolvedEvent& e) {
     fold_vector(f, e.prior_adjustment_ids); f.d(e.pending_total); f.d(e.effective_deduction);
     fold(f, e.remaining_before); fold(f, e.remaining_after); fold(f, e.allowance_after);
 }
-inline void fold_payload(Fold& f, const no::MarginCallReceipt& e) {
+inline void fold_payload(Fold& f, const no::MarginCallEvent& e) {
     f.u(e.ordinal); fold(f, e.definition); fold(f, e.applied); fold(f, e.cursor);
-    f.s(e.call.id); f.i(e.call.bar_time_ms); f.d(e.call.units); f.d(e.call.fill_price);
-    f.d(e.call.equity); f.d(e.call.required); f.u(e.call.ticket);
+    f.e(e.side); f.d(e.mark); f.d(e.equity); f.d(e.required); f.d(e.liquidation_price);
+    f.d(e.units); f.d(e.position_before); f.d(e.position_after);
+    f.s(e.id); f.i(e.bar_time_ms); f.d(e.fill_price); f.u(e.ticket);
 }
 inline void fold_payload(Fold& f, const no::NativeRiskEvent& e) {
     f.u(e.ordinal); f.e(e.kind); f.d(e.limit); f.d(e.observed); f.i(e.day_ordinal);
@@ -474,6 +470,15 @@ inline std::uint64_t value(const no::LiveRequest& live) {
     Fold f;
     fold(f, live);
     return f.h;
+}
+inline void fold_rosters(Fold& f, const no::WorkingRequestCore& core) {
+    const auto rosters = core.cohort_lookup();
+    f.u(rosters.size());
+    for (const auto& roster : rosters) {
+        fold(f, roster.handle);
+        f.u(roster.origins.size());
+        for (const auto& origin : roster.origins) fold(f, origin);
+    }
 }
 
 // The whole observable state of one core: its identity and counters, the
@@ -513,11 +518,7 @@ inline std::uint64_t core_value(const no::WorkingRequestCore& core) {
         f.u(range.first);
         f.u(range.second);
     }
-    f.u(core.cohorts().size());
-    for (const auto& roster : core.cohorts()) {
-        fold(f, roster.handle);
-        fold_vector(f, roster.origins);
-    }
+    fold_rosters(f, core);
     f.u(core.cohort_receipt_base());
     f.u(core.cohort_receipt_count());
     for (const auto& receipt : core.cohort_receipt_view()) {
@@ -574,11 +575,7 @@ public:
             f.u(range.first);
             f.u(range.second);
         }
-        f.u(core.cohorts().size());
-        for (const auto& roster : core.cohorts()) {
-            fold(f, roster.handle);
-            fold_vector(f, roster.origins);
-        }
+        fold_rosters(f, core);
         const auto cohort_receipts = core.cohort_receipt_view();
         const auto base = core.cohort_receipt_base();
         f.u(base);

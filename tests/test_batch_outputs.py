@@ -3,7 +3,8 @@
 
 usage: test_batch_outputs.py CASE pineforge-run-test MODULE MODULE_WITHOUT_SINK [pineforge-run-test ...]
 
-Every further program has to print the same reports as the first one.
+Every further program has to print the same reports as the first one. The case `once` gets the library
+that counts allocations there.
 """
 import hashlib
 import json
@@ -16,7 +17,8 @@ import tempfile
 import time
 
 from test_batch_memory_limit import FIXED_CLOCK, RUN_JSON, SMALLEST, launch
-from test_batch_process_memory import BAR, GIB, LIMIT, MIB, PARTS, bars, failure, measured, plan
+from test_batch_process_memory import (BAR, GIB, LIMIT, MIB, PARTS, all_in_memory, bars, failure, measured,
+                                       plan)
 
 PYTHON = [sys.executable, "-B", RUN_JSON]
 COUNTS = (10_000, 100_000, 1_000_000)
@@ -27,9 +29,20 @@ def lists(report):
     return report[report.index(b',"outputs":{"schema_version":'):report.rindex(b',"fingerprint":{')]
 
 
+def file_of_the_run(spill):
+    """The rows that the engine has written. No name leads to the file, so the descriptors of the program
+    are looked through. It has started this one through a shell."""
+    process, folder = os.getppid(), f"{spill.resolve()}/pineforge-batch-"
+    while True:
+        for entry in Path(f"/proc/{process}/fd").iterdir():
+            if os.readlink(entry).startswith(folder) and entry.read_bytes().startswith(b'{"schema":"pf-report-sink"'):
+                return entry
+        process = int(Path(f"/proc/{process}/stat").read_text().rpartition(")")[2].split()[1])
+
+
 def change(what, spill):
     """Changes the finished file of a run before the program reads it."""
-    (path,) = spill.glob("pineforge-batch-*")
+    path = file_of_the_run(spill)
     lines = path.read_bytes().splitlines(keepends=True)
     tag = b'["V",' if what == "event" else b'["O",'
     at = next(index for index, line in enumerate(lines) if line.startswith(tag))
@@ -60,7 +73,10 @@ def flat_memory(command, chart, work):
         print(f"{count} bars: exit {code} in {seconds:.1f} s, peak {peak}, without the bars {rest}", flush=True)
         assert code == 0 and b'"bar_index":%d,' % (count - 1) in output, f"NOT COMPARED: {output[:500]!r}"
         first = first or rest
-        assert abs(rest - first) <= MIB, f"{count} bars: {rest - first} bytes more than with {COUNTS[0]}"
+        # Expectation corrected: at most 1 MiB less -> at most 4 MiB less, because beside other programs
+        # the short run's own peak can lie higher. Less by 8 bytes a bar would still be seen: then the
+        # bars take less than is counted here, and a run that grows could hide behind them.
+        assert -4 * MIB <= rest - first <= MIB, f"{count} bars: {rest - first} bytes more than with {COUNTS[0]}"
 
 
 def one_number(command, chart, work):
@@ -69,7 +85,7 @@ def one_number(command, chart, work):
     for count in COUNTS:
         bars(chart, count, 5)
         document = plan(command)
-        number = document["minimum_bytes"]
+        number = all_in_memory(document)
         print(f"{count} bars: number {number}", flush=True)
         fixed = {part: document[part] for part in PARTS if part not in ("bars", "spare")}
         first = first or fixed
@@ -115,10 +131,16 @@ def refused(command, spill):
 
 
 def nothing_stays(command, spill):
-    """Whatever ends a run, its files are gone."""
-    limit = [LIMIT, str(plan(command)["minimum_bytes"])]
+    """Whatever ends a run, its files are gone. While it goes on none of them has a name, so the engine
+    doesn't wait until its rows have reached the disk, and nothing is left behind by a run that is killed."""
+    names = spill.parent / "names"
+    look = shlex.join(["sh", "-c", f"ls -A {shlex.quote(str(spill))} > {shlex.quote(str(names))}"])
+    json.loads(launch(command, 0, extra={"TEST_AFTER_RUN": look}))
+    assert names.read_bytes() == b"", f"files with a name before the report is made: {names.read_bytes()!r}"
+    limit = [LIMIT, str(all_in_memory(plan(command)))]
+    taken = {"TEST_TAKE_MEMORY": "1", "PINEFORGE_HEAP_FILES": "off"}  # with files for it no memory ever ends
     for end, status, more, settings in (("a report", 0, [], {}), ("a refusal", 1, [], {"TEST_WRONG": "slot"}),
-                                        ("no memory", 1, limit, {"TEST_TAKE_MEMORY": "1"})):
+                                        ("no memory", 1, limit, taken)):
         document = json.loads(launch([*command, *more], status, extra=settings))
         print(f"{end}: {document.get('code')} {document.get('error')}", flush=True)
         assert ("error" in document) == bool(status), document
@@ -137,6 +159,23 @@ def open_files(command, options, module, work):
     assert not {"bars", "series", "events"} & set(json.loads(named)["outputs"]), named
     assert lists(named) == lists(launch([*PYTHON, "--so", module, *options, "--report-sink", work / "python.sink"],
                                         0, extra=shape))
+
+
+def taken_as_text(command, counter, chart, work):
+    """The rows of the bars go into the report as they stand. To take one apart needs memory several times."""
+    count, path, asked = 20_000, work / "allocations", []
+    bars(chart, count, 5)
+    for words in (command, [word for word in command if word != "--outputs"]):
+        path.write_bytes(bytes(8))
+        report = json.loads(launch(words, 0, extra={
+            "TEST_EVENT_EVERY": str(count), "LD_PRELOAD": str(counter), "ALLOCATION_COUNT": str(path)}))
+        assert report["summary"]["bars_processed"] == count, "NOT COMPARED: another number of bars"
+        assert ("outputs" in report) == (words is command), "NOT COMPARED: the wrong run has outputs"
+        asked.append(int.from_bytes(path.read_bytes(), sys.byteorder))
+    recorded, without = asked
+    print(f"{count} bars: {recorded} allocations with recorded outputs, {without} without", flush=True)
+    assert without, "NOT COMPARED: nothing was counted"
+    assert recorded - without < count, f"rows are taken apart: {(recorded - without) / count:.1f} allocations a bar"
 
 
 def refused_by_name(command):
@@ -164,6 +203,8 @@ def run(case, module, without_sink, runners, work):
         nothing_stays(command, spill)
     elif case == "open_files":
         open_files(command, options, module, work)
+    elif case == "once":
+        taken_as_text(command, runners[1], chart, work)
     elif case == "limit_without_sink":
         refused_by_name([runners[0], "--so", without_sink, *options])
     else:

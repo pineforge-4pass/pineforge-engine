@@ -1,4 +1,6 @@
-#include <pineforge/engine.hpp>
+#include "planted_lots.hpp"
+
+#include <pineforge/native_host.hpp>
 #include <pineforge/order_money.hpp>
 
 #include <cassert>
@@ -22,16 +24,19 @@ void marks_after_cut_and_restore() {
     Account account(market, terms);
     account.booked({1, -3, 10, true, 0, 3, {}}, 0);
     account.booked({2, -2, 11.25, true, 1, 2, {}}, 0);
-    same_bits(account.balance(11.25).outstanding, fee + fee);
+    // expectation corrected: 0.03125 -> 0, because the losses hold what the open lots have
+    // paid (docs/order-machine.md, Equity). It is off the settled money already.
+    same_bits(account.balance(11.25).outstanding, 0);
+    same_bits(account.balance(11.25).settled, terms.capital - (fee + fee));
     account.booked({1, -2, 10.5, false, 2, 2, {}}, 0);
 
-    // expectation corrected: 0.01041666667 -> 0.010416666667, because the
-    // account pays the whole fee less the third that stays on the lot:
-    // 0.015625 - 0.005208333333 = 0.010416666667.
-    const double kept = order_action::rounded_money((1.0 / 3.0) * fee);
-    const double fees = kept + fee;
-    const double paid = fee - kept;
-    const double settled = terms.capital + ((10.5 - 10) * -0.2 - paid - fee);
+    // A third of the first lot stays, and its fee stays among the losses.
+    // expectation corrected: 0.010416666667 -> 0.01041666667, because the
+    // cut takes its own ten digits of 0.015625 * 2 / 3 out of them, and not
+    // what the third leaves over (docs/order-machine.md, Equity).
+    const double paid = order_action::rounded_money((2.0 / 3.0) * fee);
+    const double lost = -((10.5 - 10) * -0.2 - paid - fee);
+    const double settled = terms.capital - (lost + (fee + fee - paid));
     const double cost = 0.1 * 10 + 0.2 * 11.25;
     Account resumed(market, terms);
     resumed.restore(account.state());
@@ -39,30 +44,29 @@ void marks_after_cut_and_restore() {
         // Mark at the next bar's rate. The position and the liquidation
         // level both take the three held steps as 0.3.
         const double open = (12 - cost / 0.3) * -0.3 * rate;
-        const double level = (settled - fees + cost * rate) / ((0.3 * rate) * 2);
+        const double level = (settled + cost * rate) / ((0.3 * rate) * 2);
         for (Account* book : {&account, &resumed}) {
             book->rate(rate);
             const auto look = book->look_with_balance(12, 0);
-            same_bits(look.balance.outstanding, fees);
+            same_bits(look.balance.outstanding, 0);
             same_bits(look.balance.settled, settled);
             same_bits(look.balance.open, open);
-            same_bits(look.equity, settled + (open - fees));
+            same_bits(look.equity, settled + open);
             same_bits(book->equity(12), look.equity);
             same_bits(book->liquidation_price().value(), level);
         }
     }
 }
 
-struct Book final : BacktestEngine {
-    Book() : BacktestEngine(NativeConsumerBindTag{}) {}
-    void on_bar(const Bar&) override {}
+struct Book final : NativeStrategyHost {
+    void on_native_bar(const Bar&, const NativeDecisionContext&) override {}
 
     void sell(double units, double price, std::uint64_t id, double average, double gross) {
         const execution::Action order = order_action::Transact{-units};
         const execution::Fill fill{price, "sell", "", id, fee};
-        const auto quote = project_native_settlement_v1(order, fill);
+        const auto quote = planted::project(*this, order, fill);
         assert(quote.status == execution::Status::Applied);
-        const auto booked = settle_native_execution_at(order, fill, {});
+        const auto booked = planted::settle(*this, order, fill, {});
         assert(booked.status == execution::Status::Applied);
         assert(position_avg_price() == average);
         assert(open_profit(price) == gross);

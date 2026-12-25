@@ -49,7 +49,11 @@ struct NativeExecutionConsumerProbe {
 
 namespace pineforge::source {
 struct OrderLinkTest {
-    static void resume(OrderLink& link) { link.restore(link.snapshot()); }
+    static void resume(OrderLink& link) {
+        auto& run = *link.run_;
+        run.machine.restore(run.machine.state());
+        run.account.restore(run.account.state());
+    }
     static const auto& active(const OrderLink& link) { return *link.run_; }
 };
 } // namespace pineforge::source
@@ -121,7 +125,7 @@ struct Counts : Turns {
     Counts() : Turns(false) {}
     Work work;
     std::uint64_t words = 0;
-    std::uint64_t total_words = 0, total_walks = 0, total_texts = 0;
+    std::uint64_t total_words = 0, total_texts = 0;
     int measured = 0;
     bool good = true;
 
@@ -138,12 +142,10 @@ struct Counts : Turns {
             }
             ++measured;
             total_words += words;
-            total_walks += work.label_walks;
             total_texts += work.texts;
-            if (words || work.replacements || work.label_walks || work.texts != 3 || work.quotients) {
+            if (words || work.replacements || work.texts != 3 || work.quotients) {
                 std::cerr << "FAIL: trade " << trade << " encoder words " << words
-                          << "/0 second stores " << work.replacements << "/0 label walks "
-                          << work.label_walks << "/0 texts " << work.texts
+                          << "/0 second stores " << work.replacements << "/0 texts " << work.texts
                           << "/3 written quotients " << work.quotients << "/0\n";
                 good = false;
             }
@@ -156,9 +158,8 @@ struct Counts : Turns {
 template<class Work, std::size_t = sizeof(Work)>
 bool count_work(Work*) {
     Counts<Work> host;
-    const codec::WorkObserver observer{&host, [](void* context, codec::WorkOperation op,
-                                                std::uint64_t) noexcept {
-        if (op == codec::WorkOperation::encoder_word) ++static_cast<Counts<Work>*>(context)->words;
+    const codec::WorkObserver observer{&host, [](void* context) noexcept {
+        ++static_cast<Counts<Work>*>(context)->words;
     }};
     struct Restore {
         const codec::WorkObserver* before;
@@ -174,7 +175,7 @@ bool count_work(Work*) {
         return false;
     }
     std::cout << "trades " << host.measured << " words " << host.total_words
-              << " walks " << host.total_walks << " texts " << host.total_texts << '\n';
+              << " texts " << host.total_texts << '\n';
     return host.good;
 }
 
@@ -254,7 +255,7 @@ struct Reader : Turns {
     }
 
     static std::array<double, 4> excursions(const Trade& trade) {
-        return {trade.max_runup, trade.max_drawdown, trade.sampled_max_runup, trade.sampled_max_drawdown};
+        return {trade.max_runup, trade.max_drawdown, trade.sampled_max_runup_pct, trade.sampled_max_drawdown_pct};
     }
 
     void on_source_bar(const Bar& bar) override {
@@ -421,12 +422,12 @@ bool fine_limit() {
     for (const double limit : {4e-9, 5e-9, 8e-9, 1e12}) {
         Settings settings{1e-9, 1, 1};
         settings.most_units = limit;
-        Desk book({1e-9, 1}, [](const auto&, auto, auto) { return std::size_t{0}; });
+        Desk book({1e-9, 1});
         book.jump(1);
         book.start();
         const auto room = om::whole_step_size(limit, settings.step).steps;
         const auto expected = std::min<om::Steps>(10, room.value_or(10));
-        entry(book, settings, {1, 1000, 1, true}, {"small", om::Side::Buy, 1e-8});
+        entry(book, settings, {1, 1000}, {"small", om::Side::Buy, 1e-8});
         if (book.projected() != expected) {
             std::cerr << "FAIL: limit " << limit << " gave " << book.projected()
                       << '/' << expected << " steps\n";
@@ -462,7 +463,7 @@ struct History {
         trades(r.entry_id, r.entry_comment, r.entry_incarnation, r.entry_time, r.entry_bar_index,
                r.exit_id, r.exit_comment, r.exit_time, r.exit_bar_index, r.entry_price, r.exit_price,
                r.qty, r.is_long, r.pnl, r.pnl_pct, r.cumulative_pnl, r.max_runup, r.max_drawdown,
-               r.sampled_max_runup, r.sampled_max_drawdown, r.entry_commission, r.exit_commission,
+               r.sampled_max_runup_pct, r.sampled_max_drawdown_pct, r.entry_commission, r.exit_commission,
                r.commission, r.exit_from_bracket, r.exit_intent, r.open_at_end, r.close_cause,
                r.closes_before_entry);
     }
@@ -486,7 +487,7 @@ struct History {
             events(row.ordinal, data.size());
             events.bytes(data.data(), data.size());
             cancels += std::holds_alternative<no::CancelledEvent>(event);
-            calls += std::holds_alternative<no::MarginCallReceipt>(event);
+            calls += std::holds_alternative<no::MarginCallEvent>(event);
             if (const auto* accepted = std::get_if<no::AcceptedEvent>(&event))
                 legs += std::holds_alternative<no::WaitForApplied>(accepted->request().owner);
         }
@@ -501,11 +502,9 @@ void spill(BacktestEngine& host) {
     host.set_cache_policy(policy);
     CacheDefaults::NativeWindows native;
     native.event_cache_bytes = native.order_cache_bytes = native.match_cache_bytes = 0;
-    native.lot_cache_bytes = 0;
     policy.apply_native(host, native);
     CacheDefaults::LinkWindows link;
-    link.note_window_bytes = link.order_window_bytes = link.lot_window_bytes = 0;
-    link.settlement_window_bytes = 0;
+    link.note_window_bytes = link.order_window_bytes = link.settlement_window_bytes = 0;
     policy.apply_link(host, link);
 }
 
@@ -942,19 +941,24 @@ struct BadRow final : NativeStrategyHost {
         position_side_ = PositionSide::LONG;
         position_qty_ = 1;
         NativeSettlementStage stage;
-        stage.prepare(*this, 1, 1);
+        stage.prepare(*this, 1);
         stage.phase = NativeSettlementStage::Phase::Ready;
         stage.was_long = stage.closes = true;
         stage.closed = stage.fx = 1;
         stage.closing_indices.push_back(0);
         stage.closing_quantities.push_back(1);
+        stage.cut_lots.push_back(detail::StagedLot::capture(0, pyramid_entries_[0]));
+        stage.cut_lots[0].qty = 0;
+        // The account has booked the unit from 100 at 102, without a fee.
+        const order_machine::CutRows<order_machine::Account::Posted> booked{{100, 0, 0, 2, 2, 0}};
+        stage.booked_cuts = &booked;
         unsigned labels = 0;
         stage.label_entry = [&](std::size_t, std::string&) { ++labels; };
         const execution::PhysicalExecutionContext context{start + 60000, 1, std::nullopt, 1};
         // An invalid resulting quantity is refused before any row is
         // committed. Money on the row itself can carry an infinity.
         stage.after_qty = std::numeric_limits<double>::infinity();
-        const auto refused = settle_source_staged_execution(stage, {102, "cut", ""}, {}, context);
+        const auto refused = stage.commit_staged(*this, {102, "cut", ""}, context);
         if (refused.status != execution::Status::InvalidAccounting || labels
             || closed_trade_count() || pyramid_entries_.size() != 1
             || pyramid_entries_[0].qty != 1 || position_qty_ != 1) {
@@ -964,7 +968,7 @@ struct BadRow final : NativeStrategyHost {
             return false;
         }
         stage.after_qty = 0;
-        const auto result = settle_source_staged_execution(stage, {102, "cut", ""}, {}, context);
+        const auto result = stage.commit_staged(*this, {102, "cut", ""}, context);
         if (result.status == execution::Status::Applied && labels == 1
             && closed_trade_count() == 1 && pyramid_entries_.empty() && position_qty_ == 0
             && closed_trade(0).max_runup == std::numeric_limits<double>::infinity()) return true;
@@ -1039,7 +1043,7 @@ bool rounding() {
 
 struct LongRun final : Turns {
     LongRun() : Turns(true) { spill(*this); }
-    using Sample = std::array<std::size_t, 6>;
+    using Sample = std::array<std::size_t, 5>;
     std::vector<Sample> samples;
 
     void on_source_bar(const Bar& bar) override {
@@ -1068,8 +1072,7 @@ struct LongRun final : Turns {
             throw std::runtime_error("missing spill");
         }
         samples.push_back({bytes, machine.orders.resident_bytes + machine.names.resident_bytes,
-            machine.match.resident_bytes + machine.output.resident_bytes,
-            link.machine.owned_cache_usage().resident_bytes(), peak.rows * peak.width,
+            machine.match.resident_bytes + machine.output.resident_bytes, peak.rows * peak.width,
             trades_.cache_resident_bytes() + trades_.resident_size() * TradeLedger::kRecordBytes});
         std::cout << "trades " << trades << " resident bytes";
         for (auto value : samples.back()) std::cout << ' ' << value;

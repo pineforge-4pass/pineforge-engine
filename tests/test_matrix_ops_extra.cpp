@@ -668,6 +668,36 @@ static void test_pinv_non_finite_shape() {
         for (int j = 0; j < r.columns(); ++j) assert(std::isnan(r.get(i, j)));
 }
 
+// A matrix is worked out with its missing and infinite cells, also by its singular
+// values. That rule was recorded on TradingView.
+static void test_pinv_with_gaps() {
+    constexpr double na = std::numeric_limits<double>::quiet_NaN();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    struct Case {
+        int rows, columns;
+        std::vector<double> cells, inverse;
+    };
+    const Case table[] = {
+        {1, 3, {inf, 2, 2}, {na, 0, 0}},
+        {1, 3, {na, 2, 2}, {na, na, na}},
+        {3, 1, {0, 0, na}, {na, na, na}},
+        {2, 3, {0, 0, 0, 2, na, 4}, {0, 0, na, na, na, na}},
+        {2, 2, {0, 2, 0, inf}, {0, 0, 0, 0}},
+        {2, 2, {0, 0, na, 2}, {na, na, na, na}},
+    };
+    for (const Case& row : table) {
+        const int cells = row.rows * row.columns;
+        auto m = PineMatrix::new_(row.rows, row.columns, 0.0);
+        for (int i = 0; i < cells; ++i) m.set(i / row.columns, i % row.columns, row.cells[i]);
+        const auto inverse = m.pinv();
+        assert(inverse.rows() == row.columns && inverse.columns() == row.rows);
+        for (int i = 0; i < cells; ++i) {
+            const double got = inverse.get(i / row.rows, i % row.rows), want = row.inverse[i];
+            assert(std::isnan(want) ? std::isnan(got) : got == want);
+        }
+    }
+}
+
 // Every rank is recorded on TradingView. Expectation corrected for a missing
 // cell: always 0 -> the rank below, because such a cell counts as not zero.
 static void test_rank_counts() {
@@ -1209,6 +1239,7 @@ int main() {
     test_pinv_leaves_rounding_out();
     test_pinv_digits();
     test_pinv_non_finite_shape();
+    test_pinv_with_gaps();
     test_rank_counts();
     test_eigenvalues_non_square_empty();
     test_eigenvectors_non_square_empty();

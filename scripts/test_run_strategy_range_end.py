@@ -12,10 +12,11 @@ TV's Open row where it was previously simply absent.
 
 run_strategy.py therefore bounds the feed (``ohlcv_end_ms``) to
 TradingView's RANGE END, read from the tape's metrics.json — the bars
-opening before ``to`` as 00:00 UTC (``rangeProvenance.requestedRange.to``
-when the tape records it, else the ``to`` date; an owned script's TradingView run
-(2026-12-07 UTC) shows the range is [from, to), so the bar opening at ``to`` is
-outside) — and writes the range-end close rows, each marked "open" in the CSV's trailing ``Engine
+opening at or before ``to`` as 00:00 UTC (``rangeProvenance.requestedRange.to``
+when the tape records it, else the ``to`` date; in a recorded run on
+TradingView a script traded on the bar that opens at ``to``, and that bar was
+the last one) — and writes the range-end close rows, each marked "open" in the
+CSV's trailing ``Engine
 range-end`` column. Not the tape's last trade row: a first cut did that
 and the full-population gate failed hard.regression on
 the session-breakout probe (110 -> 109 trades) — its last
@@ -92,9 +93,7 @@ RANGE_TO_MS = 1777593600000
 assert RANGE_TO_MS == _utc_ms(2026, 5, 1)
 
 # The ETH chart feed has 15m bars starting before the requested range end
-# and extending past it. TV_LAST_BAR is the range end `to` itself; the name
-# predates the exclusive reading: the range is [from, to), so TradingView's
-# last bar is the one that opens 15 minutes before it.
+# and extending past it. TradingView's last bar opens at the range end `to`.
 FEED_START = _utc_ms(2026, 4, 29, 0, 0)
 TV_LAST_BAR = RANGE_TO_MS
 FEED_END = _utc_ms(2026, 5, 4, 15, 0)
@@ -233,8 +232,6 @@ class MetricsRangeEndTests(unittest.TestCase):
         # bar at or before requestedRange.to = 05-01 00:00 UTC: the bar
         # OPENING at `to` is inside the range, the next one is not, and
         # `to` is UTC midnight even on CME's America/Chicago chart.
-        # Superseded by an owned script's TradingView run (2026-12-07 UTC):
-        # the range end is exclusive; a bar opening at `to` is not inside.
         returned_to = {
             "BINANCE:BTCUSDT 15": _utc_ms(2026, 5, 1, 0, 0),
             "CME_MINI:ES1! 15": _utc_ms(2026, 5, 1, 0, 0),
@@ -921,7 +918,7 @@ class RangeEndRowSymmetryTests(unittest.TestCase):
         # ABI accessor strategy_closed_trade_entry_incarnation and passes on
         # the unpatched engine; the accessor fix — range-end rows indexing
         # the report's row space instead of trade_count() — is pinned in
-        # tests/test_c_abi_setters.cpp and tests/test_range_end_close.cpp
+        # tests/test_c_abi_setters.cpp and tests/test_range_end_close_port.cpp
         # (pin I), and reaches the CSV only through Strategy.run against a
         # built strategy.so (scripts/check_c_abi_runtime.py).
         with tempfile.TemporaryDirectory() as tmp:
@@ -1071,24 +1068,27 @@ class ServedRangeCutTests(unittest.TestCase):
             _run_main(d, feed, out, trades)
             return [r["Date and time"] for r in _csv_trades(out) if r["Type"] == "Entry long"]
 
-    # Harness guard, no TradingView side: main()'s cut from the served-range record drops
-    # an entry on the served end (fake strategy, invented tape).
-    def test_engine_entry_at_served_end_is_not_written(self) -> None:
-        with mock.patch.dict(WS_METRICS_ETH["rangeProvenance"], {"openTradeNumbers": []}):
-            self.assertEqual(
-                self._written_entries(TV_LAST_BAR, [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]),
-                ["2026-04-30 23:45"])
+    # Harness guard: main()'s cut from the served-range record keeps an entry on the
+    # served end (fake strategy, invented tape).
+    def test_engine_entry_at_served_end_is_written(self) -> None:
+        # expectation corrected: ["2026-04-30 23:45"] -> with the entry at `to`, because in
+        # a recorded run on TradingView a script traded on the bar that opens at `to`.
+        self.assertEqual(
+            self._written_entries(TV_LAST_BAR, [TV_LAST_BAR - FIFTEEN_MIN, TV_LAST_BAR]),
+            ["2026-05-01 00:00", "2026-04-30 23:45"])
 
     # Harness guard, no TradingView side: a served end before the requested end bounds
-    # the cut and the feed (fake strategy, invented tape).
-    def test_engine_entry_at_served_end_before_requested_end_is_not_written(self) -> None:
+    # the cut, and the requested end bounds the feed (fake strategy, invented tape).
+    def test_engine_entry_after_served_end_before_requested_end_is_not_written(self) -> None:
         # The served range ends an hour before TV's range end, which bounds the feed.
         served_to = TV_LAST_BAR - 4 * FIFTEEN_MIN
         entries = [served_to - FIFTEEN_MIN, served_to, served_to + FIFTEEN_MIN]
-        with mock.patch.dict(WS_METRICS_ETH["rangeProvenance"], {"openTradeNumbers": []}):
-            self.assertEqual(self._written_entries(served_to, entries),
-                             ["2026-04-30 22:45"])
-        self.assertEqual(_FakeStrategy.calls[0]["ohlcv_end_ms"], TV_LAST_BAR - 1)
+        # expectation corrected: ["2026-04-30 22:45"] -> with the entry at the served end,
+        # and TV_LAST_BAR - 1 -> TV_LAST_BAR, because in a recorded run on TradingView a
+        # script traded on the bar that opens at `to`.
+        self.assertEqual(self._written_entries(served_to, entries),
+                         ["2026-04-30 23:00", "2026-04-30 22:45"])
+        self.assertEqual(_FakeStrategy.calls[0]["ohlcv_end_ms"], TV_LAST_BAR)
 
     def test_engine_entry_at_requested_end_before_served_end_is_not_written(self) -> None:
         # The served range ends an hour after TV's range end: that end edge bounds the cut.
@@ -1194,11 +1194,8 @@ class _FeedRecordingStrategy(run_strategy.Strategy):
 
 class ServedRangeRequestFeedTests(unittest.TestCase):
     """Drive main() through Strategy.run to the feed setters under both readers.
-
-    expectation corrected: ts < to + chart interval -> ts < to, because an
-    owned script's TradingView run (2026-12-07 UTC) shows the range end is
-    exclusive: ``to`` is the open of the first bar after the range. Request history before
-    ``from`` also reaches the engine."""
+    The last chart bar opens at ``to``, and the request rows end with it.
+    Request history before ``from`` also reaches the engine."""
 
     SERVED = {"tv_served_range_ms": {"from": SERVED_FROM, "to": TV_LAST_BAR}}
     AUX = {"aux_security_ohlcv_csv": "aux.csv", "aux_security_input_tf": "1"}
@@ -1240,14 +1237,12 @@ class ServedRangeRequestFeedTests(unittest.TestCase):
                 self.assertEqual(library.requests, {"aux": stamps[:4]})
 
     def test_finer_feed_starts_on_last_15m_chart_bar(self) -> None:
-        # expectation corrected: the last chart bar opens at to - 15m, not at to,
-        # because an owned script's TradingView run (2026-12-07 UTC) shows the range
-        # end is exclusive; the aux rows sit on the bar before it and the finer rows
-        # on it.
+        # The aux rows sit on the bar before the last one and the finer rows on it.
+        # expectation corrected: the last chart bar opens at to - 15m -> at to, because in a
+        # recorded run on TradingView it did.
         to = 3 * DAY
-        last_bar = to - FIFTEEN_MIN
-        aux = [last_bar - 2 * MINUTE, last_bar - MINUTE]
-        finer = [last_bar, last_bar + FIVE_SECONDS, to - FIVE_SECONDS]
+        aux = [to - 2 * MINUTE, to - MINUTE]
+        finer = [to, to + FIVE_SECONDS, to + FIFTEEN_MIN - FIVE_SECONDS]
         inputs = {**self.AUX, **self.FINER,
                   "tv_served_range_ms": {"from": to - FIFTEEN_MIN, "to": to}}
         for reader in READERS:
@@ -1255,26 +1250,60 @@ class ServedRangeRequestFeedTests(unittest.TestCase):
                 library = self._run({"aux.csv": aux, "finer.csv": finer}, inputs, reader)
                 self.assertEqual(library.requests, {"aux": aux, "finer": finer})
 
-    def test_request_feeds_end_at_to(self) -> None:
+    def test_request_feeds_end_with_the_last_chart_bar(self) -> None:
+        # expectation corrected: the rows before `to` -> the rows before to + 15m, because in
+        # a recorded run on TradingView the bar that opens at `to` was the last one.
         to = TV_LAST_BAR
-        served = {"aux": [SERVED_FROM, to - MINUTE],
-                  "finer": [SERVED_FROM, to - FIVE_SECONDS],
-                  "native D": [to - DAY]}
-        later = {"aux": [to, to + MINUTE, to + 14 * MINUTE, to + FIFTEEN_MIN, to + 3 * DAY],
-                 "finer": [to, to + FIVE_SECONDS, to + FIFTEEN_MIN],
-                 "native D": [to, to + DAY, to + 3 * DAY]}
+        served = {"aux": [SERVED_FROM, to - MINUTE, to, to + MINUTE, to + 14 * MINUTE],
+                  "finer": [SERVED_FROM, to - FIVE_SECONDS, to, to + FIVE_SECONDS],
+                  "native D": [to - DAY, to]}
+        later = {"aux": [to + FIFTEEN_MIN, to + 3 * DAY],
+                 "finer": [to + FIFTEEN_MIN],
+                 "native D": [to + DAY, to + 3 * DAY]}
         files = {"aux": "aux.csv", "finer": "finer.csv", "native D": "daily.csv"}
         feeds = {files[kind]: served[kind] + later[kind] for kind in files}
         inputs = {**self.SERVED, **self.AUX, **self.FINER, **self.NATIVE}
+        for reader in READERS:
+            with self.subTest(reader=reader):
+                self.assertEqual(self._run(feeds, inputs, reader).requests, served)
+
+    def test_request_feeds_end_with_the_last_bar_that_the_run_has(self) -> None:
+        # The run has the chart's bars up to the requested end. The served range can end one
+        # bar before the last of them or one bar after it, and the requested end can come
+        # hours later, when the market is closed.
+        last_bar = TV_LAST_BAR
+        chart = [last_bar - 2 * FIFTEEN_MIN, last_bar - FIFTEEN_MIN, last_bar]
+        longer = [*chart, last_bar + FIFTEEN_MIN]
+        rows = [last_bar - MINUTE, last_bar, last_bar + 14 * MINUTE]
+        aux = [*rows, last_bar + FIFTEEN_MIN, last_bar + 29 * MINUTE]
         with tempfile.TemporaryDirectory() as tmp:
             metrics = Path(tmp) / "metrics.json"
-            _write_metrics(metrics, {"rangeProvenance": {
-                "requestedRange": {"to": to}, "openTradeNumbers": [],
-            }})
-            inputs["tv_metrics_json"] = str(metrics)
+            for opens, requested, served_to in (
+                    (longer, last_bar, last_bar - FIFTEEN_MIN),
+                    (longer, last_bar, last_bar + FIFTEEN_MIN),
+                    (chart, last_bar + 240 * MINUTE, last_bar)):
+                _write_metrics(metrics, {"rangeProvenance": {"requestedRange": {"to": requested}}})
+                inputs = {**self.AUX, "tv_metrics_json": str(metrics),
+                          "tv_served_range_ms": {"from": SERVED_FROM, "to": served_to}}
+                for reader in READERS:
+                    with self.subTest(requested=requested, served_to=served_to, reader=reader):
+                        library = self._run({"feed.csv": opens, "aux.csv": aux}, inputs, reader)
+                        self.assertEqual(library.chart, chart)
+                        self.assertEqual(library.requests, {"aux": rows})
+
+    def test_a_chart_of_bars_longer_than_a_day_gets_its_request_rows_whole(self) -> None:
+        # The last bar opens on Friday, May 1. A bar of three trading days ends on Tuesday
+        # then, and one of a month on May 31.
+        to = TV_LAST_BAR
+        for chart_tf, days in (("3D", (-1, 0, 3, 4)), ("1M", (-1, 0, 3, 30))):
+            aux = [to + day * DAY for day in days]
+            inputs = {**self.AUX, "aux_security_input_tf": "1D",
+                      "input_tf": chart_tf, "script_tf": chart_tf,
+                      "tv_served_range_ms": {"from": to - 30 * DAY, "to": to}}
             for reader in READERS:
-                with self.subTest(reader=reader):
-                    self.assertEqual(self._run(feeds, inputs, reader).requests, served)
+                with self.subTest(chart_tf=chart_tf, reader=reader):
+                    library = self._run({"aux.csv": aux}, inputs, reader, chart_interval=30 * DAY)
+                    self.assertEqual(library.requests, {"aux": aux})
 
     def test_request_rows_before_the_served_start_still_reach_the_engine(self) -> None:
         to = TV_LAST_BAR
@@ -1466,31 +1495,26 @@ class RunStartTests(unittest.TestCase):
                     for line in said:
                         self.assertIn(text, line)
 
-    # The judge of 1.x writes a start for every case: the first bar of the price file where
-    # none is known. Invented trades; the bar before Monday's open is Friday's last bar.
-    def test_the_judge_of_1x_keeps_its_second_run_while_no_start_is_known(self) -> None:
+    # Invented trades; the first of them enters on Friday, before the compared list begins.
+    # expectation corrected: the option brought a second run from the bar before Monday's open ->
+    # one run, because a comparison "begins at the first bar of the price file and runs once"
+    # (CHANGELOG.md, "2.0.0").
+    def test_a_run_that_enters_early_is_not_repeated_under_any_option(self) -> None:
         engine = self._gated((self.STAMPS[1], self.STAMPS[2], self.STAMPS[4]),
                              (self.FRIDAY_CLOSE, self.MONDAY_OPEN, self.EXIT))
-        judge = "--disable-trading-before-window"
-        for name, inputs, flags, starts in (
-            ("no start", {}, [judge], [self.FRIDAY_OPEN, self.FRIDAY_CLOSE]),
-            ("a start that leaves out no bar", {"ohlcv_start_ms": self.FRIDAY_OPEN}, [judge],
-             [self.FRIDAY_OPEN, self.FRIDAY_CLOSE]),
-            ("a start inside the price file", {"ohlcv_start_ms": self.STAMPS[1]}, [judge],
-             [self.STAMPS[1]]),
-            ("any other caller", {}, [], [self.FRIDAY_OPEN]),
+        for name, inputs, start in (
+            ("no start", {}, self.FRIDAY_OPEN),
+            ("a start that leaves out no bar", {"ohlcv_start_ms": self.FRIDAY_OPEN}, self.FRIDAY_OPEN),
+            ("a start inside the price file", {"ohlcv_start_ms": self.STAMPS[1]}, self.STAMPS[1]),
         ):
-            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
-                d = Path(tmp)
-                feed, out = self._reference(d, inputs, first_entry_ms=self.MONDAY_OPEN)
-                with contextlib.redirect_stderr(io.StringIO()) as errors:
+            for flags in ((), ("--disable-trading-before-window",)):
+                with self.subTest(name, flags=flags), tempfile.TemporaryDirectory() as tmp:
+                    d = Path(tmp)
+                    feed, out = self._reference(d, inputs, first_entry_ms=self.MONDAY_OPEN)
                     printed = _run_main(d, feed, out, None, *flags, strategy=engine)
-                self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
-                                 starts, printed)
-                self.assertIn("1 trades (2 raw)" if len(starts) == 1 else "1 trades,", printed)
-                self.assertEqual(
-                    [line for line in errors.getvalue().splitlines() if "old start" in line],
-                    [f"old start kept for the judge of 1.x: {d.name}"] * (len(starts) - 1))
+                    self.assertEqual([call["trade_start_time_ms"] for call in _FakeStrategy.calls],
+                                     [start], printed)
+                    self.assertIn("1 trades (2 raw)", printed)
 
     # Harness guard, no TradingView side: the argument main() passes and its log line.
     def test_main_opens_and_logs_the_served_range_start(self) -> None:
@@ -1647,17 +1671,15 @@ class ServedRangeEndTests(unittest.TestCase):
                              "correcting the served range should replace the last trade row bound")
 
     # Harness guard, no TradingView side: the feed the jailed command line carries.
-    def test_jailed_feed_ends_on_the_bar_before_the_served_end(self) -> None:
+    def test_jailed_feed_ends_on_the_bar_at_the_served_end(self) -> None:
         import run_parity_jailed
 
-        for served, end in ((True, self.SERVED_END - FIFTEEN_MIN), (False, self.LAST_ROW)):
+        # expectation corrected: SERVED_END - 15m -> SERVED_END, because in a recorded run on
+        # TradingView the bar that opens at the end of the range was the last one.
+        for served, end in ((True, self.SERVED_END), (False, self.LAST_ROW)):
             with self.subTest(served=served), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
                 self._reference(d, served=served)
-                if served:
-                    _write_metrics(d / "metrics.json", {
-                        "rangeProvenance": {"openTradeNumbers": []},
-                    })
                 (d / "generated.cpp").touch()
                 (d / "strategy.so").touch()
                 work = d / "run"
@@ -1668,7 +1690,7 @@ class ServedRangeEndTests(unittest.TestCase):
                         case, work, SimpleNamespace(run_json=d / "run_json.py"))
                     chart_arg = request.argv[request.argv.index("--ohlcv") + 1]
                     self.assertEqual(Path(chart_arg), request.chart)
-                    message = ("jailed feed should end on the bar before the served end, "
+                    message = ("jailed feed should end on the bar at the served end, "
                                "past the last trade row"
                                if served else "jailed feed should end at the last trade row")
                     self.assertEqual(request.stamps[-1], end, message)
@@ -1676,47 +1698,9 @@ class ServedRangeEndTests(unittest.TestCase):
                     work.chmod(0o755)
 
 
-class ExclusiveRangeEndTests(unittest.TestCase):
-    """The range is [from, to): an owned script's TradingView run (2026-12-07 UTC)
-    shows the range end is exclusive. No chart bar that opens at or after ``to`` reaches the
-    engine, so nothing fills or is written there and the last fill is at the
-    close of the bar before ``to``; request rows stop at ``to``; a position
-    still open at the end has a row only when the tape's own range metadata
-    (``rangeMode``, ``openTradeNumbers``) says the tape marks one."""
-
-    # Form copied from ServedRangeRequestFeedTests._run (default reader).
-    def _feeds(self, feeds: dict[str, list[int]], inputs: dict,
-               chart_interval: int) -> _FeedRecordingLibrary:
-        return ServedRangeRequestFeedTests._run(
-            self, feeds, inputs, "default", chart_interval=chart_interval)
-
-    def test_no_chart_bar_opens_at_or_after_to(self) -> None:
-        # A daily chart: the engine's last bar is the one before `to`, so an
-        # order that would fill on the bar opening at `to` has no bar to fill on.
-        to = 3 * DAY
-        inputs = {"script_tf": "1D", "tv_served_range_ms": {"from": to - DAY, "to": to}}
-        with tempfile.TemporaryDirectory() as tmp:
-            metrics = Path(tmp) / "metrics.json"
-            _write_metrics(metrics, {"rangeProvenance": {
-                "requestedRange": {"to": to}, "openTradeNumbers": [],
-            }})
-            inputs["tv_metrics_json"] = str(metrics)
-            library = self._feeds({}, inputs, DAY)
-        self.assertEqual(library.chart, [to - DAY])
-
-    def test_request_rows_stop_at_to(self) -> None:
-        to = TV_LAST_BAR
-        stamps = [to - 2 * MINUTE, to - MINUTE, to, to + MINUTE, to + 14 * MINUTE]
-        inputs = {**ServedRangeRequestFeedTests.SERVED, **ServedRangeRequestFeedTests.AUX}
-        with tempfile.TemporaryDirectory() as tmp:
-            metrics = Path(tmp) / "metrics.json"
-            _write_metrics(metrics, {"rangeProvenance": {
-                "requestedRange": {"to": to}, "openTradeNumbers": [],
-            }})
-            inputs["tv_metrics_json"] = str(metrics)
-            library = self._feeds({"aux.csv": stamps}, inputs, FIFTEEN_MIN)
-        self.assertEqual(library.requests, {"aux": [to - 2 * MINUTE, to - MINUTE]})
-        self.assertEqual(library.chart, [to - FIFTEEN_MIN])
+class RangeEndRowTests(unittest.TestCase):
+    """A position still open at the end has a row only when the tape's own range
+    metadata (``rangeMode``, ``openTradeNumbers``) says the tape marks one."""
 
     # Form copied from ServedRangeCutTests._written_entries.
     def _written(self, range_record: dict, trades: list[dict]) -> list[dict]:
@@ -1794,38 +1778,20 @@ class RangeEndConventionTests(unittest.TestCase):
             entries = [r["Date and time"] for r in _csv_trades(out) if r["Type"] == "Entry long"]
             return call["ohlcv_end_ms"], call["request_feed_before_ms"], entries
 
-    # Harness guard, no TradingView side: the old inclusive reading of a tape whose range
-    # record has no openTradeNumbers, on synthetic 1970 bars.
-    def test_range_end_inclusive_without_open_trade_numbers(self) -> None:
+    # Rule row, on synthetic 1970 bars: the run ends with the bar that opens at `to`, and
+    # nothing else that the tape records about its range moves that.
+    def test_every_range_ends_with_the_bar_that_opens_at_its_end(self) -> None:
+        # expectation corrected: (END - 1, END, [PREVIOUS_STAMP]) with openTradeNumbers -> as
+        # without them, because in a recorded run on TradingView a script traded on the bar
+        # that opens at `to`, and that bar was the last one.
         span = {"from": self.END - FIFTEEN_MIN, "to": self.END}
-        metrics = {"rangeProvenance": {
-            "rangeMode": "trimmed-chart-window",
-            "requestedRange": span,
-            "returnedRange": span,
-        }}
-        self.assertEqual(self._run_range(metrics),
-                         (self.END, self.END + FIFTEEN_MIN, [self.END_STAMP, self.PREVIOUS_STAMP]))
-
-    # Harness guard, no TradingView side: a served range alone keeps the old inclusive
-    # reading, on synthetic 1970 bars.
-    def test_range_end_inclusive_with_only_a_served_range(self) -> None:
-        self.assertEqual(self._run_range({}),
-                         (self.END, self.END + FIFTEEN_MIN, [self.END_STAMP, self.PREVIOUS_STAMP]))
-
-    # Rule row: an owned script's TradingView run (2026-12-07 UTC) shows the range is
-    # [from, to) on a tape whose range record carries openTradeNumbers.
-    def test_range_end_exclusive_with_open_trade_numbers(self) -> None:
-        span = {"from": self.END - FIFTEEN_MIN, "to": self.END}
-        for open_trade_numbers in ([1], [], None):
-            with self.subTest(open_trade_numbers=open_trade_numbers):
-                metrics = {"rangeProvenance": {
-                    "rangeMode": "trimmed-chart-window",
-                    "requestedRange": span,
-                    "returnedRange": span,
-                    "openTradeNumbers": open_trade_numbers,
-                }}
-                self.assertEqual(self._run_range(metrics),
-                                 (self.END - 1, self.END, [self.PREVIOUS_STAMP]))
+        record = {"rangeMode": "trimmed-chart-window", "requestedRange": span,
+                  "returnedRange": span}
+        marked = [{**record, "openTradeNumbers": numbers} for numbers in ([1], [], None)]
+        for metrics in ({}, *({"rangeProvenance": found} for found in (record, *marked))):
+            with self.subTest(metrics=metrics):
+                self.assertEqual(self._run_range(metrics), (
+                    self.END, self.END + FIFTEEN_MIN, [self.END_STAMP, self.PREVIOUS_STAMP]))
 
 
 class LastChartBarTests(unittest.TestCase):
@@ -1838,56 +1804,44 @@ class LastChartBarTests(unittest.TestCase):
     TO = 3 * DAY
     JOINED = {"input_tf": "360", "script_tf": "1D"}
 
-    def _probe(self, d: Path, inputs: dict, *, exclusive: bool = False) -> tuple[Path, list[int]]:
+    def _probe(self, d: Path, inputs: dict) -> tuple[Path, list[int]]:
         """Three days in rows of six hours. The range ends where the second day begins."""
         stamps = list(range(self.TO - DAY, self.TO + 2 * DAY, DAY // 4))
         _write_request_feed(d / "feed.csv", stamps)
         _write_tape(d / "tv_trades.csv", [(1, "Entry long", "1970-01-03 06:00", "", "2300")])
-        record: dict = {"requestedRange": {"to": self.TO}}
-        if exclusive:
-            record["openTradeNumbers"] = []
-        _write_metrics(d / "metrics.json", {"rangeProvenance": record})
+        _write_metrics(d / "metrics.json", {"rangeProvenance": {"requestedRange": {"to": self.TO}}})
         (d / "inputs.json").write_text(json.dumps({"tv_trades_csv_tz": "utc", **inputs}),
                                        encoding="utf-8")
         return d / "feed.csv", stamps
 
-    def _run(self, inputs: dict, *flags: str, exclusive: bool = False
-             ) -> tuple[_FeedRecordingLibrary, list[int], str]:
+    def _run(self, inputs: dict, *flags: str) -> tuple[_FeedRecordingLibrary, list[int], str]:
         _FeedRecordingStrategy.libraries.clear()
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
-            feed, stamps = self._probe(d, inputs, exclusive=exclusive)
+            feed, stamps = self._probe(d, inputs)
             printed = _run_main(d, feed, d / "engine_trades.csv", None, *flags,
                                 strategy=_FeedRecordingStrategy)
         return _FeedRecordingStrategy.libraries[0], stamps, printed
 
     def test_a_chart_of_shorter_rows_gets_all_of_them_and_the_end(self) -> None:
-        for inputs, exclusive, end in (
-                (self.JOINED, False, self.TO),
-                (self.JOINED, True, self.TO - 1),
-                ({"script_tf": "1D"}, False, self.TO),
-                ({"input_tf": "1M", "script_tf": "3M"}, False, self.TO)):
-            with self.subTest(inputs=inputs, exclusive=exclusive):
-                library, stamps, printed = self._run(inputs, exclusive=exclusive)
+        for inputs in (self.JOINED, {"script_tf": "1D"}, {"input_tf": "1M", "script_tf": "3M"}):
+            with self.subTest(inputs=inputs):
+                library, stamps, printed = self._run(inputs)
                 self.assertEqual(library.chart, stamps)
-                self.assertEqual(library.metadata, {"series_end_ms": end})
+                self.assertEqual(library.metadata, {"series_end_ms": self.TO})
                 self.assertIn("  last-bar: whole, the one that opens last at or before "
-                              f"{run_strategy._fmt_utc_ms(end)}\n", printed)
+                              f"{run_strategy._fmt_utc_ms(self.TO)}\n", printed)
 
     def test_a_chart_on_its_own_rows_is_cut_at_the_end(self) -> None:
-        for inputs, exclusive, end in (
-                ({}, False, self.TO),
-                ({}, True, self.TO - 1),
-                ({"script_tf": "360"}, False, self.TO),
-                ({"input_tf": "1D", "script_tf": "D"}, False, self.TO),
-                ({"input_tf": "M", "script_tf": "1M"}, False, self.TO)):
-            with self.subTest(inputs=inputs, exclusive=exclusive):
-                library, stamps, printed = self._run(inputs, exclusive=exclusive)
-                self.assertEqual(library.chart, [ts for ts in stamps if ts <= end])
+        for inputs in ({}, {"script_tf": "360"}, {"input_tf": "1D", "script_tf": "D"},
+                       {"input_tf": "M", "script_tf": "1M"}):
+            with self.subTest(inputs=inputs):
+                library, stamps, printed = self._run(inputs)
+                self.assertEqual(library.chart, [ts for ts in stamps if ts <= self.TO])
                 # expectation corrected: {} -> the end of the range, because two TradingView
                 # recordings show that the last bars a script asks for are the ones before
                 # that end (docs/pages/lifecycle.md), and the cut rows do not say where it is.
-                self.assertEqual(library.metadata, {"series_end_ms": end})
+                self.assertEqual(library.metadata, {"series_end_ms": self.TO})
                 self.assertNotIn("last-bar:", printed)
 
     def test_a_case_that_names_its_own_last_bar_keeps_it(self) -> None:

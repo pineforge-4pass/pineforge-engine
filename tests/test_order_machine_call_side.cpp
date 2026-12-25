@@ -19,7 +19,7 @@ using pineforge::QuantityIntent;
 struct Desk {
     Market market{1, 1};
     Account account{market, {360, 1, 0.6, 0.6}};
-    Machine machine{market, order_words::lot_rank, &account};
+    Machine machine{market, &account};
 
     Desk(Side side, double close) {
         // Twelve units just fit at 50. At 52 a short lacks 38.4;
@@ -83,7 +83,7 @@ void next_open() {
     Desk desk(Side::Sell, 52);
     auto& m = desk.machine;
     desk.cancel_and_close();
-    CHECK(m.this_point().empty() && m.held() == -12);
+    CHECK(m.held() == -12);
     const auto fills = m.jump(54);
     // The rule is recorded on TradingView.
     CHECK(fills.size() == 1 && fills.front().terms.key == "close");

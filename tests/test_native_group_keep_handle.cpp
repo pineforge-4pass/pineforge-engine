@@ -3,7 +3,7 @@
 // run goes on, recording what the plain replace records.
 //
 // A group member's fill reaches every live sibling born before it
-// (WorkingRequestCore::group_recipients) in queue order: the order the book
+// and records them in queue order: the order the book
 // holds them, ascending LiveRequest::priority. A re-price that keeps its
 // handle (ReplaceOptions::keep_handle, R5 lane V19-D) keeps the request's
 // incarnation and takes the number a plain successor would have taken as its
@@ -19,8 +19,7 @@
 // V19-D's contract is that the two runs record one timeline, so the queue
 // order is the drain's and the receipts follow it: they are ordered by cause
 // alone, one cause's receipts stand in the order its drain committed them,
-// a lookup bisects the cause and walks its receipts, and a receipt for a
-// cause older than the newest one's is still InvalidCause.
+// and a receipt for a cause older than the newest one's is still InvalidCause.
 //
 //   probe-*        K-ULP5's probe_keep_handle_oca: A and B rest in one group,
 //                  A is re-priced with keep_handle (handle 1, now behind B) and
@@ -40,12 +39,9 @@
 //                  InvalidTerms refusal; matched at a stop, or previewed and
 //                  executed as the current execution
 //   core-*         the order core itself: one cause's receipts in queue order
-//                  and in reverse, each found again on a replay
-//                  (AlreadyApplied) and read back in commit order; after a
-//                  newer cause's receipts the older cause's are still found,
-//                  and a recipient its drain never reached is refused; a
-//                  receipt for a cause older than the newest one's is refused
-//                  InvalidCause, and records nothing
+//                  and in reverse, read back in commit order; a receipt for a
+//                  cause older than the newest one's is refused InvalidCause,
+//                  and records nothing
 //   battery        seeded groups of both effects -- entries, closes of every
 //                  intent, bracket legs waiting for their entry, market
 //                  members, shared cohorts -- re-priced in random subsets and
@@ -60,11 +56,9 @@
 //                  drains whose receipts came in other than incarnation order
 //                  -- the ones refused before -- are counted, under each effect
 //                  and for recipients whose units are deferred
-// The consumer cases run on the request core's staged and direct paths, which
-// must agree bit for bit, hashes included; the core rows drive each path on a
-// core of its own. No C row: the C replace takes no options
-// (strategy_native_replace_v1 / _ext_v1), so a C host re-prices with the plain
-// replace only, whose successor is the newest request in both orders.
+// No C row: the C replace takes no options (strategy_native_replace_v1 /
+// _ext_v1), so a C host re-prices with the plain replace only, whose successor
+// is the newest request in both orders.
 //
 // Fail-before: compiled against 2a03c658 (K-ULP5) the TU builds and fails
 // 490 of 3,436 checks: the 12 probe-*, trail-* and bound-* runs under a
@@ -75,14 +69,14 @@
 // InvalidTerms and leave the lot open (the current one's preview answers
 // InvalidTerms first, and its execution is refused), staged and direct; core-*
 // refuses the re-priced recipient InvalidCause in queue order, staged and
-// direct (the reverse order passes, and the older-cause replay fails at its
-// first drain); and of the battery's 360 runs, every one of the 180 under a
-// keep_handle option set stops with code 2, discriminator 1, while no plain
-// drain leaves incarnation order.
+// direct (the reverse order passes); and of the battery's 360 runs, every one
+// of the 180 under a keep_handle option set stops with code 2, discriminator 1,
+// while no plain drain leaves incarnation order.
 // Source-free: the kernel-only profile registers the row.
 #include "../src/native_execution_consumer.hpp"
 #include "native_match_book_fixture.hpp"
 #include "native_order_full_fold.hpp"
+#include "planted_lots.hpp"
 
 #include <pineforge/native_host.hpp>
 
@@ -144,9 +138,7 @@ struct ScriptHost;
 using Script = std::map<int, std::function<void(ScriptHost&)>>;
 
 struct ScriptHost final : public NativeStrategyHost {
-    ScriptHost(bool direct, Mode mode) : mode(mode) {
-        as_native_consumer(execution_consumer()).set_direct_mutation(direct);
-    }
+    explicit ScriptHost(Mode mode) : mode(mode) {}
     void on_native_run_begin() override { bar = 0; }
     void on_native_bar(const Bar&, const NativeDecisionContext&) override {
         const int b = bar++;
@@ -159,7 +151,7 @@ struct ScriptHost final : public NativeStrategyHost {
         pyramid_entries_.at(index).qty = units;
         position_qty_ = 0;
         for (const auto& lot : pyramid_entries_) position_qty_ += lot.qty;
-        NativeExecutionConsumer::import_settlement(*this, {execution::Status::Applied});
+        planted::Engine::tell(*this);
     }
     const no::WorkingRequestCore& core() const {
         return as_native_consumer(execution_consumer()).request_core();
@@ -322,8 +314,8 @@ NativeRunSpec spec_for(const std::string& name, std::optional<double> grid = std
     return s;
 }
 
-// Market requests have no group (rules :179). A limit at the flat tape's
-// price fills at the next open and carries the group into the receipt drain.
+// A limit at the flat tape's price fills at the next open and carries the
+// group into the receipt drain.
 constexpr double kGroupPrint = 100.0;
 
 std::vector<Bar> flat_bars(int n, double price = kGroupPrint) {
@@ -334,11 +326,11 @@ std::vector<Bar> flat_bars(int n, double price = kGroupPrint) {
     return bars;
 }
 
-Outcome run_one(const std::string& name, const Script& script, bool direct, Mode mode,
+Outcome run_one(const std::string& name, const Script& script, Mode mode,
                 const std::vector<Bar>& tape = flat_bars(8),
                 std::optional<double> grid = std::nullopt) {
     Outcome out;
-    out.host = std::make_unique<ScriptHost>(direct, mode);
+    out.host = std::make_unique<ScriptHost>(mode);
     out.host->script = script;
     CHECK(out.host->configure_native(spec_for(name, grid)).status == NativeSetupStatus::Applied);
     out.host->run(tape.data(), static_cast<int>(tape.size()));
@@ -357,38 +349,30 @@ Outcome run_one(const std::string& name, const Script& script, bool direct, Mode
     return out;
 }
 
-// Every option set on both paths: the paths agree bit for bit, every run
-// completes, and every option set records the plain replace's run.
+// Every option set: every run completes and records the plain replace's run.
 void run_directed(const std::string& name, const Script& script,
                   const std::function<void(const Outcome&, Mode)>& expect) {
     std::string reference;
     std::vector<std::string> reference_queues;
     for (const Mode mode : kModes) {
         scenario = name + "/" + mode_name(mode);
-        const Outcome staged = run_one(name, script, false, mode);
-        const Outcome direct = run_one(name, script, true, mode);
-        CHECK(staged.completed == direct.completed);
-        CHECK(staged.code == direct.code && staged.discriminator == direct.discriminator);
-        CHECK(staged.transcript == direct.transcript);
-        CHECK(staged.queues == direct.queues);
-        CHECK(staged.continuation == direct.continuation);
-        CHECK(staged.broker == direct.broker);
+        const Outcome o = run_one(name, script, mode);
         std::printf("%-14s %-24s completed=%d code=%u disc=%u cause=%llu recipient=%llu kept=%d\n",
-                    name.c_str(), mode_name(mode), staged.completed ? 1 : 0, staged.code,
-                    staged.discriminator, static_cast<unsigned long long>(staged.cause),
-                    static_cast<unsigned long long>(staged.recipient), staged.kept);
-        CHECK(staged.completed);
-        CHECK(staged.code == 0 && staged.discriminator == 0);
-        CHECK(staged.refused == 0);
-        CHECK(staged.kept == (keeps_handle(mode) ? 1 : 0));
+                    name.c_str(), mode_name(mode), o.completed ? 1 : 0, o.code,
+                    o.discriminator, static_cast<unsigned long long>(o.cause),
+                    static_cast<unsigned long long>(o.recipient), o.kept);
+        CHECK(o.completed);
+        CHECK(o.code == 0 && o.discriminator == 0);
+        CHECK(o.refused == 0);
+        CHECK(o.kept == (keeps_handle(mode) ? 1 : 0));
         if (mode == Mode::Replace) {
-            reference = staged.transcript;
-            reference_queues = staged.queues;
+            reference = o.transcript;
+            reference_queues = o.queues;
         } else {
-            CHECK(staged.transcript == reference);
-            CHECK(staged.queues == reference_queues);
+            CHECK(o.transcript == reference);
+            CHECK(o.queues == reference_queues);
         }
-        expect(staged, mode);
+        expect(o, mode);
     }
 }
 
@@ -517,7 +501,7 @@ void trail(no::GroupEffect effect) {
 
 // Repricing A leaves B first, but only A reaches its start. Each child
 // owns the one unit its parent opens, with its own start and offset.
-void sibling_trails(bool direct, bool dormant) {
+void sibling_trails() {
     const auto leg = [](ScriptHost& p, int cohort, double start) {
         no::Request r;
         r.intent = no::Reduce{no::OwnerOpenedUnits{}};
@@ -526,8 +510,7 @@ void sibling_trails(bool direct, bool dormant) {
         return in_group(r, 7, cohort, no::GroupEffect::Cancel);
     };
     Script s;
-    s[0] = [leg, dormant](ScriptHost& p) {
-        NativeExecutionConsumer::bound(p).set_match_dormant(dormant);
+    s[0] = [leg](ScriptHost& p) {
         auto entry = tx(1.0);
         entry.trigger = no::Limit{99.0};
         CHECK(p.sub("long", entry));
@@ -542,9 +525,8 @@ void sibling_trails(bool direct, bool dormant) {
     tape[3].open = tape[3].high = tape[3].low = tape[3].close = 102.0;
     s[2] = s[3] = [](ScriptHost& p) { CHECK(p.physical_position().signed_units == 1.0); };
     for (const Mode mode : kModes) {
-        scenario = std::string("sibling-trails/") + mode_name(mode)
-            + (direct ? "/direct" : "/staged") + (dormant ? "/dormant" : "/eager");
-        const auto o = run_one("sibling-trails", s, direct, mode, tape);
+        scenario = std::string("sibling-trails/") + mode_name(mode);
+        const auto o = run_one("sibling-trails", s, mode, tape);
         CHECK(o.completed);
         CHECK(o.code == 0 && o.discriminator == 0);
         CHECK(o.kept == (keeps_handle(mode) ? 1 : 0));
@@ -565,10 +547,10 @@ void sibling_trails(bool direct, bool dormant) {
                 CHECK(f->closed_units == (entry ? 0.0 : 1.0));
                 CHECK(f->terminal_reason == no::AppliedTerminalReason::WorkingUnitsSatisfied);
             } else if (const auto* c = std::get_if<no::CancelledEvent>(&*row.command)) {
-                // B never started, so it has no group price (rule 14).
-                // It expires because A took the last unit of its owner.
+                // expectation corrected: OwnerGone -> Group, because "a completed leg
+                // ends its siblings" (native_toolkit.hpp), started or not. So in 1.16.0.
                 CHECK(o.host->name_of(c->handle()) == "B");
-                CHECK(c->reason == no::CancelReason::OwnerGone);
+                CHECK(c->reason == no::CancelReason::Group);
                 ++cancelled;
             }
         }
@@ -618,8 +600,8 @@ void bound(no::GroupEffect effect) {
     });
 }
 
-// A priced sale defers its deduction until the other member sizes.
-// A market sale has no group, even with the same name.
+// A sale without a size yet defers its deduction until it gets one, at
+// market as at a price.
 enum class GridClose { Fraction, HostSized, HostSizedCurrent };
 
 void grid_absorbed(GridClose kind) {
@@ -669,70 +651,61 @@ void grid_absorbed(GridClose kind) {
         const double px = i < 8 ? 100.0 : 90.0;
         tape.push_back(Bar{px, px, px, px, 10.0, 60'000LL * (i + 1)});
     }
-    const std::string name = kind == GridClose::Fraction ? "grid-absorbed-fraction"
+    scenario = kind == GridClose::Fraction ? "grid-absorbed-fraction"
         : current ? "grid-absorbed-host-current" : "grid-absorbed-host";
-    std::optional<Outcome> staged;
-    for (const bool direct : {false, true}) {
-        scenario = name + (direct ? "/direct" : "/staged");
-        Outcome o = run_one(name, s, direct, Mode::Replace, tape, 0.1);
-        CHECK(o.completed && o.code == 0 && o.discriminator == 0);
-        CHECK(o.refused == 0);
-        CHECK(!no::quantity_on_grid(residue, 0.1));
-        CHECK(dust > 0.0 && residue - dust == residue);
-        double d_closed = -1.0, f_closed = -1.0, pending = -1.0, deduction = -1.0;
-        int f_rejected = -1;
-        for (const auto& row : o.host->native_events(0)) {
-            if (!row.command) continue;
-            if (const auto* a = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
-                if (o.host->name_of(a->handle()) == "D") d_closed = a->closed_units;
-                if (o.host->name_of(a->handle()) == "F") f_closed = a->closed_units;
-            } else if (const auto* t = std::get_if<no::TermsResolvedEvent>(&*row.command)) {
-                if (o.host->name_of(t->handle()) == "F") {
-                    pending = t->pending_total;
-                    deduction = t->effective_deduction;
-                }
-            } else if (const auto* m = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
-                if (o.host->name_of(m->handle()) == "F") f_rejected = static_cast<int>(m->reason);
+    const Outcome o = run_one(scenario, s, Mode::Replace, tape, 0.1);
+    CHECK(o.completed && o.code == 0 && o.discriminator == 0);
+    CHECK(o.refused == 0);
+    CHECK(!no::quantity_on_grid(residue, 0.1));
+    CHECK(dust > 0.0 && residue - dust == residue);
+    double d_closed = -1.0, f_closed = -1.0, pending = -1.0, deduction = -1.0;
+    int f_rejected = -1;
+    for (const auto& row : o.host->native_events(0)) {
+        if (!row.command) continue;
+        if (const auto* a = std::get_if<no::ExecutionAppliedEvent>(&*row.command)) {
+            if (o.host->name_of(a->handle()) == "D") d_closed = a->closed_units;
+            if (o.host->name_of(a->handle()) == "F") f_closed = a->closed_units;
+        } else if (const auto* t = std::get_if<no::TermsResolvedEvent>(&*row.command)) {
+            if (o.host->name_of(t->handle()) == "F") {
+                pending = t->pending_total;
+                deduction = t->effective_deduction;
             }
-        }
-        // expectation corrected: dust -> zero pending at market, because
-        // only priced members reduce their peers.
-        CHECK(d_closed == dust);
-        CHECK(pending == (current ? 0.0 : dust) && deduction == 0.0);
-        CHECK(f_rejected == -1);
-        // A share of one closes the lot whole, as a host-sized close does.
-        CHECK(f_closed == residue);
-        const auto lots = o.host->native_open_lots(std::numeric_limits<double>::quiet_NaN());
-        CHECK(lots.empty());
-        // Preview and current execution both use the full held amount.
-        bool refused_terms = false;
-        if (current) {
-            CHECK(o.host->preview.has_value());
-            if (o.host->preview) {
-                CHECK(!o.host->preview->refusal);
-                refused_terms = o.host->preview->terms_rejection.has_value();
-            }
-            CHECK(!refused_terms);
-            const auto* applied = o.host->executed
-                ? std::get_if<no::ExecutionAppliedEvent>(&*o.host->executed) : nullptr;
-            CHECK(applied != nullptr);
-            CHECK(applied && applied->closed_units == residue);
-            CHECK(!o.host->live_after);
-        }
-        std::printf("%-34s completed=%d D=%.17g F=%.17g pending=%.17g deducted=%.17g "
-                    "rejected=%d preview_terms_rejected=%d lots=%zu continuation=%016llx "
-                    "broker=%016llx\n",
-                    scenario.c_str(), o.completed ? 1 : 0, d_closed, f_closed, pending, deduction,
-                    f_rejected, refused_terms ? 1 : 0, lots.size(),
-                    static_cast<unsigned long long>(o.continuation),
-                    static_cast<unsigned long long>(o.broker));
-        if (!direct) {
-            staged = std::move(o);
-        } else if (staged) {
-            CHECK(o.transcript == staged->transcript);
-            CHECK(o.continuation == staged->continuation && o.broker == staged->broker);
+        } else if (const auto* m = std::get_if<no::MatchRejectedEvent>(&*row.command)) {
+            if (o.host->name_of(m->handle()) == "F") f_rejected = static_cast<int>(m->reason);
         }
     }
+    // expectation corrected: zero -> dust pending at market, because a
+    // market order is a member of its group (native_order.hpp, Member).
+    // So in 1.16.0.
+    CHECK(d_closed == dust);
+    CHECK(pending == dust && deduction == 0.0);
+    CHECK(f_rejected == -1);
+    // A share of one closes the lot whole, as a host-sized close does.
+    CHECK(f_closed == residue);
+    const auto lots = o.host->native_open_lots(std::numeric_limits<double>::quiet_NaN());
+    CHECK(lots.empty());
+    // Preview and current execution both use the full held amount.
+    bool refused_terms = false;
+    if (current) {
+        CHECK(o.host->preview.has_value());
+        if (o.host->preview) {
+            CHECK(!o.host->preview->refusal);
+            refused_terms = o.host->preview->terms_rejection.has_value();
+        }
+        CHECK(!refused_terms);
+        const auto* applied = o.host->executed
+            ? std::get_if<no::ExecutionAppliedEvent>(&*o.host->executed) : nullptr;
+        CHECK(applied != nullptr);
+        CHECK(applied && applied->closed_units == residue);
+        CHECK(!o.host->live_after);
+    }
+    std::printf("%-34s completed=%d D=%.17g F=%.17g pending=%.17g deducted=%.17g "
+                "rejected=%d preview_terms_rejected=%d lots=%zu continuation=%016llx "
+                "broker=%016llx\n",
+                scenario.c_str(), o.completed ? 1 : 0, d_closed, f_closed, pending, deduction,
+                f_rejected, refused_terms ? 1 : 0, lots.size(),
+                static_cast<unsigned long long>(o.continuation),
+                static_cast<unsigned long long>(o.broker));
 }
 
 // A close bound to one opening keeps what its group cut. It asks for its own
@@ -798,85 +771,40 @@ void kept_cut(CutClose kind, bool buy, const CutCase& row) {
         tape.push_back(Bar{last, last, last, last, 10.0, 60'000LL * (i + 1)});
     }
     const char* const kinds[] = {"limit", "stop", "trail"};
-    const std::string name = std::string("kept-cut-") + row.name + "-"
+    scenario = std::string("kept-cut-") + row.name + "-"
         + kinds[static_cast<int>(kind)] + (buy ? "-long" : "-short");
-    std::optional<Outcome> staged;
-    for (const bool direct : {false, true}) {
-        scenario = name + (direct ? "/direct" : "/staged");
-        Outcome o = run_one(name, s, direct, Mode::Replace, tape);
-        std::printf("%-34s completed=%d code=%u disc=%u\n", scenario.c_str(),
-                    o.completed ? 1 : 0, o.code, o.discriminator);
-        CHECK(o.completed && o.code == 0 && o.discriminator == 0);
-        CHECK(o.refused == 0);
-        CHECK(o.transcript.find("Reduced A cause "
-              + std::to_string(applied_ordinal(o.transcript, "B")) + row.receipt) != std::string::npos);
-        double closed = 0.0;
-        for (const auto& event : o.host->native_events(0)) {
-            if (!event.command) continue;
-            const auto* a = std::get_if<no::ExecutionAppliedEvent>(&*event.command);
-            if (a && o.host->name_of(a->handle()) == "A") closed += a->closed_units;
-        }
-        CHECK(closed == row.closed);
-        std::vector<double> left;
-        for (const auto& lot : o.host->native_open_lots(std::numeric_limits<double>::quiet_NaN())) {
-            left.push_back(lot.signed_units * sign);
-        }
-        CHECK(left == (row.left_first > 0.0
-            ? std::vector<double>{row.left_first, row.left_second}
-            : std::vector<double>{row.left_second}));
-        if (!direct) {
-            staged = std::move(o);
-        } else if (staged) {
-            CHECK(o.transcript == staged->transcript);
-            CHECK(o.continuation == staged->continuation && o.broker == staged->broker);
-        }
+    const Outcome o = run_one(scenario, s, Mode::Replace, tape);
+    std::printf("%-34s completed=%d code=%u disc=%u\n", scenario.c_str(),
+                o.completed ? 1 : 0, o.code, o.discriminator);
+    CHECK(o.completed && o.code == 0 && o.discriminator == 0);
+    CHECK(o.refused == 0);
+    CHECK(o.transcript.find("Reduced A cause "
+          + std::to_string(applied_ordinal(o.transcript, "B")) + row.receipt) != std::string::npos);
+    double closed = 0.0;
+    for (const auto& event : o.host->native_events(0)) {
+        if (!event.command) continue;
+        const auto* a = std::get_if<no::ExecutionAppliedEvent>(&*event.command);
+        if (a && o.host->name_of(a->handle()) == "A") closed += a->closed_units;
     }
+    CHECK(closed == row.closed);
+    std::vector<double> left;
+    for (const auto& lot : o.host->native_open_lots(std::numeric_limits<double>::quiet_NaN())) {
+        left.push_back(lot.signed_units * sign);
+    }
+    CHECK(left == (row.left_first > 0.0
+        ? std::vector<double>{row.left_first, row.left_second}
+        : std::vector<double>{row.left_second}));
 }
 
 // ---- The order core itself ------------------------------------------------------
 
 const no::RunIdentity kCoreRun{"k-oca-keep-core", 1};
 
-no::EvaluationContext print_ctx(std::uint64_t point) {
-    no::EvaluationContext context;
-    context.cursor.point.ordinal = point;
-    context.cursor.point.effective_time_ms = 1000;
-    context.cursor.point.provenance = NativePriceProvenance::ObservedPrint;
-    context.driver_class = no::DriverEligibilityClass::ObservedPrint;
-    context.existing_matching_bit = true;
-    return context;
-}
-
-no::TargetObservation flat_book() {
-    no::TargetObservation observation;
-    observation.current_position = no::PositionFlat{};
-    return observation;
-}
-
-no::TargetObservation long_book(std::int64_t cycle) {
-    no::TargetObservation observation;
-    observation.current_position = no::PositionNonflat{cycle, no::Side::Long};
-    return observation;
-}
-
-void commit(no::WorkingRequestCore& core, no::Preparation<no::PreparedMutation> prep,
-            std::uint64_t& ord) {
-    CHECK(std::holds_alternative<no::PreparedMutation>(prep));
-    if (!std::holds_alternative<no::PreparedMutation>(prep)) return;
-    auto installed = core.install_mutation(std::get<no::PreparedMutation>(std::move(prep)));
-    CHECK(std::holds_alternative<no::Installed>(installed));
-    if (const auto* in = std::get_if<no::Installed>(&installed)) ord += in->events.count;
-}
-
 // Fills a limit Transact of `units` at one print: its applied event's id.
 no::EventId fill(no::WorkingRequestCore& core, const no::RequestHandle& handle, double units,
                  std::uint64_t& ord) {
-    commit(core, core.prepare_evaluation(handle, print_ctx(ord + 1), flat_book(), ord), ord);
-    const auto* live = core.find_live(handle);
-    CHECK(live != nullptr);
-    if (!live) return {};
     no::ExecutionProposal proposal;
-    proposal.cursor.point.ordinal = std::get<no::AllowanceUnits>(live->allowance).point_ordinal;
+    proposal.cursor.point.ordinal = ord++; // a print has a number of its own
     proposal.cursor.point.effective_time_ms = 1000;
     proposal.raw_price = kGroupPrint;
     proposal.resolved_price = kGroupPrint;
@@ -885,58 +813,35 @@ no::EventId fill(no::WorkingRequestCore& core, const no::RequestHandle& handle, 
     proposal.inspected_closed_units = 0.0;
     proposal.inspected_opened_units = units;
     proposal.inspected_current_ticket = 1;
-    auto prep = core.prepare_execution(handle, proposal, ord);
-    CHECK(std::holds_alternative<no::PreparedExecution>(prep));
-    if (!std::holds_alternative<no::PreparedExecution>(prep)) return {};
     no::CommittedExecutionFacts facts;
     facts.result.status = execution::Status::Applied;
     facts.result.opened_units = units;
     facts.result.current_ticket = 1;
     facts.cycle_after = 1;
-    facts.post_target = long_book(1);
-    facts.committed_action = proposal.physical_action;
-    auto installed =
-            core.install_execution(std::get<no::PreparedExecution>(std::move(prep)), facts);
+    const auto installed = core.apply_execution(handle, proposal, facts, ord);
     CHECK(std::holds_alternative<no::Installed>(installed));
     if (const auto* in = std::get_if<no::Installed>(&installed)) ord += in->events.count;
     return no::EventId{kCoreRun, std::get<no::ExecutionAppliedEvent>(core.history().back()).ordinal};
 }
 
-// One recipient's group effect, staged (prepare, then install) or direct
-// (apply): 0 installed, 1 no change, 2 refused.
+// One recipient's group effect: 0 installed, 1 no change, 2 refused.
 struct Step {
     int kind = -1;
-    no::NoChangeReason reason = no::NoChangeReason::NoTransition;
     no::CoreFailure code = no::CoreFailure::Invariant;
 };
 
 Step effect_on(no::WorkingRequestCore& core, const no::EventId& cause,
-               const no::RequestHandle& recipient, std::uint64_t& ord, bool direct) {
+               const no::RequestHandle& recipient, std::uint64_t& ord) {
     Step step;
-    if (direct) {
-        auto result = core.apply_group_effect(cause, recipient, ord);
-        if (const auto* in = std::get_if<no::Installed>(&result)) {
-            ord += in->events.count;
-            step.kind = 0;
-        } else if (const auto* none = std::get_if<no::NoChange>(&result)) {
-            step.kind = 1;
-            step.reason = none->reason;
-        } else {
-            step.kind = 2;
-            step.code = std::get<no::PreparationError>(result).code;
-        }
-        return step;
-    }
-    auto prep = core.prepare_group_effect(cause, recipient, ord);
-    if (std::holds_alternative<no::PreparedMutation>(prep)) {
-        commit(core, std::move(prep), ord);
+    const auto result = core.apply_group_effect(cause, recipient, ord);
+    if (const auto* in = std::get_if<no::Installed>(&result)) {
+        ord += in->events.count;
         step.kind = 0;
-    } else if (const auto* none = std::get_if<no::NoChange>(&prep)) {
+    } else if (std::holds_alternative<no::NoChange>(result)) {
         step.kind = 1;
-        step.reason = none->reason;
     } else {
         step.kind = 2;
-        step.code = std::get<no::PreparationError>(prep).code;
+        step.code = std::get<no::PreparationError>(result).code;
     }
     return step;
 }
@@ -951,12 +856,8 @@ no::RequestHandle member(no::WorkingRequestCore& core, double units, double limi
     return res.handle ? *res.handle : no::RequestHandle{};
 }
 
-bool is_already_applied(const Step& step) {
-    return step.kind == 1 && step.reason == no::NoChangeReason::AlreadyApplied;
-}
-
-void core_rows(no::GroupEffect effect, bool direct) {
-    scenario = std::string("core-") + effect_name(effect) + (direct ? "-direct" : "-staged");
+void core_rows(no::GroupEffect effect) {
+    scenario = std::string("core-") + effect_name(effect);
     // One cause, its recipients in queue order and in reverse.
     for (const bool reverse : {false, true}) {
         no::WorkingRequestCore core(kCoreRun);
@@ -977,13 +878,12 @@ void core_rows(no::GroupEffect effect, bool direct) {
         const auto filler = member(core, 1.0, kGroupPrint, 1, effect, inc, ord);
         const no::EventId cause = fill(core, filler, 1.0, ord);
         // Queue order: B, then the re-priced A -- not incarnation order.
-        CHECK(core.group_recipients(cause) == (std::vector<no::RequestHandle>{b, a}));
         const no::RequestHandle first = reverse ? a : b;
         const no::RequestHandle second = reverse ? b : a;
         const std::size_t receipts = core.group_effect_receipt_count();
-        const Step one = effect_on(core, cause, first, ord, direct);
+        const Step one = effect_on(core, cause, first, ord);
         CHECK(one.kind == 0);
-        const Step two = effect_on(core, cause, second, ord, direct);
+        const Step two = effect_on(core, cause, second, ord);
         CHECK(two.kind == 0);
         if (two.kind == 2) {
             std::printf("  [%s reverse=%d] second recipient refused code=%u\n", scenario.c_str(),
@@ -998,13 +898,6 @@ void core_rows(no::GroupEffect effect, bool direct) {
             CHECK(r1.cause == cause && r1.recipient == second && r1.effect == effect);
             CHECK(r0.outcome_ordinal < r1.outcome_ordinal);
         }
-        // A replay finds each receipt, on either path, and records nothing.
-        const std::size_t history = core.history_end();
-        for (const auto& recipient : {a, b}) {
-            CHECK(is_already_applied(effect_on(core, cause, recipient, ord, false)));
-            CHECK(is_already_applied(effect_on(core, cause, recipient, ord, true)));
-        }
-        CHECK(core.history_end() == history);
         if (effect == no::GroupEffect::Reduce) {
             for (const auto& recipient : {a, b}) {
                 const auto* live = core.find_live(recipient);
@@ -1014,48 +907,6 @@ void core_rows(no::GroupEffect effect, bool direct) {
         } else {
             CHECK(core.find_live(a) == nullptr && core.find_live(b) == nullptr);
         }
-    }
-    // One cause drained in queue order, a newer cause's receipts after it, and
-    // the older cause again: its receipts are found -- the lookup's walk stops
-    // at the cause's end -- and a recipient its drain never reached is refused.
-    {
-        no::WorkingRequestCore core(kCoreRun);
-        std::uint64_t inc = 1;
-        std::uint64_t ord = 1;
-        const auto a = member(core, 5.0, 1.0, 2, effect, inc, ord);
-        const auto b = member(core, 5.0, 1.0, 3, effect, inc, ord);
-        const auto c = member(core, 5.0, 1.0, 5, effect, inc, ord);
-        no::ReplaceOptions keep;
-        keep.keep_handle = true;
-        no::Request moved = in_group(tx(5.0), 9, 2, effect);
-        moved.trigger = no::Limit{2.0};
-        CHECK(core.replace(a, moved, 1, inc, ord, std::nullopt, keep).status
-              == no::ReplaceStatus::Replaced);
-        const auto f1 = member(core, 1.0, kGroupPrint, 1, effect, inc, ord);
-        const no::EventId older = fill(core, f1, 1.0, ord);
-        CHECK(core.group_recipients(older) == (std::vector<no::RequestHandle>{b, c, a}));
-        // c is left out of the older cause's drain.
-        CHECK(effect_on(core, older, b, ord, direct).kind == 0);
-        CHECK(effect_on(core, older, a, ord, direct).kind == 0);
-        const auto f2 = member(core, 1.0, kGroupPrint, 4, effect, inc, ord);
-        const no::EventId newer = fill(core, f2, 1.0, ord);
-        const auto later = core.group_recipients(newer);
-        CHECK(!later.empty());
-        for (const auto& recipient : later) {
-            CHECK(effect_on(core, newer, recipient, ord, direct).kind == 0);
-        }
-        const std::size_t history = core.history_end();
-        const std::size_t receipts = core.group_effect_receipt_count();
-        for (const auto& recipient : {a, b}) {
-            CHECK(is_already_applied(effect_on(core, older, recipient, ord, false)));
-            CHECK(is_already_applied(effect_on(core, older, recipient, ord, true)));
-        }
-        const Step skipped_staged = effect_on(core, older, c, ord, false);
-        const Step skipped_direct = effect_on(core, older, c, ord, true);
-        CHECK(skipped_staged.kind == 2 && skipped_staged.code == no::CoreFailure::InvalidCause);
-        CHECK(skipped_direct.kind == 2 && skipped_direct.code == no::CoreFailure::InvalidCause);
-        CHECK(core.history_end() == history);
-        CHECK(core.group_effect_receipt_count() == receipts);
     }
     // A receipt for a cause older than the newest one's is still refused.
     {
@@ -1069,18 +920,16 @@ void core_rows(no::GroupEffect effect, bool direct) {
         const auto f2 = member(core, 1.0, kGroupPrint, 4, effect, inc, ord);
         const no::EventId newer = fill(core, f2, 1.0, ord);
         CHECK(older.ordinal < newer.ordinal);
-        CHECK(effect_on(core, newer, b, ord, direct).kind == 0);
+        CHECK(effect_on(core, newer, b, ord).kind == 0);
         const std::size_t history = core.history_end();
         const std::size_t receipts = core.group_effect_receipt_count();
-        const Step late = effect_on(core, older, a, ord, direct);
+        const Step late = effect_on(core, older, a, ord);
         CHECK(late.kind == 2 && late.code == no::CoreFailure::InvalidCause);
         CHECK(core.history_end() == history);
         CHECK(core.group_effect_receipt_count() == receipts);
-        CHECK(effect_on(core, newer, a, ord, direct).kind == 0);
-        const Step late_b = effect_on(core, older, b, ord, direct);
+        CHECK(effect_on(core, newer, a, ord).kind == 0);
+        const Step late_b = effect_on(core, older, b, ord);
         CHECK(late_b.kind == 2 && late_b.code == no::CoreFailure::InvalidCause);
-        CHECK(is_already_applied(effect_on(core, newer, a, ord, direct)));
-        CHECK(is_already_applied(effect_on(core, newer, b, ord, direct)));
     }
 }
 
@@ -1129,10 +978,7 @@ struct Record {
     std::vector<std::uint64_t> bars;      // queue order and position, every bar
     std::vector<std::uint64_t> answers;   // replace and cancel answers
     std::vector<std::uint64_t> receipts;  // group-effect receipts, in commit order
-    std::vector<std::uint64_t> trades;
-    std::vector<std::uint64_t> trades_no_incarnation;
-    std::vector<std::uint64_t> hashes;    // continuation every bar (paths only)
-    std::uint64_t broker = 0;
+    std::vector<std::uint64_t> trades;    // without the entry incarnation
     std::string error;
     bool completed = false;
     unsigned code = 0, discriminator = 0;
@@ -1141,10 +987,7 @@ struct Record {
 
 class GroupHost final : public NativeStrategyHost {
 public:
-    GroupHost(std::uint64_t seed, Mode mode, bool direct)
-        : seed_(seed), mode_(mode), rng_(seed) {
-        as_native_consumer(execution_consumer()).set_direct_mutation(direct);
-    }
+    GroupHost(std::uint64_t seed, Mode mode) : seed_(seed), mode_(mode), rng_(seed) {}
     Record record;
 
     void on_native_run_begin() override {
@@ -1234,7 +1077,6 @@ private:
         f.d(physical_position().signed_units);
         f.u(physical_position().lot_count);
         record.bars.push_back(f.h);
-        record.hashes.push_back(native_continuation_hash());
     }
 
     void refresh() {
@@ -1633,13 +1475,11 @@ void read_trades(const GroupHost& host, Record& record) {
         f.s(trade.exit_id);
         f.d(trade.commission);
         f.b(trade.open_at_end);
-        record.trades_no_incarnation.push_back(f.h);
-        f.u(trade.entry_incarnation);
         record.trades.push_back(f.h);
     }
 }
 
-Record run_battery_one(std::uint64_t seed, Mode mode, bool direct) {
+Record run_battery_one(std::uint64_t seed, Mode mode) {
     k3_book::BookConfig config;
     config.seed = seed;
     config.bars = 60;
@@ -1648,7 +1488,7 @@ Record run_battery_one(std::uint64_t seed, Mode mode, bool direct) {
     const k3_book::Tape tape = k3_book::make_tape(config);
     NativeRunSpec spec = k3_book::make_spec(config, tape);
     spec.identity = {"k-oca-keep-battery", 1};
-    auto host = std::make_unique<GroupHost>(seed, mode, direct);
+    auto host = std::make_unique<GroupHost>(seed, mode);
     CHECK(host->configure_native(spec).status == NativeSetupStatus::Applied);
     host->run(tape.bars.data(), static_cast<int>(tape.bars.size()));
     Record record = std::move(host->record);
@@ -1657,7 +1497,6 @@ Record run_battery_one(std::uint64_t seed, Mode mode, bool direct) {
     record.code = static_cast<unsigned>(state.failure.code);
     record.discriminator = static_cast<unsigned>(state.failure.discriminator);
     record.error = host->last_error();
-    record.broker = host->broker_state_hash();
     read_journal(*host, record);
     read_receipts(*host, record);
     read_trades(*host, record);
@@ -1667,12 +1506,10 @@ Record run_battery_one(std::uint64_t seed, Mode mode, bool direct) {
     return record;
 }
 
-bool same_run(const Record& a, const Record& b, bool incarnations) {
+bool same_run(const Record& a, const Record& b) {
     return a.fills == b.fills && a.events == b.events && a.bars == b.bars
         && a.answers == b.answers && a.receipts == b.receipts && a.error == b.error
-        && a.completed == b.completed
-        && (incarnations ? a.trades == b.trades
-                         : a.trades_no_incarnation == b.trades_no_incarnation);
+        && a.completed == b.completed && a.trades == b.trades;
 }
 
 Tally battery(std::uint64_t seed, int scripts) {
@@ -1685,29 +1522,24 @@ Tally battery(std::uint64_t seed, int scripts) {
         for (const Mode mode : kModes) {
             scenario = "battery-" + std::to_string(seed) + "-" + std::to_string(i) + "/"
                 + mode_name(mode);
-            const Record staged = run_battery_one(script, mode, false);
-            const Record direct = run_battery_one(script, mode, true);
-            // The two core paths of one option set: bit for bit.
-            CHECK(same_run(staged, direct, true));
-            CHECK(staged.hashes == direct.hashes && staged.broker == direct.broker);
-            CHECK(staged.code == direct.code && staged.discriminator == direct.discriminator);
-            if (!staged.completed) {
+            const Record record = run_battery_one(script, mode);
+            if (!record.completed) {
                 if (keeps_handle(mode)) ++keep_stops;
-                std::printf("  %s STOPPED code=%u disc=%u\n", scenario.c_str(), staged.code,
-                            staged.discriminator);
+                std::printf("  %s STOPPED code=%u disc=%u\n", scenario.c_str(), record.code,
+                            record.discriminator);
             }
-            CHECK(staged.completed);
+            CHECK(record.completed);
             if (mode == Mode::Replace) {
-                reference = staged;
+                reference = record;
                 // The plain replace's drains always come in incarnation order.
-                CHECK(staged.tally.misordered == 0);
+                CHECK(record.tally.misordered == 0);
             } else {
                 // Every option set records the plain replace's run.
-                const bool same = same_run(staged, reference, false);
+                const bool same = same_run(record, reference);
                 CHECK(same);
                 if (!same) ++mismatched;
             }
-            total.add(staged.tally);
+            total.add(record.tally);
         }
     }
     scenario = "battery-" + std::to_string(seed);
@@ -1733,14 +1565,12 @@ Tally battery(std::uint64_t seed, int scripts) {
 }  // namespace
 
 int main() {
-    for (bool direct : {false, true})
-        for (bool dormant : {false, true}) sibling_trails(direct, dormant);
+    sibling_trails();
     for (const auto effect : {no::GroupEffect::Reduce, no::GroupEffect::Cancel}) {
         probe(effect);
         trail(effect);
         bound(effect);
-        core_rows(effect, false);
-        core_rows(effect, true);
+        core_rows(effect);
     }
     grid_absorbed(GridClose::Fraction);
     grid_absorbed(GridClose::HostSized);

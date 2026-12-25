@@ -1,0 +1,5 @@
+if(PINEFORGE_BUILD_SOURCE_LAYER AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    list(APPEND TEST_SOURCES test_waiting_pages)
+    pineforge_add_unit_test(test_waiting_pages)
+    set_tests_properties(test_waiting_pages PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+endif()

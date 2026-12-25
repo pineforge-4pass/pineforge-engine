@@ -5,6 +5,7 @@
 #include <pineforge/order_action.hpp>
 #include <pineforge/order_machine.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -16,6 +17,7 @@
 namespace {
 using pineforge::order_action::TradeWork;
 using pineforge::order_machine::Lot;
+using pineforge::order_machine::Lots;
 using pineforge::order_machine::RowsByName;
 
 struct Played {
@@ -28,7 +30,7 @@ Played play(unsigned seed, std::size_t names) {
     std::mt19937 random(seed);
     const auto under = [&](std::size_t n) { return random() % n; };
     const auto name = [&] { return "L" + std::to_string(under(names)); };
-    std::vector<Lot> lots;
+    Lots lots;
     RowsByName<Lot> rows;
     Played played;
     for (int step = 0; step < 3000 && played.good; ++step) {
@@ -38,11 +40,15 @@ Played play(unsigned seed, std::size_t names) {
             lot.id = name();
             lots.push_back(std::move(lot));
         } else if (what < 31) {
-            std::vector<Lot> left;
+            Lots left;
             for (auto& lot : lots)
                 if (under(3)) left.push_back(std::move(lot));
             lots = std::move(left);
             rows.clear();
+        } else if (what < 40 && !lots.empty()) { // the first rows leave, and the table stays
+            const auto count = 1 + under(std::min<std::size_t>(lots.size(), 3));
+            rows.first_leave(lots, count);
+            lots.erase(lots.begin(), lots.begin() + static_cast<std::ptrdiff_t>(count));
         } else {
             const auto wanted = name();
             const auto most = under(2) ? lots.size() + 1 : 1 + under(4); // whoever asks wants all or stops early

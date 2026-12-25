@@ -69,7 +69,7 @@ def test_bound_replay_uses_signed_totals_at_every_close(tmp_path):
                        0.0, 0.0, 0.0, 0.0, i, i + 1, False, i + 1, 1, "in", "out", "", 0.0])
         trades.append(["E", i + 1, 1000.0 + net, 0.0])
         replay.append(["R", i + 1, i] + [None] * 13)
-        replay.append(["Q", i, i + 1, i + 1, net, "kernel_open", 0.0])
+        replay.append(["Q", i, i + 1, i + 1, net, "kernel_open", 0.0, 0.0])
     write_report_sinks(primary_path=primary, replay_path=companion, run_id="signed",
                        initial_capital=1000.0, pointvalue=1.0, net_profit_sum=0.0,
                        primary_records=trades, replay_records=replay)
@@ -93,8 +93,8 @@ def test_bound_replay_uses_final_slices_at_physical_cutoffs(tmp_path):
                        transaction, 2.0 if sid == 0 else 1.0, whole if sid == 0 else -1.0,
                        0.0, 0.0, 0.0, None, None])
     rows.extend([["E", 1, 1002.0, 0.0], ["E", 2, 1001.0, 0.0]])
-    replay.extend([["Q", 0, 1, 1, 2.0, "kernel_open", 0.0],
-                   ["Q", 1, 2, 2, 1.0, "kernel_open", 0.0]])
+    replay.extend([["Q", 0, 1, 1, 2.0, "kernel_open", 0.0, 0.0],
+                   ["Q", 1, 2, 2, 1.0, "kernel_open", 0.0, 0.0]])
 
     def validate(total):
         write_report_sinks(primary_path=primary, replay_path=companion, run_id="split",
@@ -123,13 +123,81 @@ def test_reordered_closes_use_list_order_within_the_settlement_cutoff(tmp_path):
                        1.0, 1.0, pnl, 0.0, 0.0, 0.0, None, None])
     for index, net in enumerate((large, large, large + 2.0)):
         rows.append(["E", index, 1000.0 + net, 0.0])
-        replay.append(["Q", index, index, index + 1, net, "kernel_open", 0.0])
+        replay.append(["Q", index, index, index + 1, net, "kernel_open", 0.0, 0.0])
     write_report_sinks(primary_path=primary, replay_path=companion, run_id="reordered",
                        initial_capital=1000.0, pointvalue=1.0, net_profit_sum=large + 2.0,
                        primary_records=rows, replay_records=replay)
     with pf_sink.ReplaySinkReader(companion, primary_path=primary) as reader:
         list(reader)
         assert reader.complete
+
+
+def _after_closes(tmp_path, capital, profits, points, net=None, final=None):
+    """A trade for each profit, then points of these: basis, equity, term and open fees."""
+    primary, companion = tmp_path / "primary", tmp_path / "companion"
+    rows, replay = [], []
+    if net is None:
+        net = sum(profits)
+    for i, pnl in enumerate(profits):
+        rows.append(["T", i + 1, "long", i, i + 1, 1.0, 1.0 + pnl, 1.0, pnl, 0.0,
+                     0.0, 0.0, 0.0, i, i + 1, False, i + 1, 1, "in", "out", "", 0.0])
+        replay.append(["R", i + 1, i] + [None] * 13)
+    for i, (basis, equity, term, fees) in enumerate(points):
+        rows.append(["E", i, equity, 0.0])
+        replay.append(["Q", i, i, len(profits), net, basis, term, fees])
+    write_report_sinks(primary_path=primary, replay_path=companion, run_id="fees",
+                       initial_capital=capital, pointvalue=1.0,
+                       net_profit_sum=net if final is None else final,
+                       primary_records=rows, replay_records=replay)
+    return primary, companion
+
+
+def test_the_losses_hold_what_the_open_lots_have_paid(tmp_path):
+    # The loss and the fee come off the gains as one number, 2. One after the other they
+    # would round away. The point of a terminal quote is added up the same way.
+    large = float(1 << 54)
+    primary, companion = _after_closes(tmp_path, 4.0, [large, -1.0], [
+        ("kernel_open", large, 0.0, 1.0), ("terminal_quote", large, 0.0, 1.0)])
+    with pf_sink.ReplaySinkReader(companion, primary_path=primary) as reader:
+        list(reader)
+        assert reader.complete
+
+
+def test_a_run_adds_up_its_closed_trades_the_same_way_throughout(tmp_path):
+    # Gains less losses, or one sum of all: here they end in different last digits.
+    split, whole = (0.1 + 0.2) - 0.3, (0.1 - 0.3) + 0.2
+    assert split != whole
+
+    def validate(net, final):
+        primary, companion = _after_closes(tmp_path, 1000.0, [0.1, -0.3, 0.2], [
+            ("kernel_open", 1000.0, 0.0, 0.0)], net, final)
+        with pf_sink.ReplaySinkReader(companion, primary_path=primary) as reader:
+            list(reader)
+            assert reader.complete
+
+    validate(split, split)
+    validate(whole, whole)
+    with pytest.raises(pf_sink.ReplaySinkFormatError) as caught:
+        validate(split, whole)
+    assert caught.value.code_args["reason"] == "replay_mismatch"
+
+
+def test_a_file_from_before_open_fee_sum_counts_it_as_zero(tmp_path):
+    # It took the fees off the term. At a terminal quote the term held the net profit too.
+    primary, companion = _after_closes(tmp_path, 1000.0, [4.0], [
+        ("kernel_open", 1005.0, 1.0, 0.0), ("terminal_quote", 1005.0, 5.0, 0.0)])
+    *lines, trailer = map(json.loads, companion.read_bytes().splitlines())
+    for key in ("fields", "types", "units"):
+        lines[0]["records"][1][key].pop()
+    for row in lines[1:]:
+        if row[0] == "Q":
+            row.pop()
+    body = b"".join(map(_wire, lines))
+    trailer["sha256"] = hashlib.sha256(body).hexdigest()
+    companion.write_bytes(body + _wire(trailer))
+    with pf_sink.ReplaySinkReader(companion, primary_path=primary) as reader:
+        fees = [row.as_dict()["open_fee_sum"] for row in reader if row.tag == "Q"]
+        assert reader.complete and fees == [0.0, 0.0]
 
 
 @pytest.mark.parametrize(

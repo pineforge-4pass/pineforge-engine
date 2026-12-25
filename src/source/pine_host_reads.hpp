@@ -15,20 +15,23 @@
 // (tests/test_adapter_in_place_reads.cpp holds them to the accessors at every
 // callback). One fact derived from the spec -- whether the chart aggregates
 // its input bars -- is taken once per run and kept with the consumer for the
-// host (run_aggregates_input_bars, the host cache of the host bookkeeping index cache).
+// host (run_aggregates_input_bars).
 // N-day partitions are cached in the consumer's host-state slot.
 // Not installed API.
 
 #include "../native_execution_consumer.hpp"
+#include "../setting_edits.hpp"
 #include "pine_intent_state.hpp"
 #include "multi_day_periods.hpp"
 
+#include <pineforge/detail/live_memory.hpp>
 #include <pineforge/timeframe.hpp>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -46,35 +49,52 @@ namespace detail {
 
 void fold_setting(BrokerStateHashSink&, const PineIntentPayload&);
 
+// A digest that grows with every bar takes each number as one word. The multiply carries a changed
+// bit only upward, so the upper half comes down behind it. Without that the highest bit would reach
+// no other one, and the same change in the next number would undo it.
+inline std::uint64_t with_word(std::uint64_t digest, std::uint64_t word) noexcept {
+    digest = (digest ^ word) * 0x9E3779B97F4A7C15ULL;
+    return digest ^ (digest >> 32);
+}
+
+// Both zeros are one number and every na is the same one, as in BrokerStateHashSink::d.
+inline std::uint64_t with_number(std::uint64_t digest, double number) noexcept {
+    if (number == 0.0) number = 0.0;
+    if (number != number) number = std::numeric_limits<double>::quiet_NaN();
+    std::uint64_t word;
+    std::memcpy(&word, &number, sizeof word);
+    return with_word(digest, word);
+}
+
+inline std::uint64_t with_bar(std::uint64_t digest, const Bar& bar) noexcept {
+    digest = with_number(digest, bar.open);
+    digest = with_number(digest, bar.high);
+    digest = with_number(digest, bar.low);
+    digest = with_number(digest, bar.close);
+    digest = with_number(digest, bar.volume);
+    return with_word(digest, static_cast<std::uint64_t>(bar.timestamp));
+}
+
 // NativeStrategyHost::execution_consumer(), as the native consumer it is.
 inline NativeExecutionConsumer& run_consumer(const NativeStrategyHost& host) {
     return NativeExecutionConsumer::bound(host);
 }
 
-// native_state()'s kind, spec and phase: the view's fields the source layer
-// reads, filled as view() fills them.
-struct RunState {
-    NativeLifecycleKind kind = NativeLifecycleKind::Unconfigured;
-    const NativeRunSpec* spec = nullptr;
-    NativeRunPhase phase = NativeRunPhase::Batch;
-};
-inline RunState run_state(const NativeStrategyHost& host) {
-    const NativeExecutionConsumer& consumer = NativeExecutionConsumer::bound(host);
-    if (consumer.running())
-        return {NativeLifecycleKind::Running, consumer.state_spec(), consumer.state_phase()};
-    const NativeStateView view = consumer.view();
-    return {view.kind, view.spec, view.phase};
+// The same consumer for a read that a quiet bar can't change. A calculation
+// that makes no others leaves the driver's stretch of quiet bars going.
+inline NativeExecutionConsumer::Unmoved quiet_reads(const NativeStrategyHost& host) {
+    return NativeExecutionConsumer::Unmoved(host);
 }
 
 // native_state().kind / .spec / .phase alone.
 inline NativeLifecycleKind run_kind(const NativeStrategyHost& host) {
-    return run_consumer(host).state_kind();
+    return quiet_reads(host).state_kind();
 }
 inline const NativeRunSpec* run_spec(const NativeStrategyHost& host) {
-    return run_consumer(host).state_spec();
+    return quiet_reads(host).state_spec();
 }
 inline NativeRunPhase run_phase(const NativeStrategyHost& host) {
-    return run_consumer(host).state_phase();
+    return quiet_reads(host).state_phase();
 }
 
 // physical_position().
@@ -85,12 +105,32 @@ inline NativePhysicalPosition run_position(const NativeStrategyHost& host) {
 // current_execution_point(), by reference: null where it answers nullopt.
 // Valid inside the callback that asked.
 inline const NativeCurrentPointView* live_callback_point(const NativeStrategyHost& host) {
-    return run_consumer(host).current_point();
+    return quiet_reads(host).current_point();
 }
 
 inline const NativeCurrentPointView* callback_point(const NativeStrategyHost& host) {
     return live_callback_point(host);
 }
+
+// The requests read rows that came in with their closes for stamps at the openings of these bars, and so they ask
+// about times. The script asks with the stamps, and so does a request of the chart's own length while its expression
+// runs. Round the clock an opening is also the stamp of the row before it, so only who asks tells which one it is.
+class RequestTimes {
+public:
+    RequestTimes(const NativeStrategyHost& host, bool openings) noexcept
+        : before_(std::exchange(asking(), openings ? &host : nullptr)) {}
+    ~RequestTimes() { asking() = before_; }
+    RequestTimes(const RequestTimes&) = delete;
+    RequestTimes& operator=(const RequestTimes&) = delete;
+    static bool are_openings(const NativeStrategyHost& host) noexcept { return asking() == &host; }
+
+private:
+    static const NativeStrategyHost*& asking() noexcept {
+        static thread_local const NativeStrategyHost* host = nullptr;
+        return host;
+    }
+    const NativeStrategyHost* const before_;
+};
 
 // The latest open that a chart bar of this run can have, from the symbol's
 // "series_end_ms". A live run and a run over a range have an end of their own.
@@ -123,6 +163,18 @@ inline std::string timeframe_of_rows(const Bar* bars, int n, const std::string& 
         if (distance <= longest) own += distance < shortest ? -1 : 1;
     }
     return own > 0 ? chart_tf : detect_timeframe(bars, n);
+}
+
+// The symbol with `dates` behind the hours of single dates that the run has listed. One without hours is a
+// day off (EarlyOpenings::bars_of). Null without any.
+inline std::shared_ptr<const SymInfo> with_dates(const SymInfo& symbol, const SessionCorrections& dates) {
+    if (dates.empty()) return nullptr;
+    auto dated = std::make_shared<SymInfo>(symbol);
+    for (const auto& date : dates) {
+        if (date.second.empty()) dated->session_holidays.push_back(date.first);
+        else dated->session_corrections.push_back(date);
+    }
+    return dated;
 }
 
 // A null source is also a cacheable answer.
@@ -168,12 +220,55 @@ struct TimeframeChangeState : NativeHostState {
         std::size_t series = 0;
         int days = 0;  // 0: not used yet
         std::int64_t steps = 0;
-        SessionPeriod asked{};
-        std::optional<SessionPeriod> reached;  // `steps` periods on from `asked`
+        SessionPeriod asked{};  // of the bars with this answer: a period, or one of its days (SteppedDays)
+        std::optional<SessionPeriod> reached;  // where the steps end
         std::optional<std::int64_t> last;
+        bool last_by_hours = false;  // whether the days on file have no bar of that date
+        SessionPeriod period{};              // the one of these bars
+        std::optional<SessionPeriod> along;  // `steps` periods on from it
+        int missing = 0;                     // the days that a year's end takes from the periods on that way
     };
     std::array<CountedAnswer, 8> answers;
     std::size_t next_answer = 0;
+    // The same for openings that the rows of the history move (PineStrategyHost::read_opening), and for those
+    // of the chart's bars (opening_behind_stamp).
+    enum class OpeningOf : std::uint8_t { period, chart_bar };
+    struct ReadOpening {
+        std::int64_t open = 0, shown = 0;  // by the hours, and by these rows
+        std::size_t rows = 0;
+        OpeningOf of = OpeningOf::period;
+        std::size_t series = 0;
+    };
+    std::array<ReadOpening, 32> read_openings;
+    std::size_t next_read_opening = 0;
+    // The outer bars whose end a request inside of them asked for last, each with the first row behind it
+    // (PineStrategyHost::row_behind_calling_bar).
+    struct OuterBar {
+        std::int64_t opened = 0;
+        std::uint64_t instance = 0;  // of a request that is made while the script runs, else 0
+        int sec_id = 0;
+        std::string rows;  // the timeframe of the rows, and these from the first one on
+        const Bar* first = nullptr;
+        std::size_t count = 0;
+        std::optional<std::int64_t> behind;
+    };
+    static constexpr std::size_t kOuterBars = 32;
+    std::vector<OuterBar> outer_bars;
+    std::size_t next_outer_bar = 0;  // the row to replace once all are in use
+    // The last steps of time() and time_close() over the periods of a timeframe, as timeframe_bars_back
+    // counts them. `open` and `end` are those of the period that they began from; a step back has no
+    // `end` of its own. `inside` is the chart bar that the last step found in the period it led to,
+    // `bar` the chart bar that asked last, and `close` what time_close() says, once it has asked.
+    struct SteppedPeriod {
+        std::string timeframe;
+        int steps = 0;
+        std::int64_t open = 0, end = 0, reached = 0, inside = 0, bar = 0;
+        std::optional<std::int64_t> close;
+        internal::CalendarMark mark;
+    };
+    static constexpr std::size_t kSteppedPeriods = 32;
+    std::vector<SteppedPeriod> stepped;
+    std::size_t next_stepped = 0;  // the row to replace once all are in use
     // The input shared by requests and time() beyond a stream's warmup.
     multi_day_detail::SessionReader live_reader;
     multi_day_detail::LiveDays live_days;
@@ -189,17 +284,60 @@ struct TimeframeChangeState : NativeHostState {
     static constexpr std::size_t kTextPeriods = 32;
     std::vector<TextPeriod> text_periods;
     std::size_t next_text_period = 0;  // the row to replace once all are in use
+    // What time() and time_close() of days, weeks and months have said over history. On a chart within the day
+    // the bars of one window of the hours lie in one trading day and share it. On a longer one the bars up to
+    // the last day of a week or a month, or of several, share theirs, and `bar` is the one that was asked for.
+    struct WindowTime {
+        std::string timeframe, chart;
+        bool closes = false;
+        std::int64_t from = 0, until = 0, time = 0;
+        std::int64_t bar = std::numeric_limits<std::int64_t>::min();
+    };
+    std::array<WindowTime, 16> window_times;
+    std::size_t next_window_time = 0;
+    bool in_window_time = false;  // while one of them is worked out
+    // The last bar of such a longer chart that asked: its stamp, an instant inside its session, and whether
+    // the list of all trading days has that one.
+    struct DatedBar {
+        std::int64_t stamp = std::numeric_limits<std::int64_t>::min(), inside = 0;
+        bool listed = false;
+    } dated_bar;
     // What the chart's bars tell about openings that the hours leave open.
     std::optional<internal::EarlyOpenings> openings;
-    std::optional<PineReplayRiskConfig> initial_limits;
+    // A live run doesn't keep its rows. For the print at the close of a day it notes the newest one,
+    // the end of its session day and of that day's hours, and the last row of the day before, all
+    // of them without early trading. Also whether the rows so far have shown trading outside the
+    // hours (TradingCalendarScope::first_outside), and each close whose row belongs to the day that
+    // ended there. And the first row of the newest day: behind the hours it says that this date trades in
+    // the evening alone. And whether the first night of a Monday lay on Friday's evening or on the one right
+    // in front of that Monday (PineStrategyHost::evening_on_file).
+    struct LiveCloses {
+        static constexpr auto none = std::numeric_limits<std::int64_t>::min();
+        std::int64_t newest = none, close = none, until = none, day_before = none, first = none;
+        bool outside = false;
+        std::vector<std::int64_t> prints;
+        std::optional<bool> mondays_on_friday;
+    } live_closes;
+    // The bars of a chart beside a finer input, once a request takes them or a second feed is cut by them
+    // (PineStrategyHost::chart_bar_rows). Empty if they are the ones that were handed in.
+    std::vector<Bar> chart_rows;
+    std::vector<Bar> chart_openings;  // these with other stamps (PineStrategyHost::chart_bar_openings), if they differ
+    bool knows_chart_rows = false;  // whether anybody has asked
+    // The rows of a second feed together with the chart bars for which it has none, once a request reads
+    // them ahead (PineStrategyHost::rows_ahead). It is empty where each chart bar has rows.
+    // It can be as long as that feed, so what finds no room under the run's limit lies in the work file.
+    std::optional<std::vector<Bar, ::pineforge::detail::Live<Bar>>> rows_ahead;
     // Reapplying a clamped order term on a declaration emits a warning.
     bool pending_clamp = false;
+    // What the script declares as calc_on_every_tick, once a calculation of a live run has asked.
+    std::optional<bool> every_tick;
     SettingEdits next;
 };
 
-// The outer exit still owns the slot after the running spec has gone.
+// The outer exit still owns the slot after the running spec has gone. No quiet bar
+// changes it.
 inline TimeframeChangeState* held_host_run(const NativeStrategyHost& host) noexcept {
-    auto* held = run_consumer(host).host_state();
+    auto* held = quiet_reads(host).host_state();
     if (held && held->kind() == &kPineIntentStateKind)
         held = static_cast<PineIntentState*>(held)->timeframe_change.get();
     if (!held || held->kind() != &kTimeframeChangeStateKind) return nullptr;
@@ -216,7 +354,7 @@ inline TimeframeChangeState* held_host_run(const NativeStrategyHost& host) noexc
 // allocated before it is parked (parking cannot fail), so an allocation
 // failure propagates to the caller and nothing is dropped silently.
 inline TimeframeChangeState* timeframe_change_state(const NativeStrategyHost& host) {
-    NativeExecutionConsumer& consumer = run_consumer(host);
+    const auto consumer = quiet_reads(host);
     const NativeRunSpec* const spec = consumer.running() ? consumer.state_spec() : nullptr;
     if (spec == nullptr) return nullptr;
     const std::uint64_t run = spec->identity.run_number;
@@ -295,9 +433,8 @@ std::shared_ptr<TimeframeAggregator::PeriodSource> timeframe_change_periods(
     return periods;
 }
 
-// The source layer's state parked with the consumer for one run (the
-// host bookkeeping index cache's NativeHostCache: the adapter's lookup index derives from this,
-// pine_adapter.cpp). The consumer drops it at every run begin and never reads
+// The source layer's state parked with the consumer for one run. The consumer
+// drops it at every run begin and never reads
 // it. `owner` and `run` are the adapter and run counter it was adopted for;
 // the facts below are the running spec's, taken once at the run's begin
 // (take_run_facts) and fixed with the spec for the run.
@@ -307,8 +444,7 @@ struct PineRunCache : NativeHostCache {
     const void* owner = nullptr;
     std::uint64_t run = 0;
     std::optional<bool> aggregates_input_bars;
-    // Reads the facts answered (the witness's probe), apart from the
-    // lookups the index answers.
+    // How many reads the facts have answered. Only a test asks.
     std::uint64_t fact_answers = 0;
 };
 
@@ -349,9 +485,8 @@ void take_run_facts(NativeExecutionConsumer& consumer, const PineExecutionAdapte
 // and read by tests/test_lower_tf_caller_work.cpp. Nothing else reads them.
 extern thread_local std::uint64_t request_caller_lookups_for_test;
 extern thread_local std::uint64_t request_caller_insertions_for_test;
-// Function entries (including unsuccessful appends), not map searches.
+// Calls of set_static_request_delivery.
 extern thread_local std::uint64_t static_delivery_sets_for_test;
-extern thread_local std::uint64_t static_caller_appends_for_test;
 extern thread_local bool force_static_delivery_setter_for_test;
 // Ordered site lookups made by security_lower_tf_sub_bar_index.
 extern thread_local std::uint64_t lower_tf_index_lookups_for_test;
@@ -402,100 +537,52 @@ private:
     const NativeDayPartition* prior_;
 };
 
-// The last slot of each request site among the caller rows on disk. A site
-// counts its slots upward, so its next slot is in none of those rows and
-// needs no search, which would read them from disk. The first site to take a
-// place keeps it. A site without a place is searched.
-class LastSlots {
-    struct Place {
-        std::int64_t site_id, last_slot;
-        bool known;
-    } places_[256]{};
-
-    template<class Key>
-    static std::size_t index(const Key& key) noexcept {
-        return static_cast<std::size_t>(key.kind - 3) * 64 + (static_cast<std::uint64_t>(key.first) & 63);
-    }
-
-public:
-    // Feed bars (3), runtime instances (4), static bodies (5), runtime bodies (6).
-    template<class Key>
-    static bool counted(const Key& key) noexcept { return key.kind >= 3 && key.kind <= 6; }
-
-    template<class Key>
-    void note(const Key& key) noexcept {
-        if (!counted(key)) return;
-        auto& place = places_[index(key)];
-        if (!place.known) {
-            place.site_id = key.first;
-            place.last_slot = key.second;
-            place.known = true;
-        } else if (place.site_id == key.first) {
-            place.last_slot = std::max(place.last_slot, key.second);
-        }
-    }
-
-    // No noted row holds this slot of the site or a later one.
-    template<class Key>
-    bool before(const Key& key) const noexcept {
-        if (!counted(key)) return false;
-        const auto& place = places_[index(key)];
-        return !place.known || (place.site_id == key.first && place.last_slot < key.second);
-    }
-};
-
-// Rows of a table on disk, all read through this one buffer of 64 KiB. A
-// mapped file would keep the pages around every address that a reader touches.
-template<class Row>
-class RowBuffer {
-    static constexpr std::size_t kRows = 64, kBlocks = 64 * 1024 / (kRows * sizeof(Row));
-    std::array<Row, kRows * kBlocks> rows_;
-    std::array<std::size_t, kBlocks> held_{}; // the block in each place, counted from 1
-    std::array<std::uint64_t, kBlocks> used_{};
-    std::uint64_t clock_ = 0;
-    std::size_t place_ = 0;
-
-public:
-    // `read` brings a block of rows from the file: read(first row, rows, out).
-    template<class Read>
-    const Row& at(std::size_t index, const Read& read) {
-        const auto block = index / kRows + 1;
-        if (held_[place_] != block) {
-            place_ = std::find(held_.begin(), held_.end(), block) - held_.begin();
-            if (place_ == kBlocks) {
-                place_ = std::min_element(used_.begin(), used_.end()) - used_.begin();
-                held_[place_] = 0; // also when the read fails
-                read((block - 1) * kRows, kRows, rows_.data() + place_ * kRows);
-                held_[place_] = block;
-            }
-            used_[place_] = ++clock_;
-        }
-        return rows_[place_ * kRows + index % kRows];
-    }
-    void clear() noexcept { held_ = {}; }
-};
-
-// The last row of each request site can still grow. Up to `most` of these rows
-// step aside while the others are written out, and come back even if that fails.
-template<class Rows>
-class GrowingRows {
-    Rows& live_;
-    Rows aside_;
-
-public:
-    GrowingRows(Rows& live, std::size_t most) : live_(live) {
-        for (auto next = live.begin(); most && next != live.end();) {
-            const auto row = next++;
-            if (next == live.end() || next->first.kind != row->first.kind
-                || next->first.first != row->first.first)
-                aside_.insert(aside_.end(), live.extract(row));
-        }
-        if (aside_.size() > most) live.merge(aside_);
-    }
-    ~GrowingRows() { live_.merge(aside_); }
-    GrowingRows(const GrowingRows&) = delete;
-    GrowingRows& operator=(const GrowingRows&) = delete;
-};
-
 }  // namespace detail
+
+// A request of the chart's own bars inside one of another symbol. It has the chart's symbol, hours
+// and days, as around the script's own calculation (PineScheduler::publish_calculation). The bar of
+// the other symbol still asks, and brings its own end.
+struct PineStrategyHost::ChartContext {
+    explicit ChartContext(PineStrategyHost& host)
+        : facts_(host),
+          days_(detail::quiet_reads(host).pump_ambient(),
+                host.chart_day_partition_.empty() ? nullptr : &host.chart_day_partition_),
+          trading_days_(host.scoped_trading_days()), asks_(facts_.bar_that_asks()) {}
+    ChartContext(const ChartContext&) = delete;
+    ChartContext& operator=(const ChartContext&) = delete;
+
+private:
+    // Requests of other symbols can lie one inside the other. The facts go back from the innermost
+    // one on, and return in the opposite order.
+    struct Facts {
+        PineStrategyHost& host;
+        ForeignSecuritySite& site;
+
+        explicit Facts(PineStrategyHost& of) noexcept : host(of), site(*of.foreign_context_) {
+            for (auto* from = &site; from; from = from->around) host.exchange_facts(*from);
+            host.foreign_context_ = nullptr;
+        }
+        ~Facts() {
+            take_again(&site);
+            host.foreign_context_ = &site;
+        }
+        Facts(const Facts&) = delete;
+        Facts& operator=(const Facts&) = delete;
+
+        void take_again(ForeignSecuritySite* from) noexcept {
+            if (!from) return;
+            take_again(from->around);
+            host.exchange_facts(*from);
+        }
+        internal::RequestedBar bar_that_asks() const {
+            auto bar = *host.running_request();
+            bar.end_ms = site.close_ms;
+            return bar;
+        }
+    } facts_;
+    const internal::AmbientDayPartitionScope days_;
+    const internal::TradingCalendarScope trading_days_;
+    const internal::RequestedBarScope asks_;
+};
+
 }  // namespace pineforge::source

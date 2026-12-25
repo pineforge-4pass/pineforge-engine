@@ -10,8 +10,9 @@ using namespace pineforge;
 
 struct LongHost final : source::PineStrategyHost {
     Bar first_read{};
-    double position_at_read = 0;
+    double position_at_read = 0; // the last calculation's
     int reads = 0;
+    std::uint64_t sequence = 0;
 
     LongHost() {
         source::PineStrategyConfig config;
@@ -24,15 +25,14 @@ struct LongHost final : source::PineStrategyHost {
     }
 
     double position() const { return physical_position().signed_units; }
+    int queued() const { return link_.pending_orders({}); }
 
     void on_source_bar(const Bar& bar) override {
         constexpr double none = std::numeric_limits<double>::quiet_NaN();
         if (pine_bar_index() == 0) strategy_entry("held", true, none, none, 20);
         if (!stream_is_realtime()) return;
-        if (++reads == 1) {
-            first_read = bar;
-            position_at_read = position();
-        }
+        if (++reads == 1) first_read = bar;
+        position_at_read = position();
     }
 
     bool stream_ok(bool ok, const char* operation) const {
@@ -42,10 +42,25 @@ struct LongHost final : source::PineStrategyHost {
         return ok;
     }
 
-    bool waiting_at_90() {
+    bool begin() {
         const Bar warmup[] = {{100, 100, 100, 100, 1, 0}, {100, 100, 100, 100, 1, 60000}};
-        if (!stream_ok(stream_begin(warmup, 2, "1", "1"), "stream_begin")
-            || !stream_ok(stream_push_tick({120000, 1, 90, 1}), "print at 90")) return false;
+        return stream_ok(stream_begin(warmup, 2, "1", "1"), "stream_begin");
+    }
+
+    std::int64_t stamp() const { return 120000 + static_cast<std::int64_t>(sequence); }
+
+    bool print(double price) {
+        ++sequence;
+        return stream_ok(stream_push_tick({stamp(), sequence, price, 1}), "print");
+    }
+
+    // A trade at which the chart has a state, so the script calculates there.
+    bool state(double price) {
+        return print(price) && stream_ok(stream_push_calculation(price, stamp()), "read");
+    }
+
+    bool waiting_at_90() {
+        if (!begin() || !stream_ok(stream_push_tick({120000, 1, 90, 1}), "print at 90")) return false;
 
         // Rule 21: 20 at 100 need 900 at 90 against 1025 - 200 = 825.
         // The waiting sale is 4 * floor((900 - 825) / (90 * 0.5) / 1) = 4 units.
@@ -78,31 +93,45 @@ struct LongHost final : source::PineStrategyHost {
     }
 };
 
-// Derived from rule 21 d (a calculation at the print gives it a second round)
-bool calculation_after_forced_fill() {
+// Recorded on TradingView: each of the 57 forced sales of two scripts that calculate at every tick
+// stands at a state of the chart that a calculation saw, with the units counted there. In one of
+// these bars the money was short at the two trades before that state, and neither sold anything.
+// expectation corrected: 4 units at the trade between two states -> none there, because the
+// account looks only where the orders are matched.
+bool one_sale_at_the_state() {
     LongHost host;
-    const TradeTick print{120001, 2, 74, 1};
-    if (!host.waiting_at_90()
-        || !host.stream_ok(host.stream_push_tick(print), "print at 74")) return false;
-    if (!host.trades(1) || !host.forced(0, 4, 74)) return false;
-    if (host.reads != 0 || host.position() != 16) {
-        std::fprintf(stderr, "NOT COMPARED before read at 74: reads %d/0 position %g/16\n",
-                     host.reads, host.position());
+    if (!host.begin() || !host.state(100) || !host.print(97) || !host.print(95)) return false;
+    // The 20 from 100 need 970 at 97 against 1025 - 60 = 965, and 950 at 95 against 925.
+    if (host.trade_count() != 0 || host.queued() != 0) {
+        std::fprintf(stderr, "between two states: %d trades and %d waiting orders, expected none\n",
+                     host.trade_count(), host.queued());
         return false;
     }
+    // At 90 they need 900 against 825: 4 * floor(75 / 45) = 4 units, behind the calculation there.
+    if (!host.state(90) || !host.trades(1) || !host.forced(0, 4, 90)) return false;
+    const double seen = host.position_at_read;
+    // The next one sees the 16 that are left. At 91 they need 728 against 1025 - 40 - 144 = 841.
+    if (!host.state(91) || !host.trades(1)) return false;
+    if (host.reads != 3 || seen != 20 || host.position_at_read != 16) {
+        std::fprintf(stderr, "reads %d/3, position at 90 %g/20 and at 91 %g/16\n",
+                     host.reads, seen, host.position_at_read);
+        return false;
+    }
+    return host.stream_ok(host.stream_end(false), "stream_end");
+}
 
-    // Selling 4 at 74 leaves 16 needing 592 against 1025 - 20 * 26 = 505.
-    // Rule 21: 4 * floor((592 - 505) / (74 * 0.5) / 1) = 8 more units.
-    if (!host.stream_ok(host.stream_push_calculation(print.price, print.timestamp),
-                        "read after fill at 74")) return false;
-    if (!host.trades(2) || !host.forced(1, 8, 74)) return false;
-    if (host.reads != 1) {
-        std::fprintf(stderr, "NOT COMPARED after fill at 74: reads %d/1\n", host.reads);
+// Recorded on TradingView: what the account has counted at a new extreme on the way to a state is
+// sold at the next point of that way.
+bool counted_at_new_low() {
+    LongHost host;
+    if (!host.begin() || !host.state(100) || !host.print(88) || !host.print(91) || !host.state(95))
         return false;
-    }
-    if (host.first_read.close != 74 || host.position_at_read != 16 || host.position() != 8) {
-        std::fprintf(stderr, "first fill calculation: price %g/74 position %g/16; final %g/8\n",
-                     host.first_read.close, host.position_at_read, host.position());
+    // The way is 88, 95. At 88 the 20 need 880 against 1025 - 240 = 785: 4 * floor(95 / 44) = 8
+    // units. At 95 they would need 950 against 925, and one unit would do.
+    if (!host.trades(1) || !host.forced(0, 8, 95)) return false;
+    if (host.reads != 2 || host.position_at_read != 12 || host.position() != 12) {
+        std::fprintf(stderr, "reads %d/2, position at 95 %g/12, final %g/12\n",
+                     host.reads, host.position_at_read, host.position());
         return false;
     }
     return host.stream_ok(host.stream_end(false), "stream_end");
@@ -147,9 +176,11 @@ extern "C" int strategy_capabilities_receipt(pf_strategy_t, char* json, size_t c
 }
 
 int main() {
-    const bool after_fill = calculation_after_forced_fill();
-    if (!after_fill) std::fprintf(stderr, "FAIL calculation after forced fill\n");
+    const bool at_state = one_sale_at_the_state();
+    if (!at_state) std::fprintf(stderr, "FAIL one sale at the state\n");
+    const bool at_low = counted_at_new_low();
+    if (!at_low) std::fprintf(stderr, "FAIL counted at the new low\n");
     const bool two_prices = waiting_call_at_new_low();
     if (!two_prices) std::fprintf(stderr, "FAIL waiting call at new low\n");
-    return after_fill && two_prices ? 0 : 1;
+    return at_state && at_low && two_prices ? 0 : 1;
 }

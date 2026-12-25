@@ -279,15 +279,23 @@ void factory_validation() {
         for (const std::string selected : {"", "3"})
             pristine(same.make_runtime_security_cursor(selected, false, false, true),
                      "3", "3", false, false, true, false);
-        factory_error([&] { same.make_runtime_security_cursor("6", false, false, true); },
-            RunFailureCode::request_timeframe_unsupported,
-            "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"3\"}",
-            "request.security_lower_tf: requested timeframe must be finer than the chart timeframe");
     }
 
     auto valid = host.make_runtime_security_cursor("3", true, true, false, true);
     pristine(valid, "3", "6", true, true, false, true);
     require(!valid.no_loaded_bars, "valid aggregate route");
+    // expectation corrected: "requested timeframe must be finer than the chart timeframe" -> the
+    // sentence below, because the request around the array is the bound, not the chart
+    // (docs/pages/mtf.md, "Validation rules"). The arguments keep the chart's timeframe: they never
+    // carry one that a script can compute (docs/pages/run-failure-codes.md).
+    {
+        const PineRuntimeSecurityScope scope(host, valid);
+        factory_error([&] { host.make_runtime_security_cursor("6", false, false, true); },
+            RunFailureCode::request_timeframe_unsupported,
+            "{\"reason\":\"lower_tf_not_finer_than_script\",\"script_tf\":\"6\"}",
+            "request.security_lower_tf: requested timeframe '6' must not be larger than '3', "
+            "the timeframe of the request around it. The unit decides before the number.");
+    }
     for (const bool lower : {false, true}) {
         auto absent_calendar = calendar.make_runtime_security_cursor("30S", false, false, lower);
         pristine(absent_calendar, "30S", "M", false, false, lower, false);

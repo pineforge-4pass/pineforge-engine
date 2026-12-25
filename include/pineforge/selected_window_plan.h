@@ -18,7 +18,7 @@
  *
  * Rows: a read-only array of pf_bar_t (pineforge.h: five doubles, then the int64
  * Unix-millisecond timestamp), which the bridge reads in place as the identical
- * pineforge::Bar. Only the timestamps are read; no row is copied. The array and
+ * pineforge::Bar. Only the timestamps are read; the array is never changed. It and
  * all five strings need only stay valid for the duration of the call; the bridge
  * keeps nothing, owns nothing it hands back, and has no free function.
  */
@@ -45,7 +45,10 @@ extern "C" {
  *  the C++ default meaning; an empty timeframe is a planner refusal, not a
  *  bridge failure. feed_tolerant is exactly 0 or 1. Bars of several weeks or
  *  months are counted in each year, as the run of a compiled strategy has them
- *  (restart_periods_each_year in the C++ request). */
+ *  (restart_periods_each_year in the C++ request). As in that run, a chart of
+ *  days, weeks or months that is made from shorter bars holds those inside the
+ *  hours alone (hours_alone there). A chart bar that would have no other is none.
+ *  The numbers of input rows still count every row at hand, each by its time. */
 typedef struct pf_selected_plan_request_v1 {
     uint32_t struct_size;
     uint32_t version;
@@ -155,9 +158,11 @@ PF_API int pf_plan_selected_primary_v1(const pf_selected_plan_request_v1 *,
  *  struct_size and version as in the other descriptors (LP64: 80 bytes, 1). An
  *  array may be NULL only with count 0, and all of them stay the caller's.
  *  symbol_type is the text a run gets as its symbol's type; "" is the type of a
- *  run without one. holidays are dates off as yyyymmdd, corrections the hours of
- *  single dates. trading_days lists every trading day, in order, as its opening
- *  and its exclusive close in Unix milliseconds, two values a day.
+ *  run without one. Behind a semicolon it can name the session_kind of the run:
+ *  with "stock;extended" every bar counts, also outside the hours. holidays are
+ *  dates off as yyyymmdd, corrections the hours of single dates. trading_days
+ *  lists every trading day, in order, as its opening and its exclusive close in
+ *  Unix milliseconds, two values a day.
  *  security_rows is the feed that the run gets for its requests beside the
  *  chart's (strategy_set_aux_security_feed): its dates are trading dates too. */
 typedef struct pf_selected_plan_days_v1 {

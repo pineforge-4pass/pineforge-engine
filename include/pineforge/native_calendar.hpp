@@ -134,10 +134,15 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 // Currently valid session syntax, parsed once into an immutable value:
 //   empty or "24x7"                         all-day every day, origin 00:00
 //   HHMM-HHMM                               one window; 2400 is a legal end
-//   U joins windows on a grid; S and comma start a new grid.
-//   A gives a grid anchor, E an extended range. F counts days back from
-//   the trading date. A vertical bar separates alternative weekday masks.
-//   Dated parts start at the named date.
+//   A comma and U join a window to the grid before it. S stops the count: a bar
+//   that the break cuts goes on behind it. A comma between a night and a day part
+//   starts a new grid where more of the night lies before midnight than behind it
+//   and the break after it is no longer than the day part (1500-0500,0845-1345).
+//   The calendar's own text shows a comma that joins as U, or as ",U" where its
+//   days stay (below). Read as written (as_written), every comma starts a new grid.
+//   A gives a grid anchor, E an extended range. F counts days back from the
+//   trading date. A vertical bar separates alternative weekday masks. Dated
+//   parts start at the named date.
 //   start == end                            24h wrap from that clock (1700-1700)
 //   end < start                             overnight wrap (1800-1700, 2200-0200)
 //   :1234567                                day mask, 1=Sun .. 7=Sat, after the windows
@@ -195,6 +200,12 @@ TimeframeCompatibility stream_compatibility(const Timeframe& input, const Timefr
 class SessionCalendar;
 std::optional<SessionCalendar> parse_session(std::string_view session,
                                              std::string_view timezone);
+
+// For hours whose writer means a new grid by every comma.
+struct AsWritten {};
+inline constexpr AsWritten as_written{};
+std::optional<SessionCalendar> parse_session(std::string_view session,
+                                             std::string_view timezone, AsWritten);
 
 // Single calendar-owned timezone acceptance boundary. Empty is accepted and
 // means UTC for this component (native full-spec nonempty scheduling TZ is
@@ -261,9 +272,6 @@ std::optional<TimezoneIdentityDescriptor>
 timezone_identity_descriptor(std::string_view timezone);
 
 inline constexpr std::string_view window_separators = ",US";
-inline constexpr bool is_window_separator(char c) noexcept {
-    return window_separators.find(c) != std::string_view::npos;
-}
 
 class alignas(int) SessionWindow {
 public:
@@ -284,11 +292,10 @@ public:
     char separator_before() const noexcept { return separator_before_; }
     bool joins_previous() const noexcept { return separator_before_ == 'U'; }
     int anchor_minutes() const noexcept { return anchor_minutes_; }
-    int extended_start_minutes() const noexcept { return extended_start_; }
     int extended_end_minutes() const noexcept { return extended_end_; }
 
 private:
-    friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view);
+    friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view, AsWritten);
     SessionWindow(int start, int end, int anchor, int extended_start, int extended_end,
                   char separator, int start_day_offset, int end_day_offset)
         : start_minutes_(start), end_minutes_(end), anchor_minutes_(anchor),
@@ -414,7 +421,7 @@ public:
     bool all_day() const noexcept { return all_day_; }
 
 private:
-    friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view);
+    friend std::optional<SessionCalendar> parse_session(std::string_view, std::string_view, AsWritten);
     friend struct ListedDates;  // finds the trading dates the entries list
     SessionCalendar(std::string timezone,
                     std::string literal,
@@ -579,15 +586,15 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
 // Interval
 // ---------------------------------------------------------------------------
 //
-// open_ms                  nominal origin of this interval (session origin or fixed-grid anchor
+// open_ms                  where this interval begins by the hours (session origin or fixed-grid anchor
 //                          from the declared first-window origin, with the exceptions below).
 //                          A split-session reopen can fall after this
 //                          anchor (hourly grid 12:30 vs 13:00 lunch reopen).
 // eligible_open_ms         first in-session instant of this interval; equal to
-//                          open_ms when the nominal anchor is itself eligible.
+//                          open_ms when trading begins with the interval.
 // last_traded_close_ms     exclusive end of trading in this interval
-// next_period_open_ms      nominal open of the next interval of this (unit,
-//                          count), including a closed grid slot
+// next_period_open_ms      where the next interval of this (unit, count)
+//                          begins, also one on a closed grid slot
 // next_input_open_ms       next actual eligible input opening at or after
 //                          last_traded_close_ms; skips declared closed time
 //                          (13:00, not a closed 12:30). Not a resolution-
@@ -599,13 +606,13 @@ std::optional<NativeSessionDay> session_day_at(const SessionCalendar& calendar, 
 // fields. Fixed buckets add elapsed UTC seconds/minutes from the session-day
 // origin and clip to the union of windows. Calendar periods use civil
 // session-day / week / month boundaries and every session window.
-// The A mark leads that origin.
-// On "0930-1200A0900U1300-1600" the grid starts at 09:00, but the first bucket is
-// clipped to the 09:30 stamp. A comma starts a new grid at its window's open.
-// On "1700-1700" the grid and stamp both start at 17:00, also where nothing trades
-// before 18:00. On "1800-1700" both start at 18:00.
-// The grid starts again with every session day, so fixed buckets end no later
-// than the next one's origin, and with a lead no later than its stamp.
+// The A mark leads that origin. On "0930-1200A0900U1300-1600" the grid starts at
+// 09:00, but the first bucket is clipped to the 09:30 stamp. A new grid starts at
+// its window's open. On "1800-1700" the day and its grid start at 18:00,
+// and the closed hour before belongs to the day behind; "1800-1700A1700" counts
+// from 17:00. On "1700-1700" both start at 17:00, also where nothing trades before
+// 18:00. The grid starts again with every session day, so fixed buckets end
+// no later than the next one's origin, and with a lead no later than its stamp.
 //
 // A timestamp in a declared closed gap still belongs to the period whose
 // [open, next period open) covers it; last_traded_close may then precede it.

@@ -2,12 +2,12 @@
 
 `pineforge-live run --max-ledger-bytes N` budgets the SQLite database, WAL and
 SHM files together. The default is 0 (unlimited) for both ordinary and service
-runs in this release. `--status-file` enables service mode without requiring
-a budget. Requiring a positive service budget remains a pending policy
-decision, controlled by `service_requires_ledger_budget` in `runner/store.hpp`.
-The `--ledger-unbounded` opt-out is implemented for that policy. A positive
-budget applies even with the opt-out. The policy's refusal, when enabled, is
-`run_request_invalid` with `{"option":"arguments"}` and exit 1.
+runs in this release. `--status-file` enables service mode, which doesn't
+require a budget either. A build of the runner can require one: with
+`service_requires_ledger_budget` in `runner/store.hpp` set to true, a service
+run without a budget is refused as `run_request_invalid` with
+`{"option":"arguments"}` and exit 1, unless it is given `--ledger-unbounded`.
+A positive budget applies even with that option.
 
 Offline `redeliver --max-ledger-bytes N` applies the same budget to attempts
 and results. Its default also remains unlimited. A live control submission
@@ -48,7 +48,8 @@ refusal. At `used+R` it is admitted, and database/WAL/SHM growth is bounded by
 A required-write refusal cancels delivery and stops the advanced strategy
 instance. It is latched under the mutex so another writer cannot add rows
 during shutdown.
-Restart replays the committed prefix. Finite budgets disable the implicit
+Restart loads the [saved state](../runner/README.md#the-saved-state) and replays
+the committed inputs after it. Finite budgets disable the implicit
 checkpoint on close, retaining the durable WAL for recovery. SQLite WAL
 checkpoint copies during admitted commits are included in admission.
 Initialization can fail before status publication starts. A running service's
@@ -117,7 +118,7 @@ transaction's report state before its admission. The input is refused before
 growth if its cached pages plus that margin do not fit. A refused boundary
 input leaves database, WAL and SHM byte-identical, including repeated refusals.
 Charging the cumulative payload to the boundary input is intended
-(`Ledger::commit_input`, `runner/store.cpp:1370`). A boundary input can therefore
+(`Ledger::commit_input` in `runner/store.cpp`). A boundary input can therefore
 hit a storage stop when the input alone would fit, up to the cumulative
 payload's reservation earlier than strictly necessary. This cost buys the
 guarantee that no input commits with a checkpoint admitted without room in its
@@ -143,8 +144,8 @@ Checkpoint verification failures have null `reason` and zero reason counts.
 Startup and recovery checkpoints also admit their actual cached pages before
 COMMIT, using the configured budget without an input reservation. They are
 optional on refusal and publish the same diagnostic. This is intended for both
-startup and post-replay checkpoints (`Ledger::checkpoint_recovered_report`,
-`runner/store.cpp:1517`; the post-replay call is `checkpoint_recovered_report`,
+startup and post-replay checkpoints (`Ledger::checkpoint_recovered_report` in
+`runner/store.cpp`, called again after the replay in
 `runner/main.cpp`): with a large budget, either can spend most of the
 remaining headroom on an O(report) payload before the first live input. The run
 can stop sooner, never over budget. Opening files already

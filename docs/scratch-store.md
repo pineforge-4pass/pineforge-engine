@@ -17,7 +17,7 @@ hold the contract are `tests/test_scratch_backing.cpp`,
 
 The contract changes no engine behaviour, no source policy, no field of the
 D3.7 sink and no report schema. A change to the three headers after the first
-publication is additive, or it is announced to every consumer lane before it
+publication is additive, or it is announced to every consumer before it
 lands.
 
 ## Ownership
@@ -57,18 +57,13 @@ the store, retain its sources, depend on addresses or consult mutable external
 state. The order id in `ScratchKeyOrder` is a nonzero schema version: reopening
 under another id is refused.
 
-The native order and market admission journals reject an imported record with
-an undeclared enum value, even when the number fits its field. Both
-`append_journal_record` (`src/native_order.cpp`, `src/source/market_admission.cpp`)
-and `decode_journal_record` (`src/native_journal_codec.cpp`,
-`src/source/admission_journal_codec.cpp`) return `ScratchStatus::corrupt`. The native ordinal or
-the outstanding admission sequence remains available for a valid retry.
+The native order journal rejects an imported record with an undeclared enum
+value, even when the number fits its field. Both `append_journal_record`
+(`src/native_order.cpp`) and `decode_journal_record`
+(`src/native_journal_codec.cpp`) return `ScratchStatus::corrupt`. The ordinal
+remains available for a valid retry.
 
-`fold_journal_record` (`src/source/admission_journal_codec.cpp`) checks the
-admission fields before updating the digest. `fold_validated_journal_record`
-(`src/source/admission_journal_codec.cpp`) also checks enum values in records
-at or below the window frontier. A failed fold publishes neither a digest nor
-a summary. When `submit` rejects a native request, the core's own history keeps
+When `submit` rejects a native request, the core's own history keeps
 the attempted input even after cache eviction. Importing that rejection as a
 record checks the attempted input just like any other import.
 
@@ -112,7 +107,7 @@ The failure carrier remains available even though the workspace does not exist.
 Consumers rethrow that cause before interpreting the status. Invalid geometry
 continues to report `programming_error`.
 
-### Resident bound of the parent-terminal drain (native order)
+### Resident journal of the native order core
 
 The native request core's `JournalStore` has a resident cap of 2,048
 committed events in 32-event chunks. It spills while an append would exceed
@@ -126,34 +121,9 @@ decoded cache has four slots.
 The separately bound `CommandScratchStore` codec uses its own fixed
 workspace instead of this resident tail.
 
-This is a bound of the native request core, not of `CommandScratchStore`: the
-parent-terminal drain holds at most about 1.9 MB of resident definitions at the
-caps (book 4,096 + journal 2,048 events) for the short-id fixture; it moves with definition
-size and is not a bound on total engine memory. The test pins it as `kDrainPlateauBytes` (1,890,980 B on the
-GNU 13.4 x86-64 sizes, a per-engine figure derived from the caps and the
-allocation sizes in `tests/test_parent_terminal_scratch.cpp`). Below it the drain
-is held to 4,096 B for every population up to 2,030
-(`2048-32/2-2`), where both the book and the causes stay resident.
-At 2,031 children the late cause is at position 2,035 in chunk `[2016,2048)`.
-The append ending at 4,065 spills that chunk before the final two cause
-lookups, which decode 33 definitions. The plateau therefore applies from
-this first cold-cause population, even though the book still fits.
-Both roots coexist with the children during setup, so book spill starts
-later, at 4,095 (`4096-2+1`) children. `BookSpill::read` still reuses a
-resident event's definition after a complete value match; otherwise the
-decoded owner remains. The plateau applies until the non-owning terminal
-path (the command-scratch change) lands.
-
-The plateau derivation is
-`456*(2048 + (4096/2+2) + (32+1)) + 6720 + 524 = 1890980` bytes.
-The terms are the journal definitions, promoted half-book plus two roots,
-one decoded cause chunk with a two-definition replacement, eight side owners,
-and overlapping book-writer buffers. During growth, the side owners and a
-216-byte book read instead contribute the fixed `6720+216=6936` bytes;
-that read buffer is not the plateau's 524-byte writer overlap.
-This definition budget excludes the journal event slots and spill buffers
-reserved before the drain, and does not bound arbitrary request strings or
-nested payloads.
+A book row read back from its file (`BookSpill::read`) reuses the definition
+of a resident event after a complete value match; otherwise the row keeps its
+own decoded copy.
 
 `test_journal_resident_cap` samples residency after every command in a single
 unretired 18,000-event window, requires a peak no greater than `2048+32`,
@@ -249,7 +219,7 @@ owner to rethrow. `programming_error` is reserved for caller contract violations
 The production command backing uses an explicitly attached `ScratchArena`
 when present and otherwise retains its unlinked disk-file implementation.
 Command-store bytes scale with the strategy's LIVE commands/exits/lots:
-pending orders, open lots and dependency fan-out, not window length or trade
+pending orders and open lots, not window length or trade
 count. Each store's capacity uses the exact ratio `kCommandScratchArenaShare`
 (f, provisionally 1/16 from M1) of the attached arena, with a one-chunk floor.
 At open, K = max(chunk, floor_to_chunk(f × `ScratchArena::stats().bytes_supplied`)),
@@ -273,8 +243,7 @@ particular, arena exhaustion remains `report_sink_failed` with reason
 ceil(chunkCeil(required store extent after the refused write) / f), using exact
 integer arithmetic and saturating at INT64_MAX, the failure-argument transport
 maximum. It is not the store's own shortfall. A hosting layer MAY re-place a run
-on this typed failure (the current development service does not: it makes one
-attempt on a fixed template arena); a need beyond a host's largest arena
+on this typed failure; a need beyond a host's largest arena
 continues to raise the same failure until the host stops re-placement. A separate command byte-budget
 refusal retains its existing status-only `io_error`.
 
@@ -334,13 +303,6 @@ refusals change nothing, and the transaction stays usable. `commit` reports the
 failing backing call's own status. Reads preserve backing `io_error`/`corrupt`
 and comparator failures.
 
-When a saved exit placement or pending order contains an invalid birth cursor
-or fill evaluation, the C++ scratch reader throws `ExitScratchError` with
-`status() == ScratchStatus::corrupt`. If the birth factory rejects a field,
-its message is retained; the run-failure code is `engine_invariant`.
-An unknown birth tag or fill details on a non-fill birth are rejected before
-the reader calls a factory.
-
 The status is a transport, not the run-failure classification. Command and
 script backings retain a prebuilt typed `out_of_memory` exception when an
 allocation fails, including an allocation while formatting an I/O or arena
@@ -350,27 +312,18 @@ A real syscall error, including kernel `ENOMEM`, keeps its I/O classification;
 no consumer infers allocation failure from errno.
 
 Freezing external openings raises a captured allocation failure before mapping
-the read/create/write status. Owning native and admission journal decoders are
-throwing diagnostic surfaces: they raise typed `out_of_memory` before their
-callers can interpret invalid-storage status. Their nonowning validation scans
-remain nonallocating and `noexcept`.
+the read/create/write status. The owning native journal decoder is a throwing
+diagnostic surface: it raises typed `out_of_memory` before its callers can
+interpret invalid-storage status. Its nonowning validation scan remains
+nonallocating and `noexcept`.
 
 When a C++ caller appends a raw record to a bound journal, the journal checks
 the pending value before committing it (`put_checked` at
-`include/pineforge/detail/journal_codec.hpp`). A native record's ordinal
-must be greater than the last committed ordinal. An admission record's sequence
-must match the key chosen for the append. The journal uses the stored outcome
-and sequence to decide whether to update the last rejected command bar.
+`include/pineforge/detail/journal_codec.hpp`). The record's ordinal must be
+greater than the last committed ordinal.
 Callers must still supply immutable byte sources.
 
-If an I/O error prevents reading a field's type tag in an otherwise valid
-admission journal record, `append_journal_record` and `decode_journal_record`
-return `io_error`. On a journal bound to a store, `Journal::events()` and
-`Journal::folded_window()` surface that read failure as an I/O error. The codec
-still reports `corrupt` for a wrong field key or a successfully read tag with
-the wrong value.
-
-## What a consumer lane must do
+## What a consumer must do
 
 1. Read through `ScratchReadback` or the store's point, seek and walk calls. Do
    not collect a stream into a vector, a map or a string on a per-run path.

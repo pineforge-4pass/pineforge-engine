@@ -112,7 +112,7 @@ const Value& Value::get(const std::string& key) const {
     return it == keys.end() ? none : items[it - keys.begin()];
 }
 const Value& Value::at(const std::string& key) const {
-    check(has(key), "missing " + key);
+    if (!has(key)) throw std::runtime_error("missing " + key);
     return get(key);
 }
 int64_t Value::integer() const {

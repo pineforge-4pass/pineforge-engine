@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -182,7 +183,7 @@ void three_way_metrics(const std::vector<pf_equity_point_t>& points,
     check_stats(from_spill, reference, "spill/reference", n, zone);
     check_stats(from_spill, from_array, "spill/array", n, zone);
 
-    // Reuse the same source after all five walks ended in its last window.
+    // Reuse the same source after both walks ended in its last window.
     // Only exposure changes for the selected-window observation denominator.
     for (const std::int64_t observations : {n, n > 0 ? n - 1 : 0, std::int64_t{0}}) {
         auto selected_reference = reference;
@@ -295,6 +296,24 @@ void cache_edges_and_repeated_walks() {
         CHECK(same_point(source[i], points[static_cast<std::size_t>(i)]));
     }
     CHECK(file.largest_read == points_per_window);
+}
+
+// All figures of a report together read its curve through twice, whatever the
+// chart's zone, and not once or twice for each of them.
+void the_figures_take_two_walks() {
+    constexpr std::int64_t windows = 12;
+    auto points = random_curve(windows * points_per_window, 0x2A4F1ULL, 3600000LL, false);
+    for (std::size_t i = 0; i < points.size(); ++i)
+        points[i].equity = initial_capital + static_cast<double>(i % 977);
+    for (const char* zone : {"UTC", "America/New_York"}) {
+        MemoryScratch file(points);
+        const SpillCurve source(file.reader());
+        const auto stats = compute_equity_stats<SpillCurve>(
+            source, source.size(), initial_capital, zone, 100.0, 105.0, 0, 0.0);
+        CHECK(std::isfinite(stats.sharpe_monthly) && std::isfinite(stats.sharpe_bar));
+        // One window a read; the first and the last point come before the walks.
+        CHECK(file.reads <= 2 * windows + 2);
+    }
 }
 
 void exact_payloads_and_failed_refills() {
@@ -451,6 +470,7 @@ int main() {
         random_metrics_match_frozen_reference();
         month_boundaries_at_window_edges();
         cache_edges_and_repeated_walks();
+        the_figures_take_two_walks();
         exact_payloads_and_failed_refills();
         descriptor_adapter_matches_array();
         invalid_regions_bounds_and_short_files();

@@ -1,13 +1,13 @@
-// math.asin, math.acos, math.atan and math.log10 of a running Pine script, to
-// the last digit, through <pineforge/source/pine_math.hpp>.
+// math.asin, math.acos, math.atan, math.log10, math.cos and math.tan of a running
+// Pine script, to the last digit, through <pineforge/source/pine_math.hpp>.
 //
-// The four recorded tables come from TradingView (2026-12-23), from numbers
-// made up for them, printed with room for forty places. The edges follow from
-// what the functions are.
+// The recorded tables come from TradingView (2026-12-23), from numbers made up
+// for them, printed with room for forty places. The edges follow from what the
+// functions are.
 //
-// Red-first control: built without the adapter header, the four names are the
-// C library's functions, which is what a code generator without the adapter
-// calls. They end in another digit in many rows of each recorded table.
+// Red-first control: built without the adapter header, the names are the C
+// library's functions, which is what a code generator without the adapter
+// calls. They end in another digit in rows of each recorded table.
 #include <pineforge/na.hpp>
 
 #include <cmath>
@@ -23,7 +23,9 @@ namespace bound {
 using pineforge::source::pine_acos;
 using pineforge::source::pine_asin;
 using pineforge::source::pine_atan;
+using pineforge::source::pine_cos;
 using pineforge::source::pine_log10;
+using pineforge::source::pine_tan;
 using pineforge::source::pine_math_detail::careful_log10;
 }  // namespace bound
 #else
@@ -31,7 +33,9 @@ namespace bound {
 double pine_acos(double x) { return std::acos(x); }
 double pine_asin(double x) { return std::asin(x); }
 double pine_atan(double x) { return std::atan(x); }
+double pine_cos(double x) { return std::cos(x); }
 double pine_log10(double x) { return std::log10(x); }
+double pine_tan(double x) { return std::tan(x); }
 double careful_log10(double part, double twos) { return std::log10(part * std::exp2(twos)); }
 }  // namespace bound
 #endif
@@ -71,6 +75,12 @@ const Row kLog10Recorded[] = {
     {50.0, 1.6989700043360187},  {996.27, 2.998377052900985}, {999.7, 2.999869692108268},
     {1000.0, 3.0},
 };
+const Row kCosRecorded[] = {
+    {1.31, 0.25785003253266964},
+};
+const Row kTanRecorded[] = {
+    {0.08, 0.08017110470807255}, {1.49, 12.3498564416258},
+};
 
 const Row kAsinEdges[] = {
     {1.0, kQuarterTurn},    {-1.0, -kQuarterTurn},  {0.0, 0.0},
@@ -106,6 +116,20 @@ const Row kLog10Edges[] = {
     // So close to the middle between two numbers that the first steps can't decide.
     {45.46, 1.6576294313889521},
     {70.83, 1.8502172417983895},
+};
+const Row kCosEdges[] = {
+    {0.0, 1.0},
+    {-0.0, 1.0},
+    {-1.31, 0.25785003253266964},
+    // The double nearest to the exact value. TradingView ends in ...415 here.
+    {823974.5, -0.7515358970452414},
+    {kEndless, kMissing},
+    {-kEndless, kMissing},
+    {kMissing, kMissing},
+};
+const Row kTanEdges[] = {
+    {0.0, 0.0},            {-0.0, -0.0},          {-1.49, -12.3498564416258},
+    {kEndless, kMissing},  {-kEndless, kMissing}, {kMissing, kMissing},
 };
 
 void expect(const char* table, double argument, double actual, double expected) {
@@ -146,6 +170,32 @@ void every_row() {
     }
 }
 
+// The double nearest to a value that has more digits. Next to the middle between
+// two doubles even those digits can't tell which one it is.
+void nearest(const char* table, double argument, double actual, long double exact) {
+    const double value = static_cast<double>(exact);
+    const double other = std::nextafter(value, exact > value ? kEndless : -kEndless);
+    const long double step = std::fabs(static_cast<long double>(other) - value);
+    if (std::fabs(exact - value) < 0.498L * step) expect(table, argument, actual, value);
+}
+
+// Four thousand angles of every size, and a thousand next to whole quarter turns.
+void every_angle() {
+    std::printf("cos_tan_every_angle\n");
+    if (std::numeric_limits<long double>::digits <= std::numeric_limits<double>::digits) {
+        std::printf("  NOT COMPARED: long double has no more digits here\n");
+        return;
+    }
+    const auto both_ways = [](double angle) {
+        for (const double x : {angle, -angle}) {
+            nearest("cos_every_angle", x, bound::pine_cos(x), std::cos(static_cast<long double>(x)));
+            nearest("tan_every_angle", x, bound::pine_tan(x), std::tan(static_cast<long double>(x)));
+        }
+    };
+    for (double angle = 0.0003; angle < 1.6e6; angle *= 1.0057) both_ways(angle);
+    for (int turns = 1; turns < 1000000; turns += 977) both_ways(turns * kQuarterTurn);
+}
+
 }  // namespace
 
 int main() {
@@ -153,12 +203,17 @@ int main() {
     check("acos_recorded", bound::pine_acos, kAcosRecorded);
     check("atan_recorded", bound::pine_atan, kAtanRecorded);
     check("log10_recorded", bound::pine_log10, kLog10Recorded);
+    check("cos_recorded", bound::pine_cos, kCosRecorded);
+    check("tan_recorded", bound::pine_tan, kTanRecorded);
     check("asin_edges", bound::pine_asin, kAsinEdges);
     check("acos_edges", bound::pine_acos, kAcosEdges);
     check("atan_edges", bound::pine_atan, kAtanEdges);
     check("log10_edges", bound::pine_log10, kLog10Edges);
+    check("cos_edges", bound::pine_cos, kCosEdges);
+    check("tan_edges", bound::pine_tan, kTanEdges);
     powers_of_ten();
     every_row();
+    every_angle();
     if (failures != 0) {
         std::printf("FAILED: %d\n", failures);
         return 1;

@@ -1,6 +1,9 @@
-// docs/pages/report-schema.md, "Equity curve": "Each script bar has one
-// `pf_equity_point_t` showing equity right after its last fill at that fill's
-// price, or at the close if there was no fill." Recorded on TradingView too.
+// docs/pages/report-schema.md, "Equity curve": "A converted script's shows equity
+// right after the bar's last fill at that fill's price, or at the close if there
+// was no fill." Recorded on TradingView too.
+// A program's point is at the bar's close: docs/pages/native-engine.md,
+// "Reporting for native hosts", "The equity of that look is the initial capital,
+// the closed trades' net profit and the open profit at the bar's close".
 // Here two limits fill in one bar and one unit of three stays open.
 #include <pineforge/native_host.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -93,13 +96,13 @@ bool check(const char* name, const char* kind, BacktestEngine& host, const Bar* 
 
 // Both units leave in the third bar. The fourth has no fill.
 bool row(const char* name, double side, const Bar& exits, const Bar& after, Point fills,
-         Point quiet) {
+         Point close, Point quiet) {
     const Bar bars[] = {{100, 100, 100, 100, 1, start},
                         {100, 100, 100, 100, 1, start + minute}, exits, after};
     Script script(side);
     Native native(side);
     const bool pine = check(name, "script", script, bars, fills, quiet);
-    const bool kernel = check(name, "native", native, bars, fills, quiet);
+    const bool kernel = check(name, "native", native, bars, close, quiet);
     return pine && kernel;
 }
 } // namespace
@@ -108,30 +111,34 @@ int main() {
     constexpr auto third = start + 2 * minute, fourth = third + minute;
 
     // Sold at 104 and 106: 4 + 6 = 10 booked. The unit left is 106 - 100 = 6 up:
-    // 1000 + 10 + 6 = 1016. At 104 it would be 4 up, at the close of 103 it would be 3.
+    // 1000 + 10 + 6 = 1016. At 104 it would be 4 up.
+    // A program's point is at the close of 103, 3 up: 1000 + 10 + 3 = 1013.
     // The next bar closes at 105: 1010 + 5 = 1015.
     const bool bought = row("long", 1, {100, 107, 99, 103, 1, third},
-                            {103, 106, 102, 105, 1, fourth}, {1016, 6}, {1015, 5});
+                            {103, 106, 102, 105, 1, fourth}, {1016, 6}, {1013, 3}, {1015, 5});
 
     // Bought back at 96 and 94: 4 + 6 = 10 booked. The unit left is 100 - 94 = 6 up:
-    // 1000 + 10 + 6 = 1016. At 96 it would be 4 up, at the close of 97 it would be 3.
+    // 1000 + 10 + 6 = 1016. At 96 it would be 4 up.
+    // A program's point is at the close of 97, 3 up: 1000 + 10 + 3 = 1013.
     // The next bar closes at 95: 1010 + 5 = 1015.
     const bool sold = row("short", -1, {100, 101, 93, 97, 1, third},
-                          {97, 98, 94, 95, 1, fourth}, {1016, 6}, {1015, 5});
+                          {97, 98, 94, 95, 1, fourth}, {1016, 6}, {1013, 3}, {1015, 5});
 
     // The bar opens at 107, past both limits, and one round sells both units there:
     // 7 + 7 = 14 booked. The unit left is 107 - 100 = 7 up: 1000 + 14 + 7 = 1021.
-    // After only one of the two sales 14 would be open, at the close of 103 it would be 3.
+    // After only one of the two sales 14 would be open.
+    // A program's point is at the close of 103, 3 up: 1000 + 14 + 3 = 1017.
     // The next bar closes at 105: 1014 + 5 = 1019.
     const bool bought_open = row("long, both at the open", 1, {107, 108, 102, 103, 1, third},
-                                 {103, 106, 102, 105, 1, fourth}, {1021, 7}, {1019, 5});
+                                 {103, 106, 102, 105, 1, fourth}, {1021, 7}, {1017, 3}, {1019, 5});
 
     // The bar opens at 93 and one round buys both units back there: 7 + 7 = 14 booked.
     // The unit left is 100 - 93 = 7 up: 1000 + 14 + 7 = 1021. After only one of the
-    // two 14 would be open, at the close of 97 it would be 3.
+    // two 14 would be open.
+    // A program's point is at the close of 97, 3 up: 1000 + 14 + 3 = 1017.
     // The next bar closes at 95: 1014 + 5 = 1019.
     const bool sold_open = row("short, both at the open", -1, {93, 98, 92, 97, 1, third},
-                               {97, 98, 94, 95, 1, fourth}, {1021, 7}, {1019, 5});
+                               {97, 98, 94, 95, 1, fourth}, {1021, 7}, {1017, 3}, {1019, 5});
 
     return bought && sold && bought_open && sold_open ? 0 : 1;
 }

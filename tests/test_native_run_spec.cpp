@@ -86,7 +86,7 @@ std::string snapshot(const NativeRunSpec& s) {
     append(out, s.session_kind);
     append(out, s.regular_hours);
     append(out, s.extended_hours);
-    append(out, s.initial_capital); append(out, s.point_value);
+    append(out, s.initial_capital); append(out, s.allow_zero_capital); append(out, s.point_value);
     append(out, s.account_fx); append(out, s.price_tick);
     append(out, s.price_grid); append(out, s.grid_rounding);
     append(out, s.slippage_ticks); append(out, s.fee_kind); append(out, s.fee_value);
@@ -203,15 +203,18 @@ void financial_values_and_options() {
         -std::numeric_limits<double>::infinity(), std::nan("1234")};
     const double positive[] = {std::numeric_limits<double>::denorm_min(), 0.125,
         1.0, std::numeric_limits<double>::max()};
+    // A run that allows it can start with no money, but not with less.
     for (double value : {-1.0, std::numeric_limits<double>::infinity(),
                          -std::numeric_limits<double>::infinity(), std::nan("1234")}) {
         auto spec = complete_spec();
+        spec.allow_zero_capital = true;
         spec.fee_value = -0.0;
         spec.initial_capital = value;
         expect_refusal(spec, Error::NotFinitePositive, Field::InitialCapital);
     }
     for (double value : {0.0, -0.0}) {
         auto spec = complete_spec();
+        spec.allow_zero_capital = true;
         spec.initial_capital = value;
         const auto before = snapshot(spec);
         check(validate_native_run_spec(spec).ok() && snapshot(spec) == before,
@@ -219,17 +222,12 @@ void financial_values_and_options() {
         check(normalize_native_run_spec(spec).ok() && spec.initial_capital == 0.0
               && !std::signbit(spec.initial_capital), "normalized zero capital is positive zero");
     }
-    for (double value : positive) {
-        auto spec = complete_spec();
-        spec.initial_capital = value;
-        expect_acceptance(spec);
-        if (value == 0.0) {
-            check(normalize_native_run_spec(spec).ok(), "signed zero capital normalized");
-            check(spec.initial_capital == 0.0 && !std::signbit(spec.initial_capital),
-                  "normalized zero capital is positive zero");
-        }
-    }
+    // expectation corrected: a capital of 0 accepted -> refused, because a run says now whether
+    // it may start with no money. Source: 1.16.0 had the capital in this list, and
+    // docs/pages/native-engine.md: "`initial_capital`, `point_value`, `account_fx`: finite,
+    // strictly positive."
     const struct { double NativeRunSpec::* member; Field field; } fields[] = {
+        {&NativeRunSpec::initial_capital, Field::InitialCapital},
         {&NativeRunSpec::point_value, Field::PointValue},
         {&NativeRunSpec::account_fx, Field::AccountFx},
     };
@@ -419,12 +417,17 @@ void complete_clock_contract() {
         expect_refusal(spec, Error::IncompatibleTimeframes, Field::ScriptTimeframe);
     }
     for (const char* session : {"", "24x7", "0000-2400", "1700-1700", "1800-1700:23456",
-            "0930-1130,1300-1600:23456", "1300-1600,0900-1500", "0230-0245"}) {
+            "0930-1130,1300-1600:23456", "1300-1600,0900-1500", "0230-0245",
+            "0930-1600:23456#20300105/#20300204/0930-1600:23456"}) {  // closed for a month
         auto spec = complete_spec(); spec.session = session; spec.timezone = "America/New_York";
         expect_acceptance(spec);
     }
+    // One with a date or a weekday has an entry that can't be read, or trades no more from the last date on.
     for (const char* session : {"bad", "2400-0100", "0930-2500", "0930-1600:0",
-            "0930-1600:8", "0930-1600:", "0930-1600,", "0930-1600,,1300-1400"}) {
+            "0930-1600:8", "0930-1600:", "0930-1600,", "0930-1600,,1300-1400",
+            "0930-1600:23456#20300105/|", "0930-1600#20300104/0930-1300#20300105/0930-16oo",
+            "0930-16oo#20300104/0930-1300#20300105/0930-1600", "0930-1600#20300104/0930-13oo#20300105/0930-1600",
+            "0930-1600#20300230/0930-1300#20300401/0930-1600", "0930-1600:2345|0930-13oo:6"}) {
         for (auto text : {&NativeRunSpec::session, &NativeRunSpec::regular_hours,
                           &NativeRunSpec::extended_hours}) {
             auto spec = complete_spec();
@@ -432,6 +435,13 @@ void complete_clock_contract() {
             spec.fee_value = -0.0;
             expect_refusal(spec, Error::InvalidSession, Field::Session);
         }
+    }
+    {
+        auto spec = complete_spec();
+        spec.session_corrections = {{20300104, "0930-1300"}};
+        expect_acceptance(spec);
+        spec.session_corrections.emplace_back(20300107, "0930-13oo");
+        expect_refusal(spec, Error::InvalidSession, Field::SessionCorrections);
     }
     for (const char* zone : {"UTC", "Etc/UTC", "America/New_York", "Asia/Taipei",
                             "UTC+05:30", "GMT-4"}) {

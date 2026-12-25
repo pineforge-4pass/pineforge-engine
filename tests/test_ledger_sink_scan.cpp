@@ -136,7 +136,10 @@ struct Host final : NativeStrategyHost {
             }
         }
         const auto reads = measure.finish();
-        if (scans == 0) cold_reads = reads;
+        // The first scan passes by and leaves the newest rows in memory. The second one
+        // asks again for the rows that had to go, and from then on all of them stay
+        // (trade_ledger.hpp, set_cache_auto).
+        if (scans < 2) cold_reads += reads;
         else warm_reads += reads;
         ++scans;
     }
@@ -225,7 +228,7 @@ void sink_scan(const Directory& directory) {
     CHECK(streamed.calculations == static_cast<int>(bars.size()));
     CHECK(streamed.scans == kScans);
     CHECK(streamed.closed_trade_count() == kTrades);
-    std::printf("sink scan: N=%d scans=%d first preads=%llu following preads=%llu "
+    std::printf("sink scan: N=%d scans=%d preads of the first two=%llu following preads=%llu "
                 "(required < %d)\n", kTrades, streamed.scans,
                 static_cast<unsigned long long>(streamed.cold_reads),
                 static_cast<unsigned long long>(streamed.warm_reads), kTrades + 64);

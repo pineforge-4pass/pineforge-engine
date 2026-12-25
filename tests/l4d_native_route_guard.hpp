@@ -133,77 +133,6 @@ struct L4dIntentRow {
     L4dLegs legs{};
     L4dQuantityRequest quantity_request{};
     L4dFrozenMarketInstruction pine_frozen_market_instruction{};
-    MarketAdmissionDraft market_admission{};
-    OrderCancellationReceipt cancellation{};
-};
-
-// A37(4): mutable fixture view over the adapter-owned cancellation receipt.
-// It reproduces the retired receipt API without copying the frozen C mirror
-// or creating a second execution owner; every successful transition writes
-// the PlacementSnapshot fields consumed by both source hashing and copy_v1.
-class L4dCancellationReceiptView {
-public:
-    explicit L4dCancellationReceiptView(PineCancellationReceipt& receipt) noexcept
-        : receipt_(receipt) {}
-
-    CancellationResult cancel(CancellationCause cause,
-            std::uint64_t source_incarnation, std::int64_t source_sequence,
-            CancellationTarget target, CancellationTarget current_target) {
-        const bool valid = cause != CancellationCause::None
-            && source_incarnation != 0 && source_sequence > 0
-            && target.incarnation != 0 && target.owner >= 0
-            && target.revision != std::numeric_limits<std::uint64_t>::max()
-            && current_target.incarnation == target.incarnation
-            && current_target.owner == target.owner
-            && current_target.revision == target.revision;
-        if (!valid) return CancellationResult::Invalid;
-        if (receipt_.state != 0) {
-            return receipt_.cause == static_cast<PineCancellationCause>(cause)
-                && receipt_.source_incarnation == source_incarnation
-                && receipt_.source_sequence == source_sequence
-                && receipt_.target_incarnation == target.incarnation
-                && receipt_.target_owner == target.owner
-                && receipt_.target_revision == target.revision
-                ? CancellationResult::Replay
-                : CancellationResult::AlreadyTerminal;
-        }
-        receipt_.cause = static_cast<PineCancellationCause>(cause);
-        receipt_.state = 1;
-        receipt_.source_incarnation = source_incarnation;
-        receipt_.source_sequence = source_sequence;
-        receipt_.target_incarnation = target.incarnation;
-        receipt_.target_owner = target.owner;
-        receipt_.target_revision = target.revision;
-        return CancellationResult::Applied;
-    }
-
-    bool bind_close_claim(double consumed, double retired) {
-        if (receipt_.state != 0 || receipt_.close_claim_release != 0) return false;
-        const bool no_claim = std::isnan(consumed) && retired == 0.0;
-        const bool valid_claim = std::isfinite(consumed) && consumed > 0.0
-            && std::isfinite(retired) && retired >= 0.0;
-        if (!no_claim && !valid_claim) return false;
-        receipt_.close_claim_consumed = consumed;
-        receipt_.close_claim_retired = retired;
-        receipt_.close_claim_release = valid_claim ? 2 : 1;
-        return true;
-    }
-
-    bool release_close_claim_once(double& ledger) {
-        if (receipt_.state != 1 || receipt_.close_claim_release != 2
-            || !std::isfinite(ledger)) {
-            return false;
-        }
-        const double credit = receipt_.close_claim_consumed
-            + receipt_.close_claim_retired;
-        if (!std::isfinite(credit) || !std::isfinite(ledger + credit)) return false;
-        ledger += credit;
-        receipt_.close_claim_release = 3;
-        return true;
-    }
-
-private:
-    PineCancellationReceipt& receipt_;
 };
 
 class L4dPineHost : public PineStrategyHost {
@@ -238,9 +167,6 @@ protected:
     }
     bool l4d_coof_fill_recalc_active() const noexcept {
         return adapter_.fixture_coof_recalc_active();
-    }
-    bool l4d_coof_cursor_is_bar_close() const noexcept {
-        return adapter_.fixture_coof_cursor_is_bar_close();
     }
     double l4d_close_logical_units(const std::string& id) const noexcept {
         return adapter_.fixture_close_logical_units(id);
@@ -294,100 +220,6 @@ protected:
             view.signal_close_mc_remaining_qty = row.signal_close_mc_remaining_qty;
             view.signal_close_mc_entry_incarnation = row.signal_close_mc_entry_incarnation;
             view.signal_close_mc_bar = row.signal_close_mc_bar;
-            if (row.market_admission_observation_present != 0
-                && row.market_admission_observation_command != 0) {
-                auto observation = std::make_shared<admission::CommandObservation>();
-                observation->command = row.market_admission_observation_command;
-                observation->kind = static_cast<admission::CommandKind>(
-                    row.market_admission_observation_kind);
-                observation->birth = OrderBirth::direct_command(
-                    static_cast<int>(row.market_admission_observation_birth_bar),
-                    row.market_admission_observation_birth_timestamp);
-                observation->id = row.market_admission_observation_id;
-                observation->requested_quantity =
-                    row.market_admission_observation_requested_quantity;
-                observation->quantity_type = static_cast<int>(
-                    row.market_admission_observation_quantity_type);
-                observation->buy = row.market_admission_observation_buy != 0;
-                observation->prices = {row.market_admission_observation_prices_limit,
-                                       row.market_admission_observation_prices_stop};
-                observation->oca_name = row.market_admission_observation_oca_name;
-                observation->oca_type = static_cast<int>(row.market_admission_observation_oca_type);
-                auto& configuration = observation->configuration;
-                configuration.process_on_close =
-                    row.market_admission_observation_configuration_process_on_close != 0;
-                configuration.calc_on_fills =
-                    row.market_admission_observation_configuration_calc_on_fills != 0;
-                configuration.magnifier =
-                    row.market_admission_observation_configuration_magnifier != 0;
-                configuration.fill_recalculation =
-                    row.market_admission_observation_configuration_fill_recalculation != 0;
-                configuration.scheduler =
-                    row.market_admission_observation_configuration_scheduler != 0;
-                configuration.slippage = static_cast<int>(
-                    row.market_admission_observation_configuration_slippage);
-                configuration.pyramiding = static_cast<int>(
-                    row.market_admission_observation_configuration_pyramiding);
-                configuration.default_quantity_type = static_cast<int>(
-                    row.market_admission_observation_configuration_default_quantity_type);
-                configuration.default_quantity_value =
-                    row.market_admission_observation_configuration_default_quantity_value;
-                configuration.long_margin =
-                    row.market_admission_observation_configuration_long_margin;
-                configuration.short_margin =
-                    row.market_admission_observation_configuration_short_margin;
-                configuration.commission_value =
-                    row.market_admission_observation_configuration_commission_value;
-                configuration.commission_type = static_cast<int>(
-                    row.market_admission_observation_configuration_commission_type);
-                configuration.pointvalue =
-                    row.market_admission_observation_configuration_pointvalue;
-                configuration.fx = row.market_admission_observation_configuration_fx;
-                configuration.quantity_step =
-                    row.market_admission_observation_configuration_quantity_step;
-                configuration.mintick =
-                    row.market_admission_observation_configuration_mintick;
-                configuration.risk_direction = static_cast<int>(
-                    row.market_admission_observation_configuration_risk_direction);
-                configuration.loss_days_limit = static_cast<int>(
-                    row.market_admission_observation_configuration_loss_days_limit);
-                configuration.drawdown_limit =
-                    row.market_admission_observation_configuration_drawdown_limit;
-                configuration.intraday_loss_limit =
-                    row.market_admission_observation_configuration_intraday_loss_limit;
-                configuration.position_limit =
-                    row.market_admission_observation_configuration_position_limit;
-                configuration.fill_cap_active =
-                    row.market_admission_observation_configuration_fill_cap_active != 0;
-                configuration.risk_halted =
-                    row.market_admission_observation_configuration_risk_halted != 0;
-                observation->bar = static_cast<int>(row.market_admission_observation_bar);
-                observation->placement_side = static_cast<int>(
-                    row.market_admission_observation_placement_side);
-                observation->placement_cycle = row.market_admission_observation_placement_cycle;
-                observation->prior_close_quantity =
-                    row.market_admission_observation_prior_close_quantity;
-                observation->held_quantity = row.market_admission_observation_held_quantity;
-                observation->held_entries = static_cast<int>(
-                    row.market_admission_observation_held_entries);
-                observation->realized_equity = row.market_admission_observation_realized_equity;
-                observation->placement_equity = row.market_admission_observation_placement_equity;
-                observation->signal_close = row.market_admission_observation_signal_close;
-                observation->quantized_fixed_quantity =
-                    row.market_admission_observation_quantized_fixed_quantity;
-                if (row.market_admission_observation_original_sizing_present != 0) {
-                    observation->original_sizing = admission::SizingObservation{
-                        row.market_admission_observation_original_sizing_quantity,
-                        row.market_admission_observation_original_sizing_equity,
-                        row.market_admission_observation_original_sizing_price,
-                        row.market_admission_observation_original_sizing_mark,
-                        row.market_admission_observation_original_sizing_fx};
-                }
-                observation->explicit_equity =
-                    row.market_admission_observation_explicit_equity;
-                observation->explicit_price = row.market_admission_observation_explicit_price;
-                view.market_admission.bind(std::move(observation));
-            }
             view.legs.set_limit_price(row.limit_price);
             view.legs.set_stop_price(row.stop_price);
             view.legs.set_trail_points(row.trail_points);
@@ -427,7 +259,6 @@ protected:
             view.default_stop_placement_qty = fixture.frozen_default_qty;
             view.default_stop_sizing_price = fixture.default_stop_sizing_price;
             view.sizing_equity = fixture.default_stop_placement_equity;
-            view.market_admission = fixture.market_admission;
             l4d_pending_rows_.push_back(std::move(view));
         }
         return l4d_pending_rows_;

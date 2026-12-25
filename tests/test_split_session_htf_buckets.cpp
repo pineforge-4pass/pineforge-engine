@@ -364,10 +364,10 @@ std::vector<SessionCase> session_cases() {
                                 recorded_windows, clock_change_days, recorded_60, recorded_240});
     cases.push_back(SessionCase{"recorded session, half-hour zone", recorded, "Asia/Kolkata",
                                 recorded_windows, plain_days, recorded_60, recorded_240});
-    cases.push_back(SessionCase{"control: break, open on the hour", "0900-1130U1230-1530",
+    cases.push_back(SessionCase{"control: break, open on the hour", "0900-1130,1230-1530",
                                 "Asia/Tokyo", tokyo_windows, plain_days,
                                 every(WallClock{0, 9, 0}, 1, 7), every(WallClock{0, 9, 0}, 4, 2)});
-    cases.push_back(SessionCase{"control: overnight with a break", "1900-0745U0830-1320",
+    cases.push_back(SessionCase{"control: overnight with a break", "1900-0745,0830-1320",
                                 "America/Chicago", chicago_windows, plain_days,
                                 every(WallClock{0, 19, 0}, 1, 19),
                                 every(WallClock{0, 19, 0}, 4, 5)});
@@ -381,12 +381,19 @@ std::vector<SessionCase> session_cases() {
     return cases;
 }
 
+// An aggregator of quarter hours: with hours that end their bars, as a run
+// aggregates, or with the hours read as written.
+TimeframeAggregator quarter_hours(const char* tf, const char* session, bool as_written) {
+    return as_written ? TimeframeAggregator(tf, "15", "UTC", session, nc::as_written)
+                      : TimeframeAggregator(tf, "15", "UTC", session);
+}
+
 // Count from 09:00 through lunch. Only [09:00,11:30) and [12:30,15:30)
 // trade: 150/15 = 10 morning inputs and 180/15 = 12 afternoon inputs.
 // Each input contributes one volume bit, in order, skipping the break.
-void check_quarter_hours(const CivilDay& day) {
-    const SessionCase c{"split weekday", "0900-1130U1230-1530", "UTC",
-                        {{{0, 9, 0}, 150}, {{0, 12, 30}, 180}}, {}, {}, {}};
+void check_quarter_hours(const CivilDay& day, bool as_written) {
+    const SessionCase c{"split weekday", as_written ? "0900-1130U1230-1530" : "0900-1130,1230-1530",
+                        "UTC", {{{0, 9, 0}, 150}, {{0, 12, 30}, 180}}, {}, {}, {}};
     const auto minutes = minutes_of(c, day);
     CHECK(minutes.size() == 330);
     if (minutes.size() != 330) return;
@@ -403,14 +410,15 @@ void check_quarter_hours(const CivilDay& day) {
         int label, end;    // Minutes from 09:00 to the nominal open and last traded close.
         int first, limit;  // Input bits [first, limit).
         // Derived: the nominal end lies in the break, and no input reaches
-        // it. The first input after the break hands the bar over.
+        // it. As written the first input after the break hands the bar over,
+        // else the bar's own last input does.
         bool late = false;
     };
     const auto check_grid = [&](const char* tf, const std::vector<Cell>& cells) {
         const auto period = nc::parse_timeframe(tf);
         CHECK(period.has_value());
         if (!period) return;
-        TimeframeAggregator agg(tf, "15", c.zone, c.session);
+        auto agg = quarter_hours(tf, c.session, as_written);
         FixedPeriodClock clock;
         clock.cursor_ms = open;
         const auto check = [&](const Cell& cell, const Bar& bar, int count) {
@@ -420,12 +428,13 @@ void check_quarter_hours(const CivilDay& day) {
         };
         const Cell* waiting = nullptr;
         for (const auto& cell : cells) {
+            const bool late = cell.late && as_written;
             for (int q = cell.first; q < cell.limit; ++q) {
                 const int before = failures;
                 Bar bar = minutes[q * 15];
                 bar.volume = static_cast<double>(1U << q);
                 const auto end = bar.timestamp + 15 * kMinute;
-                const bool due = !cell.late && end == open + cell.end * kMinute;
+                const bool due = !late && end == open + cell.end * kMinute;
                 const auto interval = nc::interval_containing(*calendar, *period, bar.timestamp);
                 CHECK(interval && interval->open_ms == open + cell.label * kMinute);
                 CHECK(interval && interval->eligible_open_ms == minutes[cell.first * 15].timestamp);
@@ -451,7 +460,7 @@ void check_quarter_hours(const CivilDay& day) {
                     std::printf("    %s minutes, %04d-%02d-%02d, quarter hour %d\n",
                                 tf, day.year, day.month, day.day, q);
             }
-            if (cell.late) waiting = &cell;
+            if (late) waiting = &cell;
         }
         CHECK(!waiting);
     };
@@ -482,16 +491,19 @@ void check_quarter_hours(const CivilDay& day) {
     });
 }
 
-// The break ends the first grid whether or not a successor is known.
-// The next grid starts at 23:30 and continues through the epoch.
-void check_midnight_successor() {
+// The 20:00 cell on December 31 ends at the epoch. The last bar before
+// the 22:30 break is final if 00:15 is the next input, but not if we could
+// still receive the 23:30 reopen. Both instants are in one session.
+// As written the break ends the first grid whether or not a successor is
+// known. The next grid starts at 23:30 and continues through the epoch.
+void check_midnight_successor(bool as_written) {
     const auto bar = [](int minutes_before_epoch) {
         return Bar{1, 1, 1, 1, 1, -minutes_before_epoch * kMinute};
     };
     const Bar last = bar(105);  // 22:15
-    const Bar later = bar(-15);
+    const Bar later = bar(-15);  // 00:15, in the cell that opens at the epoch
     for (const bool singleton : {false, true}) {
-        TimeframeAggregator agg("240", "15", "UTC", "1600-2230,2330-0600");
+        auto agg = quarter_hours("240", "1600-2230,2330-0600", as_written);
         if (singleton) {
             // Complete the 16:00 cell, so 22:15 starts a fresh 20:00 cell.
             agg.feed(bar(270));  // 19:30
@@ -503,19 +515,24 @@ void check_midnight_successor() {
         const auto clipped = known.feed(last, later.timestamp);
         CHECK(clipped.is_complete && clipped.bar.timestamp == -240 * kMinute);
         CHECK(clipped.sub_bar_count == (singleton ? 1 : 2));
+        // expectation corrected: complete at 22:15 -> at 23:45, because windows joined by a comma
+        // count from the first one's opening (native-engine.md: "Windows joined by a comma lie on
+        // one grid").
         const auto pending = agg.feed(last);
-        CHECK(pending.is_complete && pending.bar.timestamp == -240 * kMinute);
-        CHECK(!agg.feed(bar(30)).is_complete);
-        const auto full = agg.feed(bar(15));
-        CHECK(!full.is_complete && full.bar.timestamp == -30 * kMinute);
-        CHECK(full.sub_bar_count == 2);
+        CHECK(pending.is_complete == as_written && pending.bar.timestamp == -240 * kMinute);
+        CHECK(!agg.feed(bar(30)).is_complete);    // 23:30
+        const auto full = agg.feed(bar(15));      // 23:45 closes at midnight
+        CHECK(full.is_complete != as_written);
+        CHECK(full.bar.timestamp == (as_written ? -30 : -240) * kMinute);
+        CHECK(full.sub_bar_count == (as_written ? 2 : singleton ? 3 : 4));
         if (!singleton) {
             const auto next = known.feed(later);
-            CHECK(!next.is_complete && next.bar.timestamp == -30 * kMinute && next.sub_bar_count == 1);
+            CHECK(!next.is_complete && next.bar.timestamp == (as_written ? -30 : 0) * kMinute);
+            CHECK(next.sub_bar_count == 1);
         }
     }
 
-    const TimeframeAggregator agg("240", "15", "UTC", "1600-2230,2330-0600");
+    const auto agg = quarter_hours("240", "1600-2230,2330-0600", as_written);
     FixedPeriodClock clock;
     clock.cursor_ms = last.timestamp;
     agg.observe_fixed(clock, last);
@@ -524,17 +541,20 @@ void check_midnight_successor() {
     const auto clipped = agg.next_fixed_completion(known, horizon, last.timestamp, later.timestamp);
     CHECK(clipped && clipped->bar.timestamp == -240 * kMinute && clipped->sub_bar_count == 1);
     const auto end = agg.next_fixed_completion(clock, horizon, last.timestamp);
-    CHECK(end && end->bar.timestamp == -240 * kMinute && end->sub_bar_count == 1);
+    CHECK(end.has_value() == as_written);
+    if (end) CHECK(end->bar.timestamp == -240 * kMinute && end->sub_bar_count == 1);
 }
 
 int run() {
     std::printf("Intraday bars on sessions with a break: where they open, where rows land\n");
-    check_quarter_hours({1969, 12, 31});  // Wednesday
-    check_quarter_hours({2024, 6, 3});    // Monday
-    check_midnight_successor();
-    // The epoch is on a later session-day. Without a successor, neither
-    // the exchange's early-close rule nor window clipping may assume it.
-    check_quarter_hours({1969, 12, 30});
+    for (const bool as_written : {false, true}) {
+        check_quarter_hours({1969, 12, 31}, as_written);  // Wednesday
+        check_quarter_hours({2024, 6, 3}, as_written);    // Monday
+        check_midnight_successor(as_written);
+        // The epoch is on a later session-day. Without a successor, neither
+        // the exchange's early-close rule nor window clipping may assume it.
+        check_quarter_hours({1969, 12, 30}, as_written);
+    }
     const char* const names[] = {"aggregator", "fixed clock", "calendar", "calendar memo"};
     for (const SessionCase& c : session_cases()) {
         // The whole feed, and where each session day's rows begin in it.

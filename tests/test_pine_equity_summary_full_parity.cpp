@@ -37,7 +37,12 @@ void closed_trade_with_paid_open_entry() {
         const auto time = start_ms + static_cast<std::int64_t>(bars.size()) * minute_ms;
         bars.push_back({price, price, price, price, 1.0, time});
     }
-    const auto check = [](const auto& host) {
+    struct Totals {
+        int trades;
+        double net, paid;
+        double entry_fee; // of the open unit, where it counts by itself
+    };
+    const auto check = [](const auto& host, const Totals& want) {
         Report report;
         host.fill_report(&report.value);
         const auto& r = report.value;
@@ -45,23 +50,24 @@ void closed_trade_with_paid_open_entry() {
                     && r.trades[0].pnl == 6 && r.trades[1].open_at_end,
                 "expected a 108 - 100 - 1 - 1 close and an open unit");
         // Source: derived: rules :259, :202, (104 - 100) * 1 = 4 gross; net already includes the entry fee.
-        require(r.net_profit == 5 && r.metrics.equity.open_pl == 4,
+        require(r.net_profit == want.net && r.metrics.equity.open_pl == 4,
                 "report must charge the open entry once and leave the mark fee-free");
         // Source: derived: rules-o :253 (6e), lines 24-27,36,44-48; expectation corrected: 0 -> 4, because the mark uses the chart close.
         require(r.equity_curve_len == 7 && r.equity_curve[6].open_profit == (104.0 - 100.0) * 1.0
                     // Source: derived: rules-o :253 (6e), lines 15,36,44-48; expectation corrected: 10005 -> 10009, because the mark uses the chart close.
-                    && r.equity_curve[6].equity == 10000.0 + (108.0 - 100.0 - 2.0) + (104.0 - 100.0) - 1.0,
-                "the final point must include the open gain and one paid entry fee");
+                    && r.equity_curve[6].equity
+                        == 10000.0 + (108.0 - 100.0 - 2.0) + (104.0 - 100.0) - want.entry_fee,
+                "the final point must include the open gain and an entry fee that counts by itself");
         for (const auto* s : {&r.metrics.all, &r.metrics.longs}) {
-            require(s->num_trades == 1 && s->num_wins == 1 && s->num_losses == 0
-                        && s->net_profit == 5 && s->avg_trade == 5
-                        && s->commission_paid == 3 && s->gross_loss == 1,
-                    "one closed win of 6 less one paid open entry must average 5");
+            require(s->num_trades == want.trades && s->num_wins == want.trades && s->num_losses == 0
+                        && s->net_profit == want.net && s->avg_trade == want.net / want.trades
+                        && s->commission_paid == want.paid && s->gross_loss == want.entry_fee,
+                    "expected wins alone, less an entry fee that counts by itself");
         }
     };
     FeeHost pine(1, 1);
     pine.run(bars.data(), 7, "1", "1", false);
-    check(pine);
+    check(pine, {1, 5, 3, 1});
     Host native;
     native.close_first = true;
     native.hold_lots = 1;
@@ -71,7 +77,10 @@ void closed_trade_with_paid_open_entry() {
     require(native.configure_native(config).status == NativeSetupStatus::Applied,
             "native fee setup failed");
     native.run(bars.data(), 7);
-    check(native);
+    // expectation corrected: one trade, 5 net, 3 of fees, 10009 at the end -> two, 8, 4 and 10010,
+    // because a program's totals count an open row like a closed trade, with an estimated exit fee
+    // (docs/pages/metrics.md), as in 1.16.0. The second row has 104 - 100 - 1 - 1.
+    check(native, {2, 8, 4, 0});
 
     for (const auto mode : {ReportMode::SUMMARY_ONLY, ReportMode::STREAMED}) {
         Host compact;
@@ -87,9 +96,10 @@ void closed_trade_with_paid_open_entry() {
         require(compact.fill_report_envelope_v1(&result.value) == PF_REPORT_MODE_ACCEPTED
                     && result.value.metadata.complete && result.value.report.total_trades == 2,
                 "expected a completed report with one sale and one mark");
-        require(result.value.report.metrics.all.commission_paid == 3
-                    && result.value.report.metrics.longs.commission_paid == 3,
-                "expected two paid legs on the sale and one on the mark");
+        // expectation corrected: 3 -> 4, because the same totals count the mark's estimated exit fee.
+        require(result.value.report.metrics.all.commission_paid == 4
+                    && result.value.report.metrics.longs.commission_paid == 4,
+                "expected both fees of the sale and both of the mark");
     }
 }
 
@@ -175,7 +185,8 @@ void report_net_profit_basis() {
                 && reduced.value.metrics.all.gross_loss == 2,
             "partial close did not leave just the remaining entry fee");
 
-    // expectation corrected: 16 -> 14, because the new unit already paid 2.
+    // expectation corrected: 14 -> 12, because a program's totals count the open unit like a closed
+    // trade: 16 for the sale, and 100 - 100 - 2 - 2 for the unit.
     Host native;
     native.close_first = true;
     native.hold_lots = 1;
@@ -188,7 +199,7 @@ void report_net_profit_basis() {
     Report plain;
     native.fill_report(&plain.value);
     require(native.last_error().empty() && native.open_lots() == 1
-                && plain.value.net_profit == 14, "native report omitted the open entry fee");
+                && plain.value.net_profit == 12, "native report omitted a fee of the open unit");
 }
 
 void require_same_row(const TradeC& actual, const TradeC& expected) {

@@ -298,6 +298,14 @@ inline std::vector<long long> reached_bars(long long first) {
     return bars;
 }
 
+// The first two bars, and behind them 5 bars of every 11 without a further gap.
+inline std::vector<long long> reached_from_the_start() {
+    std::vector<long long> bars{0, 1};
+    for (long long bar = 2; bars.size() < 40; ++bar)
+        if (bar * 7 % 11 < 5) bars.push_back(bar);
+    return bars;
+}
+
 inline const std::vector<Chart>& charts() {
     static const std::vector<Chart> all = [] {
         std::vector<long long> every(40);
@@ -328,6 +336,12 @@ public:
     double close_before(std::size_t i) const {
         if (closes_) return bars_[i] ? quote(bars_[i] - 1).close : kMissing;
         return i ? quote(bars_[i - 1]).close : kMissing;
+    }
+    // What the bar `back` bars before call i shows: the last call up to there.
+    std::optional<Quote> held(std::size_t i, long long back) const {
+        for (std::size_t call = i; call-- > 0;)
+            if (bars_[call] <= bars_[i] - back) return quote(bars_[call]);
+        return {};
     }
     // tr(first) at every call: the range of its bar, that close included.
     std::vector<double> ranges(bool first) const {
@@ -414,7 +428,8 @@ inline std::vector<double> supertrend(const BarSite& site, double factor, int n)
 }
 
 // sar(start, step, most): the line starts on the chart's second bar, and a site
-// that this bar skipped has none. Else the calls stand on every bar here.
+// that this bar skipped has none. A bar that skips a later call shows the high and
+// low of the call before it.
 inline double sar(const BarSite& site, double start, double step, double most) {
     const std::vector<long long>& bars = site.bars();
     if (bars.size() < 2 || bars[0] != 0 || bars[1] != 1) return kMissing;
@@ -441,10 +456,9 @@ inline double sar(const BarSite& site, double start, double step, double most) {
             speed = std::min(speed + step, most);
         }
         // Never above the lows of the two bars before, or below their highs.
-        for (long long back = 1; back <= 2 && back <= bars[i]; ++back) {
-            const Quote held = quote(bars[i] - back);
-            line = rises ? std::min(line, held.low) : std::max(line, held.high);
-        }
+        for (const long long back : {1, 2})
+            if (const auto held = site.held(i, back))
+                line = rises ? std::min(line, held->low) : std::max(line, held->high);
     }
     return line;
 }
@@ -512,10 +526,10 @@ inline std::vector<double> fields(const pineforge::ta::KCResult& r) { return {r.
 inline std::vector<double> fields(const pineforge::ta::DMIResult& r) { return {r.diplus, r.diminus, r.adx}; }
 inline std::vector<double> fields(const pineforge::ta::SupertrendResult& r) { return {r.value, r.direction}; }
 
-// Plays every chart through three objects in the same way.
+// Plays every chart, or the ones named, through three objects in the same way.
 template <class Make, class Rule>
-void play_bars(const char* name, Make make, Rule rule) {
-    for (const Chart& chart : charts()) {
+void play_bars(const char* name, Make make, Rule rule, const std::vector<Chart>& on = charts()) {
+    for (const Chart& chart : on) {
         auto once = make(), again = make(), twice = make();
         BarSite site(chart.closes);
         for (std::size_t i = 0; i < chart.bars.size(); ++i) {

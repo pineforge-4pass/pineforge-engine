@@ -10,8 +10,8 @@ count, fill prices, and net PnL.
 
 The magnifier only adds resolution when **`script_tf > input_tf`** — i.e. the
 runtime is aggregating finer input bars up to a coarser script
-timeframe. With `input_tf == script_tf` it still walks each input bar as one
-sub-bar (the counters count them), but there is no finer path to recover.
+timeframe. With `input_tf == script_tf` there are no smaller bars: it walks each
+chart bar by the bar's own open, high, low and close, and the counters stay 0.
 
 The tutorial MACD strategy ships at 15-minute timeframe. Running it
 with `input_tf="15", script_tf="60"` (15-minute feed driving an
@@ -25,27 +25,27 @@ $ python3 magnifier_ab.py
 input_bars=672 -> script_bars=168 (ratio 4:1)
 
 without magnifier:
-  trades:  20   net pnl: -5022.62   sub_bars:     0   ticks:     0
+  trades:  15   net pnl: -5825.26   sub_bars:     0   ticks:     0
 with magnifier (4 samples, ENDPOINTS):
-  trades:  20   net pnl: -5022.62   sub_bars:   671   ticks:  2684
+  trades:  15   net pnl: -5825.26   sub_bars:   671   ticks:  2684
 delta:
   trades:    +0
   net pnl:     +0.00
 
 per-mode comparison:
-  ENDPOINTS    : trades= 20  pnl=-5022.62
-  UNIFORM      : trades= 20  pnl=-5022.62
-  COSINE       : trades= 20  pnl=-5022.62
-  TRIANGLE     : trades= 20  pnl=-5022.62
-  FRONT_LOADED : trades= 20  pnl=-5022.62
-  BACK_LOADED  : trades= 20  pnl=-5022.62
+  ENDPOINTS    : trades= 15  pnl=-5825.26
+  UNIFORM      : trades= 15  pnl=-5825.26
+  COSINE       : trades= 15  pnl=-5825.26
+  TRIANGLE     : trades= 15  pnl=-5825.26
+  FRONT_LOADED : trades= 15  pnl=-5825.26
+  BACK_LOADED  : trades= 15  pnl=-5825.26
 ```
 
-@note Trade count is identical across all six distribution modes here
-because the MACD entry condition (`ta.crossover` evaluated at script-bar
-close) is bar-close-deterministic. Distribution modes only differ when
-the script has intra-bar `strategy.exit(stop=…)` brackets, trail stops,
-or take-profit limits — see [Bar magnifier](@ref magnifier).
+@note The magnifier changes nothing here because the MACD condition
+(`ta.crossover` evaluated at script-bar close) is met at a bar's close alone.
+The six distribution modes agree for every compiled strategy: it takes no
+samples and walks each smaller bar by its open, high, low and close — see
+[Bar magnifier](@ref magnifier).
 
 ## Source: magnifier_ab.py
 
@@ -167,17 +167,16 @@ if __name__ == "__main__":
 
 | Observation | What it tells you |
 | --- | --- |
-| `sub_bars_total` is 0 with magnifier on | The magnifier was actually off, or no bar was given an intrabar path. With `script_tf == input_tf` it still walks each input bar (one sub-bar each: 672 sub-bars, 2688 ticks on the tutorial feed), and a bar-close strategy's fills stay the same. |
+| `sub_bars_total` is 0 with magnifier on | The magnifier was actually off, or the run has no smaller bars, as with `script_tf == input_tf`. Then it walks each chart bar by the bar's own open, high, low and close. |
 | Trade count goes up with magnifier on | Stops/limits resolved intra-bar that would otherwise have rolled over to next-script-bar fills. |
 | Trade count unchanged, PnL changes | Same fills, but at finer-grained prices — typical for `strategy.exit(profit, loss)` brackets. |
-| Distribution modes give different PnL | Strategy has intra-bar exits (stops, limits, trailing). |
-| Distribution modes give identical PnL | Strategy is bar-close-deterministic — distribution choice doesn't matter. |
-| `ticks_total ≈ samples * sub_bars_total` | Healthy sample density. Big gap → check for sub-bars too small to magnify. |
+| Distribution modes give identical PnL | They always do: a compiled strategy walks each smaller bar by its open, high, low and close, and takes no samples. |
+| `ticks_total ≈ 4 * sub_bars_total` | Four prices for each smaller bar. |
 
 ## Strategies where the magnifier matters most
 
 - `strategy.exit(stop=…, limit=…)` brackets — the OCA pair fills on whichever level is hit first inside the bar.
-- `strategy.exit(trail_points=…, trail_offset=…)` — trailing stops update on every magnified sample.
+- `strategy.exit(trail_points=…, trail_offset=…)` — trailing stops update on the way of every smaller bar.
 - Under `calc_on_order_fills`, the orders a fill recalculation places inside the bar: a market entry or `strategy.close` fills at that intrabar point.
 
 For pure bar-close strategies (the tutorial MACD is one), the magnifier
@@ -185,6 +184,6 @@ is a no-op on PnL — only `magnifier_sub_bars_total` changes.
 
 ## See also
 
-- [Bar magnifier](@ref magnifier) — full sampling model + distribution reference
+- [Bar magnifier](@ref magnifier) — which smaller bars are walked, and how
 - [Report schema § Bar magnifier diagnostics](@ref report_schema)
 - [Timeframes](@ref timeframes) — when input_tf and script_tf differ

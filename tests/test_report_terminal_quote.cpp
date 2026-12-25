@@ -36,14 +36,54 @@ public:
         if (bar_index_ == 2) strategy_close("open", {}, 1.0);
     }
 
+    using PineStrategyHost::open_entry_fees_paid;
+
     pf_metrics_t projected_metrics(const ReportC& report, double ending) const {
         using pineforge::metrics::TradeFilter;
         const auto path = equity_extremes();
         const pineforge::metrics::ArrayCurve curve(report.equity_curve, report.equity_curve_len);
+        // Held rows bring a script their paid entry fee alone. An empty group
+        // shows zero bars, and losses without a win a ratio of zero.
+        // expectation corrected: the group of all trades adds up the held rows' fees -> it has
+        // the account's running sum of them, because the losses hold that sum
+        // (docs/order-machine.md, Equity).
+        const auto trades = [&](TradeFilter filter) {
+            pineforge::metrics::TradeStatsAccumulator rows(filter, initial_capital_, arithmetic());
+            rows.count_open_rows(false);
+            for (int index = 0; index < report.trades_len; ++index) rows.fold(report.trades[index]);
+            auto block = rows.finish();
+            if (!block.num_trades) block.avg_bars_in_trade = 0.0;
+            if (!block.num_wins) block.avg_bars_in_wins = 0.0;
+            if (!block.num_losses) block.avg_bars_in_losses = 0.0;
+            if (!block.num_wins && block.num_losses) block.ratio_avg_win_avg_loss = 0.0;
+            const bool all = filter == TradeFilter::ALL;
+            if (!all && (filter == TradeFilter::LONG) != long_side_) return block;
+            double lost = 0.0, held = 0.0;
+            for (int index = 0; index < report.trades_len; ++index) {
+                const auto& row = report.trades[index];
+                if (row.open_at_end) held += row.entry_commission;
+                else if (!(row.pnl > 0.0)) lost -= row.pnl;
+            }
+            // The position's side has the sum of the rows. The rows bring it to all trades alone.
+            const double paid = all ? open_entry_fees_paid() : held;
+            block.gross_loss = paid + lost;
+            block.net_profit = block.gross_profit - block.gross_loss;
+            block.commission_paid += all ? paid - held : held;
+            block.gross_loss_pct = block.gross_loss / initial_capital_ * 100.0;
+            block.net_profit_pct = block.net_profit / initial_capital_ * 100.0;
+            block.profit_factor = block.gross_loss > 0.0 ? block.gross_profit / block.gross_loss
+                                                         : std::numeric_limits<double>::quiet_NaN();
+            block.avg_trade = block.net_profit / block.num_trades;
+            // expectation corrected: the closed loss -> the whole gross loss, because the average
+            // loss holds the fees of open lots (docs/pages/metrics.md). One trade has closed.
+            if (block.num_losses) {
+                block.avg_loss = block.gross_loss / block.num_losses;
+                block.expectancy = -block.avg_loss;
+            }
+            return block;
+        };
         return {
-            pineforge::metrics::compute_trade_stats(report.trades, report.trades_len, TradeFilter::ALL, initial_capital_),
-            pineforge::metrics::compute_trade_stats(report.trades, report.trades_len, TradeFilter::LONG, initial_capital_),
-            pineforge::metrics::compute_trade_stats(report.trades, report.trades_len, TradeFilter::SHORT, initial_capital_),
+            trades(TradeFilter::ALL), trades(TradeFilter::LONG), trades(TradeFilter::SHORT),
             // expectation corrected: first open -> first fill, because the terminal quote cannot move the purchase.
             pineforge::metrics::compute_equity_stats(curve, curve.size(),
                 initial_capital_, chart_timezone_, first_bar_open_, current_bar_.close,
@@ -55,22 +95,25 @@ private:
     bool long_side_;
 };
 
-std::vector<Bar> feed() {
+std::vector<Bar> feed(std::int64_t step_ms) {
     std::vector<Bar> bars;
     for (int index = 0; index <= 60; ++index) {
         const double price = 100.0 + index * 0.125;
         bars.push_back({price, price + 0.25, price - 0.25, price + 0.125,
-                        1.0, T + index * 60000LL});
+                        1.0, T + index * step_ms});
     }
     return bars;
 }
 
 void compare(bool long_side, bool stream, bool magnifier = true,
              std::int64_t quote_offset = 0, bool metadata = false,
-             CommissionType commission = CommissionType::PERCENT) {
-    scenario = stream ? "ended stream" : "batch";
+             CommissionType commission = CommissionType::PERCENT, bool one_minute = false) {
+    scenario = one_minute ? "chart of one minute" : stream ? "ended stream" : "batch";
     QuoteHost baseline(long_side, commission), quoted(long_side, commission);
-    const auto bars = feed();
+    // Fifteen bars make a chart bar, of one minute each or of four seconds.
+    const auto bars = feed(one_minute ? 4000 : 60000);
+    const char* const input = one_minute ? "4S" : "1";
+    const char* const chart = one_minute ? "1" : "15";
     const auto quote_time = bars.back().timestamp + quote_offset;
     CHECK(quoted.set_report_terminal_quote(quote_time, 112.0));
     CHECK(!quoted.set_report_terminal_quote(quote_time, std::numeric_limits<double>::quiet_NaN()));
@@ -82,12 +125,12 @@ void compare(bool long_side, bool stream, bool magnifier = true,
     }
     for (auto* host : {&baseline, &quoted}) {
         if (stream) {
-            CHECK(host->stream_begin(bars.data(), 15, "1", "15"));
+            CHECK(host->stream_begin(bars.data(), 15, input, chart));
             for (std::size_t index = 15; index < bars.size(); ++index)
                 CHECK(host->stream_push_bar(bars[index]));
             CHECK(host->stream_end(false));
         } else {
-            host->run(bars.data(), static_cast<int>(bars.size()), "1", "15", magnifier);
+            host->run(bars.data(), static_cast<int>(bars.size()), input, chart, magnifier);
         }
         CHECK(host->last_error().empty());
     }
@@ -143,12 +186,12 @@ void compare(bool long_side, bool stream, bool magnifier = true,
     }
     CHECK(marks == (presented ? 2 : 0));
     CHECK(presented ? change != 0.0 : change == 0.0);
-    double paid_entries = 0.0;
-    for (const auto& lot : quoted.native_open_lots(112.0)) paid_entries += lot.entry_commission;
+    // One trade has closed. The losses hold what the open lots have paid.
+    const double net = quoted.raw_net_profit_sum() - quoted.open_entry_fees_paid();
     // Derived from rule 25 (machine play); no TradingView reading
     CHECK(after.net_profit == before.net_profit);
     // Derived from rule 25 (machine play); no TradingView reading
-    CHECK(!presented || quoted.raw_net_profit_sum() - paid_entries == after.metrics.all.net_profit);
+    CHECK(!presented || net == after.metrics.all.net_profit);
     CHECK(before.equity_curve_len == after.equity_curve_len);
     for (std::int64_t index = 0; index < before.equity_curve_len; ++index) {
         auto normalized = after.equity_curve[index];
@@ -158,8 +201,9 @@ void compare(bool long_side, bool stream, bool magnifier = true,
             // expectation corrected: minute 59 close -> partial sale, because the sale fills at minute 45.
             CHECK(normalized.open_profit == (after.trades[0].exit_price - position.average_price)
                                              * position.signed_units);
-            CHECK(normalized.equity == 10000.0 + (quoted.raw_net_profit_sum()
-                                                  + (normalized.open_profit - paid_entries)));
+            // expectation corrected: the lots' fees off the open profit -> among the losses, because
+            // they are lost until each trade takes its share out (docs/order-machine.md, Equity).
+            CHECK(normalized.equity == (10000.0 + net) + normalized.open_profit);
             normalized.time_ms = before.equity_curve[index].time_ms;
             normalized.equity = before.equity_curve[index].equity;
             normalized.open_profit = before.equity_curve[index].open_profit;
@@ -174,9 +218,8 @@ void compare(bool long_side, bool stream, bool magnifier = true,
     normalized.trace = before.trace;
     normalized.trace_names = before.trace_names;
     // Annualize the minute-59 close, not the sale or the terminal quote.
-    const double net_open = before.metrics.equity.open_pl - paid_entries;
-    const double ending = presented ? 10000.0 + (baseline.raw_net_profit_sum() + net_open)
-                                    : (10000.0 + baseline.raw_net_profit_sum()) + net_open;
+    // expectation corrected: the lots' fees off the open profit -> among the losses, as above.
+    const double ending = (10000.0 + net) + before.metrics.equity.open_pl;
     auto expected_metrics = baseline.projected_metrics(after, ending);
     // Source: derived: rules :259, :202, the last close prices the held account independently of curve samples.
     expected_metrics.equity.open_pl = before.metrics.equity.open_pl;
@@ -270,6 +313,10 @@ int main() {
         compare(long_side, false, true, 0, true);
         compare(long_side, false, true, 0, false, CommissionType::CASH_PER_CONTRACT);
         compare(long_side, false, true, 0, false, CommissionType::CASH_PER_ORDER);
+        // A chart of one minute is no other than the rest. Its last chart bar opens at second
+        // 180, and the quote at second 240 is "exactly one chart interval later"
+        // (docs/report-terminal-quote.md).
+        compare(long_side, false, true, 0, false, CommissionType::PERCENT, true);
     }
     std::printf("report-only terminal quote: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

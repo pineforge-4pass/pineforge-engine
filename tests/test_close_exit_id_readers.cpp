@@ -37,6 +37,9 @@ const Example examples[] = {
     {"exit order", "stop", [](Host& h, const std::string& note) {
         h.strategy_exit("stop", "lot", missing, 95, missing, missing, missing, 100, note);
     }},
+    {"exit order named like a margin call", "Close position order", [](Host& h, const std::string& note) {
+        h.strategy_exit("Close position order", "lot", missing, 95, missing, missing, missing, 100, note);
+    }},
     {"turn", "turn", [](Host& h, const std::string& note) {
         h.strategy_entry("turn", false, missing, missing, 1, note);
     }},
@@ -190,6 +193,9 @@ void check(const Example& example, const char* note) {
     require("script matches expected comment", batch.closed_trade_exit_comment_equals(0, comment), true);
     compare("C", c_exit(batch));
     const BacktestEngine& engine = batch;
+    // The order tells the cause (pineforge.h). A name the script may also give does not.
+    require("margin call", engine.closed_trade_close_cause(0) == PF_CLOSE_CAUSE_LIQUIDATION,
+            example.name == std::string("margin call"));
     compare_row("C++", engine.get_report_trade(0));
     const report::EngineReportTradeSourceV1 source(engine);
     compare("trade text", exit_text(source));

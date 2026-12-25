@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -579,6 +580,85 @@ RunFailureValue run_failure_value_of(const BacktestEngine& engine) noexcept {
     const auto quota = detail::run_quota_failure();
     if (quota.code != RunFailureCode::none) return quota;
     return NativeExecutionConsumer::failure_value_of(engine);
+}
+
+// The generated-code helpers. They end the run, so a strategy calls them here instead of
+// compiling them again.
+
+void pine_no_data_stop(const char* function, const char* call,
+                       std::int32_t line, const char* english) {
+    throw coded<std::runtime_error>(
+        RunFailureCode::no_data_request,
+        {{"function", function}, {"call", call}, {"line", line}}, english ? english : "");
+}
+
+void pine_other_symbol_stop(const char* function, const char* symbol_literal_or_null,
+                            const char* call, std::int32_t line, const char* english) {
+    RunFailureArgs args{{"function", function}, {"call", call}, {"line", line}};
+    if (symbol_literal_or_null) args.emplace_back("symbol", symbol_literal_or_null);
+    throw coded<std::runtime_error>(RunFailureCode::other_symbol_request, args,
+                                    english ? english : "");
+}
+
+void pine_array_stop(const char* reason, const char* method_or_null, const char* english) {
+    RunFailureArgs args{{"reason", reason}};
+    if (method_or_null) args.emplace_back("method", method_or_null);
+    throw coded<std::runtime_error>(RunFailureCode::pine_array_error, args,
+                                    english ? english : "");
+}
+
+void pine_collection_stop(const char* collection, const char* reason, const char* english) {
+    const char* text = english ? english : "";
+    // Only the contract's two collections: pine_na_reference alone would also
+    // take the other objects of its list.
+    const bool listed = collection && (std::strcmp(collection, "array") == 0
+                                       || std::strcmp(collection, "matrix") == 0);
+    if (listed && reason && std::strcmp(reason, "na_reference") == 0) {
+        throw coded<std::runtime_error>(RunFailureCode::pine_na_reference,
+                                        {{"object", collection}}, text);
+    }
+    if (listed && reason && std::strcmp(reason, "historical_modified") == 0) {
+        throw coded<std::runtime_error>(
+            RunFailureCode::pine_array_error,
+            {{"reason", "historical_modified"}, {"collection", collection}}, text);
+    }
+    throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {}, text);
+}
+
+void pine_na_stop(const char* object, const char* english) {
+    throw coded<std::runtime_error>(RunFailureCode::pine_na_reference, {{"object", object}},
+                                    english ? english : "");
+}
+
+void pine_limit_stop(const char* limit, std::int64_t max, const char* english) {
+    RunFailureArgs args{{"limit", limit}};
+    if (max >= 0) args.emplace_back("max", max);
+    throw coded<std::runtime_error>(RunFailureCode::pine_runtime_limit, args,
+                                    english ? english : "");
+}
+
+void pine_unsupported_stop(const char* reason, std::int32_t line, const char* english) {
+    RunFailureArgs args{{"reason", reason}};
+    if (line >= 0) args.emplace_back("line", line);
+    throw coded<std::runtime_error>(RunFailureCode::request_unsupported, args,
+                                    english ? english : "");
+}
+
+void pine_string_stop(const char* reason, const char* english) {
+    throw coded<std::runtime_error>(RunFailureCode::pine_string_error, {{"reason", reason}},
+                                    english ? english : "");
+}
+
+void pine_timezone_stop(const char* function, const char* zone, const char* english) {
+    throw coded<std::runtime_error>(
+        RunFailureCode::pine_timezone_error,
+        {{"bar_index", run_error_bar_index()}, {"function", function}, {"zone", zone}},
+        run_error_bar_prefix() + (english ? english : ""));
+}
+
+void pine_engine_invariant(const char* english) {
+    throw coded<std::runtime_error>(RunFailureCode::engine_invariant, {},
+                                    english ? english : "");
 }
 
 }  // namespace pineforge

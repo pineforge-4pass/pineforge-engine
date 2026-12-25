@@ -16,7 +16,7 @@
 //   * no request is refused, at submission or at a match;
 //   * the cash entry spends the full budget and pays commission separately;
 //   * three tapes close by take-profit, trail and stop respectively; the
-//     take-profit's siblings are withdrawn as CancelReason::OwnerGone;
+//     take-profit's siblings are withdrawn as CancelReason::Group;
 //   * armed levels use the Pine block's profit, loss, trail_points and
 //     trail_offset values as tick counts on the declared price grid;
 //   * the row's commission is commission_value percent of both notionals.
@@ -214,7 +214,10 @@ int main() {
         if (std::holds_alternative<no::AcceptedEvent>(*row.command)) ++accepted;
         if (const auto* c = std::get_if<no::CancelledEvent>(&*row.command)) {
             const std::string& label = c->request().label;
-            if (c->reason == no::CancelReason::OwnerGone && (label == "sl" || label == "trail"))
+            // expectation corrected: OwnerGone -> Group, because each exit on the page has a cohort of
+            // its own now. "Group comes first: the fill of another member ended it, also by taking
+            // its lots" (native_order.hpp, CancelReason).
+            if (c->reason == no::CancelReason::Group && (label == "sl" || label == "trail"))
                 ++sibling_cancels;
         }
         if (const auto* r = std::get_if<no::RejectedEvent>(&*row.command)) {
@@ -232,11 +235,11 @@ int main() {
             std::printf("  replace refused: reason %d\n", static_cast<int>(r->reason));
         }
     }
-    std::printf("requests accepted=%d rejected=%d owner-gone cancels of sl/trail=%d\n", accepted,
+    std::printf("requests accepted=%d rejected=%d group cancels of sl/trail=%d\n", accepted,
                 rejected, sibling_cancels);
     check(accepted >= 4, "the entry and its three legs are accepted");
     check(rejected == 0, "no request is refused");
-    check(sibling_cancels == 2, "the take-profit's two siblings are withdrawn (OwnerGone)");
+    check(sibling_cancels == 2, "the take-profit's two siblings are withdrawn (Group)");
 
     const double fee = PF_P2N_PINE_COMMISSION_PERCENT / 100.0;
     check(host.trade_count() >= 1, "the entry closes");

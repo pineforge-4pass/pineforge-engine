@@ -102,10 +102,13 @@ struct Host final : NativeStrategyHost {
             close_accepted = result.status == no::SubmitStatus::Accepted && result.handle.has_value();
         }
         if (record_own && next < observations.size()) {
-            equity_curve_.push_back(observations[next++]);
+            store_equity_point(observations[next++]);
             // A last-point rewrite is judged at capture, after the edit.
-            if (rewrite_first && next == observations.size())
-                equity_curve_.front().equity = rewritten_equity;
+            if (rewrite_first && next == observations.size()) {
+                auto first = recorded_equity_point(0);
+                first.equity = rewritten_equity;
+                replace_equity_point(0, first);
+            }
         }
     }
     void present_report(ReportC* report) const override {

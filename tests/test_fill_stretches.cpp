@@ -74,20 +74,18 @@ public:
     }
 
     std::vector<Observed> events;
-    mutable std::map<std::uint64_t, std::string> issued;
+    std::map<std::uint64_t, std::string> issued;
     std::string expected_call = "Margin call 0";
     double chart_close = absent;
     int resting = -1;
 
-    std::string margin_call_id(std::uint64_t number) const override {
-        const auto id = PineStrategyHost::margin_call_id(number);
+    void margin_call_issued(std::uint64_t number) override {
         link_.standing_orders([&](const source::OrderLink::StandingOrder& row) {
             if (row.family != source::PineOrderFamily::Margin) return true;
-            if (!issued.emplace(row.place, id).second)
+            if (!issued.emplace(row.place, "Margin call " + std::to_string(number)).second)
                 throw std::logic_error("wrong pending label or repeated margin place");
             return false;
         });
-        return id;
     }
 
     void on_native_applied_event(const native_order::ExecutionAppliedEvent& fill,
@@ -279,9 +277,9 @@ struct PendingBook final : Book {
     }
 };
 
-bool budget_counts_fills_not_script_calculations() {
-    // The two stops fill separately on the rise. The budget counts both
-    // fills, not the single script calculation at the high.
+bool counts_the_calculation_and_not_both_fills() {
+    // The two stops fill separately on the rise. The run counts the single
+    // script calculation at the high.
     const Bar bars[] = {{100, 100, 100, 100, 1, 60'000}, {100, 104, 92, 99, 1, 120'000}};
     Book book(Begin::Stops, 1000, {});
     book.run(bars, 2, "1", "1");
@@ -302,8 +300,10 @@ bool budget_counts_fills_not_script_calculations() {
     }
     const auto counted = book.native_recalculation_count();
     const auto skipped = book.native_recalculations_skipped();
-    if (counted == 2 && skipped == 0) return true;
-    std::fprintf(stderr, "FAIL fill budget: counted %llu/2, skipped %llu/0\n",
+    // expectation corrected: 2 -> 1, because the count says "how many recalculations the kernel
+    // has driven" (native_host.hpp), and a script has one for all the fills of a stop.
+    if (counted == 1 && skipped == 0) return true;
+    std::fprintf(stderr, "FAIL fill budget: counted %llu/1, skipped %llu/0\n",
                  static_cast<unsigned long long>(counted), static_cast<unsigned long long>(skipped));
     return false;
 }
@@ -612,7 +612,7 @@ int main() {
     ok &= check("R23 funded path", Begin::RestingWithCall, 2600, peak, {
         signal, {'E', H, 101, -10}, {'E', H, 102, -10},
         {'X', L, 98, 1}, {'C', end, 97, -19}, {'F', O, 101, 1}, {'C', end, 99, -18}}, {}, &later);
-    ok &= budget_counts_fills_not_script_calculations();
+    ok &= counts_the_calculation_and_not_both_fills();
     ok &= pending_order_names(1000, true);
     ok &= pending_order_names(925, false);
     return ok ? 0 : 1;

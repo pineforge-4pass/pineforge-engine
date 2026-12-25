@@ -205,6 +205,8 @@ def main():
                 before = checked([runner, "report", "--ledger", str(ledger)])
                 with sqlite3.connect(ledger) as database:
                     database.execute("DROP TABLE report_integrity")
+                # A ledger from before that table has no saved state beside it either, so the run plays every input again.
+                Path(f"{ledger}.state").unlink(missing_ok=True)
                 checked([runner, "report", "--ledger", str(ledger)], 1)
                 checked(full_command)
                 assert checked([runner, "report", "--ledger", str(ledger)]) == before

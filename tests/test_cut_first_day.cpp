@@ -10,8 +10,8 @@
 
 // The first price can come in the middle of a day. That day is a bar of a daily chart all the
 // same, as a cut hour, week or month is, and a request for days reads it. A holiday behind it
-// that was traded and makes one bar with the next day changes nothing there. Nor does it change
-// the bars that rows before the hours are in. The dates and prices are made up.
+// that was traded and makes one bar with the next day changes nothing there. Rows before the hours
+// are in no bar of days. The dates and prices are made up.
 
 namespace {
 using namespace pineforge;
@@ -150,14 +150,14 @@ private:
 bool check_rows_before_the_hours(Told told, int width) {
     const auto rows = rows_before_the_hours(width);
     const auto input = std::to_string(width);
-    // By the hours each date has a day of 24 hours from 9:30 on, so the rows before the hours
-    // are in the day before: Friday's in Thursday's, Monday's in Sunday's. A list of all days
-    // lets each of its days go on until the next one opens: Monday's are in Friday's there.
+    // expectation corrected: the rows before the hours were in the bar of the day before, Friday's in
+    // Thursday's and Monday's in Sunday's -> in none, because a chart of days that is joined from shorter
+    // bars holds those inside the hours alone, as a requested day does (docs/pages/mtf.md).
     const auto day = [](int date, double close) { return Read{new_york(date, 570), close, 0}; };
     const std::vector<Read> want[]{
-        {day(3, 2), day(4, 5), day(6, 7), day(7, 12), day(8, 16), day(9, 19)},
-        {day(3, 2), day(4, 5), day(6, 7), day(7, 12), day(8, 19)},
-        {day(3, 2), day(4, 7), day(7, 12), day(8, 19)},
+        {day(4, 5), day(7, 10), day(8, 14), day(9, 19)},
+        {day(4, 5), day(7, 10), day(8, 19)},
+        {day(4, 5), day(7, 10), day(8, 19)},
     };
     bool ok = true;
     for (const bool every_tick : {false, true}) {
@@ -175,15 +175,56 @@ bool check_rows_before_the_hours(Told told, int width) {
                   << ", got" << text(chart.reads) << ", '" << chart.last_error() << "'\n";
         ok = false;
     }
-    // A live run that begins with such rows has the same first bar.
-    Days live;
-    const bool played = live.tell(told) && live.stream_begin(rows.data(), 2, input, "1D")
-        && live.stream_push_bar(rows[2]) && live.stream_end(false);
-    if (played && !live.reads.empty() && live.reads.front() == want[told].front()) return ok;
-    std::cerr << "FAIL live from rows of " << input << " minutes, two before the hours, " << told_names[told]
-              << ": expected first" << text({want[told].front()}) << ", got" << text(live.reads) << ", '"
-              << live.last_error() << "'\n";
+    // A live run whose history begins with such rows has the same first bar, which Monday's first trade
+    // ends. Two of them alone are no history.
+    Days live, early;
+    const bool played = live.tell(told) && live.stream_begin(rows.data(), 5, input, "1D")
+        && live.stream_push_bar(rows[7]) && live.stream_end(false);
+    if (!played || live.reads.empty() || !(live.reads.front() == want[told].front())) {
+        std::cerr << "FAIL live from rows of " << input << " minutes, two before the hours, " << told_names[told]
+                  << ": expected first" << text({want[told].front()}) << ", got" << text(live.reads) << ", '"
+                  << live.last_error() << "'\n";
+        ok = false;
+    }
+    const bool begun = !early.tell(told) || early.stream_begin(rows.data(), 2, input, "1D");
+    if (!begun && early.last_error().find("inside the run's hours") != std::string::npos) return ok;
+    std::cerr << "FAIL live from two rows of " << input << " minutes before the hours, " << told_names[told]
+              << ": expected a refusal that names the hours, got '" << early.last_error() << "'\n";
     return false;
+}
+
+// The same rows on a chart of three days. They are counted from 1 January, so the fourth date,
+// Friday the 4th, opens such a bar. It holds Monday and Tuesday, too. Where the holiday is listed,
+// Tuesday counts for Wednesday, and Friday's bar ends with that day. The rows before the hours are in
+// no bar.
+bool check_three_days(Told told, int width) {
+    const auto rows = rows_before_the_hours(width);
+    const auto input = std::to_string(width);
+    // expectation corrected: the close was 16, of Wednesday's last row before the hours -> 14, of
+    // Tuesday's last row, because the chart's bar holds the rows inside the hours alone.
+    const std::vector<Read> want{{new_york(4, 570), told == Holidays ? 19.0 : 14.0, 0}};
+    Days chart;
+    const bool heard = chart.tell(told);
+    chart.run(rows.data(), static_cast<int>(rows.size()), input, "3D");
+    bool ok = heard && chart.last_error().empty() && chart.reads == want;
+    if (!ok) std::cerr << "FAIL three days over history from rows of " << input << " minutes, " << told_names[told]
+                       << ": expected" << text(want) << ", got" << text(chart.reads) << ", '"
+                       << chart.last_error() << "'\n";
+    // Live, up to Monday's and up to Wednesday's first trade. This one ends Friday's bar where nobody
+    // tells of the holiday. Before it the run hears that nothing more has traded on Tuesday.
+    for (const int known : {5, 16}) {
+        const auto bars = known == 16 && told == Nothing ? want : std::vector<Read>{};
+        const Bar& next = rows[known == 16 ? 16 : 7];
+        Days live;
+        const bool played = live.tell(told) && live.stream_begin(rows.data(), known, input, "3D")
+            && live.stream_advance_time(next.timestamp) && live.stream_push_bar(next) && live.stream_end(false);
+        if (played && live.reads == bars) continue;
+        std::cerr << "FAIL three days live behind " << known << " rows of " << input << " minutes, "
+                  << told_names[told] << ": expected" << text(bars) << ", got" << text(live.reads) << ", '"
+                  << live.last_error() << "'\n";
+        ok = false;
+    }
+    return ok;
 }
 }  // namespace
 
@@ -193,5 +234,7 @@ int main() {
         ok &= check(told);
         for (const int width : {60, 5}) ok &= check_rows_before_the_hours(told, width);
     }
+    for (const auto told : {Nothing, Holidays})
+        for (const int width : {60, 5}) ok &= check_three_days(told, width);
     return ok ? 0 : 1;
 }

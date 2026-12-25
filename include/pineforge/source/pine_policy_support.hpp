@@ -1,16 +1,11 @@
 #pragma once
 
 #include <pineforge/array.hpp>
-#include <pineforge/order_action.hpp>
 
 #include <cstddef>
 #include <string>
 
 namespace pineforge::source {
-
-inline double tv_money_round(double value) {
-    return order_action::money_round(value);
-}
 
 inline const std::string& pine_enum_str_at(const std::string* table, std::size_t n,
                                            int idx) {
