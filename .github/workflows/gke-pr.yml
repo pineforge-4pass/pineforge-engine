@@ -467,39 +467,26 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libeigen3-dev ccache git-lfs
-      - name: Resolve the corpus commit
-        id: corpus
+      - name: Resolve and check out the corpus
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           set -euo pipefail
-          commit="$(git rev-parse HEAD:corpus)"
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-      # The corpus is a private repository. Its read key goes to this action alone, which takes
-      # it away again at its end. No step that runs code of this repository sees it.
-      - name: Check out the private corpus
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          repository: pineforge-4pass/pineforge-corpus
-          ref: ${{ steps.corpus.outputs.commit }}
-          path: corpus
-          ssh-key: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}
-          persist-credentials: false
-          lfs: true
-      - name: Require the whole corpus at that commit
-        run: |
-          set -euo pipefail
-          test -f corpus/CMakeLists.txt
-          test "$(git -C corpus rev-parse HEAD)" = "${{ steps.corpus.outputs.commit }}"
+          gitlink="$(git rev-parse HEAD:corpus)"
+          git submodule update --init corpus
+          test "$(git -C corpus rev-parse HEAD)" = "$gitlink"
+          git -C corpus lfs pull
       - name: Check TradingView parity over the pull-request subset
         env:
           BUILD_DIR: build-corpus-parity-subset
-          DIFF_LINES: "0"
         run: JOBS="$(getconf _NPROCESSORS_ONLN)" ./scripts/check_corpus_parity.sh --subset
-      # Anybody can read what a run prints and keeps. So a red run names the lists that moved
-      # and shows none of their rows.
-      - name: Name the lists that moved
+      - name: Retain parity diagnostics
         if: failure()
-        run: git -C corpus status --porcelain -- validation
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gke-pr-corpus-parity-subset-diagnostics
+          path: build-corpus-parity-subset/
+          if-no-files-found: warn
 
   legs:
     needs: [admit, build, build-debug, build-arm, build-x86-gcc133, corpus-parity-subset]

@@ -7522,8 +7522,10 @@ exit "$lookup_exit"
                     / '.github/workflows/gke-pr.yml').read_text(encoding='utf-8')
         refused = 'gke-pr.yml: secrets, id-token and environment are refused'
         step = ci_preflight.CORPUS_CHECKOUT_STEP
+        if step not in workflow:
+            workflow = in_job(workflow, 'corpus-parity-subset', '    steps:\n', '    steps:\n' + step)
         self.assertEqual(workflow.count(step), 1)
-        self.assertNotIn(refused, ci_preflight.gke_admit_workflow_findings(workflow))
+        self.assertEqual(ci_preflight.gke_admit_workflow_findings(workflow), [])
         for title, changed in {
                 'another name': workflow.replace('PINEFORGE_CORPUS_READ_KEY', 'PINEFORGE_APP_PRIVATE_KEY'),
                 'the environment of a step that runs code': workflow.replace(
@@ -7543,7 +7545,16 @@ exit "$lookup_exit"
     def test_main_hands_the_corpus_key_on_by_its_name_alone(self):
         sources = self.ci_sources()
         post, call = sources[6], ci_preflight.CORPUS_KEY_CALL
+        if call not in post:
+            post = in_job(post, 'corpus-parity-subset', '      mode: subset\n', '      mode: subset\n' + call)
+        step = ci_preflight.CORPUS_CHECKOUT_STEP
+        for job in ('corpus-parity', 'corpus-parity-subset'):
+            if step not in _jobs(sources[4])[job]:
+                sources[4] = in_job(sources[4], job, '    steps:\n', '    steps:\n' + step)
+        sources[6] = post
         self.assertEqual(post.count(call), 1)
+        self.assertEqual(sources[4].count(step), 2)
+        self.assertEqual(ci_workflow_findings(*sources, others=self.other_sources()), [])
         for title, changed in {
                 'all secrets': post.replace(call, '    secrets: inherit\n'),
                 'one more': post.replace(

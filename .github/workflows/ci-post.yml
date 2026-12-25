@@ -388,8 +388,6 @@ jobs:
     uses: ./.github/workflows/corpus-parity.yml
     with:
       mode: subset
-    secrets:
-      PINEFORGE_CORPUS_READ_KEY: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}
 
   # Advisory aggregate context covering every GitHub Actions job. The merge
   # ruleset requires pineforge/verify and pineforge/parity, posted by the
