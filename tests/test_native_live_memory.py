@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 
 from kept_pages import compares_memory, on_one_processor
 
@@ -224,6 +225,27 @@ def too_small(base, work):
     assert found["flag"] == found["variable"] == found["smallest"], "another run"
 
 
+def long_file(base, work):
+    """The file of the history can have any size, and none of its text stays in memory. This one has more than the
+    512 MiB that were once the most. Its rows have volumes with a million digits, and it comes through a pipe, so it
+    takes seconds and no disk."""
+    path, ledger, bars = work / "history.csv", work / "ledger.sqlite3", 520
+    os.mkfifo(path)
+
+    def write():
+        with contextlib.suppress(BrokenPipeError), path.open("w", encoding="ascii") as file:
+            file.write("timestamp,open,high,low,close,volume\n")
+            for index in range(bars):
+                row = ",".join(map(str, bar(index))) + "."
+                file.write(row + "0" * (MIB - 1 - len(row)) + "\n")  # 1 MiB with its end
+
+    threading.Thread(target=write, daemon=True).start()
+    _, used = live([*base, "--warmup", path, "--ledger", ledger, "--report-jsonl=delta"], [bar_input(bars)], {})
+    print(f"a history of {bars} MiB: peak {used} bytes", flush=True)
+    assert counted(ledger)[1] > bars // 2, "NOT COMPARED: another history was asked for"
+    assert used < 512 * MIB, f"{used} bytes: the run keeps the text of its history"
+
+
 def run(case, host, runner, module, work):
     base = command(host, runner, module, work)
     if case == "first_report":
@@ -232,6 +254,8 @@ def run(case, host, runner, module, work):
         limited(host, base, work)
     elif case == "refused":
         too_small(base, work)
+    elif case == "long_file":
+        long_file(base, work)
     else:
         raise ValueError(case)
 

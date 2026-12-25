@@ -1092,7 +1092,7 @@ before a ledger is made.
 | `engine` | What the engine needs beside its stores with this history. `engine_parts` names the parts |
 | `arena`, `outputs` | 0: a live run has no scratch area and records no outputs |
 | `report` | 5.5 MiB for two report documents with their files |
-| `ledger` | 15 MiB for what SQLite keeps in memory |
+| `ledger` | 15 MiB for what SQLite keeps in memory. That is enough for a warmup whose report has up to about 10 GiB, such as forty million bars with a trade at every fourth. Each further GiB takes half a MiB more, which no part counts |
 | `input` | 23 MiB for one input of 1 MiB with its events and its report. 12 MiB more when the feed comes whole with every request |
 | `delivery` | 19 MiB with a receiver, for the queue of 8 MiB and the message that is sent |
 | `web` | With a receiver or a feed URL: 4 MiB, 4 MiB for each list of certificates and 256 KiB for each request at a time |

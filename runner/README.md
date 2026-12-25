@@ -1099,6 +1099,7 @@ hold bars of the chart's own timeframe, so this file fits a chart of one minute.
 
 Warmup is a user-provided CSV with exactly these columns. For a market without
 volume leave the `volume` cells empty, or the column out: the script reads na.
+The file can have any size, and the engine takes up to 2,147,483,646 bars.
 The illustrated `history-15m.csv` used by the examples has 15-minute chart bars:
 
 ```csv

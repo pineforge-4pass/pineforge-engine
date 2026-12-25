@@ -63,7 +63,7 @@ std::atomic<std::sig_atomic_t> stopped{0};
 static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free);
 void signal_stop(int) { stopped = 1; }
 constexpr std::size_t MAX_FRAME = 1024 * 1024;
-constexpr std::size_t MAX_ARTIFACT = 512 * MAX_FRAME, MAX_LIBRARY = 4096 * MAX_FRAME;  // a library is only hashed
+constexpr std::size_t ANY_SIZE = std::numeric_limits<std::size_t>::max(), MAX_LIBRARY = 4096 * MAX_FRAME;  // a library is only hashed
 constexpr const char* kStreamEndRecord = "{\"type\":\"stream_end\"}";
 
 // A cumulative JSONL line goes to descriptor 1 as it is produced: scalar
@@ -1767,7 +1767,7 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
     }
     LiveRun run;
     run.history = c.warmup;
-    run.history_limit = MAX_ARTIFACT;
+    run.history_limit = ANY_SIZE;
     if (auto directory = report_directory(c); !memory_filesystem(directory)) run.folder = std::move(directory);
     run.native = c.native.present;
     run.status_file = !c.status_file.empty();
@@ -1907,7 +1907,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     }
     const bool counted = c.counts_memory();
     WarmupFile original;
-    if (!counted) original = read_warmup(c.warmup, MAX_ARTIFACT);
+    if (!counted) original = read_warmup(c.warmup, ANY_SIZE);
     ArtifactDigests artifacts{original.sha256, file_sha256(c.strategy, MAX_LIBRARY)};
     strategy.load(c.strategy, c.max_output_series, c.list_ends, c.memory_limit);
     if (file_sha256(c.strategy, MAX_LIBRARY) != artifacts.library)
@@ -1922,7 +1922,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         // The number stands before the first bar is read.
         strategy.configure(c);
         if (!admit_memory(c, strategy, targets.size(), memory)) return 0;
-        original = read_warmup(memory->history(), MAX_ARTIFACT, static_cast<std::size_t>(memory->bars()));
+        original = read_warmup(memory->history(), ANY_SIZE, static_cast<std::size_t>(memory->bars()));
         artifacts.warmup = original.sha256;
     }
     if (original.refused) std::rethrow_exception(original.refused);

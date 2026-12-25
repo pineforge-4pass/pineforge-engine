@@ -1500,6 +1500,9 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
     add_test(NAME native_live_memory_limit_refused
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_memory.py
             refused native $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_native>)
+    add_test(NAME native_live_memory_long_file
+        COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_memory.py
+            long_file native $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_native>)
     add_executable(test_live_heap ${PROJECT_SOURCE_DIR}/tests/test_live_heap.cpp)
     target_link_libraries(test_live_heap PRIVATE pineforge_live_startup)
     target_compile_options(test_live_heap PRIVATE -UNDEBUG)
