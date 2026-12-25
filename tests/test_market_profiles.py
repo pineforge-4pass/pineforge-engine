@@ -38,6 +38,8 @@ PROFILES = {"made-up-futures": {"profile": {"name": "Made-up futures", "checked"
                                 "syminfo": {"type": "crypto", "timezone": "UTC", "session": "24x7"}}}
 NO_DAYS_OFF = ("warning: the market profile made-up-futures has no days off in it, so each weekday counts as a trading "
                "day. Name them in session_holidays.")
+ZONE_ALONE = ("--market-profile: made-up-shares: your timezone Etc/GMT+4 isn't the profile's Etc/GMT+5; say the "
+              "session, too, or leave the timezone out")
 # The same facts as the strategy finds them.
 REACHED = {**{name: FACTS[name] for name in ("type", "timezone", "session", "extended_hours", "mintick", "currency",
                                              "session_holidays")},
@@ -175,8 +177,11 @@ def together(runner, _live, library, work):
             ("made-up-shares", {"timezone": "Etc/GMT+4", "session": "0900-1700"}, "profile",
              {**REACHED, "timezone": "Etc/GMT+4", "session": "0900-1700", "extended_hours": "",
               "session_corrections": []}),
-            # The profile's own words are no other hours.
-            ("made-up-shares", {"timezone": "Etc/GMT+5", "session": "0900-1500"}, "profile", REACHED),
+            # The profile's own words are no other hours. Those that name no days mean Monday to Friday.
+            ("made-up-shares", {"timezone": "Etc/GMT+5", "session": "0900-1500:23456"}, "profile",
+             {**REACHED, "session": "0900-1500:23456"}),
+            # Round the clock the hours are the same in every zone.
+            ("round-the-clock", {"timezone": "Etc/UTC"}, "none", {"timezone": "Etc/UTC", "session": "24x7"}),
             # The list of all trading days has the days off and the short ones in it. The table of numbers counts, too.
             ("made-up-shares", {"syminfo_metadata": listed}, "own",
              {**REACHED, "session_holidays": [], "session_corrections": []}),
@@ -190,8 +195,13 @@ def together(runner, _live, library, work):
              {"mintick": 0.25, "price_steps": [0.25, 0.5], "number pricescale": None, "number minmove": None}),
             # The least quantity is its step, too.
             ("made-up-futures", {"mincontract": 5}, "none", {"qty_step": 5}),
-            # An empty list says that there are no days off. null and an empty text say nothing.
+            # An empty list says that there are no days off. A short day names none, but for the word DAYOFF.
             ("made-up-futures", {"session_holidays": []}, "own", {"session_holidays": []}),
+            ("made-up-futures", {"session_corrections": [[20300110, "0900-1200"]]}, "none",
+             {"session_corrections": ["20300110 0900-1200"]}),
+            ("made-up-futures", {"session_corrections": [[20300110, "dayoff"]]}, "own",
+             {"session_holidays": [20300110], "session_corrections": []}),
+            # null and an empty text say nothing.
             ("made-up-shares", {"mintick": None, "timezone": "", "session": None, "session_holidays": None}, "profile",
              REACHED)):
         own.write_text(json.dumps(record))
@@ -200,6 +210,11 @@ def together(runner, _live, library, work):
             held(facts, reached, record)
             assert report["applied_runtime"]["market_profile"]["days_off"] == days_off, (record, report)
         assert answers[0][0]["applied_runtime"] == answers[1][0]["applied_runtime"], (record, answers)
+
+    # With another time zone and no hours beside it none would be left.
+    own.write_text(json.dumps({"timezone": "Etc/GMT+4"}))
+    for report, _, facts in play("--market-profile", "made-up-shares", "--syminfo", own, code=2):
+        assert report["error"] == ZONE_ALONE and report["code"] == "run_request_invalid" and facts is None, report
 
 
 def live(_runner, program, library, work):
@@ -287,10 +302,11 @@ def live(_runner, program, library, work):
 
     # A profile without days off: the start says what to do, unless the user has named some.
     futures = ("--market-profile", "made-up-futures", "--symbol", "MADEUP:ONE")
-    screen, _ = play("none", *futures)
-    assert screen.count(f"pineforge-live: {NO_DAYS_OFF}\n") == 1, screen
-    screen, _ = play("named", *futures, "--syminfo", "session_holidays=20300115")
-    assert "warning: the market" not in screen, screen
+    for ledger, said, warned in (("none", (), 1), ("short", ("--syminfo", "session_corrections=20300115=0900-1200"), 1),
+                                 ("word", ("--syminfo", "session_corrections=20300115=dayoff"), 0),
+                                 ("named", ("--syminfo", "session_holidays=20300115"), 0)):
+        screen, _ = play(ledger, *futures, *said)
+        assert screen.count(f"pineforge-live: {NO_DAYS_OFF}\n") == warned, (ledger, screen)
 
     # A run whose last bar lies behind the profile's days off hears it at its start.
     write_csv(warmup, bars(84))
@@ -303,6 +319,7 @@ def live(_runner, program, library, work):
             (("--market-profile", "nowhere", "--symbol", "MADEUP:ONE"),
              '--market-profile: there is no market profile "nowhere"; there are made-up-futures, made-up-shares, '
              "round-the-clock"),
+            ((*profile, "--timezone", "Etc/GMT+4"), ZONE_ALONE),
             (("--syminfo", "mintick", "--symbol", "MADEUP:ONE"), "--syminfo mintick is neither KEY=VALUE nor a file"),
             (("--syminfo", own, "--syminfo", own), "--syminfo takes one file"),
             (("--market-profile", "made-up-shares", "--native-config", own), "native-config refuses --market-profile")):
