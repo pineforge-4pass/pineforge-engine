@@ -1105,7 +1105,9 @@ refused in the warmup and in the feed, and the refusal names its timestamp.
 One such bar can be right: some feeds send a closing print, one more bar stamped
 at the close itself. Say so with `--syminfo closing_prints=1`, and the runner takes
 it in the warmup and in the feed, as a bar of its own on the chart. Without it the
-refusal of a bar at that time names the setting. With engine 2.0.0, which is in the images
+refusal of a bar at that time names the setting. Leave a print in front of a break inside
+the trading day, such as noon or the end of a night, out of the feed: requests don't wait
+for it, and the first one is named on the screen. With engine 2.0.0, which is in the images
 2.0.0 and 2.0.1, leave these prints out of the feed: a strategy that requests larger
 timeframes can trade differently with them than in a backtest
 ([Backtest vs live](../docs/pages/streaming.md#backtest_vs_live)).

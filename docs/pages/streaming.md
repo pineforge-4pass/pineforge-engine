@@ -330,19 +330,22 @@ follows the same rule as every other chart: bars of the closed market are refuse
   then waits for the print, a later input or a time behind the close, and holds
   the print, as in a run over all bars at once. So does a requested bar that holds
   it, also where the print makes a chart bar of its own, as at 16:00 on 15 minutes.
-  In front of a break inside the day nothing waits: leave a print there, such as one
-  at 12:00 for `0930-1200,1300-1600`, out of a live feed. Without the setting a bar
-  stamped at the usual close that belongs to the bar just ended is refused, and the
-  refusal names the setting. A feed that trades on behind an early close must not set
-  it: a live run would take the bar at that close for the print, and the day's value
-  would differ by that bar from a run over history.
+  In front of a break inside the trading day nothing waits: leave a print there, such as
+  one at 12:00 for `0930-1200,1300-1600` or at the end of a night that opens the day, out
+  of a live feed. If one comes all the same, the run names the first in the warning
+  `live_input_at_a_close` (@ref report_schema). At an early close that the run was told
+  the print belongs in the feed: the chart's bar and a requested day wait for it. Without
+  the setting a bar stamped at the usual close that belongs to the bar just ended is
+  refused, and the refusal names the setting. A feed that trades on behind an early close
+  must not set it: a live run would take the bar at that close for the print, and the
+  day's value would differ by that bar from a run over history.
 - Without that setting a live run goes on with a trade that is stamped at a close, and with
   such a bar of the chart's own timeframe. It names the first one in the warning
   `live_input_at_a_close` (@ref report_schema). A run over history reads a closing print
   otherwise in its requests, so these, and with them trades, can differ. If the feed sends
-  closing prints, set `closing_prints`. If it stamps each bar at its end, stamp the bars at
-  their openings. If it goes on behind the close, leave out what comes then or give the run
-  the longer hours.
+  closing prints, set `closing_prints`, and leave those in front of a break inside the
+  trading day out. If it stamps each bar at its end, stamp the bars at their openings. If it
+  goes on behind the close, leave out what comes then or give the run the longer hours.
 
 ## One tick versus a contiguous replay
 

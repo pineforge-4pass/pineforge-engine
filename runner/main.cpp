@@ -1420,7 +1420,9 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                     : ": the market is closed at " + at;
                 if (print && !c.closing_prints)
                     words += std::string(". If the feed sends closing prints, set ") +
-                             (c.native.present ? "closing_prints in the native config" : "--syminfo closing_prints=1");
+                             (c.native.present ? "closing_prints in the native config" : "--syminfo closing_prints=1") +
+                             "; leave a print in front of a break inside the trading day, such as noon or the end of a"
+                             " night, out of the feed";
             }
             throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
         }

@@ -5176,6 +5176,18 @@ bool trading_ends_at(const SessionCalendar& calendar, const SymInfo& symbol, int
         && next_trading(calendar, symbol, ms, ms + 1, memo) > ms;
 }
 
+bool closes_usual_day(const SymInfo& symbol, const SessionDates* trading_days, int64_t ms) {
+    const internal::TradingCalendarScope lists(nullptr, trading_days, &symbol);
+    const auto filed = lists.corrected_day(ms - 1, symbol.timezone, symbol.session);
+    const auto* const calendar = filed && filed->carried ? nullptr : kept_calendar(symbol.session, symbol.timezone);
+    if (!calendar) return false;
+    // Each of several entries has the hours of its own dates.
+    auto& memo = window_calendar_memo(*calendar);
+    const auto hours = calendar->dated() ? AnyDayHours{*calendar, memo} : hours_on_any_day(*calendar, memo);
+    const auto* const day = memo_session_day_containing(hours.calendar, ms - 1, hours.memo.state(hours.calendar));
+    return day && day->last_traded_ms == ms;
+}
+
 bool trading_over(const SessionCalendar& calendar, const SymInfo& symbol, const NativeInterval& bar,
                   int64_t told, SessionDayMemo& memo) {
     if (told >= bar.next_period_open_ms) return true;

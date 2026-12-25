@@ -3433,7 +3433,8 @@ void source::PineRuntimeSecurityCursor::feed_row(
             // The other requests know the print at the close that the feed has announced (due_after). So it comes next
             // here, too, as long as it can, `own` also behind the end of this chart bar. Trades give their first time.
             const auto* const spec = completed_only ? detail::run_spec(*owner) : nullptr;
-            const auto own = spec && spec->closing_prints ? owner->print_behind(event.bar.timestamp) : std::nullopt;
+            auto own = spec && spec->closing_prints ? owner->print_behind(event.bar.timestamp) : std::nullopt;
+            if (own && !native_calendar::closes_usual_day(owner->syminfo_, &owner->symbol_calendar_, *own)) own.reset();
             const auto print = own || newest || !spec ? own
                 : NativeExecutionConsumer::bound(*owner).closing_print_due(*owner, event.bar.timestamp);
             const auto step = std::int64_t{1000} * internal::tf_to_clock_seconds(owner->input_tf_);
@@ -9320,9 +9321,10 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
     }
     const auto* const spec = detail::run_spec(*this);
     if (scheduler_.retains_stream() && spec && spec->closing_prints) {
-        // They wait alone for one that opens a chart bar of its own.
+        // They wait alone for one that opens a chart bar of its own, at the usual last close of a trading day.
         note_live_close(open_ms);
-        if (const auto print = print_behind(open_ms)) return print;
+        const auto print = print_behind(open_ms);
+        if (print && native_calendar::closes_usual_day(syminfo_, &symbol_calendar_, *print)) return print;
     }
     // A trading calendar gives the ends of its days without a next input. Only behind an early
     // one the chart bar can still take an input that these days don't tell of.

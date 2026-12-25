@@ -6558,7 +6558,8 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
             && !native_calendar::in_session(*hours, at);
         timestamped(at_close && !spec->closing_prints
                         ? " lies at the close itself. If the feed sends closing prints, set closing_prints in "
-                          "the run's settings"
+                          "the run's settings; leave a print in front of a break inside the trading day, such as "
+                          "noon or the end of a night, out of the feed"
                         : warmup_gap_text(" follows an in-session gap", " lies outside the trading hours", *spec,
                                           bars[result.index - 1].timestamp, at).c_str(), "in_session_gap");
         break;
@@ -13554,16 +13555,32 @@ void NativeExecutionConsumer::name_passed_input(std::int64_t at) noexcept {
 }
 
 void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& engine, std::int64_t at) {
-    // Hours can go on for a moment behind their close, and a day on the list of all trading days can go on there, too.
-    if (spec_ptr()->closing_prints
-        || !native_calendar::trading_ends_at(calendar_, engine.syminfo_, at, calendar_memo_)
-        || native_calendar::in_extension(calendar_, at, calendar_memo_)
-        || dated_session(engine.daily_stamp_calendar_, at)) return;
+    const auto& symbol = engine.syminfo_;
+    const auto& days = engine.daily_stamp_calendar_;
+    // Hours can go on for a moment behind their close.
+    if (!native_calendar::trading_ends_at(calendar_, symbol, at, calendar_memo_)
+        || native_calendar::in_extension(calendar_, at, calendar_memo_)) return;
+    if (spec_ptr()->closing_prints) {
+        // The print at the last close of a trading day belongs there: at the usual one, or at the one that the run was
+        // told for this date, by hours of its own or by the list of all trading days.
+        const internal::TradingCalendarScope lists(nullptr, &days, &symbol);
+        const auto own = lists.corrected_day(at - 1, symbol.timezone, symbol.session);
+        const auto* const listed = dated_session(days, at - 1);
+        if (own && !own->carried ? own->bounds.close == at
+            : (listed && listed->second == at) || native_calendar::closes_usual_day(symbol, &days, at)) return;
+        name_live_input("live_input_at_a_close",
+                        "This print lies in front of a break inside the trading day. Leave such prints out of the feed:"
+                        " requested bars, and with them trades, can differ from those of a run over history.", at);
+        return;
+    }
+    // A day on the list of all trading days can go on there, too.
+    if (dated_session(days, at)) return;
     name_live_input("live_input_at_a_close",
-                    "If this is a closing print, set closing_prints in the run's settings. If the feed stamps each bar"
-                    " at its end, stamp it at its opening. If trading goes on behind this close, leave out what comes"
-                    " then or give the run the longer hours. Otherwise requested bars, and with them trades, can differ"
-                    " from those of a run over history.", at);
+                    "If this is the closing print of the trading day, set closing_prints in the run's settings; leave"
+                    " one in front of a break inside that day out of the feed. If the feed stamps each bar at its end,"
+                    " stamp it at its opening. If trading goes on behind this close, leave out what comes then or give"
+                    " the run the longer hours. Otherwise requested bars, and with them trades, can differ from those"
+                    " of a run over history.", at);
 }
 
 // ---- declared higher-timeframe series ---------------------------------------
@@ -14658,7 +14675,8 @@ std::optional<Bar> NativeExecutionConsumer::series_bar(std::size_t subscription)
 // Why a bar behind the end of trading is refused, after the words of every bar off the grid.
 static constexpr char kUnannouncedPrint[] =
     "native confirmed bar timestamp is out of order or off the input grid: it lies at the close "
-    "itself. If the feed sends closing prints, set closing_prints in the run's settings";
+    "itself. If the feed sends closing prints, set closing_prints in the run's settings; leave a print in "
+    "front of a break inside the trading day, such as noon or the end of a night, out of the feed";
 static constexpr char kEndedBar[] =
     "native confirmed bar timestamp is out of order or off the input grid: by the run's hours and "
     "listed dates the trading of the chart's bar that holds it was over";
@@ -15018,7 +15036,7 @@ bool NativeExecutionConsumer::consume_confirmed_input(NativeStrategyHost& engine
     has_last_price_ = true;
     if (in_none) name_passed_input(interval.open_ms);
     else if (realtime_labels && input_tf_.is_fixed()
-             && pairing_.pairing == native_calendar::TimeframePairing::Passthrough)
+             && (spec_ptr()->closing_prints || pairing_.pairing == native_calendar::TimeframePairing::Passthrough))
         name_input_at_a_close(engine, bar.timestamp);
     const bool taken = in_none ? pass_input(engine, bar, accepted.interval, index)
         : contribute_input(engine, bar, accepted.interval, index, InputContribution::ConfirmedBar,
