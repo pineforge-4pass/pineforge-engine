@@ -365,12 +365,14 @@ inline HeldDay shown_day(const HeldDay& day, const std::string& zone, const std:
 // trade by day, wherever the bars begin.
 inline bool in_evening(std::int64_t ms, std::int64_t from, const std::string& zone,
                        const native_calendar::SessionCalendar& calendar) {
-    if (calendar.all_day() || !native_calendar::within_one_date(calendar)) return false;
+    if (!native_calendar::within_one_date(calendar)) return false;
     const auto date = session_close_date(ms + 1, zone);
-    const auto opens = date * 1440 + calendar.origin_minutes();
+    const auto& hours = calendar.on_day(date);
+    if (!hours.valid() || hours.all_day()) return false;
+    const auto opens = date * 1440 + hours.origin_minutes();
     return (from < wall_minute_ms(opens, zone)
-            || (calendar.declared_days() && !includes_date(calendar.trading_days(), date)))
-        && ms >= wall_minute_ms(opens + session_grid_policy::regular_end(calendar), zone);
+            || (hours.declared_days() && !includes_date(hours.trading_days(), date)))
+        && ms >= wall_minute_ms(opens + session_grid_policy::regular_end(hours), zone);
 }
 
 // Where a date opens that the usual hours open at `usual`. Trading on a day off in front of it, from `early` on, opens
@@ -430,7 +432,7 @@ public:
             }
         }
         origin_ = day->origin_ms;
-        next_origin_ = calendar.dated() && !day->spans.empty()
+        next_origin_ = native_calendar::tells_its_dates(calendar) && !day->spans.empty()
             ? day->spans.back().second : day->next_origin_ms;
         out.ordinal = day->ordinal;
         out.value = own_open ? stamp : session_period_open_ms(ts, zone, calendar.literal(), CalendarPeriod::DAY);
@@ -947,7 +949,7 @@ private:
         if (!evenings_from_) return false;
         const auto& zone = params_->zone();
         const auto& calendar = params_->schedule();
-        const auto row = first_row(wall_minute_ms(date * 1440 + calendar.origin_minutes(), zone));
+        const auto row = first_row(wall_minute_ms(date * 1440 + calendar.on_day(date).origin_minutes(), zone));
         return row < wall_minute_ms((date + 1) * 1440, zone) && in_evening(row, *evenings_from_, zone, calendar);
     }
 

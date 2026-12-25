@@ -133,26 +133,45 @@ std::string joined_windows(std::string hours);
 // A run refuses it in its hours.
 std::optional<std::string_view> unreadable_entry(std::string_view hours);
 
-// One trading date that a calendar with several entries lists. Its first open
-// and last close are minutes since 1970 on the exchange clock. The next listed
-// date's opening bounds the close.
+// Whether these hours open further back than the evening before their date, on the
+// day that F2, F3 and so on name: a Monday from Saturday or from Friday on.
+inline bool names_an_earlier_day(const SessionCalendar& hours) noexcept {
+    return !hours.windows().empty() && hours.windows().front().start_day_offset() < -1;
+}
+
+// One date of a calendar with several entries. Its first open and last close are
+// minutes since 1970 on the exchange clock. The next listed date's opening bounds
+// the close.
 struct ListedDay {
     const SessionCalendar* hours = nullptr;
     int64_t date = 0, opens = 0, closes = 0;
+    // Whether the week of the hours names the date, or a bar shows that it trades.
+    bool trades = false;
 
     // The first window can open on an earlier date. A window that starts
-    // before it on the clock opens on the trading date itself.
+    // before it on the clock opens on the trading date itself. Behind a first
+    // one that names its day, each counts its own days.
     int64_t open_of(const SessionWindow& window) const noexcept {
         const int start = window.start_minutes(), origin = hours->origin_minutes();
+        if (names_an_earlier_day(*hours)) return (date + window.start_day_offset()) * 1440 + start;
         return (start < origin ? date * 1440 : opens - origin) + start;
     }
 };
 // The first listed date from `date` on, and the last one before it.
 std::optional<ListedDay> listed_from(const SessionCalendar& calendar, int64_t date);
 std::optional<ListedDay> listed_before(const SessionCalendar& calendar, int64_t date);
+// The same among the dates that have a session day. Hours within one date give one to each, also to a
+// date that their week leaves out.
+std::optional<ListedDay> session_day_from(const SessionCalendar& calendar, int64_t date);
+std::optional<ListedDay> session_day_before(const SessionCalendar& calendar, int64_t date);
+// The first one from `date` on among these and the dates that only hours of their own in `dates` name, such as a
+// Saturday. That has the day of these hours, and the next date that an entry names opens behind it.
+std::optional<ListedDay> session_day_from(const SessionCalendar& calendar, int64_t date,
+                                          const SessionCorrections& dates);
 
-// The listed date whose session opened last, for a calendar with several
+// The date whose session day opened last, for a calendar with several
 // entries: the one place that says which entry gives an instant its hours.
+// It can be one that the week of its hours leaves out.
 // The answer holds from its opening up to the next one. Before the first
 // opening the hours are closed and the date is the civil one. Inside a run
 // an answer is kept, so each opening costs one search.
@@ -210,15 +229,21 @@ inline bool extends_past_midnight(const SessionCalendar& calendar) noexcept {
     return named_date_ahead(calendar) > 0;
 }
 
-// Whether each window lies on the civil date for which it trades. Hours of several
-// entries have no one answer.
-inline bool within_one_date(const SessionCalendar& hours) noexcept {
-    return !hours.dated() && !extends_past_midnight(hours);
+// Whether each window lies on the civil date for which it trades. With several entries
+// those of each one have to, and each date has to have one entry: beside a | a date that
+// none of them names has no hours.
+inline bool within_one_date(const SessionCalendar& hours) {
+    return hours.every_schedule([](const SessionCalendar& entry) { return !extends_past_midnight(entry); })
+        && (!hours.dated() || hours.literal().find('|') == std::string::npos);
 }
+// Whether several entries say themselves which dates trade: where one has a night, and beside
+// a |. All others go by the entry of each date as by the hours of a single one. A bar shows
+// then that a date trades which the week of its entry leaves out, such as a Sunday.
+inline bool tells_its_dates(const SessionCalendar& hours) { return hours.dated() && !within_one_date(hours); }
 
 // Whether a night before a break opens on the listed trading date before its own.
 inline bool splits_overnight(const SessionCalendar& hours) {
-    return masks_window_opens(hours) && extends_past_midnight(hours);
+    return masks_window_opens(hours) && extends_past_midnight(hours) && (!hours.dated() || tells_its_dates(hours));
 }
 // Whether one entry of these hours has such a night. There a row outside the hours can tell for which
 // trading date a night counts (two_leg_trading_day_stamps).
@@ -306,10 +331,10 @@ public:
     // Dates with hours of their own, up to the next reset(). Such a date opens,
     // trades and closes by its row, and counts its bars from its own opening,
     // as if the calendar's text listed it; the day before it lasts until then.
-    // A text that lists dates itself takes none. With `beside` these days also
-    // trade by the usual hours, for the bars that came beside their own: such a
-    // bar belongs to a cell of the same grid, and the last cell before the close
-    // still ends there.
+    // So it does beside several entries, also where none of them names the date.
+    // With `beside` these days also trade by the usual hours, for the bars that
+    // came beside their own: such a bar belongs to a cell of the same grid, and
+    // the last cell before the close still ends there.
     void own_hours(const SessionCalendar& calendar, const SessionCorrections& dates, bool beside = false);
     bool has_own_hours() const noexcept;
 
@@ -370,8 +395,8 @@ void keep_day_edge(const SessionCalendar& calendar, DayEdge edge, std::int64_t s
 
 // If hours traded on every day, an instant would have a date that they can leave out, such as the Saturday behind
 // Friday's evening. Whether they name that date, and whether they count the instant for it, too. The hours alone
-// tell it, so the answer of another week is taken here as well. Asked without the lists of a run in force. No for
-// hours of several entries.
+// tell it, so the answer of another week is taken here as well. Asked without the lists of a run in force. Entries
+// that say themselves which dates trade get a no, and the second question has none but a no for several entries.
 bool names_its_date(const SessionCalendar& calendar, std::int64_t ms, SessionDayMemo& memo);
 bool counts_for_its_date(const SessionCalendar& calendar, std::int64_t ms, SessionDayMemo& memo);
 
@@ -864,7 +889,7 @@ struct AnyDayHours {
 };
 AnyDayHours hours_on_any_day(const SessionCalendar& calendar, SessionDayMemo& memo);
 // Whether the hours hold `ms` by the clock: on a date that they name, and on any other one as if
-// they named it. Of several entries the first one has such a date.
+// they named it. Of several entries the one in force has such a date, and beside a | the first one.
 bool in_session_by_clock(const SessionCalendar& calendar, int64_t ms, SessionDayMemo& memo);
 
 // Whether a bar labelled `next` is due after the slot opening at `previous`

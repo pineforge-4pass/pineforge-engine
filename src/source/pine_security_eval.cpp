@@ -1315,8 +1315,8 @@ std::optional<source::LateRequestBar> source::PineStrategyHost::late_request_bar
     // such a bar without lookahead, too. No bar has the rows in the rest of its hours, and later ones have theirs.
     const auto* const hours = whole_hours && !ahead
         ? native_calendar::kept_calendar(syminfo_.session, syminfo_.timezone) : nullptr;
-    if (hours && (syminfo_.session_kind == "extended" || hours->windows().size() > 1
-                  || !native_calendar::within_one_date(*hours))) {
+    if (hours && (syminfo_.session_kind == "extended" || !native_calendar::within_one_date(*hours)
+                  || hours->on_day(session_close_date(row_ms + 1, syminfo_.timezone)).windows().size() > 1)) {
         const auto frame = native_calendar::parse_timeframe(timeframe);
         const auto cell = frame ? native_calendar::interval_containing(*hours, *frame, row_ms) : std::nullopt;
         if (!cell || cell->open_ms < *close || row_ms >= cell->last_traded_close_ms) return bar;
@@ -4903,7 +4903,8 @@ std::vector<std::int64_t> closes_by_hours(const NativeInstrumentFeedReadView& fe
 std::optional<native_calendar::NativeInterval> untraded_session(
         const NativeInstrumentFeedReadView& file, std::size_t at, const std::string& tz, const std::string& session) {
     const auto* const hours = tz.empty() || session.empty() ? nullptr : native_calendar::kept_calendar(session, tz);
-    if (!at || !hours || hours->dated() || native_calendar::splits_overnight(*hours)) return std::nullopt;
+    if (!at || !hours || native_calendar::tells_its_dates(*hours) || native_calendar::splits_overnight(*hours))
+        return std::nullopt;
     static const auto one_day = *native_calendar::parse_timeframe("1D");
     constexpr std::int64_t whole_day = 86'400'000;
     auto& memo = native_calendar::window_calendar_memo(*hours);

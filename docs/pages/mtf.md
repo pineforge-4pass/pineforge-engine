@@ -779,7 +779,9 @@ day like the others. It has its own `D`, `2D` and longer counts take it in, and 
 week and month hold its bars. On a chart of days `time_close("W")` names its close on every bar
 of a week that ends with it, and so does `time_close("M")` for a month, as recorded on
 TradingView. A live run that isn't told of the date names Friday's until its own bar comes.
-The same goes for hours that name no days. A list of all
+The same goes for hours that name no days, and for hours that change on a date, such as
+`0900-1500#20341016/0900-1445`, if each of them opens and closes on one date: such a day has
+the hours in force on its own date then. A list of all
 trading days (`symbol_calendar_days`) that leaves the date out between two of its days says
 that it isn't one. Beside hours that name their days a chart within the day has no day for
 its bars then: `time("D")` is na on them, and no requested day holds them.
@@ -904,6 +906,11 @@ text as it is, so write the date into both. This one closes at 13:00 on
 
 With no hours behind the slash, or with the word `DAYOFF`, nothing trades up to the next date:
 `0930-1600#20240318/#20240401/0930-1600` is closed from 18 to 31 March 2024.
+Each date goes by the part in force on it as by plain hours, also a Saturday or a Sunday that
+trades and a date that has its hours in `session_corrections`. But if one of the parts has a night,
+or if the hours differ by weekday (`|`), the text itself says which dates trade, beside those that
+have their hours in `session_corrections`: one of these counts there, too, also a Saturday that the
+text leaves out.
 A text whose last date has no hours isn't taken: leave that date out, as a run ends with its
 bars. Nor is one in which the part of a date or of some weekdays can't be read, such as
 `20251128/0930-13oo`: the run is refused, and the message names the part as you wrote it.

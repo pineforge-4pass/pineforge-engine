@@ -253,7 +253,9 @@ struct source::PineStrategyHost::RequestedSession {
     explicit RequestedSession(const SymInfo& symbol)
         : calendar(native_calendar::parse_session(symbol.session, symbol.timezone,
                                                   native_calendar::as_written)) {
-        if (calendar) memo.own_hours(*calendar, symbol.session_corrections);
+        if (!calendar) return;
+        memo.own_hours(*calendar, symbol.session_corrections);
+        days_meet.meet = native_calendar::fills_the_day(*calendar);
     }
     void read_in(const std::string& tf) {
         if (frame.literal() == tf) return;
@@ -262,6 +264,7 @@ struct source::PineStrategyHost::RequestedSession {
         at.reset();
     }
     std::optional<native_calendar::SessionCalendar> calendar;
+    internal::DaysMeet days_meet;      // of these hours
     native_calendar::Timeframe frame;  // not valid in a run of one bar that names no timeframe
     int seconds = 0;
     native_calendar::SessionDayMemo memo;
@@ -988,6 +991,8 @@ void source::PineStrategyHost::on_native_run_begin() {
         // previous run's calendar before the first session flag is read.
         session_flag_calendar_ = native_calendar::parse_session(
             syminfo_.session, syminfo_.timezone, native_calendar::as_written);
+        chart_clock_.days_meet.emplace().meet
+            = session_flag_calendar_ && native_calendar::fills_the_day(*session_flag_calendar_);
         install_symbol_calendar_metadata();
         scheduler_.run_begin(*this);
     } catch (const checked_settings::LatchedSettingsFailure& error) {
@@ -1033,13 +1038,13 @@ namespace {
 // none open on a Sunday evening: the night of a Monday opened on Friday. And
 // those that name none leave a Saturday out, of which they file the evening
 // ahead with Monday. So the legs are those of the same hours on any day.
-// Several entries name the windows of each day themselves.
+// Several entries with a night or beside a | name the windows of each day themselves.
 template<class Visit>
 bool visit_symbol_calendar_legs(
         const std::optional<native_calendar::SessionCalendar>& session,
         std::int64_t open, std::int64_t close, Visit visit) {
     if (!session || native_calendar::schedule_at(*session, close - 1).windows().size() <= 1) return false;
-    const auto* const hours = session->dated() ? nullptr
+    const auto* const hours = native_calendar::tells_its_dates(*session) ? nullptr
         : native_calendar::kept_calendar(session->literal(), session->timezone());
     const auto day = [&] {
         if (!hours) return native_calendar::session_day_at(*session, close - 1);
@@ -5683,7 +5688,8 @@ std::optional<native_calendar::SessionCalendar> hours_at_hand(
     const auto day = native_calendar::session_day_at(hours, at);
     if (!day || !day->in_session_at(at)) return std::nullopt;
     if (passes_session_filter(session, tz, at)) return hours;
-    if ((calendar.dated() && !own) || session_grid_policy::joined_over_night(usual)) return std::nullopt;
+    if ((native_calendar::tells_its_dates(calendar) && !own) || session_grid_policy::joined_over_night(usual))
+        return std::nullopt;
     const auto window = std::find_if(day->spans.begin(), day->spans.end(),
                                      [&](const auto& span) { return at < span.second; });
     std::tm opens{};
@@ -6108,10 +6114,11 @@ void source::PineStrategyHost::note_unnamed_day(std::int64_t at) {
 }
 
 // Such a date is a day like the others, unless the list leaves it out as well, and its week and month have its
-// bars anyway. Hours of several entries can leave these out of all three.
+// bars anyway. Entries that say themselves which dates trade can leave these out of all three.
 bool source::PineStrategyHost::hears_of_unnamed_day(CalendarPeriod period) const noexcept {
     return period == CalendarPeriod::DAY
-        || (period != CalendarPeriod::NONE && session_flag_calendar_ && session_flag_calendar_->dated());
+        || (period != CalendarPeriod::NONE && session_flag_calendar_
+            && native_calendar::tells_its_dates(*session_flag_calendar_));
 }
 
 void source::PineStrategyHost::warn_of_unnamed_day() const noexcept {
@@ -6133,7 +6140,7 @@ void source::PineStrategyHost::warn_of_unnamed_day() const noexcept {
         const auto trading_days = scoped_trading_days();
         const auto listed = internal::TradingCalendarScope::filed_day(
             ordinal * kMsPerDay, ordinal, syminfo_.timezone, syminfo_.session);
-        const char* hint = hours.dated()
+        const char* hint = native_calendar::tells_its_dates(hours)
             ? "a requested day, week or month leaves these bars out; if the market traded on that date,"
               " list it with its hours in session_corrections"
             : listed && !listed->trades && script_tf_seconds_ < kSecPerDay
@@ -6337,8 +6344,8 @@ static bool opens_by_clock(std::int64_t ms, const SymInfo& symbol) {
     const auto* const hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
     if (!hours) return false;
     auto& memo = native_calendar::window_calendar_memo(*hours);
-    const auto dates = hours->dated() ? native_calendar::AnyDayHours{*hours, memo}
-                                      : native_calendar::hours_on_any_day(*hours, memo);
+    const auto dates = native_calendar::tells_its_dates(*hours) ? native_calendar::AnyDayHours{*hours, memo}
+                                                                : native_calendar::hours_on_any_day(*hours, memo);
     const auto day = native_calendar::session_day_at(dates.calendar, ms, dates.memo);
     return day && day->origin_ms == ms;
 }
@@ -9252,15 +9259,22 @@ std::int64_t source::PineStrategyHost::time_by_openings(
             return day->open;
     if (session.empty() && tf_is_monthly(asked) && tf_multiplier(asked) == 1) {
         const auto& hours = calendar_hours();
-        if (!hours || hours->dated() || hours->all_day()
+        if (!hours || (hours->all_day() && !hours->dated())
             || internal::TradingPeriod::around(bar_ms, sym_tz, sym_session, CalendarPeriod::MONTH, 1))
             return own;
 
         // Use the same month as timeframe.change. A session before the first
         // scheduled one can trade, whether or not the hours name their days.
+        // With several entries each date goes by the one that holds it. One with a
+        // night tells itself which dates trade.
         const auto first = internal::session_period_key(bar_ms, sym_tz, sym_session, CalendarPeriod::MONTH);
-        const auto mask = hours->trading_days();
-        if (!mask || multi_day_detail::includes_date(mask, first)) return own;
+        const auto& entry = hours->on_day(first);
+        const auto named = [&](std::int64_t date) {
+            return multi_day_detail::includes_date(hours->on_day(date).trading_days(), date);
+        };
+        if (!entry.trading_days() || entry.all_day() || named(first)
+            || (hours->dated() && !native_calendar::within_one_date(entry)))
+            return own;
         const auto nominal = session_period_open_ms(bar_ms, sym_tz, sym_session, CalendarPeriod::MONTH);
         const auto bars = calendar_input();
         const auto instant = [&](const Bar& bar) { return dated_instant(bar.timestamp, sym_tz, sym_session); };
@@ -9280,7 +9294,7 @@ std::int64_t source::PineStrategyHost::time_by_openings(
             ? internal::session_period_key(instant(*seen), sym_tz, sym_session, CalendarPeriod::DAY) : first - 1;
         // A stream retains its warmup and the extra dates it has seen since.
         const auto* run = !foreign_context_ && scheduler_.retains_stream() ? detail::held_host_run(*this) : nullptr;
-        for (auto date = first; !multi_day_detail::includes_date(mask, date); ++date) {
+        for (auto date = first; date < first + 31 && !named(date); ++date) {
             if (date == held)
                 return session_period_open_ms(instant(*seen), sym_tz, sym_session, CalendarPeriod::DAY);
             std::int64_t open;
@@ -9302,7 +9316,8 @@ std::int64_t source::PineStrategyHost::close_with_left_out_dates(
     const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
     const auto* calendar = native_calendar::kept_calendar(hours, zone);
     if (is_na(end) || rows.empty() || !chart_day_partition_.empty() || !symbol_calendar().empty()
-        || !calendar || calendar->dated() || native_calendar::first_day_part(*calendar)) return end;
+        || !calendar || native_calendar::tells_its_dates(*calendar) || native_calendar::first_day_part(*calendar))
+        return end;
     using Days = internal::TradingCalendarScope;
     using Period = internal::TradingPeriod;
     const auto last = internal::session_period_key(end - 1, zone, hours, CalendarPeriod::DAY);
@@ -9311,10 +9326,13 @@ std::int64_t source::PineStrategyHost::close_with_left_out_dates(
         if (Period::extra_day(date, zone, hours) == Period::ExtraDay::none) continue;
         // Another text of hours can end the loan of these, so ask for them again.
         calendar = native_calendar::kept_calendar(hours, zone);
+        // Of several entries none can hold the date.
+        const auto& entry = calendar->on_day(date - shift);
+        if (!entry.valid()) continue;
         const auto any_day = native_calendar::hours_on_any_day(
             *calendar, native_calendar::window_calendar_memo(*calendar));
         const auto day = native_calendar::session_day_at(any_day.calendar,
-            wall_minute_ms((date - shift) * 1440 + calendar->origin_minutes(), zone), any_day.memo);
+            wall_minute_ms((date - shift) * 1440 + entry.origin_minutes(), zone), any_day.memo);
         if (!day || day->spans.empty()) continue;
         const auto opens = day->spans.front().first, closes = day->spans.back().second;
         // A daily row trades on the date for which its stamp stands. One at midnight UTC can lie on the evening
@@ -9610,10 +9628,12 @@ internal::TradingCalendarScope source::PineStrategyHost::scoped_trading_days(boo
     const bool of_days = script_tf_seconds_ < 0 || script_tf_seconds_ >= kSecPerDay;
     if (foreign_context_)
         return {nullptr, foreign_context_->dates.get(), &dated_symbol(openings), openings, nullptr, &print_at, this,
-                nullptr, &PineScheduler::row_before, of_days};
+                nullptr, &PineScheduler::row_before, of_days, nullptr, &requested_session().days_meet};
     const bool daily = !native_security_feeds_.empty() && has_native_daily_feed();
+    auto& meet = chart_clock_.days_meet;  // empty until the run has read its hours
     return {daily ? &chart_day_partition_ : nullptr, &symbol_calendar_, &dated_symbol(openings), openings, nullptr,
-            &print_at, this, &stands_for, &PineScheduler::row_before, of_days, days_of_weeks()};
+            &print_at, this, &stands_for, &PineScheduler::row_before, of_days, days_of_weeks(),
+            meet ? &*meet : nullptr};
 }
 
 std::int64_t source::PineStrategyHost::stands_for(const void* host, std::int64_t stamp) {
@@ -9928,7 +9948,12 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
         }
     }
     if (listed) return std::nullopt;
-    return native_calendar::next_open_with_bars(*hours, symbol, *input, next, open_ms, any_time, memo);
+    // In a break of such a date one of several entries can have a night that goes on. From there the usual hours alone
+    // would step over all that the date still trades.
+    const auto told = hours->dated() && !syminfo_.session_corrections.empty() ? run.next_opening(at, any_time)
+                                                                              : any_time;
+    return told < any_time ? run.next_row_due(symbol, told, open_ms)
+        : native_calendar::next_open_with_bars(*hours, symbol, *input, next, open_ms, any_time, memo);
 }
 
 std::int64_t source::PineStrategyHost::pine_time_tradingday_calendar(std::int64_t bar_ms) const {

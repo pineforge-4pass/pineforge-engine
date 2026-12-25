@@ -1474,7 +1474,9 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
         }
     };
     if (entry) {
-        // Several entries: the day in force knows when its windows open.
+        // Several entries: the day in force knows when its windows open. None does on a date that the week of its hours
+        // leaves out.
+        if (!entry->trades) return false;
         for (const auto& w : calendar->windows()) {
             const int64_t opens = entry->open_of(w);
             const int64_t closes = opens + session_grid_policy::window_minutes(w);
@@ -1499,10 +1501,13 @@ bool session_argument_intraday_bar(int64_t bar_ms, const std::string& session,
     if (!found && !in_break) return false;
     if (marked) {
         // By this text alone, also where it is the symbol's: a script's own
-        // hours don't follow the dates that the run lists.
+        // hours don't follow the dates that the run lists. An entry that names
+        // days ahead counts each window from its own day, and the hours of the
+        // entry alone don't say its date: the whole text does.
+        const auto& hours = entry && native_calendar::names_an_earlier_day(*calendar) ? session : cache.session;
         const internal::TradingCalendarScope text(nullptr, nullptr, nullptr);
-        open_ms = session_intraday_bucket_open_ms(bar_ms, tf_ms / 1000, tz, cache.session);
-        close_ms = session_intraday_bucket_end_ms(bar_ms, tf_ms / 1000, tz, cache.session);
+        open_ms = session_intraday_bucket_open_ms(bar_ms, tf_ms / 1000, tz, hours);
+        close_ms = session_intraday_bucket_end_ms(bar_ms, tf_ms / 1000, tz, hours);
         steady.none();  // the feed's late opens count here too
         // Ahead of the day's first open the grid is still the one that has ended.
         if (in_break && close_ms <= bar_ms) return false;
@@ -1555,14 +1560,19 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
         return false;
     const int days_back = hours->parsed.days_back;
     const auto entry = entry_day(calendar, bar_ms, symbol != nullptr);
+    const bool of_chart = symbol && session == symbol->session && tz == symbol->timezone;
     // The bar of session day `d` by the text, whether or not the symbol lists a holiday.
     const auto text_bar = [&](int64_t d) {
         if (entry) {
             // Every dated day can have a text of its own. Enough of them end the
             // loan of this calendar, so ask for it again.
             calendar = native_calendar::kept_calendar(session, tz);
-            if (const auto listed = native_calendar::listed_from(*calendar, d); listed && listed->date == d)
-                return ArgDayBar{true, wall_minute_ms(listed->opens, tz), wall_minute_ms(listed->closes, tz)};
+            if (const auto listed = native_calendar::listed_from(*calendar, d); listed && listed->date == d) {
+                // Behind a Saturday with hours of its own a Monday opens later than its entry says.
+                const auto day = of_chart ? native_calendar::session_day_from(*calendar, d, symbol->session_corrections)
+                                          : listed;
+                return ArgDayBar{true, wall_minute_ms(day->opens, tz), wall_minute_ms(listed->closes, tz)};
+            }
             if (!calendar->on_day(d).valid()) return ArgDayBar{};  // no entry holds this date
         }
         // Without dates every day has the hours found above.
@@ -1576,7 +1586,6 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
         return bar;
     };
     // The same bar with the hours that the run gives this date.
-    const bool of_chart = symbol && session == symbol->session && tz == symbol->timezone;
     const auto day_bar = [&](int64_t d) {
         ArgDayBar bar = text_bar(d);
         if (!symbol || (dated && !of_chart)) return bar;
@@ -1609,11 +1618,13 @@ bool session_argument_bar(int64_t bar_ms, const std::string& session, const std:
     // The latest session day opened by the bar; a window past midnight opens
     // the day before its day, or as many days before as it names, and a list
     // skips at most six days. Of several entries, the day in force opened last;
-    // only a session that the symbol lists for a date of its own can follow it.
+    // only a session that the symbol lists for a date of its own can follow it,
+    // or take its evening, as a Saturday takes a Monday's.
     int64_t day = 0;
     ArgDayBar held;
     bool found = false;
-    const int64_t oldest = entry ? entry->date : today - 8;
+    const int64_t oldest = !entry ? today - 8
+        : of_chart && !symbol->session_corrections.empty() ? entry->date - 8 : entry->date;
     const int64_t newest = entry && !symbol ? entry->date : std::max(oldest, today + days_back);
     for (int64_t d = newest; d >= oldest && !found; --d) {
         const ArgDayBar bar = day_bar(d);
@@ -2626,7 +2637,10 @@ static int64_t first_traded_day_stamp_ms(int64_t stamp, const std::string& tz,
             return memo.answer;
     }
     const int64_t asked = stamp;
-    for (int guard = 0; guard < 7; ++guard) {
+    // The hours of one entry trade within a week. With an entry for each date more of them can be left out in a row.
+    const auto* const text = native_calendar::kept_calendar(session, tz);
+    const int most = text && text->dated() ? 366 : 7;
+    for (int guard = 0; guard < most; ++guard) {
         // A list says itself when its dates trade, one on a weekend too.
         if (lists && Days::corrected_day(stamp, tz, session)) break;
         const auto* active = session_at(session, tz, stamp);
@@ -2881,14 +2895,17 @@ static bool closes_day_at(int64_t ms, const std::string& tz, const std::string& 
 
 // The trading day with the date on which `stamp` lies by the exchange's clock, whether or not the hours name that date.
 // None where the stamp is the exchange's midnight, on a date that the run was told is off, and beside hours that never
-// close or have several entries. The hours alone tell the day. The run's lists count a Saturday's night for the Tuesday
-// where the Monday behind it is off, and the midnight ahead of a short day for that day before it has opened.
+// close or whose entries say themselves which dates trade. The hours alone tell the day. The run's lists count a
+// Saturday's night for the Tuesday where the Monday behind it is off, and the midnight ahead of a short day for that
+// day before it has opened.
 static std::optional<native_calendar::NativeSessionDay> day_of_its_date(int64_t stamp, const std::string& tz,
                                                                        const std::string& session) {
     const auto* const hours = native_calendar::kept_calendar(session, tz);
-    if (!hours || hours->all_day() || hours->dated()) return std::nullopt;
+    if (!hours || (hours->all_day() && !hours->dated()) || native_calendar::tells_its_dates(*hours))
+        return std::nullopt;
     const auto date = session_close_date(stamp + 1, tz);
     const auto midnight = wall_minute_ms(date * 1440, tz);
+    if (hours->on_day(date).all_day()) return std::nullopt;
     const auto* const symbol = internal::TradingCalendarScope::symbol_in_force(tz, session);
     if (stamp == midnight || (symbol && listed_date(*symbol, date) == ListedDate::Holiday)) return std::nullopt;
     const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
@@ -3202,8 +3219,8 @@ std::optional<int64_t> internal::TradingPeriod::close_of_date(int64_t stamp, con
     const auto* const hours = native_calendar::kept_calendar(session, tz);
     if (!hours) return std::nullopt;
     auto& memo = native_calendar::window_calendar_memo(*hours);
-    const auto dates = hours->dated() ? native_calendar::AnyDayHours{*hours, memo}
-                                      : native_calendar::hours_on_any_day(*hours, memo);
+    const auto dates = native_calendar::tells_its_dates(*hours) ? native_calendar::AnyDayHours{*hours, memo}
+                                                                : native_calendar::hours_on_any_day(*hours, memo);
     const auto date = date_by_label(stamp, tz);
     auto day = native_calendar::session_day_at(dates.calendar, date ? wall_minute_ms(*date * 1440, tz) : stamp,
                                                dates.memo);
@@ -4424,10 +4441,14 @@ std::vector<Bar> internal::opened_rows(const std::vector<Bar>& bars, CalendarPer
             }
         }
         // Between two sessions a stamp stands for the one that opens next. In the usual hours of a
-        // date off, or of one that opens later, it stays.
+        // date off, or of one that opens later, it stays. So does that of a week or a month which begins with the
+        // evening of a day off that trades in its evening alone. By the rows this is a trading date of its own.
         if (*opens > stamp) {
+            const auto* const row = std::lower_bound(rows, end, stamp, opens_before);
+            const bool evening = unit != day && row != rows && row != end && row->timestamp == stamp
+                && TradingCalendarScope::late_alone_until(row[-1].timestamp, stamp, tz, session);
             const TradingCalendarScope usual_days(nullptr, nullptr, nullptr);
-            return {session_trades_at(session, tz, stamp) ? stamp : *opens, false};
+            return {evening || session_trades_at(session, tz, stamp) ? stamp : *opens, false};
         }
         if (*opens == stamp || !closes) return {stamp, false};
         const auto* const row = std::lower_bound(rows, end, *opens, opens_before);
@@ -4449,7 +4470,7 @@ std::vector<Bar> internal::opened_rows(const std::vector<Bar>& bars, CalendarPer
     // The session of an instant by the clock, on any date, also on one that the hours leave out.
     const auto by_clock = [&](int64_t ms) -> std::optional<native_calendar::NativeSessionDay> {
         const auto* const usual_hours = native_calendar::kept_calendar(session, tz);
-        if (!usual_hours || usual_hours->dated()) return std::nullopt;
+        if (!usual_hours || native_calendar::tells_its_dates(*usual_hours)) return std::nullopt;
         const auto any_day = native_calendar::hours_on_any_day(
             *usual_hours, native_calendar::window_calendar_memo(*usual_hours));
         const TradingCalendarScope usual_days(nullptr, nullptr, nullptr);
@@ -5550,13 +5571,14 @@ std::shared_ptr<const SessionDates> internal::periods_on_file(
     if (bars.empty() || !rows.bars || rows.ms <= 0) return nullptr;
     const TradingCalendarScope usual(nullptr, nullptr, nullptr);
     const NativeDayPartitionScope by_hours(nullptr);
-    // The last moment ahead of `until` at which the hours trade, or `until` if they go on there. No row lies behind it.
-    const auto trades_until = [&](int64_t opens, int64_t until) {
+    // The last moment ahead of `until` at which the hours trade, or `until` if they go on there. `shown` is the last
+    // row ahead of it. A date with an entry of its own has the hours of that one.
+    const auto trades_until = [&](int64_t opens, int64_t until, int64_t shown) {
+        const TradingCalendarScope entries(nullptr, nullptr, &symbol);
         const auto last = last_traded_until(opens, until, tz, session);
         if (last == until) return until;
-        // The last row can lie on a date that the hours leave out, such as a Saturday of which nobody has told the run.
+        // That row can lie on a date that the hours leave out, such as a Saturday of which nobody has told the run.
         // Then the bar goes on up to the close of that session, for the file can have more of it than the rows.
-        const auto shown = rows.count ? rows.bars[rows.count - 1].timestamp : opens - 1;
         if (shown < last.value_or(opens)) return last.value_or(until);
         const auto its = TradingCalendarScope::usual_day(shown, tz, session);
         return its && shown < its->close ? std::min(its->close, until) : until;
@@ -5571,14 +5593,20 @@ std::shared_ptr<const SessionDates> internal::periods_on_file(
     const auto add = [&](int64_t opens, int64_t until) {
         row = std::lower_bound(row, end, until, stamped_before);
         if (row == end) {
-            until = trades_until(opens, until);
+            until = trades_until(opens, until, rows.count ? end[-1].timestamp : opens - 1);
         } else if (row != rows.bars && row[-1].timestamp >= opens) {
-            const auto apart = std::max<int64_t>(until - row[-1].timestamp - rows.ms, 0);
+            const auto shown = row[-1].timestamp;
+            const auto apart = std::max<int64_t>(until - shown - rows.ms, 0);
             if (apart <= nearest) {
                 nearest = apart;
                 cut = until;
             }
+            // The day can close inside that row, as at 15:30 in one of an hour from 15:00 on. A chart bar of the day
+            // ends there, and it has the last price then.
             until -= apart;
+            const auto* const own = dated_session(listed, shown);
+            if (!own) until = trades_until(shown, until, shown);
+            else if (!dated_session(listed, until - 1)) until = own->second;
         }
         periods.emplace_back(opens, until);
     };
@@ -5660,6 +5688,19 @@ std::shared_ptr<const SessionDates> internal::periods_on_file(
         const bool ends_there = !(more && holds(behind_it))
             && (holds(sooner) || (last_fits(sooner) && !(more && fits(bars.back(), first, behind_it))));
         if (!ends_there) last_until = later;
+    }
+    // A trading date can last longer than 24 hours, as a Monday that opens on Saturday or on Friday's evening. The bar
+    // that opens with it goes on up to its close, unless the rows up to the next cut are all that it has.
+    const auto date = [&] {
+        const TradingCalendarScope lists(nullptr, nullptr, &symbol);
+        return SessionPeriod{session_period_open_ms(last, tz, session, day),
+                             session_period_close_ms(last, tz, session, day)};
+    }();
+    if (unit == day && date.open == last && last_until < date.close) {
+        const auto* const there = from(last_until);
+        const bool has_all = there != from(date.close)
+            && (made(bars.back(), from(last), there, volumes(), true) || last_fits(there));
+        if (!has_all) last_until = date.close;
     }
     // The next cut can lie in the first session behind the last one of this week or month, as on a Monday at noon. If
     // the data end ahead of it and the bar is made of the rows up to there, the bar is over with that last session. It
@@ -7040,19 +7081,20 @@ std::optional<internal::RowStretches> internal::rows_in_hours(
     // one for the pause behind the last of them, up to where the hours or the list of all trading days
     // open again. A row at a close itself can be the print there, and one in a break can reach into the
     // trading. So each of these is asked for, and outside the windows so is each one beside a date with
-    // hours of its own and where the hours have several entries. A date that trades behind its hours alone
+    // hours of its own and where entries say themselves which dates trade. A date that trades behind its hours alone
     // keeps that, or the chart would have no bar of it.
     RowStretches kept;
+    const bool by_entries = native_calendar::tells_its_dates(hours);
     const auto answer = [&](int64_t ms) -> Answer {
         const auto any_day = native_calendar::hours_on_any_day(hours, memo);
-        const auto day = hours.dated() ? native_calendar::session_day_at(hours, ms, memo)
-                                       : native_calendar::session_day_at(any_day.calendar, ms, any_day.memo);
+        const auto day = by_entries ? native_calendar::session_day_at(hours, ms, memo)
+                                    : native_calendar::session_day_at(any_day.calendar, ms, any_day.memo);
         if (day)
             for (const auto& [opens, closes] : day->spans)
                 if (opens <= ms && ms < closes) return {true, closes};
         if (Days::holds_bar(ms, seconds, tz, session) || Days::opens_in_own_day(ms, seconds, tz, session))
             return {true, Days::chart_open_until(ms, tz, session)};
-        if (hours.dated()) return {native_calendar::in_session_by_clock(hours, ms, memo), ms};
+        if (by_entries) return {native_calendar::in_session_by_clock(hours, ms, memo), ms};
         const auto late = kept.parts.empty() ? std::nullopt
             : Days::late_alone_until(rows[kept.parts.back().second - 1].timestamp, ms, tz, session);
         if (late) return {true, *late};
@@ -7716,7 +7758,8 @@ int64_t timeframe_time_close(int64_t bar_ms,
                 // the next one, as several weeks or months do.
                 const auto next = arg_period_first_day(arg_period_key(period->first_date, cp) + 1, cp);
                 const auto* calendar = native_calendar::kept_calendar(sym_session, sym_tz);
-                if (!calendar || !calendar->dated()) return keep(opening_from(next, sym_tz, sym_session, cp));
+                if (!calendar || !native_calendar::tells_its_dates(*calendar))
+                    return keep(opening_from(next, sym_tz, sym_session, cp));
                 // Several entries: the last date they list in this period.
                 if (const auto last = native_calendar::listed_before(*calendar, next))
                     bar_ms = wall_minute_ms(last->opens, sym_tz);
@@ -7796,8 +7839,8 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
     std::tm local{};
     decompose_ms_local(bar_ms, tz, local);
     const int64_t today = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
-    if (entry) {
-        // Several entries name the trading dates themselves.
+    if (entry && native_calendar::tells_its_dates(*calendar)) {
+        // These entries name the trading dates themselves.
         auto date = entry->date;
         if (!passes_session_filter(session, tz, bar_ms))
             if (const auto next = native_calendar::listed_from(*calendar, today)) date = next->date;
@@ -7943,10 +7986,10 @@ struct TradingDays {
 internal::TradingCalendarScope::TradingCalendarScope(
         const NativeDayPartition* daily, const TradingSessions* days, const SymInfo* symbol,
         const EarlyOpenings* openings, const EarlyOpenings* keeper, AskPrint print_at, const void* run,
-        AskInstant stands_for, AskRow row_before, bool of_days, const NativeDayPartition* weeks)
+        AskInstant stands_for, AskRow row_before, bool of_days, const NativeDayPartition* weeks, DaysMeet* days_meet)
     : previous_(trading_calendar), daily_(daily), weeks_(daily && weeks ? weeks : daily), days_(days),
       symbol_(symbol), openings_(openings), keeper_(keeper ? keeper : openings), print_at_(print_at), run_(run),
-      stands_for_(stands_for), row_before_(row_before), of_days_(of_days) {
+      stands_for_(stands_for), row_before_(row_before), of_days_(of_days), days_meet_(days_meet) {
     trading_calendar = this;
 }
 
@@ -8151,29 +8194,62 @@ void each_named_window(int64_t day, const std::string& tz, const std::string& se
 // Where the usual hours put a night ahead of the day, they file a date that they leave out, such as a
 // Saturday, under the next one that they name, and the evening in front of it with it. Hours of its own make
 // it a date again, from their opening on. The one that `ms` lies on, filed under `day`, and its own hours.
+// Several entries file it so where one of them opens a Monday on Friday's evening. It lasts up to the evening on
+// which Monday opens then (session_day_from).
 struct LeftOutDate {
     int64_t date;
     ArgDayBar bar;
 };
 std::optional<LeftOutDate> left_out_date(int64_t ms, int64_t day, const std::string& tz,
                                          const std::string& session, const SessionCorrections& rows) {
+    const auto own_date = [&](int64_t date) -> std::optional<LeftOutDate> {
+        const auto civil = native_calendar::native_civil_date(date);
+        const auto key = civil.year * 10000 + civil.month * 100 + civil.day;
+        const auto row = std::find_if(rows.begin(), rows.end(),
+                                      [key](const auto& entry) { return entry.first == key; });
+        const auto* own = row != rows.end()
+            ? native_calendar::kept_calendar(native_calendar::hours_of_date(row->second, date), tz) : nullptr;
+        if (!own) return std::nullopt;
+        const auto& active = own->on_day(date);
+        const auto bar = symbol_day_bar(arg_cache(active.literal(), tz, 0), date, night_from(active));
+        return bar.traded ? std::optional(LeftOutDate{date, bar}) : std::nullopt;
+    };
+    if (const auto* const hours = native_calendar::kept_calendar(session, tz);
+        hours && native_calendar::tells_its_dates(*hours)) {
+        const auto listed = rows.empty() ? std::nullopt : native_calendar::session_day_from(*hours, day, rows);
+        const auto before = listed && listed->date == day ? native_calendar::session_day_before(*hours, day)
+                                                          : std::nullopt;
+        for (auto date = day - 1; before && date > before->date; --date) {
+            const auto own = own_date(date);
+            if (!own || ms < own->bar.open_ms) continue;
+            auto until = wall_minute_ms(listed->opens, tz);
+            if (const auto next = own_date(day)) until = std::min(until, next->bar.open_ms);
+            return ms < until ? own : std::nullopt;
+        }
+        return std::nullopt;
+    }
     const auto* usual = night_ahead(tz, session);
     if (!usual) return std::nullopt;
     std::tm local{};
     decompose_ms_local(ms, tz, local);
     const auto date = days_from_civil(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday)
         + (local.tm_hour * 60 + local.tm_min >= usual->origin_minutes());
-    if (date >= day) return std::nullopt;
-    const auto civil = native_calendar::native_civil_date(date);
-    const auto key = civil.year * 10000 + civil.month * 100 + civil.day;
-    const auto row = std::find_if(rows.begin(), rows.end(), [key](const auto& entry) { return entry.first == key; });
-    const auto* own = row != rows.end()
-        ? native_calendar::kept_calendar(native_calendar::hours_of_date(row->second, date), tz) : nullptr;
-    if (!own) return std::nullopt;
-    const auto& active = own->on_day(date);
-    const auto bar = symbol_day_bar(arg_cache(active.literal(), tz, 0), date, night_from(active));
-    if (!bar.traded) return std::nullopt;
-    return LeftOutDate{date, bar};
+    return date < day ? own_date(date) : std::nullopt;
+}
+
+// Whether `ms` lies in a Monday's night that several entries put on Friday's evening, and that a Saturday with hours
+// of its own has moved to the Saturday's (native_calendar::session_day_from).
+bool in_moved_night(int64_t ms, const std::string& tz, const std::string& session, const SessionCorrections& rows) {
+    const auto* hours = rows.empty() ? nullptr : native_calendar::kept_calendar(session, tz);
+    if (!hours || !native_calendar::tells_its_dates(*hours)) return false;
+    const auto date = recurring_date(ms, tz, session);
+    const auto usual = native_calendar::session_day_from(*hours, date);
+    const auto moved = native_calendar::session_day_from(*hours, date, rows);
+    if (!usual || !moved || moved->date != date) return false;
+    const auto days = floor_div(moved->opens, 1440) - floor_div(usual->opens, 1440);
+    const auto by_text = wall_minute_ms(minutes_by_clock(ms, tz) - days * 1440, tz);
+    hours = native_calendar::kept_calendar(session, tz);
+    return days > 0 && native_calendar::in_session(*hours, by_text, native_calendar::window_calendar_memo(*hours));
 }
 
 // Where the trading day `day` opens, for which the usual hours have the night at `open`. A night opens on the
@@ -8183,7 +8259,13 @@ std::optional<LeftOutDate> left_out_date(int64_t ms, int64_t day, const std::str
 int64_t open_behind_own_dates(int64_t open, int64_t day, const std::string& tz, const std::string& session,
                               const SymInfo& symbol) {
     const auto& rows = symbol.session_corrections;
-    if (rows.empty() || listed_date(symbol, day) == ListedDate::Session) return open;
+    if (rows.empty()) return open;
+    if (const auto* const hours = native_calendar::kept_calendar(session, tz);
+        hours && native_calendar::tells_its_dates(*hours)) {
+        const auto listed = native_calendar::session_day_from(*hours, day, rows);
+        return listed && listed->date == day ? std::max(open, wall_minute_ms(listed->opens, tz)) : open;
+    }
+    if (listed_date(symbol, day) == ListedDate::Session) return open;
     const auto* usual = night_ahead(tz, session);
     if (!usual) return open;
     const int origin = usual->origin_minutes();
@@ -8340,7 +8422,7 @@ void note_weekend(const native_calendar::WeekendNight& night, const native_calen
 
 // The date in whose day part a bar at `ms` lies, by the clock on any weekday. Behind a night in
 // front of the day that is the day itself, else all of the hours. A window that goes on over
-// midnight has no such part, and hours of several entries say themselves which dates trade.
+// midnight has no such part, and entries with a night or beside a | say themselves which dates trade.
 std::optional<int64_t> day_part_date(int64_t ms, const SymInfo& symbol) {
     const auto &tz = symbol.timezone, &session = symbol.session;
     const auto* const hours = native_calendar::kept_calendar(session, tz);
@@ -8372,8 +8454,11 @@ bool only_bars_show(int64_t date, const SymInfo& symbol, const internal::Trading
 // From now on the date counts as if the run had listed it: with the usual hours, or as a day off.
 void name_date(int64_t date, const SymInfo& symbol, internal::EarlyOpenings& openings, bool day_off = false) {
     const auto civil = native_calendar::native_civil_date(date);
+    // Of several entries the one that holds the date has them.
+    const auto* const hours = native_calendar::kept_calendar(symbol.session, symbol.timezone);
+    const auto& usual = hours && hours->dated() ? hours->on_day(date).literal() : symbol.session;
     openings.bars_of.emplace_back(static_cast<std::int32_t>(civil.year * 10000 + civil.month * 100 + civil.day),
-                                  day_off ? std::string() : symbol.session.substr(0, symbol.session.find(':')));
+                                  day_off ? std::string() : usual.substr(0, usual.find(':')));
     auto dated = std::make_shared<SymInfo>(symbol);
     if (day_off) dated->session_holidays.push_back(openings.bars_of.back().first);
     else dated->session_corrections.push_back(openings.bars_of.back());
@@ -8883,16 +8968,20 @@ static DayPart day_part(int64_t ms, const std::string& tz, const std::string& se
         if (one.open <= ms && ms < one.close) part = one;
         else (one.open < ms ? before : behind) = true;
     };
-    if (filed && (!filed->carried || filed->held.value_or(false))) {
-        // Hours of the date's own. Two parts of them can open at one time of different days.
-        const auto* own = native_calendar::kept_calendar(filed->hours, tz);
-        if (!own) return {};
-        const auto& hours = own->on_day(filed->date);
+    const bool told = filed && (!filed->carried || filed->held.value_or(false));
+    const auto entry = told ? std::nullopt : entry_day(native_calendar::kept_calendar(session, tz), ms);
+    if (told || (entry && native_calendar::names_an_earlier_day(*entry->hours))) {
+        // Hours of the date's own, or of an entry that names a day ahead of the evening before. Two parts of them can
+        // open at one time of different days.
+        const auto* own = told ? native_calendar::kept_calendar(filed->hours, tz) : nullptr;
+        if (told && !own) return {};
+        const auto& hours = told ? own->on_day(filed->date) : *entry->hours;
         const int night = night_from(hours);
         std::optional<SessionPeriod> joined;
         for (const auto& w : hours.windows()) {
             const int opens = w.start_day_offset(), start = w.start_minutes();
-            const int64_t first = (filed->date + opening_day(opens, start, night)) * 1440 + start;
+            const int64_t first = told ? (filed->date + opening_day(opens, start, night)) * 1440 + start
+                                       : entry->open_of(w);
             const auto length = session_grid_policy::window_minutes(start, w.extended_end_minutes(),
                                                                     opens, w.end_day_offset());
             const SessionPeriod window{wall_minute_ms(first, tz), wall_minute_ms(first + length, tz)};
@@ -8904,6 +8993,7 @@ static DayPart day_part(int64_t ms, const std::string& tz, const std::string& se
             joined = window;
         }
         if (joined) look_at(*joined);
+        behind = behind || (filed && !told);  // the date itself, behind the trading of a day off
     } else if (const auto* hours = session_at(session, tz, ms)) {
         struct tm local {};
         decompose_ms_local(ms, tz, local);
@@ -9428,6 +9518,7 @@ bool internal::TradingCalendarScope::holds_chart_open(
         const auto listed = by_list();
         return listed && listed->trades ? closing_print(ms, tz, session) : keep(window.first, window.second);
     }
+    if (!filed && in_moved_night(ms, tz, session, clock->symbol_->session_corrections)) return true;
     // Where the list leaves out a date that the hours, which name their days, don't have either, a bar alone
     // makes no day of it.
     const auto listed = by_list();
@@ -9445,10 +9536,10 @@ bool internal::TradingCalendarScope::holds_chart_open(
 }
 
 // The usual hours with a memo of their own, for every date, also one that they leave out. With a night apart
-// from the day such a date can go on into the next one, and several entries say themselves which dates trade.
+// from the day such a date can go on into the next one, and entries can say themselves which dates trade.
 static native_calendar::AnyDayHours usual_hours(const native_calendar::SessionCalendar& hours) {
     auto& memo = native_calendar::window_calendar_memo(hours);
-    if (hours.dated() || native_calendar::splits_overnight(hours)) return {hours, memo};
+    if (native_calendar::tells_its_dates(hours) || native_calendar::splits_overnight(hours)) return {hours, memo};
     return native_calendar::hours_on_any_day(hours, memo);
 }
 
@@ -9622,8 +9713,41 @@ int64_t internal::TradingCalendarScope::instant_in_day(
 
 int64_t internal::TradingCalendarScope::within_ended_day(
         int64_t ms, const std::string& tz, const std::string& session) {
-    const auto* const hours = native_calendar::kept_calendar(session, tz);
-    return hours && native_calendar::fills_the_day(*hours) ? instant_in_day(ms, tz, session) : ms;
+    // Nobody tells of a print outside a run, nor for other hours than the symbol's (ended_by_print).
+    const auto* const clock = trading_calendar;
+    if (!clock || !clock->print_at_) return ms;
+    auto* const known = clock->days_meet_;
+    const auto can_be_one = [&] {
+        if (known) return known->meet && !known->inside.holds(ms);
+        const auto* const hours = native_calendar::kept_calendar(session, tz);
+        return hours && native_calendar::fills_the_day(*hours);
+    };
+    if (!can_be_one()) return ms;
+    if (!known || !lists_days(tz, session)) {
+        const auto at = instant_in_day(ms, tz, session);
+        // Where nothing is listed, no bar inside a trading day of the hours ends another one (ended_trading).
+        if (known && at == ms && clock->matches(tz, session))
+            if (const auto day = usual_day(ms, tz, session); day && day->trades && ms < day->close)
+                known->inside = {day->from, day->close};
+        return at;
+    }
+    // The question of ended_by_print. Trading on a day off has the close of the day before in front of it, so there
+    // each bar asks, and so does each one behind an early close.
+    const auto* const answers = clock->kept_answers();
+    const bool in_hours = answers && answers->window.holds(ms);
+    if (const auto ended = ended_trading(ms, tz, session))
+        return !in_hours && !ended->in_day && clock->print_at_(clock->run_, ended->close, ms) ? ended->close - 1 : ms;
+    // On any other bar the lists give the same answer up to the close of its day, unless a listed date begins to
+    // count before (unchanged_until). The list of all trading days does so for the day that holds the bar.
+    auto until = ms;
+    if (const auto day = closing_day(ms, tz, session))
+        until = std::min({day->close, day->until, unchanged_until(ms, tz, session)});
+    if (const auto* const all = clock->days_; all && !all->empty()) {
+        const auto* const listed = dated_session(*all, ms);
+        until = listed ? std::min(until, listed->second) : ms;
+    }
+    known->inside = {ms, until};
+    return ms;
 }
 
 int64_t internal::TradingCalendarScope::counted_at(
@@ -9868,10 +9992,11 @@ bool internal::TradingCalendarScope::has_print(
 }
 
 // Whether a row inside the hours by the clock shows that its date trades, also one that they leave out. It
-// does but for hours of several entries, which say themselves which dates trade. With a night apart from the
+// does but for entries that say themselves which dates trade. With a night apart from the
 // day that date begins on the evening before, and under a scope that keeps to the named days it doesn't trade.
 bool internal::TradingCalendarScope::holds_on_any_date(const native_calendar::SessionCalendar& hours) {
-    return !hours.dated() && !(trading_calendar && trading_calendar->named_days_ && hours.declared_days()
+    return !native_calendar::tells_its_dates(hours)
+        && !(trading_calendar && trading_calendar->named_days_ && hours.declared_days()
                                && native_calendar::splits_overnight(hours));
 }
 

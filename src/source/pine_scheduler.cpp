@@ -35,7 +35,10 @@ std::vector<std::pair<std::int64_t, std::int64_t>> regular_on_listed_date(std::i
     if (!hours || !native_calendar::within_one_date(*hours)) return {};
     std::tm local{};
     decompose_ms_local(ms, tz, local);
-    if (hours->trading_days() & (1u << (local.tm_wday + 1))) return {};
+    const auto date = native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
+    // Of several entries none can hold the date. It has no such hours then.
+    const auto named = hours->on_day(date).trading_days();
+    if (!named || (named & (1u << (local.tm_wday + 1)))) return {};
     const auto own = Days::corrected_day(ms, tz, session);
     const auto* const days = Days::days_in_force();
     const auto* const listed = own || !days ? nullptr : dated_session(*days, ms);
@@ -44,9 +47,8 @@ std::vector<std::pair<std::int64_t, std::int64_t>> regular_on_listed_date(std::i
     // Another text of hours can end the loan of these, so ask for them again.
     hours = native_calendar::kept_calendar(regular, tz);
     const auto any_day = native_calendar::hours_on_any_day(*hours, native_calendar::window_calendar_memo(*hours));
-    const auto date = native_calendar::native_civil_days(local.tm_year + 1900, local.tm_mon + 1, local.tm_mday);
     const auto day = native_calendar::session_day_at(
-        any_day.calendar, wall_minute_ms(date * 1440 + hours->origin_minutes(), tz), any_day.memo);
+        any_day.calendar, wall_minute_ms(date * 1440 + hours->on_day(date).origin_minutes(), tz), any_day.memo);
     if (!day || day->spans.empty()) return {};
     auto parts = day->spans;
     // A bar of the exchange tells no early end.
