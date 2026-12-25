@@ -44,7 +44,10 @@ const std::vector<Row> rows{
     {"before a late opening", "1100-1600", {{1000, 1015}, {1100, 1545}}},
     {"in a break", "0930-1100,1200-1600", {{930, 1045}, {1115, 1115}, {1200, 1545}}, nullptr, nullptr, true},
     {"bars of the own hours missing", "0930-1300", {{930, 1200}, {1400, 1400}}, "the first missing bar opens at"},
-    {"a late bar twice", "0930-1300", {{930, 1245}, {1400, 1400}, {1400, 1400}}, "out of order", "duplicate"},
+    // expectation corrected: the program's refusal said "duplicate" -> "a bar with this time has come already", because
+    // it names the time now and says what is wrong with it, as the script's does (CHANGELOG.md, "a second bar").
+    {"a late bar twice", "0930-1300", {{930, 1245}, {1400, 1400}, {1400, 1400}}, "out of order",
+     "a bar with this time has come already"},
 };
 
 // The time, the first and the last price and the volume of every chart bar.
