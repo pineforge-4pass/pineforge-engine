@@ -97,7 +97,9 @@ configuration**, not one-shot: it stays in effect until a caller passes
    ahead of the end of its hours has neither flag, unless a list gives that end.
 
    A chart has early and late bars when the host sets its `session_kind` to `extended`, and none when
-   it sets `regular`, whatever bars the file holds. Where nobody sets it, the bars can show it if the
+   it sets `regular`, whatever bars the file holds. If it sets `extended` and no bar of twenty days or
+   more opens outside the regular hours, the run says so: `no_bars_outside_regular_hours`
+   (@ref report_schema). Where nobody sets it, the bars can show it if the
    hours of such trading are known: for a share in New York, hours of `0930-1600` in
    `America/New_York`, they last from 04:00 to 20:00, and for any other symbol the host names
    `extended_hours`. At the first bar beside the regular hours the run looks through its history. If at

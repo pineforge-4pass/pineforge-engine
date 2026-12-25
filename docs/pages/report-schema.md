@@ -686,8 +686,9 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`,
 `days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
 `listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
-`other_symbol_beside_daily_bars`, `other_symbol_beside_unlisted_day`,
-`other_symbol_stamped_early`, `other_symbol_stamped_late` and `whole_session_on_day_off`.
+`no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
+`other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
+and `whole_session_on_day_off`.
 Each is one line with the code, the `hint` and the other `args`, such as `(session: 0930-1600)`.
 The reports of `pineforge-live` have no such list. It says every warning on the screen, once, as soon
 as the run has it.
@@ -709,6 +710,17 @@ keeps its bars inside the hours, and a date that trades behind them alone keeps 
 With such a chart `args` also holds `bars` (integer), how many bars of the history it left
 out, and `hint` says how to count them. On hours with a night apart from the day, such
 as `1500-0500,0845-1345`, such a chart keeps every bar and does not warn.
+
+`no_bars_outside_regular_hours` appears once when `session_kind` is `extended` and the run's bars,
+shorter than a day, trade on twenty days or more without one that opens outside the regular hours.
+The file then holds the regular hours alone, or its early and late bars are missing. On a chart with
+early and late trading `session.islastbar` waits for the last late bar, so it is true on no regular
+one, and every day begins and ends with the hours in `session`. If the file holds the regular hours
+alone, set `session_kind` to `regular` and give `session` these hours. The regular hours are those of
+a share in New York (`0930-1600`, where `session` holds these or `0400-2000`), for any other symbol
+the `regular_hours` of its facts; without them it does not appear. A print at the close counts as no
+late bar. A live run looks through its warmup. `args` holds `days` (integer), on how many days the
+bars trade, `hint` (string), what to do, `regular_hours` (string) and `session` (string).
 
 `days_stamped_at_a_close` appears once when the run's own daily, weekly or monthly bars are
 stamped at the session's close, such as a share's daily bars at 16:00 beside `0930-1600`. Each can

@@ -2059,6 +2059,88 @@ void a_day_that_the_list_leaves_out() {
     require(wrong.empty(), "a day that the list leaves out is not told right:" + wrong);
 }
 
+// A chart is told as one with early and late trading, and its file has the regular hours alone: on twenty days or more
+// no bar "opens outside the regular hours" (docs/pages/report-schema.md). The run says nothing where one bar does, on
+// fewer days, of a chart that is told as a regular one or by nobody, and where nobody knows the regular hours. A print
+// at the close "counts as no late bar".
+void an_extended_chart_in_name_alone() {
+    const char* const york = "America/New_York";
+    enum class More { none, early, late, prints };  // one bar on the last day, or a print at the close of every day
+    const struct {
+        const char *name, *timezone, *session, *regular, *kind, *chart;
+        int days;
+        More more;
+        const char* told;
+    } rows[] = {
+        {"the whole day as its session", york, "0400-2000", "0930-1600", "extended", "30", 24, More::none,
+         "24 0930-1600 0400-2000"},
+        {"its regular hours untold", york, "0400-2000", "", "extended", "30", 24, More::none, "24 0930-1600 0400-2000"},
+        {"the regular hours as its session", york, "0930-1600", "", "extended", "30", 24, More::none,
+         "24 0930-1600 0930-1600"},
+        {"its days named", york, "0400-2000:23456", "0930-1600:23456", "extended", "30", 24, More::none,
+         "24 0930-1600 0400-2000:23456"},
+        {"a chart of days made of these bars", york, "0400-2000", "0930-1600", "extended", "D", 24, More::none,
+         "24 0930-1600 0400-2000"},
+        {"prints at the close", york, "0400-2000", "0930-1600", "extended", "30", 24, More::prints,
+         "24 0930-1600 0400-2000"},
+        {"twenty days", york, "0400-2000", "0930-1600", "extended", "30", 20, More::none, "20 0930-1600 0400-2000"},
+        {"nineteen days", york, "0400-2000", "0930-1600", "extended", "30", 19, More::none, ""},
+        {"one early bar", york, "0400-2000", "0930-1600", "extended", "30", 24, More::early, ""},
+        {"one late bar", york, "0400-2000", "0930-1600", "extended", "30", 24, More::late, ""},
+        {"told as a regular chart", york, "0930-1600", "", "regular", "30", 24, More::none, ""},
+        {"told by nobody", york, "0930-1600", "", "", "30", 24, More::none, ""},
+        {"another exchange", "UTC", "0800-2200", "0900-1730", "extended", "30", 24, More::none,
+         "24 0900-1730 0800-2200"},
+        {"another exchange, its regular hours untold", "UTC", "0800-2200", "", "extended", "30", 24, More::none, ""},
+        {"another exchange, the same hours for both", "UTC", "0900-1730", "0900-1730", "extended", "30", 24, More::none,
+         ""},
+    };
+    std::string wrong;
+    for (const auto& row : rows) {
+        const bool share = row.timezone == york;
+        const int opens = share ? 9 * 60 + 30 : 9 * 60, closes = share ? 16 * 60 : 17 * 60 + 30;
+        std::vector<Bar> bars;
+        const auto add = [&](int day, int minute) {
+            const auto midnight = start_ms + (day * 24 + (share ? 5 : 0)) * hour_ms;
+            bars.push_back({100, 100, 100, 100, 1, midnight + minute * (hour_ms / 60)});
+        };
+        for (int day = 0, left = row.days; left > 0; ++day) {  // from Monday, 1 January 2024, on
+            if (day % 7 > 4) continue;
+            const bool last = --left == 0;
+            if (last && row.more == More::early) add(day, opens - 90);
+            for (int minute = opens; minute < closes; minute += 30) add(day, minute);
+            if (row.more == More::prints) add(day, closes);
+            if (last && row.more == More::late) add(day, closes + 30);
+        }
+        for (const bool live : {false, true}) {
+            SecurityHost host;
+            host.requests.clear();
+            host.set_syminfo_timezone(row.timezone);
+            host.set_syminfo_session(row.session);
+            require((!*row.regular || host.set_syminfo_string("regular_hours", row.regular))
+                        && (!*row.kind || host.set_syminfo_string("session_kind", row.kind)),
+                    "the hours of the chart were refused");
+            if (live)
+                require(host.stream_begin(bars.data(), static_cast<int>(bars.size()), "30", row.chart),
+                        "stream begin failed: " + host.last_error());
+            else
+                run_success(host, bars, "30", row.chart);
+            std::string told;
+            for (const auto& note : warnings(host).elements) {
+                if (note.at("code").text() != "no_bars_outside_regular_hours") continue;
+                const auto& args = note.at("args");
+                told += args.at("days").dump() + ' ' + args.at("regular_hours").text() + ' '
+                    + args.at("session").text();
+            }
+            if (told != row.told)
+                wrong += std::string("\n  ") + row.name + (live ? ", live" : "") + ": expected '" + row.told
+                    + "', got '" + told + "'";
+            if (live) require(host.stream_end(), "stream did not end");
+        }
+    }
+    require(wrong.empty(), "an extended chart with the regular hours alone is not told right:" + wrong);
+}
+
 class UnboundQueryHost final : public NativeStrategyHost {
 public:
     UnboundQueryHost() {
@@ -2189,6 +2271,7 @@ int main(int argc, char** argv) {
         {"a_list_that_begins_behind_the_first_bar", a_list_that_begins_behind_the_first_bar},
         {"a_list_that_begins_inside_the_first_bar", a_list_that_begins_inside_the_first_bar},
         {"a_day_that_the_list_leaves_out", a_day_that_the_list_leaves_out},
+        {"an_extended_chart_in_name_alone", an_extended_chart_in_name_alone},
         {"c_contract", c_contract},
     };
     int failures = 0;

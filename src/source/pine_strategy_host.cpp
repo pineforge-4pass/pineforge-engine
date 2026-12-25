@@ -4957,6 +4957,7 @@ void source::PineStrategyHost::scheduler_prepare_security_sequence(
                                  looks_into(CalendarPeriod::MONTH));
     }
     if (!bars.empty() && internal::tf_is_shorter_than_day(input_tf_)) {
+        warn_of_regular_bars_alone();
         const auto shorter = finest_rows(bars.data(), static_cast<int>(bars.size()));
         const auto &tz = syminfo_.timezone, &session = syminfo_.session;
         const internal::TradingCalendarScope lists(nullptr, &symbol_calendar_, &syminfo_);
@@ -5604,6 +5605,12 @@ bool knows_extended_hours(const SymInfo& symbol) {
     return !symbol.extended_hours.empty() || share_in_new_york(symbol);
 }
 
+// The first row behind the date of `row`.
+const Bar* behind_date(const Bar* row, const Bar* end, std::int64_t date, const std::string& tz) {
+    return std::lower_bound(row + 1, end, wall_minute_ms((date + 1) * 1440, tz),
+                            [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+}
+
 // Whether at least one date in twenty has a bar of this kind, that of `stamp` among them. The first bar of a date and
 // its last one tell it.
 template<class Kind>
@@ -5617,8 +5624,7 @@ bool on_one_date_in_twenty(const source::PineScheduler::InputView& rows, std::in
         const auto date = date_of(row->timestamp);
         // The rest has no more dates than days.
         if (found * 20 >= dates + end - date) return true;
-        const auto* const next = std::lower_bound(row + 1, rows.end(), wall_minute_ms((date + 1) * 1440, tz),
-            [](const Bar& bar, std::int64_t ms) { return bar.timestamp < ms; });
+        const auto* const next = behind_date(row, rows.end(), date, tz);
         if (date != here) {
             ++dates;
             found += kind(row->timestamp) || kind(next[-1].timestamp);
@@ -5715,6 +5721,43 @@ void source::PineStrategyHost::warn_of_unlisted_days() const noexcept {
             + ", but there are prices of that day. It counts as a day off then, so a day, a week, a month or another"
               " bar of several days can come out wrong, also with a price that is still to come. If the market was open"
               " that day, put it on the list. If it was shut, name it in session_holidays.\"}");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
+void source::PineStrategyHost::warn_of_regular_bars_alone() const noexcept {
+    try {
+        if (syminfo_.session_kind != "extended") return;
+        const auto &tz = syminfo_.timezone, &session = syminfo_.session;
+        const auto clocks = [](const std::string& hours) { return hours.substr(0, hours.find(':')); };
+        // The regular hours of a share in New York are known, also where the session holds its whole day.
+        const bool share = share_in_new_york(syminfo_)
+            || (tz == "America/New_York" && clocks(session) == "0400-2000");
+        const auto regular = share ? std::string("0930-1600") : syminfo_.regular_hours;
+        if (tz.empty() || regular.empty() || (!share && clocks(regular) == clocks(session))) return;
+        // A print at the close shows no late trading.
+        const auto beside = [&](std::int64_t ms) {
+            return !passes_session_filter(regular, tz, ms) && !passes_session_filter(regular, tz, ms - 1);
+        };
+        const auto rows = scheduler_.retained_input();
+        int days = 0;
+        for (const auto* row = rows.begin(); row != rows.end(); ++days) {
+            const auto* const next = behind_date(row, rows.end(), session_close_date(row->timestamp + 1, tz), tz);
+            if (beside(row->timestamp) || beside(next[-1].timestamp)) return;
+            row = next;
+        }
+        // On fewer days the chart of a thin share can be without one.
+        if (days < 20) return;
+        std::string args = "{\"days\":" + std::to_string(days)
+            + ",\"hint\":\"session_kind says extended, but no bar of the chart opens outside the regular hours. If the"
+              " file holds the regular hours alone, set session_kind to regular and give session these hours. If its"
+              " early and late bars are missing, add them. As it is, session.islastbar waits for late bars that never"
+              " come, and every day begins and ends with the hours in session\",\"regular_hours\":";
+        internal::canonical_json::append_json_string(args, regular);
+        args += ",\"session\":";
+        internal::canonical_json::append_json_string(args, session);
+        NativeExecutionConsumer::bound(*this).record_live_run_warning(-1, "no_bars_outside_regular_hours", args + '}');
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }

@@ -98,6 +98,15 @@ def hours(runner, module, work):
     # A chart of days joined from bars, of which some lie outside, says how many.
     said(both(runner, module, work, weekdays(3, 830, 930, 1030), ("60", "D"), SHARE),
          "bars_outside_named_hours", "set session_kind to extended", "bars: 3, session: 0930-1600")
+    # The other way round: a chart that is told as an extended one, and its file holds the regular hours alone.
+    whole = {**SHARE, "session": "0400-2000", "session_kind": "extended", "regular_hours": "0930-1600"}
+    regular = weekdays(20, *(100 * hour + 30 for hour in range(9, 16)))
+    said(both(runner, module, work, regular, ("60", "60"), whole),
+         "no_bars_outside_regular_hours", "set session_kind to regular",
+         "days: 20, regular_hours: 0930-1600, session: 0400-2000")
+    # One early bar is enough, and the screen is silent.
+    for screen, report in both(runner, module, work, [MONDAY + timedelta(hours=8), *regular], ("60", "60"), whole):
+        assert "warning" not in screen and "no_bars_outside" not in report, (screen, report[:2000])
 
 
 def counted(runner, module, work):
@@ -158,7 +167,8 @@ def lists(runner, module, work):
     # expectation corrected: 12 -> 13, because one more tells of a listed day off whose bars fill the usual hours
     # expectation corrected: 13 -> 14, because one more tells of a list of trading days that is too short in front
     # expectation corrected: 14 -> 15, because one more tells of a list of trading days that leaves one of them out
-    assert names[0] == names[1] and len(names[0]) == 15, names
+    # expectation corrected: 15 -> 16, because one more tells of an extended chart that has the regular hours alone
+    assert names[0] == names[1] and len(names[0]) == 16, names
 
 
 def short_list(runner, module, work):
