@@ -493,21 +493,23 @@ reports this once, for the first such order, with `function` (`strategy.entry` o
 the chart bar in Unix milliseconds) in `args`.
 
 `closes_count_as_one` comes from a C++ program built on `PineStrategyHost`, never from a
-converted script. All its calls of `strategy_close` without a number of their own are one
-close, and two of them have met in one calculation, so less is closed than they ask for.
-With `close_entries_rule = "FIFO"` only the last one trades: `strategy_close("A")` and
-`strategy_close("B")` close only what the second one asks for. Give closes of different
-entries a number each as the last argument, `callsite_token`, counted from 1. For one entry
-send one close for all that is wanted: with numbers, two closes that ask for more than the
-entry holds take the rest from another one. With `"ANY"` closes of two entries both
-trade, but a second close of the same entry gets no more than the first has left over: 30
-percent and then all close 70 percent, and all twice closes nothing. Numbers don't help
-there. Send one close for all that is wanted. A run reports this once, for the first such
-call, with `first` and `last` (strings), the entries that the older and the later call name,
-`hint` (string), what to do, and `time_ms` (integer, the opening time of the chart bar in
-Unix milliseconds) in `args`. It is silent when the last call ends all that is held of its
-entry. Of calls in the notice of a fill it tells only when they name two different entries:
-how many units a close of one entry gets there is known at its own turn alone.
+converted script. Two of its calls of `strategy_close` without a number of their own, the
+last argument `callsite_token`, have named the same entry, and the first still waited for its
+trade when the second came, mostly in the same calculation. They are one close: the second
+takes the place of the first, and less is closed than the two ask for. A half twice closes
+one half. With `close_entries_rule = "ANY"` the second also gets no more than the first has
+left over: 30 percent and then all close 70 percent, and all twice closes nothing. Send one
+close for all that is wanted. Numbers don't help there: with `"ANY"` they can close even
+less, and with `"FIFO"` two closes that ask for more than the entry holds take the rest from
+another one. Closes of different entries need no number, each of them trades. If you carry a
+Pine script over by hand, number its written `strategy.close` lines from 1 and give the same
+number to all closes of one written line. In one calculation only the last of these trades
+with `"FIFO"`, as on TradingView. Number all closes of a program or none, else one can take
+the place of another. A run reports the warning once, for the first such call, with `entry`
+and `hint` (strings) and `time_ms` (integer, the opening time of the chart bar in Unix
+milliseconds) in `args`. It is silent when the second call ends all that is held of its
+entry, and in the notice of a fill, where a close learns only at its own turn how many units
+it gets.
 
 `entry_served_by_earlier_close` comes from such a program with
 `close_entries_rule = "ANY"`, where a close takes units from an entry only once. A call

@@ -3432,9 +3432,9 @@ public:
         return state_.orders.empty() && state_.at_market.empty() && !exits_ && state_.cover.empty()
             && !may_have_margin();
     }
-    // The whole rows. While nothing but plain market orders waits, those stand in
-    // State::at_market and there is none here.
+    // The whole rows. While nothing but plain market orders waits, those stand in State::at_market and none is here.
     const OrderQueue& orders() const { return state_.orders; }
+    std::size_t priced_orders() const noexcept { return standing_.priced; } // so many in front wait for a price
     // The waiting order with this ticket, null without one.
     const Order* order_at(Ticket ticket) const {
         const auto row = row_of(ticket);

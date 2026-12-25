@@ -12,9 +12,9 @@
 
 namespace pine::orders {
 
-inline std::string close_id(std::size_t number) {
-    return "Close entry(s) order strategy.close_" + std::to_string(number);
-}
+// The id of a close by its number, and what stands in front of the number.
+inline constexpr char close_id_front[] = "Close entry(s) order strategy.close_";
+inline std::string close_id(std::size_t number) { return close_id_front + std::to_string(number); }
 
 inline const std::string close_all_id = "Close position order";
 inline constexpr char close_entry_prefix[] = "Close entry(s) order ";

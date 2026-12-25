@@ -385,7 +385,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
                       double percent, bool immediately, std::uint64_t place) {
     auto& run = *run_;
     if (run.nothing_to_close(entry_id)) return;
-    const std::size_t number = place ? place - 1 : 0;
+    const std::size_t number = place ? place - 1 : run.own_number(entry_id);
     const pine::orders::CloseCall call{
         entry_id, number, finite_amount(qty), finite_amount(percent), immediately};
     auto event = run.admit_close(call);
@@ -572,10 +572,31 @@ void OrderLink::Run::put_note(std::size_t ref, const Note& words, double request
     note_numbers.set(key, ref + 1);
 }
 
+std::size_t OrderLink::Run::own_number(const std::string& entry) const {
+    if (settings.close_by_id) return 0; // with "ANY" each lot has an order of its own, whatever the number
+    constexpr std::string_view front = pine::orders::close_id_front;
+    std::optional<std::size_t> own;
+    std::size_t next = 0; // behind the highest number in use
+    bool first = false;   // is 0 in use?
+    const auto look = [&](const order_machine::Order& order) {
+        const auto id = order.terms.key.letters();
+        if (!order.close || id.substr(0, front.size()) != front) return;
+        std::size_t number = 0;
+        for (const char digit : id.substr(front.size())) number = 10 * number + static_cast<std::size_t>(digit - '0');
+        if (!own && order.close->id == entry) own = number;
+        first = first || !number;
+        next = std::max(next, number + 1);
+    };
+    const auto& orders = machine.orders();
+    for (auto slot = machine.priced_orders(); slot < orders.size(); ++slot) look(orders[slot]);
+    machine.each_collected(look); // in the notice of a fill, those that still have their turn
+    return own.value_or(first ? next : 0);
+}
+
 order_machine::Steps OrderLink::Run::closing_now(const std::string& key, const std::string& entry) {
     if (!settings.close_by_id) {
         const auto place = machine.waiting_place(key);
-        const auto* const order = place && machine.sent_now(place) ? machine.order_at(place) : nullptr;
+        const auto* const order = place ? machine.order_at(place) : nullptr;
         return order && order->close ? order->steps : 0;
     }
     order_machine::Steps units = 0;
@@ -609,47 +630,35 @@ void OrderLink::Run::send_close(const pine::orders::CloseCall& call, const pine:
             " closes nothing of it. Give each step a number of its own as the last argument, callsite_token: 1, 2, 3,"
             " and from 1 again for the next entry.", entry);
     }
-    if (numbered || !closing_now(event.key, entry)) {
+    // In the notice of a fill a close gets its units at its turn, so nobody can tell yet what is left.
+    if (numbered || machine.in_round() || !closing_now(event.key, entry)) {
         send();
         return;
     }
-    // By default the older one can name another entry. Its words can still be read behind this call.
-    const auto older = any ? event.ref : machine.sender(*machine.order_at(machine.waiting_place(event.key))).ref;
     const auto what = send();
     using What = order_machine::Outcome::What;
     if (!any && (what == What::Nothing || what == What::Refused)) return; // the older one stands
-    const auto first = notes.at(older).id;
-    if (entry.empty() || first == entry) {
-        if (machine.in_round()) return; // it gets its units at its turn
-        order_machine::Steps held = 0;
-        machine.each_named(entry, [&](std::size_t, const order_machine::Lot& lot) {
-            held = order_machine::wrapped_sum(held, lot.units());
-        });
-        if (closing_now(event.key, entry) == held) return; // it ends all that is held of the entry
-    }
+    order_machine::Steps held = 0;
+    machine.each_named(entry, [&](std::size_t, const order_machine::Lot& lot) {
+        held = order_machine::wrapped_sum(held, lot.units());
+    });
+    if (closing_now(event.key, entry) == held) return; // the last one ends all that is held of the entry
     warn_closes("closes_count_as_one", any
         ? "With close_entries_rule_any, a second strategy_close of one entry in one calculation takes the place of the"
-          " first and gets no more than the first has left over, so less is closed than the two ask for, or nothing."
-          " Send one close for all that is wanted; numbers don't help here."
-        : "In one calculation, calls of strategy_close without a number of their own count as one close, and only the"
-          " last one trades. Give closes of different entries a number each as the last argument, callsite_token,"
-          " counted from 1. For one entry send one close for all that is wanted.",
-        first, &entry);
+          " first, so less is closed than the two ask for, or nothing. Send one close for all that is wanted; numbers"
+          " don't help here."
+        : "A strategy_close without a number of its own takes the place of an earlier one of the same entry that still"
+          " waits, so less is closed than the two ask for. Send one close for all that is wanted.", entry);
 }
 
-void OrderLink::Run::warn_closes(const char* code, const char* hint, const std::string& first,
-                                 const std::string* last) const noexcept {
+void OrderLink::Run::warn_closes(const char* code, const char* hint, const std::string& entry) const noexcept {
     try {
         auto& consumer = NativeExecutionConsumer::bound(host);
         if (!consumer.running()) return;
-        std::string args = last ? "{\"first\":" : "{\"entry\":";
-        internal::canonical_json::append_json_string(args, first);
+        std::string args = "{\"entry\":";
+        internal::canonical_json::append_json_string(args, entry);
         args += ",\"hint\":";
         internal::canonical_json::append_json_string(args, hint);
-        if (last) {
-            args += ",\"last\":";
-            internal::canonical_json::append_json_string(args, *last);
-        }
         args += ",\"time_ms\":" + std::to_string(bar.time_ms) + '}';
         consumer.record_live_run_warning(-1, code, std::move(args));
     } catch (...) {

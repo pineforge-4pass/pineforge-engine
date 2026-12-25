@@ -90,14 +90,16 @@ void successive_close_sites() {
         if (bar == 1) h.buy("B", 1);
         if (bar == 2) h.buy("C", 1);
         if (bar == 3) h.buy("D", 1);
+        // One written strategy.close that names another entry each time has one number. Without a number each
+        // entry would have an order of its own.
         if (bar == 4) {
-            h.strategy_close("A", "priorA");
-            h.strategy_close("B", "priorB");
+            h.close_at(1, "A", "priorA");
+            h.close_at(1, "B", "priorB");
         }
         if (bar == 5) {
-            h.strategy_close("B", "currentB");
-            h.strategy_close("C", "currentC");
-            h.strategy_close("D", "currentD");
+            h.close_at(1, "B", "currentB");
+            h.close_at(1, "C", "currentC");
+            h.close_at(1, "D", "currentD");
         }
     });
     s.play({level, level, level, level, level, level, level});

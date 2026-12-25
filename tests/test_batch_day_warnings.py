@@ -197,13 +197,12 @@ def short_list(runner, module, work):
 
 
 def closes(runner, module, work):
-    """No day is wrong here, but closes without a number of their own are one close. The script closes a half of two
-    entries in one calculation, and a half of the first once more on the next bar. By default the first of these closes
-    doesn't trade, with "ANY" the last one."""
+    """No day is wrong here, but two closes of one entry without a number of their own are one close. The script
+    closes a half of it twice, by default in one calculation, with "ANY" on two bars. Only one of the two trades."""
     days = weekdays(6, 930)
     for rule, code, words, facts in (
-            ("FIFO", "closes_count_as_one", "only the last one trades",
-             f"first: A, last: B, time_ms: {milliseconds(days[2])}"),
+            ("FIFO", "closes_count_as_one", "Send one close for all that is wanted.",
+             f"entry: A, time_ms: {milliseconds(days[2])}"),
             ("ANY", "entry_served_by_earlier_close", "closes nothing of it",
              f"entry: A, time_ms: {milliseconds(days[3])}")):
         said(both(runner, module, work, days, ("D", "D"), SHARE, told={"TEST_CLOSES_WITHOUT_NUMBER": rule}),

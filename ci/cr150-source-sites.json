@@ -51103,7 +51103,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & entry ) const noexcept #1",
     "try #1"
    ],
    "cls": "decl",
@@ -51115,7 +51115,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & entry ) const noexcept #1",
     "try #1"
    ],
    "cls": "append",
@@ -51127,20 +51127,7 @@
    "symbol": "args",
    "scope": [
     "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
-    "try #1",
-    "if ( last ) #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/order_link_calls.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & entry ) const noexcept #1",
     "try #1"
    ],
    "cls": "append",
@@ -51152,7 +51139,7 @@
    "symbol": "std::to_string",
    "scope": [
     "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & entry ) const noexcept #1",
     "try #1"
    ],
    "cls": "temp",

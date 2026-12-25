@@ -112,15 +112,13 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
         }
     }
 
-    // A half of each entry in one calculation, and a half of the first once more on the next bar.
+    // A half of one entry twice, by default in one calculation, with "ANY" on two bars.
     void close_without_numbers() {
         const double unset = std::numeric_limits<double>::quiet_NaN();
-        const int bar = pine_bar_index();
-        for (const char* entry : {"A", "B"}) {
-            if (bar == 0) strategy_entry(entry, true, unset, unset, 2);
-            if (bar == 2) strategy_close(entry, {}, unset, 50);
-        }
-        if (bar == 3) strategy_close("A", {}, unset, 50);
+        const int bar = pine_bar_index(), again = unnumbered_closes == "ANY" ? 3 : 2;
+        if (bar == 0) strategy_entry("A", true, unset, unset, 2);
+        if (bar == 2) strategy_close("A", {}, unset, 50);
+        if (bar == again) strategy_close("A", {}, unset, 50);
     }
 
 public:
@@ -129,7 +127,6 @@ public:
         // Waiting orders and exits have one common number, which no test means to reach.
         config.max_unfilled_orders = std::max<std::uint64_t>(config.max_unfilled_orders,
                                                              waiting_orders + 2 * open_lots);
-        if (!unnumbered_closes.empty()) config.pyramiding = 2;
         config.close_entries_rule_any = unnumbered_closes == "ANY";
         configure_pine_strategy(config);
         set_trade_history_streamable(!strategy_reads_trade_history());
@@ -244,7 +241,6 @@ PF_API int strategy_order_shapes_receipt(pf_strategy_t, char* json, std::size_t 
         if (!unnumbered_closes.empty())
             return settings::receipt(
                 R"({"version":1,"calls":[{"call":"entry","id":"literal","comment":"absent"},)"
-                R"({"call":"entry","id":"literal","comment":"absent"},{"call":"close","id":"literal"},)"
                 R"({"call":"close","id":"literal"},{"call":"close","id":"literal"}]})", json, capacity, required);
         std::string calls;
         for (int lot = 0; lot < lots(); ++lot) calls += R"({"call":"entry","id":"literal","comment":"absent"},)";
