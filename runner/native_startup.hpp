@@ -69,6 +69,8 @@ struct WarmupFile {
 WarmupFile read_warmup(const std::string& path, std::size_t limit,
                        std::optional<std::size_t> rows = std::nullopt);
 std::vector<pf_bar_t> history(const std::string& csv);
+// What a refusal of a bar at a close says behind its own words: the setting for a feed that sends such prints.
+std::string closing_prints_advice(bool in_native_config);
 void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars);
 
 Json timezone_rule_identity(std::string_view timezone, bool required);

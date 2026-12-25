@@ -290,12 +290,18 @@ NativeConfigValues parse_native_config(const std::string& text) {
         n.max_open_lots = execution.at("max_open_lots").integer<std::uint64_t>();
         n.optional_mask |= 8u;
     });
-    // A file without the word is one of a feed that sends no closing prints.
+    // A file without the word is one of a feed that sends no closing prints. The facts of a script's symbol
+    // say false, true and "all" with 0, 1 and 2, and these are taken here, too.
     if (const auto* prints = execution.find("closing_prints")) {
-        if (prints->kind != Json::Kind::Bool)
-            throw std::runtime_error("native spec closing_prints must be true or false");
-        if (prints->value == "true")
+        const double said = prints->kind == Json::Kind::Bool ? prints->value == "true"
+            : prints->kind == Json::Kind::Number ? prints->real()
+            : prints->kind == Json::Kind::String && prints->text() == "all" ? 2 : -1;
+        if (said != 0 && said != 1 && said != 2)
+            throw std::runtime_error("native spec closing_prints must be true, false or \"all\"");
+        if (said > 0)
             n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
+        if (said == 2)
+            n.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
     }
     return n;
 }
@@ -364,6 +370,7 @@ pineforge::NativeRunSpec native_run_spec(const NativeConfigValues& native) {
     if (native.optional_mask & 8u)
         spec.max_open_lots = native.max_open_lots;
     spec.closing_prints = (native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
+    spec.prints_at_breaks = (native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS) != 0;
     // Without a native configuration these are the clocks of a script's chart.
     spec.restart_periods_each_year = !native.present;
     return spec;
@@ -562,6 +569,13 @@ std::vector<pf_bar_t> history(const std::string& csv) {
     return rows.finish();
 }
 
+std::string closing_prints_advice(bool in_native_config) {
+    return std::string(". If the feed sends closing prints, set ") +
+           (in_native_config ? "closing_prints in the native config, true" : "--syminfo closing_prints=1") +
+           " for one at the last close of each trading day, " + (in_native_config ? "\"all\"" : "closing_prints=all") +
+           " if it sends one in front of each break inside that day as well, such as noon or the end of a night";
+}
+
 void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_bar_t>& bars) {
     if (bars.empty())
         throw std::runtime_error("warmup requires at least one bar");
@@ -633,10 +647,7 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
                             std::to_string(timestamp) +
                             ". A ledger begun with such a bar cannot go on: begin a new one";
         if (!prints && trades(timestamp - 1))  // the close itself
-            words += std::string(". If the feed sends closing prints, set ") +
-                     (spec.present ? "closing_prints in the native config" : "--syminfo closing_prints=1") +
-                     "; leave a print in front of a break inside the trading day, such as noon or the end of a night,"
-                     " out of the feed";
+            words += closing_prints_advice(spec.present);
         throw std::runtime_error(words);
     }
     case pineforge::NativeInputPreflightError::OverlappingSlot:
@@ -759,7 +770,8 @@ static std::string native_identity_document(const NativeConfigValues& native, co
         {"max_open_lots", native.optional_mask & 8u ? json_u64(native.max_open_lots) : identity_null()},
     });
     if (native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS)
-        execution.members["closing_prints"] = Json::boolean(true);
+        execution.members["closing_prints"] = native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS
+            ? Json::string("all") : Json::boolean(true);
     Json j = Json::object({
         {"schema", Json::string("pineforge-native-run/v1")},
         {"consumer", Json::string(pineforge::kNativeConsumerSemanticVersion)},

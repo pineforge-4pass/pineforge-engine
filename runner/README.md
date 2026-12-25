@@ -1120,7 +1120,18 @@ timeframe. Any other pair is refused before a ledger exists. One minute follows
 the same rule as every other chart timeframe: a bar of the closed market is
 refused in the warmup and in the feed, and the refusal names its timestamp.
 One such bar can be right: some feeds send a closing print, one more trade or bar, stamped
-at the close itself, such as 16:00.
+at the close itself, such as 16:00. Say what the feed sends, not more and not less:
+
+- `--syminfo closing_prints=1` if it sends one at the last close of each trading day.
+- `--syminfo closing_prints=all` if it sends one in front of each break inside that day as
+  well, such as noon or the end of a night.
+
+The runner then takes these prints in the warmup and in the feed, each as a bar of its own on
+the chart. With `1` nothing waits for a print in front of a break: leave it out of the feed. If
+one comes all the same, the first is named on the screen. Without the setting the refusal of
+a bar at a close names it. With `--mode ticks`, and on hours such as `1700-1700`, no refusal
+comes: the run takes what is stamped at the close, and the warning `live_input_at_a_close`
+names the first one.
 
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars
@@ -1131,40 +1142,19 @@ the days off and the days with other hours are named one by one (`session_holida
 `session_corrections`), not by a list of all trading days, and if each timeframe that the
 strategy requests is a multiple of the chart's.
 
-**Set `closing_prints` only if your feed sends a print at every day's last close.** If it is
-set and the print doesn't come, on one day or ever, the run waits for it: what ends with that
-day comes one bar late, and the strategy can make other trades than its backtest; with 2.0.2
-also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If a print is
-missing, hand it in yourself: one more bar, stamped at the close, with the last price and
-volume 0, in the feed and in the history file. In our test every trade was the backtest's
-again. If the real one still comes behind it, leave it out: a second bar at the same close
-stops the run.
+**Set `closing_prints` only if your feed sends these prints every day.** If it is set and a
+print doesn't come, on one day or ever, the run waits for it: what ends with that close comes
+one bar late, and the strategy can make other trades than its backtest, also if it requests an
+hour on a 15-minute chart. If the print is missing on a day, add one yourself: one more bar
+stamped at that close, with the last price and volume 0. `pineforge-live` then goes on in time
+and makes the trades of a backtest over the same rows. If the real one still comes behind it,
+leave it out: a second bar at the same close stops the run.
 
-**On these charts the setting still does harm,** in 2.0.2 as in 2.0.0. Leave all closing
-prints out there, and don't set `closing_prints`. The program doesn't warn of it yet, and
-may even ask you to set it: on these charts don't.
-
-| Market | Charts | What happens with the setting |
-|---|---|---|
-| Shares in Hong Kong | 45, 60, 90, 120, 180 and 240 minutes | The chart bar that the break at noon cuts short, such as that of 11:30 on an hourly chart, comes only with the first row behind the break, every day. Its values are right, but its orders go out that much later. |
-| Corn, wheat and soybeans | 30, 60, 90, 120, 180 and 240 minutes | The same at the break of 7:45. |
-| Taiwan's share futures, the night first | 15, 30, 45, 60, 90, 120, 180 and 240 minutes | The same at the end of the night, 5:00. |
-| Taiwan's index future, the night first | 45, 90, 180 and 240 minutes | The same at the end of the night, 5:00. |
-| Currencies, and gold at some brokers, round the clock from Sunday evening to Friday (hours such as `1700-1700`) | every chart shorter than a week | If the strategy requests a week, the print at Friday's close parts the live run from its backtest. In a program of your own on the library other requests can be hit, too, or the run stops. |
-
-On another market look whether a break inside the trading day cuts a bar of your chart
-short: then the same goes for it.
-
-On all other charts the setting is `--syminfo closing_prints=1`, and the runner takes such a
-print in the warmup and in the feed, as a bar of its own on the chart. Without it the
-refusal of a bar at that time names the setting. With `--mode ticks`, and on hours such as
-`1700-1700`, no refusal comes: the run takes what is stamped at the close, and the warning
-`live_input_at_a_close` names the first one. Leave a print in front of a break inside the
-trading day, such as noon or the end of a night, out of the feed on every chart: requests
-don't wait for it, and the first one is named on the screen. Engine 2.0.0, which is in the
-images 2.0.0 and 2.0.1, needs a feed without any of these prints: a strategy that requests
-larger timeframes can trade differently with them there than in a backtest. What else is
-left from 2.0.2 on stands in [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
+Engine 2.0.0, which is in the images 2.0.0 and 2.0.1, needs a feed without any of these
+prints: a strategy that requests larger timeframes can trade differently with them there than
+in a backtest. With 2.0.2 leave them out, and don't set `closing_prints`, if a break inside the
+trading day cuts a bar of your chart short, and on hours round the clock such as `1700-1700`.
+What is left stands in [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
 
 Chart warmup timestamps are Unix milliseconds, negative before 1970, aligned
 and contiguous at the input clock on the configured session calendar.
@@ -1267,8 +1257,9 @@ must equal the file; omitted CLI clock values take the file. `input_tf` is the
 timeframe of the warmup and of the `bar` events, and `script_tf` may be a longer
 one, for example `"5"` and `"15"`. The calendar checks above hold for these bars
 as for a Pine chart. An optional `"closing_prints": true` in `execution` says that
-the feed sends closing prints. The module's chart bar then waits at the close for
-the print. The native examples are
+the feed sends a closing print at the last close of each trading day, and `"all"` that it
+sends one in front of each break inside that day as well. The module's chart bar then
+waits there for the print. The native examples are
 `native-market-example` and `native-selected-example`; the latter demonstrates
 host-sized terms, exact reversal, and a selected current-point close.
 
@@ -1313,7 +1304,11 @@ trade is the same; or request a multiple.
 - With `--syminfo closing_prints=1` the last chart bar of a day waits for the closing
   print, one more finer bar stamped at the close itself, and holds it. A later bar or a
   `time` behind the close hands it over without one. If the setting is missing, such a
-  finer bar is refused at the usual close.
+  finer bar is refused at the usual close. With `closing_prints=all` a chart bar that a
+  break inside the day cuts short waits for its print in the same way. With `1` it waits
+  for nothing and goes to the strategy with its last finer bar. A print in front of the
+  break that would lie in it is taken then and is in no chart bar. A notice on standard
+  error names the first one.
 - On a short day in `session_corrections` finer bars can still come while the usual hours
   run. The chart bar that the early close cut short has gone to the strategy by then. A
   finer bar that would lie in it is taken and is in no chart bar. A notice on standard
@@ -1397,7 +1392,10 @@ takes every field that a backtest's `PINEFORGE_SYMINFO` file takes, for example 
 their own: `--symbol`, `--session` and `--timezone`. Give the days one by one,
 `--syminfo session_holidays=20260101` and `--syminfo session_corrections=20261127=0930-1300`.
 For `type` use [the words of a backtest's file](../docker/README.md#instrument-metadata-pineforge_syminfo).
-`closing_prints`, `0` or `1`, describes the feed and not the symbol.
+`closing_prints` describes the feed and not the symbol. It is `0` or `false` for a feed without
+such prints, `1` or `true` for one that sends a print at the last close of each trading day, `2`
+or `all` for one that sends it in front of each break inside that day as well: on the line, in
+the file and in a native config alike.
 A name that the runner doesn't know, such as `sector`, goes to the strategy as you write it,
 and a notice on stderr says so.
 `qty_step` and `mincontract` must be finite positive numbers. The runner forwards
@@ -1557,9 +1555,9 @@ that declares `calc_on_every_tick=true` on each trade as well. An explicit
 timestamp; it must not precede delayed trades. A bare wall-clock heartbeat
 does not prove that completeness. Crossing a boundary also closes prior
 input bars. A chart bar that the close cuts short, such as the last hour of
-`0930-1600`, ends with the first `time` at the close or behind it. With
-`closing_prints` a `time` at the close itself is not enough: trades stamped there
-still belong to the bar. A native host gets a zero-volume bar at the last price for each
+`0930-1600`, ends with the first `time` at the close or behind it. Where
+`closing_prints` promises a print, a `time` at the close itself is not enough: trades
+stamped there still belong to the bar. A native host gets a zero-volume bar at the last price for each
 quiet in-session interval, unless its run sets `quiet_interval_bars` to `false`;
 a Pine strategy gets none. Configured out-of-session intervals make no bar.
 The file for `--native-config` has no key for `quiet_interval_bars`. A program that

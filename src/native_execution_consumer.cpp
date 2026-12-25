@@ -1872,6 +1872,7 @@ void hash_spec(F& f, const NativeRunSpec& spec,
         f.u(0x57414954434c4f53ULL);  // "WAITCLOS"
     if (spec.restart_periods_each_year) f.u(0x594541525745454bULL);  // "YEARWEEK"
     if (spec.closing_prints) f.u(0x434c4f5345505254ULL);            // "CLOSEPRT"
+    if (spec.prints_at_breaks) f.u(0x425245414b505254ULL);          // "BREAKPRT"
     // The unfilled order cap folds only off its default, so every spec at
     // the default keeps its digest; a tag word first keeps it distinct from
     // every other optional fold.
@@ -6558,8 +6559,8 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
             && !native_calendar::in_session(*hours, at);
         timestamped(at_close && !spec->closing_prints
                         ? " lies at the close itself. If the feed sends closing prints, set closing_prints in "
-                          "the run's settings; leave a print in front of a break inside the trading day, such as "
-                          "noon or the end of a night, out of the feed"
+                          "the run's settings: 1 for one at the last close of each trading day, 2 if it sends one in "
+                          "front of each break inside that day as well, such as noon or the end of a night"
                         : warmup_gap_text(" follows an in-session gap", " lies outside the trading hours", *spec,
                                           bars[result.index - 1].timestamp, at).c_str(), "in_session_gap");
         break;
@@ -13563,20 +13564,21 @@ void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& en
     if (!native_calendar::trading_ends_at(calendar_, symbol, at, calendar_memo_)
         || native_calendar::in_extension(calendar_, at, calendar_memo_)) return;
     if (spec_ptr()->closing_prints) {
-        if (native_calendar::closes_trading_day(symbol, days, at)) return;
+        if (spec_ptr()->prints_at_breaks || native_calendar::closes_trading_day(symbol, days, at)) return;
         name_live_input("live_input_at_a_close",
-                        "This print lies in front of a break inside the trading day. Leave such prints out of the feed:"
-                        " requested bars, and with them trades, can differ from those of a run over history.", at);
+                        "This print lies in front of a break inside the trading day. If the feed sends one there each"
+                        " time, set closing_prints to 2, else leave this one out of the feed. Otherwise requested bars,"
+                        " and with them trades, can differ from those of a run over history.", at);
         return;
     }
     // A day on the list of all trading days can go on there, too.
     if (dated_session(days, at)) return;
     name_live_input("live_input_at_a_close",
-                    "If this is the closing print of the trading day, set closing_prints in the run's settings; leave"
-                    " one in front of a break inside that day out of the feed. If the feed stamps each bar at its end,"
-                    " stamp it at its opening. If trading goes on behind this close, leave out what comes then or give"
-                    " the run the longer hours. Otherwise requested bars, and with them trades, can differ from those"
-                    " of a run over history.", at);
+                    "If this is a closing print, set closing_prints in the run's settings: 1 if the feed sends one at"
+                    " the last close of each trading day, 2 if it sends one in front of each break inside that day as"
+                    " well. If the feed stamps each bar at its end, stamp it at its opening. If trading goes on behind"
+                    " this close, leave out what comes then or give the run the longer hours. Otherwise requested bars,"
+                    " and with them trades, can differ from those of a run over history.", at);
 }
 
 // ---- declared higher-timeframe series ---------------------------------------
@@ -14671,8 +14673,9 @@ std::optional<Bar> NativeExecutionConsumer::series_bar(std::size_t subscription)
 // Why a bar behind the end of trading is refused, after the words of every bar off the grid.
 static constexpr char kUnannouncedPrint[] =
     "native confirmed bar timestamp is out of order or off the input grid: it lies at the close "
-    "itself. If the feed sends closing prints, set closing_prints in the run's settings; leave a print in "
-    "front of a break inside the trading day, such as noon or the end of a night, out of the feed";
+    "itself. If the feed sends closing prints, set closing_prints in the run's settings: 1 for one at the "
+    "last close of each trading day, 2 if it sends one in front of each break inside that day as well, such "
+    "as noon or the end of a night";
 static constexpr char kEndedBar[] =
     "native confirmed bar timestamp is out of order or off the input grid: by the run's hours and "
     "listed dates the trading of the chart's bar that holds it was over";
@@ -17588,7 +17591,8 @@ bool NativeExecutionConsumer::print_due(const NativeStrategyHost& engine, int64_
     const auto* spec = spec_ptr();
     if (!run_is_stream_ || !spec || !spec->closing_prints) return false;
     const bool ends = native_calendar::trading_ends_at(calendar_, engine.syminfo_, end, calendar_memo_)
-        && native_calendar::closes_trading_day(engine.syminfo_, engine.daily_stamp_calendar_, end);
+        && (spec->prints_at_breaks
+            || native_calendar::closes_trading_day(engine.syminfo_, engine.daily_stamp_calendar_, end));
     if (!ends && early_days_.empty() && !active_bar_views_.trading_days) return false;
     const auto holder = script_calendar_interval(end);
     return holder && holder->open_ms == bar_open && (ends || left_out_close(*holder) == end);

@@ -242,9 +242,14 @@ Always set, with documented defaults in the header:
   *Authoritative bars* under *Higher-timeframe series for native hosts*.
 - `closing_prints`: `false` (default) or `true`; C: the bit
   `PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS` of `optional_mask`. With `true` the
-  feed of a live run sends one more bar, or trades, stamped at the close itself,
-  and the chart's bar waits there for them. Only `true` affects the spec digest.
-  See *The end of a chart's bar in a live run* below.
+  feed of a live run sends one more bar, or trades, stamped at the last close of
+  each trading day, and the chart's bar waits there for them. Only `true` affects
+  the spec digest. See *The end of a chart's bar in a live run* below.
+- `prints_at_breaks`: `false` (default) or `true`; C: the bit
+  `PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS` of `optional_mask`. With `true` beside
+  `closing_prints` that feed sends them in front of each break inside the day as
+  well, such as noon or the end of a night, and the chart's bar waits there, too.
+  Without `closing_prints` it does nothing. Only `true` affects the spec digest.
 - `calculate_unfinished_period`: `false` (default) or `true`; C: the bit
   `PF_NATIVE_SPEC_OPTIONAL_CALCULATE_UNFINISHED_PERIOD` of `optional_mask`. With
   `true` a batch whose bars end inside a chart period calculates that period
@@ -3060,12 +3065,17 @@ Some feeds send a closing print: one more bar, or trades, stamped at the close
 itself, such as a bar of 16:00 behind the one of 15:59. A batch lays it into the
 chart's bar that holds this time. On a chart of half hours that is a bar of its own.
 With `calc_on_every_history_tick` a script calculates at the prices of that bar, too.
-A feed of a live run says with `closing_prints` that it sends such prints. The
-chart's bar then waits at the close: the print's own bar, a later one, or a time
-behind the close ends it. Without the setting a bar stamped at the usual close is refused,
-and the refusal names the setting. Only under `FeedTolerant` labels one is still
-taken that opens a bar of its own on the chart. A script's run gets the setting with
-the facts of its symbol, `strategy_set_syminfo_metadata(s, "closing_prints", 1)`.
+A feed of a live run says with `closing_prints` that it sends one at the last close of
+each trading day. The chart's bar then waits there: the print's own bar, a later one, or a
+time behind the close ends it. In front of a break inside the day nothing waits. The
+chart's bar ends with its last input there, so a print behind it is in none, and the
+warning `live_input_at_a_close` names the first one (@ref report_schema). With
+`prints_at_breaks` beside it the feed sends one there as well, and the chart's bar waits
+at each such break, too. Without the setting a bar stamped at the usual close is refused,
+and the refusal names the setting. Only under `FeedTolerant` labels one is still taken
+that opens a bar of its own on the chart. A script's run gets both with the facts of its
+symbol: `strategy_set_syminfo_metadata(s, "closing_prints", 1)`, or 2 with those in front
+of the breaks.
 
 ## Higher-timeframe series for native hosts
 
@@ -3347,11 +3357,13 @@ such as `1500-0500,0845-1345:23456`, leave such a date out, and even then a week
 with `authoritative_bars` holds it: it isn't over before the last bar that these cover. A bar
 that opens in a break of the hours and trades behind it counts as one inside them.
 So does the closing print: a bar that opens exactly at the close of its date, the usual
-one or an early one, with no other behind it before the next opening. Once a batch has
-had another bar outside the hours, such a bar is late trading, and at an early close it
-is a print only behind a day that ended with one. With `closing_prints` neither matters.
-In a stream nobody knows yet what follows. There it counts if `closing_prints` announces
-it, and the day waits for it.
+one or an early one, or in front of a break, with no other behind it before the hours open
+again. Round the clock, as on `1700-1700`, only the bar in front of a date without trading
+is one, such as that of Friday's close. Once a batch has had another bar outside the hours,
+such a bar is late trading, and at an early close it is a print only behind a day that
+ended with one. With `closing_prints` neither matters. In a stream nobody knows yet what
+follows. There such a bar counts if `closing_prints` is set, and the day waits for the one
+at its close.
 
 **Bars on the grid of a chart.** With `series_on_chart_grid` the bars of the
 declared series lie on the grid of a chart, as those that a compiled strategy
@@ -5729,6 +5741,8 @@ Timestamps in the spec, warmup CSV, and JSONL are Unix milliseconds.
 The file with every required key (optional numeric payloads are JSON `null`, not omitted keys).
 Five more keys may be left out: `country`, `session_corrections` and `session_holidays` in
 `instrument`, `limit_fill_penetration_ticks` and `closing_prints` in `execution`.
+`closing_prints` is `false` (default), `true` or `"all"`, which sets `prints_at_breaks` as
+well. `0`, `1` and `2` say the same.
 `fee_kind` and `close_execution` are the C++ enumerator **names**.
 `allowed_open_directions` is the numeric mask (`3` = `Both`; see
 `NativeOpenDirections`).

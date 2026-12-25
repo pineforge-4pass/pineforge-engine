@@ -908,22 +908,22 @@ a moment later. The run takes the bar or the trade like any other one. A run ove
 closing print otherwise in its requests, so these, and with them trades, can differ
 (@ref streaming). If the feed sends closing prints, say so before the run with
 `strategy_set_syminfo_metadata(s, "closing_prints", 1)`, or in `pineforge-live` with
-`--syminfo closing_prints=1`, and leave those in front of a break inside the trading day, such as
-noon or the end of a night, out of the feed. On some charts the setting does harm: there leave
-all closing prints out and don't set it, also if this warning asks for it (@ref backtest_vs_live
-names them). If it stamps each bar at its end, stamp the bars at
-their openings. If it goes on behind the close, leave out what comes then or give the run the
-longer hours. A chart of a larger timeframe refuses such a bar, and so does `pineforge-live` on
-every chart, but not on hours round the clock such as `1700-1700`. Hours that go on for a moment behind their close, such as `0845-1345E0845-1346`,
-don't raise the warning.
+`--syminfo closing_prints=1`. If it sends one in front of each break inside the trading day as
+well, such as noon or the end of a night, the value is 2, or `all`. If it stamps each bar at its
+end, stamp the bars at their openings. If it goes on behind the close, leave out what comes then or
+give the run the longer hours. A chart of a larger timeframe refuses such a bar, and so does
+`pineforge-live` on every chart, but not on hours round the clock such as `1700-1700`. Hours that go
+on for a moment behind their close, such as `0845-1345E0845-1346`, don't raise the warning.
 
-A run that knows of the closing prints gives the same warning only where the trading day goes on
-behind a close: at noon ahead of a break, or at the end of a night that opens the day, as Monday's
-does on a Friday where the hours put it there. Its requests don't wait for a print there. It names
-the first such bar or trade, on every chart. A print at the last close of a day raises no warning,
-nor does one at an early close that the run was told. In both cases `args` holds `first_day`
-(string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the first such time by the clock of the
-exchange, and `hint` (string), what to do.
+With `closing_prints` at 1 a run gives the same warning only where the trading day goes on behind a
+close: at noon ahead of a break, or at the end of a night that opens the day, as Monday's does on a
+Friday where the hours put it there. Nothing waits for a print there: a chart bar that the break
+cuts short ends with its last input, and a print behind it is in none. The warning names the first
+such bar or trade, on every chart. If the feed sends one there each time, set 2, else leave this
+one out of the feed. A print at the last close of a day raises no warning, nor does one at an early
+close that the run was told. With 2 none does. In both cases `args` holds `first_day` (string,
+`yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the first such time by the clock of the exchange,
+and `hint` (string), what to do.
 
 An absent getter or an empty list leaves the report byte-identical to the earlier
 shape, with no `warnings` key. Unknown codes and their argument objects are

@@ -675,19 +675,34 @@ trading date. With hours of its own in
 `session_corrections` such a date is a trading day like any other, also if it is listed as a
 day off: the requests count the evening for the date itself, and several days count the date.
 
-A bar that opens exactly at the close of a day is the print there if no other bar
-follows it before the next session. It belongs to the day that ends. If one follows,
-it is late trading and stays out. So does every such bar once the data have shown
-trading outside the hours: an early bar, or a second one behind a close. A live run
-can't know yet what follows, and takes the bar. If the day before had a print, the
-day waits for its own, and ends with the next bar if none comes. Requests and
-`time("D")` go by this, and over history so does `session.islastbar`. If the feed has
-announced its prints (@ref streaming), trading outside the hours doesn't matter.
+A bar can open exactly where trading ends: at the close of a day, or in front of a break
+inside the day, such as noon or the end of a night. It is the print there if no other bar
+follows before the hours open again, and it belongs to the day that has traded up to
+there, to its week and to its month. If one follows, it is late trading and stays out. So
+does every such bar once the data have shown trading outside the hours: an early bar, or a
+second one behind a close. Requests, `time("D")` and a chart of days, weeks or months that
+the run joins go by this, and over history so does `session.islastbar` at the close of a
+day. A day that the list of all trading days names holds every bar up to its close, also
+one inside a break.
 
-One such row in the file is enough, such as a single bar of 17:00. From there on each
-requested day ends with the last bar before its close, and a bar at the close is in
-none. Take that row out of the data, or announce the prints, and the later days have
-them again.
+One bar outside the hours is enough, such as a single one of 17:00. From there on each
+requested day ends with the last bar before its close, and a bar at a close or in front of
+a break is in none. Take that row out of the data, or announce the prints, and the later
+days have them again.
+
+Round the clock, as on `1700-1700`, each day opens where the one before it closes. So a
+bar is the print only in front of a date without trading, such as a Saturday: the one at
+Friday's close belongs to Friday, to its week and to its month. A chart of single days
+gives it a bar of its own all the same, and so does a request for `"D"` on that chart.
+
+A live run can't know yet what follows. It takes a bar at the close of a day for the
+print. If the day before had one, the day waits for its own, and ends with the next bar if
+none comes. In front of a break, and at the end of a week round the clock, a bar is the
+print only if the feed has announced its prints (@ref streaming). Until then a requested
+day, week or month of the live run lacks a print that its backtest has, and the run warns of
+the first one (`live_input_at_a_close`). If your feed sends one in front of each break, set
+`closing_prints` to 2, or `all`. With a feed that has announced its prints trading outside
+the hours doesn't matter.
 
 A day that closes early goes by the same rule, with two differences. A feed without late
 trading can go on behind an early close. So the bar at that close is the print only if
@@ -1397,8 +1412,8 @@ including zero.
 
 Input bars can come before the opening of a day or behind its close. Their elements are
 in the array of the chart bar like all others: an hour from 15:30 on then goes on to
-16:30, and an array of 5 minutes has twelve elements there. Only a closing print, a
-single bar at the close itself, makes none of its own. Where the hours go on for its
+16:30, and an array of 5 minutes has twelve elements there. Only the print at the close of
+a day, a single bar at the close itself, makes none of its own. Where the hours go on for its
 minute, as in `0845-1345E0845-1346`, the last element has it. A chart of days, weeks or
 months that the run joins from the input bars leaves the bars outside the hours out, and
 their elements too.

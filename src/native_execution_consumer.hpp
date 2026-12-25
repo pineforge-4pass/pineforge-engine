@@ -3324,7 +3324,7 @@ private:
                         bool ends_run = false);
     // Whether the feed has promised a closing print that the chart's bar opened at `bar_open`
     // still lacks: its inputs reach until `end`, the close itself. It promises those at the last
-    // close of a trading day, and nothing waits in front of a break inside the day.
+    // close of a trading day, and with prints_at_breaks also in front of each break inside the day.
     bool print_due(const NativeStrategyHost& engine, int64_t bar_open, int64_t end) const;
     bool finalize_observed_tick_slot(NativeStrategyHost& engine,
                                      const native_calendar::NativeInterval& interval,

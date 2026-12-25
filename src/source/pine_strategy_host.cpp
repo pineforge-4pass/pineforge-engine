@@ -3437,7 +3437,7 @@ void source::PineRuntimeSecurityCursor::feed_row(
             const auto* const spec = completed_only ? detail::run_spec(*owner) : nullptr;
             auto own = spec && spec->closing_prints ? owner->print_behind(event.bar.timestamp, &aggregator)
                                                     : std::nullopt;
-            if (own && !native_calendar::closes_usual_day(owner->syminfo_, &owner->symbol_calendar_, *own)) own.reset();
+            if (own && !owner->ends_with_print(*own)) own.reset();
             const auto print = own || newest || !spec ? own
                 : NativeExecutionConsumer::bound(*owner).closing_print_due(*owner, event.bar.timestamp);
             const auto step = std::int64_t{1000} * internal::tf_to_clock_seconds(owner->input_tf_);
@@ -9571,6 +9571,12 @@ bool print_at_break(const source::PineStrategyHost& host, std::int64_t ms, const
     return print && print->in_day;
 }
 
+// Whether the feed has announced one there each time.
+bool sends_at_breaks(const source::PineStrategyHost& host) {
+    const auto* const spec = source::detail::run_spec(host);
+    return spec && spec->closing_prints && spec->prints_at_breaks;
+}
+
 // The day of a row at `ms`. A day can open at the close of the one before, as in 1700-1700, and in front of a date
 // that the hours leave out the print there is still of the day that ended.
 std::optional<Days::UsualDay> day_of_row(const source::PineStrategyHost& host, std::int64_t ms, const SymInfo& symbol) {
@@ -9716,8 +9722,10 @@ bool source::PineStrategyHost::print_at(const void* host, std::int64_t close, st
     const auto* const known = live_closes(self, rows, symbol);
     if (!known) return false;
     if (std::binary_search(known->prints.begin(), known->prints.end(), close)) return true;
-    // One that still has to come.
-    return close == known->close && known->newest < close && sends_prints(self, *known, symbol);
+    // One that still has to come, at the close of the day or in front of a break in it.
+    if (close <= known->newest) return false;
+    return close == known->close ? sends_prints(self, *known, symbol)
+        : close < known->close && sends_at_breaks(self) && print_at_break(self, close, symbol);
 }
 
 std::int64_t source::PineScheduler::row_before(const void* host, std::int64_t ms) {
@@ -9752,8 +9760,24 @@ std::optional<std::int64_t> source::PineStrategyHost::print_behind(std::int64_t 
     const auto trading_days = scoped_trading_days();
     const auto day = Days::closing_day(at, syminfo_.timezone, syminfo_.session);
     const auto width = std::int64_t{1000} * internal::tf_to_clock_seconds(input_tf_);
-    if (!day || at >= day->close || day->close - at > width) return std::nullopt;
-    return print_follows(day->close, request) ? std::optional(day->close) : std::nullopt;
+    if (!day || at >= day->close) return std::nullopt;
+    auto close = day->close;
+    if (sends_at_breaks(*this)) {
+        const auto ended = Days::ended_trading(at + width, syminfo_.timezone, syminfo_.session);
+        if (ended && ended->in_day && at < ended->close) close = ended->close;
+    }
+    return close - at <= width && print_follows(close, request) ? std::optional(close) : std::nullopt;
+}
+
+bool source::PineStrategyHost::ends_with_print(std::int64_t close) const {
+    if (native_calendar::closes_usual_day(syminfo_, &symbol_calendar_, close)) return true;
+    if (!sends_at_breaks(*this)) return false;
+    const auto trading_days = scoped_trading_days();
+    const auto print = announced_print(*this, close, syminfo_);
+    if (!print || print->in_day) return print.has_value();
+    // The hours close a day with the night in front of a weekend. It goes on into Monday's, so the pause is a break.
+    const auto date = internal::session_trading_date(close, syminfo_.timezone, syminfo_.session);
+    return internal::TradingPeriod::goes_into(date, syminfo_.timezone, syminfo_.session).has_value();
 }
 
 std::optional<std::int64_t> source::PineStrategyHost::due_after(
@@ -9766,10 +9790,10 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
     }
     const auto* const spec = detail::run_spec(*this);
     if (scheduler_.retains_stream() && spec && spec->closing_prints) {
-        // They wait alone for one that opens a chart bar of its own, at the usual last close of a trading day.
+        // They wait alone for one that opens a chart bar of its own.
         note_live_close(open_ms);
         const auto print = print_behind(open_ms);
-        if (print && native_calendar::closes_usual_day(syminfo_, &symbol_calendar_, *print)) return print;
+        if (print && ends_with_print(*print)) return print;
     }
     // A trading calendar gives the ends of its days without a next input. Only behind an early
     // one the chart bar can still take an input that these days don't tell of.

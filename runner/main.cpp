@@ -167,6 +167,7 @@ struct Config {
     pineforge::SymInfo input_symbol;  // the hours of that calendar, and the dates that the run lists
     pineforge::SessionDates trading_days;  // the run's list of all of them, or none
     bool closing_prints = false;     // the feed sends one more bar, or trades, stamped at the close itself
+    bool prints_at_breaks = false;   // and in front of each break inside the trading day as well
     std::uint64_t from_input = 0, max_events = 0, max_attempts = 8;
     std::uint64_t checkpoint_interval = kDefaultReportCheckpointInterval;
     std::uint64_t status_interval = 1, max_ledger_bytes = 0, feed_idle_timeout = 15, feed_message_timeout = 15;
@@ -273,14 +274,14 @@ std::pair<std::string, std::string> pair_arg(const std::string &s) {
     return {s.substr(0, n), s.substr(n + 1)};
 }
 // The numbers of a symbol that the engine works with, and which of them may be zero or less.
-// A switch is 0 or 1. Nothing for any other name.
-enum class SymbolNumber { Any, NotNegative, Positive, Switch };
+// The prints of a feed are 0, 1 or 2, and `all` is a word for 2. Nothing for any other name.
+enum class SymbolNumber { Any, NotNegative, Positive, Prints };
 std::optional<SymbolNumber> symbol_number(std::string_view name) {
     for (const char* step : {"mintick", "pointvalue", "qty_step", "mincontract", "pricescale", "minmove",
                              "account_currency_fx", "series_origin_ms", "security_range_start_ms"})
         if (name == step) return SymbolNumber::Positive;
     if (name == "margin_long" || name == "margin_short") return SymbolNumber::NotNegative;
-    if (name == "closing_prints") return SymbolNumber::Switch;
+    if (name == "closing_prints") return SymbolNumber::Prints;
     if (name == "bar_index_offset" || name.rfind("symbol_calendar_", 0) == 0) return SymbolNumber::Any;
     return std::nullopt;
 }
@@ -454,6 +455,9 @@ Config args(int argc, char **argv) {
                                                 {"timezone", "--timezone"}, {"tickerid", "--symbol"}})
                 if (c.syminfo.back().first == field)
                     throw std::runtime_error(std::string("--syminfo ") + field + ": use " + option);
+            // The words that a file with a symbol's facts and a native config have for its numbers.
+            if (auto& [name, said] = c.syminfo.back(); name == "closing_prints")
+                said = said == "false" ? "0" : said == "true" ? "1" : said == "all" ? "2" : said;
         }
         else if (a == "--subscribe")
             c.subscribe_path = v;
@@ -1128,8 +1132,8 @@ class Strategy {
                     throw std::runtime_error("symbol " + key + " must be positive");
                 if (*range == SymbolNumber::NotNegative && v < 0)
                     throw std::runtime_error("symbol margins must be nonnegative");
-                if (*range == SymbolNumber::Switch && v != 0 && v != 1)
-                    throw std::runtime_error(key + " is 0 or 1");
+                if (*range == SymbolNumber::Prints && v != 0 && v != 1 && v != 2)
+                    throw std::runtime_error(key + " is 0, 1, 2 or all");
                 if (key == "mintick")
                     symbol<decltype(&strategy_set_syminfo_mintick)>("strategy_set_syminfo_mintick")(
                         state, v);
@@ -1258,11 +1262,12 @@ bool chart_bar_goes_on(const Config& config, const pineforge::SymInfo& listed, s
     const bool early = early_bar(config, timestamp).has_value();
     if (early && quiet <= opens) return true;
     if (config.closing_prints) {
-        // A closing print ends its chart bar. The feed sends one at the last close of each trading day. Until it
-        // comes, or a time behind that close is said, the bar waits for it.
+        // A closing print ends its chart bar. The feed sends one at the last close of each trading day, and with
+        // prints_at_breaks at every end of trading. Until it comes, or a time behind that close is said, the bar
+        // waits for it.
         const auto ends = [&](std::int64_t at) {
             return calendar::trading_ends_at(*config.input_calendar, listed, at, config.input_calendar_memo)
-                && calendar::closes_trading_day(listed, config.trading_days, at);
+                && (config.prints_at_breaks || calendar::closes_trading_day(listed, config.trading_days, at));
         };
         if (!early && ends(timestamp)) return false;
         const auto close = early ? interval_at(config, *config.chart_clock, opens).last_traded_close_ms
@@ -1342,16 +1347,20 @@ void name_late_bar(const Config& config, std::int64_t opens, bool at_break) {
     if (!named.insert(at_break).second) return;
     std::tm local{};
     pineforge::decompose_ms_local(opens, config.input_symbol.timezone, local);
-    const char* const setting = config.native.present ? "closing_prints in the native config"
-                                                     : "--syminfo closing_prints=1";
+    const std::string setting = config.native.present ? "closing_prints in the native config"
+                                                      : "--syminfo closing_prints=";
     std::cerr << "pineforge-live: notice: the bar of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " ("
               << config.input_symbol.timezone << ") came when its chart bar had gone to the strategy, at the ";
-    if (at_break)
-        std::cerr << "end of the hours in front of a break inside the trading day, so it is in none. Leave such "
-                     "prints out of the feed\n";
-    else
+    if (!at_break)
         std::cerr << "end of the hours that session_corrections gives this date, so it is in none. If it is the "
-                     "closing print, set " << setting << '\n';
+                     "closing print, set " << setting << (config.native.present ? "" : "1");
+    else if (config.prints_at_breaks)
+        std::cerr << "time that was told behind a break inside the trading day, so it is in none";
+    else
+        std::cerr << "end of the hours in front of a break inside the trading day, so it is in none. If the feed "
+                     "sends one there each time, set " << setting << (config.native.present ? " to \"all\"" : "all")
+                  << ", else leave this one out of the feed";
+    std::cerr << '\n';
 }
 // Says each warning of the engine once on the screen, as soon as the run has it. A backtest has them in its report.
 class EngineWarnings {
@@ -1509,11 +1518,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                                                                                c.input_calendar_memo)
                     ? ": " + at + " does not follow " + std::to_string(cursor.bar_timestamp)
                     : ": the market is closed at " + at;
-                if (print && !c.closing_prints)
-                    words += std::string(". If the feed sends closing prints, set ") +
-                             (c.native.present ? "closing_prints in the native config" : "--syminfo closing_prints=1") +
-                             "; leave a print in front of a break inside the trading day, such as noon or the end of a"
-                             " night, out of the feed";
+                if (print && !c.closing_prints) words += closing_prints_advice(c.native.present);
             }
             throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
         }
@@ -2011,8 +2016,13 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     c.trading_days = listed_trading_days(c);
     c.input_calendar_memo.own_hours(*c.input_calendar, c.input_symbol.session_corrections);
     c.closing_prints = (c.native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS) != 0;
+    c.prints_at_breaks = (c.native.optional_mask & PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS) != 0;
     for (const auto& [key, value] : c.syminfo)
-        if (key == "closing_prints") c.closing_prints = parse_json(value).real() == 1;
+        if (key == "closing_prints") {
+            const double prints = parse_json(value).real();
+            c.closing_prints = prints > 0;
+            c.prints_at_breaks = prints == 2;
+        }
     // The events of a limited run may not grow with its inputs.
     if (counted && c.native.present) c.native_event_retention = pineforge::NativeEventRetention::Window;
     // The v1 native configuration keeps the kernel's whole event record: a row
@@ -2073,6 +2083,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     clock.session_corrections = c.input_symbol.session_corrections;
     clock.session_holidays = c.input_symbol.session_holidays;
     if (c.closing_prints) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
+    if (c.prints_at_breaks) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
     require_native_warmup(clock, warmup);
     std::string deployment = run_identity(c, artifacts, warmup.back().timestamp);
     if (c.native.present && c.native_limit_fill_penetration_ticks > 0)

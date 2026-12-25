@@ -3757,8 +3757,13 @@ private:
     // or month goes on until that print is over. A `request` for the chart's own days doesn't, if
     // these leave the print apart (TimeframeAggregator::leave_prints_apart).
     bool print_follows(std::int64_t close, const TimeframeAggregator* request = nullptr) const;
-    // That close behind the live row at `at`, if it is the last one before it.
+    // That close behind the live row at `at`, if it is the last one before it. It is that of the day, or the end of
+    // a part in front of a break if the feed sends one there as well.
     std::optional<std::int64_t> print_behind(std::int64_t at, const TimeframeAggregator* request = nullptr) const;
+    // Whether an announced print at `close` ends the requested bars within the day that this close cuts short: at the
+    // usual last close of a trading day, and in front of a break if the feed sends one there as well. Such a break is
+    // also the weekend behind Friday's night, where Monday's day begins with it.
+    bool ends_with_print(std::int64_t close) const;
     // Whether a clock word has to put the hours and lists of the chart's symbol in
     // force itself: some of its requests run outside a calculation, where nobody has.
     bool lacks_own_days() const {

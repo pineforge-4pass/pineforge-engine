@@ -823,6 +823,12 @@ refuses a bar stamped at the close itself that belongs to the chart's bar before
 and names the setting. 1.16.0 refused it under `Canonical` labels, as a gap, and took
 it under `FeedTolerant` ones.
 
+Behind 2.0.2 `NativeRunSpec` gains `prints_at_breaks`, a `bool` right behind
+`closing_prints`; no size or offset moves with it. It folds into the spec digest and
+the continuation hash only when it is `true`. In C it is the bit
+`PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS` of `optional_mask`. Earlier engines refuse
+a spec with this bit.
+
 `exact_waypoint_execution`, which only C++ could set in 1.16.0, has a bit in C as
 well: `PF_NATIVE_SPEC_OPTIONAL_EXACT_WAYPOINT_EXECUTION` of `optional_mask`.
 

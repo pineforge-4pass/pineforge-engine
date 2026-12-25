@@ -431,11 +431,12 @@ begin if the script has read the flag there (`symbol_metadata_rejected`).
 
 `live_input_at_a_close` appears once per live run, at site -1, when a bar of the chart's own
 timeframe is stamped where trading ends, or a trade comes in the minute that begins there, and
-`closing_prints` is not set (#strategy_set_syminfo_metadata). Where it is set, only a bar or a trade
-in front of a break inside the trading day raises it, on every chart. The run takes it like any
-other one, while a run over history reads a closing print otherwise in its requests
-(@ref streaming). Its arguments are `first_day` (`yyyy-mm-dd`) and `first_time` (`hh:mm`), the
-first such time by the clock of the exchange, and `hint`.
+`closing_prints` is not set (#strategy_set_syminfo_metadata). The run takes it like any other one,
+while a run over history reads a closing print otherwise in its requests (@ref streaming). With
+`closing_prints` at 1 only a bar or a trade in front of a break inside the trading day raises the
+warning, on every chart, since nothing waits for a print there. At 2 none does. Its arguments are
+`first_day` (`yyyy-mm-dd`) and `first_time` (`hh:mm`), the first such time by the clock of the
+exchange, and `hint`.
 
 The accessor returns
 `[]` before a run and after a later
