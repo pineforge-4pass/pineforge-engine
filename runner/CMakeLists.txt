@@ -1692,3 +1692,22 @@ if(TARGET pineforge-run AND TARGET pineforge-live AND TARGET batch_price_step_st
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_report_trade_fields.py
             $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live> $<TARGET_FILE:batch_price_step_strategy>)
 endif()
+
+# A chart of several days that comes from shorter bars, live beside its backtest. This module has the whole engine, too.
+if(TARGET pineforge-run AND TARGET pineforge-live AND PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER
+   AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_library(native_live_several_days_strategy MODULE
+        ${PROJECT_SOURCE_DIR}/tests/native_live_several_days_strategy.cpp)
+    target_link_libraries(native_live_several_days_strategy PRIVATE PineForge::pineforge)
+    target_link_options(native_live_several_days_strategy PRIVATE
+        "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
+    target_compile_options(native_live_several_days_strategy PRIVATE -ffp-contract=off)
+    foreach(case bars_new_york bars_hong_kong bars_chicago bars_taipei bars_all_days
+            other_charts_new_york other_charts_hong_kong other_charts_chicago other_charts_taipei other_charts_all_days
+            days_off trading_days named_late restart quiet_times closing_prints requests begins_inside)
+        add_test(NAME native_live_several_days_${case}
+            COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_several_days.py
+                ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:pineforge-live>
+                $<TARGET_FILE:native_live_several_days_strategy>)
+    endforeach()
+endif()
