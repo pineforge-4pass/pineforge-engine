@@ -162,7 +162,8 @@ Value facts(const Value& doc) {
         if (!out.has(key)) out[key] = array();
         out[key].items.emplace_back(std::to_string(date) + (session ? "=" + string(session) : ""));
     });
-    const auto add = [&](const string& key, const Value& v) { out[key] = v; };
+    Value::Places places;
+    const auto add = [&](const string& key, const Value& v) { out.insert(key, v, false, places); };
     other_fields(info, checked, add);
     other_fields(info.get("syminfo_metadata"), checked, add);
     return out;
@@ -545,9 +546,11 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     vector<std::function<void()>> calls, dates;
     OptionalSetters optional;
     auto meta = PF_BATCH_OPTION(lib, strategy_set_syminfo_metadata);
+    // A record can have thousands of fields, such as a market's trading days one by one.
+    Value::Places places;
     auto put = [&](const string& key, Value v) {
         calls.emplace_back([=] { meta(state,key.c_str(),v.numeric()); });
-        applied[key] = std::move(v);
+        applied.insert(key, std::move(v), false, places);
     };
     for (const string key : {"qty_step", "mincontract"}) {
         const auto& lot = si.get(key);
@@ -618,7 +621,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
             optional.note(key, text ? "strategy_set_syminfo_string" : "strategy_set_syminfo_metadata");
         } else if (text) {
             queue_string(key,v.value);
-            applied[key] = v;
+            applied.insert(key, v, false, places);
         } else put(key,v);
     });
     // A record without a ticker names it in its ID.

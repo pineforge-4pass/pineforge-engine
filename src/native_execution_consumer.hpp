@@ -624,8 +624,10 @@ public:
         link_config_->named = named;
         cache_policy_config_ = policy;
     }
-    // Whether the host has set one limit for all stores.
-    bool has_memory_limit() const noexcept { return link_config_->plan != nullptr; }
+    // The windows that the host has set itself. With one limit for all stores a run has its shares in their place.
+    const CacheDefaults::NativeWindows& own_windows() const noexcept {
+        return link_config_->plan ? link_config_->independent : requests_.instance_->configured;
+    }
 
     const TradeCachePolicy& trade_cache_policy_for_run() const noexcept {
         return cache_policy_preparing_ ? attempt_->trade : trade_cache_run_;

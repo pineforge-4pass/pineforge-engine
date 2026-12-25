@@ -2182,19 +2182,19 @@ void source::PineStrategyHost::install_metadata(const std::string& key, double v
                 && index <= std::numeric_limits<long long>::max()) {
                 if (!*days) {
                     const auto& consumer = NativeExecutionConsumer::bound(*this);
-                    // Without one limit for all stores these days stay in memory, as the list that they make does
-                    // (SessionDates::prepare). A file would hold up every run, and there may be no folder for one.
-                    // A window that the host has set for them itself still holds.
-                    auto window = consumer.host_windows().calendar_window_bytes;
-                    if (!consumer.has_memory_limit() && window == CacheDefaults::NativeWindows{}.calendar_window_bytes)
+                    // These days stay in memory until the run begins. They can come in any order, and a file would be
+                    // read and written anew for each one. With one limit for all stores the run then takes them into
+                    // their share (prepare_native_begin). A window that the host has set for them itself holds at once.
+                    auto window = consumer.own_windows().calendar_window_bytes;
+                    if (window == CacheDefaults::NativeWindows{}.calendar_window_bytes)
                         window = std::numeric_limits<std::size_t>::max();
                     *days = std::make_unique<CalendarFields>(window,
                         consumer.report_scratch_directory(*this), scratch_io_policy_config());
                 }
                 auto& fields = **days;
                 const CalendarField row{static_cast<long long>(index), value};
-                // Days that are named in order go behind the last one. With a limit the others may lie in a file, and
-                // a search there reads it again for each day.
+                // Days that are named in order go behind the last one. In such a window of the host's own the others
+                // may lie in a file, and a search there reads it again for each day.
                 if (fields.empty() || fields[fields.size() - 1] < row) {
                     fields.push_back(row);
                     continue;

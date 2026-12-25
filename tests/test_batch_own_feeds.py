@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,8 @@ sys.path.insert(0, str(DOCKER))
 from own_feeds_test import CHART, DAILY, aggregate, csv_text, daily_record, output_rows
 
 
-def invoke(command, expected=0):
-    result = subprocess.run(command, capture_output=True,
+def invoke(command, expected=0, limit=None):
+    result = subprocess.run(command, capture_output=True, preexec_fn=limit,
                             env=dict(os.environ, PF_BATCH_CLOCK="wall 10 wall 11"))
     if result.returncode != expected:
         raise AssertionError(f"NOT COMPARED: expected exit {expected}, got {result.returncode}: "
@@ -140,6 +141,17 @@ def run(case, runner, module, work):
                 assert runtime["syminfo"] == expected, (host, runtime)
                 assert runtime["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"] == {
                     **texts, **numbers, **table}, (host, runtime)
+    elif case == "many_fields":
+        # A record can have thousands of fields, such as a market's trading days one by one.
+        def limit():
+            # In seconds of a processor. To look for each of 100,000 names among all others takes far longer.
+            resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
+
+        given = {"type": "stock", **{f"note:{number}": number for number in range(100_000)}, "sector": "Paper"}
+        info = work / "syminfo.json"
+        info.write_text(json.dumps(given))
+        runtime = json.loads(invoke([*command, "--syminfo", info], limit=limit))["applied_runtime"]
+        assert runtime["syminfo"] == given, f"{len(runtime['syminfo'])} of {len(given)} fields, or another value"
     elif case == "ticker_from_id":
         # A record without a ticker names it in its tickerid.
         settings = '={"session":"extended","symbol":"SYN:LANTERN"}'

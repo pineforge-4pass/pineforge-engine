@@ -2027,7 +2027,7 @@ owners of a setting share its allowance. Transfer sizes stay independent.
 | `NativeWindows::site_window_bytes` | 64 KiB | bytes | Native feed labels across all site slices in a preparation. |
 | `NativeWindows::request_window_bytes` | 64 KiB | bytes | Foreign subscription ordinals per host. |
 | `NativeWindows::feed_window_bytes` | 64 KiB | bytes | Borrowed instrument slots, taken at first installation. The consumer still owns a contiguous table of the descriptors and pointers. |
-| `NativeWindows::calendar_window_bytes` | 64 KiB | bytes | Pending calendar metadata, separately for opening and closing indices, taken at first insert. At this default they stay in memory whole while there is no [limit for all stores](#memory_total). The installed calendar is an owning array. |
+| `NativeWindows::calendar_window_bytes` | 64 KiB | bytes | Pending calendar metadata, separately for opening and closing indices, taken at first insert. At this default they stay in memory whole until the run begins. With a [limit for all stores](#memory_total) the run then takes them into their share. The installed calendar is an owning array. |
 | `NativeWindows::delivery_window_bytes` | 64 KiB | bytes | Nested deliveries, at least the active frame. A scratch mapping holds older frames for nonthrowing pops. |
 | `WindowCacheCapacity::pages` | ⌊`default_history_bytes` / L(8192,1)⌋ | pages | Give standalone numeric windows the same allowance as run-created ones. |
 | `TailWindowConfig::successor_root_rows` | 64 | rows | Size standalone successor batches and their read cache. |
