@@ -1,6 +1,6 @@
 """Paths for benchmark OHLCV + per-strategy fixtures.
 
-Open-source checkouts use ``benchmarks/assets/``, a **public** git submodule
+The fixtures lie in ``benchmarks/assets/``, a **private** git submodule
 (pineforge-benchmarks-assets, Apache-2.0) whose tree is ``data/`` (pinned OHLCV)
 and ``strategies/`` (the 100 public slots: ``.pine`` sources, ``tv_trades.csv``,
 engine trade lists, cloud-compiled Pyne, ``_indicators/``). The 101 closed slots

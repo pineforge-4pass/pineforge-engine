@@ -516,15 +516,15 @@ elseif(PINEFORGE_BUILD_CORPUS_STRATEGIES)
         message(FATAL_ERROR
             "PINEFORGE_BUILD_CORPUS_STRATEGIES=ON but corpus/CMakeLists.txt is missing. "
             "Init the private validation submodule (maintainers): "
-            "  git submodule update --init corpus\n"
+            "  git submodule update --init --checkout corpus\n"
             "See CONTRIBUTING.md.")
     endif()
 endif()
 
 # === Bench strategies (opt-in) ========================================
 # Builds one strategy.dylib/.so per bench strategy from committed generated.cpp.
-# Requires the benchmarks/assets submodule to be initialised:
-#   git submodule update --init benchmarks/assets
+# Requires the private benchmarks/assets submodule:
+#   git submodule update --init --checkout benchmarks/assets
 # Build with:
 #   cmake -B build -DPINEFORGE_BUILD_BENCH_STRATEGIES=ON
 #   cmake --build build --target bench_strategies -j 4
@@ -548,8 +548,8 @@ elseif(PINEFORGE_BUILD_BENCH_STRATEGIES)
         message(FATAL_ERROR
             "PINEFORGE_BUILD_BENCH_STRATEGIES=ON but "
             "benchmarks/assets/strategies/CMakeLists.txt is missing.\n"
-            "Init the assets submodule:\n"
-            "  git submodule update --init benchmarks/assets\n"
+            "Init the private assets submodule (maintainers):\n"
+            "  git submodule update --init --checkout benchmarks/assets\n"
             "See CONTRIBUTING.md.")
     endif()
 endif()

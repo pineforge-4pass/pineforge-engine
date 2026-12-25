@@ -24,7 +24,7 @@ PineForge and [PyneCore](https://github.com/PyneSys/pynecore) read the same pric
 
 Both PyneCore rows: strategies converted by PyneSys on 21 September 2026.
 
-- **TradingView's lists are those of our public collection today.** All hundred are those of our [public collection](https://github.com/pineforge-4pass/pineforge-corpus) on 25 December 2026; [`LISTS.md`](https://github.com/pineforge-4pass/pineforge-benchmarks-assets/blob/main/LISTS.md) names the day of each. An earlier form of this page held the engines against the lists of September: PineForge had 98 excellent and PyneCore 6.18.1 96, because both already wrote what TradingView gives today for `043` (one trade less) and `072` (the newer of two equal highs). For 97 strategies the trades are the same as before; most of these lists go on longer. The new list of `042` begins in February 2020, so this strategy has a price file of its own.
+- **TradingView's lists are those of our collection on 25 December 2026.** The collection isn't public any more; its file `LISTS.md` names the day of each list. An earlier form of this page held the engines against the lists of September: PineForge had 98 excellent and PyneCore 6.18.1 96, because both already wrote what TradingView gives today for `043` (one trade less) and `072` (the newer of two equal highs). For 97 strategies the trades are the same as before; most of these lists go on longer. The new list of `042` begins in February 2020, so this strategy has a price file of its own.
 - **PyneCore** 6.18.1 is below excellent on two strategies. In `061` one of 2,371 trades is missing: on 13 December 2025 a stop order closes the long and doesn't open the short. In `086` its `str.match` finds a text only at the beginning of a string, so one of the script's two rules never applies. PyneCore 6.10.3 is strong on two more: in `045` some exit prices are off, and in `072` it takes the older of two equal highs.
 - **How it was measured.** One command runs both engines and grades them, so you can check both rows: `python3 benchmarks/equal_terms.py` ([below](#reproduce)). PineForge is the released image, which translated each `strategy.pine` itself. PyneCore is the package from PyPI; it ran the `strategy_pyne.py` that lies beside each strategy, as PyneSys's compiler wrote it on 21 September 2026. Its compiler of today may do better: a new translation needs an account there, and we have made none. Both engines got the same price file, cut at the first bar. PyneCore can also begin at that bar by an option of its own, `--from`. Its requests for other timeframes then see the earlier prices too, and it reaches 97 instead of 98, so the table shows the shortened file.
 
@@ -58,7 +58,7 @@ Last refresh **2026-09-29**. Versions: engine `main` `35db01c8` running the comm
 
 **Population: 200 strategies in 201 slots**, selected by [`select_population.py`](select_population.py) with seed 20260921. The manifest is [`results/selection.md`](results/selection.md).
 
-- **100 corpus probes** (slots `001`–`100`) are public. They come from `corpus/validation/` at gitlink `442d497`: at least one per each of 19 mechanism families, drawn by TradingView trade-count bins.
+- **100 corpus probes** (slots `001`–`100`) are PineForge's own. They come from `corpus/validation/` at gitlink `442d497`: at least one per each of 19 mechanism families, drawn by TradingView trade-count bins.
 - **100 closed strategies** (slots `101`–`200`) are held-out private strategies on `BINANCE:ETHUSDT.P` 15m, the only market and timeframe that both the bench feed and the TradingView tapes cover. Their artifacts are in the maintainers' private evidence store (sha256 `c77a9c70891b5e4e97405fe6673389c06652a0cc449b380a4d982f1709e62019`) and are not public; the committed results name each by its slot number only.
 - **Slot `201` stands in for slot `192` in the PyneCore count.** PyneSys rejects `192`'s source with `"Empty document."`, so the next strategy from the same bin became slot `201`. PineForge runs all 201 slots.
 
@@ -127,12 +127,12 @@ Slot `143`, whose `request.security` failed intermittently on 6.10.2, completed 
 
 ## Reproduce
 
-**Public half: no API keys, no data downloads.** Every input the public 100 slots need is committed to the [`benchmarks/assets`](https://github.com/pineforge-4pass/pineforge-benchmarks-assets) submodule: OHLCV, `.pine` sources, `generated.cpp`, `tv_trades.csv`, `strategy_pyne.py` and `strategy_vbt.py`. Prerequisites: CMake ≥ 3.20, a C++17 compiler, [uv](https://docs.astral.sh/uv/) with CPython 3.12, Node ≥ 20, and network access: the build fetches Google Benchmark, and `uv sync` and `npm install` fetch the Python and Node packages.
+**The inputs aren't public any more.** They lie in the submodule `benchmarks/assets`, a private repository. Whoever has the right to read it runs this half without API keys. Prerequisites: CMake ≥ 3.20, a C++17 compiler, [uv](https://docs.astral.sh/uv/) with CPython 3.12, Node ≥ 20, and network access: the build fetches Google Benchmark, and `uv sync` and `npm install` fetch the Python and Node packages.
 
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-engine.git
 cd pineforge-engine
-git submodule update --init benchmarks/assets
+git submodule update --init --checkout benchmarks/assets
 (cd benchmarks && uv sync --python 3.12 && npm install)
 
 # runtime, one strategy dylib per slot, Google Benchmark harness
@@ -237,7 +237,7 @@ Each public slot, `benchmarks/assets/strategies/<NNN-slug>/`, holds:
 
 ```
 benchmarks/
-├── assets/                          public git submodule: LISTS.md + data/ETHUSDT_15.csv + strategies/001-…100-…/ + _indicators/
+├── assets/                          private git submodule: LISTS.md + data/ETHUSDT_15.csv + strategies/001-…100-…/ + _indicators/
 ├── assets-closed/                   maintainers only (gitignored): the 101 closed slots, from the evidence store
 ├── runners/
 │   ├── run_pineforge_canonical.cpp  PineForge canonical indicator runner (links libpineforge)
@@ -325,7 +325,7 @@ Binance USDT-M futures ETH/USDT-USDT 15-minute OHLCV: 53,929 bars from 2024-10-1
 
 ### `assets/strategies/<NNN-slug>/strategy.pine`
 
-The 100 public slots are probes of the public PineForge corpus: clean-room PineForge originals under the corpus's Apache-2.0 license. The 100 closed strategies (slots `101`–`200`) are held-out private strategies on `BINANCE:ETHUSDT.P` 15m. They are used as a factual reference and are not redistributed.
+The 100 public slots are probes of the PineForge corpus, a private repository: clean-room PineForge originals under the corpus's Apache-2.0 license. The 100 closed strategies (slots `101`–`200`) are held-out private strategies on `BINANCE:ETHUSDT.P` 15m. They are used as a factual reference and are not redistributed.
 
 ### `assets/strategies/<NNN-slug>/strategy_pyne.py`
 

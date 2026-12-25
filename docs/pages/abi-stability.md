@@ -101,7 +101,7 @@ Four layers:
 3. **CI check** — `scripts/check_c_abi_runtime.py` pins the exported name
    sets and declaration counts (names, not signatures) in `ci_preflight`
    and every `ci_verify` profile. Strategy-side parity is checked by
-   `scripts/check_corpus_parity.sh` against the public `corpus/` submodule.
+   `scripts/check_corpus_parity.sh` against the private `corpus/` submodule.
 
 4. **Module stamp check** — the public Unix CTest row
    `test_strategy_module_abi_epoch` loads synthetic modules through

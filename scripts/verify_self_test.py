@@ -54,7 +54,7 @@ def write_rows(path: Path, header: list[str], rows: list[list[str]]) -> None:
 
 def main() -> int:
     if not PROBE.is_dir():
-        print(f"NOT COMPARED: {PROBE} is missing; run: git submodule update --init corpus")
+        print(f"NOT COMPARED: {PROBE} is missing; run: git submodule update --init --checkout corpus")
         return 1
 
     passed = 0

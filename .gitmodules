@@ -1,6 +1,8 @@
 [submodule "corpus"]
 	path = corpus
 	url = https://github.com/pineforge-4pass/pineforge-corpus.git
+	update = none
 [submodule "benchmarks/assets"]
 	path = benchmarks/assets
 	url = https://github.com/pineforge-4pass/pineforge-benchmarks-assets.git
+	update = none

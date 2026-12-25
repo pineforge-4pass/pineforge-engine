@@ -9,7 +9,7 @@
 #   - cmake >= 3.20 (the speed sweep's Google Benchmark target) + a C++17 compiler (clang or gcc)
 #   - uv (Python package manager) + Python 3.11+
 #   - node >= 20
-#   - git submodule update --init benchmarks/assets  (assets data + strategies)
+#   - git submodule update --init --checkout benchmarks/assets  (assets data + strategies)
 #
 # No API keys required. All inputs (OHLCV, strategy.pine, generated.cpp,
 # tv_trades.csv, strategy_pyne.py) are committed in the assets submodule.
@@ -90,8 +90,8 @@ fi
 if ! compgen -G "${STRATEGIES_DIR}/[0-9]*-*/strategy.pine" >/dev/null; then
     fail "benchmark fixtures missing (expected ${STRATEGIES_DIR}/<NNN-slug>/strategy.pine).
 
-TV-linked strategy folders and OHLCV live in the public benchmarks/assets
-submodule (init: git submodule update --init benchmarks/assets).
+TV-linked strategy folders and OHLCV live in the private benchmarks/assets
+submodule (init: git submodule update --init --checkout benchmarks/assets).
 See CONTRIBUTING.md.
 
 Note: an inline benchmarks/strategies tree exists only in pre-migration /
@@ -132,7 +132,7 @@ LIVE_CSV="${WORKDIR}/data/ETHUSDT_15.csv"
 
 if [[ ! -f "${SNAPSHOT_CSV}" ]]; then
     fail "no OHLCV snapshot at benchmarks/assets/data/ETHUSDT_15.csv
-init the benchmarks/assets submodule: git submodule update --init benchmarks/assets"
+init the benchmarks/assets submodule: git submodule update --init --checkout benchmarks/assets"
 fi
 
 if [[ ! -f "${LIVE_CSV}" ]] || ! cmp -s "${SNAPSHOT_CSV}" "${LIVE_CSV}"; then

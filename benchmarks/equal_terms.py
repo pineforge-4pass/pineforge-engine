@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """PineForge and PyneCore over the public 100 strategies on equal terms: the first table of benchmarks/README.md in one command.
 
-    git submodule update --init benchmarks/assets
+    git submodule update --init --checkout benchmarks/assets
     python3 benchmarks/equal_terms.py
 
-It needs Docker, Python 3.11 or newer with venv and pip, and the network for the first run. Everything it reads is public: the
-strategies and the price file in benchmarks/assets, PineForge's released image, and PyneCore from PyPI, which goes into an
+It needs Docker, Python 3.11 or newer with venv and pip, and the network for the first run. It reads the strategies and the
+price file in benchmarks/assets, a private repository, PineForge's released image, and PyneCore from PyPI, which goes into an
 environment of its own. All that a run makes lies in one folder, benchmarks/_workdir/pineforge-equal-terms or the one of that
 name under --work. Both versions are pinned below.
 
@@ -215,7 +215,7 @@ def main() -> int:
     try:
         slots = [s for s in sorted(STRATEGIES.iterdir()) if s.name[:3].isdigit()] if STRATEGIES.is_dir() else []
         if not slots or not (DATA / "ETHUSDT_15.csv").exists():
-            raise Missing(f"no strategies in {STRATEGIES}: git submodule update --init benchmarks/assets")
+            raise Missing(f"no strategies in {STRATEGIES}: git submodule update --init --checkout benchmarks/assets")
         if unknown := sorted(wanted - {number(s) for s in slots}):
             raise Missing(f"no strategy with the number {', '.join(map(str, unknown))}")
         slots = [s for s in slots if not wanted or number(s) in wanted]

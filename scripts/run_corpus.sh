@@ -50,8 +50,8 @@ fi
 
 if [[ ! -f "$ROOT_DIR/corpus/CMakeLists.txt" ]]; then
     fail "validation corpus is not checked out (missing corpus/CMakeLists.txt).
-Run:  git submodule update --init corpus
-(the TV validation corpus is a PUBLIC submodule: https://github.com/pineforge-4pass/pineforge-corpus)"
+Run:  git submodule update --init --checkout corpus
+(the corpus is private: this needs the right to read https://github.com/pineforge-4pass/pineforge-corpus)"
 fi
 
 # --- 0) derive chart feeds from the single committed 1m feed ----------
