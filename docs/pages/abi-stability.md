@@ -255,7 +255,7 @@ both remained at 5.
 
 ## Symbol inventory
 
-The counts below describe the current API, including recorded outputs and the report sink; recorded outputs are not part of 1.4.0.
+The counts below describe the current API, including recorded outputs and the report sink.
 
 The stable inventory contains 147 compiled-strategy `PF_API` declarations
 (127 implementations in `src/c_abi.cpp` plus twenty generated declarations)
@@ -885,7 +885,7 @@ a run with no symbol data folds nothing new. The C side is append-only -- four
 functions, each behind its own `PINEFORGE_HAS_…_V1` probe -- so
 `PF_ABI_VERSION` was still 4 when these functions were added. <!-- verified HEAD -->
 
-Recorded outputs are released in 1.5.0, and not part of 1.4.0.
+Recorded outputs are part of the engine since 1.5.0.
 
 Recorded outputs (`docs/outputs.md`) adds the recorder to
 `BacktestEngine` inside v19, without an epoch: data members outside both

@@ -231,10 +231,10 @@ def grade(slot: Path, engine: str, csv_name: str, scratch: Path, errors: dict[in
     return Grade(engine, "", emitted=emitted, result=verify_corpus.analyze_strategy(d))
 
 
-def slot_dirs(only: str | None) -> list[tuple[str, Path]]:
+def slot_dirs(only: str | None, folder: Path | None = None) -> list[tuple[str, Path]]:
     out = []
-    for root in STRATEGY_ROOTS:
-        group = "corpus" if root == STRATEGIES else "closed"
+    for root in [folder] if folder else STRATEGY_ROOTS:
+        group = "corpus" if root in (folder, STRATEGIES) else "closed"
         for d in root.iterdir():
             if d.is_dir() and d.name[:1].isdigit() and only in (None, d.name, public_name(d)):
                 out.append((group, d))
@@ -308,9 +308,11 @@ def detail_block(name: str, group: str, tv_raw: int, grades: list[Grade]) -> str
     return "\n".join(lines)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--strategies", type=Path,
+                    help="Grade the slot folders in this folder (default: the public ones, and the closed ones if present)")
     ap.add_argument("--strategy", help="Limit to one slot folder (e.g. 001-analyzer-anvil-percent-costs-01)")
     ap.add_argument("--quiet", action="store_true", help="Only print summary")
     ap.add_argument("--no-write", action="store_true",
@@ -324,7 +326,7 @@ def main() -> int:
     ap.add_argument("--summary-name", default="summary.md")
     ap.add_argument("--detail-name", default="trade_comparison.md")
     ap.add_argument("--note", default="", help="A paragraph for the top of both reports, such as the terms of the runs")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     graded_engines = {e.strip() for e in args.engines.split(",") if e.strip()}
     pending = {e: "not graded" for e, _ in ENGINES}
     for item in args.pending:
@@ -338,7 +340,7 @@ def main() -> int:
     rows: list[tuple[str, str, int, list[Grade]]] = []
     with tempfile.TemporaryDirectory(prefix="bench-compare-") as tmp:
         scratch = Path(tmp)
-        for group, slot in slot_dirs(args.strategy):
+        for group, slot in slot_dirs(args.strategy, args.strategies):
             meta = verify_corpus.load_strategy_metadata(slot)
             tape = slot / str(meta.get("tv_trades_csv", "tv_trades.csv"))
             if not tape.exists():

@@ -1384,8 +1384,8 @@ report), with `window` **24 B per report point** of curve scratch, and for a scr
 engine's own scratch files (the spilled part of its trade ledger and its
 command journals, among others) are not beside the ledger: they are unlinked
 files in `TMPDIR`, or in `/tmp` when it is unset, so `TMPDIR` needs a
-disk-backed directory with room for them (see [What you can
-set](@ref memory_controls)).
+disk-backed directory with room for them (see
+[What you can set](@ref memory_controls)).
 
 A spool write that returns an error (a full disk, an exceeded quota, an I/O error), or that would take the file past the process's per-file size limit (`ulimit -f`, RLIMIT_FSIZE; read before the write, so a spool never raises SIGXFSZ), does
 not stop the run: `ReportSpool` (runner/report_spool.hpp) keeps the bytes it could
@@ -1523,8 +1523,8 @@ it.
 descriptor uses it (`_new_report_sink` at `docker/run_json.py:5713-5735`). A strategy library without the five descriptor-sink
 symbols fails with the typed `symbol_missing` reason (same lines).
 
-**What is written to the descriptor.** The `pf-report-sink/v1` stream described in [Report
-schema](@ref report_schema): newline-delimited JSON, each line at most 1 MiB (`MAX_LINE_BYTES`,
+**What is written to the descriptor.** The `pf-report-sink/v1` stream described in
+[Report schema](@ref report_schema): newline-delimited JSON, each line at most 1 MiB (`MAX_LINE_BYTES`,
 `docker/pf_sink.py:32`), one header line, then equity (`E`) and trade (`T`) records, and when requested
 the `O`, `V`, `K`, `X` and `H` records, then one trailer line
 `{"trailer":"pf-report-sink","version":1,"counts":{...},"sha256":"..."}`. The sha256 covers the header

@@ -67,6 +67,24 @@ a candle. Where nothing traded there is no bar to recover: the adapter calls
 `calc_on_every_history_tick` the warmup has history ticks, as in batch, and the
 live bars have none.
 
+Two more differences are faults of engine 2.0.0, which is in the images 2.0.0 and
+2.0.1. A backtest has neither of them. Keep what causes them out of a live run:
+
+- Closing prints in the feed: one more bar, or trades, stamped at the close itself.
+  A requested bar of less than a day that the close cuts short, such as the last hour
+  of `0930-1600`, then counts as finished one chart bar too early, before its print
+  has come, or it shows one bar late. On a chart of a day or longer the chart's own bars
+  can differ as well where a day has two parts, as with `0930-1200,1300-1600`. Don't
+  send the prints, and don't set `closing_prints`.
+- Hours with a day and a night that begin with the day, such as `0845-1345,1500-0500`.
+  Bars of two and three days, requested ones and the chart's, come late or too early
+  from Monday's opening on, also without prints. Write the night first,
+  `1500-0500,0845-1345`. The trading day then begins with the evening, as on
+  TradingView, so a backtest can give other days and trades than with the day first.
+
+Without these two, live runs on the hours of shares, of Hong Kong, of corn and of
+Taiwan's index future had every trade of their backtests in our tests, 475,588 in all.
+
 With a margin a live run on trades can sell at another price than a backtest over the
 same bars: it looks at every trade, the backtest at the four points of a bar.
 
@@ -304,8 +322,10 @@ follows the same rule as every other chart: bars of the closed market are refuse
   the chart either, and no order trades in it, but requests read it like every other
   one. The run names the first such bar or trade in the warning `bars_in_no_chart_bar`
   (@ref report_schema). A pushed bar of the chart's own timeframe is calculated at once.
-- A closing print is one more bar, or trades, stamped at the close itself. A feed
-  that sends them says so before the run with
+- A closing print is one more bar, or trades, stamped at the close itself. With engine
+  2.0.0, which is in the images 2.0.0 and 2.0.1, leave them out of the feed
+  ([Backtest vs live](@ref backtest_vs_live) says why). A feed that sends them says so
+  before the run with
   `strategy_set_syminfo_metadata(s, "closing_prints", 1)`. The chart's last bar
   then waits for the print, a later input or a time behind the close, and holds
   the print, as in a run over all bars at once. So does a requested bar that ends
@@ -341,11 +361,11 @@ state and plays only the inputs after it, and checks each of them against the
 ledger. The trades, the order actions and the report are those of a run that never
 stopped.
 
-Measured with a small script and a year of one-minute bars in the ledger, which has 2 GB
-by then: the run was ready again 4 seconds after a clean stop, and a crash of the runner
-adds about 3. After a restart of the computer the ledger comes from the disk first; with a
-network disk it took 37 seconds. Without the state every input is played again, which took
-100 seconds.
+Measured with a small script and a year of one-minute bars in the ledger, which has about
+3 GB by then: the run was ready again 4 seconds after a clean stop, and a crash of the
+runner adds about 4. After a restart of the computer the ledger comes from the disk first;
+with a network disk it took 37 seconds. Without the state every input is played again,
+which took a little over two minutes.
 
 This holds for every converted script that `pineforge-live` accepts, on bars or on
 trades, with a memory limit or without, except the runs below. The state has all
