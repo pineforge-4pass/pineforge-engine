@@ -1,0 +1,17 @@
+{
+  "profile": {
+    "name": "Gold against US dollar, spot",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Facts of the exchange or provider, held against TradingView's."
+  },
+  "syminfo": {
+    "type": "cfd",
+    "timezone": "America/New_York",
+    "session": "1700-1700",
+    "mintick": 0.001,
+    "pointvalue": 1,
+    "mincontract": 0.01,
+    "currency": "USD"
+  }
+}

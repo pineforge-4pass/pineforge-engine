@@ -1,0 +1,17 @@
+{
+  "profile": {
+    "name": "Ether against Tether, Binance perpetual",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Facts of the exchange or provider, held against TradingView's."
+  },
+  "syminfo": {
+    "type": "crypto",
+    "timezone": "Etc/UTC",
+    "session": "24x7",
+    "mintick": 0.01,
+    "pointvalue": 1,
+    "mincontract": 0.0001,
+    "currency": "USDT"
+  }
+}

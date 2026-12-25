@@ -1,0 +1,20 @@
+{
+  "profile": {
+    "name": "US shares, Nasdaq and NYSE, for a file with bars from 9:30 to 16:00 only, and for every chart of days or longer",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Facts of the exchange or provider, held against TradingView's.",
+    "sister": "us-shares-extended"
+  },
+  "syminfo": {
+    "type": "stock",
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "extended_hours": "0400-2000",
+    "mintick": 0.01,
+    "variable_tick_size": "0.0001 1 0.01",
+    "pointvalue": 1,
+    "mincontract": 1,
+    "currency": "USD"
+  }
+}

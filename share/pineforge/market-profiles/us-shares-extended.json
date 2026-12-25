@@ -1,0 +1,22 @@
+{
+  "profile": {
+    "name": "US shares, Nasdaq and NYSE, for a chart of minutes or hours whose file has bars before 9:30 or after 16:00, or that shows extended hours",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Facts of the exchange, held against TradingView's.",
+    "sister": "us-shares"
+  },
+  "syminfo": {
+    "type": "stock",
+    "timezone": "America/New_York",
+    "session": "0400-2000",
+    "session_kind": "extended",
+    "regular_hours": "0930-1600",
+    "extended_hours": "0400-2000",
+    "mintick": 0.01,
+    "variable_tick_size": "0.0001 1 0.01",
+    "pointvalue": 1,
+    "mincontract": 1,
+    "currency": "USD"
+  }
+}

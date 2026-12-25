@@ -1,0 +1,17 @@
+{
+  "profile": {
+    "name": "TAIEX futures (TXF), Taiwan Futures Exchange",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Facts of the exchange or provider, held against TradingView's."
+  },
+  "syminfo": {
+    "type": "futures",
+    "timezone": "Asia/Taipei",
+    "session": "1500F-0500,0845-1345E0845-1346:3456|1500F3-0500F2,0845-1345E0845-1346:2",
+    "mintick": 1,
+    "pointvalue": 200,
+    "mincontract": 1,
+    "currency": "TWD"
+  }
+}

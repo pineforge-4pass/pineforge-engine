@@ -276,8 +276,33 @@ set over it, and whose days off counted (`applied_runtime.market_profile`).
 `pineforge-live` says the same in one line at its start and keeps all these facts in its
 ledger, those of your file among them.
 
+For US shares there are two profiles:
+
+- `us-shares` is for a file with the regular hours alone, and for every chart of days, weeks
+  or months.
+- `us-shares-extended` is for a chart of minutes or hours whose file has early and late bars,
+  as TradingView's chart with extended hours has them. There the bars of an hour open at
+  4:00, 5:00 and so on. In a chart of days these bars would count, too, and in the days that
+  a script requests on TradingView they don't.
+
+  The profile names no days yet. On one that ends early, such as the day after Thanksgiving,
+  no bar of such a chart has `session.islastbar`, and the bars from 13:00 on count as regular
+  trading. Name the short day with its hours, such as `[20251128, "0400-1700"]` in
+  `session_corrections`, and your days off in `session_holidays`, both together: with a short
+  day alone every other weekday counts as a trading day.
+
+When your bars are those of the other profile, the run names it, in the report's notes and on
+the screen. `pineforge-live` refuses bars that don't fit the hours, so it names the other one
+ahead of the refusal. For its chart of days take the early and late bars out of the files.
+
 A profile knows neither your symbol nor your feed. Say `tickerid`, `closing_prints` and the
 rates between currencies yourself.
+
+A feed can pause where the profile's hours go on. Those of `xauusd`, gold against the US
+dollar, are `1700-1700`, as on TradingView, and many feeds send nothing from 17:00 to 18:00
+each day. A live run stops on the first such evening then, because bars are missing. Put a
+`time` line in front of the next bar: it says that nothing traded up to that time, as
+[the runner's guide](../../runner/README.md#confirmed-ohlcv-mode) shows.
 
 ## Configuration is per-handle
 

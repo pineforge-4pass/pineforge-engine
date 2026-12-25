@@ -1,0 +1,18 @@
+{
+  "profile": {
+    "name": "TSMC single-stock futures (CDF), Taiwan Futures Exchange",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Facts of the exchange or provider, held against TradingView's."
+  },
+  "syminfo": {
+    "type": "futures",
+    "timezone": "Asia/Taipei",
+    "session": "1725F-0500,0845-1345E0845-1346:3456|1725F3-0500F2,0845-1345E0845-1346:2",
+    "mintick": 1,
+    "variable_tick_size": "0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5",
+    "pointvalue": 2000,
+    "mincontract": 1,
+    "currency": "TWD"
+  }
+}

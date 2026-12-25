@@ -1,0 +1,17 @@
+{
+  "profile": {
+    "name": "E-mini S&P 500 futures, CME",
+    "checked": "2026-12-26",
+    "days_off_until": null,
+    "source": "Facts of the exchange or provider, held against TradingView's."
+  },
+  "syminfo": {
+    "type": "futures",
+    "timezone": "America/Chicago",
+    "session": "1700-1600",
+    "mintick": 0.25,
+    "pointvalue": 50,
+    "mincontract": 1,
+    "currency": "USD"
+  }
+}

@@ -2,18 +2,20 @@
 """A market profile gives the facts of a symbol's market, and the user's own values go before it, name by name
 (docs/pages/configuration.md, "The facts of a market").
 
-  python3 tests/test_market_profiles.py history|together|live|names|plan PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
+  python3 tests/test_market_profiles.py history|together|live|names|plan|shipped PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
 """
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+from zoneinfo import ZoneInfo
 
 from native_live_report_e2e import write_csv
 
@@ -344,24 +346,32 @@ def names(runner, live_program, _library, work):
             "made-up-shares, round-the-clock\n"), result
 
 
+def starts(runner, live_program, library, work, rows, tf, ledger="ledger"):
+    """The three programs, each with its options for a run over these bars. The live run ends behind them."""
+    chart, feed = work / "chart.csv", work / "feed.jsonl"
+    write_csv(chart, rows)
+    feed.write_text("")
+    backtest = ("--so", library, "--ohlcv", chart, "--input-tf", tf, "--script-tf", tf)
+    return ((runner, backtest), (DOCKER / "run_json.py", backtest),
+            (live_program, ("run", "--strategy", library, "--warmup", chart, "--feed", feed, "--mode", "bars",
+                            "--script-tf", tf, "--symbol", "MADEUP:ONE", "--ledger", work / ledger)))
+
+
+def started(program, options):
+    return [*([sys.executable, "-B"] if program.suffix == ".py" else []), program, *options]
+
+
 def plan(runner, live_program, library, work):
     """--memory-plan counts the facts of a profile as it counts the same ones in a file, and a run with a long list of
     them starts with the size that the plan names."""
     days_off = [int((date(2031, 1, 1) + timedelta(day)).strftime("%Y%m%d")) for day in range(2_000)]
     text = json.dumps({"profile": HEAD, "syminfo": {**FACTS, "session_holidays": days_off}})
-    own, chart, feed = work / "own.json", work / "chart.csv", work / "feed.jsonl"
+    own = work / "own.json"
     own.write_text(text)
-    write_csv(chart, bars(0))
-    feed.write_text("")
-    backtest = ("--so", library, "--ohlcv", chart, "--input-tf", "60", "--script-tf", "60")
-    for program, options in (
-            (runner, backtest), (DOCKER / "run_json.py", backtest),
-            (live_program, ("run", "--strategy", library, "--warmup", chart, "--feed", feed, "--mode", "bars",
-                            "--script-tf", "60", "--symbol", "MADEUP:ONE", "--ledger", work / "ledger"))):
+    for program, options in starts(runner, live_program, library, work, bars(0), "60"):
         place = installed(program, work)
         (place.parents[1] / FOLDER / "made-up-shares.json").write_text(text)
-        command = [*([sys.executable, "-B"] if place.suffix == ".py" else []), place, *options]
-        profile = ("--market-profile", "made-up-shares")
+        command, profile = started(place, options), ("--market-profile", "made-up-shares")
         # The facts count in one of these two parts. The others can differ by some pages from start to start.
         counted = []
         for said in (profile, ("--syminfo", own)):
@@ -372,8 +382,51 @@ def plan(runner, live_program, library, work):
         held(facts, {"session_holidays": days_off}, place.name)
 
 
+def shipped(runner, live_program, library, work):
+    """Each profile that comes with this version has the form that its folder's README gives, and each program starts a
+    run with it. Whether its values are right isn't asked here."""
+    files = sorted((DOCKER.parent / FOLDER).glob("*.json"))
+    assert files, "no profile comes with this version"
+    must = ("type", "timezone", "session", "mintick")
+    may = ("session_kind", "regular_hours", "extended_hours", "pricescale", "minmove", "variable_tick_size",
+           "pointvalue", "qty_step", "mincontract", "currency", "country", "session_holidays", "session_corrections")
+    for file in files:
+        name, document = file.stem, json.loads(file.read_text())
+        head, facts = document["profile"], document["syminfo"]
+        assert re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", name) and set(document) == {"profile", "syminfo"}, name
+        assert set(HEAD) <= set(head) <= {*HEAD, "sister"} and head["name"] and head["source"], (name, head)
+        assert {*must} <= set(facts) <= {*must, *may}, (name, facts)
+        assert not any(value in (None, "") for value in facts.values()), (name, facts)
+
+        # Two profiles of one market name each other, and one of them has the early and late bars.
+        if "sister" in head:
+            other = json.loads((file.parent / f"{head['sister']}.json").read_text())
+            assert other["profile"].get("sister") == name, (name, head, other["profile"])
+            kinds = [one.get("session_kind", "regular") for one in (facts, other["syminfo"])]
+            assert sorted(kinds) == ["extended", "regular"], (name, kinds)
+
+        # Both lists of days are sorted, no date stands there twice, and the head says up to which day they reach.
+        off, short = facts.get("session_holidays", []), facts.get("session_corrections", [])
+        days, until = off + [day for day, _ in short], head["days_off_until"]
+        assert off == sorted(off) and short == sorted(short) and len(set(days)) == len(days), (name, days)
+        assert not any(hours.strip().upper() == "DAYOFF" for _, hours in short), (name, short)
+        for day in filter(None, (head["checked"], until)):
+            assert date.fromisoformat(day).isoformat() == day, (name, day)
+        assert max(days) <= int(until.replace("-", "")) if days else until is None, (name, until)
+
+        # Six minutes from the first opening that the hours name, on a Wednesday.
+        opening = facts["session"][:4]
+        hour, minute = divmod(int(opening), 100) if opening.isdigit() else (0, 0)
+        first = int(datetime(2030, 1, 9, hour, minute, tzinfo=ZoneInfo(facts["timezone"])).timestamp()) * 1000
+        rows = [dict(ts_open=first + count * 60_000, o=100, h=100, l=100, c=100, v=1) for count in range(6)]
+        for program, options in starts(runner, live_program, library, work, rows, "1", name):
+            _, reached = run([*started(program, options), "--market-profile", name], work / "facts.json")
+            held(reached, {key: facts[key] for key in (*must, "session_kind", "regular_hours", "extended_hours",
+                                                       "pointvalue", "currency") if key in facts}, (name, program.name))
+
+
 if __name__ == "__main__":
     case, *arguments = sys.argv[1:]
+    cases = {one.__name__: one for one in (history, together, live, names, plan, shipped)}
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
-        {"history": history, "together": together, "live": live, "names": names, "plan": plan}[case](
-            *map(Path, arguments), Path(directory))
+        cases[case](*map(Path, arguments), Path(directory))
