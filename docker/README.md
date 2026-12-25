@@ -699,6 +699,11 @@ with other hours. For a US share over November and December 2025:
  "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]}
 ```
 
+A date in `session_holidays` names the trading day whose last part ends on it. On hours that
+begin with the day session and have the night behind it, such as `0845-1345,1500-0500`, that
+is the next date, and Monday's for a Friday. With the night first, as in `1500-0500,0845-1345`,
+it is the date of the day session.
+
 The word `DAYOFF` in the place of a date's hours, such as `[20250109, "DAYOFF"]`, makes it a day
 off, too. Give both lists for all of the run, or neither. Without a list a day ends with
 its last bar; on the types `"crypto"`, `"forex"` and `"cfd"`, and in hours without a

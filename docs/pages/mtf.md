@@ -1062,6 +1062,14 @@ So name each day off in `session_holidays` and each short day with its hours in
 `session_corrections`. Name all of them: on daily bars, a run that was told of one day doesn't
 warn of the others.
 
+A date in `session_holidays` names the trading day whose last part ends on it. For a market that
+was shut on Thursday, 10 October 2024, that is `20241010` with the night first, as in
+`1500-0500,0845-1345`: the day session and the night in front of it. With the day first, as in
+`0845-1345,1500-0500`, the night stands behind the day session and ends on the next date, so the
+same day off is `20241011`. A Friday's night ends on Saturday, which has no session of its own, and
+there it is Monday's date. Write the hours as TradingView has them for the symbol, with the night
+first, and the date is always that of the day session.
+
 Where both symbols have the same hours in the same time zone, `other_symbol_beside_daily_bars`
 doesn't come, because such markets mostly close together. If only yours was closed on a day, or
 closed early, name that day all the same.
