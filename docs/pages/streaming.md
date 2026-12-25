@@ -328,11 +328,14 @@ follows the same rule as every other chart: bars of the closed market are refuse
   before the run with
   `strategy_set_syminfo_metadata(s, "closing_prints", 1)`. The chart's last bar
   then waits for the print, a later input or a time behind the close, and holds
-  the print, as in a run over all bars at once. So does a requested bar that ends
-  with it. Without the setting a bar stamped at the usual close that belongs to the
-  bar just ended is refused, and the refusal names the setting. A feed that trades on
-  behind an early close must not set it: a live run would take the bar at that close
-  for the print, and the day's value would differ by that bar from a run over history.
+  the print, as in a run over all bars at once. So does a requested bar that holds
+  it, also where the print makes a chart bar of its own, as at 16:00 on 15 minutes.
+  In front of a break inside the day nothing waits: leave a print there, such as one
+  at 12:00 for `0930-1200,1300-1600`, out of a live feed. Without the setting a bar
+  stamped at the usual close that belongs to the bar just ended is refused, and the
+  refusal names the setting. A feed that trades on behind an early close must not set
+  it: a live run would take the bar at that close for the print, and the day's value
+  would differ by that bar from a run over history.
 
 ## One tick versus a contiguous replay
 

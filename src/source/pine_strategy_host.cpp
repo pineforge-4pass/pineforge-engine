@@ -3430,14 +3430,14 @@ void source::PineRuntimeSecurityCursor::feed_row(
                     && leaves_chart_bar(event.bar.timestamp, chart->timestamp)) next = chart->timestamp;
                 else newest = owner->scheduler_.is_last_tick();
             }
-            // The other requests know the print at the close that the feed has announced (due_after).
-            // So it comes next here, too, as long as it can. One made of trades has their first time.
-            const auto* const spec = detail::run_spec(*owner);
-            const auto print = completed_only && spec && spec->closing_prints && !newest
-                ? NativeExecutionConsumer::bound(*owner).closing_print_due(*owner, event.bar.timestamp)
-                : std::nullopt;
-            const auto row_ms = std::int64_t{1000} * internal::tf_to_clock_seconds(owner->input_tf_);
-            if (print && (!next || (*next - *print < row_ms && !leaves_chart_bar(event.bar.timestamp, *next)))) {
+            // The other requests know the print at the close that the feed has announced (due_after). So it comes next
+            // here, too, as long as it can, `own` also behind the end of this chart bar. Trades give their first time.
+            const auto* const spec = completed_only ? detail::run_spec(*owner) : nullptr;
+            const auto own = spec && spec->closing_prints ? owner->print_behind(event.bar.timestamp) : std::nullopt;
+            const auto print = own || newest || !spec ? own
+                : NativeExecutionConsumer::bound(*owner).closing_print_due(*owner, event.bar.timestamp);
+            const auto step = std::int64_t{1000} * internal::tf_to_clock_seconds(owner->input_tf_);
+            if (print && (!next || (*next - *print < step && (own || !leaves_chart_bar(event.bar.timestamp, *next))))) {
                 next = print;
                 by_print = true;
             }
@@ -9318,9 +9318,14 @@ std::optional<std::int64_t> source::PineStrategyHost::due_after(
         if (beside) *beside = true;
         return print;
     }
+    const auto* const spec = detail::run_spec(*this);
+    if (scheduler_.retains_stream() && spec && spec->closing_prints) {
+        // They wait alone for one that opens a chart bar of its own.
+        note_live_close(open_ms);
+        if (const auto print = print_behind(open_ms)) return print;
+    }
     // A trading calendar gives the ends of its days without a next input. Only behind an early
     // one the chart bar can still take an input that these days don't tell of.
-    const auto* const spec = detail::run_spec(*this);
     const bool listed = !symbol_calendar_.empty();
     if (!listed && syminfo_.session_corrections.empty() && syminfo_.session_holidays.empty()
         && !(spec && spec->closing_prints)) return std::nullopt;
