@@ -2,9 +2,9 @@
 
 @tableofcontents
 
-Take 2.0.2: it is 2.0.0 with live runs mended.
-Regenerate C++ from Pine scripts with codegen 2.0.2.
-Rebuild all strategy libraries and hosts with the 2.0.2 headers and engine.
+Take 2.0.3: it is 2.0.0 with live runs and two kinds of requests mended.
+Regenerate C++ from Pine scripts with codegen 2.0.3.
+Rebuild all strategy libraries and hosts with the 2.0.3 headers and engine.
 See the [full changelog](../../CHANGELOG.md).
 
 ## What you meet first
