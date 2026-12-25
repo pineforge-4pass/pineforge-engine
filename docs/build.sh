@@ -92,9 +92,11 @@ self_test_doxygen_retry() {
 }
 
 docs_version_label() {
-    local exact_tag="$1" worktree_status="$2"
+    local exact_tag="$1" worktree_status="$2" newest_tag="${3:-}"
     if [[ -n "$exact_tag" && -z "$worktree_status" ]]; then
         printf '%s\n' "$exact_tag"
+    elif [[ -n "$newest_tag" ]]; then
+        printf 'main, after %s\n' "$newest_tag"
     else
         printf '%s\n' unreleased
     fi
@@ -104,8 +106,9 @@ self_test_seo() {
     if [[ "$(docs_version_label "v1.5.0" "")" != "v1.5.0" \
        || "$(docs_version_label "" "")" != "unreleased" \
        || "$(docs_version_label "v1.5.0" " M docs/build.sh")" != "unreleased" \
-       || "$(docs_version_label "v1.5.0" "?? new-page.md")" != "unreleased" ]]; then
-        echo "==> FAIL: docs version must be an exact clean tag or unreleased" >&2
+       || "$(docs_version_label "v1.5.0" "?? new-page.md")" != "unreleased" \
+       || "$(docs_version_label "" "" "v1.5.0")" != "main, after v1.5.0" ]]; then
+        echo "==> FAIL: docs version must be an exact clean tag, main after the newest one, or unreleased" >&2
         return 1
     fi
     local fixture script result
@@ -419,12 +422,13 @@ if [[ ! -f "$THEME_DIR/.version" ]] \
     echo "$DOXYGEN_AWESOME_VERSION" > "$THEME_DIR/.version"
 fi
 
-# 2. Label only a clean, exactly tagged checkout as a release.
+# 2. Label only a clean, exactly tagged checkout as a release, any other one by the release it comes after.
 VERSION="unreleased"
 if command -v git >/dev/null 2>&1 \
-   && GIT_VERSION="$(git -C .. describe --tags --exact-match 2>/dev/null)" \
    && GIT_STATUS="$(git -C .. status --porcelain 2>/dev/null)"; then
-    VERSION="$(docs_version_label "$GIT_VERSION" "$GIT_STATUS")"
+    GIT_VERSION="$(git -C .. describe --tags --exact-match 2>/dev/null || true)"
+    GIT_NEWEST="$(git -C .. describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' 2>/dev/null || true)"
+    VERSION="$(docs_version_label "$GIT_VERSION" "$GIT_STATUS" "$GIT_NEWEST")"
 fi
 echo "==> Building docs for PineForge $VERSION"
 
@@ -434,7 +438,7 @@ echo "==> Building docs for PineForge $VERSION"
 # on some configurations read from stdin, and the file form costs nothing.
 CONFIG="$(mktemp "${TMPDIR:-/tmp}/pineforge-doxyfile.XXXXXX")"
 trap 'rm -f "$CONFIG"' EXIT
-{ cat Doxyfile; echo "PROJECT_NUMBER = $VERSION"; } > "$CONFIG"
+{ cat Doxyfile; echo "PROJECT_NUMBER = \"$VERSION\""; } > "$CONFIG"
 run_doxygen_with_retry
 # Add metadata to top-level *.html pages and write their canonical sitemap.
 # Raw _8<ext>_source.html listings with a title ending in "Source File" get
