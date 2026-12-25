@@ -11,7 +11,7 @@ Match degree per the canonical corpus rubric (`scripts/verify_corpus.py::analyze
 | 004-barstate-isconfirmed-magnifier-off-01b | corpus | strict | 871 | 🟢 excellent (871 / 871) | 🟢 excellent (871 / 871) | 🟢 excellent (871 / 871) |
 | 005-bracket-compass-partial-ladder-01 | corpus | strict | 836 | 🟢 excellent (417 / 417) | 🟢 excellent (417 / 417) | — |
 | 006-bracket-exit-tp-sl-fixed-01 | corpus | strict | 366 | 🟢 excellent (366 / 366) | 🟢 excellent (366 / 366) | 🟡 moderate (366 / 366) |
-| 007-bracket-tp-sl-oca-reduce-isolate-01 | corpus | strict | 2240 | 🟢 excellent (2240 / 2240) | 🟢 strong (2240 / 2240) | 🟢 strong (2150 / 2240) |
+| 007-bracket-tp-sl-oca-reduce-isolate-01 | corpus | strict | 2240 | 🟢 excellent (2240 / 2240) | 🟢 excellent (2240 / 2240) | 🟢 strong (2150 / 2240) |
 | 008-bracket-trail-points-no-offset-explicit-01 | corpus | production | 782 | 🟢 excellent (782 / 782) | 🟢 excellent (782 / 782) | 🟠 weak (40 / 749) |
 | 009-bracket-trail-points-with-offset-only-01 | corpus | production | 710 | 🟢 excellent (710 / 710) | 🟢 excellent (710 / 710) | — |
 | 010-cap-gatekeeper-intraday-risk-01 | corpus | strict | 302 | 🟢 excellent (302 / 302) | 🟢 excellent (302 / 302) | — |
@@ -43,7 +43,7 @@ Match degree per the canonical corpus rubric (`scripts/verify_corpus.py::analyze
 | 036-matrix-eigen-covariance-01 | corpus | strict | 542 | 🟢 excellent (541 / 541) | 🟢 excellent (541 / 541) | — |
 | 037-mtf-daily-array-median-percentrank-01 | corpus | strict | 362 | 🟢 excellent (362 / 362) | 🟢 excellent (362 / 362) | — |
 | 038-mtf-dual-tf-60-240-rising-01 | corpus | strict | 736 | 🟢 excellent (736 / 736) | 🟢 excellent (736 / 736) | — |
-| 039-mtf-htf-60-close-change-baseline-01 | corpus | strict | 8779 | 🟢 excellent (8779 / 8779) | 🟢 strong (8780 / 8779) | — |
+| 039-mtf-htf-60-close-change-baseline-01 | corpus | strict | 8779 | 🟢 excellent (8779 / 8779) | 🟢 excellent (8779 / 8779) | — |
 | 040-mtf-htf-weekly-sma-cross-01 | corpus | strict | 102 | 🟢 excellent (102 / 102) | 🟢 excellent (102 / 102) | — |
 | 041-mtf-orbit-trend-01 | corpus | strict | 289 | 🟠 weak (287 / 287) | 🟠 weak (287 / 287) | — |
 | 042-mtf-triple-tf-macd-hist-confluence-01 | corpus | strict | 24 | 🟡 moderate (22 / 22) | 🟡 moderate (22 / 22) | — |
@@ -111,10 +111,10 @@ Match degree per the canonical corpus rubric (`scripts/verify_corpus.py::analyze
 | Scope | Engine | Strategies graded | Trades emitted | TV trades | excellent | strong | moderate | weak | minimal | anomaly | engine_only | n/a |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | corpus (100) | PineForge | 100 | 139,671 | 139,665 | 85 | 7 | 2 | 6 | 0 | 0 | 0 | 0 |
-| corpus (100) | PyneCore | 100 | 199,554 | 139,665 | 81 | 10 | 2 | 7 | 0 | 0 | 0 | 0 |
+| corpus (100) | PyneCore | 100 | 199,554 | 139,665 | 83 | 8 | 2 | 7 | 0 | 0 | 0 | 0 |
 | corpus (100) | vectorbt | 13 | 18,040 | 13,637 | 3 | 2 | 3 | 5 | 0 | 0 | 0 | 0 |
 | all (100) | PineForge | 100 | 139,671 | 139,665 | 85 | 7 | 2 | 6 | 0 | 0 | 0 | 0 |
-| all (100) | PyneCore | 100 | 199,554 | 139,665 | 81 | 10 | 2 | 7 | 0 | 0 | 0 | 0 |
+| all (100) | PyneCore | 100 | 199,554 | 139,665 | 83 | 8 | 2 | 7 | 0 | 0 | 0 | 0 |
 | all (100) | vectorbt | 13 | 18,040 | 13,637 | 3 | 2 | 3 | 5 | 0 | 0 | 0 | 0 |
 
 ## PineForge: non-excellent rows
@@ -146,12 +146,10 @@ PineForge non-excellent rows by failing-gate set: pnl 6, count 3, none 3, covera
 | 001-analyzer-anvil-percent-costs-01 | corpus | weak | pnl p90 0.7961%; other sizes 325 | 0.0000% (0) | 0.0000% | 0.0000% | 0.7961% | 100.0% |
 | 002-analyzer-parity-percent-of-equity-sizing-01 | corpus | weak | pnl p90 2.0453%; other sizes 57 | 0.0000% (0) | 0.0000% | 0.0000% | 2.0453% | 100.0% |
 | 003-array-atlas-momentum-rotation-01 | corpus | weak | pnl p90 1.9647%; other sizes 930 | 0.0000% (0) | 0.0000% | 0.0000% | 1.9647% | 100.0% |
-| 007-bracket-tp-sl-oca-reduce-isolate-01 | corpus | strong | distinct-entry multiplicity Δ 90 | 0.0000% (0) | 0.0000% | 0.0000% | 0.0000% | 100.0% |
 | 014-composite-ies-adx-regime-classify-01 | corpus | strong | count Δ 0.15% | 0.1464% (1) | 0.0000% | 0.0000% | 0.0000% | 100.0% |
 | 023-composite-trendmaster-three-tier-ema-state-01 | corpus | strong | coverage 98.2% | 0.0000% (0) | 0.0000% | 0.0000% | 0.0000% | 98.2% |
 | 032-map-mosaic-regime-weight-01 | corpus | weak | pnl p90 0.2618%; other sizes 836 | 0.0000% (0) | 0.0000% | 0.0000% | 0.2618% | 100.0% |
 | 034-matrix-bool-mask-transpose-roundtrip-01 | corpus | moderate | count Δ 9.08%; coverage 95.7% | 9.0793% (71) | 0.0000% | 0.0000% | 0.0000% | 95.7% |
-| 039-mtf-htf-60-close-change-baseline-01 | corpus | strong | count Δ 0.01% | 0.0114% (1) | 0.0000% | 0.0000% | 0.0000% | 100.0% |
 | 041-mtf-orbit-trend-01 | corpus | weak | pnl p90 0.9519%; other sizes 287 | 0.0000% (0) | 0.0000% | 0.0000% | 0.9519% | 99.3% |
 | 042-mtf-triple-tf-macd-hist-confluence-01 | corpus | moderate | coverage 91.7% | 0.0000% (0) | 0.0000% | 0.0000% | 0.0000% | 91.7% |
 | 045-oca-raw-strategy-order-reduce-01 | corpus | strong | exit p90 0.0005%; pnl p90 0.1280% | 0.0000% (0) | 0.0000% | 0.0005% | 0.1280% | 100.0% |
@@ -163,7 +161,7 @@ PineForge non-excellent rows by failing-gate set: pnl 6, count 3, none 3, covera
 | 080-ta-plumbline-pvt-vwma-01 | corpus | strong | count Δ 0.15% | 0.1459% (2) | 0.0000% | 0.0000% | 0.0000% | 99.9% |
 | 086-ta-str-match-regex-filter-01 | corpus | weak | count Δ 79.97%; exit p90 0.5114%; pnl p90 242.3246%; coverage 49.5% | 79.9687% (1533) | 0.0000% | 0.5114% | 242.3246% | 49.5% |
 
-PyneCore non-excellent rows by failing-gate set: pnl 6, count 4, none 3, coverage 2, count+coverage 1, count+exit+pnl+coverage 1, distinct-entry 1, exit+pnl 1.
+PyneCore non-excellent rows by failing-gate set: pnl 6, count 3, none 3, coverage 2, count+coverage 1, count+exit+pnl+coverage 1, exit+pnl 1.
 
 ## vectorbt: non-excellent rows
 

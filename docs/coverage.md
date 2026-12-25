@@ -1354,6 +1354,6 @@ and grades `anomaly` instead of failing the sweep.
 
 The benchmark under [benchmarks/](../benchmarks/) grades PineForge, [PyneCore](https://github.com/PyneSys/pynecore)
 and vectorbt with the verifier's rubric; [PineTS](https://github.com/LuxAlgo/PineTS)
-runs indicators only. Its page has today's table of the public 100. Over its 201 slots
-(refreshed 2026-09-29) PineForge graded 201 excellent, PyneCore 137, by the limits of that time, in
-percent ([summary-2026-09-29.md](../benchmarks/results/summary-2026-09-29.md)).
+runs indicators only. On the public 100, with both told TradingView's first bar and the market's
+smallest quantity, PineForge 2.0.0 grades 98 excellent and PyneCore 6.18.1 96
+([the tables](../benchmarks/README.md#on-equal-terms)).

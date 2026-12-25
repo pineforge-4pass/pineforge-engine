@@ -7,6 +7,10 @@ one), so compare.py must report the slot n/a with the error, not grade the
 list. The scratch slot's trade list is TradingView's own tape, which grades
 excellent when no error log is present (the positive control).
 
+And every engine's list is judged by the same rules: what a run trades behind
+TradingView's last entry doesn't count, and a list that doesn't name the entry
+of each trade isn't marked down for it.
+
     python3 benchmarks/tests/test_compare.py
 """
 from __future__ import annotations
@@ -80,6 +84,44 @@ class ErrorLogGradesNa(unittest.TestCase):
         self.assertEqual(compare.label_of(g), "n/a",
                          f"graded as measured: {compare.cell(g)}")
         self.assertEqual(g.reason, "PyneCore runtime error: RuntimeError: security failed")
+
+    def test_a_trade_behind_tradingviews_last_entry_does_not_count(self) -> None:
+        # The run goes on to the end of the price file. TradingView's list ends with the entry of 02:15.
+        def with_a_trade_at(entry: str, exit_: str) -> str:
+            return TAPE + f"4,Exit long,{exit_},Exit,3405,1,3405,5\n4,Entry long,{entry},Long,3400.5,1,3400.5,5\n"
+
+        for engine, csv in (("PineForge", "pineforge_trades.csv"), ("PyneCore", "pynecore_trades.csv")):
+            for entry, exit_, excellent in (("2025-01-04 02:30", "2025-01-04 02:45", True),
+                                            ("2025-01-03 22:00", "2025-01-03 23:00", False)):
+                with self.subTest(engine=engine, entry=entry):
+                    (self.slot / csv).write_text(with_a_trade_at(entry, exit_))
+                    self.setUp_scratch()
+                    g = self.grade(engine, csv)
+                    self.assertEqual(compare.label_of(g) == "excellent", excellent, compare.cell(g))
+                    self.assertEqual(g.emitted, 4)
+
+    def test_a_list_that_does_not_name_its_entries_is_not_marked_down_for_it(self) -> None:
+        # Two entries at one time and price: TradingView's signals tell them apart, PineForge's lists number them.
+        two = ("4,Exit long,2025-01-05 12:00,Exit,3420,1,3420,20\n4,Entry long,2025-01-05 02:15,Cross,3400,1,3400,20\n"
+               "5,Exit long,2025-01-05 13:00,Exit,3430,1,3430,30\n5,Entry long,2025-01-05 02:15,Stop,3400,1,3400,30\n")
+        (self.slot / "tv_trades.csv").write_text(TAPE + two)
+
+        plain = (TAPE + two).replace(",Cross,", ",,").replace(",Stop,", ",,").splitlines()
+
+        def numbered(fourth: str, fifth: str) -> str:
+            entry = {"4": fourth, "5": fifth}
+            return "\n".join([plain[0] + ",Engine entry incarnation"]
+                             + [f"{line},{entry.get(line[0], line[0]) if 'Entry' in line else ''}" for line in plain[1:]]) + "\n"
+
+        both = "\n".join(plain) + "\n"
+        one = "\n".join(line for line in plain if not line.startswith("5,")) + "\n"
+        for name, text, excellent in (("both, not named", both, True), ("both, numbered", numbered("7", "8"), True),
+                                      ("one entry in two parts", numbered("7", "7"), False), ("one of the two", one, False)):
+            with self.subTest(name):
+                (self.slot / "pynecore_trades.csv").write_text(text)
+                self.setUp_scratch()
+                g = self.grade("PyneCore", "pynecore_trades.csv")
+                self.assertEqual(compare.label_of(g) == "excellent", excellent, compare.cell(g))
 
 
 if __name__ == "__main__":
