@@ -743,8 +743,7 @@ A bar that has ended by that opening doesn't give it, nor does a stamp that carr
 When a run has ended well, `pineforge-run` and `docker/run_json.py` also write those warnings to
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`,
-`days_cut_elsewhere`, `days_stamped_at_a_close`, `days_without_last_bar`,
-`exchange_bars_stamped_at_a_close`,
+`days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
 `listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
@@ -763,9 +762,7 @@ inside those hours. A chart with bars from 04:00 to 20:00 sets the run's
 `session` to `0400-2000` and `session_kind` to `extended`: the day then
 begins with the first early bar, and early and late bars count in a
 requested day, week or month if the run has no `regular_hours`. Setting
-`extended_hours` alone, such as `0400-2000` for a share in New York, does not move the start of
-the day. With it the bars can show that the chart has early and late trading (@ref live_surface).
-A single date that opens
+`extended_hours` alone does not move the start of the day. A single date that opens
 earlier or ends later than the others goes into `session_corrections` with its hours.
 A chart of days, weeks or months that the run joins from shorter bars leaves these
 bars out. It goes by the clock on every date, so a Saturday beside `1700-1630:23456`
@@ -782,10 +779,9 @@ shorter than a day, trade on twenty days or more without one that opens outside 
 The file then holds the regular hours alone, or its early and late bars are missing. On a chart with
 early and late trading `session.islastbar` waits for the last late bar, so it is true on no regular
 one, and every day begins and ends with the hours in `session`. If the file holds the regular hours
-alone, set `session_kind` to `regular` and give `session` these hours. The regular hours are the
-`regular_hours` of the symbol's facts; without them they are those of `session`, if `extended_hours`
-names other ones. Where nobody told both the regular hours and the whole day it does not appear.
-A print at the close counts as no
+alone, set `session_kind` to `regular` and give `session` these hours. The regular hours are those of
+a share in New York (`0930-1600`, where `session` holds these or `0400-2000`), for any other symbol
+the `regular_hours` of its facts; without them it does not appear. A print at the close counts as no
 late bar. A live run looks through its warmup. `args` holds `days` (integer), on how many days the
 bars trade, `hint` (string), what to do, `regular_hours` (string) and `session` (string).
 
@@ -886,37 +882,6 @@ Without them the run says nothing. Nor does it where bars of days can hold the e
 trading day, as with hours over midnight in a file that another place's midnight cuts. `args` holds
 `days` (integer), how many such days there are; `first_day` (string, `yyyy-mm-dd`), the first of
 them; and `hint` (string), what to do.
-
-`day_ended_at_regular_close` appears once in a live run on a chart with late bars if nobody told the
-run when late trading ends and the script reads `session.islastbar`. At the regular close the run
-knows no later bar yet, so the bar that gets there has the flag and ends the day. A run over history
-ends that day with its last late bar, if one comes (@ref live_surface). What the script closes with the
-flag closes hours apart in the two. A live run whose history has such bars doesn't begin if the script
-has read the flag there. So this warning comes where the script reads it only later, or where the first
-late bar comes with the feed; then it names the next day. `args` holds `first_day` (string,
-`yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the opening of the bar with the flag by the clock of
-the exchange, and `hint` (string), what to do.
-
-`days_without_last_bar` appears once when the script reads `session.islastbar` on a chart with early and
-late trading and some of its days have no bar with the flag: their bars stop ahead of the end that the
-run was told, and nobody named the date. What a script closes with the flag stays open over such a day.
-On TradingView a day without its last late bar has no last bar either, as recorded, and a thin share can
-have such days every week. But where the exchange closed early, TradingView gives the flag to the last
-late bar, and what trades behind the early close is late trading there. Here it counts as regular
-trading, and the last regular bar lacks its flag, too, until you name the day with its whole hours in
-`session_corrections`, such as `[20251128, "0400-1700"]` beside the `session` `0400-2000` of a share in
-New York. Name your days off in `session_holidays` with it (@ref timeframes).
-
-A run over history looks through its days at the end. The last day of the data doesn't count, since it
-can still go on, nor does a date in `session_holidays`, or one whose last bar lies inside the hours that
-`session_corrections` or the list of all trading days gives it. A live run gives the warning for its
-history, or else with the first bar behind the first such day. It doesn't come on hours over midnight,
-where the data tell the last bar of each day, and not where nobody told the end of late trading and the
-last late bar has the flag (@ref live_surface).
-
-`args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the opening of the
-last bar of the first such day by the clock of the exchange, and `hint` (string), what to do. For a
-history there are also `days` (integer), how many such days it has, and `of_days` (integer), of how many.
 
 `bars_in_no_chart_bar` appears once in a live run whose feed goes on behind the hours that
 `session_corrections` gives a date. The chart's bar that these hours cut short had been

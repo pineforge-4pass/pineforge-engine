@@ -655,22 +655,12 @@ void session_days_live() {
 
 // expectation corrected: args had only the session; now the run also says what to do, in `hint`
 // (docs/pages/report-schema.md). Corrected once more: it names the way for a single date, because the owner of one
-// longer date must not call the whole chart an extended one (the same page). And a third time: it names the way for
-// odd bars, because a chart that is told as a regular one now stays one (docs/pages/live-surface.md). And a fourth
-// time: it names `extended_hours`, because the run no longer knows the hours of a share in New York by itself (the
-// same page), and what a run does without them, because there a live run parts from its backtest. And a fifth time: it
-// names the market profile with the facts of such a chart, too (docs/pages/configuration.md).
+// longer date must not call the whole chart an extended one (the same page).
 std::string outside_hours_warning(const std::string& hours) {
     return R"([{"args":{"hint":"some of the chart's bars open outside these hours. If every day has a bar at the )"
            R"(close and none at the opening, the file stamps each bar at its end: stamp it at its opening. A single )"
-           R"(date with other hours goes into session_corrections. For early and late bars name the hours of the )"
-           R"(whole day in extended_hours, such as 0400-2000 for a share in New York, or choose --market-profile )"
-           R"(us-shares-extended there: without them a live run ends )"
-           R"(each day at the regular close, a backtest with its last late bar, and TradingView at the end of the )"
-           R"(late trading. If each day is to begin with )"
-           R"(the first early bar, give session the same hours, set regular_hours to the regular ones and )"
-           R"(session_kind to extended. If the chart has the regular hours and these are odd bars, set session_kind )"
-           R"(to regular",)"
+           R"(date with other hours goes into session_corrections. For early and late bars give session the hours )"
+           R"(that they cover and set session_kind to extended",)"
            R"("session":")" + hours + R"("},"code":"bars_outside_named_hours"}])";
 }
 const std::string outside_warning = outside_hours_warning("0930-1600");
@@ -688,18 +678,12 @@ std::vector<Bar> five_minute_bars(int first, int last) {
     return bars;
 }
 
-// Where nobody tells these hours the run names them, too (test_symbol_facts_by_default).
-void give_early_and_late_hours(BacktestEngine& host) {
-    require(host.set_syminfo_string("extended_hours", "0400-2000"), "could not set extended hours");
-}
-
 void chart_hours(const char* session, const std::vector<Bar>& bars, const std::string& expected,
                  const char* timeframe = "5") {
     SecurityHost host;
     host.requests.clear();
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session(session);
-    give_early_and_late_hours(host);
     run_success(host, bars, timeframe, timeframe);
     const auto observed = warnings(host);
     require(observed.text == expected, "expected " + std::string(expected) + ", got " + observed.text);
@@ -718,7 +702,6 @@ void bars_inside_a_listed_day() {
         host.requests.clear();
         host.set_syminfo_timezone("America/New_York");
         host.set_syminfo_session("0930-1600");
-        give_early_and_late_hours(host);
         require(host.set_symbol_calendar(list), "the list was refused");
         run_success(host, bars, "5", "5");
         expect_count(warnings(host), static_cast<std::size_t>(count));
@@ -731,7 +714,7 @@ void outside_hours_each_run() {
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session("0930-1600");
     // These hours describe the early and late bars but do not set the day's opening.
-    give_early_and_late_hours(host);
+    require(host.set_syminfo_string("extended_hours", "0400-2000"), "could not set extended hours");
     const auto bars = five_minute_bars(8 * 60, 17 * 60);
     for (const char* run : {"first", "second"}) {
         run_success(host, bars, "5", "5");
@@ -745,7 +728,6 @@ void outside_hours_live() {
     host.requests.clear();
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session("0930-1600");
-    give_early_and_late_hours(host);
     const auto bars = five_minute_bars(15 * 60 + 45, 16 * 60 + 5);
     require(host.stream_begin(bars.data(), 3, "5", "5"), "stream begin failed: " + host.last_error());
     expect_count(warnings(host), 0);
@@ -2082,8 +2064,8 @@ void a_day_that_the_list_leaves_out() {
 
 // A chart is told as one with early and late trading, and its file has the regular hours alone: on twenty days or more
 // no bar "opens outside the regular hours" (docs/pages/report-schema.md). The run says nothing where one bar does, on
-// fewer days, of a chart that is told as a regular one or by nobody, and where nobody told both the regular hours and
-// those of the whole day, in New York as elsewhere. A print at the close "counts as no late bar".
+// fewer days, of a chart that is told as a regular one or by nobody, and where nobody knows the regular hours. A print
+// at the close "counts as no late bar".
 void an_extended_chart_in_name_alone() {
     const char* const york = "America/New_York";
     enum class More { none, early, late, prints };  // one bar on the last day, or a print at the close of every day
@@ -2092,25 +2074,14 @@ void an_extended_chart_in_name_alone() {
         int days;
         More more;
         const char* told;
-        const char* early_and_late = "";  // extended_hours, where the host tells them
     } rows[] = {
         {"the whole day as its session", york, "0400-2000", "0930-1600", "extended", "30", 24, More::none,
          "24 0930-1600 0400-2000"},
-        // expectation corrected: "24 0930-1600 0400-2000" -> "", because the run no longer knows the regular hours of a
-        // share in New York by itself (docs/pages/report-schema.md).
-        {"its regular hours untold", york, "0400-2000", "", "extended", "30", 24, More::none, ""},
-        // expectation corrected: "24 0930-1600 0930-1600" -> "", because it no longer knows those of early and late
-        // trading either. Told, they are enough: the session has the regular ones then.
-        {"the regular hours as its session", york, "0930-1600", "", "extended", "30", 24, More::none, ""},
-        {"the same, its early and late hours told", york, "0930-1600", "", "extended", "30", 24, More::none,
-         "24 0930-1600 0930-1600", "0400-2000"},
-        {"the same, all its hours told", york, "0930-1600", "0930-1600", "extended", "30", 24, More::none,
-         "24 0930-1600 0930-1600", "0400-2000"},
-        {"no session told beside them", york, "24x7", "", "extended", "30", 24, More::none, "", "0400-2000"},
-        // expectation corrected: "0930-1600" -> "0930-1600:23456", because the warning gives `regular_hours` as told
-        // (the same page).
+        {"its regular hours untold", york, "0400-2000", "", "extended", "30", 24, More::none, "24 0930-1600 0400-2000"},
+        {"the regular hours as its session", york, "0930-1600", "", "extended", "30", 24, More::none,
+         "24 0930-1600 0930-1600"},
         {"its days named", york, "0400-2000:23456", "0930-1600:23456", "extended", "30", 24, More::none,
-         "24 0930-1600:23456 0400-2000:23456"},
+         "24 0930-1600 0400-2000:23456"},
         {"a chart of days made of these bars", york, "0400-2000", "0930-1600", "extended", "D", 24, More::none,
          "24 0930-1600 0400-2000"},
         {"prints at the close", york, "0400-2000", "0930-1600", "extended", "30", 24, More::prints,
@@ -2119,8 +2090,8 @@ void an_extended_chart_in_name_alone() {
         {"nineteen days", york, "0400-2000", "0930-1600", "extended", "30", 19, More::none, ""},
         {"one early bar", york, "0400-2000", "0930-1600", "extended", "30", 24, More::early, ""},
         {"one late bar", york, "0400-2000", "0930-1600", "extended", "30", 24, More::late, ""},
-        {"told as a regular chart", york, "0400-2000", "0930-1600", "regular", "30", 24, More::none, ""},
-        {"told by nobody", york, "0400-2000", "0930-1600", "", "30", 24, More::none, ""},
+        {"told as a regular chart", york, "0930-1600", "", "regular", "30", 24, More::none, ""},
+        {"told by nobody", york, "0930-1600", "", "", "30", 24, More::none, ""},
         {"another exchange", "UTC", "0800-2200", "0900-1730", "extended", "30", 24, More::none,
          "24 0900-1730 0800-2200"},
         {"another exchange, its regular hours untold", "UTC", "0800-2200", "", "extended", "30", 24, More::none, ""},
@@ -2150,7 +2121,6 @@ void an_extended_chart_in_name_alone() {
             host.set_syminfo_timezone(row.timezone);
             host.set_syminfo_session(row.session);
             require((!*row.regular || host.set_syminfo_string("regular_hours", row.regular))
-                        && (!*row.early_and_late || host.set_syminfo_string("extended_hours", row.early_and_late))
                         && (!*row.kind || host.set_syminfo_string("session_kind", row.kind)),
                     "the hours of the chart were refused");
             if (live)
