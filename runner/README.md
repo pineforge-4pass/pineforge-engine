@@ -1137,10 +1137,11 @@ names the first one.
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market and every chart that
 we have played, charts of several days, of weeks and of months among them, but for the case
-in the next paragraph, if the hours name the weekdays, if the days off and the days with
-other hours are named one by one (`session_holidays`, `session_corrections`), and if each
-timeframe that the strategy requests is a multiple of the chart's. A list of all trading days
-can stand beside them, but not in their place.
+in the next paragraph, if a night is written in front of its day, with a comma
+(`1500-0500,0845-1345:23456`; for corn, wheat and soybeans see below), if the hours name the
+weekdays, if the days off and the days with other hours are named one by one
+(`session_holidays`, `session_corrections`), not by a list of all trading days, and if each
+timeframe that the strategy requests is a multiple of the chart's.
 
 **A chart with early and late bars where the regular hours begin or end inside one of its
 bars,** such as 9:30 on a chart of an hour for a US share: the runner makes a requested day,

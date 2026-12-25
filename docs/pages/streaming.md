@@ -99,11 +99,12 @@ had. They are mended here. If you run one of those versions:
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market and every chart that
 we have played, charts of several days, of weeks and of months among them, but for the first
-case below, if the hours name the weekdays, if the days off and the days with other hours
-are named one by one (`session_holidays`, `session_corrections`), and if each timeframe that
-the strategy requests is a multiple of the chart's. A list of all trading days can stand
-beside them, but not in their place. A closing print is one more trade or bar, stamped at
-the close itself, such as 16:00.
+case below, if a night is written in front of its day, with a comma
+(`1500-0500,0845-1345:23456`; for corn, wheat and soybeans see below), if the hours name the
+weekdays, if the days off and the days with other hours are named one by one
+(`session_holidays`, `session_corrections`), not by a list of all trading days, and if each
+timeframe that the strategy requests is a multiple of the chart's. A closing print is one
+more trade or bar, stamped at the close itself, such as 16:00.
 
 **One advice for every market: name the weekdays,** such as `0930-1600:23456`,
 `1500-0500,0845-1345:23456` or, for corn, wheat and soybeans, `1900-0745U0830-1320:23456`.

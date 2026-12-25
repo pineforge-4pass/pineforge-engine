@@ -3314,7 +3314,8 @@ class GkeRunnerPolicy(unittest.TestCase):
                      for path in sorted((ROOT / '.github/workflows').iterdir())
                      if path.suffix in ('.yml', '.yaml')}
         self.assertEqual(ci_preflight.runner_findings(workflows), [])
-        post = workflows['ci-post.yml']
+        # The one key that its call may hand on has a test of its own.
+        post = ci_preflight.without_corpus_key('ci-post.yml', workflows['ci-post.yml'])
         # Every CI round fits 15 minutes: the native-live and full parity calls left
         # ci-post (the lab's verify runs those profiles), so its one real reusable
         # caller is the subset parity call.
@@ -13718,9 +13719,8 @@ class GkeAdmissionRuleTests(unittest.TestCase):
              '      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0\n'
              '      - name: Require an independently consistent successful result\n',
              'gke-pr.yml: admission legs must not use Actions cache'),
-            ('          name: gke-pr-corpus-parity-subset-diagnostics\n',
-             '          name: gke-pr-corpus-parity-subset-diagnostics\n'
-             '      - uses: ./.github/workflows/ci.yml\n',
+            ('\n  legs:\n',
+             '      - uses: ./.github/workflows/ci.yml\n\n  legs:\n',
              'gke-pr.yml: reusable workflow calls are refused'),
         )
         for before, after, finding in mutations:
