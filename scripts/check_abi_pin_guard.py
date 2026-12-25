@@ -40,7 +40,8 @@ one of those layouts without strictly raising its stamp:
     test_stream_engine_layout, which compares them with the compiled layout.
 
 Each stamp is judged alone: a change of both kinds needs both raised. A stamp
-may rise without a layout change and may never fall. Comments, white space,
+may rise without a layout change and may never fall, but for a value that no
+release has carried (NEVER_RELEASED). Comments, white space,
 line breaks, assertion messages, function bodies, non-virtual member functions
 and static members are not layout and need no stamp.
 
@@ -122,6 +123,9 @@ ADAPTER_ROOTS = ('include/pineforge/source/', 'include/pineforge/compat/',
 LAYOUT_SUFFIXES = ('.h', '.hpp', '.cpp')
 BUILD_ROOTS = ('include/', 'src/', 'runner/', 'cmake/')
 BUILD_SUFFIXES = ('.h', '.hpp', '.hh', '.c', '.cc', '.cpp', '.cxx', '.inc', '.in')
+# A stamp that main has carried and no release. The change that brought it can go out again, and the stamp with it,
+# back to the released value: nobody has a module with the other one. The next change of a layout takes it anew.
+NEVER_RELEASED = {(STREAM_STAMP, 38): 37}
 MAIN_REFS = ('refs/remotes/origin/main', 'refs/heads/main')
 BASE_VARIABLE = 'PINEFORGE_DOC_REVERT_BASE'
 PULL_REQUEST_EVENTS = ('pull_request', 'pull_request_target')
@@ -1106,6 +1110,8 @@ def owed(name: str, rule: str, changes: list[str], base: int, head: int,
          tip: int | None) -> list[str]:
     """The failures of one stamp."""
     failures = []
+    if head < base and NEVER_RELEASED.get((name, base)) == head:
+        return failures
     if head < base:
         failures.append(f'FAIL {rule}: {name} fell from {base} to {head}; a stamp never decreases')
     elif changes and head == base:

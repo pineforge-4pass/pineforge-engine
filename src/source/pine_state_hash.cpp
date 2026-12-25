@@ -327,21 +327,15 @@ void source::PineScheduler::hash_state(BrokerStateHashSink& f) const {
     f.d(language_.prev_chart_close_); f.d(language_.last_chart_close_); f.i(language_.bar_index_offset_);
     f.b(language_.is_first_tick_); f.b(language_.is_last_tick_); f.b(language_.history_slot_is_new_);
     f.b(language_.coof_checkpoint_contains_current_bar_);
-    // Behind a bar over history that is calculated more than once, the copies would hold what
-    // the series hold. So nobody makes them there, and the series stand in their place.
-    const bool over = language_.coof_checkpoint_contains_current_bar_ && !retained_.is_stream;
-    const auto hash_copy = [&](const auto& copy, const auto& series) {
-        hash_source_series(f, over ? series : copy);
-    };
-    hash_copy(language_.coof_checkpoint_src_open_, language_._src_open_);
-    hash_copy(language_.coof_checkpoint_src_high_, language_._src_high_);
-    hash_copy(language_.coof_checkpoint_src_low_, language_._src_low_);
-    hash_copy(language_.coof_checkpoint_src_close_, language_._src_close_);
-    hash_copy(language_.coof_checkpoint_src_volume_, language_._src_volume_);
-    hash_copy(language_.coof_checkpoint_src_hl2_, language_._src_hl2_);
-    hash_copy(language_.coof_checkpoint_src_hlc3_, language_._src_hlc3_);
-    hash_copy(language_.coof_checkpoint_src_ohlc4_, language_._src_ohlc4_);
-    hash_copy(language_.coof_checkpoint_src_hlcc4_, language_._src_hlcc4_);
+    hash_source_series(f, language_.coof_checkpoint_src_open_);
+    hash_source_series(f, language_.coof_checkpoint_src_high_);
+    hash_source_series(f, language_.coof_checkpoint_src_low_);
+    hash_source_series(f, language_.coof_checkpoint_src_close_);
+    hash_source_series(f, language_.coof_checkpoint_src_volume_);
+    hash_source_series(f, language_.coof_checkpoint_src_hl2_);
+    hash_source_series(f, language_.coof_checkpoint_src_hlc3_);
+    hash_source_series(f, language_.coof_checkpoint_src_ohlc4_);
+    hash_source_series(f, language_.coof_checkpoint_src_hlcc4_);
     f.d(language_.coof_checkpoint_prev_chart_close_); f.d(language_.coof_checkpoint_last_chart_close_);
     f.i(current_script_open_ms_);
     f.d(current_script_bar_.open); f.d(current_script_bar_.high); f.d(current_script_bar_.low);

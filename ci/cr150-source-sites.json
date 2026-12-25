@@ -2830,29 +2830,6 @@
    "ordinal": 1
   },
   {
-   "file": "include/pineforge/detail/row_list.hpp",
-   "symbol": "rows_",
-   "scope": [
-    "namespace pineforge :: detail #1",
-    "template < class T , class Allocator = std :: allocator < T > > class RowRing #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < T , Allocator >",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/detail/row_list.hpp",
-   "symbol": "rows_",
-   "scope": [
-    "namespace pineforge :: detail #1",
-    "template < class T , class Allocator = std :: allocator < T > > class RowRing #1",
-    "void widen ( T value ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "rows_ . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
    "file": "include/pineforge/detail/scratch_arena.hpp",
    "symbol": "chunks",
    "scope": [
@@ -6296,18 +6273,6 @@
    ],
    "cls": "assign",
    "spelling": "currency = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "include/pineforge/engine.hpp",
-   "symbol": "session_kind",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace detail #4",
-    "struct SuppliedSymbolFacts #1"
-   ],
-   "cls": "assign",
-   "spelling": "session_kind = . . .",
    "ordinal": 1
   },
   {
@@ -11130,15 +11095,39 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
+   "symbol": "list_",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class OrderQueue #1"
+   ],
+   "cls": "decl",
+   "spelling": "Table < std :: uint32_t >",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
    "symbol": "rows_",
    "scope": [
     "namespace pineforge :: order_machine #1",
     "class OrderQueue #1",
     "template < class . . . Args > Order & emplace_back ( Args && . . . args ) #1",
-    "if ( size ( ) = = list_ . places ( ) ) #1"
+    "if ( size_ = = list_ . size ( ) ) #1"
    ],
    "cls": "grow",
    "spelling": "rows_ . emplace_back ( . . . )",
+   "ordinal": 1
+  },
+  {
+   "file": "include/pineforge/order_machine.hpp",
+   "symbol": "list_",
+   "scope": [
+    "namespace pineforge :: order_machine #1",
+    "class OrderQueue #1",
+    "template < class . . . Args > Order & emplace_back ( Args && . . . args ) #1",
+    "if ( size_ = = list_ . size ( ) ) #1"
+   ],
+   "cls": "grow",
+   "spelling": "list_ . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -11155,14 +11144,14 @@
   },
   {
    "file": "include/pineforge/order_machine.hpp",
-   "symbol": "list_",
+   "symbol": "row",
    "scope": [
     "namespace pineforge :: order_machine #1",
     "class OrderQueue #1",
-    "template < class Remove > bool erase_if ( std :: size_t slot , Remove remove ) #1"
+    "void to_back ( std :: size_t slot ) noexcept #1"
    ],
-   "cls": "grow",
-   "spelling": "list_ . resize ( . . . )",
+   "cls": "assign",
+   "spelling": "row = . . .",
    "ordinal": 1
   },
   {
@@ -23062,8 +23051,7 @@
    "symbol": "unseen",
    "scope": [
     "namespace pineforge :: detail #1",
-    "void HeapFiles :: make_sure ( std :: size_t bytes ) noexcept #1",
-    ") #1"
+    "void HeapFiles :: make_sure ( std :: size_t bytes ) noexcept #1"
    ],
    "cls": "alloc",
    "spelling": "malloc",
@@ -23076,8 +23064,7 @@
     "namespace pineforge :: detail #1",
     "void * HeapFiles :: take ( std :: size_t bytes ) noexcept #1",
     "if ( may_move ( limit ) ) #1",
-    "if ( has_a_disk ( ) ) #1",
-    "while ( move_heap ( enough ) ) #1"
+    "if ( has_a_disk ( ) ) #1"
    ],
    "cls": "alloc",
    "spelling": "malloc",
@@ -27082,19 +27069,7 @@
    "scope": [
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
-    "static bool closes_by_clock ( const std :: string & session , const std :: string & timezone , int64_t ms ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "hours = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_calendar.cpp",
-   "symbol": "hours",
-   "scope": [
-    "namespace pineforge :: native_calendar #1",
-    "inline namespace native_calendar_v2 #1",
-    "std :: optional < int64_t > print_owed ( const SessionCalendar & calendar , const SymInfo & symbol , const SessionDates & trading_days , int64_t last , int64_t until , bool at_breaks , SessionDayMemo & memo ) #1"
+    "bool closes_usual_day ( const SymInfo & symbol , const SessionDates * trading_days , int64_t ms ) #1"
    ],
    "cls": "assign",
    "spelling": "hours = . . .",
@@ -27259,29 +27234,6 @@
   },
   {
    "file": "src/native_calendar.cpp",
-   "symbol": "behind_close_text",
-   "scope": [
-    "namespace pineforge :: native_calendar #1",
-    "inline namespace native_calendar_v2 #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_calendar.cpp",
-   "symbol": "<temp:string>",
-   "scope": [
-    "namespace pineforge :: native_calendar #1",
-    "inline namespace native_calendar_v2 #1",
-    "std :: string behind_close_text ( const char * words , const SessionCalendar & calendar , int64_t ms ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_calendar.cpp",
    "symbol": "gap_text",
    "scope": [
     "namespace pineforge :: native_calendar #1",
@@ -27321,29 +27273,6 @@
     "namespace pineforge :: native_calendar #1",
     "inline namespace native_calendar_v2 #1",
     "std :: string gap_text ( const char * words , const char * outside , const SessionCalendar & calendar , const Timeframe & tf , std :: optional < int64_t > missing , int64_t came , SessionDayMemo & memo , bool live ) #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_calendar.cpp",
-   "symbol": "second_bar_text",
-   "scope": [
-    "namespace pineforge :: native_calendar #1",
-    "inline namespace native_calendar_v2 #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_calendar.cpp",
-   "symbol": "<temp:string>",
-   "scope": [
-    "namespace pineforge :: native_calendar #1",
-    "inline namespace native_calendar_v2 #1",
-    "std :: string second_bar_text ( const char * words , const SessionCalendar & calendar , const SymInfo & symbol , int64_t ms , SessionDayMemo & memo ) #1"
    ],
    "cls": "temp",
    "spelling": "std :: string",
@@ -27443,17 +27372,6 @@
   },
   {
    "file": "src/native_calendar_memo.hpp",
-   "symbol": "behind_close_text",
-   "scope": [
-    "namespace pineforge :: native_calendar #1",
-    "inline namespace native_calendar_v2 #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_calendar_memo.hpp",
    "symbol": "gap_text",
    "scope": [
     "namespace pineforge :: native_calendar #1",
@@ -27473,17 +27391,6 @@
    "cls": "decl",
    "spelling": "std :: string",
    "ordinal": 2
-  },
-  {
-   "file": "src/native_calendar_memo.hpp",
-   "symbol": "second_bar_text",
-   "scope": [
-    "namespace pineforge :: native_calendar #1",
-    "inline namespace native_calendar_v2 #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
   },
   {
    "file": "src/native_calendar_memo.hpp",
@@ -31137,32 +31044,6 @@
   },
   {
    "file": "src/native_execution_consumer.cpp",
-   "symbol": "text",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "bool NativeExecutionConsumer :: consume_confirmed_input ( NativeStrategyHost & engine , const Bar & bar , int index , bool last ) #1",
-    "if ( canonical_labels && ! ( legacy_tolerant_slot_labels ( ) && calendar_successor ) && ! native_confirmed_bar_label_admitted ( interval , input_tf_ . is_calendar ( ) ? day_label_origin ( bar . timestamp ) : bar . timestamp ) ) #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "text",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "bool NativeExecutionConsumer :: consume_confirmed_input ( NativeStrategyHost & engine , const Bar & bar , int index , bool last ) #1",
-    "if ( canonical_labels && ! ( legacy_tolerant_slot_labels ( ) && calendar_successor ) && ! native_confirmed_bar_label_admitted ( interval , input_tf_ . is_calendar ( ) ? day_label_origin ( bar . timestamp ) : bar . timestamp ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "text = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
    "symbol": "words",
    "scope": [
     "namespace pineforge #2",
@@ -31534,20 +31415,6 @@
     "bool NativeExecutionConsumer :: stream_push_bar ( NativeStrategyHost & engine , const Bar & bar ) #1",
     "try #1",
     "if ( ! native_live_bar_structurally_valid ( * spec_ptr ( ) , bar ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "text = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/native_execution_consumer.cpp",
-   "symbol": "text",
-   "scope": [
-    "namespace pineforge #2",
-    "inline namespace engine_script_run_v23 #1",
-    "bool NativeExecutionConsumer :: stream_push_bar ( NativeStrategyHost & engine , const Bar & bar ) #1",
-    "try #1",
-    "if ( last_accepted_input_ && input_tf_ . is_fixed ( ) && row . timestamp = = last_accepted_input_ -> open_ms ) #1"
    ],
    "cls": "assign",
    "spelling": "text = . . .",
@@ -32261,7 +32128,7 @@
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "ScriptBucketCursor :: ScriptBucketCursor ( const NativeRunSpec & spec , std :: shared_ptr < TimeframeAggregator :: PeriodSource > source , std :: int64_t first_ms , std :: optional < std :: int64_t > last_ms , After after , const SessionDates * trading_days ) : script_tf_ ( spec . script_tf ) , input_tf_ ( spec . input_tf ) , timezone_ ( spec . timezone ) , session_ ( spec . session ) , aggregator_ ( script_tf_ , input_tf_ , timezone_ , session_ , native_calendar :: as_written ) , source_ ( std :: move ( source ) ) , first_ms_ ( first_ms ) , last_ms_ ( last_ms ) , after_ ( after ) , several_ ( calendar_period_for ( script_tf_ ) > = CalendarPeriod :: WEEK && tf_multiplier ( script_tf_ ) > 1 ) , seconds_ ( calendar_period_for ( script_tf_ ) = = CalendarPeriod :: NONE ? internal :: tf_to_clock_seconds ( script_tf_ ) : 0 ) #1"
+    "ScriptBucketCursor :: ScriptBucketCursor ( const NativeRunSpec & spec , std :: shared_ptr < TimeframeAggregator :: PeriodSource > source , std :: int64_t first_ms , std :: optional < std :: int64_t > last_ms , After after , const SessionDates * trading_days ) : script_tf_ ( spec . script_tf ) , input_tf_ ( spec . input_tf ) , timezone_ ( spec . timezone ) , session_ ( spec . session ) , aggregator_ ( script_tf_ , input_tf_ , timezone_ , session_ , native_calendar :: as_written ) , source_ ( std :: move ( source ) ) , first_ms_ ( first_ms ) , last_ms_ ( last_ms ) , after_ ( after ) , several_ ( calendar_period_for ( script_tf_ ) > = CalendarPeriod :: WEEK && tf_multiplier ( script_tf_ ) > 1 ) #1"
    ],
    "cls": "alloc",
    "spelling": "make_shared",
@@ -32273,7 +32140,7 @@
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "ScriptBucketCursor :: ScriptBucketCursor ( const NativeRunSpec & spec , std :: shared_ptr < TimeframeAggregator :: PeriodSource > source , std :: int64_t first_ms , std :: optional < std :: int64_t > last_ms , After after , const SessionDates * trading_days ) : script_tf_ ( spec . script_tf ) , input_tf_ ( spec . input_tf ) , timezone_ ( spec . timezone ) , session_ ( spec . session ) , aggregator_ ( script_tf_ , input_tf_ , timezone_ , session_ , native_calendar :: as_written ) , source_ ( std :: move ( source ) ) , first_ms_ ( first_ms ) , last_ms_ ( last_ms ) , after_ ( after ) , several_ ( calendar_period_for ( script_tf_ ) > = CalendarPeriod :: WEEK && tf_multiplier ( script_tf_ ) > 1 ) , seconds_ ( calendar_period_for ( script_tf_ ) = = CalendarPeriod :: NONE ? internal :: tf_to_clock_seconds ( script_tf_ ) : 0 ) #1"
+    "ScriptBucketCursor :: ScriptBucketCursor ( const NativeRunSpec & spec , std :: shared_ptr < TimeframeAggregator :: PeriodSource > source , std :: int64_t first_ms , std :: optional < std :: int64_t > last_ms , After after , const SessionDates * trading_days ) : script_tf_ ( spec . script_tf ) , input_tf_ ( spec . input_tf ) , timezone_ ( spec . timezone ) , session_ ( spec . session ) , aggregator_ ( script_tf_ , input_tf_ , timezone_ , session_ , native_calendar :: as_written ) , source_ ( std :: move ( source ) ) , first_ms_ ( first_ms ) , last_ms_ ( last_ms ) , after_ ( after ) , several_ ( calendar_period_for ( script_tf_ ) > = CalendarPeriod :: WEEK && tf_multiplier ( script_tf_ ) > 1 ) #1"
    ],
    "cls": "assign",
    "spelling": "timezone = . . .",
@@ -32285,7 +32152,7 @@
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "ScriptBucketCursor :: ScriptBucketCursor ( const NativeRunSpec & spec , std :: shared_ptr < TimeframeAggregator :: PeriodSource > source , std :: int64_t first_ms , std :: optional < std :: int64_t > last_ms , After after , const SessionDates * trading_days ) : script_tf_ ( spec . script_tf ) , input_tf_ ( spec . input_tf ) , timezone_ ( spec . timezone ) , session_ ( spec . session ) , aggregator_ ( script_tf_ , input_tf_ , timezone_ , session_ , native_calendar :: as_written ) , source_ ( std :: move ( source ) ) , first_ms_ ( first_ms ) , last_ms_ ( last_ms ) , after_ ( after ) , several_ ( calendar_period_for ( script_tf_ ) > = CalendarPeriod :: WEEK && tf_multiplier ( script_tf_ ) > 1 ) , seconds_ ( calendar_period_for ( script_tf_ ) = = CalendarPeriod :: NONE ? internal :: tf_to_clock_seconds ( script_tf_ ) : 0 ) #1"
+    "ScriptBucketCursor :: ScriptBucketCursor ( const NativeRunSpec & spec , std :: shared_ptr < TimeframeAggregator :: PeriodSource > source , std :: int64_t first_ms , std :: optional < std :: int64_t > last_ms , After after , const SessionDates * trading_days ) : script_tf_ ( spec . script_tf ) , input_tf_ ( spec . input_tf ) , timezone_ ( spec . timezone ) , session_ ( spec . session ) , aggregator_ ( script_tf_ , input_tf_ , timezone_ , session_ , native_calendar :: as_written ) , source_ ( std :: move ( source ) ) , first_ms_ ( first_ms ) , last_ms_ ( last_ms ) , after_ ( after ) , several_ ( calendar_period_for ( script_tf_ ) > = CalendarPeriod :: WEEK && tf_multiplier ( script_tf_ ) > 1 ) #1"
    ],
    "cls": "assign",
    "spelling": "session = . . .",
@@ -32297,7 +32164,7 @@
    "scope": [
     "namespace pineforge #2",
     "inline namespace engine_script_run_v23 #1",
-    "ScriptBucketCursor :: ScriptBucketCursor ( const NativeRunSpec & spec , std :: shared_ptr < TimeframeAggregator :: PeriodSource > source , std :: int64_t first_ms , std :: optional < std :: int64_t > last_ms , After after , const SessionDates * trading_days ) : script_tf_ ( spec . script_tf ) , input_tf_ ( spec . input_tf ) , timezone_ ( spec . timezone ) , session_ ( spec . session ) , aggregator_ ( script_tf_ , input_tf_ , timezone_ , session_ , native_calendar :: as_written ) , source_ ( std :: move ( source ) ) , first_ms_ ( first_ms ) , last_ms_ ( last_ms ) , after_ ( after ) , several_ ( calendar_period_for ( script_tf_ ) > = CalendarPeriod :: WEEK && tf_multiplier ( script_tf_ ) > 1 ) , seconds_ ( calendar_period_for ( script_tf_ ) = = CalendarPeriod :: NONE ? internal :: tf_to_clock_seconds ( script_tf_ ) : 0 ) #1"
+    "ScriptBucketCursor :: ScriptBucketCursor ( const NativeRunSpec & spec , std :: shared_ptr < TimeframeAggregator :: PeriodSource > source , std :: int64_t first_ms , std :: optional < std :: int64_t > last_ms , After after , const SessionDates * trading_days ) : script_tf_ ( spec . script_tf ) , input_tf_ ( spec . input_tf ) , timezone_ ( spec . timezone ) , session_ ( spec . session ) , aggregator_ ( script_tf_ , input_tf_ , timezone_ , session_ , native_calendar :: as_written ) , source_ ( std :: move ( source ) ) , first_ms_ ( first_ms ) , last_ms_ ( last_ms ) , after_ ( after ) , several_ ( calendar_period_for ( script_tf_ ) > = CalendarPeriod :: WEEK && tf_multiplier ( script_tf_ ) > 1 ) #1"
    ],
    "cls": "assign",
    "spelling": "own_hours_ = . . .",
@@ -38733,31 +38600,6 @@
    ],
    "cls": "assign",
    "spelling": "rest = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/order_machine.cpp",
-   "symbol": "rest",
-   "scope": [
-    "namespace pineforge :: order_machine #1",
-    "std :: size_t Machine :: trade_batches ( Round & round , Fills & fills , const AtTurn & receive , const Eligible & eligible , const std :: optional < std :: uint64_t > & traded ) #1",
-    "struct #3"
-   ],
-   "cls": "decl",
-   "spelling": "std :: vector < Rank , detail :: Live < Rank > >",
-   "ordinal": 1
-  },
-  {
-   "file": "src/order_machine.cpp",
-   "symbol": "rest",
-   "scope": [
-    "namespace pineforge :: order_machine #1",
-    "std :: size_t Machine :: trade_batches ( Round & round , Fills & fills , const AtTurn & receive , const Eligible & eligible , const std :: optional < std :: uint64_t > & traded ) #1",
-    "const auto join_crowd = [ & ] ( std :: size_t slot ) #1",
-    "slot = due_from ( slot + 1 , round . price ) ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "rest . push_back ( . . . )",
    "ordinal": 1
   },
   {
@@ -51257,54 +51099,6 @@
    "ordinal": 1
   },
   {
-   "file": "src/source/order_link_calls.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & entry ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/order_link_calls.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & entry ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/order_link_calls.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & entry ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 2
-  },
-  {
-   "file": "src/source/order_link_calls.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    "namespace pineforge :: source #1",
-    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & entry ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 1
-  },
-  {
    "file": "src/source/order_link_exit.hpp",
    "symbol": "given",
    "scope": [
@@ -54691,7 +54485,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_open_ = . . .",
@@ -54703,7 +54497,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_high_ = . . .",
@@ -54715,7 +54509,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_low_ = . . .",
@@ -54727,7 +54521,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_close_ = . . .",
@@ -54739,7 +54533,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_volume_ = . . .",
@@ -54751,7 +54545,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_hl2_ = . . .",
@@ -54763,7 +54557,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_hlc3_ = . . .",
@@ -54775,7 +54569,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_ohlc4_ = . . .",
@@ -54787,7 +54581,7 @@
    "scope": [
     "namespace pineforge :: source #1",
     "void PineScheduler :: commit_coof_script_state ( PineStrategyHost & host ) #1",
-    "if ( retained_ . is_stream && language_ . _src_series_active_ ) #1"
+    "if ( language_ . _src_series_active_ ) #1"
    ],
    "cls": "assign",
    "spelling": "coof_checkpoint_src_hlcc4_ = . . .",
@@ -55208,29 +55002,6 @@
    "symbol": "day",
    "scope": [
     "namespace pineforge #1",
-    "std :: optional < AggregatedBar > source :: PineStrategyHost :: feed_by_usual_opening ( TimeframeAggregator & aggregator , const Bar & row , const std :: string & timeframe , std :: int64_t until , std :: optional < std :: int64_t > next ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_security_eval.cpp",
-   "symbol": "held",
-   "scope": [
-    "namespace pineforge #1",
-    "std :: optional < AggregatedBar > source :: PineStrategyHost :: feed_by_usual_opening ( TimeframeAggregator & aggregator , const Bar & row , const std :: string & timeframe , std :: int64_t until , std :: optional < std :: int64_t > next ) const #1",
-    "if ( day && day -> second < = * next ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "held = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_security_eval.cpp",
-   "symbol": "day",
-   "scope": [
-    "namespace pineforge #1",
     "static std :: optional < std :: int64_t > end_of_days_off ( std :: int64_t chart_open , CalendarPeriod unit , const SymInfo & symbol , source :: PineScheduler :: InputView rows ) #1",
     "const auto end = by_hours ( [ & ] ( ) -> std :: optional < std :: int64_t > #1"
    ],
@@ -55437,17 +55208,6 @@
    ],
    "cls": "assign",
    "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_security_eval.cpp",
-   "symbol": "held",
-   "scope": [
-    "namespace pineforge #1",
-    "bool source :: PineStrategyHost :: request_ends_without_row ( const SecurityEvalState & state , std :: int64_t chart_open ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "held = . . .",
    "ordinal": 1
   },
   {
@@ -59361,7 +59121,7 @@
     "namespace pineforge #1",
     "void source :: PineRuntimeSecurityCursor :: feed_row ( const RuntimeContextEvent & event , const Delivery & deliver , const std :: function < void ( ) > & begin_chart , bool waited , bool trades ) #1",
     "if ( owner && ! parent . requested_body && ! owner -> foreign_context_ ) #1",
-    "else if ( takes_print || ( ends_with_chart_bar && owner -> scheduler_ . retains_stream ( ) ) ) #1"
+    "else if ( ends_with_chart_bar && owner -> scheduler_ . retains_stream ( ) ) #1"
    ],
    "cls": "assign",
    "spelling": "row = . . .",
@@ -59374,7 +59134,7 @@
     "namespace pineforge #1",
     "void source :: PineRuntimeSecurityCursor :: feed_row ( const RuntimeContextEvent & event , const Delivery & deliver , const std :: function < void ( ) > & begin_chart , bool waited , bool trades ) #1",
     "if ( owner && ! parent . requested_body && ! owner -> foreign_context_ ) #1",
-    "else if ( takes_print || ( ends_with_chart_bar && owner -> scheduler_ . retains_stream ( ) ) ) #1"
+    "else if ( ends_with_chart_bar && owner -> scheduler_ . retains_stream ( ) ) #1"
    ],
    "cls": "assign",
    "spelling": "own = . . .",
@@ -59753,127 +59513,6 @@
    ],
    "cls": "assign",
    "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "late_list_args",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "day",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13",
-    "std :: string late_list_args ( std :: int64_t first_bar , std :: int64_t first_day ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "single",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13",
-    "std :: optional < std :: int64_t > first_date_ahead_of_list ( const SessionDates & listed , const Bar * rows , std :: size_t count , const std :: string & timeframe , internal :: RowStamps stamps , const Bar * came , const internal :: FinerBars & finer , const SymInfo & symbol ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "single = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "day",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13",
-    "std :: optional < std :: int64_t > first_date_ahead_of_list ( const SessionDates & listed , const Bar * rows , std :: size_t count , const std :: string & timeframe , internal :: RowStamps stamps , const Bar * came , const internal :: FinerBars & finer , const SymInfo & symbol ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13",
-    "std :: optional < std :: int64_t > first_date_ahead_of_list ( const SessionDates & listed , const Bar * rows , std :: size_t count , const std :: string & timeframe , internal :: RowStamps stamps , const Bar * came , const internal :: FinerBars & finer , const SymInfo & symbol ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13",
-    "std :: pair < int , std :: int64_t > days_left_out ( const SessionDates & listed , const internal :: FinerBars & bars , const SymInfo & symbol ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13",
-    "std :: pair < int , std :: int64_t > days_left_out ( const SessionDates & listed , const internal :: FinerBars & bars , const SymInfo & symbol ) #1",
-    "+ + i ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "days = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "date",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13",
-    "std :: pair < int , std :: int64_t > days_left_out ( const SessionDates & listed , const internal :: FinerBars & bars , const SymInfo & symbol ) #1",
-    "+ + i ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "date = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13",
-    "std :: pair < int , std :: int64_t > days_left_out ( const SessionDates & listed , const internal :: FinerBars & bars , const SymInfo & symbol ) #1",
-    "+ + i ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #13"
-   ],
-   "cls": "assign",
-   "spelling": "hint = . . .",
    "ordinal": 1
   },
   {
@@ -60346,126 +59985,6 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "whole_day",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #14",
-    "UntoldDay untold_day ( const Bar * row , const Bar * end , bool of_days , const std :: string & tz ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "whole_day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "date",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #14",
-    "UntoldDay untold_day ( const Bar * row , const Bar * end , bool of_days , const std :: string & tz ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "date = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #14",
-    "bool shut_at_night ( const source :: PineScheduler :: InputView & rows , const std :: string & rows_tf , const std :: string & tz ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "days = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #14",
-    "bool shut_at_night ( const source :: PineScheduler :: InputView & rows , const std :: string & rows_tf , const std :: string & tz ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "day",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #14",
-    "bool shut_at_night ( const source :: PineScheduler :: InputView & rows , const std :: string & rows_tf , const std :: string & tz ) #1",
-    ") #1"
-   ],
-   "cls": "assign",
-   "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #14",
-    "bool shut_at_night ( const source :: PineScheduler :: InputView & rows , const std :: string & rows_tf , const std :: string & tz ) #1",
-    ") #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "whole_day",
-   "scope": [
-    "namespace pineforge #1",
-    "bool source :: PineStrategyHost :: midnight_is_late ( const ForeignSecuritySite & site ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "whole_day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "bool source :: PineStrategyHost :: midnight_is_late ( const ForeignSecuritySite & site ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "day",
-   "scope": [
-    "namespace pineforge #1",
-    "bool source :: PineStrategyHost :: midnight_is_late ( const ForeignSecuritySite & site ) const #1",
-    "+ + asked ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "bool source :: PineStrategyHost :: midnight_is_late ( const ForeignSecuritySite & site ) const #1",
-    "+ + asked ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "out",
    "scope": [
     "namespace pineforge #1",
@@ -60478,46 +59997,6 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_beside_other_symbol ( const ForeignSecuritySite & site ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_beside_other_symbol ( const ForeignSecuritySite & site ) const noexcept #1",
-    "try #1",
-    "if ( hours && ! site . lookahead ) #1",
-    "if ( native_calendar :: never_closes ( * hours ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "hint = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_beside_other_symbol ( const ForeignSecuritySite & site ) const noexcept #1",
-    "try #1",
-    "if ( hours && ! site . lookahead ) #1",
-    "else if ( longer && ! named && ( other . session ! = session || other . timezone ! = tz ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "hint = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
@@ -60526,18 +60005,6 @@
    ],
    "cls": "decl",
    "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_ended_bars ( const internal :: EndedRow * first ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "assign",
-   "spelling": "hint = . . .",
    "ordinal": 1
   },
   {
@@ -60577,44 +60044,6 @@
    ],
    "cls": "temp",
    "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_ended_bars ( const internal :: EndedRow * first ) const noexcept #1",
-    "try #1",
-    "if ( first ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "hint = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_ended_bars ( const internal :: EndedRow * first ) const noexcept #1",
-    "try #1",
-    "else #1"
-   ],
-   "cls": "append",
-   "spelling": "hint + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_ended_bars ( const internal :: EndedRow * first ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "hint + = . . .",
    "ordinal": 1
   },
   {
@@ -60674,21 +60103,6 @@
    "cls": "assign",
    "spelling": "security_input_tf_ = . . .",
    "ordinal": 2
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: scheduler_prepare_security_sequence ( PineScheduler :: InputView bars ) #1",
-    "if ( row_period > = CalendarPeriod :: WEEK && ! bars . empty ( ) && ! symbol_calendar_ . empty ( ) && ! symbol_calendar_ . rows_ahead ( ) && ! syminfo_ . timezone . empty ( ) && ! syminfo_ . session . empty ( ) ) #1",
-    "try #1",
-    "const auto finer = [ & ] ( ) -> internal :: FinerBars #1",
-    "for ( const auto & feed : native_security_feeds_ ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "days = . . .",
-   "ordinal": 1
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
@@ -60823,7 +60237,7 @@
    "symbol": "day",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "bool same_session_day ( const native_calendar :: SessionCalendar & calendar , std :: int64_t before , std :: int64_t current ) #1"
    ],
    "cls": "assign",
@@ -60835,7 +60249,7 @@
    "symbol": "day",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "bool holds_reopening ( const native_calendar :: SessionCalendar & hours , std :: int64_t open , std :: int64_t end ) #1"
    ],
    "cls": "assign",
@@ -60847,7 +60261,7 @@
    "symbol": "own",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "std :: optional < native_calendar :: SessionCalendar > hours_at_hand ( const std :: string & session , const std :: string & tz , const native_calendar :: SessionCalendar & calendar , std :: int64_t at ) #1"
    ],
    "cls": "assign",
@@ -60859,7 +60273,7 @@
    "symbol": "day",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "std :: optional < native_calendar :: SessionCalendar > hours_at_hand ( const std :: string & session , const std :: string & tz , const native_calendar :: SessionCalendar & calendar , std :: int64_t at ) #1"
    ],
    "cls": "assign",
@@ -60871,7 +60285,7 @@
    "symbol": "date",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "std :: optional < native_calendar :: SessionCalendar > hours_at_hand ( const std :: string & session , const std :: string & tz , const native_calendar :: SessionCalendar & calendar , std :: int64_t at ) #1"
    ],
    "cls": "assign",
@@ -60883,7 +60297,7 @@
    "symbol": "date",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "bool outside_named_hours ( const native_calendar :: SessionCalendar & calendar , std :: int64_t at ) #1"
    ],
    "cls": "assign",
@@ -60895,57 +60309,7 @@
    "symbol": "dates",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
-    "template < class Kind > bool on_one_date_in_twenty ( const source :: PineScheduler :: InputView & rows , std :: optional < std :: int64_t > stamp , const std :: string & tz , const Kind & kind ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "dates = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #15",
-    "template < class Kind > bool on_one_date_in_twenty ( const source :: PineScheduler :: InputView & rows , std :: optional < std :: int64_t > stamp , const std :: string & tz , const Kind & kind ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "date",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #15",
-    "template < class Kind > bool on_one_date_in_twenty ( const source :: PineScheduler :: InputView & rows , std :: optional < std :: int64_t > stamp , const std :: string & tz , const Kind & kind ) #1",
-    ") #1"
-   ],
-   "cls": "assign",
-   "spelling": "date = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #15",
-    "template < class Kind > bool on_one_date_in_twenty ( const source :: PineScheduler :: InputView & rows , std :: optional < std :: int64_t > stamp , const std :: string & tz , const Kind & kind ) #1",
-    ") #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "dates",
-   "scope": [
-    "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "void note_usual_opening ( const source :: PineStrategyHost & host , const SymInfo & symbol , const native_calendar :: SessionCalendar & hours , const NativeDecisionContext & bar ) #1"
    ],
    "cls": "assign",
@@ -60957,7 +60321,7 @@
    "symbol": "chart",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "void note_usual_opening ( const source :: PineStrategyHost & host , const SymInfo & symbol , const native_calendar :: SessionCalendar & hours , const NativeDecisionContext & bar ) #1"
    ],
    "cls": "assign",
@@ -60969,7 +60333,7 @@
    "symbol": "date",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "void note_usual_opening ( const source :: PineStrategyHost & host , const SymInfo & symbol , const native_calendar :: SessionCalendar & hours , const NativeDecisionContext & bar ) #1"
    ],
    "cls": "assign",
@@ -60981,7 +60345,7 @@
    "symbol": "<temp:string>",
    "scope": [
     "namespace pineforge #1",
-    "namespace #15",
+    "namespace #14",
     "void note_usual_opening ( const source :: PineStrategyHost & host , const SymInfo & symbol , const native_calendar :: SessionCalendar & hours , const NativeDecisionContext & bar ) #1"
    ],
    "cls": "temp",
@@ -60990,95 +60354,11 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_unlisted_days ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_regular_bars_alone ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "assign",
-   "spelling": "days = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_regular_bars_alone ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_regular_bars_alone ( ) const noexcept #1",
-    "try #1",
-    "+ + days ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_regular_bars_alone ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_regular_bars_alone ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_regular_bars_alone ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "day",
    "scope": [
     "namespace pineforge #1",
-    "bool source :: PineStrategyHost :: in_untold_late_trading ( std :: int64_t ms ) const #1"
+    "void source :: PineStrategyHost :: warn_of_late_list ( const std :: string & timeframe ) const noexcept #1",
+    "try #1"
    ],
    "cls": "assign",
    "spelling": "day = . . .",
@@ -61086,191 +60366,6 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "<temp:string>",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: refuse_untold_late_end ( ) const #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_early_day_end ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "<temp:string>",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_early_day_end ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "days",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "assign",
-   "spelling": "days = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "day",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1",
-    "const auto look = [ & ] ( std :: int64_t open ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1",
-    "else #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "row",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1",
-    "else #1",
-    ") #1"
-   ],
-   "cls": "assign",
-   "spelling": "row = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "chart",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1",
-    "else #1",
-    ") #1"
-   ],
-   "cls": "assign",
-   "spelling": "chart = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "decl",
-   "spelling": "std :: string",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 2
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 3
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 4
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "std::to_string",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_days_without_last_bar ( bool live ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "temp",
-   "spelling": "std :: to_string ( . . . )",
-   "ordinal": 2
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "args",
    "scope": [
     "namespace pineforge #1",
@@ -61280,30 +60375,6 @@
    "cls": "decl",
    "spelling": "std :: string",
    "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: scheduler_update_session_state ( ) #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "args",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: scheduler_update_session_state ( ) #1",
-    "try #1"
-   ],
-   "cls": "append",
-   "spelling": "args + = . . .",
-   "ordinal": 2
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
@@ -61360,18 +60431,6 @@
    ],
    "cls": "assign",
    "spelling": "date = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "hint",
-   "scope": [
-    "namespace pineforge #1",
-    "void source :: PineStrategyHost :: warn_of_unnamed_day ( ) const noexcept #1",
-    "try #1"
-   ],
-   "cls": "assign",
-   "spelling": "hint = . . .",
    "ordinal": 1
   },
   {
@@ -61483,7 +60542,7 @@
    "symbol": "day",
    "scope": [
     "namespace pineforge #1",
-    "static std :: int64_t first_opening ( std :: int64_t stamp , CalendarPeriod unit , const SymInfo & symbol , const internal :: TradingSessions * listed , internal :: RowStamps stamps , const internal :: TradingSessions * told = nullptr ) #1"
+    "static std :: int64_t first_opening ( std :: int64_t stamp , CalendarPeriod unit , const SymInfo & symbol , const internal :: TradingSessions * listed , internal :: RowStamps stamps ) #1"
    ],
    "cls": "assign",
    "spelling": "day = . . .",
@@ -61575,7 +60634,34 @@
    "scope": [
     "namespace pineforge #1",
     "template < class Next , class Slot , class Edges > void source :: PineStrategyHost :: SessionFlags :: update ( const PineStrategyHost & host , const NativeDecisionContext & facts , const native_calendar :: SessionCalendar * calendar , int seconds , std :: optional < std :: int64_t > before , Next next , Slot usual_slot , Edges usual_edges , std :: int64_t * alike , const RegularHours * by ) #1",
-    "const auto beside = [ & ] ( std :: int64_t ms ) #1"
+    "const auto shows_more_trading = [ & ] #1",
+    "const auto told = [ & ] ( std :: int64_t ms ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "day = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "date",
+   "scope": [
+    "namespace pineforge #1",
+    "template < class Next , class Slot , class Edges > void source :: PineStrategyHost :: SessionFlags :: update ( const PineStrategyHost & host , const NativeDecisionContext & facts , const native_calendar :: SessionCalendar * calendar , int seconds , std :: optional < std :: int64_t > before , Next next , Slot usual_slot , Edges usual_edges , std :: int64_t * alike , const RegularHours * by ) #1",
+    "const auto shows_more_trading = [ & ] #1",
+    "const auto opening = [ & ] #1"
+   ],
+   "cls": "assign",
+   "spelling": "date = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "day",
+   "scope": [
+    "namespace pineforge #1",
+    "template < class Next , class Slot , class Edges > void source :: PineStrategyHost :: SessionFlags :: update ( const PineStrategyHost & host , const NativeDecisionContext & facts , const native_calendar :: SessionCalendar * calendar , int seconds , std :: optional < std :: int64_t > before , Next next , Slot usual_slot , Edges usual_edges , std :: int64_t * alike , const RegularHours * by ) #1",
+    "const auto shows_more_trading = [ & ] #1",
+    "if ( behind && from && ! ( here && goes_on ) ) #1"
    ],
    "cls": "assign",
    "spelling": "day = . . .",
@@ -61592,20 +60678,6 @@
    ],
    "cls": "assign",
    "spelling": "date = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "day",
-   "scope": [
-    "namespace pineforge #1",
-    "template < class Next , class Slot , class Edges > void source :: PineStrategyHost :: SessionFlags :: update ( const PineStrategyHost & host , const NativeDecisionContext & facts , const native_calendar :: SessionCalendar * calendar , int seconds , std :: optional < std :: int64_t > before , Next next , Slot usual_slot , Edges usual_edges , std :: int64_t * alike , const RegularHours * by ) #1",
-    "if ( ! regular ) #1",
-    "if ( ! listed_close ) #1",
-    "if ( ! last_regular && ( told_hours . empty ( ) || ( chart && ! is_extended ( ) ) ) && ( early || post ( stamp ) ) ) #1"
-   ],
-   "cls": "assign",
-   "spelling": "day = . . .",
    "ordinal": 1
   },
   {
@@ -63151,19 +62223,6 @@
   },
   {
    "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "prints",
-   "scope": [
-    "namespace pineforge #2",
-    "namespace #2",
-    "LiveCloses * live_closes ( const source :: PineStrategyHost & host , source :: PineScheduler :: InputView rows , const SymInfo & symbol ) #1",
-    "else if ( print_at_break ( host , live . newest , symbol ) ) #1"
-   ],
-   "cls": "grow",
-   "spelling": "prints . push_back ( . . . )",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
    "symbol": "own",
    "scope": [
     "namespace pineforge #2",
@@ -63180,7 +62239,7 @@
    "scope": [
     "namespace pineforge #2",
     "void source :: PineStrategyHost :: note_live_close ( std :: int64_t ms ) const #1",
-    "if ( behind || lists_trading_days ( ) ) #1"
+    "if ( opens || lists_trading_days ( ) ) #1"
    ],
    "cls": "assign",
    "spelling": "day = . . .",
@@ -63215,7 +62274,7 @@
    "symbol": "chart",
    "scope": [
     "namespace pineforge #2",
-    "bool source :: PineStrategyHost :: print_follows ( std :: int64_t close , const TimeframeAggregator * request ) const #1"
+    "bool source :: PineStrategyHost :: print_follows ( std :: int64_t close ) const #1"
    ],
    "cls": "assign",
    "spelling": "chart = . . .",
@@ -63226,21 +62285,10 @@
    "symbol": "day",
    "scope": [
     "namespace pineforge #2",
-    "std :: optional < std :: int64_t > source :: PineStrategyHost :: print_behind ( std :: int64_t at , const TimeframeAggregator * request ) const #1"
+    "std :: optional < std :: int64_t > source :: PineStrategyHost :: print_behind ( std :: int64_t at ) const #1"
    ],
    "cls": "assign",
    "spelling": "day = . . .",
-   "ordinal": 1
-  },
-  {
-   "file": "src/source/pine_strategy_host.cpp",
-   "symbol": "date",
-   "scope": [
-    "namespace pineforge #2",
-    "bool source :: PineStrategyHost :: ends_with_print ( std :: int64_t close ) const #1"
-   ],
-   "cls": "assign",
-   "spelling": "date = . . .",
    "ordinal": 1
   },
   {

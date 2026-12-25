@@ -688,7 +688,6 @@ public:
         }
         // Rule 3 puts the closing calculation after any fill calculation.
         if (i == 4) {
-            open_quote = bar.open;
             after = read_orders();
             closing_units = physical_position().signed_units;
         }
@@ -706,12 +705,14 @@ private:
         return count;
     }
 
-    // The last call for the signal's bar comes behind its last look. The next one that the orders
-    // hear of is the opening of the bar behind it.
-    void commit_script_state() override {
-        if (pine_bar_index() != 3) return;
+    void snapshot_script_state() override {
+        const auto point = current_execution_point();
+        if (!point || point->decision.coordinate.interval_index != 4
+            || point->decision.coordinate.path_phase != NativePathPhase::Open
+            || point->decision.coordinate.provenance != NativePriceProvenance::ModeledOHLCOpen) return;
         ++opens;
-        open_equity = native_marked_equity(signal.open);
+        open_quote = point->price;
+        open_equity = native_marked_equity(open_quote);
         at_open = working_stops();
         opening = read_orders();
     }

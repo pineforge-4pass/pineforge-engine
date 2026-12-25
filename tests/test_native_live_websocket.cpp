@@ -291,13 +291,11 @@ void websocket_tests() {
     empty_final.finish();
     CHECK(received == std::vector<std::string>{large});
 
-    // The handshake with the server's thread has to end within the total timeout, also on a machine that is busy with
-    // other work. The silence is longer than both timeouts.
-    constexpr int silent_feed_stimulus_ms = 1000;
+    constexpr int silent_feed_stimulus_ms = 100;
     WebSocketServer no_idle({frame(1, "after silence")}, false, false, silent_feed_stimulus_ms);
     options.url = no_idle.url();
-    options.connect_timeout_ms = 200;
-    options.total_timeout_ms = 300;
+    options.connect_timeout_ms = 20;
+    options.total_timeout_ms = 30;
     received.clear();
     receive_websocket(options, "", capture, running);
     no_idle.finish();
@@ -306,7 +304,7 @@ void websocket_tests() {
     WebSocketServer no_message({frame(1, "unfinished", false)}, false, false,
                                0, silent_feed_stimulus_ms);
     options.url = no_message.url();
-    options.idle_timeout_ms = 10'000;
+    options.idle_timeout_ms = 1000;
     received.clear();
     std::string closure_error;
     try { receive_websocket(options, "", capture, running); }
@@ -330,12 +328,12 @@ void websocket_tests() {
     }
     WebSocketServer unfinished_ping({frame(1, "unfinished", false), frame(9, "alive"),
                                     frame(0, "still unfinished", false), frame(9, "again")},
-                                   false, false, 0, silent_feed_stimulus_ms);
+                                   false, false, 0, 100);
     options.url = unfinished_ping.url();
-    options.connect_timeout_ms = 200;
-    options.total_timeout_ms = 300;
-    options.idle_timeout_ms = 300;
-    options.message_timeout_ms = 300;
+    options.connect_timeout_ms = 20;
+    options.total_timeout_ms = 30;
+    options.idle_timeout_ms = 30;
+    options.message_timeout_ms = 30;
     received.clear();
     bool timeout_error = false;
     try { receive_websocket(options, "", capture, running); }
@@ -345,11 +343,11 @@ void websocket_tests() {
     CHECK(timeout_error);
     CHECK(received.empty());
     unfinished_ping.finish();
-    WebSocketServer idle({}, false, false, silent_feed_stimulus_ms);
+    WebSocketServer idle({}, false, false, 100);
     options.url = idle.url();
-    options.connect_timeout_ms = 200;
-    options.total_timeout_ms = 300;
-    options.idle_timeout_ms = 300;
+    options.connect_timeout_ms = 20;
+    options.total_timeout_ms = 30;
+    options.idle_timeout_ms = 30;
     options.message_timeout_ms = 0;
     timeout_error = false;
     try { receive_websocket(options, "", capture, running); }

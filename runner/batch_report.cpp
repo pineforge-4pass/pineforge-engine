@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
-#include "market_facts.hpp"
 #include <ctime>
 #include <new>
 #include <sys/resource.h>
@@ -65,7 +64,6 @@ Value runtime(const Options& o, const Inputs& in, const Run& run) {
         {"chart_tz",o.zone}});
     if (auto limits = list_limits(o, run); !limits.null()) result["list_limits"] = std::move(limits);
     if (!run.info.keys.empty()) result["syminfo"] = run.info;
-    if (!in.market.null()) result["market_profile"] = in.market;
     if (!in.feed_record.null()) result["symbol_feeds"] = in.feed_record;
     if (!in.own_feeds.empty()) result["own_feeds"] = in.own_feed_record;
     if (!in.recorded.empty()) {
@@ -242,22 +240,19 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     }
     return result;
 }
-// The warnings that a day or its hours are wrong or were not told, and that closes without a number of their own
-// close less than a C++ program asks for. The screen has them, too, in the engine's own words
-// (docs/pages/report-schema.md). docker/run_json.py has the same list.
+// The warnings that a day or its hours are wrong or were not told. The screen has them, too, in the
+// engine's own words (docs/pages/report-schema.md). docker/run_json.py has the same list.
 void say_day_warnings(const Value& warnings) {
     for (const auto& warning : warnings.items) {
         const auto& code = warning.at("code").value;
         const auto& args = warning.at("args");
-        if ((code != "bars_on_unlisted_day" && code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
+        if ((code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
              && code != "bars_stamped_at_their_end" && code != "chart_bars_stamped_ahead"
-             && code != "closes_count_as_one" && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
-             && code != "days_without_last_bar" && code != "entry_served_by_earlier_close"
-             && code != "exchange_bars_stamped_at_a_close" && code != "listed_days_begin_late"
-             && code != "no_bars_outside_regular_hours"
-             && code != "other_symbol_beside_daily_bars" && code != "other_symbol_beside_unlisted_day"
-             && code != "other_symbol_stamped_early" && code != "other_symbol_stamped_late"
-             && code != "weekday_without_bars_counted" && code != "whole_session_on_day_off")
+             && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
+             && code != "exchange_bars_stamped_at_a_close" && code != "other_symbol_beside_daily_bars"
+             && code != "other_symbol_beside_unlisted_day" && code != "other_symbol_stamped_early"
+             && code != "other_symbol_stamped_late" && code != "weekday_without_bars_counted"
+             && code != "whole_session_on_day_off")
             || args.get("hint").kind != Value::Kind::String) continue;
         string facts;
         for (std::size_t i = 0; i < args.items.size(); ++i) {
@@ -274,17 +269,15 @@ void say_day_warnings(const Value& warnings) {
         } catch (const std::runtime_error&) {} // a closed screen does not end the run
     }
 }
-Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const Rows& rows, const Value& samples,
-                  const string& directory) {
-    const auto& chart = inputs.chart;
+Value diagnostics(const Options& o, const Bars& chart, const Run& run, const Rows& rows, const Value& samples,
+                  const string& directory, const Value& price_step) {
     const auto& r = run.report;
     auto d = object({{"input_bars_processed",r.input_bars_processed},
         {"script_bars_processed",r.script_bars_processed},{"magnifier_sub_bars_total",r.magnifier_sub_bars_total},
         {"magnifier_sample_ticks_total",r.magnifier_sample_ticks_total},
         {"bar_magnifier_enabled",bool(r.bar_magnifier_enabled)}});
     if (auto limits = list_limits(o, run); !limits.null()) d["list_limits"] = std::move(limits);
-    if (!inputs.ignored_names.null()) d["syminfo_metadata_ignored"] = inputs.ignored_names;
-    if (!inputs.price_step.null()) d["price_step_not_given"] = inputs.price_step;
+    if (!price_step.null()) d["price_step_not_given"] = price_step;
     annualization(d, run, rows, o.selected);
     if (auto fn = PF_BATCH_OPTION(run.lib, pf_report_scratch_arena_stats); fn && o.metrics.empty()) {
         std::uint64_t high{}, capacity{};
@@ -312,26 +305,6 @@ Value diagnostics(const Options& o, const Inputs& inputs, const Run& run, const 
                                    [](const pf_bar_t& bar) { return std::isnan(bar.volume); }))
         d["notes"] = array({"the chart's file has no volume; volume is na on every bar. "
                             "TradingView writes it only when the volume is shown on the chart."});
-    if (chart.count && !inputs.market.null()) {
-        // The screen has these, too.
-        const auto note = [&](const string& words) {
-            if (words.empty()) return;
-            if (!d.has("notes")) d["notes"] = array();
-            d["notes"].items.emplace_back(words);
-            try {
-                write_all(2, "warning: " + words + "\n");
-            } catch (const std::runtime_error&) {} // a closed screen does not end the run
-        };
-        note(runner::days_off_missing(o.market, inputs.market.at("days_off").value,
-            inputs.market.at("days_off_until").value, inputs.info.get("session").value,
-            chart.data()[chart.count - 1].timestamp));
-        // The engine warns where the bars are those of the market's other profile.
-        const string code = inputs.sister.extended ? "no_bars_outside_regular_hours" : "bars_outside_named_hours";
-        const auto& warnings = d.get("warnings").items;
-        const bool shown = std::any_of(warnings.begin(), warnings.end(),
-                                       [&](const Value& warning) { return warning.at("code").value == code; });
-        note(runner::sister_fits(inputs.sister, r.script_tf_seconds >= 86'400, shown));
-    }
     if (o.bench) {
         auto mag = object({{"enabled",*o.magnify},{"samples",o.samples},{"dist",o.distribution},
                            {"volume_weighted",o.weighted}});
@@ -609,7 +582,7 @@ Report assemble(const Options& o, const Inputs& inputs, const Run& run, double e
         {"applied_overrides",o.overrides},{"applied_runtime",applied}});
     if (o.metrics.empty()) doc["elapsed_seconds"] = round4(elapsed);
     doc["summary"] = rows.summary(run.report);
-    doc["diagnostics"] = diagnostics(o,inputs,run,rows,samples,directory);
+    doc["diagnostics"] = diagnostics(o,inputs.chart,run,rows,samples,directory,inputs.price_step);
     if (outputs) outputs->finish();
     auto fp = fingerprint(o,inputs,run,applied);
     if (o.selected) check_window(inputs.window,applied,fp,rows);

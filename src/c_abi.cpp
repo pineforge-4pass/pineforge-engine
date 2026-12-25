@@ -1300,7 +1300,7 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
             || !spec->session || !spec->chart_timezone) {
             return -1;
         }
-        if (spec->optional_mask & ~0xfffu) return -1;
+        if (spec->optional_mask & ~0x7ffu) return -1;
         pineforge::NativeRunSpec cpp;
         cpp.identity.session_key = require(spec->session_key);
         cpp.identity.run_number = spec->run_number;
@@ -1338,7 +1338,6 @@ PF_API int strategy_configure_native_v1(pf_strategy_t s, const pf_native_run_spe
         cpp.exact_waypoint_execution = (spec->optional_mask & 256u) != 0u;
         cpp.series_wait_for_close = (spec->optional_mask & 512u) != 0u;
         cpp.closing_prints = (spec->optional_mask & 1024u) != 0u;
-        cpp.prints_at_breaks = (spec->optional_mask & 2048u) != 0u;
         if (spec->struct_size != kV1LegacySize) {
             cpp.limit_fill_penetration_ticks = spec->limit_fill_penetration_ticks;
         }

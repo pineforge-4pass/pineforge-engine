@@ -67,11 +67,8 @@ def _write_trades(
             writer.writerow(
                 [index, "Entry long", entry_text, signal, entry_price, 1.0, 0.0, 0.0]
             )
-            # TradingView names the order on every exit; without a name the
-            # position would still be open and its profit not compared.
-            exit_signal = f"exit-{index}" if tv_timezone else ""
             writer.writerow(
-                [index, "Exit long", exit_text, exit_signal, exit_price, 1.0, pnl, 0.0]
+                [index, "Exit long", exit_text, "", exit_price, 1.0, pnl, 0.0]
             )
 
 
@@ -187,8 +184,7 @@ class TrailProductionProfileTests(unittest.TestCase):
         100.05002501250625 on the engine side; with the grader's
         max-price denominator this is a 0.0005 exit delta. The sorted p90
         interpolation lands between the 89th and 90th zero-valued entries,
-        so the percentile must pass it. The best grade doesn't: it needs every
-        trade to be the same (the head of verify_corpus.py).
+        so the real grader must pass it.
         """
         tv_exit_prices = [100.0] * 100
         engine_exit_prices = [100.0] * 100
@@ -206,9 +202,7 @@ class TrailProductionProfileTests(unittest.TestCase):
         self.assertEqual(result.exit_p90, 0.0)
         self.assertTrue(result.exit_ok)
         self.assertTrue(result.pnl_ok)
-        # expectation corrected: excellent -> strong, because excellent means
-        # every trade (the head of verify_corpus.py).
-        self.assertEqual(result.tier, "strong")
+        self.assertEqual(result.tier, "excellent")
         row = result.report_row()
         self.assertAlmostEqual(row["exit_p100"], 0.0005)
         self.assertGreater(row["exit_p100"], row["exit_p90"])
@@ -356,7 +350,7 @@ class GradingPolicyReportTests(unittest.TestCase):
                 )
 
     def test_report_retains_the_actual_threshold_snapshot(self):
-        """Different resolved limits must change both verdicts and audit data."""
+        """Different resolved limits must change both grades and audit data."""
         narrow = {"count": 0.017, "entry": 0.0003, "exit": 0.0001, "pnl": 0.01}
         wider = {"count": 0.023, "entry": 0.0007, "exit": 0.00025, "pnl": 0.02}
         snapshots = [dict(narrow), dict(wider)]
@@ -378,9 +372,7 @@ class GradingPolicyReportTests(unittest.TestCase):
                 [("production",), ("production",)],
             )
 
-        # expectation corrected: excellent -> strong, because excellent means
-        # every trade (the head of verify_corpus.py).
-        self.assertEqual([result.tier for result in results], ["strong", "strong"])
+        self.assertEqual([result.tier for result in results], ["strong", "excellent"])
         self.assertEqual([result.exit_ok for result in results], [False, True])
         self.assertEqual([result.pnl_ok for result in results], [False, True])
         # Reporting happens after the resolver is restored and its returned
@@ -389,7 +381,7 @@ class GradingPolicyReportTests(unittest.TestCase):
         narrow["exit"] = 0.5
         wider["pnl"] = 0.75
         for result, thresholds in zip(results, snapshots):
-            with self.subTest(exit_ok=result.exit_ok):
+            with self.subTest(tier=result.tier):
                 self.assert_policy(result, thresholds)
 
     def test_report_policy_cannot_be_changed_by_a_report_consumer(self):
@@ -427,9 +419,7 @@ class GradingPolicyReportTests(unittest.TestCase):
         self.assertGreater(result.exit_p100, 0.0001)
         self.assertGreater(result.pnl_p100, 0.01)
         self.assertEqual((result.exit_p90, result.pnl_p90), (0.0, 0.0))
-        # expectation corrected: excellent -> strong, because excellent means
-        # every trade (the head of verify_corpus.py).
-        self.assertEqual(result.tier, "strong")
+        self.assertEqual(result.tier, "excellent")
         row = self.assert_policy(
             result,
             {"count": 0.01, "entry": 0.0001, "exit": 0.0001, "pnl": 0.01},
@@ -496,13 +486,10 @@ class GradingPolicyReportTests(unittest.TestCase):
         self.assertAlmostEqual(row["pnl_p100"], 0.1)
 
     def test_report_distinguishes_no_eligible_pnl_from_observed_zero(self):
-        # expectation corrected: excellent -> strong, because excellent means
-        # every trade (the head of verify_corpus.py):
-        # a profit below one cent stays out of the percentile, not out of the best grade.
-        for name, tv_pnls, engine_pnls, observations, tier in (
-            ("no-eligible-pnl", [0.0, 0.005], [-5.0, 1.0], 0, "strong"),
-            ("blank-pnl-cells", [None], [None], 0, "excellent"),
-            ("observed-zero-delta", [10.0], [10.0], 1, "excellent"),
+        for name, tv_pnls, engine_pnls, observations in (
+            ("no-eligible-pnl", [0.0, 0.005], [-5.0, 1.0], 0),
+            ("blank-pnl-cells", [None], [None], 0),
+            ("observed-zero-delta", [10.0], [10.0], 1),
         ):
             with self.subTest(name=name):
                 result = _analyze(
@@ -512,7 +499,7 @@ class GradingPolicyReportTests(unittest.TestCase):
                     tv_pnls=tv_pnls,
                     engine_pnls=engine_pnls,
                 )
-                self.assertEqual(result.tier, tier)
+                self.assertEqual(result.tier, "excellent")
                 self.assertEqual(result.pnl_p90, 0.0)
                 self.assertEqual(len(result.pnl_deltas), observations)
                 row = self.assert_policy(

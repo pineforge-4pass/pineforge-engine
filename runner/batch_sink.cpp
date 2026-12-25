@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
-#include "stored_pipe.hpp"
 #include "trade_text_writer.hpp"
 #include <pineforge/detail/heap_files.hpp>
 #include <pineforge/detail/waiting_pages.hpp>
@@ -64,9 +63,8 @@ struct WorkFiles {
         });
         return used;
     }
-    void admit(std::uint64_t blocks, std::size_t requested, const char* artifact = "json",
-               const char* stage = "assembly") {
-        if (unseen + blocks > step) look(requested, 0, artifact, stage);
+    void admit(std::uint64_t blocks, std::size_t requested) {
+        if (unseen + blocks > step) look(requested);
         unseen += blocks;
     }
     // `used` comes with what counts beside the files that are found here.
@@ -82,12 +80,6 @@ struct WorkFiles {
         unseen = 0;
     }
 } work_files;
-// The bars that came through pipes, by the paths of the pipes.
-struct KeptPipe {
-    runner::StoredPipe file;
-    std::exception_ptr lost; // why the file doesn't have all of them
-};
-std::map<string, KeptPipe> pipes;
 // What goes into a file lies in memory until the disk has it, and in a container with a limit that counts.
 // There the bytes leave this buffer now and then, and the one who counts such pages sends them to the disk
 // in time. False, with the system's number, when one of them is lost.
@@ -214,47 +206,6 @@ void admit_report(int fd, std::uint64_t bytes) {
     struct stat file{};
     if (::fstat(fd, &file) || !S_ISREG(file.st_mode)) return;
     work_files.look(bytes, file.st_blocks * 512 + blocks(bytes), "stdout", "publication");
-}
-bool keep_pipe(const string& path, const string& folder, std::optional<std::uint64_t> limit) {
-    const auto name = as_pathlib(path);
-    if (pipes.count(name)) return true;
-    if (limit) limit_own_files(*limit); // before there is the file, which counts in it
-    auto& kept = pipes[name];
-    if (!kept.file.open_in(folder)) {
-        pipes.erase(name);
-        return false;
-    }
-    const auto unreadable = [&](const string& why) { return FeedInputError(name + ": " + why, "feed_unreadable"); };
-    try {
-        std::ifstream in(path, std::ios::binary);
-        if (!in) throw unreadable(std::strerror(errno));
-        std::array<char, 64 * 1024> piece;
-        while (in.read(piece.data(), piece.size()) || in.gcount()) {
-            const string_view bytes(piece.data(), static_cast<std::size_t>(in.gcount()));
-            if (work_files.limit) work_files.admit(blocks(bytes.size()), bytes.size(), "spool", "admission");
-            if (const int error = kept.file.write(bytes))
-                throw unreadable("its bars can't be kept in a file in " + folder + ": " + std::strerror(error));
-        }
-        if (in.bad()) throw unreadable(std::strerror(errno));
-    } catch (const std::exception&) {
-        kept.lost = std::current_exception();
-    }
-    return true;
-}
-string bars_at(const string& path) {
-    const auto kept = pipes.empty() ? pipes.end() : pipes.find(as_pathlib(path));
-    if (kept == pipes.end()) return path;
-    if (kept->second.lost) std::rethrow_exception(kept->second.lost);
-    return kept->second.file.path();
-}
-void drop_pipes() {
-    for (const auto& [name, kept] : pipes) {
-        struct stat file{};
-        // A later file of the run can get the number of this one, and that one counts.
-        if (!::stat(kept.file.path().c_str(), &file))
-            work_files.callers.erase(std::pair<dev_t, ino_t>(file.st_dev, file.st_ino));
-    }
-    pipes.clear();
 }
 
 Column::Column(const string& dir) {

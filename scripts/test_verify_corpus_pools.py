@@ -139,10 +139,7 @@ class TradePoolTests(unittest.TestCase):
                 self.assertEqual(row["entry_p100"], 0.0)
                 self.assertEqual((row["exit_p100"], row["pnl_p100"]),
                                  (None, None) if mark else (0.0, 0.0))
-                # expectation corrected: excellent -> strong, because excellent means
-                # every trade (the head of verify_corpus.py):
-                # the edge bars excuse none of the differences outside.
-                self.assertEqual(r.label, "strong")
+                self.assertEqual(r.label, "excellent")
 
 
 def served_range_ms(first_minute, last_minute):

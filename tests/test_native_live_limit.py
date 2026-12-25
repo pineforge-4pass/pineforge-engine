@@ -5,8 +5,8 @@ usage: test_native_live_limit.py CASE native|pine pineforge-live STRATEGY [OTHER
 
 full_disk takes pineforge-live-test as its program.
 By hand: resumed and without take a pineforge-live of another version as OTHER_PROGRAM,
-numbers_million has a history of 1,000,000 bars, growth prints what a run without a limit gains
-while it runs, and container needs docker. TMPDIR, or else the working directory, has to lie on a disk.
+numbers_million has a history of 1,000,000 bars, and growth prints what a run without a limit gains
+while it runs. TMPDIR, or else the working directory, has to lie on a disk.
 """
 import contextlib
 import hashlib
@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import signal
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
@@ -24,8 +23,7 @@ import threading
 import time
 
 from kept_pages import compares_memory, on_one_processor
-from test_batch_process_memory import STARTER, TELL_THE_CONTAINER, file_calls, whole_mib
-from test_csv_read_memory import piped
+from test_batch_process_memory import STARTER
 from test_native_live_memory import (
     MIB, MINUTE, START, bar_input, clean, command, counted, history, peak, rows, turns)
 
@@ -50,18 +48,6 @@ CLOCK = {"events": {"created_at_ms"}, "delivery_state": {"oldest_ms"},
 # What a run that was stopped has in common with one that never stopped. It can have one more
 # checkpoint of its report, and an order can have needed one more request.
 RECORD = ("inputs", "events", "event_routes", "report_snapshots", "report_integrity")
-# No file of a run that is started by this can have more than 10 MiB.
-SMALL_FILES = ("import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (10 << 20,) * 2); "
-               "os.execv(sys.argv[1], sys.argv[1:])")
-# What a script keeps in a container, how many inputs it gets behind 50 bars of history, and the
-# seconds between two of them: a list that grows to a GiB, one that is written again at every input
-# while it grows to half as much, one that is only written again from bar 30 on, later at inputs that
-# come one by one, and one row that is larger than the container.
-SCENES = {"adds": ({"TEST_KEEP_FROM": 50, "TEST_KEEP_BYTES": 26 * MIB}, 40, 0),
-          "writes again": ({"TEST_KEEP_FROM": 50, "TEST_KEEP_BYTES": 12 * MIB, "TEST_WRITE_AGAIN": 1}, 40, 0),
-          "writes again behind a quiet": ({"TEST_KEEP_FROM": 10, "TEST_KEEP_BYTES": 12 * MIB,
-                                           "TEST_KEEP_UNTIL": 30, "TEST_WRITE_AGAIN": 1}, 5, 8),
-          "one long row": ({"TEST_KEEP_FROM": 10, "TEST_KEEP_ROW": 256 * MIB}, 3, 0)}
 
 
 def tick_input(bars, index):
@@ -288,13 +274,8 @@ def divided(base, work):
     # The stores never pass their usual sizes. Without a limit they are what auto leaves them.
     most = plan([*line, LIMIT, str(1 << 39)])["stores"]
     assert usual["stores"] == min(smallest + 48 * MIB, most), usual
-    # Expectation corrected: at the smallest limit the smallest sizes alone -> 4 MiB more, because
-    # docs/pages/memory-management.md now says so where memory can go to files. Elsewhere it is as before.
-    for settings in ({"PINEFORGE_HEAP_FILES": "off"}, {"PINEFORGE_WORK_FILE_LIMIT_BYTES": str(1 << 30)}):
-        assert plan([*line, LIMIT, str(least)], settings) == \
-            {**usual, "process_memory_limit": least, "stores": smallest}, settings
     for value, limit, stores in (("auto", least + 64 * MIB, smallest + 48 * MIB),
-                                 (least, least, smallest + 4 * MIB),
+                                 (least, least, smallest),
                                  (least + 10 * MIB, least + 10 * MIB, smallest + 5 * MIB),
                                  (least + 100 * MIB, least + 100 * MIB, smallest + 84 * MIB),
                                  (1 << 40, 1 << 40, most)):
@@ -334,105 +315,6 @@ def memory_folder(base, work):
         text = refusal([*base, "--warmup", history(work / "history.csv", 10), "--ledger", ledger,
                         LIMIT, "auto"], ledger)
     assert "the process memory limit needs files beside the ledger" in text and "tmpfs" in text, text
-
-
-def nameless(pid):
-    """The sizes of the files without a name that this program has open."""
-    sizes = []
-    for entry in Path(f"/proc/{pid}/fd").iterdir():
-        with contextlib.suppress(FileNotFoundError):
-            file = entry.stat()
-            if stat.S_ISREG(file.st_mode) and not file.st_nlink:
-                sizes.append(file.st_size)
-    return sizes
-
-
-def from_a_pipe(base, work):
-    """A history that comes through a pipe gives the plan, the lines and the rows of its file, with a limit
-    as without one, and one that breaks off in the middle of a row ends both alike. It lies in a file beside
-    the ledger, and that is gone when the first new input comes, for a run can go on for months. A pipe with
-    something else in it is refused at its first line, for it may have no end. A ledger in memory has no room
-    for the file, and there the pipe is refused."""
-    bars, inputs = 5_000, inputs_after(5_000, 40)
-    file = history(work / "history.csv", bars)
-
-    def line(ledger, warmup, *options):
-        return [*base, "--report-jsonl", "--warmup", warmup, "--ledger", work / ledger, *options]
-
-    with piped(file) as pipe:
-        assert plan(line("none", pipe)) == plan(line("none", file))
-    code, lines, errors, _ = finished(line("whole", file), work, inputs)
-    assert code == 0, f"NOT COMPARED: {errors}"
-    for ledger, options in (("free", ()), ("limited", (LIMIT, "auto"))):
-        with piped(file) as pipe:
-            code, answer, errors, _ = finished(line(ledger, pipe, *options), work, inputs)
-        assert (code, answer) == (0, lines), (ledger, code, errors)
-        assert contents(work / ledger) == contents(work / "whole"), f"{ledger}: other rows"
-
-    broken, ends = work / "broken.csv", []
-    broken.write_bytes(file.read_bytes()[:-20])
-    for options in ((), (LIMIT, "auto")):
-        with piped(broken) as pipe:
-            code, _, errors, _ = finished(line("broken", pipe, *options), work, [])
-        ends.append((code, errors))
-    assert ends[0] == ends[1] and ends[0][0] == 1, ends
-
-    with piped(file) as pipe, Run(line("waits", pipe, LIMIT, "auto")) as run:
-        assert run.give(inputs[0]), run.end()
-        sizes = nameless(run.child.pid)
-    assert sizes, "NOT COMPARED: the test sees no file without a name"
-    assert file.stat().st_size not in sizes, sizes
-
-    # This one ends after 64 MiB, so that a run that reads on ends too.
-    other, taken = work / "other.pipe", []
-    os.mkfifo(other)
-
-    def write():
-        with contextlib.suppress(BrokenPipeError), other.open("wb", buffering=0) as pipe:
-            for _ in range(64):
-                taken.append(pipe.write(b"y\n" * (MIB // 2)))
-
-    for options in ((), (LIMIT, "auto")):
-        taken.clear()
-        writer = threading.Thread(target=write, daemon=True)
-        writer.start()
-        code, _, errors, _ = finished(line("other", other, *options), work, [])
-        writer.join(60)
-        assert code == 1 and "warmup CSV header must be timestamp,open,high,low,close,volume" in errors, errors
-        assert sum(taken) < 8 * MIB, f"{options}: {sum(taken)} bytes were read behind a line that is refused"
-
-    unread = work / "unread.pipe"
-    os.mkfifo(unread)
-    with tempfile.TemporaryDirectory(dir="/dev/shm") as directory:
-        ledger = Path(directory) / "ledger"
-        for asked in ([LIMIT, "auto"], [PLAN]):
-            text = refusal([*base, "--warmup", unread, "--ledger", ledger, *asked], ledger)
-            assert f"the memory of a run can only be counted for regular bar files: {unread}\n" in text, text
-
-
-def few_calls(base, work):
-    """A script that trades all the time goes to its files less than once for each trade, also at the smallest
-    limit, and it writes the same lines and rows as without one."""
-    bars, inputs, wrong = 8_000, inputs_after(8_000, 3), []
-    line = [*base, "--report-jsonl", "--warmup", history(work / "history.csv", bars), "--ledger"]
-
-    def ended(name, *options):
-        before = file_calls()
-        code, lines, errors, _ = finished([*line, work / name, *options], work, inputs)
-        calls = file_calls() - before
-        assert code == 0, (name, errors)
-        return (lines, contents(work / name)), calls
-
-    usual, free = ended("free")
-    trades, least = counted(work / "free")[0], plan([*line, work / "ledger"])["minimum_bytes"]
-    assert trades > bars // 4 - 20, f"NOT COMPARED: {trades} closed trades"
-    for limit in (least, least * 11 // 10):
-        answer, calls = ended(f"limit_{limit}", LIMIT, str(limit))
-        print(f"limit {limit}: {trades} trades, {calls} calls, {free} without a limit, "
-              f"{(calls - free) / trades:.3f} more for each trade", flush=True)
-        if answer != usual or calls - free >= trades:
-            wrong.append((limit, answer == usual, calls, free))
-    assert not wrong, wrong
 
 
 def below_minimum(base, work):
@@ -533,139 +415,27 @@ def resumed(base, work, other=None):
 
 
 @contextlib.contextmanager
-def keeping(base, work, how, count=40):
-    """A script that keeps 8 MiB more at every input. Gives its command, its inputs and settings,
-    and the rows, orders and lines of a run that has the memory for all of them."""
-    bars, inputs = 50, inputs_after(50, count)
+def keeping(base, work, how):
+    """A script that keeps 8 MiB more at every one of 40 inputs. Gives its command, its inputs and
+    settings, and the rows and orders of a run that has the memory for all of them."""
+    bars, inputs = 50, inputs_after(50, 40)
     settings = {"TEST_KEEP_FROM": str(bars), "TEST_KEEP_BYTES": str(8 * MIB),
                 "TEST_LEAVE_BYTES": "0", "TEST_MEMORY_END": how}
     with receiver() as webhook:
         line = [*base, *webhook, "--status-file", work / "status.json", "--ledger-unbounded",
                 "--report-jsonl=delta", "--warmup", history(work / "history.csv", bars)]
         whole = work / "whole"
-        code, lines, errors, _ = finished([*line, "--ledger", whole], work, inputs, settings)
-        expected = record(whole), orders(), lines
+        code, _, errors, _ = finished([*line, "--ledger", whole], work, inputs, settings)
+        expected = record(whole), orders()
         assert code == 0 and expected[1], f"NOT COMPARED: exit {code}, no order: {errors}"
         yield line, inputs, settings, expected
 
 
-def outgrows(base, work):
-    """A script keeps far more than its limit has room for. What finds none goes into files, and the
-    run has the rows, orders and lines of one without a limit, also behind a stop in the middle."""
-    with keeping(base, work, "throws") as (line, inputs, settings, expected):
-        limited = [*line, "--ledger", work / "ledger", LIMIT]
-        number = plan([*limited, "auto"], settings)["minimum_bytes"] + 4 * MIB
-        limited += [str(number)]
-        code, lines, errors, used = finished(limited, work, inputs, settings)
-        print(f"limit {number}, peak with the pages of the files {used}, exit {code} after "
-              f"{committed(work / 'ledger')} inputs", flush=True)
-        assert code == 0, errors
-        assert (record(work / "ledger"), orders(), lines) == expected, "other rows, orders or lines"
-        ledger = work / "stopped"
-        limited = [*line, "--ledger", ledger, LIMIT, str(number)]
-        with Run(limited, settings) as run:
-            for text in inputs[:30]:
-                assert run.give(text), run.end()
-            answer_all(run, ledger)
-            run.child.send_signal(signal.SIGTERM)
-            code, errors = run.end()
-        assert code == 0 and committed(ledger) == 30, (code, errors)
-        code, _, errors, _ = finished(limited, work, inputs, settings)
-        assert code == 0, errors
-        assert (record(ledger), orders()) == expected[:2], "other rows or orders behind a stop"
-
-
-def small_disk(base, work):
-    """The disk takes only 8 MiB of what a script keeps. The script gets what is left of the limit all
-    the same, so a run that needs no file ends as well as without one."""
-    with keeping(base, work, "throws", 10) as (line, inputs, settings, expected):
-        line += ["--ledger", work / "ledger"]
-        line += [LIMIT, str(plan(line, settings)["minimum_bytes"] + 4 * MIB)]
-        code, lines, errors, _ = finished([sys.executable, "-I", "-S", "-c", SMALL_FILES, *line],
-                                          work, inputs, settings)
-        assert code == 0, errors
-        assert (record(work / "ledger"), orders(), lines) == expected, "other rows, orders or lines"
-
-
-def matrices(base, work):
-    """The cells of a matrix of numbers are C code's, and that knows no file. They have their room also
-    behind a list that has taken all the memory that C++ code may have."""
-    inputs = inputs_after(50, 40)
-    settings = {"TEST_KEEP_FROM": "50", "TEST_KEEP_BYTES": str(12 * MIB), "TEST_LEAVE_BYTES": "0",
-                "TEST_MEMORY_END": "throws", "TEST_KEEP_MATRICES": "2"}
-    whole, ledger = work / "whole", work / "ledger"
-    line = [*base, "--ledger-unbounded", "--report-jsonl=delta",
-            "--warmup", history(work / "history.csv", 50), "--ledger"]
-    code, lines, errors, _ = finished([*line, whole], work, inputs, settings)
-    assert code == 0, f"NOT COMPARED: exit {code}: {errors}"
-    line += [ledger]
-    line += [LIMIT, str(plan(line, settings)["minimum_bytes"] + 320 * MIB)]
-    code, answer, errors, _ = finished(line, work, inputs, settings)
-    assert code == 0, errors
-    assert answer == lines and record(ledger) == record(whole), "other lines or rows"
-
-
-def fed(line, inputs, quiet):
-    """A run that gets its inputs with so many seconds behind each: its exit code, the digest of
-    every line it wrote and its error text."""
-    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-        with subprocess.Popen(line, bufsize=0, stdin=subprocess.PIPE, stdout=output, stderr=errors) as run, \
-                contextlib.suppress(BrokenPipeError):  # it has ended
-            for text in inputs:
-                run.stdin.write(text.encode("ascii"))
-                time.sleep(quiet)
-        output.seek(0)
-        errors.seek(0)
-        return (run.returncode, [hashlib.sha256(text).hexdigest() for text in output],
-                errors.read().decode())
-
-
-def container(base, work):
-    """By hand, with docker and PINEFORGE_PROCESS_MEMORY_IMAGE, in which the program and the library
-    load. Each scene has a container of the size that the plan names, and one for the smallest limit.
-    There is no swap. The system of the container never ends the run, which writes what it writes
-    without a limit."""
-    # The time zones too, because the hash of the state takes in the files that it reads of them.
-    folders = {Path(base[0]).resolve().parent, Path(base[3]).resolve().parent, work.resolve(),
-               Path("/usr/share/zoneinfo")}
-    wrong = []
-    for number, (what, (kept, count, quiet)) in enumerate(SCENES.items()):
-        inputs = inputs_after(50, count)
-        settings = {"TEST_KEEP_BYTES": "0", "TEST_LEAVE_BYTES": "0", "TEST_MEMORY_END": "throws",
-                    "TMPDIR": str(work), **{name: str(value) for name, value in kept.items()}}
-        whole = work / f"whole_{number}"
-        line = [*base, "--report-jsonl=delta", "--warmup", history(work / "history.csv", 50), "--ledger"]
-        code, lines, errors, _ = finished([*line, whole], work, inputs, settings)
-        assert code == 0, f"NOT COMPARED: exit {code}: {errors}"
-        document = plan([*line, work / "planned"], settings)
-        least = document["minimum_bytes"]
-        for limit, size in (("auto", document["container_disk_bytes"]),
-                            (str(least), whole_mib(least + 12 * MIB))):
-            ledger = work / f"ledger_{number}_{limit}"
-            began = time.monotonic()
-            code, answer, errors = fed([
-                "docker", "run", "--rm", "-i", "--network=none", f"--user={os.getuid()}:{os.getgid()}",
-                f"--memory={size}", f"--memory-swap={size}",
-                *(f"--volume={folder}:{folder}" for folder in folders),
-                *(f"--env={name}={value}" for name, value in settings.items()),
-                os.environ["PINEFORGE_PROCESS_MEMORY_IMAGE"], "sh", "-c", TELL_THE_CONTAINER, "sh",
-                *line, ledger, LIMIT, limit], inputs, quiet)
-            same = code == 0 and answer == lines and record(ledger) == record(whole)
-            print(f"{what}, limit {limit}, container of {size // MIB} MiB: exit {code}, "
-                  f"{time.monotonic() - began - quiet * count:.1f} s, {'the same' if same else 'other'} "
-                  f"lines and rows, {errors[-120:]!r}", flush=True)
-            if not same:
-                wrong.append((what, limit, code))
-    assert not wrong, wrong
-
-
 def exhausted(how, base, work):
-    """A script needs more than there is, and nothing may go into files: the run ends by name with
-    whole inputs in its ledger. A start with a larger limit gives the rows of a run that never
-    stopped, and every order once."""
+    """A script needs more than there is: the run ends by name with whole inputs in its ledger. A
+    start with a larger limit gives the rows of a run that never stopped, and every order once."""
     ledger, end = work / "ledger", work / "end"
     with keeping(base, work, how) as (line, inputs, settings, expected):
-        settings["PINEFORGE_HEAP_FILES"] = "off"  # with files for it no memory ever ends
         line += ["--ledger", ledger]
         limited = [*line, LIMIT, "auto"]
         document = plan(limited, settings)
@@ -690,11 +460,9 @@ def exhausted(how, base, work):
 
 def goes_on(base, work):
     """The script takes all memory and gives a little back, so it runs out anywhere in the program.
-    Nothing may go into files. The run comes to its end or ends by name, and no row and no order is
-    lost or wrong."""
+    The run comes to its end or ends by name, and no row and no order is lost or wrong."""
     ended = 0
     with keeping(base, work, "goes on") as (line, inputs, settings, expected):
-        settings["PINEFORGE_HEAP_FILES"] = "off"
         for left in (0, 4, 16, 64, 256):
             settings["TEST_LEAVE_BYTES"] = str(left * 1024)
             ledger = work / f"left_{left}"
@@ -785,9 +553,8 @@ def run(case, host, program, module, *rest):
         refused(host, base, work)
     else:
         {"divided": divided, "memory_folder": memory_folder, "below_minimum": below_minimum,
-         "pipe": from_a_pipe, "resumed": resumed, "outgrows": outgrows, "small_disk": small_disk,
-         "matrices": matrices, "container": container, "goes_on": goes_on, "full_disk": full_disk,
-         "without": without, "few_calls": few_calls}[case](base, work, *other)
+         "resumed": resumed, "goes_on": goes_on, "full_disk": full_disk,
+         "without": without}[case](base, work, *other)
 
 
 if __name__ == "__main__":

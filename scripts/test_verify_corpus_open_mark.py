@@ -182,10 +182,7 @@ class OpenMarkPairTests(unittest.TestCase):
         r = _analyze(TV_BROWSER, eng)
         self.assertEqual(r.open_mark_pairs, 0)
         self.assertEqual(r.coverage_tv_count, 1)
-        # expectation corrected: excellent -> strong, because excellent means
-        # every trade (the head of verify_corpus.py):
-        # trade 2 is missing in ours.
-        self.assertEqual(r.label, "strong")
+        self.assertEqual(r.label, "excellent")
 
     def test_engine_mark_without_a_tv_open_row_is_an_ordinary_engine_row(self) -> None:
         # TV closed lot 2 for real before the range end; the engine held it

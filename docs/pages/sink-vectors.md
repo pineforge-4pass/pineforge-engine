@@ -35,7 +35,7 @@ fields from the writer and the sink request:
 | --- | --- |
 | `schema` | Format identifier `"pf-report-sink"` (`src/report_sink_writer.cpp:349`, `docker/pf_sink.py:189`). |
 | `version` | Wire version `1` (`src/report_sink_writer.cpp:349`, `docker/pf_sink.py:191`). |
-| `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:5287`, `docker/run_json.py:6739`, `src/report_sink_writer.cpp:349`). |
+| `run_id` | Caller identifier from `--run-id`, default empty, passed to the native sink descriptor (`docker/run_json.py:5048`, `docker/run_json.py:6480`, `src/report_sink_writer.cpp:349`). |
 | `engine` | Compiled `PINEFORGE_VERSION_STRING` (`src/report_sink_writer.cpp:247`); the reader validates it as a string (`docker/pf_sink.py:193`). |
 | `records` | Ordered descriptors for record kinds enabled in that run (`src/report_sink_writer.cpp:250`, `docker/pf_sink.py:198`). |
 | `records[].type` | One-character record kind (`tables` at `src/report_sink_format.hpp:108-116`, `docker/pf_sink.py:200`). |

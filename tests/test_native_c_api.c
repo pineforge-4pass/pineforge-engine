@@ -4485,9 +4485,7 @@ static void check_series_wait_for_close_bit(void) {
 /* The bit on a live hour that the close cuts, through both ways to configure. The
  * hours end at 01:30, and the first live bar is the one of 01:25. It ends the hour
  * of 01:00, or with the bit that hour waits for the print at 01:30. Without the bit
- * the print is refused, and the text names the setting. If the hours go on at 02:30,
- * 01:30 is a break inside the day, and with the bit on such prints the hour waits
- * there, too. */
+ * the print is refused, and the text names the setting. */
 static void check_closing_prints_bit(void) {
     pf_bar_t bars[19];
     int extended;
@@ -4500,7 +4498,7 @@ static void check_closing_prints_bit(void) {
         bars[i].timestamp = (int64_t)i * 300000;
     }
     for (extended = 0; extended < 2; ++extended) {
-        for (with_bit = 0; with_bit < 3; ++with_bit) {
+        for (with_bit = 0; with_bit < 2; ++with_bit) {
             pf_native_run_spec_v1 spec = twin_spec();
             pf_native_run_spec_ext_v1 ext;
             pf_native_callbacks_v1 table;
@@ -4514,9 +4512,8 @@ static void check_closing_prints_bit(void) {
             CHECK(state.host != NULL, "closing-print host create failed");
             if (!state.host) return;
             spec.script_tf = "60";
-            spec.session = with_bit == 2 ? "0000-0130,0230-0400" : "0000-0130";
+            spec.session = "0000-0130";
             if (with_bit) spec.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
-            if (with_bit == 2) spec.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
             memset(&ext, 0, sizeof(ext));
             ext.struct_size = (uint32_t)sizeof(ext);
             ext.version = PF_NATIVE_API_VERSION;
@@ -4530,7 +4527,7 @@ static void check_closing_prints_bit(void) {
             CHECK_EQ_INT(state.calculations, with_bit ? 1 : 2,
                          "the hour that the close cuts did not wait for the print as the bit says");
             taken = strategy_stream_push_bar(state.host, &bars[18]) == 0;
-            CHECK_EQ_INT(taken, with_bit != 0, "a closing print was not taken as the bit says");
+            CHECK_EQ_INT(taken, with_bit, "a closing print was not taken as the bit says");
             if (!taken) {
                 CHECK(strstr(strategy_get_last_error(state.host), "closing_prints") != NULL,
                       "the refusal of a closing print does not name the setting");

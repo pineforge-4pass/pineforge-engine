@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch.hpp"
 #include "currency_rates.hpp"
-#include "symbol_file.hpp"
+#include "json.hpp"
 #include <pineforge/native_calendar.hpp>
 #include <pineforge/session_time.hpp>
 #include <pineforge/source/pine_ticker_id.hpp>
+#include <cerrno>
 #include <filesystem>
 #include <sstream>
 
@@ -23,9 +24,10 @@ string timeframe(string frame) {
     return frame;
 }
 
-string as_pathlib(const string& path) {
+// pathlib drops redundant separators and '.' components, but preserves '..'.
+static string as_pathlib(const fs::path& path) {
     fs::path result;
-    for (const auto& part : fs::path(path)) if (part != "." && !part.empty()) result /= part;
+    for (const auto& part : path) if (part != "." && !part.empty()) result /= part;
     return result.string();
 }
 static bool is_name(const Value& v) {
@@ -97,18 +99,52 @@ void validate_key(const string& key, std::size_t limit = 256) {
 bool session_word_hours(const string& key) {
     return key == "regular_hours" || key == "extended_hours";
 }
-// The texts and numbers of another symbol's record that have a rule of their own there.
-const vector<string>& checked_facts() {
-    static const vector<string> names{canonical_key, "type", "timezone", "country", "session", "currency",
-                                      "regular_hours", "extended_hours", "pro_name", "mintick",
-                                      "pointvalue"};
-    return names;
+template<class Emit>
+void sessions(const Value& info, Emit emit) {
+    for (const string key : {"session_corrections", "session_holidays"}) {
+        if (!info.has(key)) continue;
+        const auto& rows = info.at(key);
+        check(rows.kind == Value::Kind::Array, "syminfo." + key + " must be an array");
+        const bool correction = key == "session_corrections";
+        for (const auto& row : rows.items) {
+            if (correction) check(row.kind == Value::Kind::Array && row.items.size() == 2 &&
+                                  row.items[1].kind == Value::Kind::String &&
+                                  row.items[1].value.find('\0') == string::npos, "expected [yyyymmdd, session]");
+            const auto& date = correction ? row.items[0] : row;
+            check(date.integral() && date.value.size() == 8 && date.value.front() != '-' &&
+                  date.integer() >= 10000101 && date.integer() <= 99991231, "invalid syminfo." + key + " date");
+            auto day = date.integer();
+            emit(key, static_cast<int>(day), correction ? row.items[1].value.c_str() : nullptr);
+        }
+    }
 }
+
+// Every other text and number of a symbol's record, in the record's own order: the engine
+// knows which of them it works with, and a script reads all of them by name. An empty text
+// and a number that no double holds set nothing.
+template<class Emit>
+void other_fields(const Value& record, const vector<string>& checked, Emit emit) {
+    for (std::size_t i = 0; i < record.keys.size(); ++i) {
+        const auto& key = record.keys[i];
+        const auto& v = record.items[i];
+        const bool text = v.kind == Value::Kind::String;
+        if (!text && v.kind != Value::Kind::Number) continue;
+        if (key.empty() || v.value.empty() || (key + v.value).find('\0') != string::npos ||
+            std::find(checked.begin(), checked.end(), key) != checked.end()) continue;
+        if (text) emit(key, v);
+        else if (std::isfinite(std::strtod(v.value.c_str(), nullptr))) emit(key, Value(v.numeric()));
+    }
+}
+
+// Catalog field spelling for the canonical instrument identity.
+constexpr char canonical_key[] = "tick" "erid";
 Value facts(const Value& doc) {
     auto out = object();
     if (doc.null()) return out;
     const auto& info = unwrap(doc);
-    const auto& checked = checked_facts();
+    const vector<string> checked{canonical_key, "type", "timezone", "country", "session", "currency",
+                                 "regular_hours", "extended_hours", "pro_name", "mintick",
+                                 "pointvalue"};
     for (const auto& key : checked) {
         const auto& v = info.get(key);
         if (v.null() || (v.kind == Value::Kind::String && v.value.empty())) continue;
@@ -126,12 +162,7 @@ Value facts(const Value& doc) {
         if (!out.has(key)) out[key] = array();
         out[key].items.emplace_back(std::to_string(date) + (session ? "=" + string(session) : ""));
     });
-    Value::Places places;
-    // The chart's record can list its trading days one by one. For another symbol these names set nothing, and
-    // thousands of them would hold the strategy up. So they stay here, and note_ignored_names() tells of them.
-    const auto add = [&](const string& key, const Value& v) {
-        if (key.rfind("symbol_calendar_", 0) != 0) out.insert(key, v, false, places);
-    };
+    const auto add = [&](const string& key, const Value& v) { out[key] = v; };
     other_fields(info, checked, add);
     other_fields(info.get("syminfo_metadata"), checked, add);
     return out;
@@ -139,16 +170,26 @@ Value facts(const Value& doc) {
 } // namespace
 
 void load_info(const Options& o, Inputs& in) {
-    if (!o.info.empty()) in.info = read_symbol_file(o.info);
-    if (o.market.empty()) return;
-    // From here on a market profile was chosen. It has the facts that the user leaves open.
-    if (in.info.null()) in.info = object();
-    auto profile = market_profile(o.market, in.info);
-    Value::Places places;
-    for (std::size_t i = 0; i < profile.facts.keys.size(); ++i)
-        in.info.insert(profile.facts.keys[i], std::move(profile.facts.items[i]), false, places);
-    in.market = std::move(profile.told);
-    in.sister = std::move(profile.sister);
+    if (o.info.empty()) return;
+    string raw;
+    try { raw = read_file(o.info); }
+    catch (const std::runtime_error&) {
+        const auto number = errno;
+        throw Failure("--syminfo: " + o.info + ": " + std::strerror(number), "syminfo_unreadable",
+                      object({{"reason","io"}}));
+    }
+    Value doc;
+    try {
+        doc = live::BasicJsonParser<Value>(raw,false,raw.size(),true).run();
+    } catch (const std::runtime_error& e) {
+        throw Failure("--syminfo: " + o.info + " is not JSON: " + e.what(), "syminfo_unreadable",
+                      object({{"reason","not_json"}}));
+    }
+    const auto& si = doc.has("syminfo") ? doc.at("syminfo") : doc;
+    if (si.kind != Value::Kind::Object)
+        throw Failure("--syminfo: " + o.info + ": the syminfo is not a JSON object", "syminfo_unreadable",
+                      object({{"reason","not_object"}}));
+    in.info = si;
 }
 
 static void load_feed(const Options& o, const Inputs& in, const string& frame, const fs::path& file,
@@ -334,7 +375,20 @@ void load_feeds(const Options& o, Inputs& in) {
     in.feed_record = object({{"canonicalization","pf-symbol-feed-barc-close-le-v1"},{"symbols",records}});
 }
 
+static double as_number(const Value& v) {
+    if (v.kind == Value::Kind::Bool) return v.yes() ? 1.0 : 0.0;
+    if (v.kind != Value::Kind::String) return v.numeric();
+    const string s = trim(v.value);
+    char* end = nullptr;
+    const double d = std::strtod(s.c_str(), &end);
+    check(!s.empty() && end == s.c_str() + s.size(), "expected a number");
+    return d;
+}
+
 namespace {
+[[noreturn]] void bad_info(const string& message) {
+    throw Failure(message,"syminfo_unreadable",object({{"reason","value_type"}}));
+}
 [[noreturn]] void missing(const string& name, const string& key) {
     throw Failure("the strategy library has no " + name + ", so syminfo." + key + " cannot be applied",
                   "strategy_library_incompatible",object({{"reason","setter_missing"},{"missing",name}}));
@@ -491,11 +545,9 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
     vector<std::function<void()>> calls, dates;
     OptionalSetters optional;
     auto meta = PF_BATCH_OPTION(lib, strategy_set_syminfo_metadata);
-    // A record can have thousands of fields, such as a market's trading days one by one.
-    Value::Places places;
     auto put = [&](const string& key, Value v) {
         calls.emplace_back([=] { meta(state,key.c_str(),v.numeric()); });
-        applied.insert(key, std::move(v), false, places);
+        applied[key] = std::move(v);
     };
     for (const string key : {"qty_step", "mincontract"}) {
         const auto& lot = si.get(key);
@@ -566,7 +618,7 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
             optional.note(key, text ? "strategy_set_syminfo_string" : "strategy_set_syminfo_metadata");
         } else if (text) {
             queue_string(key,v.value);
-            applied.insert(key, v, false, places);
+            applied[key] = v;
         } else put(key,v);
     });
     // A record without a ticker names it in its ID.
@@ -672,56 +724,6 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
         if (origin.integer() > start) applied["series_origin_warning"] = "origin_after_first_bar";
     }
     return applied;
-}
-
-// A symbol's record can have an object with more numbers, syminfo_metadata. What stands in it and sets nothing there,
-// such as a list of days off, is named on the screen and in the report: else the run goes on without that setting, and
-// nobody knows. docker/run_json.py has the same rule.
-void note_ignored_names(Inputs& in) {
-    auto all = array();
-    const auto say = [](const string& line) {
-        try { write_all(2, line); }
-        catch (const std::runtime_error&) {} // a closed screen does not end the run
-    };
-    const auto look = [&](const Value& info, const string& symbol) {
-        const auto& table = info.get("syminfo_metadata");
-        // Texts are facts of another symbol, too, but not the fields that the record itself has to name.
-        std::set<string> facts;
-        if (!symbol.empty())
-            other_fields(table, checked_facts(), [&](const string& key, const Value&) { facts.insert(key); });
-        const auto sets = [&](const string& key, const Value& v) {
-            if (!symbol.empty()) return facts.count(key) != 0;
-            // These four count in the record itself alone.
-            if (key == "mintick" || key == "pointvalue" || key == "qty_step" || key == "mincontract") return false;
-            try { return as_number(v), true; }
-            catch (const std::runtime_error&) { return false; }
-        };
-        string names;
-        for (std::size_t i = 0; i < table.keys.size(); ++i) {
-            const auto& key = table.keys[i];
-            const auto& v = table.items[i];
-            // What the record itself names, too, stands where it belongs.
-            if (v.null() || (v.kind == Value::Kind::String && v.value.empty()) || sets(key, v)
-                || present(info.get(key))) continue;
-            names += (names.empty() ? "" : ", ") + key;
-            all.items.push_back(symbol.empty() ? key : symbol + " " + key);
-        }
-        if (!names.empty())
-            say("warning: inside syminfo_metadata" + (symbol.empty() ? symbol : " of " + symbol)
-                + " these names set nothing: " + names + ". Write them beside it, in the symbol's record.\n");
-        // The chart's form of a list of trading days. facts() keeps it back.
-        const auto named = [&](const char* key) { return present(info.get(key)) || present(table.get(key)); };
-        if (symbol.empty() || !named("symbol_calendar_days") || named("session_calendar")) return;
-        all.items.push_back(symbol + " symbol_calendar_days");
-        say("warning: the record of " + symbol + " lists its trading days one by one (symbol_calendar_days). That form "
-            "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
-            "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.\n");
-    };
-    if (!in.info.null()) look(in.info, {});
-    const auto& symbols = in.index.get("symbols");
-    for (std::size_t i = 0; i < symbols.keys.size(); ++i)
-        if (const auto& info = symbols.items[i].get("syminfo"); !info.null()) look(unwrap(info), symbols.keys[i]);
-    if (!all.items.empty()) in.ignored_names = std::move(all);
 }
 
 // Without a step from the symbol file the engine counts in steps of 0.01 (SymInfo::mintick). When

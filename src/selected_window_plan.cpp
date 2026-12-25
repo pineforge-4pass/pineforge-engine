@@ -483,11 +483,9 @@ private:
 
     // The consumer's script_trading_ends.
     bool trading_ends(const Clock& clock, std::int64_t at, nc::SessionDayMemo& memo) const {
-        const auto script = clock.periods
-            ? nc::without_shut_evening(clock.calendar, clock.script_tf, clock.input_tf, script_, memo) : script_;
         return clock.symbol
-            ? nc::trading_ends_with(clock.calendar, *clock.symbol, script, input_, at, memo)
-            : nc::trading_ends_with(clock.calendar, script, input_, at, memo);
+            ? nc::trading_ends_with(clock.calendar, *clock.symbol, script_, input_, at, memo)
+            : nc::trading_ends_with(clock.calendar, script_, input_, at, memo);
     }
 
     // A session, or a date's own hours, can end inside a chart bar. As consume_confirmed_input

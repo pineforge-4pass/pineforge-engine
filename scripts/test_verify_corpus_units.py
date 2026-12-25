@@ -47,29 +47,22 @@ def grade(recorded, ours, units=UNITS, *, files=None, **inputs):
         return grader.analyze_strategy(case)
 
 
-# Excellent means that every trade is the same (the head of verify_corpus.py), so a difference inside the first
-# limits is "strong" as well. The result still says that it lies inside them.
-CLOSE = "strong, inside the first limits"
-
-
 class GraderLimitTests(unittest.TestCase):
     def check(self, recorded, *sides, units=UNITS, **inputs):
         """Each side: what every one of our trades holds instead, and the grade for it."""
         for cells, label in sides:
             result = grade(trades(**recorded), trades(**{**recorded, **cells}), units, **inputs)
-            inside = result.count_ok and result.qty_ok and result.entry_ok and result.exit_ok and result.pnl_ok
-            self.assertEqual((result.label, inside), ("strong" if label is CLOSE else label, label in (CLOSE, "excellent")),
-                             (cells, result.notes))
+            self.assertEqual(result.label, label, (cells, result.notes))
 
     def test_entry_price_of_the_best_grade(self):
-        self.check({}, ({"entry": "100.005"}, CLOSE), ({"entry": "100.0051"}, "strong"))
+        self.check({}, ({"entry": "100.005"}, "excellent"), ({"entry": "100.0051"}, "strong"))
 
     def test_exit_price_of_the_best_grade(self):
-        self.check({}, ({"exit": "110.005"}, CLOSE), ({"exit": "110.0051"}, "strong"))
+        self.check({}, ({"exit": "110.005"}, "excellent"), ({"exit": "110.0051"}, "strong"))
 
     def test_profit_of_the_best_grade(self):
         # Off by the money of half a tick, and by one cent more.
-        self.check({"qty": "10", "pnl": "100.00"}, ({"pnl": "100.05"}, CLOSE), ({"pnl": "100.06"}, "strong"))
+        self.check({"qty": "10", "pnl": "100.00"}, ({"pnl": "100.05"}, "excellent"), ({"pnl": "100.06"}, "strong"))
 
     def test_a_profit_gets_its_half_tick_once_per_trade(self):
         # Both prices are half a tick better, so the profit is off by a whole one.
@@ -99,17 +92,17 @@ class GraderLimitTests(unittest.TestCase):
     def test_a_tick_of_a_hundred_thousandth(self):
         # Half a tick is 0.000005, and for a size of 100000 its money is 0.50.
         self.check({"entry": "1.10000", "exit": "1.20000", "qty": "100000", "pnl": "10000.00"},
-                   ({"entry": "1.100005"}, CLOSE), ({"entry": "1.100006"}, "strong"),
-                   ({"exit": "1.200005"}, CLOSE), ({"exit": "1.200006"}, "strong"),
-                   ({"pnl": "10000.50"}, CLOSE), ({"pnl": "10000.51"}, "strong"),
+                   ({"entry": "1.100005"}, "excellent"), ({"entry": "1.100006"}, "strong"),
+                   ({"exit": "1.200005"}, "excellent"), ({"exit": "1.200006"}, "strong"),
+                   ({"pnl": "10000.50"}, "excellent"), ({"pnl": "10000.51"}, "strong"),
                    units={**UNITS, "mintick": 0.00001})
 
     def test_a_tick_of_one_and_a_point_value_of_200(self):
         # Half a tick is 0.5, and its money is 100.00.
         self.check({"entry": "18000", "exit": "18010", "pnl": "2000.00"},
-                   ({"entry": "18000.5"}, CLOSE), ({"entry": "18000.51"}, "strong"),
-                   ({"exit": "18010.5"}, CLOSE), ({"exit": "18010.51"}, "strong"),
-                   ({"pnl": "2100.00"}, CLOSE), ({"pnl": "2100.01"}, "strong"),
+                   ({"entry": "18000.5"}, "excellent"), ({"entry": "18000.51"}, "strong"),
+                   ({"exit": "18010.5"}, "excellent"), ({"exit": "18010.51"}, "strong"),
+                   ({"pnl": "2100.00"}, "excellent"), ({"pnl": "2100.01"}, "strong"),
                    units={**UNITS, "mintick": 1.0, "point_value": 200.0})
 
     def check_missing(self, unit, remark, *sides):
@@ -124,14 +117,14 @@ class GraderLimitTests(unittest.TestCase):
     def test_a_missing_tick_keeps_the_percentages_and_is_named(self):
         # 0.01 % of 100.00 is 0.01 and 1 % of 10.00 is 0.10. Equal to a percentage is outside.
         self.check_missing("mintick", "mintick missing: prices and profits judged in percent",
-                           ({"entry": "99.9901"}, CLOSE), ({"entry": "99.99"}, "strong"),
-                           ({"pnl": "10.09"}, CLOSE), ({"pnl": "10.10"}, "strong"))
+                           ({"entry": "99.9901"}, "excellent"), ({"entry": "99.99"}, "strong"),
+                           ({"pnl": "10.09"}, "excellent"), ({"pnl": "10.10"}, "strong"))
 
     def test_a_missing_point_value_keeps_the_percentage_of_profits_and_is_named(self):
         # The prices still have their tick.
         self.check_missing("point_value", "point_value missing: profits judged in percent",
-                           ({"entry": "100.005"}, CLOSE), ({"entry": "100.0051"}, "strong"),
-                           ({"pnl": "10.09"}, CLOSE), ({"pnl": "10.10"}, "strong"))
+                           ({"entry": "100.005"}, "excellent"), ({"entry": "100.0051"}, "strong"),
+                           ({"pnl": "10.09"}, "excellent"), ({"pnl": "10.10"}, "strong"))
 
     def test_a_missing_step_keeps_two_percent_for_profits_and_is_named(self):
         self.check_missing("qty_step", grader.MISSING_UNIT_REMARKS["qty_step"])
@@ -143,10 +136,9 @@ class GraderLimitTests(unittest.TestCase):
 
     def test_a_profit_of_exactly_one_cent_is_compared(self):
         # 0.03 are 3 ticks for one piece. A profit below one cent isn't compared at all.
-        # The best grade compares it like every other one.
-        for net, compared, within in (("0.01", 10, False), ("0.009", 0, True)):
+        for net, compared, label in (("0.01", 10, "strong"), ("0.009", 0, "excellent")):
             result = grade(trades(pnl=net), trades(pnl="0.04"))
-            self.assertEqual((len(result.pnl_deltas), result.pnl_ok, result.label), (compared, within, "strong"), net)
+            self.assertEqual((len(result.pnl_deltas), result.label), (compared, label), net)
 
     def test_half_a_cent_of_rounding_stays_allowed(self):
         # For a size of 0.001 the money of 50 ticks is 0.0005, less than a recorded profit is rounded.
@@ -156,9 +148,9 @@ class GraderLimitTests(unittest.TestCase):
     def test_the_other_profile_is_not_milder(self):
         self.assertEqual(grader.parity_for_profile("production"), grader.parity_for_profile("strict"))
         self.check({"qty": "10", "pnl": "100.00"},
-                   ({"entry": "100.005"}, CLOSE), ({"entry": "100.0051"}, "strong"),
-                   ({"exit": "110.005"}, CLOSE), ({"exit": "110.0051"}, "strong"),
-                   ({"pnl": "100.05"}, CLOSE), ({"pnl": "100.06"}, "strong"),
+                   ({"entry": "100.005"}, "excellent"), ({"entry": "100.0051"}, "strong"),
+                   ({"exit": "110.005"}, "excellent"), ({"exit": "110.0051"}, "strong"),
+                   ({"pnl": "100.05"}, "excellent"), ({"pnl": "100.06"}, "strong"),
                    parity_profile="production")
 
     def test_history_ticks_not_compared_stand_beside_the_grade(self):
@@ -191,7 +183,7 @@ class GraderSizeTests(unittest.TestCase):
     def test_half_a_step_is_right_and_more_is_wrong(self):
         units = {**UNITS, "qty_step": 0.001}
         for size in ("1.0005", "0.9995"):
-            self.check(trades(), trades(qty=size), 0, "strong", units)
+            self.check(trades(), trades(qty=size), 0, "excellent", units)
         for size in ("1.0006", "0.9994"):
             self.check(trades(), trades(qty=size), 10, "weak", units)
 
@@ -216,13 +208,12 @@ class GraderSizeTests(unittest.TestCase):
         pieces = [{**trades(1, qty="0.1", pnl="1.00")[0], "day": 1},
                   {**trades(1, qty="0.2", pnl="2.00")[0], "day": 1}]
         units = {**UNITS, "qty_step": 0.1}
-        # 0.25 is exactly half a step below 0.1 + 0.2, and 0.2 a whole one. The best grade needs the pieces, too.
-        for size, wrong, label in (("0.3", 0, "strong"), ("0.25", 0, "strong"), ("0.2", 1, "moderate")):
+        # 0.25 is exactly half a step below 0.1 + 0.2, and 0.2 a whole one.
+        for size, wrong, label in (("0.3", 0, "excellent"), ("0.25", 0, "excellent"), ("0.2", 1, "moderate")):
             whole = from_day(1, trades(1, qty=size, pnl="3.00"))
             self.check(pieces + rest, whole + rest, wrong, label, units)
             self.check(whole + rest, pieces + rest, wrong, label, units)
-        self.check(pieces + rest, from_day(1, trades(10, qty="0.3", pnl="3.00")), 0, "strong", NO_STEP)
-        self.check(pieces + rest, pieces + rest, 0, "excellent", units)
+        self.check(pieces + rest, from_day(1, trades(10, qty="0.3", pnl="3.00")), 0, "excellent", NO_STEP)
 
     def test_a_position_still_open_at_the_end_is_judged_too(self):
         recorded = trades(99) + trades(1, signal="Open")
@@ -269,9 +260,8 @@ class GraderUnitTests(unittest.TestCase):
     def strategy(self, name="validation/x", entry="100.006", listed=True, **inputs):
         """Ten entries that lie 0.006 from TradingView's 100.00, unless told otherwise.
 
-        That lies inside the first limits in percent and outside of them in ticks
-        of 0.01, so ``entry_ok`` shows what judged them. The grade is strong for
-        both: the prices aren't the same.
+        That is right in percent and wrong in ticks of 0.01, so the grade shows
+        what judged them: excellent for percent, strong for the ticks.
         """
         folder = self.root / name
         folder.mkdir(parents=True, exist_ok=True)
@@ -299,9 +289,8 @@ class GraderUnitTests(unittest.TestCase):
                 ("special-validation/group/minutes", {"ohlcv_csv": "../../../data/a_1m.csv"})):
             with self.subTest(name):
                 result = self.grade(name, **inputs)
-                self.assertEqual((result.label, result.entry_ok, result.units_absent, result.remarks),
-                                 ("strong", False, [], []))
-                self.assertTrue(self.grade(name, "100.005", **inputs).entry_ok)
+                self.assertEqual((result.label, result.units_absent, result.remarks), ("strong", [], []))
+                self.assertEqual(self.grade(name, "100.005", **inputs).label, "excellent")
 
     def test_equal_numbers_of_its_own_may_stand_anywhere(self):
         for inputs in (
@@ -310,8 +299,7 @@ class GraderUnitTests(unittest.TestCase):
                 {"runtime_overrides": {"mintick": 0.01, "pointvalue": 1, "qty_step": 0.0001}},
                 {"runtime_overrides": {"syminfo_metadata": {"qty_step": 0.0001, "mincontract": 0.0001}}}):
             with self.subTest(str(inputs)):
-                result = self.grade(**inputs)
-                self.assertEqual((result.label, result.entry_ok), ("strong", False))
+                self.assertEqual(self.grade(**inputs).label, "strong")
 
     def test_another_number_of_its_own_stops_the_check_and_both_are_named(self):
         for inputs, named in (
@@ -332,9 +320,8 @@ class GraderUnitTests(unittest.TestCase):
         self.assertEqual(self.refusal(ohlcv_csv=OTHER_PRICES, **some),
                          f"NOT COMPARED: validation/x names no qty_step, {reason}")
         # Judged by the tick that it names: 0.006 is less than half of 0.25, and 6 ticks of 0.001.
-        for mintick, close, label in ((0.25, True, "strong"), (0.001, False, "moderate")):
-            result = self.grade(ohlcv_csv=OTHER_PRICES, **{**OWN, "mintick": mintick})
-            self.assertEqual((result.label, result.entry_ok), (label, close))
+        for mintick, label in ((0.25, "excellent"), (0.001, "moderate")):
+            self.assertEqual(self.grade(ohlcv_csv=OTHER_PRICES, **{**OWN, "mintick": mintick}).label, label)
 
     def test_a_strategy_without_a_list_is_only_missing(self):
         self.assertEqual(self.grade(listed=False, ohlcv_csv=OTHER_PRICES).label, "missing")
@@ -343,13 +330,11 @@ class GraderUnitTests(unittest.TestCase):
         self.market.unlink()
         # Someone's own corpus: judged in percent where a unit is missing, and the result says so.
         result = self.grade()
-        self.assertEqual((result.label, result.entry_ok, result.units_absent, result.remarks),
-                         ("strong", True, list(grader.UNITS), list(grader.MISSING_UNIT_REMARKS.values())))
+        self.assertEqual((result.label, result.units_absent, result.remarks),
+                         ("excellent", list(grader.UNITS), list(grader.MISSING_UNIT_REMARKS.values())))
         result = self.grade(mintick=0.01)
-        self.assertEqual((result.label, result.entry_ok, result.units_absent),
-                         ("strong", False, ["point_value", "qty_step"]))
-        result = self.grade(**OWN)
-        self.assertEqual((result.label, result.entry_ok), ("strong", False))
+        self.assertEqual((result.label, result.units_absent), ("strong", ["point_value", "qty_step"]))
+        self.assertEqual(self.grade(**OWN).label, "strong")
 
     def test_a_broken_file_stops_the_check(self):
         for text in ("{", "[]", *(json.dumps(document) for document in (
@@ -366,8 +351,8 @@ class GraderUnitTests(unittest.TestCase):
         for name in ("a-folder", "standard/x"):
             with self.subTest(name):
                 result = self.grade(name)
-                self.assertEqual((result.label, result.entry_ok, result.units_absent, result.remarks),
-                                 ("strong", True, list(grader.UNITS), list(grader.MISSING_UNIT_REMARKS.values())))
+                self.assertEqual((result.label, result.units_absent, result.remarks),
+                                 ("excellent", list(grader.UNITS), list(grader.MISSING_UNIT_REMARKS.values())))
 
     def run_grader(self, *arguments):
         return subprocess.run([sys.executable, str(CHECK), "--corpus-root", str(self.root),

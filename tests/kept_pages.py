@@ -5,10 +5,8 @@ On Linux for ARM the engine leaves the pages of a mapped work file in the
 process until the mapping ends (include/pineforge/detail/mapped_pages.hpp). A
 process's own figure then has those pages in it, so a row prints its figures
 there and does not compare them. And a run that is measured is started so that
-it stays on one processor. kept_pages.hpp is the same for C++. Two runs whose
-time is compared go beside each other on that processor.
+it stays on one processor. kept_pages.hpp is the same for C++.
 """
-from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import os
 import platform
@@ -42,11 +40,3 @@ def on_one_processor():
         yield
     finally:
         os.sched_setaffinity(0, allowed)
-
-
-def beside_each_other(*runs):
-    """What each of these runs gives back. They go at the same time and share one processor, which the
-    system gives them in turns of a few milliseconds. So whatever else the machine does slows all of them
-    alike, and the system counts the processor time of each by itself."""
-    with on_one_processor(), ThreadPoolExecutor(len(runs)) as pool:
-        return list(pool.map(lambda run: run(), runs))

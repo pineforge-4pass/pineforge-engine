@@ -1315,20 +1315,8 @@ public:
     /// is, and so is for several days a stamp at which the hours still trade, unless
     /// the list of all trading days holds its date. `input_tf` names the timeframe of
     /// an input that this aggregator was not made for.
-    /// Where the days meet, a closing print shorter than a day is read at the last
-    /// instant of the day that it ends (internal::TradingCalendarScope::instant_in_day).
     int64_t input_instant_ms(int64_t ms) const;
     int64_t input_instant_ms(int64_t ms, const std::string& input_tf) const;
-
-    /// Whether the bars are days, weeks or months on hours where a day opens at the close
-    /// of the one before, as in 1700-1700.
-    bool days_meet() const {
-        return mode_ == Mode::CALENDAR && !prints_apart_ && (days_meet_ ? *days_meet_ : hours_meet());
-    }
-    /// There a chart of single days gives such a print a bar of its own. A request for those
-    /// days has the chart's bars. Set it before the first input.
-    void leave_prints_apart() { prints_apart_ = true; }
-    bool prints_apart() const { return prints_apart_; }
 
     /// The instant of the input behind the one that is stamped `ms`: `next`, or null where none is known. A Sunday's
     /// short day in a file that cuts its days at a midnight and the Monday behind it count from one opening
@@ -1377,9 +1365,6 @@ private:
     internal::RowStamps row_stamps_ = internal::RowStamps::plain;  // set_row_stamps
     bool days_by_own_date_ = false;  // set_days_by_own_date
     bool days_laid_ = false;         // set_days_laid
-    bool prints_apart_ = false;      // leave_prints_apart
-    mutable std::optional<bool> days_meet_;  // what the hours say, once days_meet has asked them
-    bool hours_meet() const;
     std::shared_ptr<const SessionDates> own_periods_;  // set_own_periods
     bool all_on_file_ = true;                          // whether these are all bars of the file
     std::shared_ptr<const SessionDates> cut_days_;  // set_cut_days
@@ -1893,20 +1878,9 @@ public:
     // its bars count all the same (`off_list`).
     static bool holds_chart_open(int64_t ms, const std::string& tz, const std::string& session,
                                  bool every_date = false, bool off_list = false);
-    // Where trading has ended for a bar that opens at `ms` outside the hours: at `close`, and the hours open again at
-    // `until`. That is the close of a day (closing_day) or, `in_day`, the end of a part in front of a break. No part
-    // ends where the hours go on behind it for a moment, as in 0930-1200E0920-1206: what trades there belongs to the
-    // last bar before it. A day on the list of all trading days holds its breaks, so there only its close is one.
-    // Where a day opens at the close of the one before, as in 1700-1700, trading ends in front of a date without any,
-    // such as a Saturday.
-    struct EndedTrading {
-        int64_t close, until;
-        bool in_day = false;
-    };
-    static std::optional<EndedTrading> ended_trading(int64_t ms, const std::string& tz, const std::string& session);
-    // The same where the bar at `ms` opens at that close and is the print there. Such a bar belongs to the day whose
-    // trading ended. The hours alone can't tell it from the first late bar, the rows of the run do (has_print).
-    static std::optional<EndedTrading> ended_by_print(int64_t ms, const std::string& tz, const std::string& session);
+    // Whether the bar at `ms` opens at the close of a day (closing_day) and is the print there. Such
+    // a bar belongs to the day that ends there. The hours alone can't tell it from the first late
+    // bar, the rows of the run do (has_print).
     static bool closing_print(int64_t ms, const std::string& tz, const std::string& session);
     // Whether a bar that opens at `ms` trades behind the hours of a date that has nothing inside them, such as
     // an evening on a holiday (late_alone_until). Such a bar is that date's own trading: a requested day, week
@@ -1937,18 +1911,14 @@ public:
     static bool opens_in_own_day(int64_t ms, int64_t seconds, const std::string& tz, const std::string& session);
     // The instant by which a bar within the day is counted: its own where the hours hold it, where it
     // is the print at their close or trades in such an evening, else the next opening
-    // (session_covered_instant_ms). The print at a close where the next day opens counts by the instant before.
+    // (session_covered_instant_ms).
     static int64_t counted_at(int64_t ms, const std::string& tz, const std::string& session);
     // From when on the hours trade next: at `ms` itself also in a night that counts for a later day, as the
     // one before a weekend does, where session_covered_instant_ms gives the usual opening of that day.
     static int64_t trades_from(int64_t ms, const std::string& tz, const std::string& session);
     // The last instant of that day for the print at its close, by which the hours of a listed day
-    // know it. Every other bar keeps its own, also the print in front of a break: it lies in its day.
+    // know it. Every other bar keeps its own.
     static int64_t instant_in_day(int64_t ms, const std::string& tz, const std::string& session);
-    // The same only where a day opens at the close of the one before, as in 1700-1700. There that close itself lies
-    // in the next day, such as a Saturday. On all other hours it lies in the day that ended, and every bar keeps
-    // its own instant.
-    static int64_t within_ended_day(int64_t ms, const std::string& tz, const std::string& session);
     // A session day of the usual hours, up to where the next one begins. Hours within one date
     // hold for every date, since a bar shows that its date trades. `trades`: they trade on this
     // one without such a bar.
@@ -1985,10 +1955,10 @@ public:
     static std::size_t rows_up_to_listed_close(int64_t stamp, const Bar* rows, std::size_t count,
                                                const std::string& tz, const std::string& session,
                                                const SessionDates& listed);
-    // Whether `rows` have the print at the close `ms`, where trading ends (ended_trading): the last row
-    // before the hours open again. A later one shows that the market trades on, so the row at the close is a
-    // late one. Early trading of the next date shows nothing of this. A file that has traded outside its hours
-    // before has no prints (first_outside). The usual hours go on behind an early close, and the file can, too.
+    // Whether `rows` have the print at the close `ms` of a day: the last row of this day. A later
+    // one shows that the market trades on, so the row at the close is a late one. Early trading of
+    // the next date shows nothing of this. A file that has traded outside its hours before has no
+    // prints (first_outside). The usual hours go on behind an early close, and the file can, too.
     // So there the day before has to end with its print as well. A feed that has `announced` its
     // prints needs only the last row. On a date that the hours leave out, such as a Saturday, the
     // row at the close alone doesn't show that it traded.

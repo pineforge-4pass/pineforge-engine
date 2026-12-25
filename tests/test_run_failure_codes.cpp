@@ -826,35 +826,6 @@ void stream_refusal_rows(const std::vector<pineforge::Bar>& minute) {
     expect_row("stream_bar_out_of_order", got,
                {"stream_input_rejected", "{}",
                 "native confirmed bar timestamp is out of order or off the input grid", 1, -1});
-
-    // The minute of the last warmup bar once more: the text names it.
-    Handle again(rfc::kForged);
-    again.input("Case", "0");
-    strategy_set_syminfo_timezone(again.s, "UTC");
-    CHECK_EQ("second stream begin", std::to_string(strategy_stream_begin(again.s, warmup, 10, "1", "1")), "0");
-    CHECK_EQ("stream push of a second bar", std::to_string(strategy_stream_push_bar(again.s, warmup + 9)), "-1");
-    got = observe(again.s);
-    got.trades = -1;
-    expect_row("stream_second_bar_with_a_time", got,
-               {"stream_input_rejected", "{}",
-                "native confirmed bar timestamp is out of order or off the input grid: a bar with this time has come "
-                "already, 2026-01-05 00:09 (UTC)", 1, -1});
-
-    // Hours can go on for a while behind their close, as for an auction. On a chart that the run joins from shorter
-    // bars the text says where a row there belongs. A chart of the rows themselves takes it as one more bar.
-    Handle behind(rfc::kForged);
-    behind.input("Case", "0");
-    strategy_set_syminfo_timezone(behind.s, "UTC");
-    strategy_set_syminfo_session(behind.s, "0000-0010E0000-0015");
-    CHECK_EQ("third stream begin", std::to_string(strategy_stream_begin(behind.s, warmup, 10, "1", "5")), "0");
-    CHECK_EQ("stream push behind a close", std::to_string(strategy_stream_push_bar(behind.s, warmup + 12)), "-1");
-    got = observe(behind.s);
-    got.trades = -1;
-    expect_row("stream_bar_behind_a_close", got,
-               {"chart_bars_rejected", R"({"field":"timestamp","reason":"not_canonical_slot"})",
-                "native confirmed bar timestamp is not a canonical slot label: 2026-01-05 00:12 (UTC) lies behind a "
-                "close where the hours go on for a while, so it belongs to the last bar in front of that close. A live "
-                "run takes the two only as one bar: join them, or leave this one out", 1, -1});
 }
 
 // An external native module's text-only note_error, the form it had before

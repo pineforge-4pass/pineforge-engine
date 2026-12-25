@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include "strategy_library.hpp"
-#include "market_facts.hpp"
 #include "sha256.hpp"
 #include <pineforge/pineforge.h>
 #include <pineforge/report_sink.h>
@@ -126,7 +125,6 @@ struct SinkWriter {
 };
 struct Options {
     string so, chart, cpp, info, index, input_tf, script_tf, zone, distribution = "endpoints";
-    string market; // the name of a market profile
     string aux_feed, aux_input_tf;
     string sink, replay_path, identity, directory;
     string trade_text;            // a file of its own for the names and comments of the trades
@@ -193,17 +191,6 @@ void admit_report(int fd, std::uint64_t bytes);
 // later, those of the engine and those of this program.
 void note_open_files();
 std::uint64_t own_files();
-// Bars from a pipe can be read only once, and a run that counts them before it loads them reads them twice.
-// So the count puts them into a file without a name in this folder. The file counts in the limit for work
-// files, if the user has set one. False: there can be no such file, and nothing was read.
-bool keep_pipe(const string& path, const string& folder, std::optional<std::uint64_t> limit);
-// Where the bars of this path are to be read: there, or in the file that keeps its pipe. Throws each time where
-// the file could not take all of them: the pipe has been read by then, so nobody may read on in it.
-string bars_at(const string& path);
-// All bars are loaded, and the disk has the room of these files back.
-void drop_pipes();
-// A path as Python's pathlib writes it: without redundant separators and '.' components, but with '..'.
-string as_pathlib(const string& path);
 
 class Clock {
 #ifdef PINEFORGE_TEST_PROGRAM
@@ -260,16 +247,13 @@ struct Inputs {
     Bars chart;
     Bars aux_security;
     Value info, feed_record, own_feed_record, index;
-    Value market; // for the report: the market profile and what the user has set over it, else null
-    runner::SisterProfile sister; // of that profile
     vector<Instrument> instruments;
     vector<Feed> own_feeds;
     Value window;
     Bars aux_security_finer;
     vector<Recorded> recorded;
     Bars magnifier_chart;
-    // For the report: what note_ignored_names and note_price_step have said, else null.
-    Value ignored_names, price_step;
+    Value price_step; // for the report: what note_price_step has said, else null
     std::map<string, std::uint64_t> csv_rows; // of each CSV file, once they are counted
     std::size_t rows_of(const string& path) const {
         const auto at = csv_rows.find(path);
@@ -311,7 +295,6 @@ struct MarketDays {
 };
 MarketDays market_days(const Value& info);
 Value install_feeds(const Library&, pf_strategy_t, const Inputs&);
-void note_ignored_names(Inputs&);
 void note_price_step(const Library&, Inputs&);
 
 // Disk-backed columns allow validation, replay joins and native cleanup before

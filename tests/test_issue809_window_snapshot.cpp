@@ -140,7 +140,7 @@ class FillCheckpoint final : public source::PineStrategyHost {
         checkpoint_.emplace(ScriptState<K>(state_));
         const auto work = heap::allocations - before;
         ++checkpoint_calls;
-        if (bar_index_ >= last_length) {
+        if (snapshot_calls > last_length) {
             ++warm_checkpoint_calls;
             peak_checkpoint_allocations = std::max(peak_checkpoint_allocations, work);
         }
@@ -204,7 +204,7 @@ protected:
         state_ = *checkpoint_;
         const auto work = heap::allocations - before;
         ++restore_calls;
-        if (bar_index_ >= last_length) warm_restore_allocations += work;
+        if (snapshot_calls > last_length) warm_restore_allocations += work;
     }
     void commit_script_state() override { take_checkpoint(); }
 };

@@ -5,7 +5,6 @@
 // has one order to look at, and it costs no more when many others wait: neither where
 // the prices move, nor where some orders have passed their stop and took a new turn,
 // nor where the calls come in another order, nor where all wait in one cancel group.
-// An entry at another price goes behind all others, and none of them moves for that.
 #include <pineforge/bar.hpp>
 #include <pineforge/order_action.hpp>
 #include <pineforge/source/pine_strategy_host.hpp>
@@ -83,19 +82,14 @@ public:
         // the queue.
         constexpr std::uint64_t most = 20;
         const auto each = (work_.queued + work_.asked) / (entries * later);
-        // Sent again in the same sequence, the first of the queue is always the next to go behind the others.
-        const auto moved = work_.queue_moves;
-        const bool good = each <= most && !(moves() && moved);
-        std::printf("%s %d entries sent again %s: %llu orders a call, at most %llu; %llu rows moved in all%s\n",
-                    good ? "PASS" : "FAIL", entries_, words[static_cast<int>(way_)],
-                    static_cast<unsigned long long>(each), static_cast<unsigned long long>(most),
-                    static_cast<unsigned long long>(moved), moves() ? ", expected none" : "");
-        return good;
+        std::printf("%s %d entries sent again %s: %llu orders a call, at most %llu\n",
+                    each <= most ? "PASS" : "FAIL", entries_, words[static_cast<int>(way_)],
+                    static_cast<unsigned long long>(each), static_cast<unsigned long long>(most));
+        return each <= most;
     }
 
 private:
-    bool moves() const { return way_ == Way::Moved || way_ == Way::Group; }
-    double limit(int bar) const { return 10 + (moves() ? bar : 0); }
+    double limit(int bar) const { return 10 + (way_ == Way::Moved || way_ == Way::Group ? bar : 0); }
 
     const int entries_;
     const Way way_;

@@ -116,11 +116,8 @@ class SameBarTests(unittest.TestCase):
         self.assertEqual((r.coverage_tv_count, r.coverage), (2, 1 / 2))
         self.assertEqual((r.unmatched_total, r.coverage_ok, r.label), (1, False, "weak"))
 
-        # expectation corrected: excellent -> strong, because excellent means
-        # every trade (the head of verify_corpus.py):
-        # one of the hundred is missing in ours. Coverage still says that 99 % are there.
         for total, expected_tier in (
-            (100, "strong"), (99, "strong"), (20, "strong"), (19, "moderate"),
+            (100, "excellent"), (99, "strong"), (20, "strong"), (19, "moderate"),
         ):
             with self.subTest(total=total):
                 tv = [trade(15 * i) for i in range(total)]
@@ -131,7 +128,8 @@ class SameBarTests(unittest.TestCase):
                 self.assertEqual((result.count_abs_delta, result.coverage_tv_count,
                                   result.unmatched_total, result.coverage),
                                  (0, total, 1, (total - 1) / total))
-                self.assertEqual((result.coverage_ok, result.label), (total == 100, expected_tier))
+                self.assertEqual((result.coverage_ok, result.label),
+                                 (expected_tier == "excellent", expected_tier))
 
     def assert_tv_tail(self, delay, tv_count, gross, label):
         r = self.analyze([*forty(), trade(39 * 15 + delay, 500)], forty())

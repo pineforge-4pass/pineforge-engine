@@ -341,8 +341,6 @@ public:
         const auto rows = load_bars_ ? rows_so_far() : std::pair<const Bar*, std::size_t>(came.from, came.count);
         return {rows.first, rows.first + rows.second};
     }
-    // Whether this start takes in a saved run. It has one row of the history then.
-    bool takes_in_saved_run() const noexcept { return load_bars_ != nullptr; }
     // Such bars can end at their stamps, and one of them ahead of the close that its day has by the hours. Then the day
     // has closed early, also if nobody has told the run. Gives that stamp for a time behind it, up to the usual close.
     std::optional<std::int64_t> untold_close(std::int64_t until) const noexcept {
@@ -626,10 +624,8 @@ public:
         link_config_->named = named;
         cache_policy_config_ = policy;
     }
-    // The windows that the host has set itself. With one limit for all stores a run has its shares in their place.
-    const CacheDefaults::NativeWindows& own_windows() const noexcept {
-        return link_config_->plan ? link_config_->independent : requests_.instance_->configured;
-    }
+    // Whether the host has set one limit for all stores.
+    bool has_memory_limit() const noexcept { return link_config_->plan != nullptr; }
 
     const TradeCachePolicy& trade_cache_policy_for_run() const noexcept {
         return cache_policy_preparing_ ? attempt_->trade : trade_cache_run_;
@@ -2458,9 +2454,6 @@ private:
     // said that the feed sends closing prints, or where the trading day goes on behind that close. The run takes it
     // like any other one, and one over history reads it otherwise in its requests.
     void name_input_at_a_close(const NativeStrategyHost& engine, std::int64_t at);
-    // Ahead of the next live bar, trade or time, at `now`: whether a closing print that the feed has announced didn't
-    // come behind the newest one. It names the first of these.
-    void name_missing_print(const NativeStrategyHost& engine, std::int64_t now);
     void name_live_input(const char* code, const char* hint, std::int64_t at) noexcept;
     // Whether trades are making such an input.
     bool forms_late() const noexcept {
@@ -3326,8 +3319,7 @@ private:
     bool end_traded_bar(NativeStrategyHost& engine, int64_t told, NativeCompletionKind kind,
                         bool ends_run = false);
     // Whether the feed has promised a closing print that the chart's bar opened at `bar_open`
-    // still lacks: its inputs reach until `end`, the close itself. It promises those at the last
-    // close of a trading day, and with prints_at_breaks also in front of each break inside the day.
+    // still lacks: its inputs reach until `end`, the close itself.
     bool print_due(const NativeStrategyHost& engine, int64_t bar_open, int64_t end) const;
     bool finalize_observed_tick_slot(NativeStrategyHost& engine,
                                      const native_calendar::NativeInterval& interval,
@@ -4484,7 +4476,6 @@ private:
     std::size_t position_ = 0;
     Flags last_{};
     bool several_ = false;  // a chart of several weeks or months
-    int seconds_ = 0;       // how long a bar of a chart within the day lasts, else 0
     // The dates with hours of their own and, on a chart of whole days, the days off and the list
     // of all trading days, null where the run has none. Every walk counts them alike, whichever
     // dates its caller has in force. A day off that trades is noted as the walk comes to it.

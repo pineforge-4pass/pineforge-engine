@@ -66,10 +66,6 @@ def hang_guard_from_environment(environment=os.environ):
 
 
 HANG_GUARD_SECONDS = hang_guard_from_environment()
-# Two scenes wait for the wall. The supervisor, its producer and its validator have to be running before
-# it, also on a machine that is busy with other work.
-# expectation corrected: 1800 -> 7200, because both scenes now ask for this wall.
-LATE_WALL_MS = 7200
 # The mutation control's guard is a COUNT of the host's own loop iterations since it saw the stall
 # (not a duration), given as a parameter. Unset = no guard: the control then does not launch its
 # mutant, which never ends by design (see the row).
@@ -532,13 +528,13 @@ class Contract(unittest.TestCase):
             identity = Path(directory) / "producer.json"
             capture = launch(
                 {"producer_identity_path": str(identity), "stall_before_candidate": True},
-                options=("--channel-wall-ms", str(LATE_WALL_MS)), watchdog_seconds=HANG_GUARD_SECONDS)
+                options=("--channel-wall-ms", "1800"), watchdog_seconds=HANG_GUARD_SECONDS)
             msg = capture.failure_context()
             record = self.refusal(
                 capture, "run_deadline_exceeded", {"stage": "run"},
                 exit_class="resource_refusal", status=1, msg=msg)
             self.assert_producer_group_gone(capture, identity)
-            self.assertEqual(record["limits"]["wall_ms"]["effective"], LATE_WALL_MS, msg=msg)
+            self.assertEqual(record["limits"]["wall_ms"]["effective"], 1800, msg=msg)
             self.assertIsNone(record["limits"]["stall_ms"]["effective"], msg=msg)
             self.assertIsNone(capture.control["cancelled_at"], msg=msg)
             self.assertEqual(record["producer"]["signal"], signal.SIGTERM, msg=msg)
@@ -578,7 +574,7 @@ class Contract(unittest.TestCase):
                 {"closes": closes, "inherited_sink": True,
                  "producer_identity_path": str(identity), "native_release_path": str(release)},
                 sink=True, pause_validator_until_wall=True,
-                options=("--channel-wall-ms", str(LATE_WALL_MS)), watchdog_seconds=HANG_GUARD_SECONDS)
+                options=("--channel-wall-ms", "1800"), watchdog_seconds=HANG_GUARD_SECONDS)
             msg = capture.failure_context()
             self.assertIn("native_release_precondition", capture.control, msg=msg)
             before = capture.control["native_release_precondition"]
@@ -595,7 +591,7 @@ class Contract(unittest.TestCase):
             self.assertEqual(capture.stopped_validators, validators, msg=msg)
             self.assertEqual(set(capture.control["host_paused_validators"]), validators, msg=msg)
             self.assertTrue(release.is_file(), msg=msg)
-            self.assertEqual(record["limits"]["wall_ms"]["effective"], LATE_WALL_MS, msg=msg)
+            self.assertEqual(record["limits"]["wall_ms"]["effective"], 1800, msg=msg)
             self.assertIsNone(record["limits"]["stall_ms"]["effective"], msg=msg)
             self.assertIsNone(capture.control["cancelled_at"], msg=msg)
             self.assertEqual(record["sink_verification"], {
@@ -1961,7 +1957,7 @@ class Contract(unittest.TestCase):
         capture = launch(
             {"inherited_sink": True, "closes": [9, 14, 11],
              "candidate_before_sink_close": True, "hold_sink_open_ms": 10000},
-            sink=True, options=("--channel-wall-ms", "60000", "--report-max-bytes", "65536"))
+            sink=True, options=("--channel-wall-ms", "3000", "--report-max-bytes", "65536"))
         msg = capture.failure_context()
         record = self.refusal(capture, "report_channel_failed", {
             "channel": "candidate", "reason": "protocol"},

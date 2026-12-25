@@ -103,8 +103,6 @@ PF_SAVED_NOT(TimeframeAggregator, hours_end_bars_, "from the start");
 PF_SAVED_NOT(TimeframeAggregator, row_stamps_, "from the start");
 PF_SAVED_NOT(TimeframeAggregator, days_by_own_date_, "from the start");
 PF_SAVED_NOT(TimeframeAggregator, days_laid_, "from the start");
-PF_SAVED_NOT(TimeframeAggregator, prints_apart_, "from the start");
-PF_SAVED_NOT(TimeframeAggregator, days_meet_, "asked again, of the hours");
 PF_SAVED_NOT(TimeframeAggregator, own_periods_, "from the start: the bars of an installed feed");
 PF_SAVED_NOT(TimeframeAggregator, all_on_file_, "from the start, together with own_periods_");
 PF_SAVED_NOT(TimeframeAggregator, cut_days_, "from the start: the days of an installed feed");

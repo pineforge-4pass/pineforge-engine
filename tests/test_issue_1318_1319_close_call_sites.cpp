@@ -75,9 +75,9 @@ private:
             close_it("A", "u3kA1");
             close_it("A", "u3kA2");
             break;
-        case Calls::SharedEmptyName: // one written close, so one number. Without one these would be two orders.
-            strategy_close("A", "named", 1.0, kNaN, false, 1);
-            strategy_close("", "empty", kNaN, kNaN, false, 1);
+        case Calls::SharedEmptyName: // the short form is one written close too
+            strategy_close("A", "named", 1.0);
+            strategy_close("", "empty");
             break;
         case Calls::SharedQty:
             close_it("A", "u4kA1", 1.0);

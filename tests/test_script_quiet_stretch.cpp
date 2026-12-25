@@ -222,8 +222,7 @@ struct Script final : source::PineStrategyHost {
             static_cast<bool>(session_islastbar_));
         told.push_back(std::move(out.list));
     }
-    // From then on it is called at the openings too, and it keeps its state ahead of a
-    // calculation behind a fill.
+    // From then on it is called at the openings too, where it keeps its state.
     void turns_to_its_fills(int bar, double close) {
         if (bar == 100) config_.calc_on_order_fills = true;
         trades(bar, close);

@@ -27,8 +27,6 @@ import sys
 import tempfile
 import time
 
-from test_csv_read_memory import piped
-
 HOUR = 3_600_000
 START = 1_736_121_600_000  # 6 January 2025, a Monday
 WARMUP = 200
@@ -97,7 +95,7 @@ class Runner:
 
     def __init__(self, program, library, work, bars, warmup, mode, options, orders=None):
         self.program, self.library, self.work, self.orders = program, library, work, orders
-        self.options, self.history = ["--mode", mode, *options], "warmup.csv"
+        self.options = ["--mode", mode, *options]
         (work / "warmup.csv").write_text("timestamp,open,high,low,close,volume\n" + "".join(
             ",".join(str(value) for value in bar.values()) + "\n" for bar in bars[:warmup]))
         self.feed = (list(ticks(bars[warmup:], bar_length(bars))) if mode == "ticks" else
@@ -111,7 +109,7 @@ class Runner:
         return "".join(json.dumps(event) + "\n" for event in self.feed[:count])
 
     def command(self, ledger, *options, library=None, feed="feed.jsonl"):
-        return [self.program, "run", "--strategy", library or self.library, "--warmup", self.history,
+        return [self.program, "run", "--strategy", library or self.library, "--warmup", "warmup.csv",
                 "--feed", feed, "--ledger", self.work / ledger, *self.options, *options]
 
     def run(self, ledger, *options, library=None, feed="feed.jsonl", code=0):
@@ -433,16 +431,6 @@ def forgotten(runner):
     played_again(runner, "c", good, "native replay ")
 
 
-def history_from_a_pipe(runner):
-    """A start that finds the saved state of no use begins again, and nobody can read a pipe twice. Under a
-    limit for the memory of the process the history is in a file by then, so the second try has it from there."""
-    runner.options += ("--process-memory-limit", "auto")
-    good = first_state(runner, 5)
-    with piped(runner.work / "warmup.csv") as pipe:
-        runner.history = pipe.name
-        played_again(runner, "c", good[:-7], ".*saved state")
-
-
 def warnings(runner):
     """Each warning of the engine stands on the screen once: one that the run begins with ahead of its
     first new input, and one that an input brings behind that input. A new start says both at once, from
@@ -485,7 +473,6 @@ def warnings(runner):
 CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited, "started": started,
          "quiet": quiet, "finer": finer, "older": older, "killed": killed, "not_written": not_written,
          "damaged": damaged, "foreign": foreign, "listed": listed, "changed": changed, "forgotten": forgotten,
-         "pipe": history_from_a_pipe,
          "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings}
 
 
