@@ -154,7 +154,8 @@ struct Config {
     std::string symbol_file, market_profile;  // --syminfo FILE and --market-profile NAME; their facts go into `syminfo`
     std::map<std::string, bool> as_in_file;   // those that the strategy gets as a number (true) or as a text alone
     std::vector<std::string> told;            // what the start says of them
-    std::string profile_note, days_off_until; // for the ledger, and the end of the profile's days off
+    std::string profile_note;                 // for the ledger
+    std::string days_off, days_off_until;     // whose days off count, and the last day that the profile's cover
     std::set<std::string> explicit_flags;
     NativeConfigValues native;
     std::uint32_t native_limit_fill_penetration_ticks = 0;
@@ -316,6 +317,7 @@ void take_market_facts(Config& c) {
     for (const auto& name : found.unused) unused += (unused.empty() ? "" : ", ") + name;
     if (!unused.empty()) c.told.push_back("in the --syminfo file these names set nothing: " + unused);
     c.profile_note = found.noted;
+    c.days_off = found.days_off;
     c.days_off_until = found.days_off_until;
 }
 std::uint64_t memory_bytes(std::string_view value,
@@ -2356,9 +2358,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     saved.go_on(live, recorded);
     if (!c.market_profile.empty()) {
         ledger.note_market_profile(c.profile_note);
-        const auto end = pineforge::runner::days_off_end(c.market_profile, c.days_off_until,
-                                                         std::max(warmup_end, cursor.bar_timestamp));
-        if (!end.empty()) std::cerr << "pineforge-live: warning: " << end << '\n';
+        const auto missing = pineforge::runner::days_off_missing(c.market_profile, c.days_off, c.days_off_until,
+            c.session, std::max(warmup_end, cursor.bar_timestamp));
+        if (!missing.empty()) std::cerr << "pineforge-live: warning: " << missing << '\n';
     }
     if (memory) memory->forget_history(); // from here on no start begins again
     // A run that has ended can't go on, so its state is of no use.

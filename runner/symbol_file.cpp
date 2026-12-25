@@ -54,7 +54,7 @@ Value parsed(const string& text, const string& from) {
         throw Failure(from + " is not JSON: " + e.what(), "syminfo_unreadable", object({{"reason","not_json"}}));
     }
 }
-// Whether the feed sends closing prints: true and false become the number that the engine takes. Any other word is
+// Which closing prints the feed sends: true, false and "all" become the number that the engine takes. Any other word is
 // refused by name, because it would set nothing.
 void read_closing_prints(Value& record) {
     for (std::size_t i = 0; i < record.keys.size(); ++i) {
@@ -62,9 +62,9 @@ void read_closing_prints(Value& record) {
         if (record.keys[i] == "syminfo_metadata") read_closing_prints(said);
         if (record.keys[i] != "closing_prints" || said.null() || said.kind == Value::Kind::Number
             || (said.kind == Value::Kind::String && said.value.empty())) continue;
-        try { said = as_number(said); }
+        try { said = said.value == "all" ? 2.0 : as_number(said); }
         catch (const std::runtime_error&) {
-            bad_info("syminfo.closing_prints must be true or false, got " + said.dump().substr(0,80));
+            bad_info("syminfo.closing_prints must be true, false or \"all\", got " + said.dump().substr(0,80));
         }
     }
 }
@@ -90,6 +90,11 @@ string joined(const vector<string>& names) {
     for (const auto& name : names) list += (list.empty() ? "" : ", ") + name;
     return list;
 }
+} // namespace
+
+string market_profile_file(const string& name) { return (install_prefix()/profile_folder/(name + ".json")).string(); }
+
+namespace {
 // Only a file that is among the names is opened, so a name can be no path.
 string profile_text(const string& name, const string& option) {
     const auto names = profile_names();
@@ -98,7 +103,7 @@ string profile_text(const string& name, const string& option) {
         throw Failure(option + ": there is no market profile \"" + name + "\"; "
                           + (names.empty() ? "none is installed in " + folder.string() : "there are " + joined(names)),
                       "run_request_invalid", object({{"option","arguments"}}), 2);
-    return read_file((folder/(name + ".json")).string());
+    return read_file(market_profile_file(name));
 }
 
 constexpr const char* day_lists[] = {"session_holidays","session_corrections"};
@@ -106,20 +111,41 @@ bool is_day_list(const string& name) { return name == day_lists[0] || name == da
 // The date in a row of one of them.
 const string& date_of(const Value& row) { return row.items.empty() ? row.value : row.items.front().value; }
 
-// What of `lower` still counts beside `upper`, whose word goes first, name by name.
-Value under(const Value& lower, const Value& upper) {
-    const auto says = [&](const char* name) { return !upper.get(name).null(); };
+// Whether a record says something there. null and an empty text leave a fact open.
+bool given(const Value& v) { return !v.null() && !(v.kind == Value::Kind::String && v.value.empty()); }
+// The table syminfo_metadata takes numbers, but not these four. They count beside it alone.
+bool in_table(const string& name, const Value& v) {
+    if (name == "mintick" || name == "pointvalue" || name == "qty_step" || name == "mincontract") return false;
+    try { return std::isfinite(as_number(v)); }
+    catch (const std::runtime_error&) { return false; }
+}
+
+// What of `lower`, a profile or the user's file, still counts beside `upper`, whose word goes first, name by name.
+Value under(const Value& lower, const Value& upper, bool profile) {
     std::set<string> gone;
-    for (std::size_t i = 0; i < upper.keys.size(); ++i) if (!upper.items[i].null()) gone.insert(upper.keys[i]);
+    for (std::size_t i = 0; i < upper.keys.size(); ++i) if (given(upper.items[i])) gone.insert(upper.keys[i]);
+    const auto& table = upper.get("syminfo_metadata");
+    for (std::size_t i = 0; i < table.keys.size(); ++i)
+        if (in_table(table.keys[i],table.items[i])) gone.insert(table.keys[i]);
+    const auto says = [said = gone](const char* name) { return said.count(name) != 0; };
+    const auto other = [&](const char* name) { // than the text that the lower one has there
+        const auto& text = lower.get(name);
+        return says(name) && given(text) && text.value != upper.get(name).value;
+    };
     const auto drop = [&](std::initializer_list<const char*> names) { gone.insert(names.begin(),names.end()); };
     // These names state one fact together. With the lower ones left beside it, a run would count by them.
+    // The price step: one number, two counts, or a table by price.
     if (says("mintick")) drop({"pricescale","minmove","variable_tick_size"});
-    if (says("variable_tick_size")) drop({"pricescale","minmove"});
+    if (says("variable_tick_size") || says("pricescale") || says("minmove")) drop({"pricescale","minmove"});
     if (says("pricescale") && says("minmove")) drop({"mintick","variable_tick_size"});
     if (says("mincontract")) drop({"qty_step"});
-    // A ticker belongs to its ID.
-    const auto& id = lower.get(canonical_key);
-    if (says(canonical_key) && !id.null() && id.value != upper.get(canonical_key).value) drop({"ticker"});
+    if (other(canonical_key)) drop({"ticker","pro_name","prefix","root"});
+    // The hours of a profile: days with hours of their own go with the usual ones, and all of them with the time zone.
+    // The list of all trading days leaves out the days off, and has the hours of the short ones. The hours in a file
+    // are the user's own words, as those on the line are.
+    if (profile && other("timezone")) drop({"session","session_corrections","regular_hours","extended_hours"});
+    if (profile && other("session")) drop({"session_corrections"});
+    if (profile && says("symbol_calendar_days")) drop({"session_holidays","session_corrections"});
     // A date stands in one of the two lists, and what the upper one says of it counts.
     std::set<string> dates;
     for (const auto* list : day_lists) for (const auto& row : upper.get(list).items) dates.insert(date_of(row));
@@ -131,7 +157,7 @@ Value under(const Value& lower, const Value& upper) {
         if (is_day_list(lower.keys[i]))
             item.items.erase(std::remove_if(item.items.begin(),item.items.end(),
                 [&](const Value& row) { return dates.count(date_of(row)) != 0; }),item.items.end());
-        else if (lower.keys[i] == "syminfo_metadata") item = under(item,upper); // the same names once more
+        else if (lower.keys[i] == "syminfo_metadata") item = under(item,upper,profile); // the same names once more
         left.insert(lower.keys[i],std::move(item),false,places);
     }
     return left;
@@ -156,16 +182,20 @@ MarketProfile market_profile(const string& name, const Value& said) {
     const auto& facts = record_in(doc,from);
     const auto& head = doc.get("profile");
     MarketProfile profile;
-    profile.facts = under(facts,said);
+    profile.facts = under(facts,said,true);
     auto over = array();
     for (std::size_t i = 0; i < facts.keys.size(); ++i)
         if (profile.facts.get(facts.keys[i]).dump() != facts.items[i].dump()) over.items.emplace_back(facts.keys[i]);
-    const char* const days = !said.get("session_holidays").null() ? "own"
-        : profile.facts.get("session_holidays").items.empty() ? "none" : "profile";
+    // Whose days off count. The list of all trading days, also in the table, says it for every day.
+    const auto own = [&](const Value& record, const char* list) { return given(record.get(list)); };
+    const char* const days = own(said,"session_holidays") || own(said,"symbol_calendar_days")
+            || own(said.get("syminfo_metadata"),"symbol_calendar_days") ? "own"
+        : !profile.facts.get("session_holidays").items.empty() ? "profile"
+        : own(said,"session_corrections") ? "own" : "none";
     profile.told = object({{"name",name},{"words",head.get("name")},{"checked",head.get("checked")},
         {"days_off_until",head.get("days_off_until")},{"source",head.get("source")},{"sha256",sha(text)},
         {"set_over_it",over},{"days_off",days}});
-    profile.noted = object({{"name",name},{"sha256",sha(text)},{"profile",head},{"syminfo",facts}});
+    profile.noted = object({{"name",name},{"sha256",sha(text)},{"profile",head},{"facts",facts},{"syminfo",facts}});
     return profile;
 }
 } // namespace pineforge::batch
@@ -229,17 +259,11 @@ void read_facts(const Value& record, vector<MarketFacts::Fact>& facts) {
     vector<string> done{"qty_step","mincontract","series_origin_ms","mintick","pointvalue","country","session_kind",
                         "regular_hours","extended_hours",canonical_key,"pro_name","timezone","session",
                         "variable_tick_size"};
-    // The numbers in the table syminfo_metadata go before the same names beside it. Four names count beside it alone.
+    // The numbers in the table syminfo_metadata go before the same names beside it.
     const auto& table = record.get("syminfo_metadata");
     std::map<string,double> numbers;
-    for (std::size_t i = 0; i < table.keys.size(); ++i) {
-        const auto& name = table.keys[i];
-        if (name == "mintick" || name == "pointvalue" || name == "qty_step" || name == "mincontract") continue;
-        try {
-            const auto number = as_number(table.items[i]);
-            if (std::isfinite(number)) numbers[name] = number;
-        } catch (const std::runtime_error&) {} // no number, and nothing else counts there
-    }
+    for (std::size_t i = 0; i < table.keys.size(); ++i)
+        if (in_table(table.keys[i],table.items[i])) numbers[table.keys[i]] = as_number(table.items[i]);
     for (const auto& row : numbers) done.push_back(row.first);
     other_fields(record,done,[&](const string& name, const Value& v) {
         const bool number = v.kind != Value::Kind::String;
@@ -273,7 +297,8 @@ void tell(const MarketProfile& profile, MarketFacts& result) {
     const auto word = [&](const char* name) -> const string& { return profile.told.at(name).value; };
     const auto& days = word("days_off");
     const auto& until = word("days_off_until");
-    if (days == "profile") result.days_off_until = until;
+    result.days_off = days;
+    result.days_off_until = until;
     result.noted = profile.noted.dump();
     result.told = "market profile " + word("name") + ", checked on " + word("checked")
         + (days == "own" ? ", days off of your own" : days == "none" ? ", no days off"
@@ -282,17 +307,25 @@ void tell(const MarketProfile& profile, MarketFacts& result) {
     for (const auto& name : profile.told.at("set_over_it").items) over.push_back(name.value);
     if (!over.empty()) result.told += "; your own values go before its " + joined(over);
 }
+
+// A market that trades round the clock has no days off, and nobody has to name any.
+bool has_days_off(const string& session) { return !session.empty() && session != "24x7"; }
 } // namespace
 
 MarketFacts market_facts(const string& file, const string& profile, const vector<std::pair<string,string>>& line) {
     MarketFacts result;
     auto said = record_of(line);
-    const auto own = file.empty() ? object() : under(read_symbol_file(file),said);
+    const auto own = file.empty() ? object() : under(read_symbol_file(file),said,false);
     auto record = own;
     if (!profile.empty()) {
         add_to(said,own);
-        const auto chosen = market_profile(profile,said);
+        auto chosen = market_profile(profile,said);
         add_to(record,chosen.facts);
+        // The note has the record that the run goes by, so that it can stand in for both files. A value of the ledger
+        // can have 1 MiB: beside a longer file the note has the profile's facts alone.
+        auto whole = chosen.noted;
+        whole["syminfo"] = record;
+        if (whole.dump().size() <= 1024 * 1024) chosen.noted = std::move(whole);
         tell(chosen,result);
     }
     read_facts(record,result.facts);
@@ -300,19 +333,22 @@ MarketFacts market_facts(const string& file, const string& profile, const vector
     for (const auto& fact : result.facts) set.insert(fact.name);
     for (std::size_t i = 0; i < own.keys.size(); ++i) {
         const auto& name = own.keys[i];
-        const auto& item = own.items[i];
-        const bool says = !item.null() && !(item.kind == Value::Kind::String && item.value.empty());
-        if (says && !set.count(name) && name != "syminfo_metadata" && !is_day_list(name)) result.unused.push_back(name);
+        if (given(own.items[i]) && !set.count(name) && name != "syminfo_metadata" && !is_day_list(name))
+            result.unused.push_back(name);
     }
     return result;
 }
 
-string days_off_end(const string& profile, const string& until, int64_t last_bar_ms) {
+string days_off_missing(const string& profile, const string& days_off, const string& until, const string& session,
+                        int64_t last_bar_ms) {
+    if (days_off == "none" && has_days_off(session))
+        return "the market profile " + profile + " has no days off in it, so each weekday counts as a trading day. "
+               "Name them in session_holidays.";
     const std::time_t seconds = last_bar_ms / 1000 - (last_bar_ms % 1000 < 0);
     std::tm calendar{};
     char day[32];
-    if (until.empty() || !::gmtime_r(&seconds,&calendar) || !std::strftime(day,sizeof day,"%Y-%m-%d",&calendar)
-        || until >= day) return {};
+    if (days_off != "profile" || until.empty() || !::gmtime_r(&seconds,&calendar)
+        || !std::strftime(day,sizeof day,"%Y-%m-%d",&calendar) || until >= day) return {};
     return "the days off of the market profile " + profile + " end with " + until + ", and the last bar is of " + day
         + ". Behind that day each weekday counts as a trading day. Give a whole list of your own in session_holidays.";
 }
@@ -333,9 +369,11 @@ std::optional<int> print_market_profiles(int argc, char** argv, const char* prog
                 const auto& facts = record_in(doc,option + ": " + name);
                 const auto& head = doc.get("profile");
                 const auto& until = head.get("days_off_until").value;
-                text += name + ": " + head.get("name").value + "; " + facts.get("session").value + " "
-                    + facts.get("timezone").value + "; checked on " + head.get("checked").value + "; "
-                    + (until.empty() ? "no days off" : "days off up to " + until) + "\n";
+                const auto& hours = facts.get("session").value;
+                text += name + ": " + head.get("name").value + "; " + hours + " " + facts.get("timezone").value
+                    + "; checked on " + head.get("checked").value + "; "
+                    + (!until.empty() ? "days off up to " + until : has_days_off(hours)
+                       ? "no days off in it, name them in session_holidays" : "no days off") + "\n";
             }
             check(!text.empty(),option + ": none is installed in " + (install_prefix()/profile_folder).string());
         }

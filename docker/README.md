@@ -682,9 +682,10 @@ metadata, `series_origin_ms`, `mintick`, `variable_tick_size`, `pointvalue`,
 and an object set nothing.
 
 `PINEFORGE_MARKET_PROFILE` (the harness's `--market-profile`) names a market profile of the
-image. It has the hours, the days off, the price step and the other facts of a kind of
-market, for all that your own file leaves open. The file counts first, name by name:
-[The facts of a market](../docs/pages/configuration.md#market_facts).
+image. It has the hours, the price step and the other facts of a kind of market, for all that
+your own file leaves open. The file counts first, name by name:
+[The facts of a market](../docs/pages/configuration.md#market_facts). Where the profile has no
+days off, the report says so: name them in your file, in `session_holidays`.
 `docker run --rm --entrypoint /opt/pineforge/bin/pineforge-run IMAGE --list-market-profiles`
 prints the names.
 

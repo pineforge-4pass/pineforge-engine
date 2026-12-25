@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "batch_memory.hpp"
+#include "symbol_file.hpp"
 #include <pineforge/detail/feed_projection.hpp>
 #include <pineforge/detail/heap_files.hpp>
 #include <pineforge/detail/live_memory.hpp>
@@ -634,7 +635,8 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
     // each file its record and the rest of the pages its rows end in.
     const auto file = 16 * kib + 4 * static_cast<std::uint64_t>(::getpagesize());
     auto& rest = parts_[report];
-    rest.fixed = mib + 2 * file + json_copies * (settings + std::max(facts_bytes, size_of(o.info)));
+    const auto told = size_of(o.info) + size_of(o.market.empty() ? string() : market_profile_file(o.market));
+    rest.fixed = mib + 2 * file + json_copies * (settings + std::max(facts_bytes, told));
     rest.each[feeds] = file;
     rest.each[symbols] = json_copies * facts_bytes;
     // Only the named inputs have these rows. The chart and extra columns are copied

@@ -21,9 +21,11 @@ Value read_symbol_file(const string& path);
 struct MarketProfile {
     Value facts; // those that count beside what the user has said
     Value told;  // for the report: the head, the file's sum, what the user has set over it, whose days off count
-    Value noted; // for a ledger: its name and the whole file
+    Value noted; // for a ledger: its name, the head and the facts of the file, and the record that a run goes by
 };
 MarketProfile market_profile(const string& name, const Value& said);
+// Where a profile of this name lies, if there is one.
+string market_profile_file(const string& name);
 
 template<class Emit>
 void sessions(const Value& info, Emit emit) {

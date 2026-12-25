@@ -219,7 +219,8 @@ same to all of them. [Its names](../../docker/README.md#instrument-metadata-pine
 stand in the guide of the container.
 
 A market profile is such a file that comes with PineForge. It holds the facts of one
-kind of market and says on which day they were checked and how far its days off reach.
+kind of market and says on which day they were checked and how far its days off reach, if
+it has any.
 
 | You want to | Write |
 | --- | --- |
@@ -227,11 +228,10 @@ kind of market and says on which day they were checked and how far its days off 
 | see which there are | `--list-market-profiles`, in `pineforge-run` and in `pineforge-live` |
 | see what one says | `--show-market-profile NAME`, in the same two |
 
-What the last one prints is a whole file for `--syminfo`: save it and change what you like. A
-profile can come without days off. The list of names says so, and so does the report.
+What the last one prints is a whole file for `--syminfo`: save it and change what you like.
 
 What you say yourself counts first, name by name. Then comes the profile, and last the
-engine's own value.
+engine's own value. `null` and an empty text say nothing.
 
 - With `pineforge-live` a pair `--syminfo NAME=VALUE` counts before the file, on either
   side of it. `--session`, `--timezone` and `--symbol` count before the file's `session`,
@@ -239,15 +239,37 @@ engine's own value.
 - Your own list of days off, `session_holidays`, takes the place of the profile's list; the
   two are not joined. The same goes for `session_corrections`. A date that you name in one of
   the lists leaves the profile's other one, too.
-- Some names say one fact together. Your `mintick` also takes away the profile's
-  `pricescale`, `minmove` and `variable_tick_size`, and your `mincontract` its `qty_step`.
-- `null` says nothing.
+- Your `session` without a `timezone` is meant in the profile's time zone. Without a profile
+  it is in UTC.
+
+Some names state one fact together. Say one of them, and the others of the profile that would
+speak against it go:
+
+| You say | The profile's own no longer count |
+| --- | --- |
+| `mintick` | `pricescale`, `minmove`, `variable_tick_size` |
+| `pricescale` and `minmove` | `mintick`, `variable_tick_size` |
+| one of these two, or `variable_tick_size` | `pricescale`, `minmove` |
+| `mincontract` | `qty_step` |
+| another `timezone` | `session`, `session_corrections`, `regular_hours`, `extended_hours` |
+| another `session` | `session_corrections` |
+| `symbol_calendar_days`, the list of all trading days | `session_holidays`, `session_corrections` |
+
+So with another `timezone` say the `session`, too. On the line of `pineforge-live` a price step
+or a `mincontract` takes the same names away from your file, and another `--symbol` takes away
+its `ticker`, `pro_name`, `prefix` and `root`. The hours in your file stay as they are.
+
+A profile can come without days off. Each weekday counts as a trading day then, until you name
+the days off: write `{"session_holidays": [20300101, 20300121]}` with the dates of your market
+into a file and give that beside the profile. An empty list says that there are none. The list
+of names says which profiles have no days off, and a run with one of them says it, too: in the
+report and on the screen, and `pineforge-live` with a warning at its start. When a profile's
+days off end ahead of the last bar, you read that in the same places.
 
 The report names the profile, its day and the sum of its file, the names that you have
 set over it, and whose days off counted (`applied_runtime.market_profile`).
-`pineforge-live` says the same in one line at its start and keeps the profile in its
-ledger. When a profile's days off end ahead of the last bar, both say so: behind their end
-each weekday counts as a trading day.
+`pineforge-live` says the same in one line at its start and keeps all these facts in its
+ledger, those of your file among them.
 
 A profile knows neither your symbol nor your feed. Say `tickerid`, `closing_prints` and the
 rates between currencies yourself.

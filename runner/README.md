@@ -1453,13 +1453,16 @@ the list before that week or month begins.
 A market profile can change with the version of PineForge. A new day off that lies ahead joins
 the list, and the same ledger goes on. If the profile has other hours now, another price step
 or another day behind the last recorded bar, the start is refused. Then begin a new ledger, or
-go on with the facts as they were: the ledger keeps the profile that it ran with last.
+go on with the facts as they were: the ledger keeps those that it ran with last, the profile's
+and those of your own file.
 
 ```sh
 sqlite3 orders.sqlite3 'SELECT market_profile FROM metadata' > facts.json
 ```
 
-Give `--syminfo facts.json` in the place of `--market-profile`.
+Give `--syminfo facts.json` in the place of `--market-profile` and of your file, and leave the
+rest of the line as it is. (Beside a file of your own that is longer than 1 MiB the ledger keeps
+the profile's facts alone.)
 
 Some markets state hours that close a little behind the end of their last bar, such as
 `0845-1346` with bars of 15 minutes that end at 13:45. The minute that is left counts as

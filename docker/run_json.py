@@ -2460,8 +2460,8 @@ def _syminfo_unreadable(text, reason):
 
 def _read_record(path, source):
     """The document in the JSON file at `path`, and the symbol's record in it. A refusal begins with
-    `source`. closing_prints comes as the number that the engine takes, also from true and false.
-    Any other word is refused by name there, because it would set nothing."""
+    `source`. closing_prints comes as the number that the engine takes, also from true, from false
+    and from "all", which is 2. Any other word is refused by name there: it would set nothing."""
     try:
         with open(path) as f:
             text = f.read()
@@ -2481,11 +2481,11 @@ def _read_record(path, source):
         if said is None or said == "" or type(said) in (int, float):
             continue
         try:
-            number = float(said)
+            number = 2.0 if said == "all" else float(said)
         except (TypeError, ValueError):
             number = math.nan
         if not math.isfinite(number):
-            raise _syminfo_unreadable("syminfo.closing_prints must be true or false, got "
+            raise _syminfo_unreadable('syminfo.closing_prints must be true, false or "all", got '
                                       + json.dumps(said)[:80], "value_type")
         place["closing_prints"] = number
     return doc, record
@@ -2500,26 +2500,54 @@ def _symbol_record(syminfo):
 _DAY_LISTS = ("session_holidays", "session_corrections")
 
 
+def _given(value):
+    """Whether a record says something there. null and an empty text leave a fact open."""
+    return value is not None and value != ""
+
+
+def _in_table(name, value):
+    """The table syminfo_metadata takes numbers, but not these four. They count beside it alone."""
+    if name in ("mintick", "pointvalue", "qty_step", "mincontract"):
+        return False
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _under(lower, upper):
     """What of the record `lower` still counts beside `upper`, whose word goes first, name by name.
     runner/symbol_file.cpp has the same rules."""
     def date(row):
         return str(row[0] if isinstance(row, list) and row else row)
 
-    gone = {key for key, value in upper.items() if value is not None}
-    says = frozenset(gone)
+    def other(key):  # than the text that the lower one has there
+        return key in says and _given(lower.get(key)) and lower[key] != upper.get(key)
+
+    table = upper.get("syminfo_metadata")
+    says = {key for key, value in upper.items() if _given(value)}
+    says |= {key for key, value in table.items() if _in_table(key, value)} if isinstance(table, dict) else set()
+    gone = set(says)
     # These names state one fact together. With the lower ones left beside it, a run would count by them.
+    # The price step: one number, two counts, or a table by price.
     if "mintick" in says:
         gone |= {"pricescale", "minmove", "variable_tick_size"}
-    if "variable_tick_size" in says:
+    if says & {"variable_tick_size", "pricescale", "minmove"}:
         gone |= {"pricescale", "minmove"}
     if {"pricescale", "minmove"} <= says:
         gone |= {"mintick", "variable_tick_size"}
     if "mincontract" in says:
         gone.add("qty_step")
-    # A ticker belongs to its ID.
-    if "tickerid" in says and lower.get("tickerid") not in (None, upper["tickerid"]):
-        gone.add("ticker")
+    # The hours: days with hours of their own go with the usual ones, and all of them with their time zone.
+    if other("timezone"):
+        gone |= {"session", "session_corrections", "regular_hours", "extended_hours"}
+    if other("session"):
+        gone.add("session_corrections")
+    # The list of all trading days leaves out the days off, and has the hours of the short ones.
+    if "symbol_calendar_days" in says:
+        gone |= set(_DAY_LISTS)
+    if other("tickerid"):
+        gone |= {"ticker", "pro_name", "prefix", "root"}
     left = {key: value for key, value in lower.items() if key not in gone}
     # A date stands in one of the two lists, and what the upper one says of it counts.
     said = {date(row) for key in _DAY_LISTS if isinstance(upper.get(key), list) for row in upper[key]}
@@ -2553,17 +2581,30 @@ def _take_market_profile(args):
     own = _symbol_record(args.syminfo) if args.syminfo else {}
     left = _under(facts, own)
     args.syminfo = {**own, **left}
+    # Whose days off count. The list of all trading days, also in the table, says it for every day.
+    table = own.get("syminfo_metadata")
+    days = (own.get("session_holidays"), own.get("symbol_calendar_days"),
+            table.get("symbol_calendar_days") if isinstance(table, dict) else None)
+    if any(_given(value) for value in days):
+        days_off = "own"
+    elif left.get("session_holidays"):
+        days_off = "profile"
+    else:
+        days_off = "own" if _given(own.get("session_corrections")) else "none"
     args._market = {
         "name": name, "words": head.get("name"), "checked": head.get("checked"),
         "days_off_until": head.get("days_off_until"), "source": head.get("source"),
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "set_over_it": [key for key, value in facts.items() if left.get(key) != value],
-        "days_off": ("own" if own.get("session_holidays") is not None
-                     else "profile" if left.get("session_holidays") else "none")}
+        "days_off": days_off}
 
 
-def _days_off_end(market, last_bar_ms):
-    """One sentence where the profile's days off end ahead of the last bar, else None."""
+def _days_off_missing(market, session, last_bar_ms):
+    """One sentence where the run lacks days off: its profile has none, or they end ahead of the last bar.
+    None beside a list of the user's own, and None for hours round the clock."""
+    if market["days_off"] == "none" and session and session != "24x7":
+        return (f"the market profile {market['name']} has no days off in it, so each weekday counts as a trading day. "
+                "Name them in session_holidays.")
     until = market["days_off_until"] if market["days_off"] == "profile" else None
     day = time.strftime("%Y-%m-%d", time.gmtime(last_bar_ms // 1000))
     if not until or until >= day:
@@ -4927,7 +4968,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
-        _add_notes(out["diagnostics"], chart["bars"], fed_count, market)
+        _add_notes(out["diagnostics"], chart["bars"], fed_count, args)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
             equity_points, sink.counts["T"] if sink is not None else len(out["trades"]))
@@ -5546,7 +5587,7 @@ def _main(argv, binary_inputs) -> int:
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
         _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
-        _add_notes(out["diagnostics"], chart["bars"], n, market)
+        _add_notes(out["diagnostics"], chart["bars"], n, args)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
             out["diagnostics"]["throughput"] = _throughput_block(
@@ -5779,19 +5820,21 @@ def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
         _say_day_warnings(warnings)
 
 
-def _add_notes(diagnostics, bars, count, market=None):
+def _add_notes(diagnostics, bars, count, args):
     """What the reader of a report has to know about its chart, in plain words. A bar with a
-    volume ends the look, so a chart that has one costs nothing. `market` is the profile that
-    the run was given: the screen says it, too, when its days off end ahead of the chart."""
+    volume ends the look, so a chart that has one costs nothing. The screen says it, too, when
+    the run's market profile lacks days off."""
     notes = []
     if count and all(math.isnan(bars[i].volume) for i in range(count)):
         notes.append("the chart's file has no volume; volume is na on every bar. "
                      "TradingView writes it only when the volume is shown on the chart.")
-    end = _days_off_end(market, bars[count - 1].timestamp) if count and market else None
-    if end:
-        notes.append(end)
+    market = getattr(args, "_market", None)
+    missing = (_days_off_missing(market, args.syminfo.get("session"), bars[count - 1].timestamp)
+               if count and market else None)
+    if missing:
+        notes.append(missing)
         with suppress(OSError, ValueError):  # a closed screen does not end the run
-            sys.stderr.write(f"warning: {end}\n")
+            sys.stderr.write(f"warning: {missing}\n")
             sys.stderr.flush()
     if notes:
         diagnostics["notes"] = notes
