@@ -674,9 +674,9 @@ When a run has ended well, `pineforge-run` and `docker/run_json.py` also write t
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`,
 `days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
-`listed_days_begin_late`, `bars_on_unnamed_day`, `other_symbol_beside_daily_bars`,
-`other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
-and `whole_session_on_day_off`.
+`listed_days_begin_late`, `bars_on_unlisted_day`, `bars_on_unnamed_day`,
+`other_symbol_beside_daily_bars`, `other_symbol_beside_unlisted_day`,
+`other_symbol_stamped_early`, `other_symbol_stamped_late` and `whole_session_on_day_off`.
 Each is one line with the code, the `hint` and the other `args`, such as `(session: 0930-1600)`.
 The reports of `pineforge-live` have no such list. It says every warning on the screen, once, as soon
 as the run has it.
@@ -782,6 +782,20 @@ stamps. If a later bar of the file is stamped on a day off, or its bars at their
 shorter bars beside it reach back so far, the run can't see it and says nothing.
 `args` holds `first_bar` (string, `yyyy-mm-dd`), the date with which the bars begin, `first_day`
 (string, `yyyy-mm-dd`), the first day of the list, and `hint` (string), what to do.
+
+`bars_on_unlisted_day` appears once when the list of all trading days (`symbol_calendar_days`)
+leaves out a weekday of the hours between two others, the run's bars show that it traded, and the
+script requests bars of a day or longer, or the run joins its chart's from shorter ones. The run
+takes such a day for a day off (@ref timeframes). A day, a week, a month or another bar of several
+days can come out wrong then, also with a price that is still to come. If the market was open that
+day, put it on the list. If it was shut, name it in `session_holidays`; with that, or with hours of
+its own in `session_corrections`, it does not appear. Beside bars of several days, weeks or months only the
+exchange's days
+(#strategy_set_native_security_feed) or the shorter bars of an auxiliary feed show such a day.
+Without them the run says nothing. Nor does it where bars of days can hold the evening of another
+trading day, as with hours over midnight in a file that another place's midnight cuts. `args` holds
+`days` (integer), how many such days there are; `first_day` (string, `yyyy-mm-dd`), the first of
+them; and `hint` (string), what to do.
 
 `bars_in_no_chart_bar` appears once in a live run whose feed goes on behind the hours that
 `session_corrections` gives a date. The chart's bar that these hours cut short had been

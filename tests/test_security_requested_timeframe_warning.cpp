@@ -1972,6 +1972,91 @@ void a_list_that_begins_inside_the_first_bar() {
     require(wrong.empty(), "a list that begins inside the first bar is not told right:" + wrong);
 }
 
+// The list of all trading days leaves out Wednesday, 10 January 2024. It "counts as a day off, and the report says so
+// where the bars show it" (docs/pages/timeframes.md): the bars within the day, the bars of days, or the exchange's days
+// beside weeks. The run says nothing where that Wednesday has no bar or is named, and where a bar can hold the evening
+// of the Thursday alone. One bar at the close before it is no day either.
+void a_day_that_the_list_leaves_out() {
+    struct Hours {
+        const char* text;
+        int opens, closes;  // from midnight of the date on
+    };
+    static constexpr Hours by_day{"0900-1500", 9, 15}, evening{"1800-1700", -6, 17}, no_break{"1700-1700", -7, 17};
+    enum class Bars { hours, days, days_by_date, weeks, weeks_beside_days };
+    enum class Wednesday { trades, shut, shut_behind_a_print, named_off, with_own_hours, listed };
+    const struct {
+        const char* name;
+        const Hours& hours;
+        Bars bars;
+        const char *request, *made;  // in the text, or made while the script runs
+        Wednesday day;
+        bool told;
+    } rows[] = {
+        {"hours, a week", by_day, Bars::hours, "W", "", Wednesday::trades, true},
+        {"hours, a day", by_day, Bars::hours, "D", "", Wednesday::trades, true},
+        {"hours, a month made while it runs", by_day, Bars::hours, "", "M", Wednesday::trades, true},
+        {"hours, no days asked for", by_day, Bars::hours, "240", "", Wednesday::trades, false},
+        {"hours, evenings", evening, Bars::hours, "W", "", Wednesday::trades, true},
+        {"hours, no break between two days", no_break, Bars::hours, "W", "", Wednesday::trades, true},
+        {"days", by_day, Bars::days, "W", "", Wednesday::trades, true},
+        {"days, nothing asked for", by_day, Bars::days, "", "", Wednesday::trades, false},
+        {"days, evenings", evening, Bars::days, "W", "", Wednesday::trades, true},
+        {"days by date", by_day, Bars::days_by_date, "W", "", Wednesday::trades, true},
+        {"days by date, evenings", evening, Bars::days_by_date, "W", "", Wednesday::trades, false},
+        {"weeks beside the exchange's days", by_day, Bars::weeks_beside_days, "M", "", Wednesday::trades, true},
+        {"weeks alone", by_day, Bars::weeks, "M", "", Wednesday::trades, false},
+        {"a day without bars", by_day, Bars::hours, "W", "", Wednesday::shut, false},
+        {"a print at the close ahead of such a day", no_break, Bars::hours, "W", "", Wednesday::shut_behind_a_print,
+         false},
+        {"named as a day off", by_day, Bars::hours, "W", "", Wednesday::named_off, false},
+        {"named with its hours", by_day, Bars::hours, "W", "", Wednesday::with_own_hours, false},
+        {"on the list", by_day, Bars::hours, "W", "", Wednesday::listed, false},
+    };
+    std::string wrong;
+    for (const auto& row : rows) {
+        SecurityHost host;
+        host.requests.clear();
+        if (*row.request) host.requests.emplace_back(0, row.request);
+        host.chosen = row.made;
+        set_hours(host, "futures", row.hours.text);
+        std::vector<Bar> hours, days, by_date, weeks;
+        std::vector<std::pair<std::int64_t, std::int64_t>> list;
+        for (int day = 0; day < 47; ++day) {  // from Monday, 1 January 2024, on
+            if (day % 7 > 4) continue;
+            const auto midnight = start_ms + day * 24 * hour_ms;
+            const auto opens = midnight + row.hours.opens * hour_ms, closes = midnight + row.hours.closes * hour_ms;
+            const bool wednesday = day == 9;
+            const auto price = [](std::int64_t stamp) { return Bar{100, 100, 100, 100, 1, stamp}; };
+            if (wednesday && row.day == Wednesday::shut_behind_a_print) hours.push_back(price(opens));
+            if (wednesday && (row.day == Wednesday::shut || row.day == Wednesday::shut_behind_a_print)) continue;
+            for (auto at = opens; at < closes; at += hour_ms) hours.push_back(price(at));
+            days.push_back(price(opens));
+            by_date.push_back(price(midnight));
+            if (day % 7 == 0) weeks.push_back(price(opens));
+            if (!wednesday || row.day == Wednesday::listed) list.emplace_back(opens, closes);
+        }
+        bool taken = host.set_symbol_calendar(list);
+        if (row.day == Wednesday::named_off) taken = taken && host.add_session_holiday(20240110);
+        if (row.day == Wednesday::with_own_hours)
+            taken = taken && host.add_session_correction(20240110, row.hours.text);
+        if (row.bars == Bars::weeks_beside_days)
+            taken = taken && host.set_native_security_feed("D", days.data(), static_cast<int>(days.size()));
+        require(taken, "the trading days were refused");
+        const bool within = row.bars == Bars::hours, in_days = row.bars == Bars::days || row.bars == Bars::days_by_date;
+        const std::string timeframe = within ? "60" : in_days ? "D" : "W";
+        run_success(host, within ? hours : row.bars == Bars::days ? days : in_days ? by_date : weeks, timeframe,
+                    timeframe);
+        std::string told;
+        for (const auto& note : warnings(host).elements)
+            if (note.at("code").text() == "bars_on_unlisted_day")
+                told += note.at("args").at("days").dump() + ' ' + note.at("args").at("first_day").text();
+        const std::string want = row.told ? "1 2024-01-10" : "";
+        if (told != want)
+            wrong += std::string("\n  ") + row.name + ": expected '" + want + "', got '" + told + "'";
+    }
+    require(wrong.empty(), "a day that the list leaves out is not told right:" + wrong);
+}
+
 class UnboundQueryHost final : public NativeStrategyHost {
 public:
     UnboundQueryHost() {
@@ -2101,6 +2186,7 @@ int main(int argc, char** argv) {
         {"days_that_only_the_list_opens_late", days_that_only_the_list_opens_late},
         {"a_list_that_begins_behind_the_first_bar", a_list_that_begins_behind_the_first_bar},
         {"a_list_that_begins_inside_the_first_bar", a_list_that_begins_inside_the_first_bar},
+        {"a_day_that_the_list_leaves_out", a_day_that_the_list_leaves_out},
         {"c_contract", c_contract},
     };
     int failures = 0;

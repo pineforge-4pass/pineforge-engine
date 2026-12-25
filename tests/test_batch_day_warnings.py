@@ -157,12 +157,13 @@ def lists(runner, module, work):
     # expectation corrected: 11 -> 12, because one more tells of another symbol's days that are stamped early
     # expectation corrected: 12 -> 13, because one more tells of a listed day off whose bars fill the usual hours
     # expectation corrected: 13 -> 14, because one more tells of a list of trading days that is too short in front
-    assert names[0] == names[1] and len(names[0]) == 14, names
+    # expectation corrected: 14 -> 15, because one more tells of a list of trading days that leaves one of them out
+    assert names[0] == names[1] and len(names[0]) == 15, names
 
 
 def short_list(runner, module, work):
-    """A chart of weeks with a list of all trading days that begins on its first Wednesday. A list that begins a year
-    before the bars is long enough, and the screen is silent."""
+    """A chart of weeks with a list of all trading days that begins on its first Wednesday, and one with a list from a
+    year before the bars on that leaves out its second Wednesday. The whole list is enough, and the screen is silent."""
     days = weekdays(10, 930)
     before = [MONDAY + timedelta(days=day, hours=9, minutes=30) for day in range(-364, 0) if day % 7 < 5]
 
@@ -176,8 +177,12 @@ def short_list(runner, module, work):
     said(both(runner, module, work, days, ("D", "W"), listed(days[2:])),
          "listed_days_begin_late", "Begin the list a year before the first bar",
          "first_bar: 2024-01-08, first_day: 2024-01-10")
+    lacking = [day for day in [*before, *days] if day != days[7]]
+    said(both(runner, module, work, days, ("D", "W"), listed(lacking)),
+         "bars_on_unlisted_day", "The list of trading days leaves out 2024-01-17",
+         "days: 1, first_day: 2024-01-17")
     for screen, report in both(runner, module, work, days, ("D", "W"), listed([*before, *days])):
-        assert "warning" not in screen and "listed_days" not in report, (screen, report[:2000])
+        assert "warning" not in screen and "listed_day" not in report, (screen, report[:2000])
 
 
 if __name__ == "__main__":

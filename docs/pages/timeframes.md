@@ -426,7 +426,8 @@ begins with trading on a date that is off takes it into its own week and month, 
 on a chart that the run joins from smaller bars. The first listed day counts as the
 first trading day of its week and its month. So begin the list a year before the data,
 with every trading day and no day off in it: a trading day that the list leaves out counts
-as a day off. For the time before a market began, name the days on which it would have
+as a day off, and the report says so where the bars show it (`bars_on_unlisted_day`, see
+@ref report_schema). For the time before a market began, name the days on which it would have
 traded. If the data begin ahead of the list, the first week, month or quarter can come out
 wrong, also with a price that is still to come. The report says so where the run can see it
 (`listed_days_begin_late`, see @ref report_schema). Dates after the last listed day have the

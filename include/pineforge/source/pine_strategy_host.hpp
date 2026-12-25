@@ -2762,6 +2762,9 @@ private:
     // Warns once where the list of all trading days begins behind the first bar and the chart or a request has several
     // days, weeks or months. The dates ahead of it count by the hours, also one that was off, unless somebody named it.
     void warn_of_late_list(const std::string& timeframe) const noexcept;
+    // Warns once where that list leaves out a trading day between two others, and the run's bars show it, or the
+    // exchange's days beside bars of several days, weeks or months. Where nothing asks for days it isn't called.
+    void warn_of_unlisted_days() const noexcept;
     // Warns once of dates on which the chart can have shown another symbol from after its own market had closed, since
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;

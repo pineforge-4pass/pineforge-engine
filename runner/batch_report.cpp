@@ -246,7 +246,7 @@ void say_day_warnings(const Value& warnings) {
     for (const auto& warning : warnings.items) {
         const auto& code = warning.at("code").value;
         const auto& args = warning.at("args");
-        if ((code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
+        if ((code != "bars_on_unlisted_day" && code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
              && code != "bars_stamped_at_their_end" && code != "chart_bars_stamped_ahead"
              && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
              && code != "exchange_bars_stamped_at_a_close" && code != "listed_days_begin_late"
