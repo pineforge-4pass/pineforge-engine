@@ -19,6 +19,7 @@ import time
 from kept_pages import compares_memory, on_one_processor
 from test_batch_aux_security import FEED, FRAME, HEADER, MINUTE, START, bar
 from test_batch_memory_limit import FIXED_CLOCK, FLAG, RUN_JSON, SMALLEST, USAGE, ended, launch, through_entrypoint
+from test_csv_read_memory import piped
 
 PLAN = "--memory-plan"
 LIMIT = "--process-memory-limit"
@@ -988,14 +989,120 @@ def limit_for_files(command, work):
         settings = {"TEST_SCRIPT_ERROR": "1", **({WORK_VARIABLE: variable} if variable else {})}
         text = failure([*command, *options], 1, settings)[1]
         assert f"limit for work files: '{wanted}'" in text, (options, variable, wanted, text)
-    # Nobody can count the bars of a pipe before the run, so there is no plan. The run goes on, and says so.
-    at = command.index("--ohlcv") + 1
-    piped = [*command[:at], "/dev/stdin", *command[at + 1:], WORK_LIMIT, "auto"]
-    run = ended(piped, 0, extra=FIXED_CLOCK, given=command[at].read_bytes())
-    usual = launch(command, 0, extra=FIXED_CLOCK)
-    assert run.stdout == usual.replace(str(command[at]).encode(), b"/dev/stdin"), run.stdout[:2000]
-    assert run.stderr == (b"pineforge-run: the files of this run can't be compared with a plan, because the memory "
-                          b"of a run can only be counted for regular bar files: /dev/stdin\n"), run.stderr
+
+
+def told(command, status=0, settings=(), given=None):
+    """All that a run says, without the time that it took. A plan reads no clock."""
+    clock = {} if PLAN in command else FIXED_CLOCK
+    run = ended(command, status, extra={**clock, **dict(settings)}, given=given)
+    return re.sub(rb'"elapsed_seconds":[^,}]*', b"", run.stdout), run.stderr
+
+
+def bars_from_pipes(script, work):
+    """Bars from a pipe can be read only once, and a run that counts them reads them twice, so it puts them
+    into a file first. With each of these options a run with three pipes gives the report of one without any,
+    and the plan has the numbers of the same three files. A pipe that breaks off in the middle of a line, and
+    one that is empty, end the run as they do without a limit."""
+    command = [*script, "--input-tf", "5", "--script-tf", "5", "--spill-dir", work, "--ohlcv"]
+    five, minute, other = (bars(work / f"{name}.csv", count, minutes) for name, count, minutes in (
+        ("five", 400, 5), ("minute", 2_000, 1), ("other", 2_000, 1)))
+    settings, chart = {"TEST_OTHER_SYMBOLS": "1", "TEST_DAILY_REQUEST": "1"}, five.read_bytes()
+
+    def three(first, second, third, *options, given=None):
+        return told([*command, first, FEED, second, FRAME, "1", *feeds(work, others([third.name])), *options],
+                    settings=settings, given=given)
+
+    def through_pipes(*options):
+        with piped(minute) as second, piped(other) as third:
+            return three("/dev/stdin", second, third, *options, given=chart)
+
+    report, said = three(five, minute, other)
+    assert closed_trades(report), f"NOT COMPARED: {report[:2000]}"
+    alone, record = (report.replace(str(five).encode(), b"/dev/stdin"), said), work / "run.memory"
+    assert through_pipes() == alone
+    document = json.loads(three(five, minute, other, PLAN)[0])
+    assert json.loads(through_pipes(PLAN)[0]) == document
+    # Expectation corrected: beside --work-file-limit auto a line says that nobody can compare the files of
+    # such a run with a plan -> no line, because docs/pages/memory-management.md now says that the bars go
+    # into a file first.
+    for options in ([LIMIT, "auto"], [LIMIT, str(document["minimum_bytes"])], [RECORD, record],
+                    [CONTAINER, str(document["container_disk_bytes"])], [WORK_LIMIT, "auto"]):
+        assert through_pipes(*options) == alone, options
+    line = recorded(record)
+    assert (line["chart_bars"], line["feed_bars"], line["code"]) == (400, [2_000], None), line
+    # The first cut leaves the last line with its time alone.
+    for cut in (chart[:-20], b""):
+        plain, limited = (told([*command, "/dev/stdin", *options], 1, given=cut) for options in ([], [LIMIT, "auto"]))
+        assert limited == plain, (cut[-60:], plain, limited)
+
+
+def file_of_a_pipe(script, work, program, refused):
+    """The bars of a pipe lie in a file of the run until all bars are loaded: when the script begins, the disk
+    has that room back. The file counts in the limit for work files. A disk that is full before the pipe is at
+    its end ends the run: the bars that it has by then never pass for all. Where the files of a run lie on no
+    disk the pipe is refused as before, and a run that only compares its files goes on and says why it can't."""
+    command = [*script, "--input-tf", "1", "--script-tf", "1"]
+    few, many = bars(work / "few.csv", 400, 1).read_bytes(), bars(work / "many.csv", 200_000, 1)
+    spill, piece = ["--spill-dir", work], many.read_bytes()
+
+    def failed(given, *options, source="/dev/stdin", settings=(), start=()):
+        document = json.loads(told([*start, *command, "--ohlcv", source, *options], 1, settings, given)[0])
+        return (document["code"], document["args"]), document["error"]
+
+    places = [(IN_MEMORY, {}), (JAILED, {})]
+    if program == "pineforge-run":  # a test can tell this one that a folder is memory
+        places.append((spill, NO_DISK))
+    for place, settings in places:
+        for asked in ([PLAN], [LIMIT, "auto"]):
+            assert failed(few, *place, *asked, settings=settings) == (USAGE, refused), (place, settings, asked)
+    said = told([*command, "--ohlcv", "/dev/stdin", *IN_MEMORY, WORK_LIMIT, "auto"], given=few)[1].decode()
+    assert (f"{program}: the files of this run can't be compared with a plan, because "
+            f"{refused.removeprefix('error: ')}") in said.splitlines(), said
+
+    limit = 2 * MIB
+    (code, args), text = failed(piece, *spill, LIMIT, "auto", WORK_LIMIT, str(limit))
+    assert text == f"the run's work files need more than their limit of {limit} bytes; raise {WORK_LIMIT}", text
+    assert (code, args) == ("run_resource_quota_exceeded", {
+        "resource": "scratch_bytes", "stage": "admission", "artifact": "spool", "limit": limit,
+        "used": args["used"], "requested": args["requested"], "peak": args["used"]}), args
+    assert limit < args["used"] <= limit + MIB, args
+
+    small = ["/bin/sh", "-c", 'ulimit -f 8192 && exec "$0" "$@"']  # no file above 4 MiB, in blocks of 512 bytes
+    for asked in ([PLAN], [LIMIT, "auto"], [WORK_LIMIT, "auto"]):
+        assert failed(piece, *spill, PLACE, "disk", *asked, start=small) == (
+            ("chart_bars_unreadable", {"reason": "io"}),
+            f"--ohlcv: /dev/stdin: its bars can't be kept in a file in {work}: File too large"), asked
+
+    held = [int(re.search(r"begins with (\d+) bytes in files without a name", failed(
+        given, *spill, LIMIT, "auto", source=source, settings={"TEST_OPEN_FILES": "1"})[1])[1])
+        for source, given in ((many, None), ("/dev/stdin", piece))]
+    print(f"files without a name at the first bar, with the bars from a file and from a pipe: {held}", flush=True)
+    assert held[0] + MIB < len(piece), f"NOT COMPARED: the run itself has {held[0]} bytes in such files"
+    assert held[1] < held[0] + MIB, held
+
+
+def long_lines(script, work):
+    """A line of a CSV file can have any length: here a column has a name of 100 KiB, or the file has 40,000
+    columns. The plan counts eight bytes for each byte above 64 KiB, and all else in it stays. At the smallest
+    limit too the report is that of a run without one, from the file and from a pipe."""
+    command = [*script, "--input-tf", "5", "--script-tf", "5", "--spill-dir", work, "--ohlcv"]
+    short = bars(work / "short.csv", 50, 5)
+    head, _, rows = short.read_bytes().partition(b"\n")
+    usual = plan([*command, short])
+    for name, more in (("column", b"," + b"x" * (100 * 1024)),
+                       ("columns", b"".join(b",%020d" % number for number in range(40_000)))):
+        chart = work / f"{name}.csv"
+        chart.write_bytes(head + more + b"\n" + rows)
+        document = plan([*command, chart])
+        assert document["reading"] - usual["reading"] == 8 * (len(head + more) - 64 * 1024), (name, document, usual)
+        assert all(document[part] == usual[part] for part in PARTS if part not in ("reading", "spare")), \
+            (name, document, usual)
+        report, said = told([*command, chart])
+        assert closed_trades(report), f"NOT COMPARED: {report[:2000]}"
+        for limit in ("auto", str(document["minimum_bytes"])):
+            assert told([*command, chart, LIMIT, limit]) == (report, said), (name, limit)
+            assert told([*command, "/dev/stdin", LIMIT, limit], given=chart.read_bytes()) == \
+                (report.replace(str(chart).encode(), b"/dev/stdin"), said), (name, limit)
 
 
 def limit_for_all_files(script, work, rows):
@@ -2029,6 +2136,20 @@ def run(case, runner, module, missing, work):
         many_trades([sys.executable, "-B", RUN_JSON, "--so", module], work, int(case.split("_")[3]))
     elif case.startswith("made_requests_"):
         made_requests(script, work, int(case.split("_")[2]))
+    elif case == "pipes":
+        bars_from_pipes(script, work)
+    elif case == "pipe_file":
+        file_of_a_pipe(script, work, "pineforge-run",
+                       "the memory of a run can only be counted for regular bar files: /dev/stdin")
+    elif case == "long_lines":
+        long_lines(script, work)
+    elif case == "harness_pipes":  # these three with the Python program
+        bars_from_pipes([sys.executable, "-B", RUN_JSON, "--so", module], work)
+    elif case == "harness_pipe_file":
+        file_of_a_pipe([sys.executable, "-B", RUN_JSON, "--so", module], work, "run_json",
+                       "error: a memory plan needs regular bar files, got /dev/stdin")
+    elif case == "harness_long_lines":
+        long_lines([sys.executable, "-B", RUN_JSON, "--so", module], work)
     elif case.startswith("files_series_"):
         every_series(unspilled, chart, work, int(case.split("_")[2]))
     elif case.startswith("files_"):

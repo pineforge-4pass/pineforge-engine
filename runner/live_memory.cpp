@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "live_memory.hpp"
 #include "json.hpp"
+#include "native_startup.hpp"
 #include "out_of_memory.hpp"
 
 #include <pineforge/detail/live_memory.hpp>
@@ -9,6 +10,7 @@
 #include <curl/curl.h>
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -69,7 +71,7 @@ constexpr std::uint32_t open_lots = 1u << 4;
 
 LiveMemory::LiveMemory(const LiveRun& run, std::optional<std::uint64_t> limit,
                        std::optional<std::uint64_t> store_limit)
-    : runner::ProcessMemory(limit, store_limit) {
+    : runner::ProcessMemory(limit, store_limit), history_(run.history) {
     // The sender has at most 256 orders on their way. For each request the web
     // library can start one more thread, which looks up a name.
     const auto requests = std::min<std::uint64_t>(256, run.receivers * run.at_once);
@@ -80,10 +82,18 @@ LiveMemory::LiveMemory(const LiveRun& run, std::optional<std::uint64_t> limit,
 
     std::error_code error;
     const auto status = std::filesystem::status(run.history, error);
-    if (!error && !std::filesystem::is_regular_file(status))
+    if (!error && std::filesystem::is_fifo(status) && !run.folder.empty() && pipe_.open_in(run.folder)) {
+        read_pieces(run.history, run.history_limit, [&](std::string_view piece) {
+            if (const int failed = pipe_.write(piece))
+                throw std::runtime_error("the history from " + run.history + " can't be kept in a file in " +
+                                         run.folder + ": " + std::strerror(failed));
+        });
+        history_ = pipe_.path();
+    } else if (!error && !std::filesystem::is_regular_file(status)) {
         throw std::runtime_error("the memory of a run can only be counted for regular bar files: " + run.history);
-    if (!std::ifstream(run.history)) throw std::runtime_error("cannot read artifact: " + run.history);
-    const auto lines = runner::count_lines(run.history);
+    }
+    if (!std::ifstream(history_)) throw std::runtime_error("cannot read artifact: " + run.history);
+    const auto lines = runner::count_lines(history_);
     rows_ = lines.count ? lines.count - 1 : 0; // the first line names the columns
     const auto array = rows_ * sizeof(pf_bar_t);
     // The engine of a converted strategy keeps its own copy to the end.

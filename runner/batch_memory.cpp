@@ -74,8 +74,8 @@ constexpr std::uint64_t least_area_bytes = 128 * mib;
 constexpr std::uint64_t spare_bytes = 2 * mib, spare_divisor = 50;
 // Kept back from the run, so that a failure can still be written.
 constexpr std::uint64_t reserve = 512 * kib;
-// The longest line of a CSV file that is counted.
-constexpr std::uint64_t longest_line = 64 * kib;
+// A line of a CSV file counts with this length, and a longer one with its own.
+constexpr std::uint64_t usual_line = 64 * kib;
 // The windows of the two columns beside a finer feed, in the engine and in the
 // script, and the lists that name the feeds.
 constexpr std::uint64_t finer_feed_bytes = 512 * kib;
@@ -165,32 +165,34 @@ constexpr FileKind chart_file{"--ohlcv: ", "chart_bars_unreadable", "io"},
     index_file{"--symbol-feeds: ", "symbol_feeds_refused", "feed_unreadable"},
     finer_file{"--aux-security-feed: ", "security_feed_refused", "aux_feed_shape"};
 
-struct FileSize { std::uint64_t rows = 0, bytes = 0; };
+struct FileSize { std::uint64_t rows = 0, bytes = 0, longest = 0; }; // the longest line of a CSV file
 // A number of bars stands for a binary file with so many.
-FileSize bars_alone(std::uint64_t rows) { return {rows, rows * bar_file_bytes}; }
+FileSize bars_alone(std::uint64_t rows) { return {rows, rows * bar_file_bytes, 0}; }
 
 // Rows from the size, or from one pass over a CSV file in small pieces.
-FileSize count_file(const FileKind& kind, const fs::path& path, bool binary) {
-    const auto refused = [&](const string& why) {
-        return Failure(kind.option + path.string() + ": " + why, kind.code, object({{"reason",kind.reason}}));
+FileSize count_file(const FileKind& kind, const string& path, bool binary) {
+    // The text begins with the path.
+    const auto refused = [&](const string& text) {
+        return Failure(kind.option + text, kind.code, object({{"reason",kind.reason}}));
     };
-    const auto uncounted = [&](const string& why) {
-        return Failure("the memory of a run can only be counted for " + why + ": " + path.string(),
-                       "run_request_invalid", object({{"option","arguments"}}));
-    };
+    string source;
+    try { source = bars_at(path); }
+    catch (const FeedInputError& lost) { throw refused(lost.what()); }
     std::error_code error;
-    const auto status = fs::status(path, error);
-    if (error) throw refused(error.message());
-    if (!fs::is_regular_file(status)) throw uncounted("regular bar files");
+    const auto status = fs::status(source, error);
+    if (error) throw refused(path + ": " + error.message());
+    if (!fs::is_regular_file(status))
+        throw Failure("the memory of a run can only be counted for regular bar files: " + path,
+                      "run_request_invalid", object({{"option","arguments"}}));
     FileSize size;
     if (binary) {
-        size.bytes = fs::file_size(path, error);
-        if (error) throw refused(error.message());
+        size.bytes = fs::file_size(source, error);
+        if (error) throw refused(path + ": " + error.message());
         size.rows = size.bytes / bar_file_bytes;
         return size;
     }
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw refused(std::strerror(errno));
+    std::ifstream in(source, std::ios::binary);
+    if (!in) throw refused(path + ": " + std::strerror(errno));
     std::array<char, 64 * kib> piece;
     std::uint64_t lines = 0, line = 0;
     while (in.read(piece.data(), piece.size()) || in.gcount()) {
@@ -199,8 +201,7 @@ FileSize count_file(const FileKind& kind, const fs::path& path, bool binary) {
             const bool ends = *at == '\n' || *at == '\r';
             lines += ends && line;
             line = ends ? 0 : line + 1;
-            if (line > longest_line)
-                throw uncounted("lines of up to " + std::to_string(longest_line) + " bytes");
+            size.longest = std::max(size.longest, line);
         }
     }
     lines += line != 0;
@@ -479,11 +480,20 @@ BarFiles::BarFiles(const Options& o, const Inputs& in, bool sizes)
         file_bytes += file.bytes;
         return file.rows;
     };
-    const auto count = [&](const FileKind& kind, const fs::path& path, bool binary) {
+    std::optional<string> folder; // for the files that keep pipes, empty where no disk is
+    const auto count = [&](const FileKind& kind, const fs::path& named, bool binary) {
+        const auto path = named.string();
+        std::error_code none;
+        // Where the caller has not asked for a number and only the sizes are wanted, a pipe is left to its loader.
+        if (!binary && (!sizes || o.counted()) && fs::is_fifo(path, none)) {
+            if (!folder) folder = disk_folder(o);
+            if (!folder->empty()) keep_pipe(path, *folder, o.work_limit);
+        }
         const auto file = count_file(kind, path, binary || sizes);
+        longest = std::max(longest, file.longest);
         if (binary) mapped_bytes += file.bytes;
-        else csv_rows[path.string()] = file.rows;
-        if (!o.disks.empty() && !lies_on_disk(path, o.disks)) memory_bytes += file.bytes;
+        else csv_rows[path] = file.rows;
+        if (!o.disks.empty() && !lies_on_disk(bars_at(path), o.disks)) memory_bytes += file.bytes;
         return file;
     };
     if (o.chart_bars) add(chart_bars, bars_alone(*o.chart_bars));
@@ -654,7 +664,7 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
     // What loading a CSV file takes beyond its rows, one file after the other: a
     // piece of the text. A long line needs a longer piece, held twice while it
     // grows, and a cell in quotes is copied.
-    parts_[reading].fixed = mib + 8 * longest_line;
+    parts_[reading].fixed = sum({mib, product(8, std::max(usual_line, longest))});
     parts_[arena].each[area_bytes] = 1;
 }
 

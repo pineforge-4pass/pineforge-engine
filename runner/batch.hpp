@@ -191,6 +191,17 @@ void admit_report(int fd, std::uint64_t bytes);
 // later, those of the engine and those of this program.
 void note_open_files();
 std::uint64_t own_files();
+// Bars from a pipe can be read only once, and a run that counts them before it loads them reads them twice.
+// So the count puts them into a file without a name in this folder. The file counts in the limit for work
+// files, if the user has set one. False: there can be no such file, and nothing was read.
+bool keep_pipe(const string& path, const string& folder, std::optional<std::uint64_t> limit);
+// Where the bars of this path are to be read: there, or in the file that keeps its pipe. Throws each time where
+// the file could not take all of them: the pipe has been read by then, so nobody may read on in it.
+string bars_at(const string& path);
+// All bars are loaded, and the disk has the room of these files back.
+void drop_pipes();
+// A path as Python's pathlib writes it: without redundant separators and '.' components, but with '..'.
+string as_pathlib(const string& path);
 
 class Clock {
 #ifdef PINEFORGE_TEST_PROGRAM

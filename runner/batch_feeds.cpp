@@ -24,10 +24,9 @@ string timeframe(string frame) {
     return frame;
 }
 
-// pathlib drops redundant separators and '.' components, but preserves '..'.
-static string as_pathlib(const fs::path& path) {
+string as_pathlib(const string& path) {
     fs::path result;
-    for (const auto& part : path) if (part != "." && !part.empty()) result /= part;
+    for (const auto& part : fs::path(path)) if (part != "." && !part.empty()) result /= part;
     return result.string();
 }
 static bool is_name(const Value& v) {

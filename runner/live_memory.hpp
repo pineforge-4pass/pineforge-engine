@@ -2,6 +2,7 @@
 #pragma once
 
 #include "process_memory.hpp"
+#include "stored_pipe.hpp"
 #include <pineforge/memory_plan.h>
 
 #include <cstddef>
@@ -14,6 +15,8 @@ namespace pineforge::live {
 // What a live run consists of, as far as its memory goes.
 struct LiveRun {
     std::string history;         // the bar file it starts from
+    std::size_t history_limit = 0; // of its bytes
+    std::string folder;          // on a disk, for a history that comes through a pipe; empty without one
     bool native = false;         // a native module, which keeps no bars
     bool status_file = false;
     bool sender = false;         // the threads that send orders and read the control directory
@@ -32,6 +35,11 @@ public:
     LiveMemory(const LiveRun& run, std::optional<std::uint64_t> limit,
                std::optional<std::uint64_t> store_limit);
     std::int64_t bars() const;
+    // Where the history is to be read: the bar file, or the file that keeps its pipe. A start
+    // that begins again reads it once more. Behind that nobody needs it, and the disk gets the
+    // room of the kept one back.
+    const std::string& history() const { return history_; }
+    void forget_history() { pipe_.close(); }
     // The engine's answer for these bars and for one bar more. Asked twice,
     // the larger number stays.
     void add(const pf_memory_plan_v1& plan, const pf_memory_plan_v1& next_bar);
@@ -48,6 +56,8 @@ public:
 private:
     std::uint64_t rows_ = 0, bars_ = 0, reading_ = 0, engine_ = 0;
     std::uint64_t input_ = 0, delivery_ = 0, web_ = 0, status_ = 0;
+    std::string history_;
+    runner::StoredPipe pipe_;
     std::optional<pf_memory_plan_v1> plan_;
     Parts counted_parts() const override;
     std::string ending(const std::string& told = {}) const;

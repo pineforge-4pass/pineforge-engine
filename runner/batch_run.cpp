@@ -331,8 +331,8 @@ void compare_with_plan(const BarFiles& files, std::uint64_t series, std::int64_t
             std::to_string(trades) + ": name their number with --closed-trades.";
     std::fprintf(stderr, "%s\n", line.c_str());
 }
-// It goes on as well when nobody can count its bars before they are read, as in a pipe. What the loader
-// refuses too is left to its words.
+// It goes on as well when nobody can count its bars before they are loaded, as with a pipe where no disk is.
+// What the loader refuses too is left to its words.
 void run_without_plan(const std::runtime_error& error) {
     const auto* const why = dynamic_cast<const Failure*>(&error);
     if (why && why->code == "run_request_invalid")
@@ -677,6 +677,7 @@ static Report produce(Options& o, Clock& clock, Phases& phases, Window& window,
         inputs.aux_security_finer = load_aux_security_bars(o.finer_feed, inputs.rows_of(o.finer_feed), true);
     if (!o.magnifier_chart.empty())
         inputs.magnifier_chart = load_magnifier_chart(o.magnifier_chart, inputs.rows_of(o.magnifier_chart));
+    drop_pipes();
     if (o.blocks) set_origin(o, inputs);
     const auto batch = PF_BATCH_API(lib, run_backtest_full);
     auto invoke = [&](Run& r) {

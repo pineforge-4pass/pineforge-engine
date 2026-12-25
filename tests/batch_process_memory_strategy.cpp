@@ -5,6 +5,7 @@
 // run, in one block or in numbered small ones, or ends the run with an error of its own.
 // Or it keeps as many waiting orders and open lots as the test names, and an exit for
 // each lot, all under names as long as it says. Or it sends closes without a number of their own.
+// Or it ends the run on its first bar and tells what this program has in files without a name then.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/log.hpp>
@@ -16,6 +17,7 @@
 #include <limits>
 #include <list>
 #include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -49,6 +51,15 @@ std::string made(char letter, int number) {
 }
 // So many entries stand on one bar, each with a name of its own, and one call closes them all.
 int lots() { return given("TEST_LOTS").empty() ? 1 : std::stoi(given("TEST_LOTS")); }
+// The room that the open files without a name take. A disk has it back when the last one is closed.
+std::int64_t in_nameless_files() {
+    std::int64_t bytes = 0;
+    for (int number = 0; number < 1024; ++number) {
+        struct stat file{};
+        if (!::fstat(number, &file) && S_ISREG(file.st_mode) && !file.st_nlink) bytes += file.st_blocks * 512;
+    }
+    return bytes;
+}
 
 class MemoryStrategy final : public pineforge::source::PineStrategyHost {
     std::vector<double> closes_; // of each other symbol, then the daily one
@@ -60,7 +71,7 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
     const int lots_ = lots();
     const std::size_t others_ = given("TEST_OTHER_SYMBOLS").empty() ? 0 : std::stoul(given("TEST_OTHER_SYMBOLS"));
     const bool daily_ = !given("TEST_DAILY_REQUEST").empty();
-    const bool fails_ = !given("TEST_SCRIPT_ERROR").empty();
+    const bool fails_ = !given("TEST_SCRIPT_ERROR").empty(), tells_files_ = !given("TEST_OPEN_FILES").empty();
     int placed_ = 0, bought_ = 0;
 
     void fill() { for (;;) list_.emplace_back(); }
@@ -142,6 +153,9 @@ public:
     void on_source_bar(const pineforge::Bar& bar) override {
         if (waiting_orders || open_lots) return keep_book(bar.close);
         if (!unnumbered_closes.empty()) return close_without_numbers();
+        if (tells_files_)
+            pineforge::pine_runtime_error("the script begins with " + std::to_string(in_nameless_files()) +
+                                          " bytes in files without a name");
         if (pine_bar_index() == 5) {
             if (fills_ == "throws") fill();
             if (fills_ == "noexcept") fill_without_throwing();

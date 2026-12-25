@@ -1636,7 +1636,7 @@ def load_bars(csv_path: Path, so_path: Path | None = None) -> tuple[ctypes.Array
     at so_path reads it. What it leaves goes the bounded packed path if it is canonical
     ASCII, else it is replayed through the unchanged DictReader/conversion contract."""
     try:
-        with csv_path.open("rb", buffering=0) as file:
+        with _open_bars(csv_path) as file:
             # The library is only asked for its reader here. What is wrong with it is
             # said when the run loads it.
             return _read_csv_file(csv_path, file, _reading_library(so_path))[1]
@@ -2837,7 +2837,7 @@ class _AuxSecurityFeed:
                 {"reason": "setter_missing"})
         self.input_tf = _utf8_option(input_tf, "--aux-security-input-tf")
         try:
-            with path.open("rb", buffering=0) as file:
+            with _open_bars(path) as file:
                 # One pass gives the bars, the digest of their values and that of the
                 # file. A file that the library's reader leaves to this program is read
                 # again from its start.
@@ -3009,7 +3009,7 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     batch = []
     hasher = hashlib.sha256(_SYMBOL_FEED_HASH_PREFIX)
     try:
-        with path.open("rb", buffering=0) as file:
+        with _open_bars(path) as file:
             source = _CsvFile(file)
             with suppress(OSError):  # the rows below meet the same error in their turn
                 source.count()
@@ -4609,7 +4609,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     # 4. Preflight: the primary feed is read once and planned by the native planner.
     _advance(phases, "preflight")
     chart, n, source_values_sha256 = _load_chart(args, binary_inputs)
-    source_bytes_sha256 = _sha256_file(args.ohlcv)
+    source_bytes_sha256 = _sha256_file(_bars_at(args.ohlcv))
     if source_bytes_sha256 is None:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: the file cannot be read", "io")
     timezone_text, session_text, syminfo = (_syminfo_clock(args.syminfo) if args.syminfo
@@ -10216,6 +10216,8 @@ class _ProcessMemory:
         # has no room there, the limit that held the engine, and the words of a run that ends there.
         self.room = self.folder = self.held = self.full = None
         self.sizes_only = False  # reads no CSV file, so that only bar_files is right
+        self.longest = 0  # bytes of the longest line that goes on from one piece of a file into the next
+        self.keeps_pipes, self.spill_dir = False, None  # whether a file is made of a pipe's bars, and where
         self.usual_container = self.smallest_container = self.command_files = self.wanted_container = 0
         self.bare_container = self.trade_container = self.refused_below = self.taken = 0
         self.made_area = self.named_area = 0
@@ -10230,6 +10232,8 @@ class _ProcessMemory:
     def __exit__(self, kind, error, tb):
         global _PROCESS_MEMORY
         _PROCESS_MEMORY = self.previous
+        if self.previous is None:  # a count inside of another one leaves the bars to the run
+            _drop_pipes()
         self.free_reserve()
         if self.host_limits:
             import resource
@@ -10297,18 +10301,24 @@ class _ProcessMemory:
         """The rows of a bar file, from its size or from its lines as the loader counts them.
         What is wrong with a file that can't be read is left to the loader's own words."""
         try:
-            info = os.stat(path)
+            info = os.stat(_bars_at(path))
+            if stat.S_ISFIFO(info.st_mode) and not binary:
+                if self.sizes_only:
+                    return 0  # its size shows only at its end, and its bars are for the loader
+                if self.keeps_pipes and _keep_pipe(path, self.spill_dir):
+                    info = os.stat(_bars_at(path))
             if not stat.S_ISREG(info.st_mode):
                 raise _request_invalid(f"error: a memory plan needs regular bar files, got {path}",
                                        "arguments")
             self.bar_files += info.st_size
-            if self.disks and not _lies_on_disk(path, info, self.disks):
+            if self.disks and not _lies_on_disk(_bars_at(path), info, self.disks):
                 self.memory_files += info.st_size
             if binary or self.sizes_only:
                 return info.st_size // ctypes.sizeof(BarC)
-            with open(path, "rb", buffering=0) as file:
+            with _open_bars(path) as file:
                 source = _CountedLines(file)
                 source.count()
+                self.longest = max(self.longest, source.longest)
                 self.csv_rows[os.fspath(path)] = source.rows
                 return source.rows
         except OSError:
@@ -10464,7 +10474,8 @@ class _ProcessMemory:
         stores among them, to whole MiB."""
         counted = self.counted()
         parts = {"program": self.program, "bars": counted - (self.arena if self.closed else 0),
-                 "reading": _READING_BYTES, "engine": self.engine, "arena": self.arena,
+                 "reading": _READING_BYTES + 8 * max(0, self.longest - _CSV_PIECE),
+                 "engine": self.engine, "arena": self.arena,
                  "report": self.report, "outputs": self.outputs}
         fixed = sum(parts.values()) - counted
         spare = 2 * _MEBIBYTE + fixed // 50
@@ -10658,12 +10669,13 @@ class _ProcessMemory:
         return {(file.st_dev, file.st_ino): file.st_blocks * 512
                 for file in found if stat.S_ISREG(file.st_mode)}
 
-    def admit(self, count):
+    def admit(self, count, **where):
         """How much of a write to a file of this program may go in one piece. The run's files are
-        summed again before more than one step could have been added to them."""
+        summed again before more than one step could have been added to them. where: the stage and the
+        artifact of the write, for sum_files()."""
         count = min(count, _WORK_FILE_STEP_BYTES)
         if self.files_refused is None and self.files_unseen + count > _WORK_FILE_STEP_BYTES:
-            self.sum_files(count)
+            self.sum_files(count, **where)
         self.refuse_files()
         self.files_unseen += count
         return count
@@ -10687,7 +10699,8 @@ class _ProcessMemory:
                      "name their number with --closed-trades." if made > counted else ""), file=sys.stderr)
 
     def run_without_plan(self, why):
-        """It goes on as well when nobody can count it ahead: with bars from a pipe, or an older library."""
+        """It goes on as well when nobody can count it ahead: with bars from a pipe where its files are
+        memory, or with an older library."""
         self.counts_files, self.file_most = False, None
         print("run_json: the files of this run can't be compared with a plan, because "
               + str(why).removeprefix("error: "), file=sys.stderr)
@@ -11192,16 +11205,85 @@ def _copied_bars():
 
 
 class _CountedLines(_CsvFile):
-    """A CSV whose lines are counted ahead of its loader. The fixed room for reading a file
-    holds two pieces of text, so a line has to end within one."""
+    """A CSV whose lines are counted ahead of its loader, with the length of the longest one that goes on
+    from one piece into the next. Any other line is shorter than a piece, and the usual room for reading a
+    file holds that."""
+    begun = longest = 0  # bytes: of the line that goes on so far, and of the longest one
 
     def read(self, size=-1):
         piece = super().read(size)
-        if len(piece) == _CSV_PIECE and b"\n" not in piece and b"\r" not in piece:
-            raise _request_invalid(f"error: {self.file.name}: a line is longer than the "
-                                   f"{_CSV_PIECE} bytes that a memory plan counts for it",
-                                   "arguments")
+        ends = [at for at in map(piece.find, (b"\n", b"\r")) if at >= 0]
+        self.begun += min(ends, default=len(piece))
+        self.longest = max(self.longest, self.begun)
+        if ends:
+            self.begun = len(piece) - 1 - max(map(piece.rfind, (b"\n", b"\r")))
         return piece
+
+
+# A pipe can be read only once, and a run whose memory is counted reads its bars twice: for the count, and
+# when they are loaded. So its bytes go into a work file without a name first, where the run has a disk for
+# its files. By the path of the pipe: the open file, or the error that kept the bytes from being complete.
+_PIPES = {}
+
+
+def _bars_at(path):
+    """Where the bytes of a bar file are: the file itself, or the one that keeps those of a pipe."""
+    kept = _PIPES.get(os.fspath(path))
+    if isinstance(kept, OSError):
+        raise OSError(*kept.args)
+    return path if kept is None else f"{_OPEN_FILES}/{kept.fileno()}"
+
+
+def _open_bars(path):
+    return open(_bars_at(path), "rb", buffering=0)
+
+
+def _keep_pipe(path, directory):
+    """Whether the bars of this pipe are in a file of the run from now on. Where the files of a run lie on
+    no disk they are not, and nobody has touched the pipe. Every other error is told where the bars are used,
+    so that half of them can never pass for all."""
+    if _PROCESS_MEMORY.closed or _keeps_files_in_memory() or "PF_SCRATCH_ARENA_FD" in os.environ:
+        return False
+    in_memory = _files_in_memory(directory)
+    if in_memory or in_memory is None and os.environ.get(_WORK_PLACE_VARIABLE) != "disk":
+        return False
+    try:  # before the pipe is open: one that is opened and closed again ends the program that writes to it
+        folder = _disk_report_directory(directory)
+        kept = tempfile.TemporaryFile(dir=folder, buffering=0)
+    except (OSError, RunFailure):
+        return False
+    words = ""
+    try:
+        if not os.path.exists(f"{_OPEN_FILES}/{kept.fileno()}"):  # the only way to read it twice
+            kept.close()
+            return False
+        with open(path, "rb", buffering=0) as pipe:
+            while piece := pipe.read(_CSV_PIECE):
+                words = f"its bars can't be kept in a file in {folder}: "
+                while piece:
+                    most = _may_write(len(piece), stage="admission", artifact="spool")
+                    piece = piece[_write_in_time(kept.fileno(), piece[:most]):]
+                words = ""
+    except OSError as error:
+        kept.close()
+        kept = OSError(error.errno, words + (error.strerror or str(error)))
+    except BaseException:
+        kept.close()
+        raise
+    _PIPES[os.fspath(path)] = kept
+    return True
+
+
+def _drop_pipes():
+    """Give the disk its room back. The next file can get the number of one of these, and so it no longer
+    stands among those that were open before the run."""
+    for kept in _PIPES.values():
+        if not isinstance(kept, OSError):
+            info = os.fstat(kept.fileno())
+            if _PROCESS_MEMORY is not None:
+                _PROCESS_MEMORY.files_before.pop((info.st_dev, info.st_ino), None)
+            kept.close()
+    _PIPES.clear()
 
 
 def _count_in_index(file):
@@ -11401,6 +11483,7 @@ def _in_container(lib):
     """run_backtest_full, for a run that stays inside its container. All of its memory can go to files,
     but only the engine sends it there when there is no more, so the limit holds while the engine runs."""
     memory = _PROCESS_MEMORY
+    _drop_pipes()  # here all bars are loaded, in a run without such a limit too
     if memory is None or memory.room is None:
         return lib.run_backtest_full
 
@@ -11518,6 +11601,7 @@ def _limit_memory(args, *run):
         memory.container = _given_container(args, planning) if found is None else found
     if limit is not None or memory.container is not None:
         memory.disks = _disks_of(args, memory)
+    memory.keeps_pipes, memory.spill_dir = True, args.spill_dir  # the user has asked for this count
     try:
         _count_run(memory, args, *run, limited, work_files)
     except RunFailure as why:  # what the run refuses too is left to its words
@@ -11582,11 +11666,11 @@ def _own_file(path):
     return path
 
 
-def _may_write(count):
+def _may_write(count, **where):
     """How many of these bytes may go into a work file in one piece."""
     if _PROCESS_MEMORY is None or _PROCESS_MEMORY.file_most is None:
         return count
-    return _PROCESS_MEMORY.admit(count)
+    return _PROCESS_MEMORY.admit(count, **where)
 
 
 def _memory_limited():

@@ -18,6 +18,7 @@ struct BarFiles {
     std::uint64_t file_bytes = 0;
     std::uint64_t memory_bytes = 0; // the size of those that are memory, where the run's own files lie on a disk
     std::uint64_t mapped_bytes = 0; // the size of the binary ones, each mapped until the run is over
+    std::uint64_t longest = 0; // the longest line of all CSV files
     // The run's warnings can hold a list with a row for each bar of the chart: the most that
     // such a row takes in work files, and its text in the report.
     std::uint64_t warning_work = 0, warning_text = 0;
@@ -173,6 +174,9 @@ string in_mib(std::uint64_t bytes);
 // Whether files in this folder are memory. Empty when nothing tells. `device` gets the number of what
 // they lie on.
 std::optional<bool> files_in_memory(const string& directory, dev_t* device = nullptr);
+// The folder for the work files of this run where it is known to lie on a disk, else empty. A closed run has its
+// files in its area.
+string disk_folder(const Options& o);
 
 // The memory record is one line about this process, written when all else is
 // done. An empty file means that the process ended without a word.

@@ -1741,6 +1741,8 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
     }
     LiveRun run;
     run.history = c.warmup;
+    run.history_limit = MAX_ARTIFACT;
+    if (auto directory = report_directory(c); !memory_filesystem(directory)) run.folder = std::move(directory);
     run.native = c.native.present;
     run.status_file = !c.status_file.empty();
     run.sender = receivers || !c.control_dir.empty();
@@ -1892,7 +1894,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         // The number stands before the first bar is read.
         strategy.configure(c);
         if (!admit_memory(c, strategy, targets.size(), memory)) return 0;
-        original = read_warmup(c.warmup, MAX_ARTIFACT, static_cast<std::size_t>(memory->bars()));
+        original = read_warmup(memory->history(), MAX_ARTIFACT, static_cast<std::size_t>(memory->bars()));
         artifacts.warmup = original.sha256;
     }
     if (original.refused) std::rethrow_exception(original.refused);
@@ -2256,6 +2258,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     EngineWarnings engine_warnings;
     engine_warnings.say(strategy);
     saved.go_on(live, recorded);
+    if (memory) memory->forget_history(); // from here on no start begins again
     // A run that has ended can't go on, so its state is of no use.
     if (!ledger_final) saved.save_now(live, recorded, whole_report);
     std::uint64_t feed_recorded = ledger_final ? recorded - 1 : recorded;

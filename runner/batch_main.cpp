@@ -760,6 +760,16 @@ Options options(int argc, char** argv, int output, bool supervised,
     return o;
 }
 } // namespace
+string disk_folder(const Options& o) {
+    if (o.jailed || o.in_memory || std::getenv("PF_SCRATCH_ARENA_FD")) return {};
+    string folder = o.directory;
+    if (folder.empty()) {
+        // The engine takes the same one by itself, and says so when there is none.
+        try { folder = scratch(); } catch (const Failure&) { return {}; }
+    }
+    const bool said = env(files_variable) == "disk";
+    return files_in_memory(folder).value_or(!said) ? string() : folder;
+}
 } // namespace pineforge::batch
 
 int main(int argc, char** argv) {

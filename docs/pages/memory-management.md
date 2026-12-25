@@ -121,7 +121,7 @@ bytes.
 | `program_name` | The program that this number is for: `pineforge-run` or `run_json.py` |
 | `program` | The program, its libraries and the strategy, with the start and the stack |
 | `bars` | The bars of every file, and the copies that the engine keeps |
-| `reading` | One fixed size for reading a file, CSV or binary |
+| `reading` | One fixed size for reading a file, CSV or binary. When the longest line of the CSV files has more than 64 KiB, each byte above that adds 8 |
 | `engine` | What the engine needs beside its stores: requests, open positions, waiting orders and the script's own values and lists. `pineforge-run` names the parts in `engine_parts` |
 | `arena` | The scratch area of the [jailed profile](#memory_closed), else 0 |
 | `outputs` | What it takes to record `--outputs` |
@@ -313,6 +313,9 @@ Count like this:
 * A bar file counts with its real size. If you only know its bars, take
   `bar_file_bytes` for each of them. That is the size of a binary file. A CSV file
   is larger.
+* The factors are for CSV files whose lines have up to 64 KiB, as nearly all files do. If a
+  line of yours is longer, name its file in the command when you save the plan. Then
+  `fixed_bytes` and `container_fixed_bytes` have room for that line.
 * `live_work_bytes` and `live_report_bytes` count once, for any number of bars. They are
   for the orders, open lots and exits that can stand at one moment, so they follow
   `pyramiding` and `max_unfilled_orders`. The small files have 1 MiB for these, so both
@@ -453,8 +456,15 @@ combine the plan, the limit, the [limit for a container](#memory_container), the
 [`--work-file-limit auto`](#memory_work_files) with `--bench`, `--report-replay`,
 `--metrics-only` or `--trade-text`. Its plan also refuses `--report-sink-fd`,
 `--capabilities-json` and `--validate-window-only`. `run_json.py` refuses the plan
-together with `--validate-window-only` or `--run-phase-fd`. Beside the plan, both limits and
-the record, bars from a pipe are refused, because nobody can count them before the run.
+together with `--validate-window-only` or `--run-phase-fd`.
+
+**CSV bars can come through a pipe,** also beside the plan, both limits and the record. The
+program has to read them twice then: once to count them, and once to load them. So it writes
+them into a work file first, which is as large as the bars and is gone before the strategy
+starts. That takes a disk. In a container without one, with
+[`--work-files memory`](#memory_no_disk) and in the jailed profile, bars from a pipe are
+refused beside these options. Where [nothing tells](#memory_container_disk) whether the folder
+of the work files lies on a disk, say so with `--work-files disk`.
 
 A strategy library can be too old to count its memory. A run with a limit or with
 a record then ends with `strategy_library_incompatible`, `reason="setter_missing"`,
@@ -518,15 +528,18 @@ With `auto` in the place of the number nothing is limited. The run compares its 
 all the room that the plan has for them, work files and report together. When they take more,
 the run goes on, and one line on standard error says how much it is. If the run has made more
 closed trades than the plan has room for, that line names the
-[option for their number](#memory_closed_trades). When the bars come through a pipe, nobody can
-count them before the run. Then there is no plan, and the line says so.
+[option for their number](#memory_closed_trades). Bars that come through a pipe go into a file
+first, where the run counts them, so the disk needs room for their text. Without it the run ends.
+When the files of the run are memory, nobody can count such bars before the run. Then there is no
+plan, and the line says so.
 
 * **The result stays the same.** A run inside its limit gives the same report.
 * **At the limit the run ends.** It ends with `run_resource_quota_exceeded` and
   exit status 1. The message names the limit and the option to raise.
 * **Every file that the run makes counts:** those of the engine and those of the
   program, with the rows of the report and, in `run_json.py`, its finished text.
-  The bar files do not count, nor does a file that was open before the run.
+  The bar files do not count, nor does a file that was open before the run. The file for
+  [bars from a pipe](#memory_process) counts until the strategy starts.
 * **The count is taken from the blocks in use,** so a file with holes counts only
   what is written. The engine and the program each look before they write, and
   again before about 1 MiB more is written. So a run can use up to about 1 MiB
@@ -845,9 +858,10 @@ holds on a machine without a disk. With [`--work-files memory`](#memory_no_disk)
 no folder.
 
 A folder can be memory without looking like it, as in a container without a disk. A run
-finds out before the first bar when it has a limit for the program or for its container, or
-no limit in a container that has one: it writes up to 8 MiB into a file there and sees where
-Linux counts them. The file is gone again at once.
+finds out before the first bar when it has a limit for the program or for its container, when
+it counts [bars from a pipe](#memory_process), or when it has no limit in a container that has
+one: it writes up to 8 MiB into a file there and sees where Linux counts them. The file is gone
+again at once.
 
 ### The jailed profile {#memory_closed}
 
@@ -1089,8 +1103,10 @@ A run with a limit differs from one without it in these points:
 * **The ledger needs a disk.** A live run with a limit needs the folder of its
   ledger on a disk. A container that keeps its files in memory, as on Cloud Run,
   can't give it one.
-* **The history is a regular file,** and the strategy is compiled with the current
-  engine. A system without `/proc/self/maps` refuses the option.
+* **A history from a pipe goes into a file first.** That file lies beside the ledger until the
+  recorded inputs are played. When this folder is memory, such a history is refused.
+* **The strategy is compiled with the current engine.** A system without `/proc/self/maps`
+  refuses the option.
 
 A script can still need more than was counted, at the places that `open` names. So
 can one input that fills more than 256 orders, and an input of up to 1 MiB that is

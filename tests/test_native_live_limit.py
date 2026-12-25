@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ import time
 
 from kept_pages import compares_memory, on_one_processor
 from test_batch_process_memory import STARTER
+from test_csv_read_memory import piped
 from test_native_live_memory import (
     MIB, MINUTE, START, bar_input, clean, command, counted, history, peak, rows, turns)
 
@@ -317,6 +319,61 @@ def memory_folder(base, work):
     assert "the process memory limit needs files beside the ledger" in text and "tmpfs" in text, text
 
 
+def nameless(pid):
+    """The sizes of the files without a name that this program has open."""
+    sizes = []
+    for entry in Path(f"/proc/{pid}/fd").iterdir():
+        with contextlib.suppress(FileNotFoundError):
+            file = entry.stat()
+            if stat.S_ISREG(file.st_mode) and not file.st_nlink:
+                sizes.append(file.st_size)
+    return sizes
+
+
+def from_a_pipe(base, work):
+    """A history that comes through a pipe gives the plan, the lines and the rows of its file, with a limit
+    as without one, and one that breaks off in the middle of a row ends both alike. It lies in a file beside
+    the ledger, and that is gone when the first new input comes, for a run can go on for months. A ledger in
+    memory has no room for it, and there the pipe is refused."""
+    bars, inputs = 5_000, inputs_after(5_000, 40)
+    file = history(work / "history.csv", bars)
+
+    def line(ledger, warmup, *options):
+        return [*base, "--report-jsonl", "--warmup", warmup, "--ledger", work / ledger, *options]
+
+    with piped(file) as pipe:
+        assert plan(line("none", pipe)) == plan(line("none", file))
+    code, lines, errors, _ = finished(line("whole", file), work, inputs)
+    assert code == 0, f"NOT COMPARED: {errors}"
+    for ledger, options in (("free", ()), ("limited", (LIMIT, "auto"))):
+        with piped(file) as pipe:
+            code, answer, errors, _ = finished(line(ledger, pipe, *options), work, inputs)
+        assert (code, answer) == (0, lines), (ledger, code, errors)
+        assert contents(work / ledger) == contents(work / "whole"), f"{ledger}: other rows"
+
+    broken, ends = work / "broken.csv", []
+    broken.write_bytes(file.read_bytes()[:-20])
+    for options in ((), (LIMIT, "auto")):
+        with piped(broken) as pipe:
+            code, _, errors, _ = finished(line("broken", pipe, *options), work, [])
+        ends.append((code, errors))
+    assert ends[0] == ends[1] and ends[0][0] == 1, ends
+
+    with piped(file) as pipe, Run(line("waits", pipe, LIMIT, "auto")) as run:
+        assert run.give(inputs[0]), run.end()
+        sizes = nameless(run.child.pid)
+    assert sizes, "NOT COMPARED: the test sees no file without a name"
+    assert file.stat().st_size not in sizes, sizes
+
+    unread = work / "unread.pipe"
+    os.mkfifo(unread)
+    with tempfile.TemporaryDirectory(dir="/dev/shm") as directory:
+        ledger = Path(directory) / "ledger"
+        for asked in ([LIMIT, "auto"], [PLAN]):
+            text = refusal([*base, "--warmup", unread, "--ledger", ledger, *asked], ledger)
+            assert f"the memory of a run can only be counted for regular bar files: {unread}\n" in text, text
+
+
 def below_minimum(base, work):
     """One byte below the smallest limit is refused, and the smallest limit is enough."""
     bars, ledger = 5_000, work / "ledger"
@@ -553,7 +610,7 @@ def run(case, host, program, module, *rest):
         refused(host, base, work)
     else:
         {"divided": divided, "memory_folder": memory_folder, "below_minimum": below_minimum,
-         "resumed": resumed, "goes_on": goes_on, "full_disk": full_disk,
+         "pipe": from_a_pipe, "resumed": resumed, "goes_on": goes_on, "full_disk": full_disk,
          "without": without}[case](base, work, *other)
 
 

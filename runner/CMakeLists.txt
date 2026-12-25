@@ -103,7 +103,8 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                              jailed_symbols_1_100000 jailed_symbols_2_100000 jailed_symbols_5_100000 container_closed
                              jailed_symbols_10_100000 container_shares container_files container_smallest container_full
                              container_disk container_found container_binary container_moves container_written
-                             container_bars uncounted_orders names_10000_1000_500)
+                             container_bars uncounted_orders names_10000_1000_500 pipes pipe_file long_lines
+                             harness_pipes harness_pipe_file harness_long_lines)
                     add_test(NAME test_batch_process_memory_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
                             ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_process_memory_strategy>
@@ -1513,7 +1514,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
             target_compile_definitions(native_live_limit_${host} PRIVATE TEST_PINE_MODULE=1)
             list(APPEND _pf_live_limit_cases order_events)
         else()
-            list(APPEND _pf_live_limit_cases divided memory_folder below_minimum full_disk)
+            list(APPEND _pf_live_limit_cases divided memory_folder below_minimum full_disk pipe)
         endif()
         foreach(case IN LISTS _pf_live_limit_cases)
             set(_pf_live_limit_module native_live_memory_${host})
@@ -1558,7 +1559,7 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
     # A checker takes more memory than the limit of a run leaves.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS
        AND NOT PINEFORGE_ENABLE_COVERAGE AND NOT PINEFORGE_LIVE_TSAN)
-        list(APPEND _pf_saved_run_cases limited)
+        list(APPEND _pf_saved_run_cases limited pipe)
     endif()
     foreach(case IN LISTS _pf_saved_run_cases)
         add_test(NAME native_live_saved_run_${case} COMMAND ${Python3_EXECUTABLE} -B
@@ -1566,7 +1567,8 @@ if(PINEFORGE_BUILD_TESTS AND PINEFORGE_BUILD_SOURCE_LAYER)
             $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_saved_run_strategy> ${case})
     endforeach()
     if("limited" IN_LIST _pf_saved_run_cases)
-        set_tests_properties(native_live_saved_run_limited PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
+        set_tests_properties(native_live_saved_run_limited native_live_saved_run_pipe PROPERTIES
+            LABELS "mem;LAB-DISKSCRATCH")
     endif()
     add_test(NAME native_live_saved_types COMMAND ${Python3_EXECUTABLE} -B
         ${PROJECT_SOURCE_DIR}/scripts/check_saved_members.py --nm ${CMAKE_NM} --library
