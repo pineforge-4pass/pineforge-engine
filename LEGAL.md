@@ -10,7 +10,7 @@ The PineForge **runtime** (C/C++ sources under `src/`, `include/`, `tests/`, `cm
 
 See [LICENSE](LICENSE) for the full Apache License 2.0 text.
 
-The `corpus/` and `benchmarks/assets/` git submodules are **public** companion repositories, also under **Apache-2.0** for the PineForge-authored material they contain. Each carries its own `LEGAL.md` (the corpus also a `LICENSE` and `NOTICE`); the per-file scope notes there control (in particular, the TradingView trade-list exports described below are *not* PineForge-licensed works — see "TradingView trade-list exports"). Some test inputs are not distributed in any public repository; see "Data not distributed" below.
+The `corpus/` and `benchmarks/assets/` git submodules are **private** companion repositories, also under **Apache-2.0** for the PineForge-authored material they contain. Each carries its own `LEGAL.md` (the corpus also a `LICENSE` and `NOTICE`); the per-file scope notes there control (in particular, the TradingView trade-list exports described below are *not* PineForge-licensed works — see "TradingView trade-list exports"). Some test inputs are not distributed in any public repository; see "Data not distributed" below.
 
 ## The transpiler is a separate, source-available repository
 
