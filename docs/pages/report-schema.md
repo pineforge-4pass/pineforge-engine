@@ -428,8 +428,12 @@ same. For another symbol it takes texts, too, but not the fields that the record
 such as `type`, `session` and `mintick`. In neither does it take a list or an object. Write these
 names beside `syminfo_metadata`: until then the run goes on without them. A name of another symbol
 has that symbol in front of it, such as `EXCHANGE:B session_holidays`. What the record itself names,
-too, isn't in the array, nor are `null` and an empty text, which leave a setting out. The screen
-(stderr) says the same once for each symbol. The array is not part of the fingerprint.
+too, isn't in the array, nor are `null` and an empty text, which leave a setting out.
+`EXCHANGE:B symbol_calendar_days` stands there wherever the record of that symbol lists its trading
+days one by one: that form counts for the chart's symbol alone, so the run goes on without the list.
+Name the days off of the other symbol in `session_holidays`, or all its trading days in
+`session_calendar`, one `open_ms,close_ms` pair per line. The screen (stderr) says the same once for
+each symbol. The array is not part of the fingerprint.
 
 `/diagnostics/price_step_not_given` is an object. It is present only when the
 file for the symbol names no price step (no `mintick`, no `variable_tick_size` and

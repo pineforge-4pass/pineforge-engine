@@ -175,6 +175,29 @@ def run(case, runner, module, work):
                 assert said == lines, (host, said)
                 named = json.loads(result.stdout)["diagnostics"].get("syminfo_metadata_ignored", [])
                 assert named == names + [f"SYN:OTHER {name}" for name in others], (host, named)
+        # The chart's form of a list of trading days counts for no other symbol. Both programs say so and keep it
+        # back: thousands of names that set nothing would hold the strategy up. A list in the right form counts.
+        opens = [1736173800000, 1736260200000]
+        days = {"symbol_calendar_days": len(opens)}
+        for day, at in enumerate(opens):
+            days.update({f"symbol_calendar_open:{day}": at, f"symbol_calendar_close:{day}": at + 23_400_000})
+        right = {"session_calendar": "\n".join(f"{at},{at + 23_400_000}" for at in opens)}
+        line = ("warning: the record of SYN:OTHER lists its trading days one by one (symbol_calendar_days). That form "
+                "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
+                "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.")
+        for other, facts, told in ((days, {}, True), ({"syminfo_metadata": days}, {}, True),
+                                   ({**days, **right}, right, False)):
+            index.write_text(json.dumps({"symbols": {"SYN:OTHER": {"syminfo": {"type": "stock", **other}}}}))
+            for host in ([runner], [sys.executable, "-B", DOCKER / "run_json.py"]):
+                result = subprocess.run([*host, *indexed[1:]], capture_output=True)
+                assert result.returncode == 0, (host, result)
+                said = [each for each in result.stderr.decode().splitlines() if "symbol_calendar_days" in each]
+                assert said == ([line] if told else []), (host, said)
+                report = json.loads(result.stdout)
+                named = report["diagnostics"].get("syminfo_metadata_ignored", [])
+                assert named == (["SYN:OTHER symbol_calendar_days"] if told else []), (host, named)
+                record = report["applied_runtime"]["symbol_feeds"]["symbols"]["SYN:OTHER"]["facts"]
+                assert record == {"type": "stock", **facts}, (host, record)
     elif case == "ticker_from_id":
         # A record without a ticker names it in its tickerid.
         settings = '={"session":"extended","symbol":"SYN:LANTERN"}'

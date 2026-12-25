@@ -168,7 +168,11 @@ Value facts(const Value& doc) {
         out[key].items.emplace_back(std::to_string(date) + (session ? "=" + string(session) : ""));
     });
     Value::Places places;
-    const auto add = [&](const string& key, const Value& v) { out.insert(key, v, false, places); };
+    // The chart's record can list its trading days one by one. For another symbol these names set nothing, and
+    // thousands of them would hold the strategy up. So they stay here, and note_ignored_names() tells of them.
+    const auto add = [&](const string& key, const Value& v) {
+        if (key.rfind("symbol_calendar_", 0) != 0) out.insert(key, v, false, places);
+    };
     other_fields(info, checked, add);
     other_fields(info.get("syminfo_metadata"), checked, add);
     return out;
@@ -739,6 +743,10 @@ static Value metadata(const Library& lib, pf_strategy_t state, const Inputs& in)
 // nobody knows. docker/run_json.py has the same rule.
 void note_ignored_names(Inputs& in) {
     auto all = array();
+    const auto say = [](const string& line) {
+        try { write_all(2, line); }
+        catch (const std::runtime_error&) {} // a closed screen does not end the run
+    };
     const auto look = [&](const Value& info, const string& symbol) {
         const auto& table = info.get("syminfo_metadata");
         // Texts are facts of another symbol, too, but not the fields that the record itself has to name.
@@ -762,11 +770,16 @@ void note_ignored_names(Inputs& in) {
             names += (names.empty() ? "" : ", ") + key;
             all.items.push_back(symbol.empty() ? key : symbol + " " + key);
         }
-        if (names.empty()) return;
-        try {
-            write_all(2, "warning: inside syminfo_metadata" + (symbol.empty() ? symbol : " of " + symbol)
-                         + " these names set nothing: " + names + ". Write them beside it, in the symbol's record.\n");
-        } catch (const std::runtime_error&) {} // a closed screen does not end the run
+        if (!names.empty())
+            say("warning: inside syminfo_metadata" + (symbol.empty() ? symbol : " of " + symbol)
+                + " these names set nothing: " + names + ". Write them beside it, in the symbol's record.\n");
+        // The chart's form of a list of trading days. facts() keeps it back.
+        const auto named = [&](const char* key) { return present(info.get(key)) || present(table.get(key)); };
+        if (symbol.empty() || !named("symbol_calendar_days") || named("session_calendar")) return;
+        all.items.push_back(symbol + " symbol_calendar_days");
+        say("warning: the record of " + symbol + " lists its trading days one by one (symbol_calendar_days). That form "
+            "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
+            "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.\n");
     };
     if (!in.info.null()) look(in.info, {});
     const auto& symbols = in.index.get("symbols");

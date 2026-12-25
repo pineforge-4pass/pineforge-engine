@@ -2777,11 +2777,19 @@ def _ignored_names_note(args):
             index = json.loads(Path(args.symbol_feeds).read_text(encoding="utf-8"))
             records += [(symbol, entry.get("syminfo")) for symbol, entry in index["symbols"].items()]
     every = []
+
+    def say(line):
+        with suppress(OSError, ValueError):  # a closed screen does not end the run
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+
     for symbol, doc in records:
         record = doc.get("syminfo", doc) if isinstance(doc, dict) else {}
-        table = record.get("syminfo_metadata") if isinstance(record, dict) else None
-        if not isinstance(table, dict):
+        if not isinstance(record, dict):
             continue
+        table = record.get("syminfo_metadata")
+        if not isinstance(table, dict):
+            table = {}
         if symbol:  # texts are facts of another symbol, too, but not the fields that the record itself has to name
             told = {key for key, _ in _other_fields(table, {key for key, _ in _SYMBOL_FACT_KEYS})}
         else:  # these four count in the record itself alone
@@ -2790,14 +2798,17 @@ def _ignored_names_note(args):
         # What the record itself names, too, stands where it belongs.
         names = [key for key, value in table.items()
                  if value is not None and value != "" and key not in told and not record.get(key)]
-        if not names:
-            continue
-        every += [f"{symbol} {key}" if symbol else key for key in names]
-        with suppress(OSError, ValueError):  # a closed screen does not end the run
-            sys.stderr.write("warning: inside syminfo_metadata" + (f" of {symbol}" if symbol else "")
-                             + f" these names set nothing: {', '.join(names)}. Write them beside it, in the "
-                               "symbol's record.\n")
-            sys.stderr.flush()
+        if names:
+            every += [f"{symbol} {key}" if symbol else key for key in names]
+            say("warning: inside syminfo_metadata" + (f" of {symbol}" if symbol else "")
+                + f" these names set nothing: {', '.join(names)}. Write them beside it, in the symbol's record.")
+        # The chart's form of a list of trading days. _symbol_facts keeps it back.
+        if (symbol and (record.get("symbol_calendar_days") or table.get("symbol_calendar_days"))
+                and not (record.get("session_calendar") or table.get("session_calendar"))):
+            every.append(f"{symbol} symbol_calendar_days")
+            say(f"warning: the record of {symbol} lists its trading days one by one (symbol_calendar_days). That form "
+                "counts for the chart's symbol alone, so the run goes on without this list. Name the days off in "
+                "session_holidays, or all trading days in session_calendar, one open_ms,close_ms pair per line.")
     return every or None
 
 
@@ -3120,7 +3131,10 @@ def _symbol_facts(doc, symbol: str) -> list:
     checked = {key for key, _ in _SYMBOL_FACT_KEYS}
     for table in (si, si.get("syminfo_metadata")):
         if isinstance(table, dict):
-            facts.extend(_other_fields(table, checked))
+            # The chart's record can list its trading days one by one. For another symbol these names set nothing, and
+            # thousands of them would hold the strategy up. So they stay here, and _ignored_names_note tells of them.
+            facts.extend((key, value) for key, value in _other_fields(table, checked)
+                         if not key.startswith("symbol_calendar_"))
     return facts
 
 

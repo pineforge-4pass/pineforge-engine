@@ -921,10 +921,12 @@ symbol's trading days whole: one
 `open_ms,close_ms` pair per line, in order and without overlap. With it, a
 trading day that begins on a holiday and ends on the next date is one day for
 its daily bars and for averages that begin anew each day. An empty text takes
-the list away. A request reads the hours of its own symbol, never those of the
-chart. The bundled runners take the two keys for the hours as well: in the
-chart's `--syminfo` file, in a symbol's `syminfo` of the `--symbol-feeds`
-index, and in the `runtime_overrides` of `scripts/run_strategy.py`.
+the list away. The form of the chart's own list, `symbol_calendar_days` and a
+name for each opening and close, sets nothing for another symbol. A request
+reads the hours of its own symbol, never those of the chart. The bundled
+runners take the two keys for the hours as well: in the chart's `--syminfo`
+file, in a symbol's `syminfo` of the `--symbol-feeds` index, and in the
+`runtime_overrides` of `scripts/run_strategy.py`.
 
 On each chart bar the site sees the **last bar of the other symbol that has
 closed by the chart bar's close** (`lookahead_off`) or **that opened by the
