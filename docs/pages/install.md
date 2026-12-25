@@ -71,6 +71,7 @@ ${prefix}/
 │   ├── libpineforge.a          # kernel + Pine adapter (PineForge::pineforge)
 │   ├── libpineforge_kernel.a   # the kernel alone (PineForge::kernel)
 │   ├── libpineforge_window_plan.so   # for docker/run_json.py with --report-policy
+│   ├── libpineforge_compile_heap.so  # Linux: the image compiles with it in a small container
 │   └── cmake/PineForge/
 │       ├── PineForgeConfig.cmake
 │       ├── PineForgeConfigVersion.cmake

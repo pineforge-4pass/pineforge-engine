@@ -517,12 +517,23 @@ fi
 group_limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true)"
 compiler_memory=()
 if [[ "${group_limit}" =~ ^[0-9]{1,18}$ && "${group_limit}" -lt 1073741824 ]]; then
-    # The compiler knows the memory of the machine, not of the container, and lets what it no longer
-    # needs lie until its heap has doubled. Here it clears up when the heap has grown by 5 per cent. That
-    # takes about twice as long, and the library is the same byte for byte.
-    compiler_memory=(--param ggc-min-expand=5 --param ggc-min-heapsize=8192)
+    # The compiler knows the memory of the machine, not of the container. If files lie on a disk here with
+    # 1 GiB of room, each of its programs holds itself to an eighth of the container, and the rest goes into
+    # files (docker/compile_heap.cpp). It never clears up then, for that would bring all of it back. Without
+    # such a disk it clears up when its heap has grown by 5 per cent, not when it has doubled, and takes
+    # about twice as long. The library is the same byte for byte either way.
+    compile_heap="${PREFIX}/lib/libpineforge_compile_heap.so"
+    if [[ ! "${PINEFORGE_COMPILE_AS_BYTES:-}" =~ [1-9] &&
+          "$(LD_PRELOAD="${compile_heap}" PINEFORGE_COMPILE_HEAP_ASK=1073741824 env true 2>/dev/null)" == "files" ]]; then
+        compiler_memory=(--param ggc-min-expand=100 --param ggc-min-heapsize=16777216
+            -wrapper "env,LD_PRELOAD=${compile_heap},PINEFORGE_COMPILE_HEAP_BYTES=$((group_limit / 8))")
+        compiling="so the compiler puts most of its memory into files, which takes longer"
+    else
+        compiler_memory=(--param ggc-min-expand=5 --param ggc-min-heapsize=8192)
+        compiling="and compiling needs about 384 MiB, for a long script more"
+    fi
     if [[ "${group_limit}" -lt 402653184 ]]; then  # said, not refused
-        echo "[pineforge] the container has $((group_limit / 1048576)) MiB, and compiling needs about 384 MiB, for a long script more; PINEFORGE_BUILD_ONLY=1 compiles in a step of its own, so that only this step needs a larger container" >&2
+        echo "[pineforge] the container has $((group_limit / 1048576)) MiB, ${compiling}; PINEFORGE_BUILD_ONLY=1 compiles in a step of its own, so that only this step needs a larger container" >&2
     fi
 fi
 echo "[pineforge] compiling strategy.cpp ..." >&2

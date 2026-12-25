@@ -919,21 +919,29 @@ another size is taken as it is, and `arena` says how large it is. A run that nee
 more than its area ends with `report_sink_failed`, `reason="arena_exhausted"`.
 With a limit the message also names the `scratch_area_bytes` of this run.
 
-### Compile in a step of its own
+### Compile in a step of its own {#memory_compile}
 
-Compile each strategy once. All its runs then use the same library. The largest of
-29 public strategies took 512 MiB and 7 seconds. In a container of less than 1 GiB the
-compiler clears up its memory earlier. There the same strategy took 384 MiB and
-13 seconds, and the library was the same byte for byte. A longer script needs more.
-With `PINEFORGE_BUILD_ONLY=1` the image compiles a strategy
-and does not run it. `PINEFORGE_WORK_DIR` then names the empty folder for the
-library.
+Compile each strategy once. All its runs then use the same library. With
+`PINEFORGE_BUILD_ONLY=1` the image compiles a strategy and does not run it.
+`PINEFORGE_WORK_DIR` then names the empty folder for the library.
 
-The compiler is not in the plan, and no limit of the run holds for it. A container
-that compiles and then runs needs the larger of the two: 384 MiB or its own number from
-the plan. The compiler has ended before the run starts. When the system limits the
-container to less than 384 MiB, the image says so on standard error before it compiles,
-and goes on.
+The compiler is not in the plan, and no limit of the run holds for it. The largest of
+29 public strategies took 512 MiB and 7 seconds. A container of less than 1 GiB can do it
+with less, and the library is the same byte for byte:
+
+* **With a disk 256 MiB are enough.** The compiler puts most of its memory into files. That
+  strategy took 61 seconds in 256 MiB, 14 in 384 and 9 in 512, on the disk of a rented
+  machine, and 600 MiB of room there. The image takes this way if the compiler's files lie on
+  a disk with 1 GiB of free room, in `/tmp` or in the folder that `TMPDIR` names.
+* **Without one it takes 384 MiB.** The compiler clears up its memory earlier, and that
+  strategy took 13 seconds. In a smaller container the system can end the compiler.
+
+When the system limits the container to less than 384 MiB, the image says on standard error
+which of the two ways it takes, and goes on. A much longer script needs a larger container
+on either way.
+
+A container that compiles and then runs needs the larger of two numbers: these 256 or 384 MiB,
+or its own from the plan. The compiler has ended before the run starts.
 
 ## Set one memory limit for the stores {#memory_total}
 
@@ -991,8 +999,8 @@ host, allow as well for these 9 MiB, fixed work buffers, up to 384 KiB of settin
 changed during a live stream, pages the caller reads from a mapped report,
 arrays of a second report held at the same time and one oversized row.
 
-Compiling a strategy is [a step of its own](#memory_container). It takes about 500 MiB,
-or 384 MiB in a small container, whatever limit is set for the run.
+Compiling a strategy is [a step of its own](#memory_compile). It takes about 500 MiB, or
+less in a small container, whatever limit is set for the run.
 
 Bar files are read in pieces, CSV files too. So a long file takes no more memory
 to read than a short one. What stays are its bars: 48 bytes for each bar of the
@@ -1486,7 +1494,7 @@ report from an inherited descriptor instead of a file. It states what the engine
 statement the tree does not settle says so.
 
 **Which image has it.** The environment variable `PINEFORGE_REPORT_SINK_FD` is read by the release
-entrypoint only from engine 1.8.0 on (`docker/entrypoint.sh:1042`).
+entrypoint only from engine 1.8.0 on (`docker/entrypoint.sh:1053`).
 On a 1.7.0 image the entrypoint forwards no sink descriptor (the v1.7.0 `docker/entrypoint.sh` has no
 such line): the variable is ignored without an error and the run produces its report as it does without
 the variable. The flag
@@ -1502,7 +1510,7 @@ report-sink key, so it is not a probe.
 
 The historical grep counts above do not identify newer builds: the build manifest also
 mentions the variable (`docker/entrypoint.sh:267`). On those builds, check that the
-entrypoint actually passes `--report-sink-fd` (`docker/entrypoint.sh:1042`), or compare
+entrypoint actually passes `--report-sink-fd` (`docker/entrypoint.sh:1053`), or compare
 the installed file with the release checksum.
 
 **What the caller passes.** A descriptor number N, open for writing in the process that executes the
@@ -1646,7 +1654,7 @@ to EOF got exit status 0 and a complete verified trailer.
 | A report sink (`strategy_set_report_sink_v1`, `strategy_set_report_sink_fd_v1`) | setter | none | Streams the trades and the equity curve to the sink instead of keeping them in the report. See [Report schema](@ref report_schema) |
 | `--spill-dir DIR` | `docker/run_json.py` flag (`docker/run_json.py:5050`), available only when `run_json.py` is invoked directly: the release entrypoint forwards no command-line flags | the system temporary directory, then `/var/tmp` if disk backing is required | The writable directory for engine scratch and unlinked report temporaries when no arena is attached. The jailed profile refuses it |
 | `--profile jailed` or `PINEFORGE_RUN_JSON_PROFILE=jailed` | `docker/run_json.py` flag (`docker/run_json.py:5086`) or environment (`environment_profile` at `docker/run_json.py:4960`); the release entrypoint forwards the environment form only | `unjailed` | Selects the bounded-memory table backend and the inherited arena for the Python host. It is the scratch profile of the engine run, not a read-only container: the entrypoint itself still compiles in `${TMPDIR:-/tmp}`. Every executed success report carries `diagnostics.run_profile` (`"jailed"` or `"unjailed"`) and `diagnostics.scratch_arena_jailed` (true only when the jailed profile ran and the arena admission succeeded; `_add_scratch_arena_diagnostics` at `docker/run_json.py:5538-5543`); the marker records the checked profile and the admission, not an independent check of operating-system confinement |
-| `PINEFORGE_REPORT_SINK_FD` | environment, read by the release entrypoint (`PINEFORGE_REPORT_SINK_FD` at `docker/entrypoint.sh:1042`) | unset | When set, the entrypoint passes `--report-sink-fd <value>` to `run_json.py`, so the report records stream to that inherited descriptor. `run_json.py` validates the value: a descriptor number from 3 through `INT_MAX`, not 5, not combined with `--report-sink`, not in a benchmark run (`PINEFORGE_BENCH`), not in a validate-only run and not the same number as `--run-phase-fd` (`_validate_sink_options` at `docker/run_json.py:5652`); a refusal is a `run_request_invalid` failure with exit status 2. Unset, nothing changes |
+| `PINEFORGE_REPORT_SINK_FD` | environment, read by the release entrypoint (`PINEFORGE_REPORT_SINK_FD` at `docker/entrypoint.sh:1053`) | unset | When set, the entrypoint passes `--report-sink-fd <value>` to `run_json.py`, so the report records stream to that inherited descriptor. `run_json.py` validates the value: a descriptor number from 3 through `INT_MAX`, not 5, not combined with `--report-sink`, not in a benchmark run (`PINEFORGE_BENCH`), not in a validate-only run and not the same number as `--run-phase-fd` (`_validate_sink_options` at `docker/run_json.py:5652`); a refusal is a `run_request_invalid` failure with exit status 2. Unset, nothing changes |
 | `pf_cache_policy_v1` through `strategy_set_cache_policy_v1` | optional bytes per supported cache kind, per handle | [default budgets](#memory_defaults) | Omitted kinds use defaults; explicit zero bypasses caching. Nonzero ledger bytes must convert to 1–1,048,576 decoded entries; other kinds bypass below one line. A cold read uses backing. Settings freeze at run admission; an idle replacement affects the next run. A standalone C++ ledger also accepts an optional row budget through its constructor or `TradeLedger::set_cache_rows`, including zero to bypass. |
 | Calendar projection and recorded-tape pages | C++ overloads | 256 KiB per calendar column and per recorded tape | Selects optional resident payload and complete shared read-through-cache metadata, allocated lazily; zero, sub-page sizes and optional allocation failures read from the provider through bypass. Production projections up to one transfer page stay in memory; larger projections use the report-sink scratch directory or its default. Each active read has a separate fixed transfer page. Logical rows and raw-array ownership are unchanged; see [Feed projection readers](../feed-projections.md) |
 | Resident event and row limits of the command journal and order book | implementation constants | fixed constants (next section) | The optional cache policy does not resize these fixed workspaces or cap retained history. The journal's resident-event threshold and the book's resident-row limit remain fixed |

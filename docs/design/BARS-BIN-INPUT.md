@@ -213,7 +213,7 @@ docker/run_json.py:9730; `stdout` docker/run_json.py:8773-8775).
 This selection contract belongs to `run_json.py`. The container entrypoint
 still sets `OHLCV` to `/in/ohlcv.csv` (subject to its input-directory prefix)
 and invokes `--ohlcv`; renaming its mount alone does not switch routes
-(`OHLCV` docker/entrypoint.sh:142; `OHLCV` docker/entrypoint.sh:1071).
+(`OHLCV` docker/entrypoint.sh:142; `OHLCV` docker/entrypoint.sh:1082).
 
 ## 4. HPO
 

@@ -238,8 +238,8 @@ digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
 The container compiles the strategy first, whatever limit is set for the run. The largest of 29 public
-strategies took 512 MiB and 7 seconds for that. In a container of less than 1 GiB the compiler clears up its
-memory earlier, and there the same strategy took 384 MiB and 13 seconds. A longer script needs more.
+strategies took 512 MiB and 7 seconds for that. [With a disk](../docs/pages/memory-management.md#memory_compile)
+256 MiB are enough and take a minute, without one 384 MiB. A longer script needs more.
 `PINEFORGE_MEMORY_PLAN=1` prints how much memory the run itself needs, in the place of the run.
 `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` then keeps the run and its files inside the container. See
 [the size of a container](../docs/pages/memory-management.md#memory_container).
