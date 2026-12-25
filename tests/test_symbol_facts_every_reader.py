@@ -18,7 +18,8 @@ from test_market_profiles import DOCKER, bars
 # steps by price, the rates between two currencies, and names that only a script reads.
 FULL = {
     "tickerid": "MADEUP:ONE", "type": "stock", "currency": "GBP", "basecurrency": "", "description": "A made-up share",
-    "country": "GB", "timezone": "Etc/GMT+5", "session": "0900-1500", "session_kind": "regular",
+    "pro_name": "MADEUP:ONE1!", "country": "GB", "timezone": "Etc/GMT+5", "session": "0900-1500",
+    "session_kind": "regular",
     "regular_hours": "0900-1500", "extended_hours": "0700-1800", "mintick": "0.05", "pointvalue": 2,
     "mincontract": 0.001, "pricescale": 100, "minmove": 5, "margin_long": 50.5, "closing_prints": True,
     "variable_tick_size": "0.05  10 0.1", "session_holidays": [20300110, 20300111],
@@ -34,18 +35,23 @@ EXPECTED = {
     "session_holidays": [20300110, 20300111, 20300116], "session_corrections": ["20300115 0900-1200"],
     "price_steps": [0.05, 0.1], "price_limits": [10], "one GBP in JPY": 187.25,
     "number pricescale": 100, "number minmove": 5, "number margin_long": 50.5, "number closing_prints": 1,
-    "text sector": "water", "number founded": 1901, "text founded": "", "text code": "5", "number code": None,
+    "text pro_name": "MADEUP:ONE1!", "text sector": "water", "number founded": 1901, "text founded": "",
+    "text code": "5", "number code": None,
 }
-NAMES = "mincontract,pricescale,minmove,margin_long,closing_prints,sector,founded,share,code,nothing,empty,odd,type"
+NAMES = ("mincontract,pricescale,minmove,margin_long,closing_prints,pro_name,sector,founded,share,code,nothing,empty,"
+         "odd,type")
 SAME = [
-    ("each kind of fact", FULL),
-    ("inside the member syminfo", {"syminfo": {"type": "stock", "mintick": 0.25}, "profile": {"name": "Made up"}}),
+    ("each kind of fact", FULL, EXPECTED),
+    ("each closing print", {"closing_prints": "all"}, {"number closing_prints": 2}),
+    ("inside the member syminfo", {"syminfo": {"type": "stock", "mintick": 0.25}, "profile": {"name": "Made up"}},
+     {"type": "stock", "mintick": 0.25}),
     ("numbers in the table syminfo_metadata", {"mintick": 0.25, "syminfo_metadata": {
-        "pricescale": 4, "minmove": "1", "founded": 1901, "mintick": 3, "qty_step": 3}}),
+        "pricescale": 4, "minmove": "1", "founded": 1901, "mintick": 3, "qty_step": 3}},
+     {"mintick": 0.25, "number minmove": 1}),
     # A number under the name of a text and a text under the name of a number, or a value that is neither.
     ("values of a wrong type", {
-        "type": 5, "pricescale": "100", "odd": True, "sector": {"name": "water"}, "founded": [1901]}),
-    ("nothing", {}),
+        "type": 5, "pricescale": "100", "odd": True, "sector": {"name": "water"}, "founded": [1901]}, {}),
+    ("nothing", {}, {}),
 ]
 REFUSED = [
     ("a text that is no text", {"country": 1}, "syminfo.country must be text"),
@@ -63,7 +69,7 @@ REFUSED = [
     ("rates without a list", {"currency_rates": {}}, "syminfo.currency_rates must be a list of pairs"),
     ("steps that end with a price", {"variable_tick_size": "0.01 10"}, None),  # the words are not the same
     ("a word for closing prints", {"closing_prints": "sometimes"},
-     'syminfo.closing_prints must be true or false, got "sometimes"'),
+     'syminfo.closing_prints must be true, false or "all", got "sometimes"'),
     ("no object", [1], "the syminfo is not a JSON object"),
 ]
 
@@ -92,7 +98,7 @@ def answers(runner, program, library, work, record):
 
 
 def same(*programs, work):
-    for what, record in SAME:
+    for what, record, expected in SAME:
         first = None
         for name, code, said, facts in answers(*programs, work, record):
             assert code == 0 and facts is not None, (what, name, code, said[-2000:])
@@ -100,9 +106,8 @@ def same(*programs, work):
             different = {key: (first.get(key), facts.get(key)) for key in {*first, *facts}
                          if first.get(key) != facts.get(key)}
             assert not different, (what, "pineforge-run and", name, different)
-        if record is FULL:
-            wrong = {key: (value, first[key]) for key, value in EXPECTED.items() if first[key] != value}
-            assert not wrong, (what, "expected and got", wrong)
+        wrong = {key: (value, first[key]) for key, value in expected.items() if first[key] != value}
+        assert not wrong, (what, "expected and got", wrong)
 
 
 def refused(*programs, work):

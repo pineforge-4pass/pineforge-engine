@@ -2,8 +2,9 @@
 """A market profile gives the facts of a symbol's market, and the user's own values go before it, name by name
 (docs/pages/configuration.md, "The facts of a market").
 
-  python3 tests/test_market_profiles.py history|live|names PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
+  python3 tests/test_market_profiles.py history|together|live|names|plan PINEFORGE-RUN PINEFORGE-LIVE LIBRARY
 """
+from datetime import date, timedelta
 import hashlib
 import json
 import os
@@ -28,9 +29,15 @@ HEAD = {"name": "Made-up shares", "checked": "2030-01-05", "days_off_until": "20
 FACTS = {"type": "stock", "timezone": "Etc/GMT+5", "session": "0900-1500", "extended_hours": "0700-1800",
          "mintick": 0.01, "variable_tick_size": "0.01 10 0.05", "currency": "EUR",
          "session_holidays": [20300101, 20300115], "session_corrections": [[20300110, "0900-1200"]]}
-PROFILES = {"made-up-shares": {"profile": HEAD, "syminfo": FACTS},
+# The profile of the futures has no days off. Round the clock there are none.
+PROFILES = {"made-up-futures": {"profile": {"name": "Made-up futures", "checked": "2030-01-04", "days_off_until": None},
+                                "syminfo": {"type": "futures", "timezone": "Etc/GMT+5", "session": "0900-1500",
+                                            "mintick": 0.25, "pricescale": 4, "minmove": 1, "qty_step": 1}},
+            "made-up-shares": {"profile": HEAD, "syminfo": FACTS},
             "round-the-clock": {"profile": {"name": "Made-up coins", "checked": "2030-01-06"},
                                 "syminfo": {"type": "crypto", "timezone": "UTC", "session": "24x7"}}}
+NO_DAYS_OFF = ("warning: the market profile made-up-futures has no days off in it, so each weekday counts as a trading "
+               "day. Name them in session_holidays.")
 # The same facts as the strategy finds them.
 REACHED = {**{name: FACTS[name] for name in ("type", "timezone", "session", "extended_hours", "mintick", "currency",
                                              "session_holidays")},
@@ -61,7 +68,8 @@ def run(command, facts=None, code=0):
     environment = {key: value for key, value in os.environ.items() if not key.startswith(("PINEFORGE_", "PF_"))}
     if facts is not None:
         facts.unlink(missing_ok=True)
-        environment.update(PINEFORGE_TEST_FACTS=str(facts), PINEFORGE_TEST_NAMES="closing_prints,sector")
+        environment.update(PINEFORGE_TEST_FACTS=str(facts),
+                           PINEFORGE_TEST_NAMES="closing_prints,sector,pro_name,root,pricescale,minmove")
     result = subprocess.run(list(map(str, command)), capture_output=True, text=True, env=environment)
     assert result.returncode == code, (command, result.returncode, result.stdout[-2000:], result.stderr[-2000:])
     return result, json.loads(facts.read_text()) if facts is not None and facts.exists() else None
@@ -86,8 +94,9 @@ def told(set_over_it=(), days_off="profile"):
             "sha256": hashlib.sha256(text.encode()).hexdigest(), "set_over_it": list(set_over_it), "days_off": days_off}
 
 
-def history(runner, _live, library, work):
-    chart, own = work / "chart.csv", work / "own.json"
+def backtests(runner, library, work):
+    """The two programs that play history, as one call."""
+    chart = work / "chart.csv"
     programs = [[installed(runner, work)], [sys.executable, "-B", installed(DOCKER / "run_json.py", work)]]
 
     def play(*options, days=(0,), code=0):
@@ -99,6 +108,12 @@ def history(runner, _live, library, work):
                                  "--spill-dir", work, *options], work / f"facts-{number}.json", code)
             answers.append((json.loads(result.stdout), result.stderr, facts))
         return answers
+
+    return play
+
+
+def history(runner, _live, library, work):
+    play, own = backtests(runner, library, work), work / "own.json"
 
     # Nothing chosen: the report has no word of a profile, and the engine's own values count.
     for report, screen, facts in play():
@@ -132,11 +147,59 @@ def history(runner, _live, library, work):
     for report, screen, _ in play("--market-profile", "made-up-shares", "--syminfo", own, days=(0, 84)):
         assert "notes" not in report["diagnostics"] and end not in screen, "the user's list has no such end"
 
+    # A profile without days off: the report and the screen say what to do. They are silent where the user has named
+    # days off, and for a market that trades round the clock.
+    for report, screen, _ in play("--market-profile", "made-up-futures"):
+        assert report["applied_runtime"]["market_profile"]["days_off"] == "none", report["applied_runtime"]
+        assert screen.count(NO_DAYS_OFF + "\n") == 1, screen
+        assert report["diagnostics"]["notes"] == [NO_DAYS_OFF.replace("warning: ", "")], report["diagnostics"]
+    for options in (("made-up-futures", "--syminfo", own), ("round-the-clock",)):
+        for report, screen, _ in play("--market-profile", *options):
+            assert "notes" not in report["diagnostics"] and "warning: the market" not in screen, (options, screen)
+
     # A name that isn't there.
     for report, _, facts in play("--market-profile", "made-up-share", code=2):
         assert report["code"] == "run_request_invalid" and facts is None, (report, facts)
         assert report["error"] == ('--market-profile: there is no market profile "made-up-share"; there are '
-                                   "made-up-shares, round-the-clock"), report
+                                   "made-up-futures, made-up-shares, round-the-clock"), report
+
+
+def together(runner, _live, library, work):
+    """Some names state one fact together. Where the user says it, nothing of the profile's stays beside it."""
+    play, own = backtests(runner, library, work), work / "own.json"
+    listed = {"symbol_calendar_days": 1, "symbol_calendar_open:0": MONDAY, "symbol_calendar_close:0": MONDAY + 6 * HOUR}
+    for profile, record, days_off, reached in (
+            # The days with hours of their own go by the usual hours, and all hours by the time zone.
+            ("made-up-shares", {"session": "0900-1600"}, "profile",
+             {**REACHED, "session": "0900-1600", "session_corrections": []}),
+            ("made-up-shares", {"timezone": "Etc/GMT+4", "session": "0900-1700"}, "profile",
+             {**REACHED, "timezone": "Etc/GMT+4", "session": "0900-1700", "extended_hours": "",
+              "session_corrections": []}),
+            # The profile's own words are no other hours.
+            ("made-up-shares", {"timezone": "Etc/GMT+5", "session": "0900-1500"}, "profile", REACHED),
+            # The list of all trading days has the days off and the short ones in it. The table of numbers counts, too.
+            ("made-up-shares", {"syminfo_metadata": listed}, "own",
+             {**REACHED, "session_holidays": [], "session_corrections": []}),
+            # The price step is a number, two counts or a table by price. The engine's own number is 0.01. One count
+            # alone stands beside the profile's number.
+            ("made-up-futures", {"syminfo_metadata": {"pricescale": 100, "minmove": 5}}, "none",
+             {"mintick": 0.01, "number pricescale": 100, "number minmove": 5}),
+            ("made-up-futures", {"pricescale": 100}, "none",
+             {"mintick": 0.25, "number pricescale": 100, "number minmove": None}),
+            ("made-up-futures", {"variable_tick_size": "0.25 10 0.5"}, "none",
+             {"mintick": 0.25, "price_steps": [0.25, 0.5], "number pricescale": None, "number minmove": None}),
+            # The least quantity is its step, too.
+            ("made-up-futures", {"mincontract": 5}, "none", {"qty_step": 5}),
+            # An empty list says that there are no days off. null and an empty text say nothing.
+            ("made-up-futures", {"session_holidays": []}, "own", {"session_holidays": []}),
+            ("made-up-shares", {"mintick": None, "timezone": "", "session": None, "session_holidays": None}, "profile",
+             REACHED)):
+        own.write_text(json.dumps(record))
+        answers = play("--market-profile", profile, "--syminfo", own)
+        for report, _, facts in answers:
+            held(facts, reached, record)
+            assert report["applied_runtime"]["market_profile"]["days_off"] == days_off, (record, report)
+        assert answers[0][0]["applied_runtime"] == answers[1][0]["applied_runtime"], (record, answers)
 
 
 def live(_runner, program, library, work):
@@ -160,21 +223,24 @@ def live(_runner, program, library, work):
 
     # The file that a backtest takes. Its path has a "=" in it, behind the last "/".
     own.write_text(json.dumps({"syminfo": {
-        "tickerid": "MADEUP:TWO", "type": "stock", "timezone": "Etc/GMT+5", "session": "0900-1500", "mintick": 0.05,
-        "sector": "water", "closing_prints": True, "session_holidays": [20300110]}}))
-    from_file = {"tickerid": "MADEUP:TWO", "ticker": "TWO", "type": "stock", "timezone": "Etc/GMT+5",
-                 "session": "0900-1500", "mintick": 0.05, "text sector": "water", "number closing_prints": 1,
-                 "session_holidays": [20300110]}
+        "tickerid": "MADEUP:TWO", "pro_name": "MADEUP:TWO1!", "root": "TWO", "type": "stock", "timezone": "Etc/GMT+5",
+        "session": "0900-1500", "mintick": 0.05, "sector": "water", "closing_prints": True,
+        "session_holidays": [20300110], "session_corrections": [[20300107, "0900-1500"], [20300108, "0900-1500"]]}}))
+    from_file = {"tickerid": "MADEUP:TWO", "ticker": "TWO", "text pro_name": "MADEUP:TWO1!", "text root": "TWO",
+                 "type": "stock", "timezone": "Etc/GMT+5", "session": "0900-1500", "mintick": 0.05,
+                 "text sector": "water", "number closing_prints": 1, "session_holidays": [20300110],
+                 "session_corrections": ["20300107 0900-1500", "20300108 0900-1500"]}
     screen, facts = play("file", "--syminfo", own)
     held(facts, from_file, "a file alone")
     assert "notice: market profile" not in screen and noted("file") is None, screen
-    # A pair on the line goes before the file, on either side of it, and so do the options of their own.
+    # A pair on the line goes before the file, on either side of it, and so do the options of their own. The other names
+    # of an ID go with it. The days with hours of their own stay: they are the user's words as well.
     pair = ("--syminfo", "mintick=0.25")
     for ledger, options in (("behind", ("--syminfo", own, *pair)), ("ahead", (*pair, "--syminfo", own))):
         held(play(ledger, *options)[1], {**from_file, "mintick": 0.25}, ledger)
-    days = [word for day in (20300107, 20300108) for word in ("--syminfo", f"session_corrections={day}=0900-1500")]
-    held(play("options", "--syminfo", own, "--symbol", "MADEUP:ONE", "--session", "0900-1600", *days)[1],
-         {**from_file, "tickerid": "MADEUP:ONE", "ticker": "ONE", "session": "0900-1600"}, "options of their own")
+    held(play("options", "--syminfo", own, "--symbol", "MADEUP:ONE", "--session", "0900-1600")[1],
+         {**from_file, "tickerid": "MADEUP:ONE", "ticker": "ONE", "text pro_name": "", "text root": "",
+          "session": "0900-1600"}, "options of their own")
 
     # The profile, and values of the user's own over it.
     screen, facts = play("profile", *profile)
@@ -182,7 +248,8 @@ def live(_runner, program, library, work):
     said = "pineforge-live: notice: market profile made-up-shares, checked on 2030-01-05, days off "
     assert screen.count(said + "up to 2030-03-29\n") == 1, screen
     text = json.dumps(PROFILES["made-up-shares"], indent=2)
-    note = {"name": "made-up-shares", "sha256": hashlib.sha256(text.encode()).hexdigest(), **PROFILES["made-up-shares"]}
+    note = {"name": "made-up-shares", "sha256": hashlib.sha256(text.encode()).hexdigest(), "profile": HEAD,
+            "facts": FACTS, "syminfo": FACTS}
     assert noted("profile") == note, noted("profile")
     screen, facts = play("over", *profile, *pair, "--syminfo", "session_holidays=20300110")
     held(facts, {**REACHED, "mintick": 0.25, "price_steps": [], "price_limits": [], "session_holidays": [20300110],
@@ -191,27 +258,39 @@ def live(_runner, program, library, work):
                         "session_holidays, session_corrections\n") == 1, screen
 
     # The same ledger goes on with a day off that joins the profile ahead of the last bar, and notes the new profile.
-    # When a day of the past is gone, the start is refused and the note stays. It is a file of facts: with it the ledger
-    # goes on.
-    file = program.parent.parent / FOLDER / "made-up-shares.json"
+    # When a day of the past is gone, the start is refused and the note stays. It is a file of all facts, those of the
+    # user's file among them: with it alone the ledger goes on.
+    file, few = program.parent.parent / FOLDER / "made-up-shares.json", {"sector": "water", "pointvalue": 2}
+    own.write_text(json.dumps(few))
+    both = (*profile, "--syminfo", own)
 
     def changed(holidays):
-        profile = {"profile": HEAD, "syminfo": {**FACTS, "session_holidays": holidays}}
-        file.write_text(json.dumps(profile))
-        return {"name": "made-up-shares", "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), **profile}
+        facts = {**FACTS, "session_holidays": holidays}
+        file.write_text(json.dumps({"profile": HEAD, "syminfo": facts}))
+        return {"name": "made-up-shares", "sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "profile": HEAD,
+                "facts": facts, "syminfo": {**few, **facts}}
 
+    play("both", *both)
     ahead = changed([20300101, 20300115, 20300118])
-    play("profile", *profile)
-    assert noted("profile") == ahead, noted("profile")
+    play("both", *both)
+    assert noted("both") == ahead, noted("both")
     changed([20300115, 20300118])
-    screen, _ = play("profile", *profile, code=1)
+    screen, _ = play("both", *both, code=1)
     assert "native ledger deployment identity or schema mismatch" in screen, screen
-    assert noted("profile") == ahead, noted("profile")
+    assert noted("both") == ahead, noted("both")
     kept = work / "kept.json"
     kept.write_text(json.dumps(ahead))
-    (work / "profile.state").unlink(missing_ok=True)  # the strategy writes its facts only where it begins anew
-    _, facts = play("profile", "--syminfo", kept, "--symbol", "MADEUP:ONE")
-    held(facts, {**REACHED, "session_holidays": [20300101, 20300115, 20300118]}, "the facts that the ledger has kept")
+    (work / "both.state").unlink(missing_ok=True)  # the strategy writes its facts only where it begins anew
+    _, facts = play("both", "--syminfo", kept, "--symbol", "MADEUP:ONE")
+    held(facts, {**REACHED, "session_holidays": [20300101, 20300115, 20300118], "text sector": "water",
+                 "pointvalue": 2}, "the facts that the ledger has kept")
+
+    # A profile without days off: the start says what to do, unless the user has named some.
+    futures = ("--market-profile", "made-up-futures", "--symbol", "MADEUP:ONE")
+    screen, _ = play("none", *futures)
+    assert screen.count(f"pineforge-live: {NO_DAYS_OFF}\n") == 1, screen
+    screen, _ = play("named", *futures, "--syminfo", "session_holidays=20300115")
+    assert "warning: the market" not in screen, screen
 
     # A run whose last bar lies behind the profile's days off hears it at its start.
     write_csv(warmup, bars(84))
@@ -222,7 +301,8 @@ def live(_runner, program, library, work):
 
     for options, words in (
             (("--market-profile", "nowhere", "--symbol", "MADEUP:ONE"),
-             '--market-profile: there is no market profile "nowhere"; there are made-up-shares, round-the-clock'),
+             '--market-profile: there is no market profile "nowhere"; there are made-up-futures, made-up-shares, '
+             "round-the-clock"),
             (("--syminfo", "mintick", "--symbol", "MADEUP:ONE"), "--syminfo mintick is neither KEY=VALUE nor a file"),
             (("--syminfo", own, "--syminfo", own), "--syminfo takes one file"),
             (("--market-profile", "made-up-shares", "--native-config", own), "native-config refuses --market-profile")):
@@ -235,17 +315,48 @@ def names(runner, live_program, _library, work):
     for program in (installed(runner, work), installed(live_program, work)):
         result, _ = run([program, "--list-market-profiles"])
         assert result.stdout == (
+            "made-up-futures: Made-up futures; 0900-1500 Etc/GMT+5; checked on 2030-01-04; no days off in it, name "
+            "them in session_holidays\n"
             "made-up-shares: Made-up shares; 0900-1500 Etc/GMT+5; checked on 2030-01-05; days off up to 2030-03-29\n"
             "round-the-clock: Made-up coins; 24x7 UTC; checked on 2030-01-06; no days off\n"), result.stdout
         result, _ = run([program, "--show-market-profile", "round-the-clock"])
         assert result.stdout == json.dumps(PROFILES["round-the-clock"], indent=2) + "\n", result.stdout
         result, _ = run([program, "--show-market-profile", "nowhere"], code=2)
         assert not result.stdout and result.stderr == (
-            f'{program.name}: --show-market-profile: there is no market profile "nowhere"; there are made-up-shares, '
-            "round-the-clock\n"), result
+            f'{program.name}: --show-market-profile: there is no market profile "nowhere"; there are made-up-futures, '
+            "made-up-shares, round-the-clock\n"), result
+
+
+def plan(runner, live_program, library, work):
+    """--memory-plan counts the facts of a profile as it counts the same ones in a file, and a run with a long list of
+    them starts with the size that the plan names."""
+    days_off = [int((date(2031, 1, 1) + timedelta(day)).strftime("%Y%m%d")) for day in range(2_000)]
+    text = json.dumps({"profile": HEAD, "syminfo": {**FACTS, "session_holidays": days_off}})
+    own, chart, feed = work / "own.json", work / "chart.csv", work / "feed.jsonl"
+    own.write_text(text)
+    write_csv(chart, bars(0))
+    feed.write_text("")
+    backtest = ("--so", library, "--ohlcv", chart, "--input-tf", "60", "--script-tf", "60")
+    for program, options in (
+            (runner, backtest), (DOCKER / "run_json.py", backtest),
+            (live_program, ("run", "--strategy", library, "--warmup", chart, "--feed", feed, "--mode", "bars",
+                            "--script-tf", "60", "--symbol", "MADEUP:ONE", "--ledger", work / "ledger"))):
+        place = installed(program, work)
+        (place.parents[1] / FOLDER / "made-up-shares.json").write_text(text)
+        command = [*([sys.executable, "-B"] if place.suffix == ".py" else []), place, *options]
+        profile = ("--market-profile", "made-up-shares")
+        # The facts count in one of these two parts. The others can differ by some pages from start to start.
+        counted = []
+        for said in (profile, ("--syminfo", own)):
+            document = json.loads(run([*command, *said, "--memory-plan"])[0].stdout)
+            counted.append((document["engine"], document["report"]))
+        assert counted[0] == counted[1], (place.name, "engine and report with a profile and with a file", counted)
+        _, facts = run([*command, *profile, "--process-memory-limit", "auto"], work / "facts.json")
+        held(facts, {"session_holidays": days_off}, place.name)
 
 
 if __name__ == "__main__":
     case, *arguments = sys.argv[1:]
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
-        {"history": history, "live": live, "names": names}[case](*map(Path, arguments), Path(directory))
+        {"history": history, "together": together, "live": live, "names": names, "plan": plan}[case](
+            *map(Path, arguments), Path(directory))
