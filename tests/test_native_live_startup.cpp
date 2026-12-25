@@ -349,8 +349,10 @@ void warmup_refusal_reasons() {
 
     // expectation corrected: the text as before -> with the setting for such a feed behind it, because
     // a bar at the close itself is refused by naming it (runner/README.md, "Pine strategies use
-    // chart-timeframe input").
-    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config";
+    // chart-timeframe input"). Behind the setting stands which prints not to send (docs/pages/streaming.md).
+    const std::string print = ". If the feed sends closing prints, set closing_prints in the native config; leave a "
+                              "print in front of a break inside the trading day, such as noon or the end of a night, "
+                              "out of the feed";
     CHECK(reason(at(15, 45), at(16, 0)) == closed(at(16, 0)) + print);
     CHECK(reason(at(15, 0), at(18, 0)) == closed(at(18, 0)));
     const auto gap = [](const char* missing, const std::string& advice) {

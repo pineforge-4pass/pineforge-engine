@@ -14,9 +14,10 @@
 
 // Without the setting for closing prints "a live run goes on with a trade that is stamped at a close, and with such a
 // bar of the chart's own timeframe. It names the first one in the warning `live_input_at_a_close`"
-// (docs/pages/streaming.md). It is silent where it has been told, by the setting or by hours that go on behind their
-// close, where nothing closes at that time, where such a bar is refused, and over history. The hours, the dates and
-// the prices are made up.
+// (docs/pages/streaming.md). With the setting it names the first one in front of a break inside the trading day, on
+// every chart, and none at a day's last close (the same page). It is silent where hours go on behind their close, where
+// nothing closes at that time, where such a bar is refused, and over history. The hours, the dates and the prices are
+// made up.
 
 namespace {
 using namespace pineforge;
@@ -32,13 +33,16 @@ struct Part {
     int opens, closes;
 };
 enum class Feed { bars, trades, history };
-enum class Told { nothing, prints, short_tuesday, long_tuesday };
+enum class Told { nothing, short_tuesday, long_tuesday };
 
 struct Row {
     std::string hours = "0930-1600", chart = "15";
+    std::vector<int> days{0, 1, 2, 3};    // the first one is the history, and of the last one comes the first bar
     std::vector<Part> parts{{570, 960}};  // when each day trades
     std::vector<Part> on_tuesday;         // the same for Tuesday, if it is another
     bool prints = true;                   // the feed has one at the end of each part
+    bool at_breaks = true;                // or only at the end of the day's last one
+    bool announced = false;               // the run knows of them
     int behind = 0;                       // a trade there comes so many milliseconds later
     Feed feed = Feed::bars;
     Told told = Told::nothing;
@@ -51,7 +55,7 @@ struct Script final : source::PineStrategyHost {
     explicit Script(const Row& row) {
         set_syminfo_timezone("UTC");
         set_syminfo_session(row.hours);
-        if (row.told == Told::prints) set_syminfo_metadata("closing_prints", 1);
+        if (row.announced) set_syminfo_metadata("closing_prints", 1);
         if (row.told == Told::short_tuesday) taken = add_session_correction(tuesday, "0930-1300");
         if (row.told != Told::long_tuesday) return;
         SessionDates listed;
@@ -67,15 +71,18 @@ struct Input {
     Stamp time;
     bool print;
 };
-// Monday is the history. Tuesday, Wednesday and the first bar of Thursday come live.
-std::vector<Input> inputs_of(const Row& row, int day) {
+// Monday is the history. Tuesday, Wednesday and the first bar of Thursday come live, or the `days` of the row.
+std::vector<Input> inputs_of(const Row& row, int place) {
     std::vector<Input> inputs;
-    for (const Part& part : day == 1 && !row.on_tuesday.empty() ? row.on_tuesday : row.parts) {
+    const int day = row.days[static_cast<std::size_t>(place)];
+    const auto& parts = place == 1 && !row.on_tuesday.empty() ? row.on_tuesday : row.parts;
+    for (const Part& part : parts) {
         for (int time = part.opens; time < part.closes; time += length) {
             inputs.push_back({at(day, time), false});
-            if (day == 3) return inputs;
+            if (place == 3) return inputs;
         }
-        if (row.prints && day > 0) inputs.push_back({at(day, part.closes), true});
+        if (row.prints && place > 0 && (row.at_breaks || &part == &parts.back()))
+            inputs.push_back({at(day, part.closes), true});
     }
     return inputs;
 }
@@ -85,14 +92,14 @@ Bar flat_at(Stamp time) {
     return {price, price, price, price, 1, time};
 }
 
-// Whether the run takes all of it, except for a print that a longer chart has to refuse.
+// Whether the run takes all of it, except for a print that a longer chart has to refuse if nobody has announced it.
 bool play(Script& script, const Row& row) {
     if (!script.taken) return false;
     std::vector<Bar> known;
     for (const auto& input : inputs_of(row, 0)) known.push_back(flat_at(input.time));
     std::vector<Input> live;
-    for (const int day : {1, 2, 3})
-        for (const auto& input : inputs_of(row, day)) live.push_back(input);
+    for (const int place : {1, 2, 3})
+        for (const auto& input : inputs_of(row, place)) live.push_back(input);
     if (row.feed == Feed::history) {
         for (const auto& input : live) known.push_back(flat_at(input.time));
         script.run(known.data(), static_cast<int>(known.size()), "15", row.chart);
@@ -108,7 +115,7 @@ bool play(Script& script, const Row& row) {
             const auto time = input.print ? input.time + row.behind : input.time;
             goes = script.stream_push_tick({time, ++number, bar.close, 1});
             if (!input.print) goes &= script.stream_push_tick({input.time + 420'000, ++number, bar.close + 1, 1});
-        } else if (input.print && row.chart != "15") {
+        } else if (input.print && row.chart != "15" && !row.announced) {
             const std::string words = "set closing_prints in the run's settings";
             goes = !script.stream_push_bar(bar) && script.last_error().find(words) != std::string::npos;
         } else {
@@ -130,10 +137,16 @@ std::string named_by(Script& script) {
     return out;
 }
 
+// expectation corrected: "If this is a closing print, set closing_prints" -> with the prints that don't belong into a
+// feed behind it, because nothing waits for these (docs/pages/streaming.md).
 constexpr const char* hint =
-    ", If this is a closing print, set closing_prints in the run's settings. If the feed stamps each bar at its end,"
-    " stamp it at its opening. If trading goes on behind this close, leave out what comes then or give the run the"
-    " longer hours. Otherwise requested bars, and with them trades, can differ from those of a run over history.";
+    ", If this is the closing print of the trading day, set closing_prints in the run's settings; leave one in front of"
+    " a break inside that day out of the feed. If the feed stamps each bar at its end, stamp it at its opening. If"
+    " trading goes on behind this close, leave out what comes then or give the run the longer hours. Otherwise"
+    " requested bars, and with them trades, can differ from those of a run over history.";
+constexpr const char* hint_with_the_setting =
+    ", This print lies in front of a break inside the trading day. Leave such prints out of the feed: requested bars,"
+    " and with them trades, can differ from those of a run over history.";
 }  // namespace
 
 int main() {
@@ -162,11 +175,48 @@ int main() {
             row.on_tuesday = {{570, 780}};
         }, "2035-02-06 13:00"},
 
-        {"none at the close", [](Row& row) { row.prints = false; }, ""},
-        {"the run knows of the prints, bars", [](Row& row) { row.told = Told::prints; }, ""},
-        {"the run knows of the prints, trades", [](Row& row) {
-            row.told = Told::prints;
+        // With the setting, in front of a break inside the day.
+        {"the run knows of the prints, a bar at noon", [](Row& row) {
+            row.announced = true;
+            row.hours = "0930-1200,1300-1600";
+            row.parts = {{570, 720}, {780, 960}};
+        }, "2035-02-06 12:00"},
+        {"the run knows of the prints, a trade at noon", [](Row& row) {
+            row.announced = true;
+            row.hours = "0930-1200,1300-1600";
+            row.parts = {{570, 720}, {780, 960}};
             row.feed = Feed::trades;
+        }, "2035-02-06 12:00"},
+        {"the run knows of the prints, a bar at noon on a chart of an hour", [](Row& row) {
+            row.announced = true;
+            row.hours = "0930-1200,1300-1600";
+            row.parts = {{570, 720}, {780, 960}};
+            row.chart = "60";
+        }, "2035-02-06 12:00"},
+        // Friday's day ends at 13:45. The night behind it is Monday's.
+        {"the run knows of the prints, a bar at the end of a Friday's night", [](Row& row) {
+            row.announced = true;
+            row.hours = "1500-0500,0845-1345";
+            row.parts = {{525, 825}, {900, 1740}};
+            row.days = {3, 4, 7, 8};
+        }, "2035-02-10 05:00"},
+
+        {"none at the close", [](Row& row) { row.prints = false; }, ""},
+        {"the run knows of the prints, bars", [](Row& row) { row.announced = true; }, ""},
+        {"the run knows of the prints, trades", [](Row& row) {
+            row.announced = true;
+            row.feed = Feed::trades;
+        }, ""},
+        {"the run knows of the prints, none at noon", [](Row& row) {
+            row.announced = true;
+            row.hours = "0930-1200,1300-1600";
+            row.parts = {{570, 720}, {780, 960}};
+            row.at_breaks = false;
+        }, ""},
+        {"the run knows of the prints and of an early close", [](Row& row) {
+            row.announced = true;
+            row.told = Told::short_tuesday;
+            row.on_tuesday = {{570, 780}};
         }, ""},
         {"hours that go on for a minute", [](Row& row) {
             row.hours = "0930-1600E0930-1601";
@@ -202,7 +252,8 @@ int main() {
             ok = false;
             continue;
         }
-        const auto want = one.first.empty() ? "" : one.first + hint, got = named_by(script);
+        const auto want = one.first.empty() ? "" : one.first + (row.announced ? hint_with_the_setting : hint);
+        const auto got = named_by(script);
         if (got != want) {
             std::cerr << "FAIL [" << one.name << "]: expected " << (want.empty() ? "nothing" : want) << ", got "
                       << (got.empty() ? "nothing" : got) << '\n';

@@ -322,7 +322,9 @@ def minute_refusals(root, runner, library):
     cadence = "input bar cadence must follow the configured input timeframe and session calendar: "
     # expectation corrected: the text as before -> with this behind it, because that minute begins at the
     # close itself, where a closing print stands, and such a refusal names the setting (the same place).
-    setting = ". If the feed sends closing prints, set --syminfo closing_prints=1"
+    # Behind the setting stands which prints not to send (docs/pages/streaming.md).
+    setting = (". If the feed sends closing prints, set --syminfo closing_prints=1; leave a print in front of a "
+               "break inside the trading day, such as noon or the end of a night, out of the feed")
     warmup, feed = root / "minute.csv", root / "minute.jsonl"
 
     def run(name, session, warm, live, *options):
