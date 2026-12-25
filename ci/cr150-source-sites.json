@@ -27065,6 +27065,18 @@
   },
   {
    "file": "src/native_calendar.cpp",
+   "symbol": "hours",
+   "scope": [
+    "namespace pineforge :: native_calendar #1",
+    "inline namespace native_calendar_v2 #1",
+    "bool closes_usual_day ( const SymInfo & symbol , const SessionDates * trading_days , int64_t ms ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "hours = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/native_calendar.cpp",
    "symbol": "spans",
    "scope": [
     "namespace pineforge :: native_calendar #1",
@@ -59113,6 +59125,19 @@
    ],
    "cls": "assign",
    "spelling": "row = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/pine_strategy_host.cpp",
+   "symbol": "own",
+   "scope": [
+    "namespace pineforge #1",
+    "void source :: PineRuntimeSecurityCursor :: feed_row ( const RuntimeContextEvent & event , const Delivery & deliver , const std :: function < void ( ) > & begin_chart , bool waited , bool trades ) #1",
+    "if ( owner && ! parent . requested_body && ! owner -> foreign_context_ ) #1",
+    "else if ( ends_with_chart_bar && owner -> scheduler_ . retains_stream ( ) ) #1"
+   ],
+   "cls": "assign",
+   "spelling": "own = . . .",
    "ordinal": 1
   },
   {
