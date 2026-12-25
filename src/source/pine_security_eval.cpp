@@ -903,8 +903,10 @@ std::optional<AggregatedBar> source::PineStrategyHost::feed_by_usual_opening(
     if (!scheduler_.retains_stream() || foreign_context_ || symbol_calendar_.empty() || calling_request()
         || !is_chart_timeframe(timeframe)) return std::nullopt;
     const auto& run = NativeExecutionConsumer::bound(*this);
-    // The list ends a bar with its day. The chart's goes on if its next input lies behind that, such as the print.
-    const auto* const day = next && aggregator.calendar_period() == CalendarPeriod::NONE
+    // The list ends a bar with its day. Within the day the chart's goes on if its next input lies behind that, such as
+    // the print. A row of a whole day, week or month is a bar by itself. Nothing is joined then, and so the aggregator
+    // knows no calendar period, and the request can leave its timeframe empty: the chart's tells it.
+    const auto* const day = next && calendar_period_for(script_tf_) == CalendarPeriod::NONE
         ? dated_session(symbol_calendar_, row.timestamp) : nullptr;
     if (day && day->second <= *next) {
         const auto held = run.script_inputs(row.timestamp);
