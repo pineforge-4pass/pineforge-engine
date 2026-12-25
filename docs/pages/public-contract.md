@@ -240,7 +240,17 @@ other three facts. Trading hours and the price step can change which orders fill
 Supplying a value counts even when it equals the default. A price step can also
 come from `pricescale` and `minmove` together or from a table of price steps. A
 C++ program that hands `run()` a whole `SymInfo` supplies all five facts.
-When all five facts are supplied, this warning is absent.
+When all five facts are supplied, only a sixth one brings this warning.
+
+That is `extended_hours` (`"0400-2000"`), the hours of early and late trading. The run takes
+these where nobody told them, and it names them, behind the other facts or alone, only if a
+script has a word from them on the chart's bars: `session.ispremarket` or `session.ispostmarket`
+is true, an early bar has `session.isfirstbar` or a late one `session.islastbar`, or the last
+regular bar of an extended chart hasn't it. It names them, too, once bars of a share in New York
+show by them that the chart has such trading (@ref live_surface). `hint` says so then, and to set
+`extended_hours`. The warning comes with the first such bar; if the run has given it for other
+facts, it changes there. A chart whose `session` itself goes on to 20:00 or later has its last bar
+from that and doesn't wait.
 
 `request_ended_next_day` names a `request.security` site whose bar was still open
 after the chart's last bar of a day, so that its value came with the first bar of

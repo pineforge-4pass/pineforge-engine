@@ -117,8 +117,10 @@ configuration**, not one-shot: it stays in effect until a caller passes
    alone. Name `extended_hours`, and both agree once a day has reached their end.
    Early and late bars run from the start to the end of `extended_hours`. Without them they take the
    run's own hours where these stand beside
-   `regular_hours`, else 04:00 to 20:00 local time. A request reads
-   the facts of its own symbol. Hours past midnight or around the clock have no such bars.
+   `regular_hours`, else 04:00 to 20:00 local time. Where a script has a word from these last ones
+   the run says so (`symbol_facts_by_default`, @ref report_schema). The day of a daily limit, such as
+   `strategy.risk.max_intraday_loss`, begins with the first early bar as well; no warning tells of that.
+   A request reads the facts of its own symbol. Hours past midnight or around the clock have no such bars.
 3. The flag leaves `bar_index` alone. For `last_bar_index`, Pine adds `bar_index_offset` to `horizon_bars - 1` when the horizon is positive, or to the expected last script index otherwise. Where the script asks for the chart's last bars alone, the bars before them come off either number.
    With a positive horizon, `last_bar_time` is exact when the horizon bar is in the
    script-bar array, one script-TF step per missing bar past the array's last bar

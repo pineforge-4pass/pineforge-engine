@@ -680,12 +680,18 @@ std::vector<Bar> five_minute_bars(int first, int last) {
     return bars;
 }
 
+// Where nobody tells these hours the run names them, too (test_symbol_facts_by_default).
+void give_early_and_late_hours(BacktestEngine& host) {
+    require(host.set_syminfo_string("extended_hours", "0400-2000"), "could not set extended hours");
+}
+
 void chart_hours(const char* session, const std::vector<Bar>& bars, const std::string& expected,
                  const char* timeframe = "5") {
     SecurityHost host;
     host.requests.clear();
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session(session);
+    give_early_and_late_hours(host);
     run_success(host, bars, timeframe, timeframe);
     const auto observed = warnings(host);
     require(observed.text == expected, "expected " + std::string(expected) + ", got " + observed.text);
@@ -704,6 +710,7 @@ void bars_inside_a_listed_day() {
         host.requests.clear();
         host.set_syminfo_timezone("America/New_York");
         host.set_syminfo_session("0930-1600");
+        give_early_and_late_hours(host);
         require(host.set_symbol_calendar(list), "the list was refused");
         run_success(host, bars, "5", "5");
         expect_count(warnings(host), static_cast<std::size_t>(count));
@@ -716,7 +723,7 @@ void outside_hours_each_run() {
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session("0930-1600");
     // These hours describe the early and late bars but do not set the day's opening.
-    require(host.set_syminfo_string("extended_hours", "0400-2000"), "could not set extended hours");
+    give_early_and_late_hours(host);
     const auto bars = five_minute_bars(8 * 60, 17 * 60);
     for (const char* run : {"first", "second"}) {
         run_success(host, bars, "5", "5");
@@ -730,6 +737,7 @@ void outside_hours_live() {
     host.requests.clear();
     host.set_syminfo_timezone("America/New_York");
     host.set_syminfo_session("0930-1600");
+    give_early_and_late_hours(host);
     const auto bars = five_minute_bars(15 * 60 + 45, 16 * 60 + 5);
     require(host.stream_begin(bars.data(), 3, "5", "5"), "stream begin failed: " + host.last_error());
     expect_count(warnings(host), 0);

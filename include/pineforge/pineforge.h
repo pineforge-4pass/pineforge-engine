@@ -1806,7 +1806,7 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "regular" and "extended" in time() and time_close(). Give both, whichever
  *  kind the chart has: a word without hours of its own reads the chart's.
  *  Early trading begins and late trading ends with the extended ones, or at
- *  04:00 and 20:00 without them.
+ *  04:00 and 20:00 without them. A run with a bar that goes by these says so: `symbol_facts_by_default`.
  *  The hours hold from Monday to Friday unless the text names its days, and
  *  not on a date of #strategy_add_syminfo_session_holiday. On a date of
  *  #strategy_add_syminfo_session_correction the word that has the chart's own

@@ -3781,8 +3781,10 @@ int multi_day_count(const std::string& tf) {
     return parsed ? parsed->count() : 0;
 }
 
+// With `usual_hours` a bar goes by the hours of early and late trading that the run takes where nobody told them.
 void warn_about_symbol_defaults(NativeExecutionConsumer& consumer, const SymInfo& symbol,
-                                const ::pineforge::detail::SuppliedSymbolFacts& given) {
+                                const ::pineforge::detail::SuppliedSymbolFacts& given, bool usual_hours = false) {
+    constexpr auto code = "symbol_facts_by_default";
     std::string args;
     const auto add = [&](const char* name, const auto& value) {
         args += args.empty() ? R"({"facts":{)" : ",";
@@ -3799,10 +3801,15 @@ void warn_about_symbol_defaults(NativeExecutionConsumer& consumer, const SymInfo
     if (!given.mintick) add("mintick", symbol.mintick);
     if (!given.pointvalue) add("pointvalue", symbol.pointvalue);
     if (!given.currency) add("currency", symbol.currency);
+    if (usual_hours) add("extended_hours", std::string("0400-2000"));
     if (args.empty()) return;
     args += "},\"hint\":\"give them in the --syminfo file, or before the run with the"
-            " strategy_set_syminfo functions\"}";
-    consumer.record_run_warning(-1, "symbol_facts_by_default", std::move(args));
+            " strategy_set_syminfo functions";
+    if (!usual_hours) return consumer.record_run_warning(-1, code, args + "\"}");
+    // The run has named the other ones at its start. One warning names them all.
+    consumer.withdraw_run_warning(-1, code);
+    args += ". Not told: hours of early and late trading, 0400-2000 taken; set extended_hours\"}";
+    consumer.record_live_run_warning(-1, code, std::move(args));
 }
 
 // A chart of days, weeks or months that the run joins from shorter rows has left some of them out
@@ -5863,6 +5870,16 @@ void source::PineStrategyHost::warn_of_regular_bars_alone() const noexcept {
     }
 }
 
+void source::PineStrategyHost::name_usual_hours() const noexcept {
+    if (chart_clock_.named_usual_hours || foreign_context_ || !syminfo_.extended_hours.empty()) return;
+    chart_clock_.named_usual_hours = true;
+    try {
+        warn_about_symbol_defaults(NativeExecutionConsumer::bound(*this), syminfo_, supplied_symbol_facts(), true);
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
+    }
+}
+
 void source::PineStrategyHost::scheduler_update_session_state() {
     const NativeCurrentPointView* point = detail::callback_point(*this);
     if (!point) return;
@@ -6278,6 +6295,7 @@ void source::PineStrategyHost::SessionFlags::update(
     market = facts.in_session;
     first = first_regular = facts.opens_session_day;
     last = last_regular = facts.closes_session_day_open_ended;
+    by_usual_hours = false;
     // A bar of days, weeks or months holds whole days.
     if (!fixed || !calendar) return;
 
@@ -6423,8 +6441,10 @@ void source::PineStrategyHost::SessionFlags::update(
         return !(day && !day->carried && day->trades_at(ms, tz))
             && !close_by_the_list(symbol, host.session_timeframe(), ms, listed_day(ms));
     };
-    if (chart && !alike && !regular && host.bars_tell_kind() && beside(stamp))
+    if (chart && !alike && !regular && host.bars_tell_kind() && beside(stamp)) {
         clock.extended = on_one_date_in_twenty(host.calendar_input(), stamp, tz, beside);
+        if (*clock.extended) host.name_usual_hours();
+    }
 
     if (!regular) {
         const bool early = pre(stamp);
@@ -6454,6 +6474,7 @@ void source::PineStrategyHost::SessionFlags::update(
                 const auto after = next();
                 last = after ? !in_chart_day(*after) : !host.scheduler_.retains_stream() && !host.realtime_tail_;
             }
+            by_usual_hours = told_hours.empty() && !last_regular && (first || last);
             return;
         }
         const auto after = extended_close() ? std::optional<std::int64_t>(stamp + step) : next();
@@ -6572,7 +6593,9 @@ void source::PineStrategyHost::SessionFlags::update(
     // No stop of the data ends the whole day of an extended chart. On any other
     // chart the next bar can still be its first late one.
     const auto usual_close = more ? std::nullopt : extended_close();
-    last = usual_close ? ends(false) && !late(std::max(end, *usual_close)) : !(after && late(*after));
+    const bool goes_on = usual_close ? late(std::max(end, *usual_close)) : after && late(*after);
+    by_usual_hours = goes_on && told_hours.empty();
+    last = !goes_on && (!usual_close || ends(false));
 }
 
 // A site of another symbol keeps its own hours. Requests of the chart's own

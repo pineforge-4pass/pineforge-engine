@@ -107,6 +107,11 @@ how to give them. For example,
 `{"session":"24x7","mintick":0.01}` means the run used round-the-clock hours
 and a price step of 0.01. Give `session`, `timezone`, `mintick`, `pointvalue`
 and `currency` in the `--syminfo` JSON file. An explicit default counts too.
+`"extended_hours":"0400-2000"` stands there where a script had a word from these hours of early
+and late trading, because nobody gave them: `session.ispremarket` or `session.ispostmarket` was
+true on a bar, an early or a late bar was the first or the last one of its day, or the last bar
+of a day waited for 20:00. So it does where bars of a share in New York showed that its chart
+has such trading. Give the hours of your market in the file, too.
 For the price step you can also give `pricescale` and `minmove` together or
 a `variable_tick_size` table.
 
