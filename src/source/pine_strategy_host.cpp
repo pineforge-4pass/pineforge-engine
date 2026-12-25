@@ -6198,14 +6198,23 @@ static bool opens_by_clock(std::int64_t ms, const SymInfo& symbol) {
 }
 
 // The opening of the first date of a bar, for a stamp that is only a date. A list of all trading days says it: a date
-// can open with the night in front of a day off, or with the trading on it. Else midnight in UTC can be the opening
-// itself, as at 19:00 in Chicago's summer. Then nothing has opened ahead of it, also on a Sunday, though the hours
-// alone put Monday's night on Friday's evening.
+// can open with the night in front of a day off, or with the trading on it, and a week or a month whose first date is
+// off opens with the first one on the list. Else midnight in UTC can be the opening itself, as at 19:00 in Chicago's
+// summer. Then nothing has opened ahead of it, also on a Sunday, though the hours alone put Monday's night on Friday's
+// evening. `told`: the list as the user gave it, where the days of a file have put their own stamps on the other one.
 static std::int64_t first_opening(std::int64_t stamp, CalendarPeriod unit, const SymInfo& symbol,
-                                  const internal::TradingSessions* listed, internal::RowStamps stamps) {
-    const auto opens = internal::dated_opening(
+                                  const internal::TradingSessions* listed, internal::RowStamps stamps,
+                                  const internal::TradingSessions* told = nullptr) {
+    const auto opens = internal::joined_opening(
         stamp, unit, symbol.timezone, symbol.session, listed, stamps, true);
-    if (const auto* const day = listed ? dated_session(*listed, opens) : nullptr) return day->first;
+    if (const auto* const day = listed ? dated_session(*listed, opens) : nullptr) {
+        // Such a stamp can be only a date, and that is no opening. The list as it was told has it, or else the hours
+        // of this date do.
+        if (!told || !internal::TradingPeriod::only_a_date(day->first, symbol.timezone)) return day->first;
+        const auto by_list = first_opening(day->first, CalendarPeriod::DAY, symbol, told, stamps);
+        return by_list < day->second ? by_list
+                                     : first_opening(day->first, CalendarPeriod::DAY, symbol, nullptr, stamps);
+    }
     const bool itself = opens < stamp && stamps == internal::RowStamps::plain && opens_by_clock(stamp, symbol);
     return itself ? stamp : opens;
 }
@@ -6225,7 +6234,9 @@ std::int64_t source::PineStrategyHost::opening_of_date(std::int64_t stamp, Calen
         return first_opening(stamp, unit, regular.symbol, &regular.days, internal::RowStamps::plain);
     }
     const auto trading_days = scoped_trading_days();
-    return first_opening(stamp, unit, syminfo_, trading_dates(), own_row_stamps());
+    const auto* const told = foreign_context_ && foreign_context_->facts ? foreign_context_->facts->calendar.get()
+                                                                         : nullptr;
+    return first_opening(stamp, unit, syminfo_, trading_dates(), own_row_stamps(), told);
 }
 
 std::optional<source::PineStrategyHost::DayPart> source::PineStrategyHost::day_part(std::int64_t ms) const {

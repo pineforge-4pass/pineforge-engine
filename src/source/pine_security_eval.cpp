@@ -6040,8 +6040,9 @@ std::optional<source::PineStrategyHost::DatedOpening> source::PineStrategyHost::
         if (!site.with_days) site.with_days = begins_with_days(site);
         if (!*site.with_days) return std::nullopt;
     }
-    // The list of all trading days tells when each night opens.
-    const auto* const dates = trading_dates();
+    // The list of all trading days tells when each night opens, as the user gave it. In the one in force this file has
+    // put its own stamps.
+    const auto* const dates = site.facts ? site.facts->calendar.get() : nullptr;
     if (const auto* const listed = dates ? dated_session(*dates, stamp) : nullptr)
         return DatedOpening{listed->first, listed->first};
     if (!native_calendar::splits_overnight(*hours)) return DatedOpening{*opens, *opens};
