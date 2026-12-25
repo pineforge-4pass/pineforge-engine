@@ -2775,6 +2775,22 @@ private:
     // Warns once where the run was told that the chart has early and late trading and its file shows none: on twenty
     // days or more no bar opens outside the regular hours. Where nobody knows these hours it says nothing.
     void warn_of_regular_bars_alone() const noexcept;
+    // Whether a bar at `ms` lies in late trading whose end nobody told. The settings can tell it, or that the chart has
+    // no such trading, and so can a list of all trading days or the hours of the date. A print at the close shows none.
+    bool in_untold_late_trading(std::int64_t ms) const;
+    // Behind the last bar of a live run's history, ahead of its first order. At the regular close such a run knows no
+    // later bar yet, so it ends each day there, and its backtest ends it with the last late bar. Where one date in
+    // twenty has late bars of that kind and the script has read session.islastbar, the run doesn't begin.
+    void refuse_untold_late_end() const;
+    // On such a chart a run goes on if the script reads the word later, or if the first late bar comes with the feed.
+    // It says so once, at the bar that has the flag at the regular close.
+    void warn_of_early_day_end() const noexcept;
+    // The script has read session.islastbar, of the chart or in a request of its symbol.
+    void note_last_bar(const SessionFlags& flags) const {
+        if (foreign_context_) return;
+        chart_clock_.read_last_bar = true;
+        if (chart_clock_.late_end_untold.value_or(false) && flags.last && flags.last_regular) warn_of_early_day_end();
+    }
     // Warns once of dates on which the chart can have shown another symbol from after its own market had closed, since
     // nobody told the run of an early close or a day off that the rows show.
     void warn_beside_untold_days(const ForeignSecuritySite& site) const noexcept;
@@ -3223,7 +3239,9 @@ protected:
         const PineStrategyHost& host;
         operator bool() const {
             const auto* bar = host.running_request();
-            return (bar ? host.requested_session_flags(*bar) : host.chart_session_flags()).*Value;
+            const auto& flags = bar ? host.requested_session_flags(*bar) : host.chart_session_flags();
+            if constexpr (Value == &SessionFlags::last) host.note_last_bar(flags);
+            return flags.*Value;
         }
     };
     SessionFlag<&SessionFlags::market> session_ismarket_{*this};
@@ -3255,6 +3273,10 @@ protected:
         // hours asks the history, in a live run the warmup, and that answer stays (bars_tell_kind).
         std::optional<bool> extended;
         bool warned_outside_hours = false;
+        // Set in a live run whose chart has late bars, if nobody told when such trading ends (in_untold_late_trading).
+        // False once the run has said that it ended a day ahead of them.
+        std::optional<bool> late_end_untold;
+        bool read_last_bar = false;  // by the script (note_last_bar)
         // The script picked a timeframe while it ran that hears of the date below
         // (hears_of_unnamed_day).
         bool picked_days = false;

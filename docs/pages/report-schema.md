@@ -882,6 +882,16 @@ trading day, as with hours over midnight in a file that another place's midnight
 `days` (integer), how many such days there are; `first_day` (string, `yyyy-mm-dd`), the first of
 them; and `hint` (string), what to do.
 
+`day_ended_at_regular_close` appears once in a live run on a chart with late bars if nobody told the
+run when late trading ends and the script reads `session.islastbar`. At the regular close the run
+knows no later bar yet, so the bar that gets there has the flag and ends the day. A run over history
+ends that day with its last late bar, if one comes (@ref live_surface). What the script closes with the
+flag closes hours apart in the two. A live run whose history has such bars doesn't begin if the script
+has read the flag there. So this warning comes where the script reads it only later, or where the first
+late bar comes with the feed; then it names the next day. `args` holds `first_day` (string,
+`yyyy-mm-dd`) and `first_time` (string, `hh:mm`), the opening of the bar with the flag by the clock of
+the exchange, and `hint` (string), what to do.
+
 `bars_in_no_chart_bar` appears once in a live run whose feed goes on behind the hours that
 `session_corrections` gives a date. The chart's bar that these hours cut short had been
 calculated, so a bar or a trade that would lie in it came too late and is in no bar of the

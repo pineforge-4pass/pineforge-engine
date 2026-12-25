@@ -658,12 +658,14 @@ void session_days_live() {
 // longer date must not call the whole chart an extended one (the same page). And a third time: it names the way for
 // odd bars, because a chart that is told as a regular one now stays one (docs/pages/live-surface.md). And a fourth
 // time: it names `extended_hours`, because the run no longer knows the hours of a share in New York by itself (the
-// same page), and what a run does without them, because there a live run parts from its backtest.
+// same page), and what a run does without them, because there a live run parts from its backtest. And a fifth time: it
+// names the market profile with the facts of such a chart, too (docs/pages/configuration.md).
 std::string outside_hours_warning(const std::string& hours) {
     return R"([{"args":{"hint":"some of the chart's bars open outside these hours. If every day has a bar at the )"
            R"(close and none at the opening, the file stamps each bar at its end: stamp it at its opening. A single )"
            R"(date with other hours goes into session_corrections. For early and late bars name the hours of the )"
-           R"(whole day in extended_hours, such as 0400-2000 for a share in New York: without them a live run ends )"
+           R"(whole day in extended_hours, such as 0400-2000 for a share in New York, or choose --market-profile )"
+           R"(us-shares-extended there: without them a live run ends )"
            R"(each day at the regular close, a backtest with its last late bar, and TradingView at the end of the )"
            R"(late trading. If each day is to begin with )"
            R"(the first early bar, give session the same hours, set regular_hours to the regular ones and )"

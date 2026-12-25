@@ -118,6 +118,15 @@ configuration**, not one-shot: it stays in effect until a caller passes
    by the end of the late trading, so a day without its last late bar has no last bar there, as recorded.
    Name `extended_hours`, and all three agree. The `session_kind` `extended` alone changes little: a day
    without late bars then ends at the usual close, if a bar gets there.
+   A script that closes its trades with `session.islastbar` would close them hours apart then, live and in
+   its backtest. So a live run doesn't begin if at least one date in twenty of its history has a late bar,
+   neither the settings nor a list tell when such trading ends, and the script has read the flag there. The
+   refusal, `symbol_metadata_rejected`, says what to set. If the script reads the flag only later, or if the
+   first late bar comes with the feed, the run goes on. It says so once, with the next bar that gets the
+   flag at the regular close (`day_ended_at_regular_close`, @ref report_schema).
+   `pineforge-live` refuses every bar beside the `session`. A chart with early and late bars has its whole
+   day there: in New York `session` is `0400-2000`, `regular_hours` `0930-1600` and `session_kind`
+   `extended`, as with `--market-profile us-shares-extended`.
    Early and late bars run from the start to the end of `extended_hours`. Without them they take the
    run's own hours where these stand beside `regular_hours`, else the whole date: each bar ahead of the
    regular hours is an early one, and each bar behind them a late one. The day of a daily limit, such as

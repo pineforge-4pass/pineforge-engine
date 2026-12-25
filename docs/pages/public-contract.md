@@ -422,6 +422,13 @@ bar of the chart that has been calculated at the end of its date's own hours
 while a run over history has it in that one. Its arguments are `first_day` (`yyyy-mm-dd`) and
 `first_time` (`hh:mm`), the first of them by the clock of the exchange, and `hint`.
 
+`day_ended_at_regular_close` appears once per live run, at site -1, when the script reads
+`session.islastbar` on a bar that gets the flag at the regular close, the chart has late bars, and nobody
+told when late trading ends. A run over history ends that day with its last late bar, if one comes
+(@ref live_surface). Its arguments are `first_day` (`yyyy-mm-dd`) and `first_time` (`hh:mm`), the opening
+of that bar by the clock of the exchange, and `hint`. A live run whose history has such bars doesn't
+begin if the script has read the flag there (`symbol_metadata_rejected`).
+
 `live_input_at_a_close` appears once per live run, at site -1, when a bar of the chart's own
 timeframe is stamped where trading ends, or a trade comes in the minute that begins there, and
 `closing_prints` is not set (#strategy_set_syminfo_metadata). Where it is set, only a bar or a trade

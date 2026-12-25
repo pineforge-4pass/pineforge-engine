@@ -32,6 +32,8 @@ See the [full changelog](../../CHANGELOG.md).
    that names none, as in 1.16.0. For the type `futures`, or with the minute as extended hours, it comes with the day's last bar.
 9. **Live ledgers:** No ledger of 1.16.0 goes on in 2.0.0; the start ends with `native ledger deployment identity or schema mismatch`.
    Let 1.16.0 deliver what its ledger has not sent, compare the strategy's open position with your broker's, then begin a new ledger.
+   A ledger of 2.0.0 or 2.0.2 ends its start with the same words once you build the strategy library again, or name another fact
+   of the market, such as `extended_hours`. Begin a new ledger then, too.
 10. **Leaving in parts:** With `close_entries_rule = "ANY"`, a `strategy.close` for a part trades once on each trade, as an exit does.
     A script that calls it for a half on every bar closes the first half only, where 1.16.0 went on with a half of the rest.
     An exit without `from_entry` no longer closes the rest of a trade where that is no larger than its own part.
