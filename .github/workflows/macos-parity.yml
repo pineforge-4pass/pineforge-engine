@@ -1,11 +1,13 @@
 name: macOS parity
 
-# Do the public strategies give the same trades on a Mac as on Linux? Every
-# strategy of corpus/validation is turned into C++ with the converter, built and
-# run on both systems, and the two trade lists of each are compared byte for
-# byte (scripts/macos_parity.py). Two more jobs build the release's Mac archive
-# and run every block of the page on running a strategy on a Mac without Docker
-# with it, on a fresh Mac. These jobs hold no secret.
+# Do the strategies of the corpus give the same trades on a Mac as on Linux?
+# Every strategy of corpus/validation is turned into C++ with the converter,
+# built and run on both systems, and the two trade lists of each are compared by
+# their sums (scripts/macos_parity.py). Anybody can read what a run prints and
+# keeps, so a strategy is a number here, and no list leaves the machine that
+# played it. Two more jobs build the release's Mac archive and run every block of
+# the page on running a strategy on a Mac without Docker with it, on a fresh Mac.
+# The one secret is the read key of the corpus, in the checkout step of play.
 on:
   pull_request:
     paths:
@@ -59,18 +61,39 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libeigen3-dev ninja-build git-lfs tzdata-legacy
 
-      - name: Check out the validation corpus at the recorded gitlink
+      - name: Resolve the corpus commit
+        id: corpus
+        shell: bash
         run: |
           set -euo pipefail
           git lfs version || brew install git-lfs
-          GIT_LFS_SKIP_SMUDGE=1 git submodule update --init corpus
-          test "$(git -C corpus rev-parse HEAD)" = "$(git rev-parse HEAD:corpus)"
-          git -C corpus lfs pull
+          commit="$(git rev-parse HEAD:corpus)"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      # The corpus is a private repository. Its read key goes to this action alone, which takes
+      # it away again at its end. No step that runs code of this repository sees it.
+      - name: Check out the private corpus
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-corpus
+          ref: ${{ steps.corpus.outputs.commit }}
+          path: corpus
+          ssh-key: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}
+          persist-credentials: false
+          lfs: true
+
+      - name: Require the whole corpus at that commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f corpus/CMakeLists.txt
+          test "$(git -C corpus rev-parse HEAD)" = "${{ steps.corpus.outputs.commit }}"
 
       - name: Turn the strategies into C++, build them and run them
         run: python3 -B scripts/macos_parity.py play --codegen codegen --part ${{ matrix.part }} --parts 4 --out parity-out
 
-      - name: Keep the trade lists
+      - name: Keep the sums
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -103,16 +126,8 @@ jobs:
           pattern: play-*
           path: parity-runs
 
-      - name: Compare the trade lists byte for byte
-        run: python3 -B scripts/macos_parity.py compare --runs parity-runs --out parity-report
-
-      - name: Keep the comparison
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: comparison
-          path: parity-report/
-          if-no-files-found: warn
+      - name: Compare the trade lists by their sums
+        run: python3 -B scripts/macos_parity.py compare --runs parity-runs
 
   # The page downloads a release and a package that are not published yet: they
   # are built here, and the page is followed on another, fresh Mac.
