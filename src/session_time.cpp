@@ -286,6 +286,9 @@ void decompose_ms_local(int64_t bar_ms, const std::string& tz, struct tm& out) {
         utc_fields(secs, out);
         return;
     }
+#ifndef NDEBUG
+    ++tz_util::ZoneRestoreScope::clocks_read_for_test;
+#endif
     tz_util::ScopedTimezone guard(tz);
     if (localtime_r(&secs, &out) == nullptr || out.tm_zone == nullptr) {
         out.tm_zone = nullptr;

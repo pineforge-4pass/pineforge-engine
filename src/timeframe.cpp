@@ -1441,13 +1441,18 @@ std::optional<SessionPeriod> dated_period(const SessionDates& dates, const Sessi
         const auto start = native_calendar::native_civil_days(year, 1, 1);
         if (session_close_date(dates.front().second, tz) > start)
             return std::nullopt;
-        const auto in_year = std::lower_bound(dates.begin(), dates.end(), start,
-            [&](const auto& row, int64_t d) { return session_close_date(row.second, tz) < d; });
-        const auto offset = day - &*in_year;
-        const auto first = in_year + offset - offset % tf.count();
-        const auto next_year = native_calendar::native_civil_days(year + 1, 1, 1);
-        const auto after_year = std::lower_bound(first, dates.end(), next_year,
-            [&](const auto& row, int64_t d) { return session_close_date(row.second, tz) < d; });
+        // The first row from `row` on whose day has this date or a later one. No zone is a whole day off UTC, so
+        // the zone's clock is asked only for the closes around the midnight with which that date begins.
+        const auto from_date = [&](const SessionDates::value_type* row, int64_t date) {
+            row = std::lower_bound(row, dates.end(), (date - 1) * kMsPerDay,
+                [](const auto& one, int64_t ms) { return one.second < ms; });
+            while (row != dates.end() && session_close_date(row->second, tz) < date) ++row;
+            return row;
+        };
+        const auto* const in_year = from_date(dates.begin(), start);
+        const auto offset = day - in_year;
+        const auto* const first = in_year + offset - offset % tf.count();
+        const auto* const after_year = from_date(first, native_calendar::native_civil_days(year + 1, 1, 1));
         const auto remaining = after_year - first;
         if (remaining < tf.count() && after_year == dates.end()) return std::nullopt;
         const auto last = first + std::min<std::ptrdiff_t>(remaining, tf.count()) - 1;
