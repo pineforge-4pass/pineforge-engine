@@ -1340,6 +1340,25 @@ double volume_of(const Json &event, const char *field) {
     return volume && volume->kind != Json::Kind::Null ? volume->real()
                                                       : std::numeric_limits<double>::quiet_NaN();
 }
+// Whether trading ends at `timestamp` in front of a break inside the trading day.
+bool ends_at_a_break(const Config& config, std::int64_t timestamp) {
+    return pineforge::native_calendar::trading_ends_at(*config.input_calendar, config.input_symbol, timestamp,
+                                                       config.input_calendar_memo)
+        && !pineforge::native_calendar::closes_trading_day(config.input_symbol, config.trading_days, timestamp);
+}
+// The refusal of a history with a print there, for which its chart bar has not waited. A backtest has it in that
+// bar. With such a feed a live run would have each later one in none.
+std::string print_at_a_break_text(const Config& config, std::int64_t opens) {
+    std::tm local{};
+    pineforge::decompose_ms_local(opens, config.input_symbol.timezone, local);
+    std::ostringstream text;
+    text << "the history's bar of " << std::put_time(&local, "%Y-%m-%d %H:%M") << " (" << config.input_symbol.timezone
+         << ") is a closing print in front of a break inside the trading day, but closing_prints says that prints come "
+            "at the last close of each trading day alone. If the feed sends one there, too, set "
+         << (config.native.present ? "closing_prints in the native config to \"all\"" : "--syminfo closing_prints=all")
+         << ", else leave such bars out of the history";
+    return text.str();
+}
 // The strategy doesn't see an input bar that came too late for its chart bar, and a backtest has it in
 // that one. So the runner names the first, and the first print in front of a break.
 void name_late_bar(const Config& config, std::int64_t opens, bool at_break) {
@@ -1575,10 +1594,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         // break inside the trading day.
         const bool over = c.chart_clock && !cursor.chart_bar &&
             chart_open(c, cursor.bar_timestamp) == chart_open(c, b.timestamp);
-        const bool at_break = over && c.closing_prints
-            && pineforge::native_calendar::trading_ends_at(*c.input_calendar, c.input_symbol, b.timestamp,
-                                                           c.input_calendar_memo)
-            && !pineforge::native_calendar::closes_trading_day(c.input_symbol, c.trading_days, b.timestamp);
+        const bool at_break = over && c.closing_prints && ends_at_a_break(c, b.timestamp);
         const bool in_none = at_break || (over && pineforge::native_calendar::trades_beside_own_hours(
             *c.input_calendar, b.timestamp, c.input_calendar_memo));
         const bool handed = over && !in_none;
@@ -2197,6 +2213,10 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         std::size_t whole = 0;
         auto before = warmup.front().timestamp;
         for (const auto bar : warmup) {
+            // The chart bar that holds this print is whole already, and the strategy takes no second one of its opening.
+            if (whole && !cursor.chart_bar && c.closing_prints && ends_at_a_break(c, bar.timestamp)
+                && chart_open(c, before) == chart_open(c, bar.timestamp))
+                throw std::runtime_error(print_at_a_break_text(c, bar.timestamp));
             gather(c, usual, cursor.chart_bar, before, bar, [] { return false; },
                    [&](const pf_bar_t& chart) { warmup[whole++] = chart; });
             before = bar.timestamp;

@@ -620,6 +620,14 @@ def chart_bars_that_hours_cut(root, runner, library):
 
     config = dict(config_for("45"), session="0930-1200,1300-1545:23456")
     warmup, feed = root / "cut.csv", root / "cut.jsonl"
+
+    def run(word, name, live):
+        write_events(feed, [dict(type="bar", bar=bar) for bar in live])
+        ledger = root / f"cut-{word}-{name}.sqlite"
+        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
+                   "--mode", "bars", "--input-tf", "15", *config_args(config), "--syminfo", f"closing_prints={word}"]
+        return ledger, subprocess.run(list(map(str, command)), text=True, capture_output=True)
+
     write_csv(warmup, [bar for day in (0, 1) for bar in (*rows(day, 570, 705), *rows(day, 780, 945))])
     morning, print_at_noon = rows(2, 570, 705), rows(2, 720, 720)
     for word, name, live, wanted, named in (
@@ -629,17 +637,23 @@ def chart_bars_that_hours_cut(root, runner, library):
             ("1", "print-at-the-close", [*morning, *rows(2, 780, 945)], 8, False),
             ("all", "noon", morning, 3, False), ("all", "print-at-noon", [*morning, *print_at_noon], 4, False),
             ("2", "print-at-noon", [*morning, *print_at_noon], 4, False)):
-        write_events(feed, [dict(type="bar", bar=bar) for bar in live])
-        ledger = root / f"cut-{word}-{name}.sqlite"
-        command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
-                   "--mode", "bars", "--input-tf", "15", *config_args(config), "--syminfo", f"closing_prints={word}"]
-        result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+        ledger, result = run(word, name, live)
         assert result.returncode == 0, (word, name, result.stderr)
         got = checked([runner, "report", "--ledger", ledger])["report"]["input_bars_processed"]
         assert got == known + wanted, (word, name, known + wanted, got)
         assert ("in front of a break inside the trading day" in result.stderr) == named, (word, name, result.stderr)
-    print("chart bars that noon and the day's close cut short: closing_prints=1 waits at the close alone, all at both "
-          "PASS", flush=True)
+    # A history with a print at noon shows that the feed sends them there. The refusal names the word for it.
+    write_csv(warmup, [bar for day in (0, 1) for bar in (*rows(day, 570, 705), *rows(day, 720, 720),
+                                                         *rows(day, 780, 945))])
+    _, result = run("1", "print-in-the-history", morning)
+    require_refusal(result, "pineforge-live: the history's bar of 2025-01-06 12:00 (UTC) is a closing print in front of "
+                            "a break inside the trading day, but closing_prints says that prints come at the last close "
+                            "of each trading day alone. If the feed sends one there, too, set --syminfo "
+                            "closing_prints=all, else leave such bars out of the history")
+    _, result = run("all", "print-in-the-history", morning)
+    assert result.returncode == 0, result.stderr
+    print("chart bars that noon and the day's close cut short: closing_prints=1 waits at the close alone, all at both, "
+          "and a history with a print at noon needs all PASS", flush=True)
 
 
 def print_that_does_not_come(root, runner, library):
