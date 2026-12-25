@@ -133,6 +133,12 @@ std::string joined_windows(std::string hours);
 // A run refuses it in its hours.
 std::optional<std::string_view> unreadable_entry(std::string_view hours);
 
+// Whether these hours open further back than the evening before their date, on the
+// day that F2, F3 and so on name: a Monday from Saturday or from Friday on.
+inline bool names_an_earlier_day(const SessionCalendar& hours) noexcept {
+    return !hours.windows().empty() && hours.windows().front().start_day_offset() < -1;
+}
+
 // One trading date that a calendar with several entries lists. Its first open
 // and last close are minutes since 1970 on the exchange clock. The next listed
 // date's opening bounds the close.
@@ -141,9 +147,11 @@ struct ListedDay {
     int64_t date = 0, opens = 0, closes = 0;
 
     // The first window can open on an earlier date. A window that starts
-    // before it on the clock opens on the trading date itself.
+    // before it on the clock opens on the trading date itself. Behind a first
+    // one that names its day, each counts its own days.
     int64_t open_of(const SessionWindow& window) const noexcept {
         const int start = window.start_minutes(), origin = hours->origin_minutes();
+        if (names_an_earlier_day(*hours)) return (date + window.start_day_offset()) * 1440 + start;
         return (start < origin ? date * 1440 : opens - origin) + start;
     }
 };

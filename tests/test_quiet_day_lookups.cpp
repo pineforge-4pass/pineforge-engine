@@ -14,12 +14,13 @@
 
 // What the calendar says about an ordinary day is looked up once, not again for
 // each of its bars: for timeframe.change("D") and that of a week or a month, for time()
-// and time_close() of a day, a week, a month or several of them,
+// and time_close() of a day, a week, a month or several of them, for the day of ta.vwap,
 // for a daily request that is built from finer bars, and for the finer bars that a
-// chart of days or weeks shares out among its own. The day of ta.vwap takes one lookup
-// for each bar (most_of_average). A night apart from its day
-// part is looked up once, too. Where a day has only two bars, nothing is worked
-// out for a third one. A symbol
+// chart of days or weeks shares out among its own. A night apart from its day
+// part is looked up once, too. So is a day that opens at the close of the one before,
+// where the first bar behind a weekend's close could be the print there: ta.vwap asks
+// that once a day, beside listed dates, too. Where a day has only two bars, nothing is worked
+// out for a third one, and ta.vwap reads the date that the first one found. A symbol
 // that lists a holiday and a short day in each month needs no more lookups than one
 // that lists none, and the bars of the short day are alike, too. On a date that the
 // hours leave out, such as a Saturday that trades, the bars of one window are alike
@@ -152,38 +153,142 @@ std::optional<std::uint64_t> count(Shape shape, bool lists) {
     return host.lookups[wednesday + bars_a_day - 2] - host.lookups[wednesday + (shape >= LongerChange ? 2 : 1)];
 }
 
-// Two weeks of a market whose date begins with a night apart from its day part. The lookups that the script
-// itself makes from the third bar of the second Wednesday's night to its last: it has 51 bars.
-bool night_apart(Shape shape, std::uint64_t most) {
+// Two weeks of a market whose date begins on the evening before, with the parts of its day in minutes from the
+// midnight that begins the date. The lookups that the script itself makes from the third bar of the second
+// Wednesday's first part to its last. `lists`: the symbol lists dates, none of them in these weeks.
+bool over_midnight(Shape shape, const char* hours, const std::vector<std::pair<int, int>>& parts, std::uint64_t most,
+                   bool lists = false) {
     std::vector<Bar> bars;
     std::size_t third = 0, behind = 0;
     for (int date = 0; date < 12; ++date) {
         if (date % 7 > 4) continue;
-        const auto add = [&](int from, int until) {  // in minutes from the midnight that begins the date
+        if (date == 9) third = bars.size() + 2;
+        for (const auto& [from, until] : parts) {
             for (int time = from; time < until; time += 15)
                 bars.push_back({100, 100, 100, 100, 1, monday + date * day_ms + time * minute});
-        };
-        if (date == 9) third = bars.size() + 2;
-        add(-300, 465);
-        if (date == 9) behind = bars.size();
-        add(510, 800);
+            if (date == 9 && !behind) behind = bars.size();
+        }
     }
     Host host(shape);
-    host.set_syminfo_session("1900-0745,0830-1320:23456");
-    host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
-    if (host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != bars.size()
-        || host.days < 9 || host.longer < 1) {
-        std::cerr << "NOT COMPARED " << name_of(shape) << ", a night apart: expected " << bars.size()
-                  << " bars, 9 days or more, a week or more and no error, got " << host.asked.size() << " bars, "
-                  << host.days << " days, " << host.longer << " weeks and months, '" << host.last_error() << "'\n";
+    host.set_syminfo_session(hours);
+    const bool ready = !lists || host.list_dates();
+    if (ready) host.run(bars.data(), static_cast<int>(bars.size()), "15", "15");
+    const bool asks_longer = shape != Average;
+    const char* const beside = lists ? ", dates listed" : "";
+    if (!ready || host.last_run_status() != 0 || !host.last_error().empty() || host.asked.size() != bars.size()
+        || host.days < 9 || (asks_longer && host.longer < 1)) {
+        std::cerr << "NOT COMPARED " << name_of(shape) << " on " << hours << beside << ": expected " << bars.size()
+                  << " bars, 9 days or more" << (asks_longer ? ", a week or more" : "") << " and no error, got "
+                  << host.asked.size() << " bars, " << host.days << " days, " << host.longer << " weeks and months, '"
+                  << host.last_error() << "'\n";
         return false;
     }
     std::uint64_t asked = 0;
     for (auto i = third; i < behind; ++i) asked += host.asked[i];
     if (asked <= most) return true;
-    std::cerr << "FAIL " << name_of(shape) << ", a night apart: expected at most " << most
-              << " lookups for the bars of a night, got " << asked << '\n';
+    std::cerr << "FAIL " << name_of(shape) << " on " << hours << beside << ": expected at most " << most
+              << " lookups for the " << behind - third << " bars behind the second one, got " << asked << '\n';
     return false;
+}
+
+// Asks on each bar whether it is the print at the close of the day before: once so that the run keeps the answer for
+// the bars behind it, and once anew.
+class Prints final : public source::PineStrategyHost {
+public:
+    std::vector<Stamp> kept, anew;
+    std::vector<std::uint64_t> asked;  // the lookups of the first question
+
+    Prints() {
+        set_syminfo_timezone("UTC");
+        set_syminfo_session("1700-1700");
+    }
+
+private:
+    void on_source_bar(const Bar& bar) override {
+        using Days = internal::TradingCalendarScope;
+        const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
+        const auto before = tz_util::ZoneRestoreScope::calendar_lookups_for_test;
+        kept.push_back(Days::within_ended_day(bar.timestamp, zone, hours));
+        asked.push_back(tz_util::ZoneRestoreScope::calendar_lookups_for_test - before);
+        anew.push_back(Days::instant_in_day(bar.timestamp, zone, hours));
+    }
+};
+
+// Three weeks on 1700-1700, where each day opens at the close of the one before. Two Wednesdays are off: on the evening
+// before the 13th the market trades on, on the one before the 20th it ends with a print, as in front of a weekend. The
+// 15th ends at 13:00, and Saturday the 16th trades up to noon. The symbol lists these dates, or all its trading days.
+// Each bar has the answer that it gets anew. A day beside such a date and a short one are looked up where the answer
+// can change, and not for each bar: bars of five minutes need no more lookups than bars of 15.
+bool prints_beside_listed_dates(bool all_days) {
+    struct Span {
+        int date, from, until;  // days behind Monday the 4th, and minutes from the midnight that begins this day
+    };
+    constexpr int opens = -420, closes = 1020;
+    const std::vector<Span> days{{0, opens, closes}, {1, opens, closes}, {2, opens, closes}, {3, opens, closes},
+                                 {4, opens, closes}, {7, opens, closes}, {8, opens, closes}, {10, opens, closes},
+                                 {11, opens, 780}, {12, opens, 720}, {14, opens, closes}, {15, opens, closes},
+                                 {17, opens, closes}, {18, opens, closes}, {21, opens, closes}};
+    const std::string name = all_days ? "prints beside a list of all trading days" : "prints beside listed dates";
+    const auto at = [](int date, int time) { return monday + date * day_ms + time * minute; };
+    // The 12th in front of a day off, the 14th between it and the short day, and the 15th itself.
+    constexpr int beside[]{8, 10, 11};
+    std::uint64_t lookups[2][3]{};
+    for (const int step : {15, 5}) {
+        std::vector<Bar> bars;
+        const auto add = [&](int date, int from, int until) {
+            for (int time = from; time < until; time += step)
+                bars.push_back({100, 100, 100, 100, 1, at(date, time)});
+        };
+        for (const auto& day : days) {
+            if (day.date == 10) add(9, opens, -60);
+            add(day.date, day.from, day.until);
+            if (day.date == 4 || day.date == 15 || day.date == 18) add(day.date, closes, closes + step);  // the print
+        }
+        Prints host;
+        bool ok = true;
+        if (all_days) {
+            internal::TradingSessions::Values listed;
+            for (const auto& day : days) listed.emplace_back(at(day.date, day.from), at(day.date, day.until));
+            ok = host.set_symbol_calendar(internal::TradingSessions(std::move(listed)));
+        } else {
+            ok = host.add_session_holiday(20300313) && host.add_session_holiday(20300320)
+                && host.add_session_correction(20300315, "1700-1300")
+                && host.add_session_correction(20300316, "1700-1200");
+        }
+        const auto tf = std::to_string(step);
+        if (ok) host.run(bars.data(), static_cast<int>(bars.size()), tf, tf);
+        std::size_t prints = 0;
+        for (std::size_t i = 0; i < host.anew.size() && i < bars.size(); ++i)
+            prints += host.anew[i] != bars[i].timestamp;
+        if (!ok || host.last_run_status() != 0 || !host.last_error().empty() || host.anew.size() != bars.size()
+            || prints < 2) {
+            std::cerr << "NOT COMPARED " << name << ": expected " << bars.size() << " bars of " << tf
+                      << " minutes, two prints or more and no error, got " << host.anew.size() << " bars, " << prints
+                      << " prints, '" << host.last_error() << "'\n";
+            return false;
+        }
+        for (std::size_t i = 0; i < bars.size(); ++i) {
+            if (host.kept[i] == host.anew[i]) continue;
+            std::cerr << "FAIL " << name << ": expected the bar of " << tf << " minutes at " << bars[i].timestamp
+                      << " to count at " << host.anew[i] << ", got " << host.kept[i] << '\n';
+            return false;
+        }
+        // Without the first two bars of each of these days.
+        for (std::size_t day = 0; day < 3; ++day)
+            for (std::size_t i = 0; i < bars.size(); ++i)
+                if (bars[i].timestamp >= at(beside[day], opens + 2 * step)
+                    && bars[i].timestamp < at(beside[day], beside[day] == 11 ? 780 : closes))
+                    lookups[step == 5][day] += host.asked[i];
+    }
+    bool ok = true;
+    for (std::size_t day = 0; day < 3; ++day) {
+        if (lookups[1][day] <= lookups[0][day]) continue;
+        ok = false;
+        std::cerr << "FAIL " << name << ", " << 4 + beside[day] << " March: expected no more than the "
+                  << lookups[0][day] << " lookups of bars of 15 minutes for bars of five, got " << lookups[1][day]
+                  << '\n';
+    }
+    return ok;
 }
 
 // A chart of four hours has two bars a day. No third one reads what the second could
@@ -201,7 +306,7 @@ bool two_bars_a_day(Shape shape) {
     }
     constexpr std::size_t wednesday = 7 * 2;
     const auto first = host.asked[wednesday], second = host.asked[wednesday + 1];
-    const auto most = shape == Average ? 1 : first + 1;  // one for each bar, as main() says of most_of_average
+    const auto most = shape == Average ? 0 : first + 1;
     if (first && second <= most) return true;
     std::cerr << "FAIL " << name_of(shape) << ", two bars a day: expected lookups for the first bar and at most " << most
               << " for the second, got " << first << " and " << second << '\n';
@@ -458,23 +563,23 @@ bool short_day(const char* usual, const char* own, int opens, int closes, int op
 int main() {
     // A bar can ask nine questions of its day: one lookup for each of them at most.
     constexpr std::uint64_t most = 9;
-    // ta.vwap takes one for each bar, since the closing print of a market that trades round the clock counts to its
-    // day: each bar asks whether the hours fill the day. The next version takes it back.
-    constexpr std::uint64_t most_of_average = 20;
     bool ok = true;
     ok &= weeks_back(false);
     ok &= weeks_back(true);
     ok &= changed_dates();
     ok &= short_day("1800-1700", "1800-1300", -360, 1020, 1080);
     ok &= short_day("0930-1600", "0930-1300", 570, 960, 2010);
-    for (const auto shape : {LongerChange, Openings, Closes}) ok = night_apart(shape, most) && ok;
+    for (const auto shape : {LongerChange, Openings, Closes})
+        ok = over_midnight(shape, "1900-0745,0830-1320:23456", {{-300, 465}, {510, 800}}, most) && ok;
+    for (const bool lists : {false, true})
+        ok = over_midnight(Average, "1700-1700", {{-420, 1020}}, most, lists) && ok;
+    for (const bool all_days : {false, true}) ok = prints_beside_listed_dates(all_days) && ok;
     for (const auto shape : {Change, FinerInput, FinerFeed, LongerChange, Openings, Closes, Average}) {
         const auto plain = count(shape, false), listed = count(shape, true);
-        const auto limit = shape == Average ? most_of_average : most;
-        if (plain && listed && *plain <= limit && *listed <= *plain) continue;
+        if (plain && listed && *plain <= most && *listed <= *plain) continue;
         ok = false;
         if (!plain || !listed) continue;
-        std::cerr << "FAIL " << name_of(shape) << ": expected at most " << limit
+        std::cerr << "FAIL " << name_of(shape) << ": expected at most " << most
                   << " lookups for the bars of a day and no more with listed dates, got " << *plain << " and "
                   << *listed << '\n';
     }
