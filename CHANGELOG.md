@@ -7,6 +7,7 @@ over the surfaces the [public contract](docs/pages/public-contract.md) lists.
 ## Unreleased
 
 - Fixed: `benchmarks/compare.py` reads the trade list of every engine by the same rules. It had left out PineForge's trades after the last entry of the list that all are compared with, but not those of other engines, and it asked every list for a column that only PineForge's have. PyneCore, started at the first bar of the price file, has 83 of the public 100 excellent by it and not 81, against the lists of September.
+- Added: `pineforge-live` writes the engine's warnings to the screen (stderr), each once: those of the warmup and the recorded inputs before the first new input, a later one behind the input that brought it. Until now a live run gave none of them, such as `symbol_facts_by_default`, `listed_days_begin_late` or `request_bars_not_loaded`.
 
 ## 2.0.0 — 2026-12-25
 

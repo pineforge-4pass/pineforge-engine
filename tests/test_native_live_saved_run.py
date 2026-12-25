@@ -36,7 +36,9 @@ SCRIPTS = {"first": ("", "bars"), "market": ("market", "bars"), "exits": ("exits
            "ratios": ("exits", "bars", "--ratio-interval", "7"),
            "finer": ("market", "bars", "--input-tf", "15"),
            "requests": ("requests", "bars"), "requests_killed": ("requests", "bars"),
-           "requests_changed": ("requests", "bars")}
+           "requests_changed": ("requests", "bars"),
+           "warnings": ("", "ticks", "--session", "0900-1700:23456",
+                        "--syminfo", "session_corrections=20250113=0900-1230")}
 NOT_SAVED = "pineforge-live: notice: the state of this run is not saved, "
 NOT_USED = "pineforge-live: notice: the saved state is not used, and every input is played again: "
 
@@ -429,10 +431,49 @@ def forgotten(runner):
     played_again(runner, "c", good, "native replay ")
 
 
+def warnings(runner):
+    """Each warning of the engine stands on the screen once: one that the run begins with ahead of its
+    first new input, and one that an input brings behind that input. A new start says both at once, from
+    the saved state and without it."""
+    noon, tuesday = START + (7 * 24 + 12) * HOUR, START + (8 * 24 + 9) * HOUR
+    feed = [event for event in runner.feed if not noon + HOUR <= event["ts"] < tuesday]
+    for number, trade in enumerate((event for event in feed if event["type"] == "tick"), 1):
+        trade["seq"] = number
+    third = next(place for place, event in enumerate(feed) if event["ts"] == noon + HOUR // 2)
+    # The hours of that Monday end at half past twelve, and two trades come behind.
+    feed[third]["ts"] = noon + 40 * HOUR // 60
+    feed.insert(third, {"type": "time", "ts": noon + 35 * HOUR // 60})
+    runner.feed = feed
+    (runner.work / "feed.jsonl").write_text(runner.lines(len(feed)))
+    begins = "pineforge-live: warning: "
+    facts = begins + ("symbol_facts_by_default: give them in the --syminfo file, or before the run with the "
+                      "strategy_set_syminfo functions (currency: USD, mintick: 0.01, pointvalue: 1, timezone: UTC)")
+    late = begins + ("bars_in_no_chart_bar: its chart bar had been calculated at the end of the hours that "
+                     "session_corrections gives this date, so it is in none; a run over history has it in that "
+                     "bar; if it is the closing print, announce such prints before the run with closing_prints "
+                     "(first_day: 2025-01-13, first_time: 12:40)")
+
+    def told(ledger, *options):
+        said, _ = runner.run(ledger, *options)
+        ahead, _, behind = said.partition("before the first new input the strategy holds")
+        # Two lines more are the program's own: the library of this test is written by hand and tells it less.
+        return [[line for line in text.splitlines()
+                 if line.startswith(begins) and " compiled strategy lacks " not in line] for text in (ahead, behind)]
+
+    for start in ("the first one", "one from the saved state", "one without it"):
+        if start == "one without it":
+            (runner.work / "a.state").unlink()
+        said, wanted = told("a"), [[facts], [late]] if start == "the first one" else [[late, facts], []]
+        assert said == wanted, (start, said)
+    given = [word for fact in ("currency=USD", "mintick=0.01", "pointvalue=1") for word in ("--syminfo", fact)]
+    said = told("b", "--timezone", "UTC", *given, "--max-events", "1")
+    assert said == [[], []], said
+
+
 CASES = {**dict.fromkeys(SCRIPTS, stopped), "ratios": ratios, "limited": limited, "started": started,
          "quiet": quiet, "finer": finer, "older": older, "killed": killed, "not_written": not_written,
          "damaged": damaged, "foreign": foreign, "listed": listed, "changed": changed, "forgotten": forgotten,
-         "requests_killed": killed, "requests_changed": requests_changed}
+         "requests_killed": killed, "requests_changed": requests_changed, "warnings": warnings}
 
 
 def main(program, library, case="first"):
@@ -440,6 +481,10 @@ def main(program, library, case="first"):
     bars, warmup = history(WARMUP + (1200 if case == "older" else 100)), WARMUP
     if case == "finer":
         bars, warmup = quarters(bars)[:-1], 4 * WARMUP + 2
+    elif case == "warnings":
+        # Eight hours of each weekday. The feed begins with the second Monday.
+        times = ((bar, time.gmtime(bar["ts_open"] // 1000)) for bar in bars)
+        bars, warmup = [bar for bar, at in times if at.tm_wday < 5 and 9 <= at.tm_hour < 17], 40
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR", Path.cwd())) as folder:
         CASES[case](Runner(os.path.abspath(program), os.path.abspath(library), Path(folder), bars, warmup,
                            mode, ["--symbol", "TEST:SAVED", "--script-tf", "60", *options], orders))

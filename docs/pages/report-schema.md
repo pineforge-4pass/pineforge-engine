@@ -677,6 +677,8 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `bars_on_unnamed_day`, `other_symbol_beside_daily_bars`, `other_symbol_beside_unlisted_day`,
 `other_symbol_stamped_early`, `other_symbol_stamped_late` and `whole_session_on_day_off`.
 Each is one line with the code, the `hint` and the other `args`, such as `(session: 0930-1600)`.
+The reports of `pineforge-live` have no such list. It says every warning on the screen, once, as soon
+as the run has it.
 
 `bars_outside_named_hours` appears once when an intraday chart, or a chart of days,
 weeks or months joined from shorter bars, has bars that open outside every window

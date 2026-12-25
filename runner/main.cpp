@@ -694,6 +694,7 @@ class Strategy {
     decltype(&strategy_stream_order_action_get) get = nullptr;
     decltype(&strategy_stream_order_actions_clear) clear = nullptr;
     decltype(&strategy_stream_state_hash) hash = nullptr;
+    decltype(&strategy_write_run_warnings_v1) warnings = nullptr;  // an old library has none
     decltype(&strategy_stream_fill_report) fill_report = nullptr;
     decltype(&strategy_initial_capital) initial_capital = nullptr;
     decltype(&report_free) free_report = nullptr;
@@ -793,6 +794,7 @@ class Strategy {
             get = symbol<decltype(get)>("strategy_stream_order_action_get");
             clear = symbol<decltype(clear)>("strategy_stream_order_actions_clear");
             hash = symbol<decltype(hash)>("strategy_stream_state_hash");
+            warnings = optional_symbol<decltype(warnings)>("strategy_write_run_warnings_v1");
             fill_report = symbol<decltype(fill_report)>("strategy_stream_fill_report");
             initial_capital = optional_symbol<decltype(initial_capital)>("strategy_initial_capital");
             free_report = optional_symbol<decltype(free_report)>("report_free");
@@ -1266,6 +1268,83 @@ void name_late_bar(const Config& config, std::int64_t opens) {
                  "the hours that session_corrections gives this date, so it is in none. If it is the closing print, "
                  "set " << setting << '\n';
 }
+// Says each warning of the engine once on the screen, as soon as the run has it. A backtest has them in its report.
+class EngineWarnings {
+    // The engine's text without the lists in it: one can have a row for each bar of the history.
+    struct Text {
+        std::string rest;
+        std::uint64_t size = 0;  // of the whole text
+        int lists = 0;
+        bool quoted = false, escaped = false;
+
+        void add(char letter) {
+            if (quoted) {
+                quoted = escaped || letter != '"';
+                escaped = !escaped && letter == '\\';
+            } else if (letter == '"') {
+                quoted = true;
+            } else if (letter == '[') {
+                if (++lists == 2) rest += "null";
+            } else if (letter == ']' && lists-- > 1) {
+                return;
+            }
+            if (lists < 2) rest += letter;
+        }
+        static int take(void* self, const char* piece, std::uint64_t size) {
+            auto& text = *static_cast<Text*>(self);
+            text.size += size;
+            try {
+                std::for_each(piece, piece + size, [&](char letter) { text.add(letter); });
+            } catch (...) {
+                return 1;
+            }
+            return 0;
+        }
+    };
+    Text known_;
+    std::chrono::steady_clock::time_point read_;
+    std::set<std::string> said_;
+
+    static void add_facts(const Json& args, std::string& facts) {
+        for (const auto& [name, fact] : args.members) {
+            if (fact.kind == Json::Kind::Object) {
+                add_facts(fact, facts);
+            } else if (name != "hint" && fact.kind != Json::Kind::Null) {
+                const auto shown = fact.dump();
+                const bool words = fact.kind == Json::Kind::String;
+                facts += (facts.empty() ? "" : ", ") + name + ": "
+                    + (words ? shown.substr(1, shown.size() - 2) : shown);
+            }
+        }
+    }
+
+  public:
+    // `last` behind the last input. The engine writes its text piece by piece, for it keeps each one that it hands over
+    // whole up to the end of the run, and one of its counts goes on with the days.
+    void say(const Strategy& strategy, bool last = false) {
+        if (!strategy.warnings) return;
+        const auto now = std::chrono::steady_clock::now();
+        // To read a row for each bar of a long history takes milliseconds, too long behind every trade.
+        if (known_.size > 65536 && !last && now - read_ < std::chrono::minutes(1)) return;
+        read_ = now;
+        Text text;
+        if (strategy.warnings(strategy.state, &Text::take, &text) || text.rest == known_.rest) return;
+        known_ = std::move(text);
+        try {
+            for (const auto& warning : parse_json(known_.rest).items) {
+                const auto code = warning.at("code").text();
+                auto args = warning.at("args");
+                std::string facts;
+                add_facts(args, facts);
+                const auto* const hint = args.find("hint");
+                const auto line = code + (hint ? ": " + hint->text() : "") + (facts.empty() ? "" : " (" + facts + ")");
+                args.members.erase("days");  // the engine goes on counting them
+                if (said_.insert(code + args.dump()).second)
+                    std::cerr << "pineforge-live: warning: " << line << '\n';
+            }
+        } catch (const std::runtime_error&) {}  // a text that nobody can read does not end the run
+    }
+};
 void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
     const auto give = [&](const pf_bar_t& whole) {
         // No finer bar is missing before this chart bar, so no chart bar is.
@@ -2171,6 +2250,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     const auto feed_inputs = ledger_final ? recorded - 1 : recorded;
     if (feed_inputs && saved.inputs() >= feed_inputs)
         last_feed_input = parse_json(ledger.input(feed_inputs - 1)->canonical_json);
+    // Ahead of each save, which keeps the engine's list as it was read last.
+    EngineWarnings engine_warnings;
+    engine_warnings.say(strategy);
     saved.go_on(live, recorded);
     // A run that has ended can't go on, so its state is of no use.
     if (!ledger_final) saved.save_now(live, recorded, whole_report);
@@ -2318,6 +2400,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                 std::cout << '\n' << std::flush;
                 if (!std::cout) throw std::runtime_error("report-jsonl stdout write failed; committed input remains durable");
             }
+            engine_warnings.say(strategy);
             saved.behind_input(live, index + 1, whole_report, calculation);
         }
         ++index;
@@ -2501,6 +2584,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
                     ledger.commit_input(end_index, end_canonical, hash, events, payload);
                 });
             strategy.clear(strategy.state);
+            engine_warnings.say(strategy, true);
             ledger_final = true;
             if (c.report_jsonl == ReportJsonlMode::Full) {
                 write_cumulative_line(report_deltas);
