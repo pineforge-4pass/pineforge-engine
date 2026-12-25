@@ -504,9 +504,10 @@ has set `RLIMIT_DATA` for itself has it too, while it has one thread. A run ends
 * with `PINEFORGE_HEAP_FILES=off`, which keeps all of it in memory.
 
 These files have no name and are gone with the program. The [record of the
-run](#memory_record) says how much went there. In a host of your own the pages stay shared
-with a child process that comes from `fork()`. So let such a child start another program at
-once.
+run](#memory_record) says how much went there. A backtest keeps the last 64 MiB of that
+disk free of them as long as it can, because its work files and its report need room there
+too. In a host of your own the pages stay shared with a child process that comes from
+`fork()`. So let such a child start another program at once.
 
 ### Keep the work files inside a limit {#memory_work_files}
 

@@ -17,6 +17,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/uio.h>
 #include <unistd.h>
 #if defined(__GLIBC__)
@@ -39,6 +40,9 @@ constexpr std::size_t least = 64 * kib;
 // One move goes on until so much is free again, as far as the heap has it. No single step of a run asks malloc
 // for more by a way that doesn't come here: the largest is the workspace of a matrix, with less than 5 MiB.
 constexpr std::size_t enough = 8 * mib;
+// The work files of the run, the rows of its report and often the report itself lie on the same disk, and a run that
+// has no room for them ends. So from the last bytes of a disk a move takes no more than what is wanted right then.
+constexpr std::uint64_t last_bytes = 64 * mib;
 // The caller of a run gets so much for what it does behind it, because a Python program asks malloc by itself. One
 // that has set the limit for itself needs it only for C code: it asks here for all else, or takes the limit back.
 constexpr std::size_t behind_a_run = 32 * mib, behind_own = mib;
@@ -55,6 +59,7 @@ struct Range {
 struct Books {
     bool at_work = false; // pages move at this moment
     bool in_run = false, running = false; // a run is at work, and the list `before` tells what it has made
+    bool held_back = false; // the last move took its share of the disk, so the heap can have more
     enum Place { unasked, disk, none } place = unasked;
     std::size_t count = 0, known = 0;
     std::size_t mappings = 0;   // of the whole process
@@ -230,18 +235,20 @@ bool write_pages(int file, const struct iovec* parts, int count) noexcept {
     return true;
 }
 
-// Moves a piece of the heap and answers with the bytes that went. The pages of a step are on the disk before the
+// Moves a piece of the heap, or steps of it until this move has its share of the disk, and never more than the room
+// that the user's number leaves. Answers with the bytes that went. The pages of a step are on the disk before the
 // next one: in a small container the system would sooner end the process than wait for pages that are not.
 //
 // C code can make its own block larger with realloc(), which asks the system to stretch the pages, and in one
 // file the next pages belong to another block. The system refuses that where the pages are not in one row, and
 // realloc() copies then. So the parts of a step lie in its file from the last to the first, and no block with
 // pages of its own fits into one part.
-std::size_t to_files(const Range& range, std::size_t part) noexcept {
+std::size_t to_files(const Range& range, std::size_t part, std::size_t share, std::size_t room) noexcept {
     std::size_t gone = 0;
-    while (gone < range.bytes()) {
+    while (gone < std::min(range.bytes(), share)) {
         const auto from = range.from + gone;
-        const auto size = std::min(step, range.bytes() - gone);
+        const auto size = std::min({step, range.bytes() - gone, (room - gone) / page() * page()});
+        if (!size) break;
         struct iovec parts[step / own_pages];
         int count = 0;
         for (auto left = size; left; ++count) {
@@ -330,30 +337,44 @@ std::uint64_t room_on_disk() noexcept {
     return limit > books.in_files ? limit - books.in_files : 0;
 }
 
+// How much of the disk one move may take.
+std::uint64_t share_of_disk(std::size_t wanted) noexcept {
+    struct statvfs disk{};
+    // One that doesn't tell its size has 0 blocks.
+    if (::statvfs(books.folder, &disk) != 0 || disk.f_blocks == 0) return std::numeric_limits<std::uint64_t>::max();
+    const auto free = static_cast<std::uint64_t>(disk.f_bavail) * disk.f_frsize;
+    return std::max<std::uint64_t>(wanted, free - std::min(free, last_bytes));
+}
+
 std::size_t move_heap(std::size_t wanted) noexcept {
 #if defined(__GLIBC__)
     // In a process that has not set it, large blocks can have come to share their pages with others.
     ::mallopt(M_MMAP_THRESHOLD, static_cast<int>(own_pages));
 #endif
     const auto most = most_mappings();
+    const auto share = share_of_disk(wanted);
     std::size_t gone = 0;
     // First what the run has made, then what was there before it, such as the bars.
     for (const bool fresh : {true, false}) {
         look();
         auto room = room_on_disk();
-        for (std::size_t i = 0; i < books.count; ++i) {
+        for (std::size_t i = 0; i < books.count && gone < share; ++i) {
             const auto& range = books.found[i];
-            if (range.fresh != fresh || range.bytes() > room) continue;
+            // Where the disk has room for a whole range, all of it goes or nothing, as the user's number allows. Of
+            // one that is larger a piece goes, and it can use that number up.
+            const bool all = range.bytes() <= share - gone;
+            if (range.fresh != fresh || (all && range.bytes() > room)) continue;
             // Small parts take many mappings. With half of them in use, what a run has made goes in whole
             // steps: that is C++ code's, and operator new has no realloc().
             const bool whole = fresh && books.mappings + range.bytes() / own_pages > most / 2;
-            const auto moved = to_files(range, whole ? step : own_pages);
+            const auto moved = to_files(range, whole ? step : own_pages, share - gone, room);
             books.mappings += moved / (whole ? step : own_pages);
             room -= moved;
             gone += moved;
         }
         if (gone >= wanted) break;
     }
+    books.held_back = gone >= share;
     books.moved.bytes += gone;
     books.moved.times += gone != 0;
     return gone;
@@ -448,16 +469,20 @@ HeapFiles::Moved HeapFiles::moved() noexcept { return books.moved; }
 bool HeapFiles::make_room() noexcept { return relieve(); }
 
 void HeapFiles::make_sure(std::size_t bytes) noexcept {
-    void* const block = unseen(std::malloc(bytes));
-    if (!block) {
+    for (;;) {
+        void* const block = unseen(std::malloc(bytes));
+        const bool found = block != nullptr;
+        std::free(block);
+        if (found) return;
         // In a run it can be the one of a program around this library, and that program keeps the count.
         const auto handler = std::get_new_handler();
         try {
             if (handler) handler();
-            else relieve();
-        } catch (...) {} // nothing could go, and malloc refuses again
+            else if (!relieve()) return;
+        } catch (...) {
+            return; // nothing could go, and malloc refuses again
+        }
     }
-    std::free(block);
 }
 
 void* HeapFiles::take(std::size_t bytes) noexcept {
@@ -466,7 +491,11 @@ void* HeapFiles::take(std::size_t bytes) noexcept {
     if (may_move(limit)) {
         const Work work;
         if (has_a_disk()) {
-            if (move_heap(enough)) block = std::malloc(bytes);
+            // On a disk with little room one move can bring less than the heap has.
+            while (move_heap(enough)) {
+                block = std::malloc(bytes);
+                if (block || !books.held_back) break;
+            }
             if (!block && bytes >= own_pages) block = take_large(bytes, limit);
         }
     }

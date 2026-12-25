@@ -49,7 +49,8 @@ public:
     // What has gone so far, and in how many moves.
     struct Moved { std::uint64_t bytes = 0, times = 0; };
     static Moved moved() noexcept;
-    // malloc has refused. Moves what the heap holds, and says whether it is worth asking malloc again.
+    // malloc has refused. Moves what the heap holds, or 8 MiB of it at a time where the disk has little room left,
+    // and says whether it is worth asking malloc again.
     static bool make_room() noexcept;
     // malloc has refused so many bytes. A block for them that free() takes, or null.
     static void* take(std::size_t bytes) noexcept;
