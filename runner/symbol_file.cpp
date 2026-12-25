@@ -5,6 +5,7 @@
 #include "currency_rates.hpp"
 #include "json.hpp"
 #include "market_facts.hpp"
+#include <pineforge/session_time.hpp>
 #include <cerrno>
 #include <cstdio>
 #include <ctime>
@@ -119,6 +120,14 @@ bool in_table(const string& name, const Value& v) {
     try { return std::isfinite(as_number(v)); }
     catch (const std::runtime_error&) { return false; }
 }
+// Round the clock there are no days off, and a time zone moves no hours.
+bool has_hours(const string& session) { return !session.empty() && session != "24x7"; }
+// Hours that name no days mean Monday to Friday.
+string plain(const string& hours) {
+    constexpr string_view days = ":23456";
+    const auto size = hours.size() > days.size() ? hours.size() - days.size() : 0;
+    return size && hours.compare(size,days.size(),days) == 0 ? hours.substr(0,size) : hours;
+}
 
 // What of `lower`, a profile or the user's file, still counts beside `upper`, whose word goes first, name by name.
 Value under(const Value& lower, const Value& upper, bool profile) {
@@ -130,7 +139,7 @@ Value under(const Value& lower, const Value& upper, bool profile) {
     const auto says = [said = gone](const char* name) { return said.count(name) != 0; };
     const auto other = [&](const char* name) { // than the text that the lower one has there
         const auto& text = lower.get(name);
-        return says(name) && given(text) && text.value != upper.get(name).value;
+        return says(name) && given(text) && plain(text.value) != plain(upper.get(name).value);
     };
     const auto drop = [&](std::initializer_list<const char*> names) { gone.insert(names.begin(),names.end()); };
     // These names state one fact together. With the lower ones left beside it, a run would count by them.
@@ -143,7 +152,8 @@ Value under(const Value& lower, const Value& upper, bool profile) {
     // The hours of a profile: days with hours of their own go with the usual ones, and all of them with the time zone.
     // The list of all trading days leaves out the days off, and has the hours of the short ones. The hours in a file
     // are the user's own words, as those on the line are.
-    if (profile && other("timezone")) drop({"session","session_corrections","regular_hours","extended_hours"});
+    if (profile && other("timezone") && has_hours(lower.get("session").value))
+        drop({"session","session_corrections","regular_hours","extended_hours"});
     if (profile && other("session")) drop({"session_corrections"});
     if (profile && says("symbol_calendar_days")) drop({"session_holidays","session_corrections"});
     // A date stands in one of the two lists, and what the upper one says of it counts.
@@ -181,17 +191,28 @@ MarketProfile market_profile(const string& name, const Value& said) {
     const auto doc = parsed(text,from);
     const auto& facts = record_in(doc,from);
     const auto& head = doc.get("profile");
+    // The profile's hours go with its time zone. Without others the run would count round the clock.
+    const auto &zone = facts.get("timezone"), &own_zone = said.get("timezone");
+    if (given(own_zone) && given(zone) && own_zone.value != zone.value && has_hours(facts.get("session").value)
+        && !given(said.get("session")))
+        throw Failure(from + ": your timezone " + own_zone.value + " isn't the profile's " + zone.value
+                          + "; say the session, too, or leave the timezone out",
+                      "run_request_invalid", object({{"option","arguments"}}), 2);
     MarketProfile profile;
     profile.facts = under(facts,said,true);
     auto over = array();
     for (std::size_t i = 0; i < facts.keys.size(); ++i)
         if (profile.facts.get(facts.keys[i]).dump() != facts.items[i].dump()) over.items.emplace_back(facts.keys[i]);
-    // Whose days off count. The list of all trading days, also in the table, says it for every day.
+    // Whose days off count. The list of all trading days, also in the table, says it for every day. Of the days with
+    // hours of their own only the word DAYOFF names one.
     const auto own = [&](const Value& record, const char* list) { return given(record.get(list)); };
+    const auto& corrections = said.get("session_corrections").items;
+    const bool by_word = std::any_of(corrections.begin(),corrections.end(),[](const Value& row) {
+        return row.items.size() == 2 && names_day_off(row.items[1].value);
+    });
     const char* const days = own(said,"session_holidays") || own(said,"symbol_calendar_days")
             || own(said.get("syminfo_metadata"),"symbol_calendar_days") ? "own"
-        : !profile.facts.get("session_holidays").items.empty() ? "profile"
-        : own(said,"session_corrections") ? "own" : "none";
+        : !profile.facts.get("session_holidays").items.empty() ? "profile" : by_word ? "own" : "none";
     profile.told = object({{"name",name},{"words",head.get("name")},{"checked",head.get("checked")},
         {"days_off_until",head.get("days_off_until")},{"source",head.get("source")},{"sha256",sha(text)},
         {"set_over_it",over},{"days_off",days}});
@@ -283,7 +304,8 @@ Value record_of(const vector<std::pair<string,string>>& line) {
         }
         auto& rows = said[name];
         rows.kind = Value::Kind::Array;
-        rows.items.push_back(value.substr(0,8)); // the date, also in front of its hours
+        const auto date = value.substr(0,8); // its hours follow behind a "="
+        rows.items.push_back(value.size() > 9 ? array({date,value.substr(9)}) : Value(date));
     }
     return said;
 }
@@ -307,9 +329,6 @@ void tell(const MarketProfile& profile, MarketFacts& result) {
     for (const auto& name : profile.told.at("set_over_it").items) over.push_back(name.value);
     if (!over.empty()) result.told += "; your own values go before its " + joined(over);
 }
-
-// A market that trades round the clock has no days off, and nobody has to name any.
-bool has_days_off(const string& session) { return !session.empty() && session != "24x7"; }
 } // namespace
 
 MarketFacts market_facts(const string& file, const string& profile, const vector<std::pair<string,string>>& line) {
@@ -341,7 +360,7 @@ MarketFacts market_facts(const string& file, const string& profile, const vector
 
 string days_off_missing(const string& profile, const string& days_off, const string& until, const string& session,
                         int64_t last_bar_ms) {
-    if (days_off == "none" && has_days_off(session))
+    if (days_off == "none" && has_hours(session))
         return "the market profile " + profile + " has no days off in it, so each weekday counts as a trading day. "
                "Name them in session_holidays.";
     const std::time_t seconds = last_bar_ms / 1000 - (last_bar_ms % 1000 < 0);
@@ -372,7 +391,7 @@ std::optional<int> print_market_profiles(int argc, char** argv, const char* prog
                 const auto& hours = facts.get("session").value;
                 text += name + ": " + head.get("name").value + "; " + hours + " " + facts.get("timezone").value
                     + "; checked on " + head.get("checked").value + "; "
-                    + (!until.empty() ? "days off up to " + until : has_days_off(hours)
+                    + (!until.empty() ? "days off up to " + until : has_hours(hours)
                        ? "no days off in it, name them in session_holidays" : "no days off") + "\n";
             }
             check(!text.empty(),option + ": none is installed in " + (install_prefix()/profile_folder).string());

@@ -255,9 +255,14 @@ speak against it go:
 | another `session` | `session_corrections` |
 | `symbol_calendar_days`, the list of all trading days | `session_holidays`, `session_corrections` |
 
-So with another `timezone` say the `session`, too. On the line of `pineforge-live` a price step
-or a `mincontract` takes the same names away from your file, and another `--symbol` takes away
-its `ticker`, `pro_name`, `prefix` and `root`. The hours in your file stay as they are.
+So with another `timezone` say the `session`, too: without it the run is refused. That goes for
+another spelling of the same zone as well, such as `US/Eastern` beside `America/New_York`.
+Round the clock the hours are the same in every zone, and they stay. `0930-1600:23456` is no
+other session than `0930-1600`.
+
+On the line of `pineforge-live` a price step or a `mincontract` takes the same names away from
+your file, and another `--symbol` takes away its `ticker`, `pro_name`, `prefix` and `root`. The
+hours in your file stay as they are.
 
 A profile can come without days off. Each weekday counts as a trading day then, until you name
 the days off: write `{"session_holidays": [20300101, 20300121]}` with the dates of your market

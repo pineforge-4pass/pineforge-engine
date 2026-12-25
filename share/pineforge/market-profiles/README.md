@@ -33,6 +33,8 @@ choose with `--market-profile NAME`. How it counts beside your own values stands
   a feed, such as `closing_prints`, and nothing about an account.
 - `mintick` is the number that a script reads as `syminfo.mintick` on TradingView. Beside a
   `variable_tick_size` it is a number of its own, not the first step of that table.
+- Days off stand in `session_holidays`, never as `DAYOFF` in `session_corrections`: a user's own
+  session takes the second list away.
 - Both lists of days are sorted by date. A live run goes on with its ledger when a day that
   lies ahead of it joins them. Other hours, another price step or another day in the past stop
   such a run at its next start, so change them only to mend a mistake.

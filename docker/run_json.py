@@ -2515,14 +2515,22 @@ def _in_table(name, value):
         return False
 
 
+def _has_hours(session):
+    """Round the clock there are no days off, and a time zone moves no hours."""
+    return bool(session) and session != "24x7"
+
+
 def _under(lower, upper):
     """What of the record `lower` still counts beside `upper`, whose word goes first, name by name.
     runner/symbol_file.cpp has the same rules."""
     def date(row):
         return str(row[0] if isinstance(row, list) and row else row)
 
+    def plain(hours):  # those that name no days mean Monday to Friday
+        return hours[:-6] if str(hours).endswith(":23456") else hours
+
     def other(key):  # than the text that the lower one has there
-        return key in says and _given(lower.get(key)) and lower[key] != upper.get(key)
+        return key in says and _given(lower.get(key)) and plain(lower[key]) != plain(upper.get(key))
 
     table = upper.get("syminfo_metadata")
     says = {key for key, value in upper.items() if _given(value)}
@@ -2539,7 +2547,7 @@ def _under(lower, upper):
     if "mincontract" in says:
         gone.add("qty_step")
     # The hours: days with hours of their own go with the usual ones, and all of them with their time zone.
-    if other("timezone"):
+    if other("timezone") and _has_hours(lower.get("session")):
         gone |= {"session", "session_corrections", "regular_hours", "extended_hours"}
     if other("session"):
         gone.add("session_corrections")
@@ -2579,18 +2587,28 @@ def _take_market_profile(args):
     head = doc.get("profile")
     head = head if isinstance(head, dict) else {}
     own = _symbol_record(args.syminfo) if args.syminfo else {}
+    # The profile's hours go with its time zone. Without others the run would count round the clock.
+    zone, own_zone = facts.get("timezone"), own.get("timezone")
+    if (_given(own_zone) and _given(zone) and own_zone != zone and _has_hours(facts.get("session"))
+            and not _given(own.get("session"))):
+        raise _request_invalid(
+            f"--market-profile: {name}: your timezone {own_zone} isn't the profile's {zone}; say the session, too, or "
+            "leave the timezone out", "arguments", exit_status=2)
     left = _under(facts, own)
     args.syminfo = {**own, **left}
-    # Whose days off count. The list of all trading days, also in the table, says it for every day.
-    table = own.get("syminfo_metadata")
+    # Whose days off count. The list of all trading days, also in the table, says it for every day. Of the
+    # days with hours of their own only the word DAYOFF names one.
+    table, corrections = own.get("syminfo_metadata"), own.get("session_corrections")
     days = (own.get("session_holidays"), own.get("symbol_calendar_days"),
             table.get("symbol_calendar_days") if isinstance(table, dict) else None)
+    by_word = isinstance(corrections, list) and any(
+        isinstance(row, list) and len(row) == 2 and str(row[1]).strip().upper() == "DAYOFF" for row in corrections)
     if any(_given(value) for value in days):
         days_off = "own"
     elif left.get("session_holidays"):
         days_off = "profile"
     else:
-        days_off = "own" if _given(own.get("session_corrections")) else "none"
+        days_off = "own" if by_word else "none"
     args._market = {
         "name": name, "words": head.get("name"), "checked": head.get("checked"),
         "days_off_until": head.get("days_off_until"), "source": head.get("source"),
@@ -2602,7 +2620,7 @@ def _take_market_profile(args):
 def _days_off_missing(market, session, last_bar_ms):
     """One sentence where the run lacks days off: its profile has none, or they end ahead of the last bar.
     None beside a list of the user's own, and None for hours round the clock."""
-    if market["days_off"] == "none" and session and session != "24x7":
+    if market["days_off"] == "none" and _has_hours(session):
         return (f"the market profile {market['name']} has no days off in it, so each weekday counts as a trading day. "
                 "Name them in session_holidays.")
     until = market["days_off_until"] if market["days_off"] == "profile" else None
