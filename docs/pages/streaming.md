@@ -69,6 +69,8 @@ a candle. Where nothing traded there is no bar to recover: the adapter calls
 `calc_on_every_history_tick` the warmup has history ticks, as in batch, and the
 live bars have none.
 
+Engine 2.0.3 has the code of 2.0.2: what this page says of 2.0.2 goes for 2.0.3, too.
+
 Three more differences were faults of engine 2.0.0, which is in the images 2.0.0 and
 2.0.1. A backtest never had them, and 2.0.2 has them mended:
 

@@ -28,7 +28,7 @@ You need Python 3.11 or newer. If you see an older number, install Python from
 
 ```bash
 mkdir -p ~/pineforge-mac && cd ~/pineforge-mac
-V=2.0.2
+V=2.0.3
 curl -fLO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-macos-arm64.tar.gz
 curl -fLO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/pineforge-v$V-macos-arm64.tar.gz.sha256
 shasum -a 256 -c pineforge-v$V-macos-arm64.tar.gz.sha256
@@ -36,7 +36,7 @@ tar -xzf pineforge-v$V-macos-arm64.tar.gz
 PF="$PWD/pineforge-v$V-macos-arm64"
 ```
 
-You see `pineforge-v2.0.2-macos-arm64.tar.gz: OK`. The archive holds the
+You see `pineforge-v2.0.3-macos-arm64.tar.gz: OK`. The archive holds the
 library, its headers and the headers of Eigen, which the library uses.
 
 ## 3. The converter
@@ -50,7 +50,7 @@ python3 -m venv converter
 pip install pineforge-codegen==$V
 ```
 
-You see `Successfully installed pineforge-codegen-2.0.2`.
+You see `Successfully installed pineforge-codegen-2.0.3`.
 
 ## 4. The example
 
@@ -125,6 +125,6 @@ and convert again.
 ```bash
 cd ~/pineforge-mac
 . converter/bin/activate
-V=2.0.2
+V=2.0.3
 PF="$PWD/pineforge-v$V-macos-arm64"
 ```

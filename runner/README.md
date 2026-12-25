@@ -1105,6 +1105,9 @@ refused in the warmup and in the feed, and the refusal names its timestamp.
 One such bar can be right: some feeds send a closing print, one more trade or bar, stamped
 at the close itself, such as 16:00.
 
+`pineforge-live` 2.0.3 has the code of 2.0.2: what this page says of 2.0.2 goes for 2.0.3,
+too.
+
 **If you aren't sure about closing prints, leave every one out, of the feed and of the
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market we have played, on
