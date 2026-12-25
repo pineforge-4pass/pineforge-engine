@@ -62,6 +62,13 @@ HIGH_WATER = "scratch_arena_high_water_bytes"
 MODE = ("run_profile", "scratch_arena_jailed", "scratch_arena_bytes", HIGH_WATER)
 # No file may grow under this start.
 NO_FILES = ["/bin/sh", "-c", 'ulimit -f 0 && exec "$0" "$@"']
+# Scripts that trade all the time: the settings of each, its pyramiding, and the bars from one closed trade
+# to the next. The last one gives every lot a new name, and a run keeps them all.
+TRADERS = {
+    "one entry and its close": ({}, 1, 4),
+    "eight exits named anew on every bar": ({"TEST_EXITS": "8"}, 1, 4),
+    "ten open lots, each with an exit": (
+        {"TEST_OPEN_LOTS": "10", "TEST_FILLING_BARS": "10", "TEST_LOT_EXITS": "1"}, 14, 1)}
 # The peak of a child begins with the size of the process that starts it, so a
 # small one starts the run. Its own limit protects the machine from a run that
 # keeps no limit. It makes the area of a jailed run and passes it on.
@@ -450,14 +457,18 @@ def limit_parts(command):
     # 48 MiB more for the stores and 16 that stay free for the script.
     assert usual["total_bytes"] == smallest + 64 * MIB, usual
     assert "process_memory_limit" not in usual, usual
-    # Half of what lies above it goes to the engine's stores, and below it they have their
-    # smallest sizes. The variable is not read beside the flag.
+    # Half of what lies above it goes to the engine's stores, and below it they have their smallest
+    # sizes and 4 MiB. The variable is not read beside the flag.
     limit = smallest + 10_000_000
     document = plan([*command, LIMIT, str(limit)], {VARIABLE: "64M"})
     stores = document["engine_parts"]["smallest_stores"]
     assert document["process_memory_limit"] == limit, document
     assert document["stores"] == stores + 5_000_000, document
-    assert plan([*command, LIMIT, str(usual["minimum_bytes"])])["stores"] == stores, usual
+    # Expectation corrected: the smallest sizes alone -> 4 MiB more, because docs/pages/memory-management.md
+    # now says so where memory can go to files. Elsewhere it is as before.
+    least_of_all = [*command, LIMIT, str(usual["minimum_bytes"])]
+    assert plan(least_of_all)["stores"] == stores + 4 * MIB, usual
+    assert plan(least_of_all, {"PINEFORGE_HEAP_FILES": "off"})["stores"] == stores, usual
     assert document["total_bytes"] == usual["total_bytes"], document
     assert plan(command, {VARIABLE: str(limit)}) == document
     # The word stands for the number itself.
@@ -502,6 +513,51 @@ def below_minimum(command, chart, work):
         "minimum_bytes": str(smallest)}), (answer, text)
     assert f": program {document['program']}, bars {document['bars']}, " in text, (text, document)
     assert text.endswith(f"room to work {ROOM}{ending(document)}"), (text, document)
+
+
+def file_calls():
+    """How often this program, and each one whose end it has seen, has read or written so far. The system
+    counts it for a program and adds it to the count of the one that started it."""
+    counts = dict(line.split(": ") for line in Path("/proc/self/io").read_text(encoding="utf-8").splitlines())
+    return int(counts["syscr"]) + int(counts["syscw"])
+
+
+def few_calls(script, work):
+    """Over 8,000 bars a script that trades all the time goes to its files less than once for each trade, also
+    at the smallest limit. The report stays the same, and of the plan's numbers only the stores' share is
+    another. Where the program's memory can't go to files, or a number of the caller limits these, that is as
+    before, so that no run ends for it."""
+    chart, record, wrong = bars(work / "minutes.csv", 8_000, 1), work / "run.memory", []
+    for name, (settings, lots, each) in TRADERS.items():
+        unspilled = [*script, "--ohlcv", chart, "--input-tf", "1", "--script-tf", "1",
+                     "--overrides", json.dumps({"pyramiding": str(lots)})]
+        command = [*unspilled, "--spill-dir", work]
+
+        def report_and_calls(start, *options):
+            record.unlink(missing_ok=True)
+            before = file_calls()
+            text = launch([*start, *options, RECORD, record], 0, extra={**FIXED_CLOCK, **settings})
+            calls = file_calls() - before
+            # Memory of the program that goes to a file goes there once, each page by itself.
+            pages = recorded(record).get("moved_bytes", 0) // os.sysconf("SC_PAGE_SIZE")
+            return without(text, "elapsed_seconds"), calls - pages
+
+        usual, (alone, free) = plan(command, settings), report_and_calls(command)
+        trades, smallest = closed_trades(alone), usual["minimum_bytes"]
+        assert trades > 8_000 // each - 20, f"NOT COMPARED: {name}: {trades} closed trades"
+        for limit in (smallest, smallest * 11 // 10):
+            text, calls = report_and_calls(command, LIMIT, str(limit))
+            print(f"{name}, limit {limit}: {trades} trades, {calls} calls, {free} without a limit, "
+                  f"{(calls - free) / trades:.3f} more for each trade", flush=True)
+            if text != alone or calls - free >= trades:
+                wrong.append((name, limit, text == alone, calls, free))
+        limit = [LIMIT, str(smallest)]
+        limited = plan([*command, *limit], settings)
+        assert limited == {**usual, "stores": SMALLEST + 4 * MIB, "process_memory_limit": smallest}, (usual, limited)
+        for start, options in ((command, [WORK_LIMIT, str(GIB)]), (unspilled, IN_MEMORY)):
+            assert plan([*start, *limit, *options], settings)["stores"] == SMALLEST, options
+            assert report_and_calls(start, *limit, *options)[0] == alone, options
+    assert not wrong, wrong
 
 
 def refused_at_once(command, work):
@@ -868,8 +924,8 @@ def live_files(script, work, count):
     living = formula["live_work_bytes"] + formula["live_report_bytes"]
     room = formula["work_file_fixed_bytes"] + document["files_bytes"] - chart.stat().st_size
     # With its smallest stores the engine keeps the least in memory.
-    text, code, _, most = watched([*command, LIMIT, str(all_in_memory(document)), WORK_LIMIT, "auto"],
-                                  work, settings)
+    text, code, _, most = watched([*command, FLAG, str(SMALLEST), LIMIT, str(all_in_memory(document)),
+                                   WORK_LIMIT, "auto"], work, settings)
     figures = f"{count} orders, lots and exits: {most} bytes in files, counted {living}, {most / living:.2f} of it"
     print(figures, flush=True)
     assert code == 0 and closed_trades(text) == count, (figures, text[:2000])
@@ -2037,6 +2093,10 @@ def run(case, runner, module, missing, work):
         limit_parts(command)
     elif case == "limit_minimum":
         below_minimum(command, chart, work)
+    elif case == "limit_few_calls":
+        few_calls(script, work)
+    elif case == "harness_limit_few_calls":  # the same with the Python program
+        few_calls([sys.executable, "-B", RUN_JSON, "--so", module], work)
     elif case == "limit_at_once":
         refused_at_once(command, work)
     elif case in ("limit_throws", "limit_noexcept"):

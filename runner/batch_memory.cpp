@@ -39,6 +39,12 @@ constexpr std::uint64_t script_room = 16 * mib, store_room = 48 * mib;
 // What a run has to work in at the least, above the program and its bars. When it is full, the heap
 // goes to a work file and the run goes on. The largest matrices take 5 MB of it at once.
 constexpr std::uint64_t work_room = 12 * mib;
+// So much of that room the engine's stores get above their smallest sizes, also at the smallest limit. With
+// those alone they have no memory for the few rows of an open entry and of the waiting orders, and a run reads
+// and writes these in its files again, dozens of times for each trade. With 1 MiB a script with eight exits on
+// every bar still does so twice for each trade. 4 MiB also hold the names of a short run that gives every entry
+// a new one. In a long run no room of this size does, because the run keeps them all.
+constexpr std::uint64_t least_store_room = 4 * mib;
 // What a container holds beside the program: the shell that waits for it and the
 // system's own pages. A report channel adds the program that watches the run. The
 // files that the command names lie there too.
@@ -600,7 +606,9 @@ ProcessMemory::ProcessMemory(const Options& o, const Inputs& in, const BarFiles&
       named_files_(size_of(o.so) + size_of(o.cpp)),
       limited_(o.limited()), contained_(o.contained()), recorded_(o.outputs),
       channel_(o.channel || o.supervised), jailed_(o.jailed), in_memory_(o.in_memory),
-      on_disk_(!o.disks.empty()), keeps_text_(o.keeps_text()) {
+      on_disk_(!o.disks.empty()),
+      moves_(limited_ && can_stay_inside(o) && pineforge::detail::HeapFiles::found().bytes == UINT64_MAX),
+      keeps_text_(o.keeps_text()) {
     const auto settings = o.inputs.dump().size() + o.overrides.dump().size();
     const auto now = mapped();
     const auto all = now.data + now.other, files = program_files();
@@ -844,8 +852,9 @@ std::uint64_t ProcessMemory::stores() const {
     const auto above = limit() > minimum() ? limit() - minimum() : 0;
     // The script keeps half of it, and no more than its room.
     const auto kept = std::min(above - above / 2, script_room);
+    const auto more = std::max(above - kept, moves_ ? least_store_room : 0);
     // The engine names the total that is set, or the sum of its usual sizes.
-    return std::min(smallest_stores_ + above - kept, plan_->store_bytes);
+    return std::min(smallest_stores_ + more, plan_->store_bytes);
 }
 
 string ProcessMemory::open_places() const {

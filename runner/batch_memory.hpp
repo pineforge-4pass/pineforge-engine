@@ -91,7 +91,9 @@ class ProcessMemory : BarFiles {
     std::uint64_t smallest_container_ = 0, file_share_ = 0, channel_share_ = 0, named_area_ = 0;
     std::optional<pf_memory_plan_v1> plan_;
     std::uint32_t open_ = 0;
-    bool limited_, contained_, recorded_, channel_, jailed_, in_memory_, on_disk_, keeps_text_, held_ = false;
+    bool limited_, contained_, recorded_, channel_, jailed_, in_memory_, on_disk_;
+    bool moves_; // what has no room under the limit goes to files, and the caller has set no number for them
+    bool keeps_text_, held_ = false;
     bool capped_ = false; // in its container a smaller number of the caller holds the program
 
     std::uint64_t counted(const Part& part) const;

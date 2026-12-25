@@ -1777,6 +1777,8 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
     } else if (!c.memory_plan) {
         throw std::runtime_error("the process memory limit requires strategy_memory_plan_v1");
     }
+    // Without a limit the plan says what `auto` gives, and that is the same with and without a disk.
+    if (c.process_limit || !c.memory_plan) memory->look_for_disk(report_directory(c));
     if (c.memory_plan) {
         std::cout << memory->document() << '\n' << std::flush;
         if (!std::cout) throw std::runtime_error("memory plan stdout write failed");
@@ -1786,7 +1788,7 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
         throw std::runtime_error("the process memory limit requires the current engine layout; rebuild strategy");
     memory->admit();
     require_report_files(c);
-    memory->hold(report_directory(c));
+    memory->hold();
     strategy.limit_stores(memory->stores());
     return true;
 }

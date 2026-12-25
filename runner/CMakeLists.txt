@@ -104,7 +104,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                              jailed_symbols_10_100000 container_shares container_files container_smallest container_full
                              container_disk container_found container_binary container_moves container_written
                              container_bars uncounted_orders names_10000_1000_500 pipes pipe_file long_lines
-                             harness_pipes harness_pipe_file harness_long_lines)
+                             harness_pipes harness_pipe_file harness_long_lines limit_few_calls harness_limit_few_calls)
                     add_test(NAME test_batch_process_memory_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_process_memory.py
                             ${case} $<TARGET_FILE:pineforge-run-test> $<TARGET_FILE:batch_process_memory_strategy>
@@ -1518,7 +1518,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
             throws ends goes_on)
         if(host STREQUAL "pine")
             target_compile_definitions(native_live_limit_${host} PRIVATE TEST_PINE_MODULE=1)
-            list(APPEND _pf_live_limit_cases order_events)
+            list(APPEND _pf_live_limit_cases order_events few_calls)
         else()
             list(APPEND _pf_live_limit_cases divided memory_folder below_minimum full_disk pipe)
         endif()

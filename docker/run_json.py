@@ -10060,7 +10060,8 @@ def _take_engine_rows(sink, lib, state, report):
 # limit without room for the program, its bars and a room to work in is refused. The minimum is
 # larger: all that is counted has room there, with the engine's smallest stores. Of what a limit
 # leaves above it the stores get half, or all but 16 MiB when that is more; the rest stays free
-# for what the script makes while it runs. The system refuses private memory beyond the limit.
+# for what the script makes while it runs. Where memory can go to files they get 4 MiB in any case.
+# The system refuses private memory beyond the limit.
 #
 # In the closed profile no file may grow. Its work files lie in the scratch area that the
 # caller makes, and its report goes out in pieces. So the area is a part of the number, and
@@ -10090,6 +10091,12 @@ _PROGRAM_START_BYTES = 64 * _MEBIBYTE
 # What a run has to work in at the least, above the program and its bars. When it is full, the heap
 # goes to a work file and the run goes on. The largest matrices take 5 MB of it at once.
 _WORK_ROOM_BYTES = 12 * _MEBIBYTE
+# So much of that room the engine's stores get above their smallest sizes, also at the smallest limit. With
+# those alone they have no memory for the few rows of an open entry and of the waiting orders, and a run reads
+# and writes these in its files again, dozens of times for each trade. With 1 MiB a script with eight exits on
+# every bar still does so twice for each trade. 4 MiB also hold the names of a short run that gives every entry
+# a new one. In a long run no room of this size does, because the run keeps them all.
+_LEAST_STORE_ROOM_BYTES = 4 * _MEBIBYTE
 _SCRIPT_BYTES = 16 * _MEBIBYTE  # free in the number, for what the script makes up
 # What the number adds to the minimum: that, and more for the engine's stores. With the smallest
 # stores a run gives the same report, but it can take many times as long.
@@ -10212,6 +10219,7 @@ class _ProcessMemory:
         # The disks that hold every file of a run with a limit, and the bytes of the bar files that
         # are memory beside them.
         self.disks, self.memory_files = set(), 0
+        self.moves = False  # what has no room under the limit goes to files
         # What a container that the system has limited leaves to this program and the folder for what
         # has no room there, the limit that held the engine, and the words of a run that ends there.
         self.room = self.folder = self.held = self.full = None
@@ -10720,9 +10728,19 @@ class _ProcessMemory:
         self.sum_files(size, held + -(-size // 4096) * 4096, "publication", "stdout")
         self.refuse_files()
 
+    def can_move(self, args):
+        """Whether what has no room under the limit goes to files, and the caller has set no number for
+        them. The engine reads both variables in the same way."""
+        ask = getattr(self.library, "pf_heap_files_v1", None)
+        if not self.disks or ask is None or (os.environ.get(_WORK_FILE_VARIABLE)
+                                             and os.environ.get(_HEAP_FILE_VARIABLE) != "on"):
+            return False
+        return ask(os.fsencode(_disk_report_directory(args.spill_dir)), None, None, None) == 1
+
     def share_out(self, args):
         """Give the stores half of what the limit leaves above the minimum, or all but the
-        script's 16 MiB when that is more, and refuse a limit below the floor, or a container."""
+        script's 16 MiB when that is more, and their least room where memory can go to files.
+        Refuse a limit below the floor, or a container."""
         if self.container is not None and self.container < self.smallest_container and not self.planning:
             # The size to order comes first. Between the last size here and that one a run starts, but
             # it ends when its files or its orders need more than their share. Beside a disk closed
@@ -10749,9 +10767,9 @@ class _ProcessMemory:
                 {"input": "process_memory_limit", "reason": "value_below_minimum",
                  "minimum_bytes": str(floor)})
         most = self.store_most if self.store_limit is None else self.store_limit
-        others = minimum - self.store_minimum
-        self.store_bytes = min(most, max(self.store_minimum + max(0, limit - minimum) // 2,
-                                         limit - others - _SCRIPT_BYTES))
+        above = limit - minimum
+        more = max(max(0, above) // 2, above - _SCRIPT_BYTES, _LEAST_STORE_ROOM_BYTES if self.moves else 0)
+        self.store_bytes = min(most, self.store_minimum + more)
         if self.limit is not None:
             args.memory_limit = self.store_bytes
 
@@ -11614,6 +11632,7 @@ def _limit_memory(args, *run):
         memory.share_container()
     elif limit == "auto":
         memory.limit = memory.number
+    memory.moves = memory.can_move(args)
     memory.share_out(args)
     if planning:
         raise _MemoryPlanned(memory.line())

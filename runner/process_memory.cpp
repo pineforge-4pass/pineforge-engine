@@ -37,6 +37,11 @@ constexpr std::uint64_t reserve = 512 * kib;
 // script makes up, and more for the engine's stores. With the smallest stores a
 // run gives the same lines, but it can take many times as long.
 constexpr std::uint64_t script_room = 16 * mib, store_room = 48 * mib;
+// So much the stores get above their smallest sizes, also at the smallest limit. With
+// those alone they have no memory for the few rows of an open entry and of the waiting
+// orders, and a run reads and writes these in its files again, dozens of times for each
+// trade. The size is that of a backtest (runner/batch_memory.cpp).
+constexpr std::uint64_t least_store_room = 4 * mib;
 // What a container holds besides this process: the shell that waits for it and
 // the system's own pages, then small files and the last block of every file.
 constexpr std::uint64_t container_room = 8 * mib + 4 * mib;
@@ -178,10 +183,10 @@ std::uint64_t ProcessMemory::container() const {
 }
 
 // Of what the limit leaves above the smallest one the stores get half, or all
-// but the script's room if that is more.
+// but the script's room if that is more, and no less than their least room.
 std::uint64_t ProcessMemory::stores() const {
     const auto left = limit() > minimum() ? limit() - minimum() : 0;
-    const auto more = std::max(left / 2, left - std::min(left, script_room));
+    const auto more = std::max({left / 2, left - std::min(left, script_room), moves_ ? least_store_room : 0});
     return std::min(stores_, sum({smallest_stores_, more}));
 }
 

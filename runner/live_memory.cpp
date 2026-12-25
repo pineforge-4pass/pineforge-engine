@@ -215,19 +215,24 @@ std::uint64_t LiveMemory::for_c_code() const {
         cells, plan_->script_bytes, other_c_code});
 }
 
-void LiveMemory::hold(const std::string& ledger_folder) {
+void LiveMemory::look_for_disk(const std::string& ledger_folder) {
     using pineforge::detail::HeapFiles;
-    // Asked while there is one thread. The file lies where the engine's work
-    // files do, or else beside the ledger, which is on a disk.
-    const bool disk = HeapFiles::possible({}) || HeapFiles::possible(ledger_folder);
+    // The file lies where the engine's work files do, or else beside the ledger,
+    // which is on a disk.
+    if (!HeapFiles::possible({}) && !HeapFiles::possible(ledger_folder)) return;
     const auto files = HeapFiles::found();
-    if (disk) folder_ = files.folder;
+    folder_ = files.folder;
+    moves_ = files.bytes == UINT64_MAX;
+}
+
+void LiveMemory::hold() {
     runner::ProcessMemory::hold(STDERR_FILENO, "pineforge-live: " + ending({}, folder_) + "\n");
     memory_limited = true;
     struct rlimit data{};
-    if (!disk || ::getrlimit(RLIMIT_DATA, &data)) return;
+    if (folder_.empty() || ::getrlimit(RLIMIT_DATA, &data)) return;
+    const auto files = pineforge::detail::HeapFiles::found();
     const std::uint64_t limit = data.rlim_cur, others = sum({runner::mapped().data, for_c_code()});
-    (void)LiveHeap::start(limit - std::min(limit, others), files.folder, files.bytes);
+    if (!LiveHeap::start(limit - std::min(limit, others), files.folder, files.bytes)) moves_ = false;
 }
 
 std::string LiveMemory::failure(const std::string& told) const {

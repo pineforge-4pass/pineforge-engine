@@ -24,7 +24,7 @@ import threading
 import time
 
 from kept_pages import compares_memory, on_one_processor
-from test_batch_process_memory import STARTER, TELL_THE_CONTAINER, whole_mib
+from test_batch_process_memory import STARTER, TELL_THE_CONTAINER, file_calls, whole_mib
 from test_csv_read_memory import piped
 from test_native_live_memory import (
     MIB, MINUTE, START, bar_input, clean, command, counted, history, peak, rows, turns)
@@ -288,8 +288,13 @@ def divided(base, work):
     # The stores never pass their usual sizes. Without a limit they are what auto leaves them.
     most = plan([*line, LIMIT, str(1 << 39)])["stores"]
     assert usual["stores"] == min(smallest + 48 * MIB, most), usual
+    # Expectation corrected: at the smallest limit the smallest sizes alone -> 4 MiB more, because
+    # docs/pages/memory-management.md now says so where memory can go to files. Elsewhere it is as before.
+    for settings in ({"PINEFORGE_HEAP_FILES": "off"}, {"PINEFORGE_WORK_FILE_LIMIT_BYTES": str(1 << 30)}):
+        assert plan([*line, LIMIT, str(least)], settings) == \
+            {**usual, "process_memory_limit": least, "stores": smallest}, settings
     for value, limit, stores in (("auto", least + 64 * MIB, smallest + 48 * MIB),
-                                 (least, least, smallest),
+                                 (least, least, smallest + 4 * MIB),
                                  (least + 10 * MIB, least + 10 * MIB, smallest + 5 * MIB),
                                  (least + 100 * MIB, least + 100 * MIB, smallest + 84 * MIB),
                                  (1 << 40, 1 << 40, most)):
@@ -384,6 +389,31 @@ def from_a_pipe(base, work):
         for asked in ([LIMIT, "auto"], [PLAN]):
             text = refusal([*base, "--warmup", unread, "--ledger", ledger, *asked], ledger)
             assert f"the memory of a run can only be counted for regular bar files: {unread}\n" in text, text
+
+
+def few_calls(base, work):
+    """A script that trades all the time goes to its files less than once for each trade, also at the smallest
+    limit, and it writes the same lines and rows as without one."""
+    bars, inputs, wrong = 8_000, inputs_after(8_000, 3), []
+    line = [*base, "--report-jsonl", "--warmup", history(work / "history.csv", bars), "--ledger"]
+
+    def ended(name, *options):
+        before = file_calls()
+        code, lines, errors, _ = finished([*line, work / name, *options], work, inputs)
+        calls = file_calls() - before
+        assert code == 0, (name, errors)
+        return (lines, contents(work / name)), calls
+
+    usual, free = ended("free")
+    trades, least = counted(work / "free")[0], plan([*line, work / "ledger"])["minimum_bytes"]
+    assert trades > bars // 4 - 20, f"NOT COMPARED: {trades} closed trades"
+    for limit in (least, least * 11 // 10):
+        answer, calls = ended(f"limit_{limit}", LIMIT, str(limit))
+        print(f"limit {limit}: {trades} trades, {calls} calls, {free} without a limit, "
+              f"{(calls - free) / trades:.3f} more for each trade", flush=True)
+        if answer != usual or calls - free >= trades:
+            wrong.append((limit, answer == usual, calls, free))
+    assert not wrong, wrong
 
 
 def below_minimum(base, work):
@@ -738,7 +768,7 @@ def run(case, host, program, module, *rest):
         {"divided": divided, "memory_folder": memory_folder, "below_minimum": below_minimum,
          "pipe": from_a_pipe, "resumed": resumed, "outgrows": outgrows, "small_disk": small_disk,
          "matrices": matrices, "container": container, "goes_on": goes_on, "full_disk": full_disk,
-         "without": without}[case](base, work, *other)
+         "without": without, "few_calls": few_calls}[case](base, work, *other)
 
 
 if __name__ == "__main__":

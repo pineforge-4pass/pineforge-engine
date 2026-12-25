@@ -442,6 +442,20 @@ leave of a large limit goes to these tables too, up to 256 MiB in all. So with
 sizes. With `--memory-limit M` they get up to M bytes: `auto` and
 `--memory-limit 67108864` give the stores exactly 64 MiB.
 
+At a limit near the smallest one the stores get 4 MiB more than their smallest sizes in
+any case, if what the program has no room for can [go to files](#memory_heap) and you set
+no number of bytes for the work files. With the smallest sizes alone a script that trades
+all the time would read and write its files dozens of times for each trade.
+
+**A new name for every entry costs time at a small limit.** A run keeps the name of every
+lot that it has opened, because the order in which one call closes several lots hangs on
+all of them. A name that comes back adds nothing. But a script that gives every entry a new
+one, such as a name with the bar's number in it, fills a table that grows with the run. Near
+the smallest limit we counted 7 reads and writes of its files for each trade with 50,000 such
+names, and 14 with 200,000. When the stores had 16 MiB above their smallest sizes it was less
+than one, and with 64 MiB no more than without a limit. So take `auto` for such a script, or
+let its names come back.
+
 **Long names of many orders end no run.** A name or a comment of up to 15 characters
 lies in the row of its order or lot. A longer one takes memory of its own, up to 112 bytes
 for 40 characters. These texts have what the plan counts for them and the other half of the
@@ -1084,7 +1098,7 @@ before a ledger is made.
 | `web` | With a receiver or a feed URL: 4 MiB, 4 MiB for each list of certificates and 256 KiB for each request at a time |
 | `status` | 1 MiB with `--status-file` |
 | `spare` | 2 MiB and a fiftieth of the parts above, for the allocator |
-| `stores` | What the engine's stores get under the limit. Without a limit: what they would get with `auto` |
+| `stores` | What the engine's stores get under the limit, [shared out as in a backtest](#memory_process). Without a limit: what they would get with `auto` |
 | `minimum_bytes` | The smallest limit that this run accepts: all parts above, with the smallest sizes of the stores. It is possible, but slow |
 | `total_bytes` | The run's own number, which `auto` takes: `minimum_bytes` and 64 MiB. With `--memory-limit M`: all parts but the stores, M and 16 MiB |
 | `container_disk_bytes` | The number for a container that has a disk for the ledger and the report's files, and in which nothing else runs: `total_bytes` and 12 MiB, raised to whole MiB |

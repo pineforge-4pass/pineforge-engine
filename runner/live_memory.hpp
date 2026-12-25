@@ -47,10 +47,14 @@ public:
     // The parts and the number of this run, as one line of JSON.
     std::string document() const;
 
+    // Looks for a disk where C++ code can go on in a file when its private memory
+    // is used up. The stores get more there, so ask before stores() and hold(),
+    // and while the program has one thread.
+    void look_for_disk(const std::string& ledger_folder);
     // Holds the process to its limit, with the last words of this program. What
-    // C++ code needs beyond it goes into a file (LiveHeap), where there is a disk
-    // for work files. Call it while the program has one thread.
-    void hold(const std::string& ledger_folder);
+    // C++ code needs beyond it goes into that file (LiveHeap). Call it while the
+    // program has one thread.
+    void hold();
     // Gives back the reserve that hold() kept, and tells what happened. told: the engine's
     // own words. Its sentence about names that found no room comes first.
     std::string failure(const std::string& told) const;

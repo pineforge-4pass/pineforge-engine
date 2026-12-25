@@ -689,6 +689,27 @@ def test_the_minimum_is_enough_and_leaves_the_report_as_it_is(tmp_path, monkeypa
                             (resource.RLIMIT_DATA, (NO_LIMIT, NO_LIMIT))]
 
 
+@pytest.mark.parametrize("why", ["a disk", "an older library", "nothing can go", "files are memory",
+                                 "a limit for the files"])
+def test_the_stores_have_a_least_room_where_memory_can_go_to_files(tmp_path, monkeypatch, why):
+    """At the smallest limit 4 MiB above their smallest sizes, so that a run doesn't read and write every row
+    by itself. Elsewhere a run that just fits could end for it. No other number of the plan changes."""
+    usual = plan_of(tmp_path, monkeypatch)[0]
+    limit = ["--process-memory-limit", str(usual["minimum_bytes"])]
+    monkeypatch.setattr(run_json, "_files_in_memory", lambda folder: why == "files are memory")
+    if why == "an older library":
+        monkeypatch.delattr(Moving, "pf_heap_files_v1")
+    elif why == "nothing can go":
+        monkeypatch.setattr(Moving, "possible", False)
+    elif why == "a limit for the files":
+        limit += ["--work-file-limit", str(1 << 30)]
+    stores = SMALLEST + 4 * MIB if why == "a disk" else SMALLEST
+    plan, _ = plan_of(tmp_path, monkeypatch, *limit, library=with_stores(planned(MovingLibrary())))
+    assert plan == {**usual, "process_memory_limit": usual["minimum_bytes"], "stores": stores}
+    limited = run_of(tmp_path, monkeypatch, *limit, library=with_stores(planned(MovingLibrary())))
+    assert limited[0] == 0 and limited[3].stores == [stores]
+
+
 @pytest.mark.parametrize("by_flag", [True, False], ids=["flag", "environment"])
 def test_auto_is_the_number_of_the_plan_and_of_the_record(tmp_path, monkeypatch, host, by_flag):
     plain = run_of(tmp_path, monkeypatch)

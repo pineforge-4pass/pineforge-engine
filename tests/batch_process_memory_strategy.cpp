@@ -4,7 +4,8 @@
 // until no memory is left, or keeps as many bytes as the test names to the end of the
 // run, in one block or in numbered small ones, or ends the run with an error of its own.
 // Or it keeps as many waiting orders and open lots as the test names, and an exit for
-// each lot, all under names as long as it says. Or it sends closes without a number of their own.
+// each lot, all under names as long as it says. Or it names as many exits of its one entry anew on every
+// bar as the test says. Or it sends closes without a number of their own.
 // Or it ends the run on its first bar and tells what this program has in files without a name then.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
@@ -37,6 +38,10 @@ int count(const char* name) { return given(name).empty() ? 0 : std::stoi(given(n
 const std::string work_limit = given("PINEFORGE_WORK_FILE_LIMIT_BYTES");
 const int waiting_orders = count("TEST_WAITING_ORDERS"), open_lots = count("TEST_OPEN_LOTS");
 const bool lot_exits = !given("TEST_LOT_EXITS").empty();
+// So many bars go by before all of them are there.
+const int filling_bars = given("TEST_FILLING_BARS").empty() ? 100 : count("TEST_FILLING_BARS");
+// So many exits share the one entry of a script without these.
+const int exits = count("TEST_EXITS");
 // With this both come from strategy.order, whose lots no setting limits.
 const bool raw_orders = !given("TEST_RAW_ORDERS").empty();
 // With this every name has so many characters, and each order and exit a comment as long.
@@ -89,12 +94,13 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
         }
     }
 
-    // Each of the first 100 bars adds a hundredth of the orders and of the lots, under names
-    // made here. After that the oldest of each goes on every bar, and a new one comes.
+    // Each of the first bars, 100 by default, adds an equal part of the orders and of the lots, under
+    // names made here. After that the oldest of each goes on every bar, and a new one comes.
     // The quantity is small, so that the starting capital pays for all lots.
     void keep_book(double price) {
         const double unset = std::numeric_limits<double>::quiet_NaN(), quantity = .01;
-        const int parts = std::min(pine_bar_index() + 1, 100), gone = std::max(pine_bar_index() - 99, 0);
+        const int parts = std::min(pine_bar_index() + 1, filling_bars);
+        const int gone = std::max(pine_bar_index() + 1 - filling_bars, 0);
         if (gone && waiting_orders) strategy_cancel(made('W', gone - 1));
         if (gone && open_lots) strategy_close(made('L', gone - 1));
         const auto comment = [](int number) { return name_length ? made('c', number) : std::string(); };
@@ -103,9 +109,9 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
             if (raw_orders) strategy_order(id, true, quantity, limit, unset, {}, 0, comment(number));
             else strategy_entry(id, true, limit, unset, quantity, comment(number));
         };
-        for (; waiting_orders && placed_ < waiting_orders / 100 * parts + gone; ++placed_)
+        for (; waiting_orders && placed_ < waiting_orders / filling_bars * parts + gone; ++placed_)
             buy('W', placed_, price * .5);
-        for (; open_lots && bought_ < open_lots / 100 * parts + gone; ++bought_) {
+        for (; open_lots && bought_ < open_lots / filling_bars * parts + gone; ++bought_) {
             buy('L', bought_, unset);
             if (lot_exits) strategy_exit(made('X', bought_), made('L', bought_), price * 10, price * .1,
                                          unset, unset, unset, unset, comment(bought_));
@@ -172,6 +178,10 @@ public:
         for (int lot = 0; phase == 1 && lot < lots_; ++lot)
             strategy_entry(lot ? "lot" + std::to_string(lot) : "all",
                            step_ > 1 || pine_bar_index() % 2 == 1, unset, unset, quantity);
+        // No bar comes near these prices.
+        for (int number = 0; number < exits; ++number)
+            strategy_exit(made('X', number), "all", bar.close * 10, bar.close * .1,
+                          unset, unset, unset, 100. / exits);
         if (phase == 3) strategy_close_all();
     }
 };
@@ -244,6 +254,8 @@ PF_API int strategy_order_shapes_receipt(pf_strategy_t, char* json, std::size_t 
                 R"({"call":"close","id":"literal"},{"call":"close","id":"literal"}]})", json, capacity, required);
         std::string calls;
         for (int lot = 0; lot < lots(); ++lot) calls += R"({"call":"entry","id":"literal","comment":"absent"},)";
+        for (int number = 0; number < exits; ++number)
+            calls += R"({"call":"exit","comment":"absent","id":"literal","from_entry":"literal"},)";
         settings::receipt(R"({"version":1,"calls":[)" + calls + R"({"call":"close_all"}]})", json, capacity, required);
     });
 }
