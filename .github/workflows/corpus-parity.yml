@@ -47,6 +47,10 @@ on:
         description: 'full (all 312 probes) or subset (full-event early signal)'
         type: string
         default: full
+    secrets:
+      PINEFORGE_CORPUS_READ_KEY:
+        description: 'reads the private corpus and nothing else'
+        required: true
 
 permissions:
   contents: read
@@ -157,50 +161,49 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libeigen3-dev ccache git-lfs
 
-      # Separate from the parity script so the gitlink and the Git-LFS chart
-      # feed are visible as their own step: the corpus ships ONE full-history
-      # 1m feed through LFS (~176 MB) and scripts/derive_corpus_feeds.py
-      # rebuilds the 15m charts from it.
-      - name: Check out the validation corpus at the recorded gitlink
+      # The corpus ships ONE full-history 1m feed through Git LFS (~176 MB) and
+      # scripts/derive_corpus_feeds.py rebuilds the 15m charts from it.
+      - name: Resolve the corpus commit
+        id: corpus
         shell: bash
         run: |
           set -euo pipefail
-          gitlink="$(git rev-parse HEAD:corpus)"
-          echo "recorded corpus gitlink: $gitlink"
-          git submodule update --init corpus
-          git -C corpus lfs pull
-          test "$(git -C corpus rev-parse HEAD)" = "$gitlink"
-          git -C corpus status --porcelain -- validation
+          commit="$(git rev-parse HEAD:corpus)"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      # The corpus is a private repository. Its read key goes to this action alone, which takes
+      # it away again at its end. No step that runs code of this repository sees it.
+      - name: Check out the private corpus
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-corpus
+          ref: ${{ steps.corpus.outputs.commit }}
+          path: corpus
+          ssh-key: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}
+          persist-credentials: false
+          lfs: true
+
+      - name: Require the whole corpus at that commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f corpus/CMakeLists.txt
+          test "$(git -C corpus rev-parse HEAD)" = "${{ steps.corpus.outputs.commit }}"
 
       - name: Check TradingView parity against the committed oracle
         shell: bash
         env:
           BUILD_DIR: build-corpus-parity
+          DIFF_LINES: "0"
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: JOBS="$(getconf _NPROCESSORS_ONLN)" ./scripts/check_corpus_parity.sh
 
-      - name: Collect the drifted trades
+      # Anybody can read what a run prints and keeps. So a red run names the lists that moved
+      # and shows none of their rows.
+      - name: Name the lists that moved
         if: failure()
-        shell: bash
-        run: |
-          set -uo pipefail
-          mkdir -p corpus-parity-diagnostics
-          python3 scripts/corpus_trades_identity.py --files 312 --lines 40 \
-            > corpus-parity-diagnostics/trades-identity.txt 2>&1 || true
-          git -C corpus --no-pager diff --no-color -- 'validation/*/engine_trades.csv' \
-            > corpus-parity-diagnostics/engine_trades.diff || true
-          git -C corpus status --porcelain -- validation \
-            > corpus-parity-diagnostics/corpus-status.txt || true
-          cp build-corpus-parity/verify_corpus.log corpus-parity-diagnostics/ 2>/dev/null || true
-          wc -l corpus-parity-diagnostics/* || true
-
-      - name: Retain parity diagnostics
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: corpus-parity-diagnostics
-          path: corpus-parity-diagnostics/
-          if-no-files-found: warn
+        run: git -C corpus status --porcelain -- validation
 
   # The advisory PR subset: the 54 probes scripts/corpus_parity_subset.txt
   # names, judged against the same pinned sha256 rows. Reached through CI.
@@ -211,9 +214,6 @@ jobs:
     env:
       PF_CI_LABELS: '[]'
     steps:
-      # Credentials stay persisted, exactly as the full job above: the
-      # submodule clone and `git lfs pull` below go out over https and the
-      # full job's is the configuration that is known to work for them.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 1
@@ -228,29 +228,33 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libeigen3-dev ccache git-lfs
 
-      - name: Resolve the recorded corpus gitlink
-        id: pin
+      - name: Resolve the corpus commit
+        id: corpus
         shell: bash
         run: |
           set -euo pipefail
-          gitlink="$(git rev-parse HEAD:corpus)"
-          echo "recorded corpus gitlink: $gitlink"
-          echo "gitlink=$gitlink" >> "$GITHUB_OUTPUT"
+          commit="$(git rev-parse HEAD:corpus)"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
-      # Check the submodule out WITHOUT smudging Git LFS, then fetch its feed
-      # directly and verify the recorded bytes.
-      - name: Check out the validation corpus at the recorded gitlink
+      # The corpus is a private repository. Its read key goes to this action alone, which takes
+      # it away again at its end. No step that runs code of this repository sees it.
+      - name: Check out the private corpus
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-corpus
+          ref: ${{ steps.corpus.outputs.commit }}
+          path: corpus
+          ssh-key: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}
+          persist-credentials: false
+          lfs: true
+
+      - name: Require the whole corpus at that commit
         shell: bash
-        env:
-          GIT_LFS_SKIP_SMUDGE: "1"
         run: |
           set -euo pipefail
-          git submodule update --init corpus
-          test "$(git -C corpus rev-parse HEAD)" = "${{ steps.pin.outputs.gitlink }}"
-          git -C corpus status --porcelain -- validation
-
-      - name: Pull the Git-LFS chart feed
-        run: git -C corpus lfs pull
+          test -f corpus/CMakeLists.txt
+          test "$(git -C corpus rev-parse HEAD)" = "${{ steps.corpus.outputs.commit }}"
 
       # Every LFS pointer the corpus commits under data/ records its content's
       # sha256; check the bytes on disk against it before running the probes.
@@ -272,29 +276,12 @@ jobs:
         shell: bash
         env:
           BUILD_DIR: build-corpus-parity-subset
+          DIFF_LINES: "0"
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: JOBS="$(getconf _NPROCESSORS_ONLN)" ./scripts/check_corpus_parity.sh --subset
 
-      - name: Collect the drifted trades
+      # Anybody can read what a run prints and keeps. So a red run names the lists that moved
+      # and shows none of their rows.
+      - name: Name the lists that moved
         if: failure()
-        shell: bash
-        run: |
-          set -uo pipefail
-          mkdir -p corpus-parity-diagnostics
-          python3 scripts/corpus_trades_identity.py \
-            --subset scripts/corpus_parity_subset.txt --files 30 --lines 40 \
-            > corpus-parity-diagnostics/trades-identity.txt 2>&1 || true
-          git -C corpus --no-pager diff --no-color -- 'validation/*/engine_trades.csv' \
-            > corpus-parity-diagnostics/engine_trades.diff || true
-          git -C corpus status --porcelain -- validation \
-            > corpus-parity-diagnostics/corpus-status.txt || true
-          cp -r build-corpus-parity-subset/subset-run-logs corpus-parity-diagnostics/ 2>/dev/null || true
-          wc -l corpus-parity-diagnostics/* || true
-
-      - name: Retain parity diagnostics
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: corpus-parity-subset-diagnostics
-          path: corpus-parity-diagnostics/
-          if-no-files-found: warn
+        run: git -C corpus status --porcelain -- validation
