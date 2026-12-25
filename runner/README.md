@@ -1109,9 +1109,10 @@ at the close itself, such as 16:00.
 history file, and don't set `closing_prints`.** With a feed of finished bars
 `pineforge-live` then makes the trades of its backtest on every market we have played, on
 charts of up to a day, of weeks and of months, if a night is written in front of its day,
-with a comma (`1500-0500,0845-1345`; corn without day numbers, `1900-0745,0830-1320`), and
-if the days off and the days with other hours are named one by one (`session_holidays`,
-`session_corrections`), not by a list of all trading days.
+with a comma (`1500-0500,0845-1345`; corn without day numbers, `1900-0745,0830-1320`), if
+the days off and the days with other hours are named one by one (`session_holidays`,
+`session_corrections`), not by a list of all trading days, and if each timeframe that the
+strategy requests is a multiple of the chart's.
 
 **Set `closing_prints` only if your feed sends a print at every day's last close.** If it is
 set and the print doesn't come, on one day or ever, the run waits for it: what ends with that
@@ -1119,7 +1120,8 @@ day comes one bar late, and the strategy can make other trades than its backtest
 also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If the print is
 missing on a day, add one yourself: one more bar stamped at that close, with the last price
 and volume 0. `pineforge-live` then goes on in time and makes the trades of a backtest over
-the same rows.
+the same rows. If the real one still comes behind it, leave it out: a second bar at the same
+close stops the run.
 
 **On these charts the setting still does harm,** in 2.0.2 as in 2.0.0. Leave all closing
 prints out there, and don't set `closing_prints`. The program doesn't warn of it yet, and
@@ -1174,7 +1176,8 @@ starts wherever a run over history starts. A period need not divide the day:
   `2D`, `3D` or `5D` live yet:** this program, 2.0.0 and 2.0.2, counts dates without
   trading too, and a backtest only the dates that trade. So the live run has other bars,
   from every feed and on every market that has days without trading. A market's own
-  `2D` bars are refused behind a weekend. Markets that never close (`24x7`) are right.
+  `2D` bars are refused behind a weekend. Markets that never close (`24x7`) are right if the
+  history file begins with the first bar of a chart bar.
   Charts of a day, of weeks and of months have the bars of the backtest. So has a request of
   `2D` or `3D` on a chart of minutes, if the hours of a market with a night begin with that
   night.
@@ -1266,6 +1269,12 @@ build-live/bin/pineforge-live run \
 
 The runner cuts the chart bars out of them. The strategy gets whole chart bars only,
 so its trades, its requests and its report are those of a run on chart bars.
+**A request that isn't a multiple of the chart's timeframe,** such as an hour on a chart of
+45 minutes, 45 minutes on one of 30 or 90 on one of 60, with a feed of finer bars:
+`pineforge-live` makes it from the chart's bars, a backtest over the finer bars from those,
+so the trades differ, in 2.0.2 as in 2.0.0. 2.0.2 says so on the screen
+(`request_timeframe_not_multiple`). Test over bars of the chart's own timeframe, then every
+trade is the same; or request a multiple.
 
 - Both files hold bars of `--input-tf`, each labelled at its own session-aware
   opening. A missing one is a gap, as on a chart of that timeframe.
