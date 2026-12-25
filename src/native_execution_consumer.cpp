@@ -17583,6 +17583,17 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
         : slot ? script_calendar_interval(slot->open_ms) : std::nullopt;
     if (!bar || (!ends_run && print_due(engine, bar->open_ms, told))) return true;
     bar = native_calendar::ended_by_list(calendar_, *bar, active_bar_views_.trading_days);
+    // Hours that a comma splits are open on Friday's evening and on Sunday's, and both count for Monday. Where the bar
+    // behind this one opens with Sunday's, the rows have shown that nobody trades on Friday's: this one ends before it.
+    const auto night = script_period_.source
+        ? native_calendar::weekend_night(calendar_, bar->next_period_open_ms, calendar_memo_) : std::nullopt;
+    if (night && night->sunday) {
+        static const auto day = *native_calendar::parse_timeframe("1D");
+        const auto monday = native_calendar::interval_containing(calendar_, day, night->open_ms, calendar_memo_);
+        const auto ended = monday ? native_calendar::interval_containing(calendar_, script_tf_, input_tf_,
+            bar->open_ms, {bar->open_ms, monday->open_ms}, calendar_memo_) : std::nullopt;
+        if (ended) bar = ended;
+    }
     // On a date that the hours leave out, such as a Saturday that trades all the same, trading is over
     // where they close on any other date. What opens behind that close goes on until the next date.
     const auto last = slot ? last_print_time_ms_ : last_accepted_input_ ? last_accepted_input_->open_ms : bar->open_ms;
