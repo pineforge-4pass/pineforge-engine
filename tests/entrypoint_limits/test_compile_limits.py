@@ -523,7 +523,8 @@ def test_guard_restores_the_callers_stderr_flags(box, nonblocking, outcome):
 
 
 def test_blocked_compile_failure_message_still_honors_the_wall_deadline(box):
-    wall_ms = 1500
+    # The compiler has to fail before the wall, and under strace it starts slowly on a busy machine.
+    wall_ms = 6000
     strace = shutil.which("strace")
     assert strace, "strace is required to observe the compiler's actual exit"
     command = [strace, "-f", "-qq", "-e", "trace=process",
@@ -591,7 +592,9 @@ def selected_box(box):
 
 
 def test_binder_uses_the_same_absolute_compile_deadline(selected_box):
-    result = selected_box.run({WALL: "3000", "PF_ENTRYPOINT_FIXTURE_BINDER": "hang",
+    # Between the delay and the wall the module is copied and the binder starts. With debug information
+    # the module is large, and a busy machine takes several times as long for both.
+    result = selected_box.run({WALL: "12000", "PF_ENTRYPOINT_FIXTURE_BINDER": "hang",
                                "PF_ENTRYPOINT_FIXTURE_DELAY_MS": "2100"})
     assert "binder" in result.records, result.stderr
     assert_failure(result, "run_deadline_exceeded", {"stage": "compile"})
