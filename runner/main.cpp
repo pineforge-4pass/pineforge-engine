@@ -4,6 +4,7 @@
 #include "currency_rates.hpp"
 #include "deployment_identity.hpp"
 #include "native_startup.hpp"
+#include "live_heap.hpp"
 #include "live_memory.hpp"
 #include "out_of_memory.hpp"
 #include "strategy_library.hpp"
@@ -708,6 +709,7 @@ class Strategy {
     Strategy &operator=(const Strategy &) = delete;
     // The library stays: a failure on its way can still need its code.
     void free_engine() {
+        const LiveHeap::Work work; // each block of a list that goes is written into once more
         if (state && free)
             free(state);
         state = nullptr;
@@ -1355,6 +1357,7 @@ class EngineWarnings {
     }
 };
 void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
+    const LiveHeap::Work work;
     const auto give = [&](const pf_bar_t& whole) {
         // No finer bar is missing before this chart bar, so no chart bar is.
         if (c.chart_clock && cursor.quiet_until != pineforge::native_calendar::kNothingSaid)
@@ -1783,7 +1786,7 @@ bool admit_memory(const Config& c, Strategy& strategy, std::size_t receivers,
         throw std::runtime_error("the process memory limit requires the current engine layout; rebuild strategy");
     memory->admit();
     require_report_files(c);
-    memory->hold();
+    memory->hold(report_directory(c));
     strategy.limit_stores(memory->stores());
     return true;
 }
@@ -2033,6 +2036,7 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         // through prepare_native_begin.  Let that provider admit the stream
         // when the CLI uses ordinary source settings; strict native modules
         // still refuse at begin if no external configuration was supplied.
+        const LiveHeap::Work work;
         if (!saved.load(live, warmup, c.input_tf, c.script_tf)) strategy.begin(c, warmup);
     } catch (const std::runtime_error& error) {
         const std::string text = error.what();

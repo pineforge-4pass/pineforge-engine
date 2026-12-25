@@ -47,8 +47,10 @@ public:
     // The parts and the number of this run, as one line of JSON.
     std::string document() const;
 
-    // Holds the process to its limit, with the last words of this program.
-    void hold();
+    // Holds the process to its limit, with the last words of this program. What
+    // C++ code needs beyond it goes into a file (LiveHeap), where there is a disk
+    // for work files. Call it while the program has one thread.
+    void hold(const std::string& ledger_folder);
     // Gives back the reserve that hold() kept, and tells what happened. told: the engine's
     // own words. Its sentence about names that found no room comes first.
     std::string failure(const std::string& told) const;
@@ -58,9 +60,13 @@ private:
     std::uint64_t input_ = 0, delivery_ = 0, web_ = 0, status_ = 0;
     std::string history_;
     runner::StoredPipe pipe_;
+    std::uint64_t later_threads_ = 0; // of the part "program"
+    std::string folder_;              // of LiveHeap's file, empty without one
     std::optional<pf_memory_plan_v1> plan_;
     Parts counted_parts() const override;
-    std::string ending(const std::string& told = {}) const;
+    std::uint64_t for_c_code() const;
+    // folder: the disk that had no more room, empty where that isn't why the run ends.
+    std::string ending(const std::string& told, const std::string& folder) const;
 };
 
 // For a total for the engine's stores that the engine has refused with this text: the smallest one,

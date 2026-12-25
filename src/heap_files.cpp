@@ -433,6 +433,7 @@ bool HeapFiles::possible(const std::string& folder) noexcept {
     const Work work;
     return has_a_disk();
 }
+HeapFiles::Place HeapFiles::found() noexcept { return {books.folder, room_on_disk()}; }
 
 void HeapFiles::own_limit(std::uint64_t before) noexcept {
     former = before;
@@ -505,6 +506,7 @@ HeapFiles::Run::~Run() {
 
 void HeapFiles::place(const std::string&) noexcept {}
 bool HeapFiles::possible(const std::string&) noexcept { return false; }
+HeapFiles::Place HeapFiles::found() noexcept { return {}; }
 void HeapFiles::own_limit(std::uint64_t) noexcept {}
 bool HeapFiles::lifted() noexcept { return false; }
 HeapFiles::Moved HeapFiles::moved() noexcept { return {}; }

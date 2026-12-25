@@ -783,9 +783,13 @@ probes from another terminal while the run goes on.
 - `--process-memory-limit BYTES|auto` holds the whole process to a limit for as
   long as it runs. `auto` takes the run's own number, `total_bytes` of the plan.
   `PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES` says the same, and the option wins. A
-  limit below `minimum_bytes` is refused before a ledger is made. At the limit
-  the run ends with exit status 1 and names the option to raise. Started again
-  with a larger limit, it goes on from its ledger. The limit includes
+  limit below `minimum_bytes` is refused before a ledger is made. What a script
+  keeps beyond the limit goes to a file without a name in the folder of the work
+  files (`TMPDIR`, else `/tmp`), and the run goes on. Where that folder is no disk,
+  the file lies in `/var/tmp` or beside the ledger. It leaves 64 MiB of that disk
+  free. When the limit is used up and the disk has no more room for the file, the
+  run ends with exit status 1 and names the option to raise. Started again with a
+  larger limit, it goes on from its ledger. The limit includes
   `--native-event-retention window`. It refuses `commands` and `full`, because
   these grow with the inputs. The folder of the ledger has to lie on a disk.
   The parts of the number and the rules are in the

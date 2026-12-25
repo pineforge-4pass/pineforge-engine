@@ -35,11 +35,10 @@ cost](#memory_record_sizes) stands in a table.
 history, waiting orders, open lots and other rows move into work files, and the engine
 reads them back when it needs them. What the script keeps for itself, its lists and long
 texts, [goes to files too](#memory_heap) when a limit leaves no more room for it. So a
-backtest with a limit ends with the same result as one without, whatever the limit is. It
-only takes longer: not at all while there is room, and many times as long for a script that
-jumps about in lists of several times its limit. A live run can stop with `out_of_memory`
-when it needs more than its limit. Start it again with a larger one, and it goes on from its
-ledger. Without a disk the work files are memory too, so set [one limit for the program and
+backtest or a live run with a limit ends with the same result as one without, whatever the
+limit is. It only takes longer: not at all while there is room, and many times as long for a
+script that jumps about in lists of several times its limit. Without a disk the work files
+are memory too, so set [one limit for the program and
 its files](#memory_container). [One option](#memory_no_disk) keeps them in memory on every
 machine. [One table](#memory_limits) has every limit.
 
@@ -491,13 +490,13 @@ before its memory is used up. After that the script decides:
   a limit of 32 MiB it took 8 seconds on a machine that had memory left for its files. In a
   container of 64 MiB, on a network disk, it took 2 minutes.
 
-**Where it works.** On Linux, with a disk for the work files and one thread in the
-program: in a backtest of `pineforge-run` or `run_json.py`. A host of your own that has set
-`RLIMIT_DATA` for itself has it too. A run ends with `out_of_memory` as soon as its memory is
-used up
+**Where it works.** On Linux, with a disk for the work files: in a backtest of
+`pineforge-run` or `run_json.py`, and in [a live run](#memory_live). A host of your own that
+has set `RLIMIT_DATA` for itself has it too, while it has one thread. A run ends with
+`out_of_memory` as soon as its memory is used up
 
-* in a program that has a second thread, as `pineforge-live` can have, or one that runs
-  several strategies side by side;
+* in a program of your own that has a second thread, or one that runs several strategies
+  side by side;
 * where the work files are memory too, with `--work-files memory`, and in the jailed
   profile, because none of these has a disk;
 * when the disk is full, or when these files need more than a number of bytes that you gave
@@ -1116,17 +1115,43 @@ A run with a limit differs from one without it in these points:
 * **The strategy is compiled with the current engine.** A system without `/proc/self/maps`
   refuses the option.
 
-A script can still need more than was counted, at the places that `open` names. So
-can one input that fills more than 256 orders, and an input of up to 1 MiB that is
-no feed event. The run then ends with exit status 1. One sentence names the limit,
-every part and the option to raise. The input at hand is in the ledger whole or not
-at all. Start the same command with a larger limit, and the run goes on from its
-ledger. An order that was sent and had no answer yet is sent once more with the same
-idempotency key, as after every restart.
+A script can still need more than was counted, at the places that `open` names, and
+above all in lists that keep growing. So can one input that fills more than 256
+orders, and an input of up to 1 MiB that is no feed event. The run goes on: what finds
+no room under the limit [goes to a file](#memory_heap) in the folder of the work files.
+Where that folder is no disk, the file lies in `/var/tmp` or beside the ledger. It has no
+name and is gone with the program. Until then it keeps its room on the disk, as much as
+the run needed at its largest. It never takes the last 64 MiB of a disk, because the ledger
+and the other files of the run can lie there too. At a limit near the smallest one a run
+with a long history needs room in this file for one copy of its bars, 48 bytes for each.
+
+A strategy of your own must not go on in a child process that comes from `fork()`: both
+would write into the same file. And it has to give back with `delete` what it took with
+`new`, because `free()` ends the program here. What C code asks `malloc` for stays in
+memory, inside the limit.
+
+A script that writes over its whole list at every bar waits for the disk each time. We
+measured one whose list grew to 480 MiB within 40 bars. It took 2.3 seconds without a
+limit, and 64 seconds in a container of 220 MiB on a fast local disk. The same as a C++
+program took 69 seconds in 192 MiB. Give such a run a container that has room for the list.
+
+With a limit the program hands out its memory itself. To make one list or text and give
+it back then takes about 45 nanoseconds and not 20. A test that fills maps, lists and texts
+took a third less time all the same.
+
+The run ends with exit status 1 when its memory is used up and that disk has no more room
+for the file, or when nothing may go there: with `PINEFORGE_HEAP_FILES=off`, with
+`PINEFORGE_WORK_FILES=memory` or under a limit for addresses (`ulimit -v`). One sentence
+names the limit, every part, the option to raise and a folder that had no more room. The
+input at hand is in the ledger whole or not at all. Start the same command with a larger
+limit, and the run goes on from its ledger. An order that was sent and had no answer yet is
+sent once more with the same idempotency key, as after every restart.
 
 The system keeps copies of messages for open connections. They count for the
-container, not for the process. On ARM a tool that shows the memory of the process
-can show [more than the limit](#memory_record).
+container, not for the process. A tool that shows the memory of the process counts the
+pages of that file, too, so it can show more than the limit. The system takes them back
+when it needs memory. On ARM it can show [more than the limit](#memory_record) also
+without such a file.
 
 ## Text windows and migration {#memory_text_windows}
 

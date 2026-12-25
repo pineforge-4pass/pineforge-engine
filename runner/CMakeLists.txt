@@ -318,7 +318,7 @@ else()
 endif()
 target_link_libraries(pineforge_live_support PUBLIC PineForge::pineforge ${_pf_sqlite_target} CURL::libcurl OpenSSL::Crypto Threads::Threads)
 target_compile_options(pineforge_live_support PRIVATE -Wall -Wextra -Wpedantic)
-add_library(pineforge_live_startup STATIC native_startup.cpp live_memory.cpp process_memory.cpp saved_run.cpp)
+add_library(pineforge_live_startup STATIC native_startup.cpp live_heap.cpp live_memory.cpp process_memory.cpp saved_run.cpp)
 target_compile_features(pineforge_live_startup PUBLIC cxx_std_17)
 target_include_directories(pineforge_live_startup PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include ${PROJECT_BINARY_DIR}/include)
@@ -1500,6 +1500,11 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
     add_test(NAME native_live_memory_limit_refused
         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_native_live_memory.py
             refused native $<TARGET_FILE:pineforge-live> $<TARGET_FILE:native_live_memory_native>)
+    add_executable(test_live_heap ${PROJECT_SOURCE_DIR}/tests/test_live_heap.cpp)
+    target_link_libraries(test_live_heap PRIVATE pineforge_live_startup)
+    target_compile_options(test_live_heap PRIVATE -UNDEBUG)
+    add_test(NAME test_live_heap COMMAND test_live_heap)
+    set_tests_properties(test_live_heap PROPERTIES LABELS "mem;LAB-DISKSCRATCH")
     # One limit for the whole run. TMPDIR, or else the build directory, has to lie on a disk.
     foreach(host IN LISTS _pf_live_memory_hosts)
         add_library(native_live_limit_${host} MODULE
@@ -1509,7 +1514,8 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
             "-Wl,--whole-archive" "$<TARGET_FILE:pineforge>" "-Wl,--no-whole-archive")
         target_compile_options(native_live_limit_${host} PRIVATE -fvisibility=hidden -ffp-contract=off -UNDEBUG)
         set_target_properties(native_live_limit_${host} PROPERTIES PREFIX "")
-        set(_pf_live_limit_cases numbers numbers_large bars ticks budget resumed refused throws ends goes_on)
+        set(_pf_live_limit_cases numbers numbers_large bars ticks budget resumed refused outgrows small_disk matrices
+            throws ends goes_on)
         if(host STREQUAL "pine")
             target_compile_definitions(native_live_limit_${host} PRIVATE TEST_PINE_MODULE=1)
             list(APPEND _pf_live_limit_cases order_events)
@@ -1518,7 +1524,7 @@ if(PINEFORGE_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORG
         endif()
         foreach(case IN LISTS _pf_live_limit_cases)
             set(_pf_live_limit_module native_live_memory_${host})
-            if(case MATCHES "^(throws|ends|goes_on)$") # a script that takes all the memory there is
+            if(case MATCHES "^(outgrows|small_disk|matrices|throws|ends|goes_on)$") # a script that keeps lists
                 set(_pf_live_limit_module native_live_limit_${host})
             endif()
             set(_pf_live_limit_program pineforge-live)
