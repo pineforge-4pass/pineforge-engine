@@ -624,6 +624,8 @@ public:
         link_config_->named = named;
         cache_policy_config_ = policy;
     }
+    // Whether the host has set one limit for all stores.
+    bool has_memory_limit() const noexcept { return link_config_->plan != nullptr; }
 
     const TradeCachePolicy& trade_cache_policy_for_run() const noexcept {
         return cache_policy_preparing_ ? attempt_->trade : trade_cache_run_;

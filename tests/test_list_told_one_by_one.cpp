@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -43,6 +44,7 @@ struct File {
     bool at_the_last_close;   // else the days are stamped at their midnight
     Stamp finer_from;         // the date with which the feed of half hours begins
     std::vector<std::string> asked;
+    int weeks_before;         // that the list names although they are over when the file begins
 };
 
 // The days of the file, the half hours beside them and the list.
@@ -53,6 +55,9 @@ struct Data {
 Data data_of(const File& file) {
     Data data;
     const auto& parts = file.market.parts;
+    for (Stamp date = first - 7 * file.weeks_before; date < first; ++date)
+        if ((first - 1 - date) % 7 > 1)  // no Sunday and no Saturday
+            data.list.emplace_back(at(date, parts.front().from), at(date, parts.back().until));
     double rows = 0;
     Stamp closed = at(first - 3, parts.back().until);  // the last close in front of a day
     for (Stamp date = first; date <= last; ++date) {
@@ -115,12 +120,24 @@ std::string name_of(const Script& script, std::size_t value) {
 bool run(Script& script, const File& file, const Data& data, bool one_by_one) {
     bool told = true;
     if (one_by_one) {
-        script.set_syminfo_metadata("symbol_calendar_days", static_cast<double>(data.list.size()));
-        for (std::size_t i = 0; i < data.list.size(); ++i) {
-            const auto day = std::to_string(i);
-            script.set_syminfo_metadata("symbol_calendar_open:" + day, static_cast<double>(data.list[i].first));
-            script.set_syminfo_metadata("symbol_calendar_close:" + day, static_cast<double>(data.list[i].second));
+        // Nobody has set a limit for the memory of this host. So it keeps the days there, however many they are, and
+        // needs no folder for files until it runs.
+        const char* const set = std::getenv("TMPDIR");
+        const std::string folder = set ? set : "";
+        ::setenv("TMPDIR", "/no/such/folder", 1);
+        try {
+            script.set_syminfo_metadata("symbol_calendar_days", static_cast<double>(data.list.size()));
+            for (std::size_t i = 0; i < data.list.size(); ++i) {
+                const auto day = std::to_string(i);
+                script.set_syminfo_metadata("symbol_calendar_open:" + day, static_cast<double>(data.list[i].first));
+                script.set_syminfo_metadata("symbol_calendar_close:" + day, static_cast<double>(data.list[i].second));
+            }
+        } catch (const std::exception& error) {
+            std::cerr << "FAIL " << file.name << ", while the days are told: " << error.what() << '\n';
+            told = false;
         }
+        if (set) ::setenv("TMPDIR", folder.c_str(), 1);
+        else ::unsetenv("TMPDIR");
     } else {
         told = script.set_symbol_calendar(data.list);
     }
@@ -159,8 +176,10 @@ bool same_both_ways(const File& file) {
 int main() {
     // The half hours of the second file begin behind the day off. So they don't show it, and the list alone does.
     const File files[]{
-        {"days at midnight, with a night in front of them", with_a_night, false, first, {"60", "D", "W", "M"}},
-        {"days at the last close in front of them", a_share, true, off + 4, {"60", "D", "W", "M"}},
+        {"days at midnight, with a night in front of them", with_a_night, false, first, {"60", "D", "W", "M"}, 0},
+        {"days at the last close in front of them", a_share, true, off + 4, {"60", "D", "W", "M"}, 0},
+        {"days at midnight, with five thousand listed ones in front of the file", a_share, false, first,
+         {"60", "D", "W", "M"}, 1000},
     };
     bool ok = true;
     for (const File& file : files) ok &= same_both_ways(file);
