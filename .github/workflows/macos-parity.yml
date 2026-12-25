@@ -1,30 +1,207 @@
 name: macOS parity
 
-# Do the public strategies give the same trades on a Mac as on Linux? Every
-# strategy of corpus/validation is turned into C++ with the converter, built and
-# run on both systems, and the two trade lists of each are compared byte for
-# byte (scripts/macos_parity.py). Two more jobs build the release's Mac archive
-# and run every block of the page on running a strategy on a Mac without Docker
-# with it, on a fresh Mac. These jobs hold no secret.
+# Do the strategies of corpus/validation give the same trades on a Mac as on
+# Linux? Every one is turned into C++ with the converter, built and run on both
+# systems (scripts/macos_parity.py), and the two trade lists of each are
+# compared. Anybody can read what a run prints and keeps. So a strategy is a
+# running number here, and only the sums of its list and of its C++ leave the
+# machine that played it. Two more jobs build the release's Mac archive and run
+# every block of the page on running a strategy on a Mac without Docker with it,
+# on a fresh Mac.
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/macos-parity.yml'
-      - 'docs/pages/mac-without-docker.md'
-      - 'scripts/build_prebuilt_macos.sh'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: true
 
+env:
+  # Three commands. `seal` turns what one part has played into sums, `compare`
+  # judges the sums of all parts, and `rehearse` sends made-up lists through both.
+  SUMS: |
+    import copy
+    import hashlib
+    import json
+    from pathlib import Path
+    import sys
+
+    sys.path.insert(0, 'scripts')
+    from corpus_trades_identity import read_baseline, trades_digest
+
+    LINUX, MAC = 'Linux', 'Darwin'  # platform.system()
+
+
+    def quiet(kind, error, trace):
+        """The text of an error can hold a name: only its kind and its place are printed."""
+        while trace.tb_next:
+            trace = trace.tb_next
+        place = trace.tb_frame.f_code.co_filename.rsplit('/', 1)[-1]
+        print(f'{kind.__name__} in line {trace.tb_lineno} of {place}')
+
+
+    def seal(played, kept):
+        told = json.loads((played / 'play.json').read_text())
+        numbers = {name: at for at, name in enumerate(told['corpus_strategies'], 1)}
+        recorded = read_baseline()[0]
+        rows = {}
+        for name, entry in told['strategies'].items():
+            row = {'what': entry['status'], 'cpp': entry.get('cpp_sha256', ''),
+                   'list': '', 'recorded': False}
+            if entry['status'] == 'ok':
+                trades = played / 'trades' / name / 'engine_trades.csv'
+                row['list'] = hashlib.sha256(trades.read_bytes()).hexdigest()
+                digest = trades_digest(trades.read_text(encoding='utf-8'))
+                row['recorded'] = (
+                    recorded.get(f'validation/{name}/engine_trades.csv') == digest)
+            rows[numbers[name]] = row
+        kept.mkdir(parents=True, exist_ok=True)
+        (kept / 'sums.json').write_text(json.dumps({
+            'system': told['system'],
+            'asked': len(numbers),
+            'commits': [told['engine'], told['converter'], told['corpus']],
+            'versions': told['versions'],
+            'without_flag': len(told['without_flag']),
+            'rows': rows,
+        }, indent=1) + '\n')
+        print(f'{sum(bool(row["list"]) for row in rows.values())} of {len(rows)} lists have a sum')
+
+
+    def judge(rows, asked):
+        """The numbers that are equal, that differ and that lack a sum."""
+        equal, unequal, lacking = [], {}, {}
+        for number in range(1, asked + 1):
+            sides = [(system, rows[key].get(number))
+                     for system, key in (('Linux', LINUX), ('the Mac', MAC))]
+            without = [f'{system}: {row["what"] if row else "not played"}'
+                       for system, row in sides if not row or not row['list']]
+            if without:
+                lacking[number] = ', '.join(without)
+                continue
+            differs = [what for key, what in (('list', 'the trade list'), ('cpp', 'the C++'))
+                       if sides[0][1][key] != sides[1][1][key]]
+            if differs:
+                unequal[number] = ' and '.join(differs)
+            else:
+                equal.append(number)
+        return equal, unequal, lacking
+
+
+    def compare(runs):
+        rows, asked, commits, played = {LINUX: {}, MAC: {}}, set(), set(), []
+        for path in sorted(runs.rglob('sums.json')):
+            part = json.loads(path.read_text())
+            rows[part['system']].update(
+                {int(number): row for number, row in part['rows'].items()})
+            asked.add(part['asked'])
+            commits.add(tuple(part['commits']))
+            line = ', '.join(str(value) for value in part['versions'].values())
+            line += f'; compiled without -ffp-contract=off: {part["without_flag"]}'
+            if line not in played:
+                played.append(line)
+        if len(asked) != 1 or len(commits) != 1:
+            print('The parts are not of one play.')
+            return {0: 'not one play'}, {}
+        total = asked.pop()
+        equal, unequal, lacking = judge(rows, total)
+
+        # The comparison has to find two faults in a copy: a sum that differs, and one that is gone.
+        if len(equal) > 1:
+            changed, gone = equal[:2]
+            planted = copy.deepcopy(rows)
+            planted[MAC][changed]['list'] = hashlib.sha256(b'planted').hexdigest()
+            del planted[MAC][gone]
+            _, more, fewer = judge(planted, total)
+            if set(more) - set(unequal) != {changed} or set(fewer) - set(lacking) != {gone}:
+                print('The comparison does not find what was planted in a copy.')
+                return {changed: 'planted'}, {gone: 'planted'}
+            print(f'Planted in a copy and found: number {changed} differs in {more[changed]}, '
+                  f'number {gone} lacks a sum ({fewer[gone]}).')
+
+        print(f'{len(equal)} of {total} are the same on Linux and on the Mac, '
+              f'{len(unequal)} differ, {len(lacking)} lack a sum on one side.')
+        for number, what in unequal.items():
+            print(f'- number {number} differs in {what}')
+        for number, what in lacking.items():
+            print(f'- number {number} lacks a sum ({what})')
+        for system, key in (('Linux', LINUX), ('the Mac', MAC)):
+            print(f'Lists that are the recorded ones, on {system}: '
+                  f'{sum(row["recorded"] for row in rows[key].values())} of {total}')
+        print('Engine, converter and collection: ' + ', '.join(commits.pop()))
+        print('\n'.join(played))
+        return unequal, lacking
+
+
+    def rehearse(folder):
+        names = [f'made-up-{number:02}' for number in range(1, 25)]
+
+        def play(system, changed='', failed=''):
+            for part in range(1, 5):
+                played = folder / 'played' / f'{system}-{part}'
+                strategies = {}
+                for name in names[part - 1::4]:
+                    trades = played / 'trades' / name / 'engine_trades.csv'
+                    trades.parent.mkdir(parents=True, exist_ok=True)
+                    price = 2 if name == changed else 1
+                    trades.write_text(f'Trade #,Price\n1,{price}\n')
+                    strategies[name] = {'status': 'run failed' if name == failed else 'ok',
+                                        'cpp_sha256': 'made-up'}
+                (played / 'play.json').write_text(json.dumps({
+                    'system': system, 'corpus_strategies': names, 'strategies': strategies,
+                    'engine': 'engine', 'converter': 'converter', 'corpus': 'collection',
+                    'versions': {'system': system}, 'without_flag': []}))
+                seal(played, folder / 'kept' / f'{system}-{part}')
+
+        play(LINUX)
+        play(MAC)
+        print('Made-up lists, all of them equal:')
+        good = compare(folder / 'kept')
+        play(MAC, changed=names[16], failed=names[17])
+        print('Made-up lists, number 17 changed and number 18 failed on the Mac:')
+        bad = compare(folder / 'kept')
+        right = good == ({}, {}) and [list(found) for found in bad] == [[17], [18]]
+        print('The rehearsal is right.' if right else 'THE REHEARSAL IS WRONG.')
+        return 0 if right else 1
+
+
+    sys.excepthook = quiet
+    command, folders = sys.argv[1], [Path(argument) for argument in sys.argv[2:]]
+    if command == 'seal':
+        seal(*folders)
+    elif command == 'compare':
+        sys.exit(1 if any(compare(*folders)) else 0)
+    else:
+        sys.exit(rehearse(*folders))
+
 jobs:
+  # The comparison is tried on made-up lists while the plays still run.
+  rehearse:
+    name: rehearse the comparison
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the engine
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Send made-up lists through the sums and the comparison
+        shell: bash
+        run: |
+          printf '%s\n' "${SUMS}" > "${RUNNER_TEMP}/sums.py"
+          python3 -B "${RUNNER_TEMP}/sums.py" rehearse "${RUNNER_TEMP}/made-up"
+
   play:
     name: play (${{ matrix.runner }}, part ${{ matrix.part }})
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.fork == false) }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,14 +214,14 @@ jobs:
       - name: Check out the engine
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Check out the converter
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: pineforge-4pass/pineforge-codegen-oss
-          ref: f2bf223aa6e44977f29686038af308b51a034efc
+          ref: 3f85c3364d40f1bf5b9e9c2fc5895a1dd80b71bc
           path: codegen
           persist-credentials: false
 
@@ -59,24 +236,59 @@ jobs:
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y libeigen3-dev ninja-build git-lfs tzdata-legacy
 
-      - name: Check out the validation corpus at the recorded gitlink
+      - name: Resolve the corpus commit
+        id: corpus
+        shell: bash
         run: |
           set -euo pipefail
           git lfs version || brew install git-lfs
-          GIT_LFS_SKIP_SMUDGE=1 git submodule update --init corpus
-          test "$(git -C corpus rev-parse HEAD)" = "$(git rev-parse HEAD:corpus)"
-          git -C corpus lfs pull
+          commit="$(git rev-parse HEAD:corpus)"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
+      # The corpus is a private repository. Its read key goes to this action alone, which takes
+      # it away again at its end. No step that runs code of this repository sees it.
+      - name: Check out the private corpus
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: pineforge-4pass/pineforge-corpus
+          ref: ${{ steps.corpus.outputs.commit }}
+          path: corpus
+          ssh-key: ${{ secrets.PINEFORGE_CORPUS_READ_KEY }}
+          persist-credentials: false
+          lfs: true
+
+      - name: Require the whole corpus at that commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f corpus/CMakeLists.txt
+          test "$(git -C corpus rev-parse HEAD)" = "${{ steps.corpus.outputs.commit }}"
+
+      # What the play prints and writes names strategies, so it stays on this machine. Of a play
+      # that broke off, only the kind of the error is told.
       - name: Turn the strategies into C++, build them and run them
-        run: python3 -B scripts/macos_parity.py play --codegen codegen --part ${{ matrix.part }} --parts 4 --out parity-out
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          ended=0
+          python3 -B scripts/macos_parity.py play --codegen codegen --part "${PART}" --parts 4 \
+            --out "${RUNNER_TEMP}/played" > "${RUNNER_TEMP}/play.txt" 2>&1 || ended=$?
+          if [ ! -f "${RUNNER_TEMP}/played/play.json" ]; then
+            echo "The play broke off with exit code ${ended}: $(tail -n 1 "${RUNNER_TEMP}/play.txt" | grep -oE '^[A-Za-z_.]+(Error|Exception)')"
+            exit 1
+          fi
+          printf '%s\n' "${SUMS}" > "${RUNNER_TEMP}/sums.py"
+          python3 -B "${RUNNER_TEMP}/sums.py" seal "${RUNNER_TEMP}/played" parity-sums
 
-      - name: Keep the trade lists
-        if: always()
+      - name: Keep the sums
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: play-${{ matrix.runner }}-${{ matrix.part }}
-          path: parity-out/
-          if-no-files-found: warn
+          path: parity-sums/
+          if-no-files-found: error
 
   compare:
     name: compare
@@ -89,7 +301,7 @@ jobs:
       - name: Check out the engine
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up Python
@@ -97,28 +309,23 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Fetch what both systems wrote
+      - name: Fetch the sums of both systems
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: play-*
           path: parity-runs
 
-      - name: Compare the trade lists byte for byte
-        run: python3 -B scripts/macos_parity.py compare --runs parity-runs --out parity-report
-
-      - name: Keep the comparison
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: comparison
-          path: parity-report/
-          if-no-files-found: warn
+      - name: Compare the sums
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s\n' "${SUMS}" > "${RUNNER_TEMP}/sums.py"
+          python3 -B "${RUNNER_TEMP}/sums.py" compare parity-runs | tee -a "${GITHUB_STEP_SUMMARY}"
 
   # The page downloads a release and a package that are not published yet: they
   # are built here, and the page is followed on another, fresh Mac.
   mac-archive:
     name: the Mac archive
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.fork == false) }}
     runs-on: macos-26
     permissions:
       contents: read
@@ -126,14 +333,14 @@ jobs:
       - name: Check out the engine
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Check out the converter
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: pineforge-4pass/pineforge-codegen-oss
-          ref: f2bf223aa6e44977f29686038af308b51a034efc
+          ref: 3f85c3364d40f1bf5b9e9c2fc5895a1dd80b71bc
           path: codegen
           persist-credentials: false
 
@@ -168,7 +375,7 @@ jobs:
       - name: Check out the engine
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up Python
