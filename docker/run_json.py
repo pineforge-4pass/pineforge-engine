@@ -2639,11 +2639,12 @@ def _sister_fits(args, days, warnings):
 
 
 def _days_off_missing(market, session, last_bar_ms):
-    """One sentence where the run lacks days off: its profile has none, or they end ahead of the last bar.
+    """What to say where the run lacks days off: its profile has none, or they end ahead of the last bar.
     None beside a list of the user's own, and None for hours round the clock."""
     if market["days_off"] == "none" and _has_hours(session):
-        return (f"the market profile {market['name']} has no days off in it, so each weekday counts as a trading day. "
-                "Name them in session_holidays.")
+        return (f"the market profile {market['name']} has no days off in it. A live run counts each weekday as a "
+                "trading day then; over history the bars show the days on most markets. Name the days off in "
+                "session_holidays.")
     until = market["days_off_until"] if market["days_off"] == "profile" else None
     day = time.strftime("%Y-%m-%d", time.gmtime(last_bar_ms // 1000))
     if not until or until >= day:

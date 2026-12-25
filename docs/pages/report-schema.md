@@ -454,7 +454,7 @@ sets its own step and never has it.
 | `words`, `checked`, `days_off_until`, `source` | string or null | What the profile says of itself: which market it is, the day on which it was checked, the last day that its days off cover, and where its facts come from. |
 | `sha256` | string | The check sum of the profile's file. |
 | `set_over_it` | array of strings | The profile's names that your own values have taken away, whole or in part. |
-| `days_off` | string | Whose list of days off the run had: `"profile"`, `"own"` for one of your own, or `"none"`. With `"none"` each weekday counted as a trading day, and `/diagnostics/notes` says what to do, unless the market trades round the clock. |
+| `days_off` | string | Whose list of days off the run had: `"profile"`, `"own"` for one of your own, or `"none"`. With `"none"` a live run counts each weekday as a trading day; over history the bars show the days on most markets. `/diagnostics/notes` says so and what to do, unless the market trades round the clock. |
 
 The host queries optional per-run diagnostics after report assembly and before
 strategy release for ordinary and selected runs. Cache counters require

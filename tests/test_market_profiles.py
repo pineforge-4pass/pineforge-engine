@@ -40,8 +40,11 @@ PROFILES = {"made-up-futures": {"profile": {"name": "Made-up futures", "checked"
             "made-up-shares": {"profile": HEAD, "syminfo": FACTS},
             "round-the-clock": {"profile": {"name": "Made-up coins", "checked": "2030-01-06"},
                                 "syminfo": {"type": "crypto", "timezone": "UTC", "session": "24x7"}}}
-NO_DAYS_OFF = ("warning: the market profile made-up-futures has no days off in it, so each weekday counts as a trading "
-               "day. Name them in session_holidays.")
+# expectation corrected: "each weekday counts as a trading day" -> these words, because that holds for a live run alone.
+# Over history the bars show the days on most markets (docs/pages/configuration.md, "The facts of a market").
+NO_DAYS_OFF = ("warning: the market profile made-up-futures has no days off in it. A live run counts each weekday as a "
+               "trading day then; over history the bars show the days on most markets. Name the days off in "
+               "session_holidays.")
 ZONE_ALONE = ("--market-profile: made-up-shares: your timezone Etc/GMT+4 isn't the profile's Etc/GMT+5; say the "
               "session, too, or leave the timezone out")
 # The same facts as the strategy finds them.

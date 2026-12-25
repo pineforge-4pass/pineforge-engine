@@ -264,12 +264,15 @@ On the line of `pineforge-live` a price step or a `mincontract` takes the same n
 your file, and another `--symbol` takes away its `ticker`, `pro_name`, `prefix` and `root`. The
 hours in your file stay as they are.
 
-A profile can come without days off. Each weekday counts as a trading day then, until you name
-the days off: write `{"session_holidays": [20300101, 20300121]}` with the dates of your market
-into a file and give that beside the profile. An empty list says that there are none. The list
-of names says which profiles have no days off, and a run with one of them says it, too: in the
-report and on the screen, and `pineforge-live` with a warning at its start. When a profile's
-days off end ahead of the last bar, you read that in the same places.
+A profile can come without days off. A live run counts each weekday as a trading day then; over
+history the bars show the days on most markets. They don't for the types `forex`, `cfd` and
+`crypto`, nor on hours that leave no close between two days, such as `1700-1700`. Name the days
+off in `session_holidays`: write `{"session_holidays": [20300101, 20300121]}` with the dates of
+your market into a file and give that beside the profile. Name all of them, those of the past,
+too: with one date named every other weekday counts as a trading day. An empty list says that
+there are none. The list of names says which profiles have no days off, and a run with one of
+them says it, too: in the report and on the screen, and `pineforge-live` with a warning at its
+start. When a profile's days off end ahead of the last bar, you read that in the same places.
 
 The report names the profile, its day and the sum of its file, the names that you have
 set over it, and whose days off counted (`applied_runtime.market_profile`).

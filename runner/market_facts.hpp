@@ -45,7 +45,7 @@ struct MarketFacts {
 MarketFacts market_facts(const std::string& file, const std::string& profile,
                          const std::vector<std::pair<std::string, std::string>>& line);
 
-// One sentence where a run lacks days off: its profile has none, or they end ahead of the last bar. Nothing beside a
+// What to say where a run lacks days off: its profile has none, or they end ahead of the last bar. Nothing beside a
 // list of the user's own, and nothing for hours round the clock.
 std::string days_off_missing(const std::string& profile, const std::string& days_off, const std::string& until,
                              const std::string& session, std::int64_t last_bar_ms);

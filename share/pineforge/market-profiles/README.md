@@ -26,7 +26,8 @@ choose with `--market-profile NAME`. How it counts beside your own values stands
 - The name of the file is the name of the profile: small letters, digits and `-`.
 - `checked` is the day on which somebody compared the facts with their source, and
   `days_off_until` the last day that the lists of days cover. A profile without days off has
-  `null` there and neither list. A run with it takes every weekday for a trading day, and says so.
+  `null` there and neither list. A live run counts each weekday as a trading day then; over
+  history the bars show the days on most markets. Every run with such a profile says so.
 - `syminfo` has the form of [a symbol's file](../../../docker/README.md#instrument-metadata-pineforge_syminfo),
   but no table `syminfo_metadata`: each value stands under its own name.
   Only what holds for every symbol of the market belongs there: no `tickerid`, nothing about
