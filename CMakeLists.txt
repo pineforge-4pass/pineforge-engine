@@ -664,7 +664,7 @@ endif()
 # docker/entrypoint.sh puts this library in front of g++'s programs (LD_PRELOAD), so
 # nothing links it and no CMake package names it. It carries its part of the C++ library
 # itself, for the assembler and the linker have none, and shows only the few functions
-# that it stands in front of. A sanitizer keeps the heap itself.
+# that it stands in front of, without the parts that these don't reach. A sanitizer keeps the heap itself.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS)
     add_library(pineforge_compile_heap SHARED docker/compile_heap.cpp)
     target_compile_options(pineforge_compile_heap PRIVATE
@@ -677,7 +677,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PINEFORGE_ENABLE_SANITIZERS)
     )
     target_link_libraries(pineforge_compile_heap PRIVATE pineforge_kernel)
     target_link_options(pineforge_compile_heap PRIVATE
-        -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--no-undefined)
+        -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--no-undefined -Wl,--gc-sections)
     install(TARGETS pineforge_compile_heap LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 
