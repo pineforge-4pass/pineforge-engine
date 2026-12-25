@@ -10,7 +10,7 @@ The PyneCore harness is not part of this repository and is not distributed with 
 
 ## The public 100, trade for trade
 
-Each engine's trades against TradingView's own list, by the rule behind our [scoreboard](../README.md#validation-scoreboard). Excellent means: no trade missing and none extra, every size the same, and in nine trades of ten the prices at most half a price step off and the profit at most what half a step is worth ([the limits](../docs/coverage.md#grading-profiles-and-sweep-limits)). [`compare.py`](compare.py) reads every engine's list by the same rules.
+Each engine's trades against TradingView's own list, by the rule behind our [scoreboard](../README.md#validation-scoreboard). Excellent means that an engine's list is TradingView's list: every trade with the same side, the same bars, the same prices and the same size, none missing and none extra, and each profit to half a cent ([the exact rule](../docs/coverage.md#grading-profiles-and-sweep-limits)). For that a run has to begin and end where TradingView's did. [`compare.py`](compare.py) reads every engine's list by the same rules.
 
 ### On equal terms
 
@@ -280,10 +280,9 @@ For each slot:
 
 It does not re-implement the grader: it calls [`scripts/verify_corpus.py`](../scripts/verify_corpus.py)'s `analyze_strategy`, the rubric the corpus sweep uses, on each engine's CSV. The rubric:
 
-- aligns trades, then trims both lists to their common match window;
-- consolidates fragments and pairs range-end marks;
-- requires the exact trade count and at least 99 % coverage for *excellent*;
-- judges every strategy by one rule, in steps of the market, 0.01 for a price and 0.0001 for a quantity ([the limits](../docs/coverage.md#grading-profiles-and-sweep-limits));
+- compares both lists trade by trade as they are printed, and grades *excellent* only if every trade is the same ([the exact rule](../docs/coverage.md#grading-profiles-and-sweep-limits));
+- for the grades below, aligns trades, trims both lists to their common match window, consolidates fragments and pairs range-end marks;
+- judges these grades in steps of the market, 0.01 for a price and 0.0001 for a quantity, by one rule for every strategy;
 - honours the slot's `inputs.json` overrides.
 
 A slot where an engine produced no trade list, or whose run left an `_<engine>_error.log`, reads `n/a`, with the compile or runtime error that explains why.

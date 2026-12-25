@@ -45,12 +45,14 @@ This line is renewed when a release's baseline is recorded.
 
 One comparison is one strategy on one market and timeframe: the list of trades that
 TradingView exports, against the trades of the same script here on the same prices.
-Excellent means that no trade is missing and none is extra, that every trade has the same
-size, and that in nine trades out of ten the entry and the exit price are at most half a
-price step off, and the profit at most what half a step is worth for the size of the trade
-([the exact limits](docs/coverage.md#grading-profiles-and-sweep-limits)).
-A price step is the smallest change of a market's price, such as one cent for a US share.
-Numbers up to 1.16.0 were graded with 0.01% of the price and 1% of the profit.
+Excellent means that our list of trades is TradingView's list. Every trade that TradingView
+prints stands in ours with the same side, the same bars, the same entry price, the same exit
+price and the same size; none is missing and none is extra. A profit agrees to half a cent,
+because TradingView prints whole cents; above about 130,000 its lists no longer hold every
+cent, and there it is the same number as TradingView's list shows
+([the exact rule](docs/coverage.md#grading-profiles-and-sweep-limits)).
+Up to 2.0.0 the prices and the profit had to agree in nine trades out of ten: to 0.01% of the
+price and 1% of the profit up to 1.16.0, to half of the market's smallest price change in 2.0.0.
 
 ## Release and C ABI
 

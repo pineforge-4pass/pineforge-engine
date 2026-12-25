@@ -1133,11 +1133,11 @@ tapes, because those cannot go stale: every probe the corpus commits must
 produce a file, and its header must be the tape's header, optionally plus a
 column declared in `ALLOWED_EXTRA_COLUMNS`. An undeclared column is drift.
 
-The two gates are not redundant. A price one tick off in one trade of twenty
-moves a probe's baseline hash while `verify_corpus.py` still reports
-`excellent=312, strong=0`: the tier verifier grades prices and profits against the
-TradingView tape at each strategy's 90th percentile, so it cannot see a regression
-in fewer trades than one in ten. The baseline can.
+The two gates ask different things. The tiers hold every trade against the TradingView
+tape: one price a tick off in one trade takes `excellent` from its probe, and the verifier
+names the trade. What it doesn't compare it cannot see: the excursions, the cumulative
+profit, a profit that moves by less than half a cent, the engine's own columns, the order
+of the rows, and how a number is printed. Each of these moves a probe's baseline hash.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

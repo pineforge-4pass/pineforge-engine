@@ -266,6 +266,7 @@ def failing_gates(r: "verify_corpus.VerificationResult") -> str:
     if r.no_aligned_trades:
         return "no aligned trades"
     failures = [text for ok, text in (
+        (r.every_trade is None or r.every_trade_ok, r.every_trade and r.every_trade.counts()),
         (r.count_ok, f"count Δ {r.count_delta * 100:.2f}%"),
         (r.entry_ok, f"entry p90 {r.entry_p90 * 100:.4f}%"),
         (r.exit_ok, f"exit p90 {r.exit_p90 * 100:.4f}%"),
@@ -370,8 +371,8 @@ def main(argv: list[str] | None = None) -> int:
         "Each strategy runs through PineForge, PyneCore and (where a `strategy_vbt.py` port exists) "
         "vectorbt on the same 53,929-bar Binance ETH/USDT-USDT 15m feed and is graded against its "
         "TradingView tape by the canonical corpus rubric, `scripts/verify_corpus.py::analyze_strategy` "
-        "(align-then-trim common window, fragment consolidation, range-end mark pairing, exact-count "
-        "and ≥99% coverage gates for *excellent*, prices within half a tick, sizes within half a step, `inputs.json` "
+        "(*excellent*: every trade is the same in both lists, side, bars, prices and size, none missing "
+        "and none extra; the grades below it by the 90th percentiles inside the common window, `inputs.json` "
         "overrides). PineTS runs only the canonical indicator script here and is excluded.\n",
     ]
     for name, group, tv_raw, grades in rows:

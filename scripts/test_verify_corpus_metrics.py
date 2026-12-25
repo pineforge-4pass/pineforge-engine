@@ -558,6 +558,20 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
                 "2,Entry long,2025-08-15 12:45,100,0.5,0,41\n",
                 "weak", 1, False, 1,
             ),
+            "every-row-and-distinct-incarnations": (
+                "Trade #,Type,Date and time,Price,Qty,Net PnL,"
+                "Engine entry incarnation\n"
+                "1,Exit long,2025-08-15 12:45,100,0.5,0,41\n"
+                "1,Entry long,2025-08-15 12:45,100,0.5,0,41\n"
+                "2,Exit long,2025-08-15 12:45,100,0.5,0,41\n"
+                "2,Entry long,2025-08-15 12:45,100,0.5,0,41\n"
+                "3,Exit long,2025-08-15 12:45,100,1,0,42\n"
+                "3,Entry long,2025-08-15 12:45,100,1,0,42\n",
+                "excellent", 0, True, 0,
+            ),
+            # expectation corrected: excellent -> strong, because excellent means
+            # every trade (the head of verify_corpus.py):
+            # ours prints TradingView's first two trades as one, and below another entry price.
             "distinct-incarnations": (
                 "Trade #,Type,Date and time,Price,Qty,Net PnL,"
                 "Engine entry incarnation\n"
@@ -565,7 +579,7 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
                 "1,Entry long,2025-08-15 12:45,100,1,0,41\n"
                 "2,Exit long,2025-08-15 12:45,100,1,0,42\n"
                 "2,Entry long,2025-08-15 12:45,100,1,0,42\n",
-                "excellent", 0, True, 0,
+                "strong", 0, True, 0,
             ),
             "tolerant-distinct-incarnations": (
                 "Trade #,Type,Date and time,Price,Qty,Net PnL,"
@@ -574,7 +588,7 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
                 "1,Entry long,2025-08-15 12:45,100.000001,1,0,41\n"
                 "2,Exit long,2025-08-15 12:45,100,1,0,42\n"
                 "2,Entry long,2025-08-15 12:45,100.000001,1,0,42\n",
-                "excellent", 0, True, 0,
+                "strong", 0, True, 0,
             ),
             "missing-identity": (
                 "Trade #,Type,Date and time,Price,Qty,Net PnL\n"
@@ -659,7 +673,10 @@ class FragmentConsolidationIdentityTests(unittest.TestCase):
         self.assertTrue(result.count_ok)
         self.assertTrue(result.distinct_entry_identity_ok)
         self.assertEqual(result.distinct_entry_mismatches, 0)
-        self.assertEqual(result.label, "excellent")
+        # expectation corrected: excellent -> strong, because excellent means
+        # every trade (the head of verify_corpus.py):
+        # the edge bars don't excuse that ours prints two of the trades as one.
+        self.assertEqual(result.label, "strong")
 
     def test_identity_gate_blocks_false_excellent_direction_substitution(
         self,
@@ -1518,7 +1535,7 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
         self.assertEqual(result.label, "excellent")
         self.assertEqual(result.count_abs_delta, 0)
 
-    def test_sub_step_quantity_difference_stays_excellent(self) -> None:
+    def test_sub_step_quantity_difference_is_no_wrong_size(self) -> None:
         t0 = self.BASE
         t1 = self.BASE + 86400
         t2 = self.BASE + 2 * 86400
@@ -1535,10 +1552,12 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
 
         result = self.grade(tv_rows, eng_rows, meta={"qty_step": 0.0005})
 
-        self.assertEqual(result.label, "excellent")
+        # expectation corrected: excellent -> strong, because excellent means
+        # every trade (the head of verify_corpus.py).
+        self.assertEqual((result.label, result.qty_ok), ("strong", True))
         self.assertEqual(result.count_abs_delta, 0)
 
-    def test_consolidated_qty_step_fragments_stay_excellent(self) -> None:
+    def test_consolidated_qty_step_fragments_count_as_one_trade(self) -> None:
         t0 = self.BASE
         t1 = self.BASE + 86400
         t2 = self.BASE + 2 * 86400
@@ -1556,7 +1575,10 @@ class MatchedTradeQuantityMismatchTests(unittest.TestCase):
 
         result = self.grade(tv_rows, eng_rows)
 
-        self.assertEqual(result.label, "excellent")
+        # expectation corrected: excellent -> strong, because excellent means
+        # every trade (the head of verify_corpus.py):
+        # TradingView prints the second trade in two rows, ours in one.
+        self.assertEqual(result.label, "strong")
         self.assertEqual(result.matched_count, 3)
         self.assertEqual(result.count_abs_delta, 0)
 
