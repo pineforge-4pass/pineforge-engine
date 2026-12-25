@@ -121,12 +121,7 @@ a day then begins with the first early bar. A requested day, week or month and
 `session.ismarket` go by the `regular_hours`, as do `session.ispremarket`,
 `session.ispostmarket`, `session.isfirstbar_regular` and
 `session.islastbar_regular`. Without them every bar counts as a regular one.
-Setting `extended_hours` alone, such as `0400-2000` for a share in New York, does not do this.
-With it the bars can show that the chart has early and late trading, so that
-`session.islastbar` waits for the last late bar.
-If the chart has the regular hours and these are odd bars of the file, set `session_kind`
-to `regular`: then they never make it a chart with late trading, where
-`session.islastbar` waits for the last late bar.
+Setting `extended_hours` alone does not do this.
 A chart of days, weeks or months that is joined from shorter bars leaves out the bars
 outside the session. The warning then also has `args.bars`, how many of them there were,
 and `args.hint`. With `session_kind` `extended` the chart holds every bar, and so it does
@@ -197,8 +192,7 @@ then. Hand in days, weeks and months that begin where the hours open.
 When a run has ended well, its warnings of a wrong or untold day
 (`bars_on_unlisted_day`, `bars_on_unnamed_day`, `bars_outside_named_hours`,
 `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`, `days_cut_elsewhere`,
-`days_stamped_at_a_close`, `days_without_last_bar`, `exchange_bars_stamped_at_a_close`,
-`listed_days_begin_late`,
+`days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`, `listed_days_begin_late`,
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
 `other_symbol_stamped_late`, `weekday_without_bars_counted` and

@@ -283,10 +283,6 @@ The following settings stop a run before its first bar.
 - On an extended chart the day of a daily limit starts with the first early bar. In 1.16.0 it started at the regular opening, so a strategy with such a limit can trade differently on this chart.
 - `extended_hours` sets the bounds for the early and late session flags of an extended chart.
   Give such a chart its `regular_hours`, too. `session.ismarket`, `session.ispremarket`, `session.ispostmarket`, `session.isfirstbar_regular` and `session.islastbar_regular` go by them; without them every bar is in the market.
-- For a share in New York with early and late bars choose `--market-profile us-shares-extended`, or give the facts that it names.
-  2.0.0 and 2.0.2 took 04:00 to 20:00 for its early and late trading by themselves; later versions have to be told.
-  With `0930-1600` alone a backtest gives `session.islastbar` to the last late bar of each date, also where a thin share has none up to 20:00. A live run knows no later bar yet and gives it to the one that reaches 16:00, so what a script closes with the flag would close hours apart in the two.
-  Such a live run doesn't begin if its script has read the flag over the history, and it says what to set. If the script reads the flag only later, the run says it once (`day_ended_at_regular_close`). With the profile only the bar that reaches 20:00 has the flag, live and over history, as on TradingView.
 - `syminfo.session` gives `regular` or `extended`; set `regular_hours` and `extended_hours` for `time()` and `time_close()` to filter those hours.
 - `timeframe.change(tf)` follows a new `time(tf)` opening, so supplying only regular hours can move the daily change past early bars.
 - A schedule with different weekday hours now selects the right window even with a trailing space, and a session string without hours acts like no filter.

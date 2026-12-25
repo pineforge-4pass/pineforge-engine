@@ -388,8 +388,8 @@ feeds.
 | Always emits `capabilities.selected_window_bars_bin_version`: `1` when the library takes both selected windows and binary bars, `0` otherwise. | `selected_window_bars_bin_version` docker/run_json.py:4733; `selected_window_bars_bin_version` tests/test_run_json_bin.py:507 |
 
 Version/info surfaces are separate: the C API exposes `pf_version_get`
-include/pineforge/pineforge.h:2213 and `pf_version_string`
-include/pineforge/pineforge.h:2227. The runner's `engine_version`
+include/pineforge/pineforge.h:2211 and `pf_version_string`
+include/pineforge/pineforge.h:2225. The runner's `engine_version`
 docker/run_json.py:1311 collects `version_string`, `major`, `minor`, `patch`,
 `commit_sha`; none of those fields is the binary-input feature indicator
 (`eng` docker/run_json.py:1314-1315; `eng` docker/run_json.py:1319;

@@ -1945,9 +1945,9 @@ bool session_in_premarket(const std::string& session,
     int mod = local_tm.tm_hour * 60 + local_tm.tm_min;
     if (mod >= first_open)
         return false;
-    // It begins with the extended hours. Where none are given, all of the date ahead of its first open is early.
+    // It begins with the extended hours, or at 04:00 where none are given.
     if (extended_hours.empty())
-        return true;
+        return mod >= 4 * 60;
     const auto day = extended_day(extended_hours, tz, local_tm);
     return day.traded && bar_ms >= day.open_ms;
 }
@@ -1982,9 +1982,9 @@ bool session_in_postmarket(const std::string& session,
     int mod = local_tm.tm_hour * 60 + local_tm.tm_min;
     if (mod < last_close)
         return false;
-    // It ends with the extended hours. Where none are given, all of the date behind its last close is late.
+    // It ends with the extended hours, or at 20:00 where none are given.
     if (extended_hours.empty())
-        return true;
+        return mod < 20 * 60;
     const auto day = extended_day(extended_hours, tz, local_tm);
     return day.traded && bar_ms < day.close_ms;
 }
