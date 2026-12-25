@@ -99,6 +99,31 @@ bool Value::insert(std::string key, Value item, bool unique) {
     }
     return true;
 }
+bool Value::insert(std::string key, Value item, bool unique, Places& places) {
+    // Few keys are looked through faster than an index is kept.
+    if (keys.size() < 64) return insert(std::move(key), std::move(item), unique);
+    // A key stands at the first free place from its hash on. A place holds the key's number, counted from one.
+    const auto place_of = [&](const std::string& name) -> std::uint32_t& {
+        auto at = std::hash<std::string>{}(name) % places.size();
+        while (places[at] && keys[places[at] - 1] != name) at = (at + 1) % places.size();
+        return places[at];
+    };
+    if (places.size() < 2 * keys.size() + 2) {
+        places.assign(4 * keys.size(), 0);
+        for (std::size_t i = 0; i < keys.size(); ++i) place_of(keys[i]) = static_cast<std::uint32_t>(i + 1);
+    }
+    auto& place = place_of(key);
+    if (!place) {
+        keys.push_back(std::move(key));
+        items.push_back(std::move(item));
+        place = static_cast<std::uint32_t>(keys.size());
+    } else if (unique) {
+        return false;
+    } else {
+        items[place - 1] = std::move(item);
+    }
+    return true;
+}
 Value& Value::operator[](const std::string& key) {
     check(kind == Kind::Object, "expected JSON object");
     auto it = std::find(keys.begin(), keys.end(), key);

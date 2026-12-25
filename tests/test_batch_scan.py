@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The batch runner reads the file of a report sink whole, or names the line and the fault."""
+"""The batch runner reads the file of a report sink whole, or names the line and the fault. It reads an object with
+very many names as it reads a small one."""
 import hashlib
 import json
 from pathlib import Path
+import resource
 import subprocess
 import sys
 import tempfile
@@ -55,6 +57,36 @@ def main(program, folder):
     assert read() == (1, "sink row width mismatch\n"), read()
 
 
+def many_names(program, folder):
+    """A symbol's record can name its trading days one by one, two numbers for each."""
+    path = folder / "record.json"
+
+    def limit():
+        # In seconds of a processor. To look for each of 200,000 names among all others takes far longer.
+        resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
+
+    def read(text):
+        path.write_text(text)
+        result = subprocess.run([program, path], capture_output=True, text=True, preexec_fn=limit)
+        objects = [json.loads(one, object_pairs_hook=list) for one in result.stdout.splitlines()]
+        return result.returncode, result.stderr, objects
+
+    for count in 1, 63, 64, 65, 128, 129, 1000, 200_000:
+        names = "{" + ",".join(f'"symbol_calendar_open:{day}":{day}' for day in range(count))
+        code, error, objects = read(names + "}")
+        assert (code, error) == (0, ""), (count, code, error)
+        order = [(f"symbol_calendar_open:{day}", day) for day in range(count)]
+        assert objects == [order, order], count
+        for day in {0, count // 2, count - 1}:
+            twice = names + f',"symbol_calendar_open:{day}":-1'
+            code, error, objects = read(twice + ',"last":0}')
+            # The later number counts, and it stands where the name came first. An index is refused right there.
+            order = [(f"symbol_calendar_open:{i}", -1 if i == day else i) for i in range(count)] + [("last", 0)]
+            assert (code, error) == (1, f"invalid JSON at byte {len(twice)}\n"), (count, day, code, error)
+            assert objects == [order], (count, day)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         main(sys.argv[1], Path(directory))
+        many_names(sys.argv[1], Path(directory))

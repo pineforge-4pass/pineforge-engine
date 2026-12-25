@@ -26,6 +26,7 @@ struct Json {
     std::string value;
     std::vector<Json> items;
     std::map<std::string, Json> members;
+    struct Places {};  // the map finds a key by itself
 
     static Json string(std::string v) {
         Json j;
@@ -314,6 +315,7 @@ class BasicJsonParser {
             return Json::string(str());
         if (take('{')) {
             Json j;
+            typename Json::Places places;
             j.kind = Json::Kind::Object;
             ws();
             if (take('}'))
@@ -325,7 +327,7 @@ class BasicJsonParser {
                 if (!take(':'))
                     fail("Expecting ':' delimiter");
                 auto v = parse(depth + 1);
-                if (!insert(j, std::move(key), std::move(v)))
+                if (!insert(j, std::move(key), std::move(v), places))
                     fail();
                 ws();
                 if (take('}'))
@@ -382,12 +384,12 @@ class BasicJsonParser {
         return Json::number(std::string(s_.substr(begin, p_ - begin)));
     }
 
-    bool insert(pineforge::live::Json& j, std::string key, pineforge::live::Json v) {
+    bool insert(pineforge::live::Json& j, std::string key, pineforge::live::Json v, pineforge::live::Json::Places&) {
         return j.members.emplace(std::move(key), std::move(v)).second;
     }
     template<class Node>
-    bool insert(Node& j, std::string key, Node v) {
-        return j.insert(std::move(key), std::move(v), unique_);
+    bool insert(Node& j, std::string key, Node v, typename Node::Places& places) {
+        return j.insert(std::move(key), std::move(v), unique_, places);
     }
     bool unique_, describe_;
   public:
