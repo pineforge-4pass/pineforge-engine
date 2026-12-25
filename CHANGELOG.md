@@ -6,7 +6,7 @@ over the surfaces the [public contract](docs/pages/public-contract.md) lists.
 
 ## Unreleased
 
-- Fixed: `benchmarks/compare.py` reads the trade list of every engine by the same rules. It had left out PineForge's trades after the last entry of the list that all are compared with, but not those of other engines, and it asked every list for a column that only PineForge's have. PyneCore, started at the first bar of the price file, has 83 of the public 100 excellent by it and not 81.
+- Fixed: `benchmarks/compare.py` reads the trade list of every engine by the same rules. It had left out PineForge's trades after the last entry of the list that all are compared with, but not those of other engines, and it asked every list for a column that only PineForge's have. PyneCore, started at the first bar of the price file, has 83 of the public 100 excellent by it and not 81, against the lists of September.
 
 ## 2.0.0 — 2026-12-25
 
