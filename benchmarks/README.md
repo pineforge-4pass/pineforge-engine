@@ -6,7 +6,7 @@ This directory compares **PineForge** with two open-source PineScript runtimes a
 - [**PineTS**](https://github.com/LuxAlgo/PineTS): a TypeScript transpiler and runtime that runs raw `.pine` source in Node.js or browsers. AGPL-3.0. It has shipped a `strategy.*` namespace since 0.9.17, but this harness runs only its indicator layer, through the canonical indicator script.
 - [**vectorbt**](https://github.com/polakowo/vectorbt): a vectorized Pandas/NumPy/Numba backtester. It runs the hand-written `strategy_vbt.py` ports that some slots ship.
 
-The PyneCore harness is not part of this repository and is not distributed with it. `run_all.sh` runs the PyneCore leg only when `PYNECORE_HARNESS_DIR` names a directory holding `runners/run_pynecore.py` and `speed/time_pynecore.py`; otherwise it skips the leg with a message and the speed table is written without PyneCore. The PyneCore figures published here were measured on 2026-09-29 at engine `35db01c8`, those on equal terms on 2026-12-25 beside engine 2.0.0, and are not re-measured by this repository.
+The PyneCore harness is not part of this repository and is not distributed with it. `run_all.sh` runs the PyneCore leg only when `PYNECORE_HARNESS_DIR` names a directory holding `runners/run_pynecore.py` and `speed/time_pynecore.py`; otherwise it skips the leg with a message and the speed table is written without PyneCore. The PyneCore figures published here were measured on 2026-09-29 at engine `35db01c8` and are not re-measured by this repository, but for the table [on equal terms](#on-equal-terms): [`equal_terms.py`](equal_terms.py) needs no such harness and runs PyneCore from its own package.
 
 ## The public 100, trade for trade
 
@@ -24,7 +24,7 @@ PineForge and [PyneCore](https://github.com/PyneSys/pynecore) read the same pric
 
 - **Both engines** are below excellent on `043` and `072`. TradingView's own lists for these two have changed since the benchmark was recorded: `043` has one trade less now, and of two equal highs `072` takes the newer one. PineForge 2.0.0 and PyneCore 6.18.1 both write the newer lists, trade for trade. The older recordings stay, because all engines were measured by them; the next benchmark renews all hundred at once.
 - **PyneCore** 6.18.1 is below excellent on two more. In `061` one of 2,356 trades is missing: on 13 December 2025 a stop order closes the long and doesn't open the short. In `086` its `str.match` finds a text only at the beginning of a string, so one of the script's two rules never applies. PyneCore 6.10.3 is excellent on `072`, where it takes the older of two equal highs as the recording does, and strong on `045`, where some exit prices are off.
-- **How it was measured.** PineForge is the released image, which translated each `strategy.pine` itself. PyneCore is the package from PyPI; it ran the `strategy_pyne.py` that lies beside each strategy, as PyneSys's compiler wrote it on 21 September 2026. Its compiler of today may do better: a new translation needs an account there, and we have made none. Both engines got the same price file, cut at the first bar. PyneCore can also begin at that bar by an option of its own, `--from`. Its requests for other timeframes then see the earlier prices too, and it reaches 94 instead of 96, so the table shows the shortened file.
+- **How it was measured.** One command runs both engines and grades them, so you can check both rows: `python3 benchmarks/equal_terms.py` ([below](#reproduce)). PineForge is the released image, which translated each `strategy.pine` itself. PyneCore is the package from PyPI; it ran the `strategy_pyne.py` that lies beside each strategy, as PyneSys's compiler wrote it on 21 September 2026. Its compiler of today may do better: a new translation needs an account there, and we have made none. Both engines got the same price file, cut at the first bar. PyneCore can also begin at that bar by an option of its own, `--from`. Its requests for other timeframes then see the earlier prices too, and it reaches 94 instead of 96, so the table shows the shortened file.
 
 Every strategy and the reason for each grade below excellent: [`summary-equal-terms.md`](results/summary-equal-terms.md) and [`trade_comparison-equal-terms.md`](results/trade_comparison-equal-terms.md), with PyneCore 6.18.1.
 
@@ -142,7 +142,15 @@ SKIP_BUILD=1 SKIP_SPEED=1 JOBS=8 bash benchmarks/run_all.sh
 cat benchmarks/results/summary.md
 ```
 
-The same strategies on PineForge once more, told the first bar and the market's smallest quantity:
+**The public 100 [on equal terms](#on-equal-terms), PineForge and PyneCore.** This needs Docker, Python 3.11 or newer and the network, but no build and nothing of the block above except the two `git` lines. It fetches PineForge's released image and PyneCore from PyPI, both at a fixed version, runs both engines and prints the counts and each strategy below excellent with what fails. A run that breaks stands in the table as `n/a` with its message:
+
+```bash
+python3 benchmarks/equal_terms.py
+```
+
+`--pynecore 6.10.3` takes that version, `--slots 61,86` only these strategies, and `--out-dir benchmarks/results` writes the two committed reports anew.
+
+The same strategies on PineForge alone, with the C++ that is committed beside them, told the first bar and the market's smallest quantity:
 
 ```bash
 TELL_MARKET=1 SKIP_BUILD=1 SKIP_SPEED=1 SKIP_PINETS=1 SKIP_VECTORBT=1 SKIP_INDICATORS=1 JOBS=8 bash benchmarks/run_all.sh
@@ -204,7 +212,7 @@ The harness writes these reports to [`results/`](results/):
 | [`summary.md`](results/summary.md) | Per-strategy tier, the tallies per group, and every non-excellent row with its failing gates | PineForge, PyneCore, vectorbt vs TV |
 | [`trade_comparison.md`](results/trade_comparison.md) | Per-strategy metrics: emitted, in-window and matched trades; coverage; count Δ; entry, exit and PnL p90 | PineForge, PyneCore, vectorbt vs TV |
 | [`summary-told.md`](results/summary-told.md), [`trade_comparison-told.md`](results/trade_comparison-told.md) | The same for PineForge's runs with `TELL_MARKET=1` | PineForge vs TV |
-| [`summary-equal-terms.md`](results/summary-equal-terms.md), [`trade_comparison-equal-terms.md`](results/trade_comparison-equal-terms.md) | The public 100 [on equal terms](#on-equal-terms), PineForge 2.0.0 and PyneCore 6.18.1 on 2026-12-25; not regenerated by `run_all.sh` | PineForge, PyneCore vs TV |
+| [`summary-equal-terms.md`](results/summary-equal-terms.md), [`trade_comparison-equal-terms.md`](results/trade_comparison-equal-terms.md) | The public 100 [on equal terms](#on-equal-terms), PineForge 2.0.0 and PyneCore 6.18.1 on 2026-12-25; written by `equal_terms.py --out-dir benchmarks/results`, not by `run_all.sh` | PineForge, PyneCore vs TV |
 | [`summary-2026-09-29.md`](results/summary-2026-09-29.md), [`trade_comparison-2026-09-29.md`](results/trade_comparison-2026-09-29.md) | The refresh of September with the closed slots, graded by the limits of that time; not regenerated | PineForge, PyneCore, vectorbt vs TV |
 | [`indicator_comparison.md`](results/indicator_comparison.md) | Per-bar values of 10 indicators over the 53,929-bar feed | PineForge ↔ PyneCore ↔ PineTS |
 | [`speed.md`](results/speed.md) | Per-strategy wall time and bars/s, the host load at every timing batch, and the provenance | all four |
@@ -244,6 +252,7 @@ benchmarks/
 ├── check_provenance.py              every headline number -> its committed source
 ├── select_population.py             the seeded population draw -> results/selection.{json,md}
 ├── compare.py                       trade-list grader (canonical rubric; every engine vs TV)
+├── equal_terms.py                   PineForge and PyneCore over the public 100, both told the same, in one command
 ├── compare_indicators.py            per-bar indicator comparator
 ├── paths.py                         path constants (public root + the closed root when present)
 ├── pyproject.toml + uv.lock         Python deps
