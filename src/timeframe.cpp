@@ -1237,6 +1237,7 @@ void SessionDates::admit(const std::string& directory, ScratchIoPolicy io) {
     next.prepare(size(), directory, io);
     if (!next.extent_ && !extent_) return;
     for (const auto& day : *this) next.emplace_back(day.first, day.second);
+    next.rows_ahead_ = rows_ahead_;
     *this = std::move(next);
 }
 

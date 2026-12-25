@@ -6,6 +6,8 @@ over the surfaces the [public contract](docs/pages/public-contract.md) lists.
 
 ## Unreleased
 
+
+
 ## 2.0.2 — 2026-12-25
 
 - This release changes live runs. Every backtest gives the trades that it gave with 2.0.0.
