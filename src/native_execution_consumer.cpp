@@ -13588,9 +13588,13 @@ void NativeExecutionConsumer::name_missing_print(const NativeStrategyHost& engin
     const bool bars = input_mode_ == InputMode::ConfirmedBars && last_accepted_input_ && input_tf_.is_fixed();
     if (!spec->closing_prints || !(trades || bars)) return;
     const auto last = trades ? last_print_time_ms_ : last_accepted_input_->open_ms;
-    const auto close = native_calendar::print_owed(
-        calendar_, engine.syminfo_, engine.daily_stamp_calendar_, last,
-        trades ? last : last_accepted_input_->next_period_open_ms, spec->prints_at_breaks, calendar_memo_);
+    // A chart bar that comes whole can hold the print itself, and only its length tells it. Shorter bars, of which the
+    // chart's are made, end with the hours.
+    const auto until = trades ? last
+        : aggregates_input() ? last_accepted_input_->next_period_open_ms
+                             : last + native_calendar::fixed_bucket_ms(input_tf_);
+    const auto close = native_calendar::print_owed(calendar_, engine.syminfo_, engine.daily_stamp_calendar_, last,
+                                                   until, spec->prints_at_breaks, calendar_memo_);
     if (close && now > *close)
         name_live_input(native_calendar::kMissingPrint, native_calendar::kMissingPrintHint, *close);
 }

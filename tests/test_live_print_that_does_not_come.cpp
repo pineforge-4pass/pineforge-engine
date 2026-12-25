@@ -146,6 +146,13 @@ int main() {
             feed.width = 60;
             feed.without = {{1, 0}, {2, 0}, {3, 0}};
         }, ""},
+        // The morning's last bar is the one of 11:30, and noon lies in it.
+        {"bars of an hour, told of the breaks, too", [&](Feed& feed) {
+            with_a_break(feed);
+            feed.told = 2;
+            feed.width = 60;
+            feed.without = {{1, 0}, {2, 0}, {3, 0}};
+        }, ""},
     };
     int wrong = 0;
     for (const auto& one : cases) {
