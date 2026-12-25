@@ -157,7 +157,7 @@ bool ran(Reader& host, const char* name, const std::vector<Bar>& bars, const std
 
 // A request in the chart's own timeframe runs before the chart's new bar. It reads
 // on every bar what the chart reads there, here with early and late bars: two days
-// from 08:00 to 20:00, the told end of the late trading.
+// from 08:00 to 20:00, the end of the late trading.
 bool request_reads_the_charts_flags() {
     constexpr const char* name = "extended hours";
     std::vector<Bar> bars;
@@ -165,8 +165,7 @@ bool request_reads_the_charts_flags() {
         for (int open = 480; open < 1200; open += 60) bars.push_back(print_at(date + open));
     Reader host;
     host.asks_itself = "60";
-    return host.set_syminfo_string("session_kind", "extended")
-        && host.set_syminfo_string("extended_hours", "0400-2000") && ran(host, name, bars, "60")
+    return host.set_syminfo_string("session_kind", "extended") && ran(host, name, bars, "60")
         && compare(name, "request", host.requested, host.chart);
 }
 

@@ -258,9 +258,9 @@ int64_t session_trading_day_open_ms(int64_t bar_ms,
 //
 // The pre-market runs from where the market's extended hours begin on the bar's
 // date to the day's first open, the post-market from its last close to where they
-// end. Where no extended hours are given they are all of the date ahead of that open
-// and behind that close. Windows count in any order; a break between them is neither,
-// and an overnight or 24-hour session has neither.
+// end. Without extended hours these edges are 04:00 and 20:00 local time. Windows
+// count in any order; a break between them is neither, and an overnight or 24-hour
+// session has neither.
 // ---------------------------------------------------------------------------
 
 bool session_in_market(const std::string& session,
@@ -295,8 +295,7 @@ bool session_in_premarket(const std::string& session, const std::string& tz, int
                           const std::string& chart_tf);
 bool session_in_postmarket(const std::string& session, const std::string& tz, int64_t bar_ms,
                            const std::string& chart_tf);
-// With the market's extended hours. With an empty text all of the bar's date ahead of its first open is pre-market,
-// and all of it behind the last close post-market.
+// With the market's extended hours; an empty text keeps 04:00 and 20:00.
 bool session_in_premarket(const std::string& session, const std::string& tz, int64_t bar_ms,
                           const std::string& chart_tf, const std::string& extended_hours);
 bool session_in_postmarket(const std::string& session, const std::string& tz, int64_t bar_ms,

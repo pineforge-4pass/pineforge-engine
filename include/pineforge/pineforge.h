@@ -1186,9 +1186,9 @@ PF_API int  strategy_last_run_status(pf_strategy_t s);
  *       `session.islastbar_regular` keeps to the regular hours by the same rule; without a list it is on
  *       the last regular bar of every day. A requested day that stops trading ahead of its end has
  *       neither, unless a list gives that end. A chart has early and late bars when "session_kind" is
- *       "extended" (#strategy_set_syminfo_string), and none when it is set to "regular". Where nobody sets
- *       it, the bars can show it if "extended_hours" is set. docs/pages/live-surface.md says how, and adds
- *       the rules for several windows in a day and for a print at the close.
+ *       "extended" (#strategy_set_syminfo_string), or once the run has shown one of them; a print at the
+ *       close is neither. docs/pages/live-surface.md adds the rules for several windows in a day and for
+ *       a print at the close.
  *    3. The flag leaves `bar_index` alone. Pine's `last_bar_index` is
  *       `bar_index_offset` plus `horizon_bars - 1` for a positive horizon,
  *       or plus the expected last script index otherwise. With a positive
@@ -1796,9 +1796,7 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "country", "volumetype" (and "type"). Returns 0 when set, -1 for an
  *  empty value or NULL. Call before #run_backtest / #run_backtest_full.
  *  "session_kind" sets the chart's syminfo.session to "regular" (default)
- *  or "extended". Other values return -1. A kind that is set holds for
- *  session.islastbar, too; where nobody sets it, bars beside the hours can
- *  show early and late trading if "extended_hours" is set. Set the trading hours separately
+ *  or "extended". Other values return -1. Set the trading hours separately
  *  with #strategy_set_syminfo_session. "pro_name" sets the full id of the pro_name listing of the chart's ticker (a host with the source layer keeps it; one without returns -1).
  *  Any other name, such as "sector", is a text for the script alone: a host
  *  with the source layer keeps it, one without returns -1. A number or a list,
@@ -1810,8 +1808,8 @@ PF_API void strategy_set_syminfo_type(pf_strategy_t s, const char* type);
  *  "regular_hours" and "extended_hours" are the hours behind the words
  *  "regular" and "extended" in time() and time_close(). Give both, whichever
  *  kind the chart has: a word without hours of its own reads the chart's.
- *  Early trading begins and late trading ends with the extended ones. Without
- *  them all of the date ahead of the regular hours is early, and all of it behind them late.
+ *  Early trading begins and late trading ends with the extended ones, or at
+ *  04:00 and 20:00 without them.
  *  The hours hold from Monday to Friday unless the text names its days, and
  *  not on a date of #strategy_add_syminfo_session_holiday. On a date of
  *  #strategy_add_syminfo_session_correction the word that has the chart's own

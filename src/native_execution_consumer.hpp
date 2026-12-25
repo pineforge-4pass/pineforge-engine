@@ -341,8 +341,6 @@ public:
         const auto rows = load_bars_ ? rows_so_far() : std::pair<const Bar*, std::size_t>(came.from, came.count);
         return {rows.first, rows.first + rows.second};
     }
-    // Whether this start takes in a saved run. It has one row of the history then.
-    bool takes_in_saved_run() const noexcept { return load_bars_ != nullptr; }
     // Such bars can end at their stamps, and one of them ahead of the close that its day has by the hours. Then the day
     // has closed early, also if nobody has told the run. Gives that stamp for a time behind it, up to the usual close.
     std::optional<std::int64_t> untold_close(std::int64_t until) const noexcept {
