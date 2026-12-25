@@ -794,10 +794,12 @@ closing print otherwise in its requests, so these, and with them trades, can dif
 (@ref streaming). If the feed sends closing prints, say so before the run with
 `strategy_set_syminfo_metadata(s, "closing_prints", 1)`, or in `pineforge-live` with
 `--syminfo closing_prints=1`, and leave those in front of a break inside the trading day, such as
-noon or the end of a night, out of the feed. If it stamps each bar at its end, stamp the bars at
+noon or the end of a night, out of the feed. On some charts the setting does harm: there leave
+all closing prints out and don't set it, also if this warning asks for it (@ref backtest_vs_live
+names them). If it stamps each bar at its end, stamp the bars at
 their openings. If it goes on behind the close, leave out what comes then or give the run the
 longer hours. A chart of a larger timeframe refuses such a bar, and so does `pineforge-live` on
-every chart. Hours that go on for a moment behind their close, such as `0845-1345E0845-1346`,
+every chart, but not on hours round the clock such as `1700-1700`. Hours that go on for a moment behind their close, such as `0845-1345E0845-1346`,
 don't raise the warning.
 
 A run that knows of the closing prints gives the same warning only where the trading day goes on

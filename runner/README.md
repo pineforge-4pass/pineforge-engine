@@ -894,7 +894,7 @@ which fetches an exchange's public prices and writes them in the [feed format](#
 You need no compiler:
 
 ```sh
-V=2.0.0           # the release you want
+V=2.0.2           # the release you want
 P=linux-x86_64    # or linux-aarch64
 A=pineforge-live-v$V-$P
 curl -LO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v$V/$A.tar.gz
@@ -1102,17 +1102,53 @@ with `--input-tf 1 --script-tf 15`. In ticks mode `--input-tf` has to be the scr
 timeframe. Any other pair is refused before a ledger exists. One minute follows
 the same rule as every other chart timeframe: a bar of the closed market is
 refused in the warmup and in the feed, and the refusal names its timestamp.
-One such bar can be right: some feeds send a closing print, one more bar stamped
-at the close itself. Say so with `--syminfo closing_prints=1`, and the runner takes
-it in the warmup and in the feed, as a bar of its own on the chart. Without it the
-refusal of a bar at that time names the setting. With `--mode ticks` no refusal comes for
-trades stamped at the close: the run takes them, and the warning `live_input_at_a_close`
-names the first one. Leave a print in front of a break inside the trading day, such as noon
-or the end of a night, out of the feed: requests don't wait for it, and the first one is
-named on the screen. Engine 2.0.0, which is in the images 2.0.0 and 2.0.1, needs a feed
-without any of these prints: a strategy that requests larger timeframes can trade
-differently with them there than in a backtest. What is left from 2.0.2 on stands in
-[Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
+One such bar can be right: some feeds send a closing print, one more trade or bar, stamped
+at the close itself, such as 16:00.
+
+**If you aren't sure about closing prints, leave every one out, of the feed and of the
+history file, and don't set `closing_prints`.** With a feed of finished bars
+`pineforge-live` then makes the trades of its backtest on every market we have played, on
+charts of up to a day, of weeks and of months, if a night is written in front of its day,
+with a comma (`1500-0500,0845-1345`; corn without day numbers, `1900-0745,0830-1320`), if
+the days off and the days with other hours are named one by one (`session_holidays`,
+`session_corrections`), not by a list of all trading days, and if each timeframe that the
+strategy requests is a multiple of the chart's.
+
+**Set `closing_prints` only if your feed sends a print at every day's last close.** If it is
+set and the print doesn't come, on one day or ever, the run waits for it: what ends with that
+day comes one bar late, and the strategy can make other trades than its backtest; with 2.0.2
+also if it requests an hour on a 15-minute chart, which 2.0.0 had right. If the print is
+missing on a day, add one yourself: one more bar stamped at that close, with the last price
+and volume 0. `pineforge-live` then goes on in time and makes the trades of a backtest over
+the same rows. If the real one still comes behind it, leave it out: a second bar at the same
+close stops the run.
+
+**On these charts the setting still does harm,** in 2.0.2 as in 2.0.0. Leave all closing
+prints out there, and don't set `closing_prints`. The program doesn't warn of it yet, and
+may even ask you to set it: on these charts don't.
+
+| Market | Charts | What happens with the setting |
+|---|---|---|
+| Shares in Hong Kong | 45, 60, 90, 120, 180 and 240 minutes | The chart bar that the break at noon cuts short, such as that of 11:30 on an hourly chart, comes only with the first row behind the break, every day. Its values are right, but its orders go out that much later. |
+| Corn, wheat and soybeans | 30, 60, 90, 120, 180 and 240 minutes | The same at the break of 7:45. |
+| Taiwan's share futures, the night first | 15, 30, 45, 60, 90, 120, 180 and 240 minutes | The same at the end of the night, 5:00. |
+| Taiwan's index future, the night first | 45, 90, 180 and 240 minutes | The same at the end of the night, 5:00. |
+| Currencies, and gold at some brokers, round the clock from Sunday evening to Friday (hours such as `1700-1700`) | every chart shorter than a week | If the strategy requests a week, the print at Friday's close parts the live run from its backtest. In a program of your own on the library other requests can be hit, too, or the run stops. |
+
+On another market look whether a break inside the trading day cuts a bar of your chart
+short: then the same goes for it.
+
+On all other charts the setting is `--syminfo closing_prints=1`, and the runner takes such a
+print in the warmup and in the feed, as a bar of its own on the chart. Without it the
+refusal of a bar at that time names the setting. With `--mode ticks`, and on hours such as
+`1700-1700`, no refusal comes: the run takes what is stamped at the close, and the warning
+`live_input_at_a_close` names the first one. Leave a print in front of a break inside the
+trading day, such as noon or the end of a night, out of the feed on every chart: requests
+don't wait for it, and the first one is named on the screen. Engine 2.0.0, which is in the
+images 2.0.0 and 2.0.1, needs a feed without any of these prints: a strategy that requests
+larger timeframes can trade differently with them there than in a backtest. What else is
+left from 2.0.2 on stands in [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
+
 Chart warmup timestamps are Unix milliseconds, negative before 1970, aligned
 and contiguous at the input clock on the configured session calendar.
 As over history, a price is any finite number, zero and below included, and a
@@ -1136,12 +1172,15 @@ starts wherever a run over history starts. A period need not divide the day:
 - On `24x7` in New York, 240-minute bars open every four hours from midnight. On
   the day when the clock goes forward they open at 00:00, 05:00, 09:00, 13:00,
   17:00 and 21:00, and the last one has three hours.
-- Bars of several days are counted from 1 January of each year. A chart bar that
-  the run joins from a finer input counts the dates that trade, as a backtest does.
-  Where the input has bars of several days itself, and with `--native-config`,
-  dates without trading count too. So a market's own `2D` bars are refused behind a
-  weekend: feed daily ones with `--input-tf 1D --script-tf 2D`. A bar carries the
-  opening of its first date that trades.
+- Bars of several days are counted from 1 January of each year. **Don't run a chart of
+  `2D`, `3D` or `5D` live yet:** this program, 2.0.0 and 2.0.2, counts dates without
+  trading too, and a backtest only the dates that trade. So the live run has other bars,
+  from every feed and on every market that has days without trading. A market's own
+  `2D` bars are refused behind a weekend. Markets that never close (`24x7`) are right if the
+  history file begins with the first bar of a chart bar.
+  Charts of a day, of weeks and of months have the bars of the backtest. So has a request of
+  `2D` or `3D` on a chart of minutes, if the hours of a market with a night begin with that
+  night.
 - Bars of several weeks are counted in each year from its first Monday, bars of
   several months from its January. The days before that Monday belong to the last
   bar of the year before. The last bar of a year can be shorter. With
@@ -1230,6 +1269,12 @@ build-live/bin/pineforge-live run \
 
 The runner cuts the chart bars out of them. The strategy gets whole chart bars only,
 so its trades, its requests and its report are those of a run on chart bars.
+**A request that isn't a multiple of the chart's timeframe,** such as an hour on a chart of
+45 minutes, 45 minutes on one of 30 or 90 on one of 60, with a feed of finer bars:
+`pineforge-live` makes it from the chart's bars, a backtest over the finer bars from those,
+so the trades differ, in 2.0.2 as in 2.0.0. 2.0.2 says so on the screen
+(`request_timeframe_not_multiple`). Test over bars of the chart's own timeframe, then every
+trade is the same; or request a multiple.
 
 - Both files hold bars of `--input-tf`, each labelled at its own session-aware
   opening. A missing one is a gap, as on a chart of that timeframe.

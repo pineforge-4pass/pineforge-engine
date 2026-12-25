@@ -14,8 +14,8 @@ never leaves the container**. A pre-transpiled `strategy.cpp` is still
 accepted for back-compat. JSON report on stdout, build/transpile noise on
 stderr.
 
-This checkout documents the **2.0.0 release**, pairing engine 2.0.0 with
-codegen 2.0.0. [CHANGELOG.md](../CHANGELOG.md) lists what changed. The
+This checkout documents the **2.0.2 release**, pairing engine 2.0.2 with
+codegen 2.0.2. [CHANGELOG.md](../CHANGELOG.md) lists what changed. The
 harness uses checked settings when the strategy exports that API.
 Use the same-version engine/codegen pair, regenerate the C++ and
 relink; an older image keeps its own harness behavior.
@@ -32,7 +32,7 @@ pair; same-version pairing starts at 1.0.0), for Linux `amd64` and `arm64`.
 docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
 # or pin a hub release (its own X.Y.Z) or an engine/codegen pair:
 docker pull ghcr.io/pineforge-4pass/pineforge-release:X.Y.Z
-docker pull ghcr.io/pineforge-4pass/pineforge-release:engine2.0.0-codegen2.0.0
+docker pull ghcr.io/pineforge-4pass/pineforge-release:engine2.0.2-codegen2.0.2
 ```
 
 A stable release is tagged `X.Y.Z`, `X.Y`, `latest`,
