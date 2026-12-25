@@ -674,8 +674,9 @@ When a run has ended well, `pineforge-run` and `docker/run_json.py` also write t
 the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_counted`,
 `bars_outside_named_hours`, `bars_stamped_at_their_end`, `chart_bars_stamped_ahead`,
 `days_cut_elsewhere`, `days_stamped_at_a_close`, `exchange_bars_stamped_at_a_close`,
-`bars_on_unnamed_day`, `other_symbol_beside_daily_bars`, `other_symbol_beside_unlisted_day`,
-`other_symbol_stamped_early`, `other_symbol_stamped_late` and `whole_session_on_day_off`.
+`listed_days_begin_late`, `bars_on_unnamed_day`, `other_symbol_beside_daily_bars`,
+`other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
+and `whole_session_on_day_off`.
 Each is one line with the code, the `hint` and the other `args`, such as `(session: 0930-1600)`.
 The reports of `pineforge-live` have no such list. It says every warning on the screen, once, as soon
 as the run has it.
@@ -764,18 +765,23 @@ a chart of 60 minutes from 09:30 on, nothing differs and it does not appear. `ar
 With the date and its hours in `session_corrections`, too, it does not appear.
 
 `listed_days_begin_late` appears once when the list of all trading days
-(`symbol_calendar_days`) begins behind the run's first bar, and the chart or a request has
-bars of several days, weeks or months. The run counts the dates ahead of the list by the usual
-hours (@ref timeframes). The first week, month or quarter, or another bar of several days, can
-come out wrong then, also with a price that is still to come. Begin the list a year before the
-first bar, with every trading day and no day off in it. In a list that begins exactly with the
-first bar, a week or a month that the data cut off counts as a whole one. For the time before a
-market began, name the days on which it would have traded. With a day off ahead of the list in
-`session_holidays` the warning does not appear, but the first bars can come out wrong all the
-same. Nor does it appear if the list begins inside the first bar of a chart from a file of weeks
-or months. It stands in the report alone (`diagnostics.warnings`), not on the screen. `args`
-holds `first_bar` (string, `yyyy-mm-dd`), the trading date of the first bar, `first_day` (string,
-`yyyy-mm-dd`), the first day of the list, and `hint` (string), what to do.
+(`symbol_calendar_days`) begins behind the run's first bar, the run can see it, and the chart or
+a request has bars of several days, weeks or months. The run counts the dates ahead of the list
+by the usual hours (@ref timeframes). The first week, month or quarter, or another bar of several
+days, can come out wrong then, also with a price that is still to come. Begin the list a year
+before the first bar, with every trading day and no day off in it. In a list that begins exactly
+with the first bar, a week or a month that the data cut off counts as a whole one. For the time
+before a market began, name the days on which it would have traded. Days off named in
+`session_holidays` don't take the place of that, and the warning appears with them, too.
+It can also appear for a list that begins exactly with the data, beside a file that is cut at
+another place's midnight, or one of weeks or months that dates its bars by the calendar. It never
+appears for one that begins a year before them.
+On a chart from a file of weeks or months the list can also begin inside the first bar. The run
+sees that by shorter bars beside the file, such as the exchange's days, or by the file's own
+stamps. If a later bar of the file is stamped on a day off, or its bars at their closes, and no
+shorter bars beside it reach back so far, the run can't see it and says nothing.
+`args` holds `first_bar` (string, `yyyy-mm-dd`), the date with which the bars begin, `first_day`
+(string, `yyyy-mm-dd`), the first day of the list, and `hint` (string), what to do.
 
 `bars_in_no_chart_bar` appears once in a live run whose feed goes on behind the hours that
 `session_corrections` gives a date. The chart's bar that these hours cut short had been

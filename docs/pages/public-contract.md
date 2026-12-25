@@ -403,10 +403,14 @@ the usual opening on that day (@ref timeframes). Its arguments are `first_day` (
 the first such day, and `hint`. A date in the list of single dates does not raise it.
 
 `listed_days_begin_late` appears once per historical or live run, at site -1, when the list of all
-trading days (`symbol_calendar_days`) begins behind the first bar and the chart or a request has bars
-of several days, weeks or months. The dates ahead of the list count by the usual hours
-(@ref timeframes). Its arguments are `first_bar` and `first_day` (`yyyy-mm-dd`), where the bars and
-the list begin, and `hint`. A day off ahead of the list in `session_holidays` keeps it silent.
+trading days (`symbol_calendar_days`) begins behind the first bar, the run can see it, and the chart
+or a request has bars of several days, weeks or months. The first week, month or quarter, or another
+bar of several days, can come out wrong then, also with a price that is still to come: the dates
+ahead of the list count by the usual hours (@ref timeframes). A day off ahead of the list in
+`session_holidays` doesn't keep it silent. It can also appear for a list that begins exactly with the
+data, never for one that begins a year before them. Where nothing shows that the list begins inside
+the first bar of a file of weeks or months, the run says nothing (@ref report_schema). Its arguments
+are `first_bar` and `first_day` (`yyyy-mm-dd`), where the bars and the list begin, and `hint`.
 
 `bars_in_no_chart_bar` appears once per live run, at site -1, when a bar or a trade comes for a
 bar of the chart that has been calculated at the end of its date's own hours

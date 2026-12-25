@@ -6,7 +6,8 @@ over the surfaces the [public contract](docs/pages/public-contract.md) lists.
 
 ## Unreleased
 
-
+- Changed: the warning `listed_days_begin_late` also comes where the list of all trading days (`symbol_calendar_days`) begins inside the first bar of a chart from a file of weeks or months, as far as shorter bars beside the file, such as the exchange's days, or the file's own stamps show it, and with days off ahead of the list named in `session_holidays`. `pineforge-run` and `docker/run_json.py` write it to the screen, too. Its `hint` says what can come out wrong and where the list has to begin. It can also come for a list that begins exactly with the data, beside a file that is cut at another place's midnight, or one of weeks or months that dates its bars by the calendar; it never comes for one that begins a year before them.
+- Fixed for C++ programs: with one memory limit for all stores, a list of all trading days that was handed over with `set_symbol_calendar`, or a second run of a strategy without naming the days again, showed the week, month or longer bar in which the list begins as if it were already over, beside the exchange's own weeks or months also with a price that was still to come. The answers are the same with and without a limit now.
 
 ## 2.0.2 — 2026-12-25
 
