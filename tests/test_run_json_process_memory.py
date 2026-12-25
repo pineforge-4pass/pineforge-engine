@@ -88,6 +88,7 @@ def tell():
         held, files, _, highest = program._program_bytes()
         used["held"] = max(held, highest - files - program._STACK_BYTES)
         used["counted"] = program._PROGRAM_START_BYTES
+    used["seconds"] = sum(os.times()[:2])  # of the processor
     print(json.dumps(used), file=sys.stderr)
 
 atexit.register(tell)
