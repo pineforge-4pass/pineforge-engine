@@ -240,15 +240,17 @@ Value run_warnings(const Run& run, const string& directory, vector<Column>& list
     }
     return result;
 }
-// The warnings that a day or its hours are wrong or were not told. The screen has them, too, in the
-// engine's own words (docs/pages/report-schema.md). docker/run_json.py has the same list.
+// The warnings that a day or its hours are wrong or were not told, and that closes without a number of their own
+// close less than a C++ program asks for. The screen has them, too, in the engine's own words
+// (docs/pages/report-schema.md). docker/run_json.py has the same list.
 void say_day_warnings(const Value& warnings) {
     for (const auto& warning : warnings.items) {
         const auto& code = warning.at("code").value;
         const auto& args = warning.at("args");
         if ((code != "bars_on_unlisted_day" && code != "bars_on_unnamed_day" && code != "bars_outside_named_hours"
              && code != "bars_stamped_at_their_end" && code != "chart_bars_stamped_ahead"
-             && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
+             && code != "closes_count_as_one" && code != "days_cut_elsewhere" && code != "days_stamped_at_a_close"
+             && code != "entry_served_by_earlier_close"
              && code != "exchange_bars_stamped_at_a_close" && code != "listed_days_begin_late"
              && code != "no_bars_outside_regular_hours"
              && code != "other_symbol_beside_daily_bars" && code != "other_symbol_beside_unlisted_day"

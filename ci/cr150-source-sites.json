@@ -51099,6 +51099,67 @@
    "ordinal": 1
   },
   {
+   "file": "src/source/order_link_calls.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "try #1"
+   ],
+   "cls": "decl",
+   "spelling": "std :: string",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "try #1"
+   ],
+   "cls": "append",
+   "spelling": "args + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "try #1",
+    "if ( last ) #1"
+   ],
+   "cls": "append",
+   "spelling": "args + = . . .",
+   "ordinal": 1
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
+   "symbol": "args",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "try #1"
+   ],
+   "cls": "append",
+   "spelling": "args + = . . .",
+   "ordinal": 2
+  },
+  {
+   "file": "src/source/order_link_calls.cpp",
+   "symbol": "std::to_string",
+   "scope": [
+    "namespace pineforge :: source #1",
+    "void OrderLink :: Run :: warn_closes ( const char * code , const char * hint , const std :: string & first , const std :: string * last ) const noexcept #1",
+    "try #1"
+   ],
+   "cls": "temp",
+   "spelling": "std :: to_string ( . . . )",
+   "ordinal": 1
+  },
+  {
    "file": "src/source/order_link_exit.hpp",
    "symbol": "given",
    "scope": [

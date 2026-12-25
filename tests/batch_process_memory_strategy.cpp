@@ -4,7 +4,7 @@
 // until no memory is left, or keeps as many bytes as the test names to the end of the
 // run, in one block or in numbered small ones, or ends the run with an error of its own.
 // Or it keeps as many waiting orders and open lots as the test names, and an exit for
-// each lot, all under names as long as it says.
+// each lot, all under names as long as it says. Or it sends closes without a number of their own.
 #include <pineforge/source/pine_strategy_host.hpp>
 #include <pineforge/checked_settings.hpp>
 #include <pineforge/log.hpp>
@@ -39,6 +39,8 @@ const bool lot_exits = !given("TEST_LOT_EXITS").empty();
 const bool raw_orders = !given("TEST_RAW_ORDERS").empty();
 // With this every name has so many characters, and each order and exit a comment as long.
 const int name_length = count("TEST_NAME_LENGTH");
+// The closing rule of a script whose closes have no number of their own.
+const std::string unnumbered_closes = given("TEST_CLOSES_WITHOUT_NUMBER");
 
 std::string made(char letter, int number) {
     auto name = letter + std::to_string(number);
@@ -99,12 +101,25 @@ class MemoryStrategy final : public pineforge::source::PineStrategyHost {
         }
     }
 
+    // A half of each entry in one calculation, and a half of the first once more on the next bar.
+    void close_without_numbers() {
+        const double unset = std::numeric_limits<double>::quiet_NaN();
+        const int bar = pine_bar_index();
+        for (const char* entry : {"A", "B"}) {
+            if (bar == 0) strategy_entry(entry, true, unset, unset, 2);
+            if (bar == 2) strategy_close(entry, {}, unset, 50);
+        }
+        if (bar == 3) strategy_close("A", {}, unset, 50);
+    }
+
 public:
     MemoryStrategy() {
         pineforge::source::PineStrategyConfig config;
         // Waiting orders and exits have one common number, which no test means to reach.
         config.max_unfilled_orders = std::max<std::uint64_t>(config.max_unfilled_orders,
                                                              waiting_orders + 2 * open_lots);
+        if (!unnumbered_closes.empty()) config.pyramiding = 2;
+        config.close_entries_rule_any = unnumbered_closes == "ANY";
         configure_pine_strategy(config);
         set_trade_history_streamable(!strategy_reads_trade_history());
         set_syminfo_timezone("UTC");
@@ -126,6 +141,7 @@ public:
 
     void on_source_bar(const pineforge::Bar& bar) override {
         if (waiting_orders || open_lots) return keep_book(bar.close);
+        if (!unnumbered_closes.empty()) return close_without_numbers();
         if (pine_bar_index() == 5) {
             if (fills_ == "throws") fill();
             if (fills_ == "noexcept") fill_without_throwing();
@@ -211,6 +227,11 @@ PF_API int strategy_order_shapes_receipt(pf_strategy_t, char* json, std::size_t 
                     + buy + buy + R"({"call":"exit",)" + comment
                     + R"("id":"dynamic","from_entry":"dynamic","context":"repeatable"}]})",
                 json, capacity, required);
+        if (!unnumbered_closes.empty())
+            return settings::receipt(
+                R"({"version":1,"calls":[{"call":"entry","id":"literal","comment":"absent"},)"
+                R"({"call":"entry","id":"literal","comment":"absent"},{"call":"close","id":"literal"},)"
+                R"({"call":"close","id":"literal"},{"call":"close","id":"literal"}]})", json, capacity, required);
         std::string calls;
         for (int lot = 0; lot < lots(); ++lot) calls += R"({"call":"entry","id":"literal","comment":"absent"},)";
         settings::receipt(R"({"version":1,"calls":[)" + calls + R"({"call":"close_all"}]})", json, capacity, required);

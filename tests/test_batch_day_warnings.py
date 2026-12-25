@@ -168,7 +168,8 @@ def lists(runner, module, work):
     # expectation corrected: 13 -> 14, because one more tells of a list of trading days that is too short in front
     # expectation corrected: 14 -> 15, because one more tells of a list of trading days that leaves one of them out
     # expectation corrected: 15 -> 16, because one more tells of an extended chart that has the regular hours alone
-    assert names[0] == names[1] and len(names[0]) == 16, names
+    # expectation corrected: 16 -> 18, because the screen has the two warnings of closes without a number as well
+    assert names[0] == names[1] and len(names[0]) == 18, names
 
 
 def short_list(runner, module, work):
@@ -195,9 +196,23 @@ def short_list(runner, module, work):
         assert "warning" not in screen and "listed_day" not in report, (screen, report[:2000])
 
 
+def closes(runner, module, work):
+    """No day is wrong here, but closes without a number of their own are one close. The script closes a half of two
+    entries in one calculation, and a half of the first once more on the next bar. By default the first of these closes
+    doesn't trade, with "ANY" the last one."""
+    days = weekdays(6, 930)
+    for rule, code, words, facts in (
+            ("FIFO", "closes_count_as_one", "only the last one trades",
+             f"first: A, last: B, time_ms: {milliseconds(days[2])}"),
+            ("ANY", "entry_served_by_earlier_close", "closes nothing of it",
+             f"entry: A, time_ms: {milliseconds(days[3])}")):
+        said(both(runner, module, work, days, ("D", "D"), SHARE, told={"TEST_CLOSES_WITHOUT_NUMBER": rule}),
+             code, words, facts)
+
+
 if __name__ == "__main__":
     case, program, library = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
         {"close": close, "hours": hours, "counted": counted, "failed": failed, "lists": lists,
-         "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list}[case](
+         "daily_bars": daily_bars, "bar_ends": bar_ends, "short_list": short_list, "closes": closes}[case](
              program, library, Path(directory))

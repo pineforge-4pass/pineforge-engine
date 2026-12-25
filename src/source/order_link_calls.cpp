@@ -395,7 +395,7 @@ void OrderLink::close(const std::string& entry_id, const std::string& comment, d
     event.ref = run.note(Run::Note::Close, entry_id, comment);
     if (run.machine.in_round()) run.machine.count_here(event.key);
     run.call_order(event.key, [&] {
-        pine::orders::send_close(run.machine, run.settings, call, event);
+        run.send_close(call, event, place != 0);
         return false;
     });
 }
@@ -570,6 +570,91 @@ void OrderLink::Run::put_note(std::size_t ref, const Note& words, double request
         words.kind == Note::Order ? borrowed.save(wish) : order_machine::storage::Text{},
         words.partition, words.reason, requested, note_numbers.find(key).value_or(0), digest.h});
     note_numbers.set(key, ref + 1);
+}
+
+order_machine::Steps OrderLink::Run::closing_now(const std::string& key, const std::string& entry) {
+    if (!settings.close_by_id) {
+        const auto place = machine.waiting_place(key);
+        const auto* const order = place && machine.sent_now(place) ? machine.order_at(place) : nullptr;
+        return order && order->close ? order->steps : 0;
+    }
+    order_machine::Steps units = 0;
+    machine.each_named(entry, [&](std::size_t, const order_machine::Lot& lot) {
+        for (const auto& exit : lot.exits)
+            if (!exit.asleep && exit.terms.key == key && exit.scope.id == entry && machine.sent_now(exit.cover))
+                for (const auto& price : exit.work) units = order_machine::wrapped_sum(units, price.steps);
+    });
+    return units;
+}
+
+bool OrderLink::Run::all_served(const std::string& key, const std::string& entry) const {
+    bool held = false, served = true;
+    machine.each_named(entry, [&](std::size_t, const order_machine::Lot& lot) {
+        held = true;
+        served = lot.takers && machine.state().spent_keys.count({lot.number, key});
+        return served;
+    });
+    return held && served;
+}
+
+void OrderLink::Run::send_close(const pine::orders::CloseCall& call, const pine::orders::Call& event, bool numbered) {
+    const auto send = [&] { return pine::orders::send_close(machine, settings, call, event); };
+    const auto& entry = call.entry_id;
+    const bool any = settings.close_by_id;
+    if (!numbered && any && all_served(event.key, entry)) {
+        send();
+        return warn_closes("entry_served_by_earlier_close",
+            "With close_entries_rule_any, a close takes units from an entry only once, and all calls of strategy_close"
+            " without a number of their own are one close. An earlier one has closed a part of this entry, so this one"
+            " closes nothing of it. Give each step a number of its own as the last argument, callsite_token: 1, 2, 3,"
+            " and from 1 again for the next entry.", entry);
+    }
+    if (numbered || !closing_now(event.key, entry)) {
+        send();
+        return;
+    }
+    // By default the older one can name another entry. Its words can still be read behind this call.
+    const auto older = any ? event.ref : machine.sender(*machine.order_at(machine.waiting_place(event.key))).ref;
+    const auto what = send();
+    using What = order_machine::Outcome::What;
+    if (!any && (what == What::Nothing || what == What::Refused)) return; // the older one stands
+    const auto first = notes.at(older).id;
+    if (entry.empty() || first == entry) {
+        if (machine.in_round()) return; // it gets its units at its turn
+        order_machine::Steps held = 0;
+        machine.each_named(entry, [&](std::size_t, const order_machine::Lot& lot) {
+            held = order_machine::wrapped_sum(held, lot.units());
+        });
+        if (closing_now(event.key, entry) == held) return; // it ends all that is held of the entry
+    }
+    warn_closes("closes_count_as_one", any
+        ? "With close_entries_rule_any, a second strategy_close of one entry in one calculation takes the place of the"
+          " first and gets no more than the first has left over, so less is closed than the two ask for, or nothing."
+          " Send one close for all that is wanted; numbers don't help here."
+        : "In one calculation, calls of strategy_close without a number of their own count as one close, and only the"
+          " last one trades. Give closes of different entries a number each as the last argument, callsite_token,"
+          " counted from 1. For one entry send one close for all that is wanted.",
+        first, &entry);
+}
+
+void OrderLink::Run::warn_closes(const char* code, const char* hint, const std::string& first,
+                                 const std::string* last) const noexcept {
+    try {
+        auto& consumer = NativeExecutionConsumer::bound(host);
+        if (!consumer.running()) return;
+        std::string args = last ? "{\"first\":" : "{\"entry\":";
+        internal::canonical_json::append_json_string(args, first);
+        args += ",\"hint\":";
+        internal::canonical_json::append_json_string(args, hint);
+        if (last) {
+            args += ",\"last\":";
+            internal::canonical_json::append_json_string(args, *last);
+        }
+        args += ",\"time_ms\":" + std::to_string(bar.time_ms) + '}';
+        consumer.record_live_run_warning(-1, code, std::move(args));
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(host);
+    }
 }
 
 } // namespace pineforge::source

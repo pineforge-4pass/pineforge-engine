@@ -195,8 +195,8 @@ When a run has ended well, its warnings of a wrong or untold day
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`,
 `other_symbol_stamped_late`, `weekday_without_bars_counted` and
-`whole_session_on_day_off`) also
-stand on the screen (stderr), one line each with the words of `args.hint`;
+`whole_session_on_day_off`), and those of a C++ program's closes without a number (`closes_count_as_one` and
+`entry_served_by_earlier_close`), stand on the screen (stderr), too, one line each with the words of `args.hint`;
 `--diagnostic-max-bytes` counts them like every other message.
 
 For direct `run_json.py --report-sink-fd N` execution, these diagnostics stay

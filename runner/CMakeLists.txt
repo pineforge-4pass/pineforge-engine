@@ -110,7 +110,7 @@ if(PINEFORGE_BUILD_BATCH_RUNNER)
                             $<TARGET_FILE:run_json_stdout_strategy>)
                 endforeach()
                 # The same strategy, because it can stop itself and read another symbol.
-                foreach(case close hours counted failed lists daily_bars bar_ends short_list)
+                foreach(case close hours counted failed lists daily_bars bar_ends short_list closes)
                     add_test(NAME test_batch_day_warnings_${case}
                         COMMAND ${Python3_EXECUTABLE} -B ${PROJECT_SOURCE_DIR}/tests/test_batch_day_warnings.py
                             ${case} $<TARGET_FILE:pineforge-run> $<TARGET_FILE:batch_process_memory_strategy>)

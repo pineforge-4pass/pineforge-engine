@@ -488,6 +488,33 @@ reports this once, for the first such order, with `function` (`strategy.entry` o
 `strategy.order`) and `id` (strings) and `time_ms` (integer, the opening time of
 the chart bar in Unix milliseconds) in `args`.
 
+`closes_count_as_one` comes from a C++ program built on `PineStrategyHost`, never from a
+converted script. All its calls of `strategy_close` without a number of their own are one
+close, and two of them have met in one calculation, so less is closed than they ask for.
+With `close_entries_rule = "FIFO"` only the last one trades: `strategy_close("A")` and
+`strategy_close("B")` close only what the second one asks for. Give closes of different
+entries a number each as the last argument, `callsite_token`, counted from 1. For one entry
+send one close for all that is wanted: with numbers, two closes that ask for more than the
+entry holds take the rest from another one. With `"ANY"` closes of two entries both
+trade, but a second close of the same entry gets no more than the first has left over: 30
+percent and then all close 70 percent, and all twice closes nothing. Numbers don't help
+there. Send one close for all that is wanted. A run reports this once, for the first such
+call, with `first` and `last` (strings), the entries that the older and the later call name,
+`hint` (string), what to do, and `time_ms` (integer, the opening time of the chart bar in
+Unix milliseconds) in `args`. It is silent when the last call ends all that is held of its
+entry. Of calls in the notice of a fill it tells only when they name two different entries:
+how many units a close of one entry gets there is known at its own turn alone.
+
+`entry_served_by_earlier_close` comes from such a program with
+`close_entries_rule = "ANY"`, where a close takes units from an entry only once. A call
+without a number has closed a part of the entry, so the next one closes nothing of it, on
+whatever bar it comes; 1.16.0 closed a part of the rest each time. To leave in steps, give
+each step a number of its own, 1, 2, 3, and begin at 1 again with the next entry. Don't let
+the number rise from entry to entry: each of these closes stays at work until a trade of that
+entry is closed whole, and takes its share of every one that opens before. A run reports this
+once, for the first such call, with `entry` and `hint` (strings) and `time_ms` as above in
+`args`.
+
 `session_days_not_named` is about the hours of the chart's symbol, or of another symbol
 that the script requests, for example
 `1900-0745,0830-1320`: the night before the day comes first, a comma splits the
@@ -691,9 +718,10 @@ the screen (stderr) that tell of a wrong or untold day: `weekday_without_bars_co
 `no_bars_outside_regular_hours`, `other_symbol_beside_daily_bars`,
 `other_symbol_beside_unlisted_day`, `other_symbol_stamped_early`, `other_symbol_stamped_late`
 and `whole_session_on_day_off`.
-Each is one line with the code, the `hint` and the other `args`, such as `(session: 0930-1600)`.
-The reports of `pineforge-live` have no such list. It says every warning on the screen, once, as soon
-as the run has it.
+The two about a C++ program's closes without a number, `closes_count_as_one` and
+`entry_served_by_earlier_close`, stand there, too. Each warning is one line with the code, the
+`hint` and the other `args`, such as `(session: 0930-1600)`. The reports of `pineforge-live`
+have no such list. It says every warning on the screen, once, as soon as the run has it.
 
 `bars_outside_named_hours` appears once when an intraday chart, or a chart of days,
 weeks or months joined from shorter bars, has bars that open outside every window

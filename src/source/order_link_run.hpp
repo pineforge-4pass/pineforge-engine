@@ -701,6 +701,18 @@ struct OrderLink::Run final : order_machine::Host, order_machine::Money {
     // `left`: the position behind this fill.
     void publish(native_order::ExecutionAppliedEvent event, const order_machine::Fill& fill,
                  const Position& left);
+
+    // All closes without a number of their own have one key, as one written strategy.close has. Where less is
+    // closed for that than the program asks for, the run says so. It changes no trade.
+    void send_close(const pine::orders::CloseCall& call, const pine::orders::Call& event, bool numbered);
+    // The units that this calculation closes so far of these lots under this key, in the middle of a round what is
+    // called there. By default one order closes, whatever entry it names.
+    order_machine::Steps closing_now(const std::string& key, const std::string& entry);
+    // Has each lot of this entry given units to a close of this key? It gives it no more.
+    bool all_served(const std::string& key, const std::string& entry) const;
+    // One entry, or the entries of the first and the last of several closes.
+    void warn_closes(const char* code, const char* hint, const std::string& first,
+                     const std::string* last = nullptr) const noexcept;
 };
 
 // When the bar of a fill opened. Until an observed print comes, that is the fill's own time.

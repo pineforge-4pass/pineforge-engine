@@ -3445,9 +3445,9 @@ public:
         return std::any_of(first_possible_call(), orders().end(),
             [&](const Order& order) { return order.margin && (!batch || order.terms.batch == *batch); });
     }
-    // Orders present at the start of the calculation, while that prefix
-    // still has the same tickets. A queue edit makes the prefix empty.
+    // Orders present at the start of the calculation, while that prefix keeps its tickets. A queue edit empties it.
     std::size_t resting_orders() const noexcept { return standing_.shorter ? 0 : standing_.rested; }
+    bool sent_now(Ticket call) const { return round_ ? called_here(call) : call > before_calculation_; }
     // Can an order wait here that a later call than this one has sent?
     bool may_be_later(std::uint64_t call) const noexcept {
         return standing_.counted() != orders().size() || standing_.last_call > call
