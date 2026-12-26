@@ -3880,8 +3880,45 @@ def _ohlcv_timestamp_at(cell: str | None, path: Path, line: int) -> int:
         ) from None
 
 
+def _own_names(stream, path: Path):
+    """An open price file with the column names that this script reads.
+
+    TradingView's own file ("Download chart data") has ``time`` in place of
+    ``timestamp``. It is read by the container's rule (``_price_columns`` of
+    run_json.py in the harness folder) and comes back in our form. A refusal
+    names the line of the file itself. Every other file comes back as it is,
+    at its start. So does a pipe, which can be read only once."""
+    if HARNESS_DIR is None or not stream.seekable():
+        return stream
+    try:
+        header = [title.removeprefix("\ufeff") for title in next(csv.reader(stream), ())]
+    except csv.Error:  # an open quotation mark in the header; _price_rows has the words for it
+        header = ()
+    stream.seek(0)
+    if "timestamp" in header or "time" not in header:
+        return stream
+    reader = _price_rows(stream, path)  # it puts the harness folder on the path, too
+    from run_json import _price_columns
+    columns, opened = _price_columns(reader.fieldnames, _parse_ohlcv_timestamp)
+    prices = [columns[name] for name in ("open", "high", "low", "close")]
+    ours = io.StringIO(newline="")
+    rows = csv.writer(ours)
+    rows.writerow(name for name, _ in _OHLCV_BAR_DTYPE)
+    for row in reader:
+        cell = row[columns["timestamp"]]
+        try:
+            stamp = opened(cell)
+        except ValueError as error:
+            raise _OhlcvFileError(
+                f"OHLCV CSV {path} line {reader.reader.line_num}: {error}, got {cell!r}") from None
+        volume = (row.get(columns["volume"]) or "").strip() or "nan"
+        rows.writerow([*(row[name] for name in prices), volume, stamp])
+    ours.seek(0)
+    return ours
+
+
 def _ohlcv_dict_rows(stream, path: Path):
-    reader = _price_rows(stream, path)
+    reader = _price_rows(_own_names(stream, path), path)
     for row in reader:
         # DictReader may skip a blank record without updating its own count.
         yield row, _ohlcv_timestamp_at(row["timestamp"], path, reader.reader.line_num)
@@ -3973,6 +4010,7 @@ def _read_ohlcv(stream, path: Path, room: int, start_ms, end_ms, *,
         import numpy as _np
     except ImportError:
         _np = None
+    stream = _own_names(stream, path)
     bounded = start_ms is not None or end_ms is not None
     size, used, found = ctypes.sizeof(BarC), 0, False
     # Bounds keep an unknown part of the rows, so their array grows as well.
@@ -4525,7 +4563,7 @@ def _trim_ohlcv_csv(ohlcv_path: Path, start_ms: int | None, end_ms: int | None) 
                 tempfile.NamedTemporaryFile(mode="w", newline="", suffix=".csv",
                                             prefix="pf_ohlcv_", delete=False) as fout:
             out = Path(fout.name)
-            r = _price_rows(fin, ohlcv_path)
+            r = _price_rows(_own_names(fin, ohlcv_path), ohlcv_path)
             w = csv.DictWriter(fout, fieldnames=r.fieldnames)
             w.writeheader()
             for row in r:
@@ -4945,7 +4983,8 @@ def _feed_timestamps(csv_path: Path, *, ohlcv_start_ms: int | None = None,
     start_ms = int(ohlcv_start_ms) if ohlcv_start_ms is not None else None
     end_ms = int(ohlcv_end_ms) if ohlcv_end_ms is not None else None
     out: list[int] = []
-    with csv_path.open(newline="", encoding="utf-8") as f:
+    with csv_path.open(newline="", encoding="utf-8") as file:
+        f = _own_names(file, csv_path)
         if _np is not None:
             # _load_bars already warns about an empty feed for the run.
             for ts in _each_line_a_row(_numpy_ohlcv(_np, f, timestamps_only=True), f, 0):
@@ -5249,7 +5288,7 @@ def _magnifier_coverage(feed: Path, chart_ts: list[int], end_ms: int) -> int | N
     index = 0
     last_covered = -1
     with feed.open(newline="", encoding="utf-8") as f:
-        reader = csv.reader(f)
+        reader = csv.reader(_own_names(f, feed))
         header = next(reader, None)
         if header is None:
             return None
