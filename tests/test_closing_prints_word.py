@@ -45,15 +45,15 @@ def main():
         feed.write_text("")
         declare()
 
-        def start(ledger, market, word=None, in_file=None, bars=None, hours=None):
-            """One start on a chart of 15 minutes. closing_prints stands on the line or in the file of facts."""
+        def start(ledger, market, word=None, in_file=None, bars=None, hours=None, chart="15", mode="bars"):
+            """One start on a chart of its history's bars. closing_prints stands on the line or in the file of facts."""
             zone, usual = MARKETS[market][:2]
             write_csv(warmup, bars or history(market))
-            config = dict(config_for("15"), timezone=zone, session=hours or usual)
+            config = dict(config_for(chart), timezone=zone, session=hours or usual)
             if word is not None:
                 config["syminfo"] = [*config["syminfo"], ["closing_prints", word]]
             command = [program, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger",
-                       root / ledger, "--mode", "bars", *config_args(config)]
+                       root / ledger, "--mode", mode, *config_args(config)]
             if in_file is not None:
                 facts.write_text(json.dumps({"closing_prints": in_file}))
                 command += ["--syminfo", facts]
@@ -83,6 +83,13 @@ def main():
         result = start("day-first", "taipei", word="1", hours="0845-1345,1500-0500")
         assert result.returncode == 1 and all(end in result.stderr for end in ("trading ends at", "13:45", "05:00")), (
             result.stderr)
+
+        # No print can come in a feed of whole days, so it isn't asked. Trades can come at noon on such a chart, too.
+        days = [bar for _, bar in bars_of("hong_kong", "1D", dates("hong_kong", "20250107", "20250109"))]
+        result = start("days", "hong_kong", word="1", bars=days, chart="D")
+        assert result.returncode == 0, f"a feed of whole days is asked about noon: {result.stderr}"
+        result = start("days-of-trades", "hong_kong", word="1", bars=days, chart="D", mode="ticks")
+        assert result.returncode == 1 and "trading ends at 12:00 and at 16:00" in result.stderr, result.stderr
 
         # Without a break 1 says all of it. The ledger's identity holds the same for last, so its run goes on.
         for word in ("1", "last"):
