@@ -800,10 +800,11 @@ weekday, the date or the clock of a chart bar (`dayofweek`, `dayofmonth`, `weeko
 exchange's clock more than half of them are stamped on another date than the one on which they open.
 A file with dates at midnight in UTC is such a file for a share in New York: that midnight is 19:00
 or 20:00 of the evening before there. `dayofweek` is the day before then, and a rule for Mondays
-works on the bars of Tuesdays. Stamp each bar at its opening. On a chart of days
-`dayofweek(time_tradingday, 'UTC')` is right whatever the stamp is: `time_tradingday` is the midnight
-in UTC of the trading day, so the question has to name that zone, and asked so it doesn't give the
-warning. `time` is the stamp, too, but by itself it gives no warning. `args` holds `first_day`
+works on the bars of Tuesdays. Stamp each bar at its opening. `dayofweek(time_tradingday, 'UTC')`
+doesn't take the place of that. It asks for the trading day, and where a night belongs to the day
+behind it, that isn't the date on which the bar opens. On bars stamped at their closes it can be a
+day later still. Asked so, it doesn't give the warning. `time` is the stamp, too, but by itself it
+gives no warning. `args` holds `first_day`
 (string, `yyyy-mm-dd`), the trading day of the first such bar, and `hint` (string), what to do. A
 chart that the run joins from shorter bars doesn't give it, because the run stamps those bars itself,
 nor do the hours `24x7`.

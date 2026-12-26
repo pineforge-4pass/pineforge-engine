@@ -56,7 +56,7 @@ struct Script final : source::PineStrategyHost {
 
 int weekday(const Script& script) { return pine_dayofweek(script.stamp(), script.zone()); }
 int nothing(const Script&) { return 0; }
-// The way out that the hint names: dayofweek(time_tradingday, 'UTC').
+// dayofweek(time_tradingday, 'UTC'), which asks for the trading day and not for the date of the stamp.
 int weekday_of_trading_day(const Script& script) {
     return pine_dayofweek(script.pine_time_tradingday_calendar(script.stamp()), "UTC");
 }
@@ -67,8 +67,7 @@ bool said(Script& script, const std::string& name, const char* first_day) {
     const std::string whole = R"({"args":{"first_day":")" + std::string(first_day ? first_day : "")
         + R"(","hint":"by the exchange's clock the chart's bars are stamped on another date than the one on which)"
           R"( they open, so the weekday, the date, the hour and time in the script are not those of the opening.)"
-          R"( Stamp each bar at its opening. On a chart of days time_tradingday names the right day all the same:)"
-          R"_( dayofweek(time_tradingday, 'UTC')"},)_" + code + "}";
+          R"( Stamp each bar at its opening"},)" + code + "}";
     const char* const text = strategy_get_run_warnings(static_cast<BacktestEngine*>(&script));
     const std::string all = text ? text : "no list";
     int times = 0;

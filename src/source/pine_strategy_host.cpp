@@ -5931,8 +5931,7 @@ void source::PineStrategyHost::warn_of_stamps_on_another_date() const noexcept {
             "{\"first_day\":\"" + date_text(first)
             + "\",\"hint\":\"by the exchange's clock the chart's bars are stamped on another date than the one on which"
               " they open, so the weekday, the date, the hour and time in the script are not those of the opening."
-              " Stamp each bar at its opening. On a chart of days time_tradingday names the right day all the same:"
-              " dayofweek(time_tradingday, 'UTC')\"}");
+              " Stamp each bar at its opening\"}");
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<PineStrategyHost&>(*this));
     }
