@@ -4229,7 +4229,8 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
     // night can lie apart from its day. Or the whole day opens on the evening before its date in one piece, as with
     // 1900-1850, and by the hours and the lists the period opens elsewhere (`by_hours`). Each evening does so where a
     // night is cut at midnight, as in 0845-1345,1500-0000,0000-0500, and tells nothing of the period. Nor does a day
-    // with a bar of its own on file: a month that carries the date of its opening lies on the last day before it.
+    // that has hours of its own, a place on the list of all trading days or a bar on file: a month that carries the
+    // date of its opening lies on the last day before it.
     const auto moved = [&](int64_t night, std::optional<int64_t> by_hours) {
         const int at = native_index(night);
         const bool apart = at > 0 && in_opening_night(night, anchor_tz_, anchor_session_);
@@ -4239,6 +4240,8 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
         // Bars of whole days can't tell it: one that opens on the evening before a day off can stand for a later date.
         const bool within_days = input_seconds_ > 0 && input_seconds_ < kSecPerDay;
         const auto trades = within_days ? internal::trading_day_at(night, anchor_tz_, anchor_session_) : std::nullopt;
+        using By = internal::TradingDay::By;
+        const bool told = trades && trades->by != By::rows && trades->by != By::hours;
         const NativeDayPartitionScope no_days(nullptr);
         const internal::TradingCalendarScope no_lists(nullptr, nullptr, nullptr);
         const auto whole = apart ? std::nullopt : internal::trading_day_at(night, anchor_tz_, anchor_session_);
@@ -4251,8 +4254,7 @@ bool TimeframeAggregator::night_begins_period(int64_t ms, int64_t opens, std::op
         };
         const auto before = first_date(native_stamps_[static_cast<std::size_t>(at) - 1]);
         return session_period_open_ms(night, anchor_tz_, anchor_session_, CalendarPeriod::DAY) == night
-            && first_date(night) == before
-            && !(trades && trades->by == internal::TradingDay::By::file && first_of(trades->date) == before);
+            && first_date(night) == before && !(told && first_of(trades->date) == before);
     };
     return moved(open, opens) || (!last && moved(*behind, next));
 }
