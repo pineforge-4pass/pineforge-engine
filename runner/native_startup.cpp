@@ -927,4 +927,17 @@ std::string identity_parts(const Json& document, const std::vector<IdentityPiece
     return sums.dump();
 }
 
+std::string other_identity_parts(const std::string& noted, const std::string& now) {
+    if (noted.empty()) return {};
+    const auto was = parse_json(noted), is = parse_json(now);
+    auto all = was.members;
+    all.insert(is.members.begin(), is.members.end());
+    std::string names;
+    for (const auto& [name, sum] : all) {
+        const auto *before = was.find(name), *after = is.find(name);
+        if (!before || !after || !(*before == *after)) names += (names.empty() ? "" : ", ") + name;
+    }
+    return names;
+}
+
 }  // namespace pineforge::live

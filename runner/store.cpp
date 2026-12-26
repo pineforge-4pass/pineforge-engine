@@ -2228,6 +2228,12 @@ std::string LedgerView::identity() const {
     return query.text(0);
 }
 
+std::string LedgerView::identity_parts() const {
+    if (!has_column(impl_->db, "metadata", "identity_parts")) return "";
+    Statement query(impl_->db, "SELECT identity_parts FROM metadata WHERE singleton=1");
+    return query.row() ? query.text(0) : "";
+}
+
 std::string LedgerView::market_profile() const {
     if (!has_column(impl_->db, "metadata", "market_profile")) return "";
     Statement query(impl_->db, "SELECT market_profile FROM metadata WHERE singleton=1");

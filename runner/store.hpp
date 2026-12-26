@@ -230,6 +230,8 @@ public:
     LedgerView(const LedgerView&) = delete;
     LedgerView& operator=(const LedgerView&) = delete;
     std::string identity() const;
+    // LedgerOptions::identity_parts of the start that began the ledger, or nothing.
+    std::string identity_parts() const;
     // What note_market_profile() has kept, or nothing.
     std::string market_profile() const;
     // The newest input that tells a time, or nothing. The end of a stream tells none.

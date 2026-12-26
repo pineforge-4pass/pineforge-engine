@@ -2218,8 +2218,14 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
         try {
             return Ledger(c.ledger, deployment, c.max_ledger_bytes, ledger_options);
         } catch (const std::runtime_error& error) {
-            const std::string text = error.what();
+            std::string text = error.what();
             if (text.find("deployment identity") == std::string::npos) throw;
+            // It names the parts of the identity that this start has otherwise, too. A ledger from before has noted
+            // none.
+            try {
+                const auto others = other_identity_parts(LedgerView(c.ledger).identity_parts(), parts);
+                if (!others.empty()) text += "; what this start has otherwise than the ledger's run: " + others;
+            } catch (const std::exception&) {}  // the refusal stands without them
             throw std::runtime_error(with_other_facts(text));
         }
     };

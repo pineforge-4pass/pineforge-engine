@@ -101,6 +101,9 @@ struct IdentityPiece {
 // tells that something has changed, and not what. A later version compares these sums with those of its own start:
 // what goes into a part, and the way it is written, has to stay as it is.
 std::string identity_parts(const Json& document, const std::vector<IdentityPiece>& bound);
+// The names of those that are other ones in `now` than in `noted`. Empty where the ledger has noted none, as one of
+// 2.0.2 and before.
+std::string other_identity_parts(const std::string& noted, const std::string& now);
 
 // The document and its sum from the whole text of both files.
 std::string identity_document(const LegacyIdentityFields& fields, const std::string& warmup,

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A new ledger keeps a sum for each part that its identity is made of, and what changes at a start changes the sum of
-its own part alone (runner/README.md, "The saved state").
+its own part alone. By that a ledger that refuses a start names what this start has otherwise (runner/README.md, "The
+saved state").
 
   python3 tests/test_ledger_identity_parts.py PINEFORGE-LIVE LIBRARY
 
@@ -31,13 +32,17 @@ def main():
         feed = root / "feed.jsonl"
         feed.write_text("")
 
-        def begun(name, *options, strategy=library, rows=BARS, config=NEW_YORK):
-            """The identity of the ledger that this start leaves, and its parts."""
-            warmup, ledger = root / f"{name}.csv", root / f"{name}.sqlite"
+        def start(ledger, name, *options, strategy=library, rows=BARS, config=NEW_YORK):
+            warmup = root / f"{name}.csv"
             write_csv(warmup, rows)
             command = [program, "run", "--strategy", strategy, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
                        "--mode", "bars", *config_args(config), *options]
-            result = subprocess.run(list(map(str, command)), text=True, capture_output=True)
+            return subprocess.run(list(map(str, command)), text=True, capture_output=True)
+
+        def begun(name, *options, **others):
+            """The identity of the ledger that this start leaves, and its parts."""
+            ledger = root / f"{name}.sqlite"
+            result = start(ledger, name, *options, **others)
             assert result.returncode == 0, (name, result.stderr)
             with sqlite3.connect(ledger) as store:
                 assert "identity_parts" in [row[1] for row in store.execute("PRAGMA table_info(metadata)")], (
@@ -59,6 +64,11 @@ def main():
             assert parts.keys() == plain.keys(), (name, parts)
             assert {part for part in parts if parts[part] != plain[part]} == expected, (name, parts, plain)
             assert (identity != own) == bool(expected), name
+            # The first ledger refuses this start and names these parts. Where none differs the start goes through.
+            result = start(root / "plain.sqlite", name, *options, **others)
+            named = result.stderr.partition("; what this start has otherwise than the ledger's run: ")[2]
+            assert (result.returncode, named.strip()) == (int(bool(expected)), ", ".join(sorted(expected))), (
+                name, result.stderr)
 
         # The system reads nothing behind the end of a library, so this copy is the same strategy.
         copy = root / "copy.so"
@@ -77,7 +87,7 @@ def main():
         turns(set(), "day-ahead", "--syminfo", "session_holidays=20250418")
         declare(fill_orders_on_standard_ohlc=True)
         turns({"module"}, "module")
-    print("a ledger says what its identity is made of, each part with a sum of its own PASS")
+    print("a ledger says what its identity is made of, and names what a refused start has otherwise PASS")
 
 
 if __name__ == "__main__":

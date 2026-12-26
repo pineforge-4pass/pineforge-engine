@@ -1898,8 +1898,14 @@ as it is:
 pineforge-live: strategy engine layout mismatch: module=37 runtime=40: the strategy's library was built with another version of PineForge than this program. Compile the script again with this version and give the run a new --ledger
 ```
 
-A new ledger also notes what it belongs to, part by part, each with a sum of its own.
-Compare the notes of two ledgers to see which part is another one:
+A new ledger also notes what it belongs to, part by part, each with a sum of its own. When
+it refuses a start, the last words name the parts that this start has otherwise:
+
+```text
+pineforge-live: native ledger deployment identity or schema mismatch (including webhook routing, and one-minute input under a coarser chart); reconcile the old deployment and redeploy with a new ledger; what this start has otherwise than the ledger's run: settings, warmup
+```
+
+You can also read the notes themselves:
 
 ```sh
 sqlite3 orders.sqlite3 'SELECT identity_parts FROM metadata'
