@@ -632,9 +632,12 @@ def monday_opens_on_sunday(root, runner, oracle, library):
                 held = {}
                 for bar in part:
                     held.setdefault((bar["ts_open"] - part[0]["ts_open"]) // width, []).append(bar)
-                bars += [dict(ts_open=some[0]["ts_open"], o=some[0]["o"], h=max(bar["h"] for bar in some),
-                              l=min(bar["l"] for bar in some), c=some[-1]["c"], v=sum(bar["v"] for bar in some))
-                         for some in held.values()]
+                # expectation corrected: the hourly bar that trades from 8:30 on had that time -> 8:00, where the count
+                # opens it, because the run over history has it there (bars_that_open_in_a_break).
+                bars += [dict(ts_open=part[0]["ts_open"] + place * width, o=some[0]["o"],
+                              h=max(bar["h"] for bar in some), l=min(bar["l"] for bar in some), c=some[-1]["c"],
+                              v=sum(bar["v"] for bar in some))
+                         for place, some in held.items()]
         return bars
 
     begin, sunday = stamp(8, 19), stamp(13, 19)  # The feed begins on a Tuesday evening.
@@ -696,6 +699,66 @@ def monday_opens_on_sunday(root, runner, oracle, library):
                                 "(America/Chicago). If the market was closed, call stream_advance_time with ")
     assert not faults, "\n".join(faults)
     print("Monday's night on Sunday's evening: live as over history, a missing bar refused PASS", flush=True)
+
+
+def bars_that_open_in_a_break(root, runner, oracle, library):
+    """Where a U joins the parts of a day, the chart's bars count on over the break between them. So one can open inside
+    the break and trade only behind it. It has the time at which the count opens it, not that of its first trade: "The
+    bars within a day have one grid for the chart, a request, `time`" (docs/pages/mtf.md). So it is in a run over
+    history and live, from the chart's own bars and from finer ones. The prices are made up."""
+    monday, day, hour, quarter = 1736121600000, 86400000, 3600000, 900000  # 6 January 2025, 0:00 UTC
+    full, warmup, feed, config_path = (root / f"break{name}" for name in (".csv", "-warmup.csv", ".jsonl", ".json"))
+    faults = []
+    # The hours, the hour from which they count, the parts of a date in hours from its midnight, and when the bar opens
+    # that trades from the second part on.
+    for hours, counts_from, parts, opens in (
+            ("0900-1130U1230-1500:23456", 9, ((9, 11.5), (12.5, 15)), 12),
+            ("1715-0300A1700U0915-1200U1300-1630:23456", -7, ((-6.75, 3), (9.25, 12), (13, 16.5)), 9),
+            ("1500-0500U0845-1345:23456", -9, ((-9, 5), (8.75, 13.75)), 8)):
+        rows, bars, begin = [], [], monday + 4 * day + int(parts[0][0] * hour)  # live from the first Friday on
+        for date in (week + weekday for week in (0, 7) for weekday in range(5)):
+            for first, end in parts:
+                # The night of a Monday trades on Friday's evening.
+                midnight = monday + (date - 2 if first < 0 and date % 7 == 0 else date) * day
+                for stamp in range(midnight + int(first * hour), midnight + int(end * hour), quarter):
+                    opening, close = (round(100 + 15 * math.sin((len(rows) + step) / 8), 2) for step in (0, 1))
+                    row = dict(ts_open=stamp, o=opening, h=max(opening, close) + 2, l=min(opening, close) - 2,
+                               c=close, v=4)
+                    rows.append(row)
+                    # No bar opens ahead of the day itself.
+                    label = max(stamp - (stamp - monday - counts_from * hour) % hour,
+                                midnight + int(parts[0][0] * hour))
+                    if not bars or bars[-1]["ts_open"] != label:
+                        bars.append(dict(row, ts_open=label))
+                    else:
+                        whole = bars[-1]
+                        whole.update(h=max(whole["h"], row["h"]), l=min(whole["l"], row["l"]), c=close,
+                                     v=whole["v"] + row["v"])
+        wanted = [bar["ts_open"] for bar in bars]
+        assert monday + opens * hour in wanted and monday + int(parts[1][0] * hour) not in wanted, hours
+        config = dict(config_for("60"), session=hours)
+        config_path.write_text(json.dumps(config))
+        write_csv(full, rows)
+        runs = {"over history": checked([oracle, library, full, "60", root / "break-actions.jsonl", "--input-tf", "15",
+                                         "--distribution", "3", "--config", config_path])}
+        for name, input_tf, given in (("live from the chart's own bars", "60", bars),
+                                      ("live from finer bars", "15", rows)):
+            write_csv(warmup, [bar for bar in given if bar["ts_open"] < begin])
+            write_events(feed, [dict(type="bar", bar=bar) for bar in given if bar["ts_open"] >= begin])
+            ledger = root / f"break-{opens}-{input_tf}.sqlite"
+            checked([runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
+                     "--mode", "bars", "--input-tf", input_tf, *config_args(config)])
+            runs[name] = checked([runner, "report", "--ledger", ledger])["report"]
+        for name, report in runs.items():
+            got = [point["time_ms"] for point in report["equity_curve"]]
+            if got == wanted:
+                continue
+            shown = [" and ".join(time.strftime("%Y-%m-%d %H:%M", time.gmtime(stamp / 1000)) for stamp in pair)
+                     for pair in zip(got, wanted) if pair[0] != pair[1]][:1]
+            faults.append(f"{hours}, {name}: {len(got)} chart bars of {len(wanted)}, first unlike, got and expected: "
+                          f"{shown[0] if shown else 'none'}")
+    assert not faults, "\n".join(faults)
+    print("a chart bar that opens in a break has the time of its opening: live as over history PASS", flush=True)
 
 
 def chart_bars_that_hours_cut(root, runner, library):
@@ -854,6 +917,7 @@ def main():
             rows_behind_a_close(root, args.runner, args.oracle, args.library)
             prove_prices_and_volumes(root, args.runner, args.oracle, args.library)
             quiet_time(root, args.runner, args.library)
+            bars_that_open_in_a_break(root, args.runner, args.oracle, args.library)
             monday_opens_on_sunday(root, args.runner, args.oracle, args.library)
             chart_bars_that_hours_cut(root, args.runner, args.library)
             print_that_does_not_come(root, args.runner, args.library)
