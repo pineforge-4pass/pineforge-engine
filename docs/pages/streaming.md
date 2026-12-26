@@ -435,8 +435,8 @@ follows the same rule as every other chart: bars of the closed market are refuse
 
   Say what the feed sends, not more and not less. With 1 nothing waits in front of a break.
   If a print comes there all the same, the run names the first in the warning
-  `live_input_at_a_close` (@ref report_schema): set 2 if the feed sends one there each time,
-  else leave it out, of the history file as well. For a chart of minutes or hours
+  `live_input_at_a_close` (@ref report_schema): set 2, or `all`, if the feed sends one there each
+  time, else leave it out, of the history file as well. For a chart of minutes or hours
   `pineforge-live` refuses a history with such a print and names its time.
 - Without that setting a bar stamped at the usual close that belongs to the chart's bar just
   ended is refused, and the refusal names the setting. A trade that is stamped at a close,
@@ -457,8 +457,9 @@ follows the same rule as every other chart: bars of the closed market are refuse
   nothing waits, and a time told while the hours go on goes by. If the first one comes live, the
   bar that it belongs to has been calculated at the close by then: the run names the late one with
   its price in the warning `bars_in_no_chart_bar` (@ref report_schema), and from the next day on it
-  waits. A history that has such bars spares you that. Breaks inside the day and its last close
-  count apart. A trade needs none of this: it goes into the bar of the last minute as it comes.
+  waits. A history that has such bars spares you that, but for a run that begins inside these
+  very minutes: its history ends with the close. Breaks inside the day and its last close count
+  apart. A trade needs none of this: it goes into the bar of the last minute as it comes.
 - Engine 2.0.0 needs a feed without any closing print, and 2.0.2 one without those in front
   of a break: [Backtest vs live](@ref backtest_vs_live) says where it needs one without any.
 

@@ -6588,8 +6588,8 @@ bool NativeExecutionConsumer::preflight_bars(NativeStrategyHost& engine, const B
             && !native_calendar::in_session(*hours, at);
         timestamped(at_close && !spec->closing_prints
             ? " lies at the close itself. If the feed sends closing prints, set closing_prints in the run's settings: "
-              "1 (in pineforge-live the word last) for one at the last close of each trading day, 2 if it sends one in "
-              "front of each break inside that day as well, such as noon or the end of a night"
+              "1 (in pineforge-live the word last) for one at the last close of each trading day, 2 (there the word "
+              "all) if it sends one in front of each break inside that day as well, such as noon or the end of a night"
             : warmup_gap_text(" follows an in-session gap", " lies outside the trading hours", *spec,
                               bars[result.index - 1].timestamp, at).c_str(), "in_session_gap");
         break;
@@ -13614,19 +13614,19 @@ void NativeExecutionConsumer::name_input_at_a_close(const NativeStrategyHost& en
             name_live_input(native_calendar::kPrintBeforeDayOff, native_calendar::kPrintBeforeDayOffHint, at);
         if (spec_ptr()->prints_at_breaks || native_calendar::closes_trading_day(symbol, days, at)) return;
         name_live_input("live_input_at_a_close",
-                        "This print lies in front of a break inside the trading day. If the feed sends one there each"
-                        " time, set closing_prints to 2, else leave this one out of the feed. Otherwise requested bars,"
-                        " and with them trades, can differ from those of a run over history.", at);
+            "This print lies in front of a break inside the trading day. If the feed sends one there each time, set"
+            " closing_prints to 2 (in pineforge-live the word all), else leave this one out of the feed. Otherwise"
+            " requested bars, and with them trades, can differ from those of a run over history.", at);
         return;
     }
     // A day on the list of all trading days can go on there, too.
     if (dated_session(days, at)) return;
     name_live_input("live_input_at_a_close",
         "If this is a closing print, set closing_prints in the run's settings: 1 (in pineforge-live the word last) if"
-        " the feed sends one at the last close of each trading day, 2 if it sends one in front of each break inside"
-        " that day as well. If the feed stamps each bar at its end, stamp it at its opening. If trading goes on behind"
-        " this close, leave out what comes then or give the run the longer hours. Otherwise requested bars, and with"
-        " them trades, can differ from those of a run over history.", at);
+        " the feed sends one at the last close of each trading day, 2 (there the word all) if it sends one in front of"
+        " each break inside that day as well. If the feed stamps each bar at its end, stamp it at its opening. If"
+        " trading goes on behind this close, leave out what comes then or give the run the longer hours. Otherwise"
+        " requested bars, and with them trades, can differ from those of a run over history.", at);
 }
 
 void NativeExecutionConsumer::name_missing_print(const NativeStrategyHost& engine, std::int64_t now) {
@@ -14740,8 +14740,8 @@ std::optional<Bar> NativeExecutionConsumer::series_bar(std::size_t subscription)
 static constexpr char kUnannouncedPrint[] =
     "native confirmed bar timestamp is out of order or off the input grid: it lies at the close "
     "itself. If the feed sends closing prints, set closing_prints in the run's settings: 1 (in pineforge-live "
-    "the word last) for one at the last close of each trading day, 2 if it sends one in front of each break "
-    "inside that day as well, such as noon or the end of a night";
+    "the word last) for one at the last close of each trading day, 2 (there the word all) if it sends one in "
+    "front of each break inside that day as well, such as noon or the end of a night";
 static constexpr char kEndedBar[] =
     "native confirmed bar timestamp is out of order or off the input grid: by the run's hours and "
     "listed dates the trading of the chart's bar that holds it was over";

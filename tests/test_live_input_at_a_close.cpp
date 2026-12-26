@@ -147,16 +147,17 @@ std::string named_by(Script& script) {
 // setting has a word for a feed that sends such prints (docs/pages/report-schema.md).
 // expectation corrected: "1" -> "1 (in pineforge-live the word last)", because on hours with a break pineforge-live
 // asks for one of the two words and refuses 1 (runner/README.md, "Warmup and feeds").
+// expectation corrected: "2" -> "2 (there the word all)", because that is the other word (the same place).
 constexpr const char* hint =
     ", If this is a closing print, set closing_prints in the run's settings: 1 (in pineforge-live the word last) if the"
-    " feed sends one at the last close of each trading day, 2 if it sends one in front of each break inside that day as"
-    " well. If the feed stamps each bar at its end, stamp it at its opening. If trading goes on behind this close,"
-    " leave out what comes then or give the run the longer hours. Otherwise requested bars, and with them trades, can"
-    " differ from those of a run over history.";
+    " feed sends one at the last close of each trading day, 2 (there the word all) if it sends one in front of each"
+    " break inside that day as well. If the feed stamps each bar at its end, stamp it at its opening. If trading goes"
+    " on behind this close, leave out what comes then or give the run the longer hours. Otherwise requested bars, and"
+    " with them trades, can differ from those of a run over history.";
 constexpr const char* hint_with_the_setting =
     ", This print lies in front of a break inside the trading day. If the feed sends one there each time, set"
-    " closing_prints to 2, else leave this one out of the feed. Otherwise requested bars, and with them trades, can"
-    " differ from those of a run over history.";
+    " closing_prints to 2 (in pineforge-live the word all), else leave this one out of the feed. Otherwise requested"
+    " bars, and with them trades, can differ from those of a run over history.";
 }  // namespace
 
 int main() {
