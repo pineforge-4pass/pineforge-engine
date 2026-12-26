@@ -26,7 +26,8 @@
 //   other market each date ends with its last bar. A half day that the run was told of ends it as much sooner.
 // - Where the kind of the chart was told and nothing else, the session can be the whole day. So it is if no row ever
 //   lies beside it.
-// - One odd bar behind the close is no late trading. It is the last bar of its own date and changes no other one.
+// - One odd bar behind the close of a share in New York is no late trading, and it changes nothing: the day has ended
+//   with its hours. No live run could foresee it.
 // - A print at the close with a bar of its own is the last bar of the day, and the bar in front of it isn't.
 // - On a chart of the regular hours alone the last row ends a day that was cut short, as long as no day was named.
 //
@@ -128,8 +129,9 @@ const std::vector<Scene> scenes{
     {"a print at each close and a bar by itself behind it", "0900-1330", 15,
      {{{0, 900, 1330}}, {{0, 900, 1345}, {0, 1430, 1445}}, {{0, 900, "1010"}, {0, 1330, "0101"}}}, {}},
     {"one odd bar behind the close", "0930-1600", 15, regular_share,
-     {{9, {share, {{0, 930, 1600}, {0, 1615, 1630}}, {{0, 930, "1010"}, {0, 1545, "0001"}, {0, 1615, "0100"}},
-           {{{0, 930, "1010"}, {0, 1545, "0101"}}}}}}},
+     {{9, {share, {{0, 930, 1600}, {0, 1615, 1630}}, regular_share.marks}}}},
+    {"one odd print at the close", "0930-1600", 15, regular_share,
+     {{9, {share, {{0, 930, 1615}}, regular_share.marks}}}},
     {"a print at each close", "0930-1600", 15,
      {share, {{0, 930, 1615}}, {{0, 930, "1010"}, {0, 1600, "0101"}}}, {}},
     // Only the last date of its history had one, so nothing but the setting can tell the live run that they come.
@@ -147,8 +149,7 @@ const std::vector<Scene> scenes{
     // Friday has a day of its own, and in its evening Monday's opens. By daylight that Monday is a date like any other.
     {"a Monday that opens on Friday's evening, and bars behind its close", "0930-1600", 15, regular_share,
      {{15, {{{-3, 1800, 2000}, {0, 930, 1600}}, {{-3, 1800, 2000}, {0, 930, 1630}},
-            {{-3, 1800, "1010"}, {-3, 1945, "0101"}, {0, 930, "1010"}, {0, 1545, "0001"}, {0, 1615, "0100"}},
-            {{{-3, 1800, "1010"}, {-3, 1945, "0101"}, {0, 930, "1010"}, {0, 1545, "0101"}}}}}}, {},
+            {{-3, 1800, "1010"}, {-3, 1945, "0101"}, {0, 930, "1010"}, {0, 1545, "0101"}}}}}, {},
      {{15, "1800F3-2000F3,0930-1600"}}},
     {"a night of its own in front of each day", "1900-0745,0830-1320:23456", 15,
      {corn, corn, {{-1, 1900, "1010"}, {-1, 3130, "0101"}, {0, 830, "1010"}, {0, 1315, "0101"}}}, {}},

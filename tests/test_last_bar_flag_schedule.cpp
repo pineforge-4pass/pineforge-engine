@@ -716,11 +716,13 @@ bool dates_that_nobody_told() {
           {9, 2045, "0101", Chart}, {10, 2045, "0101", Chart}},
          batch_and_live, plain, "15", nullptr, nullptr, "America/Toronto"},
         // On release 2.0.2 one late bar at 16:15 took the last bar from every date: 0001. Now each has it, 0101. For
-        // within the hour behind the close an odd print looks the same. On its own date it is the last bar.
+        // within the hour behind the close an odd print looks the same. Expectations corrected on its own date: 0001 ->
+        // 0101 for the bar at 15:45 and 0100 -> 0000 for the late one, because no live run can see at 15:45 that one
+        // more comes, and the late trading there is known: one bar is none.
         {"one late bar of a share in New York", Rule, share, {},
          {{7, 1430, 2045}, {7, 2115, 2115}, {8, 1430, 2045}, {9, 1430, 2045}, {10, 1430, 2045}},
-         {{7, 2045, "0001", Chart}, {7, 2115, "0100", Chart}, {8, 2045, "0101", Chart}, {9, 2045, "0101", Chart},
-          {10, 2045, "0101", Chart}}, {Batch}, plain, "15", nullptr, nullptr, "America/New_York"},
+         {{7, 2045, "0101", Chart}, {7, 2115, "0000", Chart}, {8, 2045, "0101", Chart}, {9, 2045, "0101", Chart},
+          {10, 2045, "0101", Chart}}, batch_and_live, plain, "15", nullptr, nullptr, "America/New_York"},
     });
 }
 

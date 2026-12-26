@@ -85,6 +85,7 @@ private:
         bool early = false;          // the date has a row ahead of its hours
         bool extended = false;       // the chart is an extended one
         bool late_trading = false;   // and its late trading comes behind the hours in `session`
+        bool odd_behind = false;     // a share in New York without it: a bar behind the close is an odd one
         // Nobody has told where a session ends: the last one of the day, and one that traded on a day off.
         bool learns = false, learns_inside = false;
         std::int64_t counts_from = 0, counts_until = 0;  // the bars of the date that can have flags open here

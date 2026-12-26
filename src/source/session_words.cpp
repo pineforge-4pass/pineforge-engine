@@ -137,6 +137,8 @@ const SessionWords::Stretch& SessionWords::around(const Asked& bar, const SymInf
     // The kind alone doesn't say whether the session holds the regular hours or the whole day.
     const bool whole_day = by_kind && untold && !new_york && (regular_beside_whole_day(symbol) || !shown.once);
     here.late_trading = here.extended && !whole_day;
+    // Where most dates have the same row behind their close, it is none, and neither is an evening alone.
+    here.odd_behind = bar.chart && new_york && !here.extended && !on.evening_alone && !shown.last_row && !shown.print;
     if (here.late_trading) {
         const bool by_last_row = !by_kind && untold && shown.last_row && shown.last_row->opens > 0;
         here.ends = by_last_row ? behind_close(shown.last_row->ends) : on.late_until;
@@ -222,7 +224,7 @@ bool SessionWords::has_print(const Look& look) const {
     const auto& on = here_.on;
     const auto& day = day_with_hours();
     const auto closes = day.parts.back().to;
-    if (here_.late_trading || here_.early || on.until <= closes) return false;
+    if (here_.late_trading || here_.odd_behind || here_.early || on.until <= closes) return false;
     if (closes < on.usual.closes && day.by != TradingDay::By::own_hours) return false;
     const auto row = look.bar.open == closes ? std::optional(closes) : look.next_row(closes);
     const auto more = look.next_row(closes + 1);
@@ -290,8 +292,8 @@ void SessionWords::in_hours(Flags& flags, const Look& look, const Part* part) co
         if (!bar.joined || ends <= closes) flags.last = flags.last_regular = false;
         return;
     }
-    // Bars behind the hours make the date longer.
-    if (!here_.one_date || !flags.last) return;
+    // Bars behind the hours make the date longer, but an odd one doesn't: a live run couldn't tell that it comes.
+    if (!here_.one_date || !flags.last || here_.odd_behind) return;
     const auto row = look.next_row(bar.joined ? std::max(ends, here_.hours_end) : here_.hours_end);
     if (row ? *row < here_.counts_until : expected_end(look).has_value()) flags.last = false;
 }
@@ -317,8 +319,8 @@ void SessionWords::beside(Flags& flags, const Look& look) const {
         flags.last = holds(here_.ends);
         return;
     }
-    // What stands apart behind the print at the close ends nothing.
-    if (has_print(look)) return;
+    // An odd bar ends nothing, and neither does what stands apart behind the print at the close.
+    if (here_.odd_behind || has_print(look)) return;
     // On any other chart the last bar of the date ends it, in a request only one that reaches the end of late trading.
     const auto row = bar.chart ? look.next_row(bar.open + bar.width) : std::nullopt;
     if (row || (bar.chart && bar.all_came)) flags.last = !row || here_.counts_until <= *row;
