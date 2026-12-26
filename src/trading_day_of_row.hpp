@@ -46,4 +46,16 @@ namespace pineforge::internal {
 std::optional<TradingDay> trading_day_of_row(std::int64_t stamp, RowStamps how, const std::string& tz,
                                              const std::string& session);
 
+// By these openings the rows of a feed follow each other and are held against the hours, wherever it stamps them.
+struct RowOpening {
+    // Where that day opens, or the stamp itself if there is none. A row at the opening that the hours give its date stays
+    // there, also if the day opens at another time: with a day off in front of it, or with later hours of its own.
+    std::int64_t opens;
+    // Whether the stamp is a midnight or lies where a part of the day opens, as the day part does behind a night without
+    // trading. A feed can have all of its rows elsewhere, such as at the closes. But one that comes behind a row in
+    // place, as 9:31 behind 9:30, is an error of the feed.
+    bool in_place;
+};
+RowOpening opening_of_row(std::int64_t stamp, RowStamps how, const std::string& tz, const std::string& session);
+
 }  // namespace pineforge::internal

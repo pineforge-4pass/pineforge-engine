@@ -4,6 +4,7 @@
 #include "transport.hpp"
 #include "../src/open_quote.hpp"
 #include "../src/timezone.hpp"
+#include "../src/trading_day_of_row.hpp"
 
 #include <pineforge/bar.hpp>
 #include <pineforge/engine.hpp>
@@ -612,6 +613,46 @@ std::string early_and_late_advice(const std::string& session, const std::string&
            " --market-profile us-shares-extended has them";
 }
 
+// Both types have the same fields in the same order; the C interface of the
+// engine takes the array the same way.
+static const pineforge::Bar* rows_of(const std::vector<pf_bar_t>& bars) {
+    static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar) &&
+                  offsetof(pf_bar_t, timestamp) == offsetof(pineforge::Bar, timestamp));
+    return reinterpret_cast<const pineforge::Bar*>(bars.data());
+}
+
+// The hours of the run, and the dates that it lists by themselves.
+static pineforge::SymInfo symbol_of(const NativeConfigValues& spec) {
+    pineforge::SymInfo symbol;
+    symbol.timezone = spec.timezone;
+    symbol.session = spec.session;
+    symbol.session_corrections = spec.session_corrections;
+    symbol.session_holidays = spec.session_holidays;
+    return symbol;
+}
+
+RowOpenings::RowOpenings(const NativeConfigValues& spec, const std::vector<pf_bar_t>& warmup,
+                         pineforge::SessionDates listed)
+    : listed_(std::move(listed)) {
+    namespace internal = pineforge::internal;
+    const auto unit = pineforge::calendar_period_for(spec.input_tf);
+    if (spec.present || unit == pineforge::CalendarPeriod::NONE) return;
+    symbol_ = symbol_of(spec);
+    const internal::TradingCalendarScope dates(nullptr, &listed_, &symbol_);
+    stamps_ = internal::row_stamps(rows_of(warmup), warmup.size(), unit, spec.timezone, spec.session);
+    elsewhere_ = std::any_of(warmup.begin(), warmup.end(), [&](const pf_bar_t& row) {
+        return !internal::opening_of_row(row.timestamp, *stamps_, spec.timezone, spec.session).in_place;
+    });
+}
+
+std::int64_t RowOpenings::of(std::int64_t stamp) const {
+    namespace internal = pineforge::internal;
+    if (!stamps_) return stamp;
+    const internal::TradingCalendarScope dates(nullptr, &listed_, &symbol_);
+    const auto row = internal::opening_of_row(stamp, *stamps_, symbol_.timezone, symbol_.session);
+    return row.in_place || elsewhere_ ? row.opens : stamp;
+}
+
 namespace {
 
 // The hours whose bars count from the full hour ahead of the opening, if every bar of the history opens with one of
@@ -658,20 +699,12 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     default:
         throw std::runtime_error("native spec timeframes are incompatible");
     }
-    // Both types have the same fields in the same order; the C interface of the
-    // engine takes the array the same way.
-    static_assert(sizeof(pf_bar_t) == sizeof(pineforge::Bar) &&
-                  offsetof(pf_bar_t, timestamp) == offsetof(pineforge::Bar, timestamp));
-    const auto* rows = reinterpret_cast<const pineforge::Bar*>(bars.data());
+    const auto* rows = rows_of(bars);
     auto count = static_cast<int>(bars.size());
     // A script's row behind a close where the hours go on for a while is in the last bar in front of it. The engine
     // joins the two in the same way, and it gets the rows as they are.
     std::vector<pineforge::Bar> joined;
-    pineforge::SymInfo symbol;
-    symbol.timezone = spec.timezone;
-    symbol.session = spec.session;
-    symbol.session_corrections = spec.session_corrections;
-    symbol.session_holidays = spec.session_holidays;
+    const auto symbol = symbol_of(spec);
     if (!spec.present && input->is_fixed()) {
         if (const auto behind = pineforge::native_calendar::rows_behind_close(rows, bars.size(), *input, symbol)) {
             joined.resize(behind->count);
@@ -682,8 +715,8 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     }
     // The times are judged here. Which prices and volumes a run takes, the
     // engine says when it begins. Without a native configuration a strategy takes
-    // its feed's labels: a week or a month opens with its first day that trades.
-    // In a script's hours every comma starts a new grid.
+    // its feed's labels: a day, a week or a month stands for the trading day that
+    // its stamp names. In a script's hours every comma starts a new grid.
     auto times = native_run_spec(spec);
     times.legacy_tolerance = pineforge::NativeFeedTolerance::BatchStructuralBars;
     const auto result = spec.present
@@ -699,7 +732,9 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
     case pineforge::NativeInputPreflightError::OffGridLabel:
     case pineforge::NativeInputPreflightError::Unaligned:
     case pineforge::NativeInputPreflightError::InSessionGap: {
-        const auto timestamp = rows[result.index].timestamp;
+        // What is wrong with a row of days is told by the opening of its day, which the hours know.
+        const RowOpenings openings(spec, bars);
+        const auto timestamp = openings.of(rows[result.index].timestamp);
         const auto calendar = pineforge::native_calendar::parse_session(spec.session, spec.timezone);
         pineforge::native_calendar::SessionDayMemo memo;
         if (calendar) memo.own_hours(*calendar, spec.session_corrections);
@@ -730,7 +765,7 @@ void require_native_warmup(const NativeConfigValues& spec, const std::vector<pf_
                 || pineforge::native_calendar::in_moved_night(*calendar, timestamp, memo)))
             throw std::runtime_error(pineforge::warmup_gap_text(
                 "native warmup has an in-session gap", "native warmup has a bar outside the trading hours", times,
-                rows[result.index - 1].timestamp, timestamp)
+                openings.of(rows[result.index - 1].timestamp), timestamp)
                 + (!spec.present && pineforge::native_calendar::counts_days(*input)
                     ? " A chart of several days needs finer bars where the market closes: --mode bars --input-tf 1D."
                     : ""));

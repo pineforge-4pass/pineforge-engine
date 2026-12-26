@@ -11,7 +11,7 @@ import tempfile
 from zoneinfo import ZoneInfo
 
 from native_live_chart_input_e2e import (
-    actions, checked, config_args, config_for, of_chart_bars, oracle_command, require_refusal, write_events,
+    actions, chart_rows, checked, config_args, config_for, of_chart_bars, oracle_command, require_refusal, write_events,
 )
 from native_live_report_e2e import action_key, equal, write_csv
 
@@ -628,6 +628,58 @@ def prove_first_days(root, runner, library):
             equal(*map(of_chart_bars, reports), f"{timeframe} chart bars whole/in days")
 
 
+def prove_days_stamped_elsewhere(root, runner, oracle, library):
+    # A feed stamps its days and weeks as its source does: where the night in front of the day opens, at the opening by
+    # day, at midnight by the exchange's clock or by UTC, or at the close. The program takes each kind that a backtest
+    # takes, also where the clocks change, and gives its report. A bar that doesn't come is named by the opening of its
+    # trading, wherever the feed stamps it.
+    chicago = ZoneInfo("America/Chicago")
+
+    def at(day, hour, minute=0, zone=chicago):
+        return int((day + timedelta(hours=hour, minutes=minute)).replace(tzinfo=zone).timestamp() * 1000)
+
+    def night(first, last):  # Monday's opens on Friday's evening
+        return at(first - timedelta(days=1 if first.weekday() else 3), 19)
+
+    stamps = {"night": night, "day": lambda first, last: at(first, 8, 30), "midnight": lambda first, last: at(first, 0),
+              "midnight-utc": lambda first, last: at(first, 0, zone=ZoneInfo("UTC")),
+              "close": lambda first, last: at(last, 13, 20)}
+    weekdays = [day for day in (datetime(2024, 1, 8) + timedelta(days=count) for count in range(96 * 7))
+                if day.weekday() < 5]
+    for timeframe, length in (("D", 1), ("W", 5)):
+        config = dict(config_for(timeframe), timezone="America/Chicago", session="0830-1320,1900-0745:23456")
+        spans = [(weekdays[index], weekdays[index + length - 1]) for index in range(0, 96 * length, length)]
+        for name, stamp in stamps.items():
+            target = root / f"stamped-{timeframe}-{name}"
+            target.mkdir(parents=True, exist_ok=True)
+            full, warmup, feed, config_path = (target / file for file in ("full.csv", "warmup.csv", "feed.jsonl",
+                                                                          "config.json"))
+            rows = [dict(bar, ts_open=stamp(*span)) for bar, span in zip(chart_rows("D"), spans)]
+            write_csv(full, rows)
+            write_csv(warmup, rows[:24])
+            config_path.write_text(json.dumps(config))
+            batch = checked(oracle_command(oracle, library, full, config_path, target / "actions.jsonl", timeframe))
+            assert batch["trades_len"] > 0, (timeframe, name, "vacuous batch")
+            command = [runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--mode", "bars",
+                       *config_args(config), "--ledger"]
+            write_events(feed, [dict(type="bar", bar=bar) for bar in rows[24:]])
+            # It is stopped behind the seventh bar and started again.
+            ledger = target / "run.sqlite"
+            checked(command + [ledger, "--max-events", "7"])
+            with sqlite3.connect(ledger) as database:
+                assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == 7, (timeframe, name)
+            summary = checked(command + [ledger])
+            assert summary["prefix_skipped"] == 7 and summary["inputs_processed"] == len(rows) - 24 - 7, summary
+            equal(batch, checked([runner, "report", "--ledger", ledger])["report"],
+                  f"{timeframe} bars stamped at the {name}: backtest/live")
+            write_events(feed, [dict(type="bar", bar=bar) for bar in (rows[24], rows[26])])
+            result = subprocess.run(list(map(str, command + [target / "gap.sqlite"])), text=True, capture_output=True)
+            missing = datetime.fromtimestamp(night(*spans[25]) / 1000, chicago)
+            require_refusal(result, "pineforge-live: input bar cadence must follow the configured input timeframe and "
+                                    f"session calendar: the first missing bar opens at {missing:%Y-%m-%d %H:%M} "
+                                    "(America/Chicago)")
+
+
 def prove_listed_days(root, runner, oracle, library):
     # A run goes on after a short day and a day off that it lists. Without the
     # lists both refusals, the engine's and the runner's, name the first missing
@@ -740,6 +792,7 @@ def main():
         prove_parts_of_listed_days(root, args.runner, args.oracle, args.library)
         prove_parts_of_listed_days(root / "saturday", args.runner, args.oracle, args.library, [(18, range(26))])
         prove_first_days(root, args.runner, args.library)
+        prove_days_stamped_elsewhere(root, args.runner, args.oracle, args.library)
         prove_listed_days(root, args.runner, args.oracle, args.library)
         (root / "matrix.json").write_text(json.dumps(receipts, indent=2))
     print("chart-calendar boundary probe complete" if args.probe else "chart-calendar contract PASS", flush=True)

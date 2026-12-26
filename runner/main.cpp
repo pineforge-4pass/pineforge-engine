@@ -161,6 +161,7 @@ struct Config {
     mutable pineforge::native_calendar::SessionDayMemo input_calendar_memo;
     pineforge::SymInfo input_symbol;  // the hours of that calendar, and the dates that the run lists
     pineforge::SessionDates trading_days;  // the run's list of all of them, or none
+    RowOpenings openings;                  // of the bars that the warmup and the feed hold
     bool closing_prints = false;     // the feed sends one more bar, or trades, stamped at the close itself
     bool prints_at_breaks = false;   // and in front of each break inside the trading day as well
     bool last_print = false;         // the word "last" was said: it sends none there
@@ -1223,11 +1224,12 @@ std::int64_t input_close(const Config& config, std::int64_t timestamp) {
     return any_day ? any_day->last_traded_close_ms : slot.last_traded_close_ms;
 }
 // The opening of the input bar that holds a row. A script's row behind a close where the hours go on for a while
-// belongs to the last bar in front of that close, and the engine joins the two.
+// belongs to the last bar in front of that close, and the engine joins the two. A row of a day, a week or a month opens
+// with the trading day for which it stands, wherever the feed stamps it.
 std::int64_t bar_opening(const Config& config, std::int64_t timestamp) {
     const auto before = config.native.present ? std::nullopt : pineforge::native_calendar::bar_before_close(
         *config.input_calendar, config.input_symbol, *config.input_clock, timestamp, config.input_calendar_memo);
-    return before && timestamp >= before->close_ms ? before->open_ms : timestamp;
+    return before && timestamp >= before->close_ms ? before->open_ms : config.openings.of(timestamp);
 }
 // Whether a listed day off, or the early close of a listed day, lies right behind the inputs so far: by the usual hours
 // alone the next bar, or trade, would be due sooner.
@@ -1380,7 +1382,8 @@ class AnnouncedPrints {
             return;
         }
         const bool bar = type == "bar", trade = type == "tick";
-        const auto time = (bar ? record.at("bar").at("ts_open") : record.at("ts")).integer<std::int64_t>();
+        const auto time = bar ? config_.openings.of(record.at("bar").at("ts_open").integer<std::int64_t>())
+                              : record.at("ts").integer<std::int64_t>();
         const auto now = static_cast<std::int64_t>(wall_time_ms());
         if (const auto close = owed()) {
             // The trade of an auction can be stamped later in the minute of the close.
@@ -1534,36 +1537,38 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
         b.low = j.at("l").real();
         b.close = j.at("c").real();
         b.volume = volume_of(j, "v");
-        // The engine's calendar answers here as it did for the warmup.
+        // The engine's calendar answers here as it did for the warmup. It is asked by the opening of the bar, and the
+        // strategy gets the stamp.
         const auto* const days = c.trading_days.empty() ? nullptr : &c.trading_days;
         const auto opens = bar_opening(c, b.timestamp);
-        const bool follows = (opens < b.timestamp && opens == cursor.bar_timestamp) ||
+        const bool behind_close = opens < b.timestamp && c.input_clock->is_fixed();
+        const auto asked = behind_close ? b.timestamp : opens;
+        const bool follows = (behind_close && opens == cursor.bar_timestamp) ||
             pineforge::native_calendar::follows_without_gap(*c.input_calendar, c.input_symbol, *c.input_clock,
                 cursor.bar_timestamp, opens, c.input_calendar_memo,
-                opens < b.timestamp ? std::min(cursor.quiet_until, opens) : cursor.quiet_until, days);
-        const bool print = !follows && b.timestamp >= cursor.quiet_until &&
+                behind_close ? std::min(cursor.quiet_until, opens) : cursor.quiet_until, days);
+        const bool print = !follows && asked >= cursor.quiet_until &&
             pineforge::native_calendar::closing_print_follows(*c.input_calendar, c.input_symbol, *c.input_clock,
-                cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
-        const bool second = b.timestamp == cursor.bar_timestamp;
+                cursor.bar_timestamp, asked, c.input_calendar_memo, cursor.quiet_until, days);
+        const bool second = asked == cursor.bar_timestamp;
         if (second || (!follows && (!print || !c.closing_prints))) {
             std::string words = "input bar cadence must follow the configured input timeframe and session calendar";
             if (second)
                 throw InputGap(pineforge::native_calendar::second_bar_text(
-                    words.c_str(), *c.input_calendar, c.input_symbol, b.timestamp, c.input_calendar_memo));
+                    words.c_str(), *c.input_calendar, c.input_symbol, asked, c.input_calendar_memo));
             const auto missing = pineforge::native_calendar::missing_bar(*c.input_calendar, c.input_symbol,
-                *c.input_clock, cursor.bar_timestamp, b.timestamp, c.input_calendar_memo, cursor.quiet_until, days);
+                *c.input_clock, cursor.bar_timestamp, asked, c.input_calendar_memo, cursor.quiet_until, days);
             if (!missing && c.input_clock->is_fixed()
-                && pineforge::native_calendar::in_extension(*c.input_calendar, b.timestamp, c.input_calendar_memo))
-                throw InputGap(pineforge::native_calendar::behind_close_text(words.c_str(), *c.input_calendar,
-                                                                             b.timestamp));
+                && pineforge::native_calendar::in_extension(*c.input_calendar, asked, c.input_calendar_memo))
+                throw InputGap(pineforge::native_calendar::behind_close_text(words.c_str(), *c.input_calendar, asked));
             if (!missing) {  // It came before the next bar is due.
                 const bool beside = !pineforge::native_calendar::beside_bars_text(*c.input_calendar, c.input_symbol,
-                    *c.input_clock, b.timestamp, c.closing_prints, c.input_calendar_memo).empty();
-                if (pineforge::native_calendar::in_session(*c.input_calendar, b.timestamp, c.input_calendar_memo)
-                    || pineforge::native_calendar::trades_beside_own_hours(*c.input_calendar, b.timestamp,
+                    *c.input_clock, asked, c.closing_prints, c.input_calendar_memo).empty();
+                if (pineforge::native_calendar::in_session(*c.input_calendar, asked, c.input_calendar_memo)
+                    || pineforge::native_calendar::trades_beside_own_hours(*c.input_calendar, asked,
                                                                            c.input_calendar_memo)) {
                     words = pineforge::native_calendar::misplaced_bar_text(words.c_str(), *c.input_calendar,
-                        c.input_symbol, *c.input_clock, cursor.bar_timestamp, b.timestamp, c.closing_prints,
+                        c.input_symbol, *c.input_clock, cursor.bar_timestamp, asked, c.closing_prints,
                         c.input_calendar_memo, cursor.quiet_until);
                 } else {
                     words += ": the market is closed at timestamp " + std::to_string(b.timestamp);
@@ -1571,7 +1576,7 @@ void apply(Strategy &s, const Config &c, Cursor &cursor, const Json &frame) {
                 }
                 if (print && !beside) words += closing_prints_advice(c.native.present);
                 if (!c.native.present && c.market_profile.empty())
-                    words += early_and_late_advice(c.session, c.timezone, b.timestamp);
+                    words += early_and_late_advice(c.session, c.timezone, asked);
             }
             throw InputGap(pineforge::native_calendar::gap_text(words.c_str(), *c.input_calendar, *c.input_clock, missing, c.input_calendar_memo));
         }
@@ -2121,10 +2126,11 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     if (c.closing_prints) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_CLOSING_PRINTS;
     if (c.prints_at_breaks) clock.optional_mask |= PF_NATIVE_SPEC_OPTIONAL_PRINTS_AT_BREAKS;
     require_native_warmup(clock, warmup, !c.native.present && c.market_profile.empty());
+    c.openings = RowOpenings(clock, warmup, c.trading_days);
     require_told_prints(c, warmup);
     std::string deployment, parts;
     {
-        const auto given = run_identity(c, artifacts, warmup.back().timestamp);
+        const auto given = run_identity(c, artifacts, c.openings.of(warmup.back().timestamp));
         deployment = sha256_hex(given.dump());
         // All that the identity takes in here and below, sorted by its parts. A new ledger keeps a sum for each.
         parts = identity_parts(given, {
@@ -2149,9 +2155,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
     // otherwise. The two must not be taken for one. Among the parts the settings hold both timeframes.
     if (!c.native.present && c.input_tf != c.script_tf)
         deployment = sha256_hex(deployment + ":finer-bars-v1");
-    const auto warmup_end = warmup.back().timestamp;
+    const auto warmup_end = c.openings.of(warmup.back().timestamp);
     Cursor cursor;
-    cursor.bar_timestamp = bar_opening(c, warmup_end);
+    cursor.bar_timestamp = bar_opening(c, warmup.back().timestamp);
     OrderEventTracker order_event_tracker;
     // The state's hash, once the ledger has taken it and until the next input. A save takes this one.
     std::optional<std::uint64_t> taken_hash;
@@ -2519,7 +2525,9 @@ int run_stream(Config c, Strategy& strategy, std::optional<LiveMemory>& memory, 
             for (const auto& event : record.at("events").items) newest = std::max(newest, self(event, self));
             return newest;
         }
-        if (type == "bar") return static_cast<std::uint64_t>(input_close(c, record.at("bar").at("ts_open").integer<std::int64_t>()));
+        if (type == "bar")
+            return static_cast<std::uint64_t>(input_close(
+                c, c.openings.of(record.at("bar").at("ts_open").integer<std::int64_t>())));
         return record.at("ts").integer<std::uint64_t>();
     };
     if (feed_recorded) source_timestamp = source_time(last_feed_input, source_time);

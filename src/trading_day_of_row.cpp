@@ -4,6 +4,7 @@
 
 #include "timezone.hpp"
 
+#include <algorithm>
 #include <ctime>
 
 namespace pineforge::internal {
@@ -33,6 +34,19 @@ std::optional<TradingDay> trading_day_of_row(std::int64_t stamp, RowStamps how, 
     }
     if (day && stamp < day->closes) return day;
     return trading_day_behind(day ? day->date : date - 1, tz, session);
+}
+
+RowOpening opening_of_row(std::int64_t stamp, RowStamps how, const std::string& tz, const std::string& session) {
+    if (how == RowStamps::plain) {
+        const TradingCalendarScope hours_alone(nullptr, nullptr, nullptr);
+        const auto usual = trading_day_at(stamp, tz, session);
+        if (usual && usual->opens == stamp) return {stamp, true};
+    }
+    const auto day = trading_day_of_row(stamp, how, tz, session);
+    if (!day) return {stamp, true};
+    const auto opens_here = [stamp](const TradingDay::Part& part) { return part.from == stamp; };
+    return {day->opens, TradingPeriod::only_a_date(stamp, tz)
+                || std::any_of(day->parts.begin(), day->parts.end(), opens_here)};
 }
 
 }  // namespace pineforge::internal

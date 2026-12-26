@@ -379,14 +379,16 @@ follows the same rule as every other chart: bars of the closed market are refuse
   night's opening: those of an hour open at 7:00, 8:00 and 9:00, while behind a
   comma the day begins with a bar of its own at 8:30. A
   bar of days, weeks or months carries the opening of its first day with trading
-  by session and lists. A feed can also stamp every bar of weeks or months with
-  another time, such as midnight: the bar is then the one of the first trading
-  behind its stamp. A daily bar stamped at midnight, by the exchange's clock or in
-  UTC, is the bar of that date, also where this midnight lies in the evening of the
+  by session and lists. A Pine strategy also takes the stamps that its feed gives such
+  bars elsewhere: at midnight, at the opening by day behind a night, or at the close.
+  Each bar is the one of the trading day that its stamp names, as in a backtest, also
+  where the clocks change between two of them. A feed doesn't mix them: behind a bar at
+  9:30 one at 9:31 is refused as before. A stamp at midnight, by the exchange's
+  clock or in UTC, names its date, also where this midnight lies in the evening of the
   day before, as it does in New York in winter beside `0400-2000`. So Monday's bar
-  follows Friday's. A Pine strategy fed with the chart's own bars of a day or a week
-  doesn't notice a missing one if they are stamped at midnight, ahead of their hours.
-  With the stamp of their opening it stops there and names the bar.
+  follows Friday's. The engine doesn't notice a missing bar of a day or a week if they
+  are stamped at midnight, ahead of their hours; `pineforge-live` does. With the stamp
+  of their opening the engine stops there, too, and names the bar.
 - A Pine strategy's chart of days, weeks or months that the run joins from shorter
   bars holds the trading in the hours alone (@ref mtf). A trade outside them only
   tells the time, but a date that the hours don't name, such as a Sunday, keeps its trades

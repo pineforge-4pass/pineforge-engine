@@ -5347,14 +5347,11 @@ bool source::PineStrategyHost::note_live_date(std::int64_t ms) const {
             NativeDayPartitionScope nominal(nullptr);
             auto* run = detail::timeframe_change_state(*this);
             multi_day_detail::HeldDay day;
-            const auto &zone = syminfo_.timezone, &hours = syminfo_.session;
-            const auto rows = calendar_input();
-            const bool own = daily && !internal::stamped_at_the_close_before(rows.data(), rows.size(), zone, hours);
-            // The requests have such a row at its opening, and it can lie on the date in front of its own.
-            const auto at = own_row_stamps() == internal::RowStamps::last_close ? opening_of_row(ms) : ms;
-            if (run && run->live_reader.read(at, daily, calendar, zone, hours, day)
-                && run->live_days.add(calendar, own ? multi_day_detail::shown_day(day, zone, hours, calendar) : day,
-                                      night ? std::optional(at) : std::nullopt)) {
+            // The requests have a row of a day at its opening. Its stamp can lie on the date in front of its own, as
+            // midnight by UTC does in New York, and shows no trading there.
+            const auto at = opening_of_row(ms);
+            if (run && run->live_reader.read(at, daily, calendar, syminfo_.timezone, syminfo_.session, day)
+                && run->live_days.add(calendar, day, night ? std::optional(at) : std::nullopt)) {
                 // A cached interval can contain the new opening. Drop the predictions, leaving delivered bars alone.
                 run->answers = {};
                 moved = true;

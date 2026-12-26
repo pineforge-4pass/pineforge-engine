@@ -1236,6 +1236,10 @@ starts wherever a run over history starts. A period need not divide the day:
 - A bar of a week or a month carries the opening of its first day that trades. On a
   stock exchange a week that begins with a holiday opens on Tuesday, and January on the
   2nd or later. With `--native-config` the bar carries the opening by the usual hours.
+- Without it a bar of a day, a week or a month can have the stamp that its source gives it:
+  midnight by the exchange's clock or by UTC, the opening by day behind a night, or the close.
+  It is the bar of the trading day that this stamp names, as in a backtest. The refusal of a
+  missing one names the opening of its trading.
 
 The warmup is checked in the same way before a ledger is created. In bars mode a
 missing bar is refused, and the refusal names its time. So a day off of the

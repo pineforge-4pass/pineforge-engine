@@ -13,6 +13,7 @@
 #include "run_abort.hpp"
 #include "timezone.hpp"
 #include "trading_day.hpp"
+#include "trading_day_of_row.hpp"
 #include "virtual_functions.hpp"
 #include <pineforge/execution_close_scope.hpp>
 #include <pineforge/market_driver.hpp>
@@ -14795,22 +14796,25 @@ bool NativeExecutionConsumer::admit_stream_label(
     const auto* const days = listed_days(engine.daily_stamp_calendar_);
     // The calendar says where the next bar opens, for every period and count.
     // A raw partition does not retain it, so ask from the accepted label. A week or a
-    // month knows the dates that the calendar leaves out. Bars that a file stamps ahead of
-    // their openings, as at the last close, follow each other as these openings do, and so do
-    // ones that it stamps behind their closes.
+    // month knows the dates that the calendar leaves out. A feed can stamp its days, weeks
+    // and months elsewhere than at their openings, as at a midnight or at a close. They
+    // follow each other as the openings of the days do for which they stand, also where the
+    // clocks have changed between two such stamps.
     const auto follows = [&](std::int64_t before, std::int64_t next) {
         return native_calendar::follows_without_gap(calendar_, engine.syminfo_, input_tf_, before, next,
                                                     calendar_memo_, quiet, days);
     };
-    const auto behind_its_close = [&](std::int64_t stamp) {
+    const auto opening_of = [&](std::int64_t stamp) -> internal::RowOpening {
         const auto& symbol = engine.syminfo_;
-        return row_stamps_ == internal::RowStamps::own_close
-            && internal::close_behind_which(stamp, symbol.timezone, symbol.session) != stamp;
+        if (!tolerant_realtime || !input_tf_.is_calendar() || symbol.session.empty()) return {stamp, true};
+        const internal::TradingCalendarScope dates(nullptr, days, &symbol);
+        const NativeDayPartitionScope by_hours(nullptr);
+        return internal::opening_of_row(stamp, row_stamps_.value_or(internal::RowStamps::plain), symbol.timezone,
+                                        symbol.session);
     };
-    const bool by_openings = row_stamps_ == internal::RowStamps::last_close || behind_its_close(bar.timestamp)
-        || (last_accepted_input_ && behind_its_close(last_accepted_input_->open_ms));
-    const auto opens = [&](std::int64_t stamp) {
-        return by_openings ? opening_for_requests(engine.syminfo_, stamp) : stamp;
+    const auto follows_by_openings = [&] {
+        const auto last = opening_of(last_accepted_input_->open_ms), row = opening_of(bar.timestamp);
+        return row.opens != bar.timestamp && (row.in_place || !last.in_place) && follows(last.opens, row.opens);
     };
     if (const auto missing = last_accepted_input_ ? native_calendar::missing_in_night(calendar_, engine.syminfo_,
             input_tf_, last_accepted_input_->open_ms, bar.timestamp, calendar_memo_, quiet, days) : std::nullopt) {
@@ -14820,9 +14824,7 @@ bool NativeExecutionConsumer::admit_stream_label(
                         RunFailureCode::stream_input_rejected);
         return false;
     }
-    if (last_accepted_input_ && (follows(last_accepted_input_->open_ms, bar.timestamp)
-            || (opens(bar.timestamp) != bar.timestamp
-                && follows(opens(last_accepted_input_->open_ms), opens(bar.timestamp)))
+    if (last_accepted_input_ && (follows(last_accepted_input_->open_ms, bar.timestamp) || follows_by_openings()
             || (native_calendar::weeks_or_months(script_tf_) && native_calendar::follows_beside_left_out(
                 calendar_, engine.syminfo_, input_tf_, early_days_, active_bar_views_.trading_days,
                 *last_accepted_input_, bar.timestamp, calendar_memo_, quiet)))) {
@@ -14896,7 +14898,14 @@ bool NativeExecutionConsumer::admit_stream_label(
             return false;
         }
         const std::int64_t expected = previous + step;
-        if (bar.timestamp < expected || (bar.timestamp - expected) % step != 0) {
+        // Days that are stamped by the exchange's clock keep its time, and not their distance, where this clock changes.
+        const bool by_distance = (bar.timestamp - expected) % step == 0;
+        const auto by_its_clock = [&](std::int64_t stamp) {
+            return local_hour(stamp, calendar_.timezone()) * 60 + local_minute(stamp, calendar_.timezone());
+        };
+        const bool on_grid = by_distance || (input_tf_.unit() == native_calendar::TimeframeUnit::Day
+                                             && by_its_clock(bar.timestamp) == by_its_clock(previous));
+        if (bar.timestamp < expected || !on_grid) {
             processing_input_ = false;
             present_refusal(engine, native_calendar::misplaced_bar_text(
                 "native confirmed bar timestamp is out of order or off the input grid", calendar_, engine.syminfo_,
@@ -14909,7 +14918,8 @@ bool NativeExecutionConsumer::admit_stream_label(
                                                  input_tf_, calendar_memo_, days)) {
                 processing_input_ = false;
                 present_refusal(engine, native_calendar::gap_text("native stream has an in-session gap", calendar_,
-                    input_tf_, opens(missing), calendar_memo_).c_str(), RunFailureCode::stream_input_rejected);
+                    input_tf_, opening_of(missing).opens, calendar_memo_).c_str(),
+                    RunFailureCode::stream_input_rejected);
                 return false;
             }
             if (missing > std::numeric_limits<std::int64_t>::max() - step) {
@@ -14920,6 +14930,7 @@ bool NativeExecutionConsumer::admit_stream_label(
             }
             missing += step;
         }
+        if (!by_distance) calendar_successor = bar.timestamp;  // no distance says where it was due
     }
     return true;
 }

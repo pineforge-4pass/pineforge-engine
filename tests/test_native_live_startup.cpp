@@ -708,6 +708,55 @@ void warmup_opens_where_the_calendar_does() {
     CHECK(throws_containing([&] { require_native_warmup(n, {bar(0)}); }, "calendar validation failed"));
 }
 
+// A script's days, weeks and months have the stamps of their source: where the night in front of the day opens, at the
+// opening by day, at midnight by the exchange's clock or by UTC, or at the close. A run over history takes them all, and
+// so does the warmup of a live run, also where the clocks change between two of them. It refuses a second bar of one
+// day and names a missing one by the opening of its trading.
+void warmup_takes_each_stamp_of_a_day() {
+    constexpr const char *zone = "Asia/Taipei", *night_first = "1500-0500,0845-1345:23456",
+                         *day_first = "0845-1345,1500-0500:23456";
+    using Stamps = std::vector<const char*>;
+    // From Thursday, 9 January 2025, to Tuesday, and the weeks from 6 January on. Monday's night is Friday's evening, and
+    // in the second file it hasn't traded, so that Monday's bar opens by day.
+    const std::vector<Stamps> days{{"2025-01-08 15:00", "2025-01-09 15:00", "2025-01-10 15:00", "2025-01-13 15:00"},
+                                   {"2025-01-08 15:00", "2025-01-09 15:00", "2025-01-13 08:45", "2025-01-13 15:00"},
+                                   {"2025-01-09 08:45", "2025-01-10 08:45", "2025-01-13 08:45", "2025-01-14 08:45"},
+                                   {"2025-01-09 00:00", "2025-01-10 00:00", "2025-01-13 00:00", "2025-01-14 00:00"},
+                                   {"2025-01-09 08:00", "2025-01-10 08:00", "2025-01-13 08:00", "2025-01-14 08:00"},
+                                   {"2025-01-09 13:45", "2025-01-10 13:45", "2025-01-13 13:45", "2025-01-14 13:45"}},
+        weeks{{"2025-01-03 15:00", "2025-01-10 15:00", "2025-01-17 15:00"},
+              {"2025-01-06 08:45", "2025-01-13 08:45", "2025-01-20 08:45"},
+              {"2025-01-06 00:00", "2025-01-13 00:00", "2025-01-20 00:00"},
+              {"2025-01-06 08:00", "2025-01-13 08:00", "2025-01-20 08:00"},
+              {"2025-01-10 13:45", "2025-01-17 13:45", "2025-01-24 13:45"}};
+    std::vector<Chart> charts{
+        // New York's clocks go back on 3 November 2024. Midnight in UTC is 20:00 there on the evening before, and 19:00
+        // from then on.
+        {"D", "America/New_York", "0930-1600", {"2024-11-01 00:00", "2024-11-04 00:00", "2024-11-05 00:00"}, true},
+        {"D", "America/New_York", "0400-2000", {"2024-10-31 20:00", "2024-11-03 19:00", "2024-11-04 19:00"}, true},
+        // 1 February and 1 March 2025 are Saturdays.
+        {"M", zone, night_first, {"2025-01-01 00:00", "2025-02-01 00:00", "2025-03-01 00:00"}, true}};
+    for (const char* hours : {night_first, day_first}) {
+        for (const auto& stamps : days) charts.push_back({"D", zone, hours, stamps, true});
+        for (const auto& stamps : weeks) charts.push_back({"W", zone, hours, stamps, true});
+    }
+    for (const auto& chart : charts)
+        if (!admits([&] { start(chart); })) {
+            std::cerr << "FAIL " << chart.timeframe << ' ' << chart.timezone << ' ' << chart.session << " from "
+                      << chart.opens.front() << '\n';
+            ++failures;
+        }
+
+    const auto refused = [&](Stamps stamps, const char* why) {
+        return throws_containing([&] { start({"D", zone, day_first, stamps, true}); }, why);
+    };
+    CHECK(refused({"2025-01-09 00:00", "2025-01-09 08:45"}, "overlap"));
+    // Friday's bar is missing, and its trading opens on Thursday.
+    for (const Stamps& stamps : {Stamps{"2025-01-09 08:45", "2025-01-13 08:45"},
+                                 Stamps{"2025-01-09 00:00", "2025-01-13 00:00"}})
+        CHECK(refused(stamps, "the first missing bar opens at 2025-01-09 15:00 (Asia/Taipei)"));
+}
+
 }  // namespace
 
 int main() {
@@ -723,6 +772,7 @@ int main() {
     native_identity_changes();
     closing_prints_setting();
     warmup_opens_where_the_calendar_does();
+    warmup_takes_each_stamp_of_a_day();
     if (failures) {
         std::cerr << "test_native_live_startup failures: " << failures << '\n';
         return 1;
