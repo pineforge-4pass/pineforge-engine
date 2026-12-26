@@ -37,8 +37,9 @@ def with_close(rows):
     return [bar + struct.pack("<q", row[5] + MINUTE) for bar, row in zip(packed(rows), rows)]
 
 
-def load(runner, work, chart, feed=None, timeframe="1", syminfo=None, **parts):
-    """Read the files in the runner's load-only mode: its result and the rows it holds."""
+def load(runner, work, chart, feed=None, timeframe="1", syminfo=None, mode="1", **parts):
+    """Read the files in the runner's load-only mode: its result and the rows it holds. In the mode "looks" it tells
+    how many of them it looked at one by one."""
     options = []
     if feed is not None:
         index, entry = work / "index.json", {"feeds": {timeframe: str(feed)}}
@@ -50,18 +51,20 @@ def load(runner, work, chart, feed=None, timeframe="1", syminfo=None, **parts):
            if not key.startswith(("PINEFORGE_", "PF_"))}
     rows = {"chart": [], "feed": []}
     with (work / "rows.txt").open("w+b") as trace:
-        env.update(PF_BATCH_TEST_LOAD="1", PF_BATCH_DIAGNOSTIC_FD=str(trace.fileno()))
+        env.update(PF_BATCH_TEST_LOAD=mode, PF_BATCH_DIAGNOSTIC_FD=str(trace.fileno()))
         result = subprocess.run([runner, "--so", "unused", "--ohlcv", chart, *options,
                                  "--spill-dir", work], capture_output=True, env=env,
                                 pass_fds=[trace.fileno()])
         trace.seek(0)
         for line in trace.read().decode("ascii").splitlines():
-            kind, what, _, *fields = line.split(" ")
+            kind, what, count, *fields = line.split(" ")
             if what == "bar":
                 close = b"".join(struct.pack("<q", int(cell)) for cell in fields[2:])
                 rows[kind].append(bytes.fromhex(fields[1]) + close)
             elif what == "total":
                 rows[kind + " sum"] = fields[0]
+            elif what == "looks":
+                rows[kind + " looks"] = int(count)
     return result, rows
 
 
@@ -413,6 +416,33 @@ def once(runner, work):
         assert 1 <= passes < 1.1, f"{road}: the file is read {passes:.2f} times"
 
 
+def looks(runner, work):
+    """Behind the library's reader no row of a file is looked at by itself where none stands out, be its times
+    milliseconds or seconds. Where one does, only the rows of its own piece are."""
+    def looked(kind, chart, feed):
+        result, got = load(runner, work, chart, feed, mode="looks")
+        assert result.returncode == 0 and kind + " looks" in got, f"NOT COMPARED: {result.stderr!r}"
+        return got[kind + " looks"]
+
+    path, plain = work / "many.csv", work / "plain.csv"
+    plain.write_text(HEADER + GOOD, encoding="utf-8")
+    opens = range(START, START + 20_000 * MINUTE, MINUTE)
+    lines = [f"{at},1,2,0.5,1.5,3\n" for at in opens]
+    for name, text in (("milliseconds", HEADER + "".join(lines)),
+                       ("seconds", "time,open,high,low,close,Volume\n" + "".join(
+                           f"{at // 1000},1,2,0.5,1.5,3\n" for at in opens))):
+        path.write_text(text, encoding="ascii")
+        for kind in ("chart", "feed"):
+            count = looked(kind, path, path)
+            assert count == 0, (f"the {kind}, its times are {name}: {count} of {len(opens)} rows were looked at one by "
+                                "one, expected none")
+    # A request only shows the four prices, so the file of another symbol can have an open above the high.
+    lines[12_345] = f"{opens[12_345]},9,2,0.5,1.5,3\n"
+    path.write_text(HEADER + "".join(lines), encoding="ascii")
+    count = looked("feed", plain, path)
+    assert 0 < count <= PIECE // len(lines[0]), f"one row stands out: {count} rows were looked at one by one"
+
+
 if __name__ == "__main__":
     case, runner, module = sys.argv[1], *map(Path, sys.argv[2:])
     with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
@@ -421,4 +451,4 @@ if __name__ == "__main__":
             {"sums": sums, "notes": notes}[case](runner, work, module)
         else:
             {"rows": rows, "border": border, "refusals": refusals, "long_bars": long_bars, "pipe": pipe,
-             "once": once}[case](runner, work)
+             "once": once, "looks": looks}[case](runner, work)

@@ -447,7 +447,7 @@ static std::optional<Report> prepare_inputs(Options& o, Inputs& inputs, Phases& 
     }
     judge_chart(o, inputs);
 #ifdef PINEFORGE_TEST_PROGRAM
-    if (env("PF_BATCH_TEST_LOAD") == "1") {
+    if (const auto load = env("PF_BATCH_TEST_LOAD"); load == "1" || load == "looks") {
         // No strategy is admitted and no report is published in this test.
         load_feeds(o,inputs);
         for (const auto& entry : inputs.instruments)

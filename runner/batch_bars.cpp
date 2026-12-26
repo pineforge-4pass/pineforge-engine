@@ -5,6 +5,7 @@
 #include "row_cells.hpp"
 #include "stamp_units.hpp"
 #include "twin_columns.hpp"
+#include "usual_rows.hpp"
 #include <pineforge/detail/heap_files.hpp>
 #include <cerrno>
 #include <climits>
@@ -142,20 +143,6 @@ public:
         return {std::exchange(items_, nullptr), [](void* items) { std::free(items); }};
     }
 };
-
-// How many commas. One byte counts those of 240 characters, so the compiler can add up sixteen places at a time.
-// std::count adds up 64 bits for each character, and that takes a twentieth of the time of reading a file.
-uint64_t commas(string_view text) {
-    uint64_t all = 0;
-    while (!text.empty()) {
-        const auto part = text.substr(0, 240);
-        unsigned char some = 0;
-        for (const char c : part) some += c == ',';
-        all += some;
-        text.remove_prefix(part.size());
-    }
-    return all;
-}
 
 // Whether each of these rows, which the library has read up to the cell number `read`, has a cell for every name of the
 // header and none that the header doesn't have.
@@ -634,6 +621,7 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
     // Without a first column no row is read here, each goes the way below. Columns with one name are
     // compared there, and extra cells are read together with their bar.
     if (extras || !twins.empty()) piece.column[0] = -1;
+    const int64_t lasts = aux && frame.back() != 'M' ? end_time(0, frame) : 0;  // each bar, only months differ
     std::optional<bool> dated;  // whether a `time` column holds dates
     int64_t first_line = 0;     // that of the first row
     Bars bars;
@@ -647,17 +635,25 @@ Bars csv_bars(const string& path, std::size_t expected, const string& frame, Csv
             if (!first_line) first_line = csv.line_of(piece, 0);
             if (by_time) dated = false;
         }
-        for (std::size_t i = 0; i < piece.rows; ++i) {
+        // Nearly every piece has nothing that stands out, and then no row is looked at by itself for it. The library
+        // gives the smallest and the largest time, and no number of more than eight digits is taken for a day.
+        const bool usual = (by_time || (piece.first_time > 99'999'999 && !StampUnits::no_time(piece.last_time)))
+            && usual_prices(piece.bars, piece.rows);
+        for (std::size_t i = 0; i < piece.rows && (!usual || by_time || aux); ++i) {
             auto& stamp = piece.bars[i].timestamp;
             if (by_time) stamp *= 1000;
-            else if (StampUnits::no_time(stamp)) refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
-            bars.odd.look(piece.bars[i], [&] { return csv.line_of(piece, i); });
+            else if (!usual && StampUnits::no_time(stamp))
+                refuse_unit(label + path, "line", csv.line_of(piece, i), stamp, aux);
+            if (!usual) bars.odd.look(piece.bars[i], [&] { return csv.line_of(piece, i); });
             if (!aux) continue;
             *closes.end() = close_of(piece.bars[i], [&] {
-                return piece.time_close ? piece.time_close[i] : end_time(stamp, frame);
+                return piece.time_close ? piece.time_close[i] : lasts ? stamp + lasts : end_time(stamp, frame);
             });
             ++closes.size;
         }
+#ifdef PINEFORGE_TEST_PROGRAM
+        if (!usual) bars.looked += piece.rows;
+#endif
         rows.size += piece.rows;
         if (result == PF_BAR_CSV_NO_ROOM) {
             rows.grow();
@@ -1007,6 +1003,7 @@ void handoff(const Bars& bars, bool auxiliary) {
     // The proof covers the actual ABI span. The domain-prefixed provenance
     // hash also contains closes for auxiliary feeds; the raw total does not.
     const string kind = auxiliary ? "feed" : "chart";
+    if (env("PF_BATCH_TEST_LOAD") == "looks") return diagnostic(kind + " looks " + std::to_string(bars.looked));
     constexpr char hex[] = "0123456789abcdef";
     Sha256 raw;
     string lines;

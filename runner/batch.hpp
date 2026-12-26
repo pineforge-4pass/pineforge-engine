@@ -232,6 +232,9 @@ struct Bars {
     int count = 0;
     std::size_t offset = 0;
     OddRows odd;  // what stands out in its rows
+#ifdef PINEFORGE_TEST_PROGRAM
+    std::uint64_t looked = 0;  // how many of its rows were looked at one by one behind the library's reader
+#endif
     bool binary = false;
     pf_bar_t* data() {
         auto* p = static_cast<pf_bar_t*>(rows.get());
