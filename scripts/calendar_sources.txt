@@ -50,6 +50,8 @@ src/shown_by_rows.cpp NightsBehindWeekends::names 1
 src/shown_by_rows.cpp NightsBehindWeekends::trades_on 6
 src/shown_by_rows.cpp RowsOfRun::note 5
 src/shown_by_rows.cpp clock_of 1
+src/shown_by_rows.cpp late_on 1
+src/shown_by_rows.cpp late_trading_shown 1
 src/shown_by_rows.cpp shown_by_rows 2
 src/source/multi_day_periods.hpp Params::observe_owned_storage 1
 src/source/pine_adapter.cpp PineExecutionAdapter::project 12
