@@ -3532,9 +3532,8 @@ void source::PineRuntimeSecurityCursor::feed_row(
             newest = false;
             by_print = true;
         } else if (in_days && !next) holds_next = bool(next = owner->bar_goes_on_at(aggregator, event.bar.timestamp));
-        // An array of the chart's own timeframe takes the chart bar itself as soon as that is over.
-        // Until then its rows are put together below: a call that comes only behind the chart
-        // bar's end needs all of them.
+        // An array of the chart's own timeframe takes the chart bar itself as soon as that is over. Until then its rows
+        // are put together below: a call that comes only behind the chart bar's end needs all of them.
         if (lower_array && owner->scheduler_.retains_stream() && owner->native_aggregates_input_bars()
             && owner->is_chart_timeframe(timeframe) && chart && chart->timestamp <= event.bar.timestamp
             && owner->is_last_tick()) {
@@ -3554,11 +3553,10 @@ void source::PineRuntimeSecurityCursor::feed_row(
                                       !read_ahead && completed_only ? warned_site_ : -1, previous_input)
         : std::nullopt;
     const auto* dates = owner ? owner->trading_dates() : nullptr;
-    // Without a list of all trading days, no day, week or month is over while history holds a
-    // later row that counts for it. That can be one of a date that the hours don't tell, such
-    // as a weekend's. And a day can stop trading before the hours say so: its last row ends a
-    // bar within the day, too. So all of them end as for the other requests, which know the next
-    // row as well. A day with hours of its own has its rules below.
+    // Without a list of all trading days, no day, week or month is over while history holds a later row that counts for
+    // it. That can be one of a date that the hours don't tell, such as a weekend's. And a day can stop trading before
+    // the hours say so: its last row ends a bar within the day, too. So all of them end as for the other requests,
+    // which know the next row as well. A day with hours of its own has its rules below.
     const bool within_day = aggregator.calendar_period() == CalendarPeriod::NONE;
     const bool knows_next = (history || by_print) && completed_only
         && (!own_hours || period_ >= CalendarPeriod::WEEK);
@@ -3577,7 +3575,9 @@ void source::PineRuntimeSecurityCursor::feed_row(
     };
     const auto aggregate = [&] {
         if (outside) return *outside;
-        if (holds_next || (owner && aggregator.own_period(row.timestamp))) return by_next();
+        // A bar that goes on with `next` needn't have this row: a late one has its rules below.
+        if ((holds_next && !owner->late_request_row(aggregator, timeframe, event.bar.timestamp, lookahead_on))
+            || (owner && aggregator.own_period(row.timestamp))) return by_next();
         if (owner && !owner->foreign_context_) {
             auto day = NativeExecutionConsumer::bound(*owner).request_beside_left_out(aggregator, row, timeframe, next);
             if (day || (day = owner->take_own_bar(aggregator, row, timeframe, next))) return *day;
