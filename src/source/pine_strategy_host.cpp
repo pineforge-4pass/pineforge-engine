@@ -9877,6 +9877,8 @@ void source::PineStrategyHost::note_live_close(std::int64_t ms) const {
     const auto rows = scheduler_.retained_input();
     if (foreign_context_ || row_unit() != CalendarPeriod::NONE
         || (!rows.empty() && ms <= rows.back().timestamp)) return;
+    const auto* const noted = detail::timeframe_change_state(*this);
+    if (noted && ms <= noted->live_closes.newest) return;
     const auto trading_days = scoped_trading_days();
     const auto width = PineScheduler::row_width(*this);
     auto* const live = live_closes(*this, rows, width, syminfo_);
@@ -10022,6 +10024,10 @@ std::optional<std::int64_t> source::PineStrategyHost::print_due_behind(std::int6
     // Without a list and dates of its own a run knows no early close.
     if (!announced && !lists_trading_days()) return std::nullopt;
     note_live_close(at);
+    // The close of this row's day is noted now, and nearly every row ends ahead of it: no print follows then.
+    const auto* const noted = detail::timeframe_change_state(*this);
+    if (noted && noted->live_closes.newest == at && !sends_at_breaks(*this)
+        && at + PineScheduler::row_width(*this) < noted->live_closes.close) return std::nullopt;
     const auto print = print_behind(at, request);
     if (!print || !ends_with_print(*print)) return std::nullopt;
     const auto trading_days = scoped_trading_days();
