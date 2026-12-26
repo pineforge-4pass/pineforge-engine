@@ -385,6 +385,7 @@ struct IntradayClock {
     const std::string& session;
     const native_calendar::SessionCalendar* schedule = nullptr;
     bool hours_end_bars = false;  // TimeframeAggregator::set_hours_end_bars
+    std::optional<native_calendar::DayPiece> piece = {};  // of a date with these hours of its own
 
     const native_calendar::SessionCalendar* calendar() {
         if (!schedule) schedule = native_calendar::kept_calendar(session, zone);
@@ -513,10 +514,9 @@ IntradayBucket bucket_by_hours(int64_t ms, int64_t bucket_sec, IntradayClock& an
     const auto since_stamp = [&](int64_t at) { return calendar_clock_ms(at, tz, true) - stamp * int64_t{60000}; };
     // The hours of a listed date can open on several days. Count them from its opening.
     const auto days_open = listed && !entry && window_grid ? floor_div_day(-since_stamp(listed->first)) : int64_t{-1};
-    // Where the clock can't tell the parts of a day apart, each counts its bars from its own opening. A date
-    // with hours of its own goes by `days_open`.
-    const auto piece = window_grid && entry && !own_day ? native_calendar::piece_at(*schedule, *entry, ms)
-                                                        : std::nullopt;
+    // Where the clock can't tell the parts of a day apart, each counts its bars from its own opening.
+    const auto piece = !window_grid ? std::nullopt : own_day ? anchor.piece
+        : entry ? native_calendar::piece_at(*schedule, *entry, ms) : std::nullopt;
     auto group = window_grid && !piece ? session_grid_policy::grid_at(*cal, static_cast<int>(into / 60000), bucket_ms,
                                                                       static_cast<int>(days_open))
                                        : session_grid_policy::Grid{};
@@ -607,8 +607,11 @@ IntradayBucket bucket_by_hours(int64_t ms, int64_t bucket_sec, IntradayClock& an
     const int64_t actual_open = behind ? *stop : observed_prefix ? prefix_open_ms : std::min(ms, grid_open);
     // A cell inside the session ends by its close. Only a later input needs
     // the next restart, which can be beyond the timestamp range.
-    const int64_t limit = ms < grid_end ? grid_end
-        : std::max(grid_end, piece ? std::min(piece->next, entry->until_ms) : at_minute(group.next));
+    const auto next_open = [&] {
+        const auto next = piece && entry ? entry->until_ms : at_minute(group.next);
+        return piece ? std::min(piece->next, next) : next;
+    };
+    const int64_t limit = ms < grid_end ? grid_end : std::max(grid_end, next_open());
     const int64_t end = window_grid && hours.closes(regular_end)
         ? grid_end : std::min(stop && !behind ? *stop : cell_end, limit);
     const int64_t completion_end = clip_intraday_end(ms, end, regular_end);
@@ -677,6 +680,8 @@ IntradayBucket intraday_bucket(int64_t ms, int64_t bucket_sec, IntradayClock& an
         if (ms >= bounds.first) {
             const int64_t number = day->date - trading_date_shift(session);
             IntradayClock own{tz, day->hours, nullptr, anchor.hours_end_bars};
+            if (!day->carried || day->held.value_or(false))
+                own.piece = native_calendar::piece_in_force(ms, tz, session);
             const auto bucket = bucket_by_hours(ms, bucket_sec, own, late_opens, prefix_open_ms,
                                                 &bounds, cell, grid, &number);
             end_kept();
@@ -2203,7 +2208,7 @@ static int64_t session_window_close_ms(int64_t ms, const std::string& tz, const 
         if (listed && ms >= listed->bounds.open && group.extended == group.close
             && session_grid_policy::joined_over_night(*cal)
             && listed->bounds.close > session_wall_minute_ms(stamp + 1440, tz)) return bucket_end_ms;
-        const auto piece = !own && calendar->dated()
+        const auto piece = own ? native_calendar::piece_in_force(ms, tz, session) : calendar->dated()
             ? native_calendar::piece_at(*calendar, native_calendar::opened_day(*calendar, ms), ms) : std::nullopt;
         const auto plain = piece ? piece->closes : session_wall_minute_ms(stamp + group.close, tz);
         if ((piece ? piece->late_until != plain : group.extended != group.close) && bucket_end_ms >= plain) {
@@ -2525,7 +2530,12 @@ std::optional<AggregatedBar> TimeframeAggregator::next_fixed_completion(
             const auto own = internal::TradingCalendarScope::corrected_day(cursor, anchor_tz_, anchor_session_);
             const auto* active = native_calendar::kept_calendar(
                 own && !own->carried ? own->hours : anchor_session_, anchor_tz_);
-            if (active && active->dated()) {
+            // Between two pieces of one day the hours of no date hold the instant.
+            const auto piece = internal::TradingCalendarScope::corrects_days(anchor_tz_, anchor_session_)
+                ? native_calendar::piece_in_force(cursor, anchor_tz_, anchor_session_) : std::nullopt;
+            if (piece && cursor >= piece->late_until && piece->next != std::numeric_limits<int64_t>::max()) {
+                next_open = std::max(next_open, piece->next);
+            } else if (active && active->dated()) {
                 // A listed day knows its breaks, also over dates without hours.
                 if (const auto day = native_calendar::session_day_at(*active, next_open,
                         native_calendar::window_calendar_memo(*active))) {

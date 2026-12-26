@@ -169,6 +169,8 @@ struct DayPiece {
 };
 // The piece that has opened last by `ms`. None on any other day, and none where a U or an S joins it to another one.
 std::optional<DayPiece> piece_at(const SessionCalendar& calendar, const ListedDay& day, int64_t ms);
+// The same by all that the run in force knows of its dates, such as hours of a date's own.
+std::optional<DayPiece> piece_in_force(int64_t ms, const std::string& tz, const std::string& hours);
 // The first listed date from `date` on, and the last one before it.
 std::optional<ListedDay> listed_from(const SessionCalendar& calendar, int64_t date);
 std::optional<ListedDay> listed_before(const SessionCalendar& calendar, int64_t date);

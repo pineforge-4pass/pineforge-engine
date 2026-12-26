@@ -8770,6 +8770,14 @@ std::optional<SessionPeriod> internal::TradingCalendarScope::listed_bar(
     const auto day = filed ? SessionDates::value_type{filed->bounds.open, filed->bounds.close} : *row;
     if (ms < day.first || ms >= day.second) return std::nullopt;
     if (tf->is_calendar()) return SessionPeriod{day.first, day.second};
+    // Where the clock can't tell the parts of such a date apart, the run's own bars know which one it is.
+    if (filed && (!filed->carried || filed->held.value_or(false))
+        && native_calendar::piece_in_force(ms, tz, session)) {
+        const auto seconds = native_calendar::fixed_bucket_ms(*tf) / 1000;
+        const SessionPeriod bar{session_intraday_bucket_open_ms(ms, seconds, tz, session),
+                                session_intraday_bucket_end_ms(ms, seconds, tz, session)};
+        return bar.close > ms ? std::optional(bar) : std::nullopt;
+    }
     const auto bar = dated_period(SessionDates{}, day, ms, *tf, tz, filed ? filed->hours : session,
                                   filed ? nullptr : grid);
     if (grid) grid->until = std::min(grid->until, unchanged_until(ms, tz, session));
@@ -8806,7 +8814,8 @@ std::optional<int64_t> internal::TradingCalendarScope::early_open(
     // A date has the hours of its own with or without bars: they lead where
     // they name the earlier opening.
     const auto earliest = [&](int64_t open) { return filed ? std::min(open, filed->bounds.open) : open; };
-    auto own = filed && filed->carried ? window_open(ms, tz, session, width_ms) : std::nullopt;
+    const bool by_usual_hours = filed && filed->carried && !filed->held.value_or(false);
+    auto own = by_usual_hours ? window_open(ms, tz, session, width_ms) : std::nullopt;
     if (own) own = earliest(*own);
     const auto* clock = trading_calendar;
     if (!clock || !clock->openings_ || !clock->matches(tz, session)) return own;

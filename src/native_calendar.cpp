@@ -76,7 +76,7 @@ struct SessionDay {
     // that such a date sets an edge of this day.
     const SessionCalendar* own = nullptr;
     bool moved = false;
-    // The day as the list has it, where its parts meet (ListedDay) and it has no hours of its own, else null.
+    // The day as the list has it, where its parts meet (ListedDay), else null.
     std::shared_ptr<const internal::TradingDay> meets;
 };
 
@@ -702,6 +702,10 @@ std::optional<DayPiece> piece_of(const internal::TradingDay& day, int64_t ms) {
                     part + 1 != end ? part[1].from : kInt64Max, part == day.parts.begin()};
 }
 
+std::shared_ptr<const internal::TradingDay> kept_if_parts_meet(const internal::TradingDay& day) {
+    return parts_meet(day) ? std::make_shared<const internal::TradingDay>(day) : nullptr;
+}
+
 ListedDay listed_day(const SessionCalendar& calendar, const internal::TradingDay& day) {
     return {&calendar.on_day(day.date), day.date, local_minute(calendar, day.opens),
             local_minute(calendar, day.closes), parts_meet(day)};
@@ -714,6 +718,11 @@ std::optional<DayPiece> piece_at(const SessionCalendar& calendar, const ListedDa
     const auto by_text = told_by(nullptr);
     const auto found = internal::trading_day_of(day.date, calendar.timezone(), ListedDates::text(calendar));
     return found ? piece_of(*found, ms) : std::nullopt;
+}
+
+std::optional<DayPiece> piece_in_force(int64_t ms, const std::string& tz, const std::string& hours) {
+    const auto day = internal::trading_day_at(ms, tz, hours);
+    return day && parts_meet(*day) ? piece_of(*day, ms) : std::nullopt;
 }
 
 std::optional<ListedDay> listed_from(const SessionCalendar& calendar, int64_t date) {
@@ -822,7 +831,7 @@ bool resolve_listed_day(const SessionCalendar& calendar, int64_t date, const Own
     const auto* const row = own ? own->within(date, date) : nullptr;
     day.own = row ? &row->hours() : nullptr;
     day.moved = row || (next && own && own->lists(next->date));
-    day.meets = !row && parts_meet(*found) ? std::make_shared<const internal::TradingDay>(*found) : nullptr;
+    day.meets = kept_if_parts_meet(*found);
     if (own && own->beside && day.moved) add_usual_hours(calendar, own->text, day);
     return true;
 }
@@ -1009,6 +1018,8 @@ void take_own_hours(const SessionCalendar& cal, const OwnDates& own, int64_t ope
             add_window(tz, (mine->date + opens_on) * 1440 + w.start_minutes(),
                        session_grid_policy::window_minutes(w), kInt64Max, day.spans);
         }
+        const auto told = told_by(&own);
+        if (const auto found = internal::trading_day_of(mine->date, tz, own.text)) day.meets = kept_if_parts_meet(*found);
     } else if (const auto* next = nominal < trading ? own.within(nominal, trading) : nullptr) {
         // The night is carried on to such a date. Without a night of its own,
         // that date leaves the time to the one before.
@@ -3279,6 +3290,7 @@ const SessionDay* memo_session_day_from_open(const SessionCalendar& cal,
                 || resolve_day_from_open(cal, civil_from_days(open_day), m.scratch_day);
             m.scratch_day.own = nullptr;
             m.scratch_day.moved = false;
+            m.scratch_day.meets = nullptr;
             if (present && !m.own.rows.empty()) take_own_hours(cal, m.own, open_day, m.scratch_day);
         }
         ++m.day_resolutions;
@@ -3866,7 +3878,8 @@ void SessionDayMemo::own_hours(const SessionCalendar& calendar, const SessionCor
     State& m = bind(calendar);
     m.own.rows = OwnDates::read(calendar, dates);
     m.own.beside = beside;
-    if (listed) m.own.symbol = symbol_told(calendar, dates);
+    m.own.text = ListedDates::text(calendar);
+    m.own.symbol = symbol_told(calendar, dates);
     m.own.trading_days = trading_days;
     // As in bind(): the room for every day slot, once.
     std::size_t spans = session_day_span_bound(calendar);

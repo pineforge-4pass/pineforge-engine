@@ -22,6 +22,11 @@
 // In a second market the weekend opens at 08:00, an hour behind Monday's own opening. Counted from there, Monday's bars
 // of 45, 90, 120, 180 and 240 minutes would all have other edges. The hours, the dates and the prices are made up: the
 // k-th row of five minutes trades at k.
+//
+// Such a Monday can stand in the text of the hours. Or the text has the usual hours alone, and the run is told these
+// ones for each Monday by its date: "A date with hours of its own is a trading date with exactly these hours"
+// (docs/pages/timeframes.md). So everything is the same then, the day's opening too, and the days beside it keep the
+// usual hours.
 
 namespace {
 using namespace pineforge;
@@ -31,10 +36,13 @@ constexpr int step = 5;  // the minutes of a row
 
 struct Hours {
     const char* text;
-    int weekend;  // when Saturday and Sunday open, in minutes
+    int weekend;                 // when Saturday and Sunday open, in minutes
+    const char* told = nullptr;  // the hours of each Monday, where the run is told them by its date
 };
 constexpr Hours three_hours_later{"0700-2151:3456|1000F2-1800F2,1000F1-1800F1,0700-2151:2", 600};
 constexpr Hours an_hour_later{"0700-2151:3456|0800F2-1800F2,0800F1-1800F1,0700-2151:2", 480};
+constexpr Hours three_hours_told{"0700-2151:23456", 600, "1000F2-1800F2,1000F1-1800F1,0700-2151"};
+constexpr Hours an_hour_told{"0700-2151:23456", 480, "0800F2-1800F2,0800F1-1800F1,0700-2151"};
 
 // A date is a day of January 2029, whose first one is a Monday. The place is four hours ahead of UTC, all year.
 constexpr Stamp before_january = native_calendar::native_civil_days(2028, 12, 31);
@@ -51,29 +59,38 @@ std::string when(Stamp time) {
 }
 
 struct Data {
-    const char* hours;
+    const Hours hours;
     std::vector<Bar> rows;
     std::vector<std::size_t> pieces;  // the first row of each piece, and the end
     std::vector<Stamp> closes;        // when each piece is over
+    std::vector<Stamp> days;          // when the day of each piece opens
     std::size_t known = 0;            // the rows ahead of the live ones
 
-    explicit Data(const Hours& market) : hours(market.text) {
+    explicit Data(const Hours& market) : hours(market) {
         for (int date = 8; date <= last; ++date) {
             if (weekday(date) > 4) continue;
             if (date == first_live) known = rows.size();
+            const auto day = weekday(date) == 0 ? at(date - 2, market.weekend) : at(date, 420);
             if (weekday(date) == 0)
-                for (const int ahead : {2, 1}) trade(date - ahead, market.weekend, 1080);
-            trade(date, 420, 1311);
+                for (const int ahead : {2, 1}) trade(date - ahead, market.weekend, 1080, day);
+            trade(date, 420, 1311, day);
         }
         pieces.push_back(rows.size());
     }
-    void trade(int date, int from, int until) {
+    void trade(int date, int from, int until, Stamp day) {
         pieces.push_back(rows.size());
         closes.push_back(at(date, until));
+        days.push_back(day);
         for (int minute = from; minute < until; minute += step) {
             const auto price = static_cast<double>(rows.size() + 1);
             rows.push_back({price, price, price, price, 1, at(date, minute)});
         }
+    }
+    // When the day opens that holds this row.
+    Stamp day_of(Stamp row) const {
+        std::size_t piece = 0;
+        while (piece + 1 < closes.size() && rows[pieces[piece + 1]].timestamp <= row) ++piece;
+        return days[piece];
     }
     // The bars of so many minutes. Each piece begins a new count, and its end cuts the last bar.
     std::vector<Bar> bars(int minutes, std::vector<Stamp>* ends = nullptr) const {
@@ -93,11 +110,15 @@ class Script final : public source::PineStrategyHost {
 public:
     std::vector<std::vector<double>> reads;  // of each chart bar its own close, then the one that each request shows
     std::vector<Stamp> ends;                 // time_close() on each chart bar
+    std::vector<Stamp> days;                 // time("D") on each chart bar
 
-    Script(const char* hours, std::vector<int> asked) : asked_(std::move(asked)), shown_(asked_.size() + 1) {
+    Script(const Hours& hours, std::vector<int> asked) : asked_(std::move(asked)), shown_(asked_.size() + 1) {
         set_syminfo_type("futures");
         set_syminfo_timezone("Asia/Dubai");
-        set_syminfo_session(hours);
+        set_syminfo_session(hours.text);
+        if (!hours.told) return;
+        const auto handle = static_cast<pf_strategy_t>(static_cast<BacktestEngine*>(this));
+        for (const int monday : {8, 15, 22}) strategy_add_syminfo_session_correction(handle, 20290100 + monday, hours.told);
     }
 
 private:
@@ -113,6 +134,7 @@ private:
         shown_[0] = bar.close;
         reads.push_back(shown_);
         ends.push_back(time_close());
+        days.push_back(pine_time(bar.timestamp, "D", "", "", script_tf_, syminfo_.timezone, syminfo_.session));
     }
 
     std::vector<int> asked_;
@@ -142,7 +164,8 @@ std::string error_of(Script& script, const Data& data, int chart, Way way) {
 }
 
 bool check(const Data& data, int chart, const std::vector<int>& asked, Way way) {
-    const auto name = "a chart of " + std::to_string(chart) + ", " + ways[way] + " on " + data.hours;
+    const auto name = "a chart of " + std::to_string(chart) + ", " + ways[way] + " on " + data.hours.text
+        + (data.hours.told ? std::string(" and Mondays told as ") + data.hours.told : "");
     Script script(data.hours, asked);
     std::vector<std::vector<Bar>> requested;
     for (const int minutes : asked) requested.push_back(data.bars(minutes));
@@ -185,33 +208,40 @@ bool check(const Data& data, int chart, const std::vector<int>& asked, Way way) 
                   << " with a price that is still to come" << words << '\n';
         ok = false;
     }
-    std::string words;
-    std::size_t wrong = 0;
-    for (std::size_t bar = 0; bar < script.ends.size(); ++bar) {
-        if (script.ends[bar] == ends[bar]) continue;
-        if (++wrong <= 4)
-            words += "\n    " + when(bars[bar].timestamp) + ": expected " + when(ends[bar]) + ", got "
-                + (script.ends[bar] < at(1, 0) ? std::to_string(script.ends[bar]) : when(script.ends[bar]));
-    }
-    if (!wrong) return ok;
-    std::cerr << "FAIL " << name << ", time_close(): " << wrong << " of " << bars.size() << " chart bars" << words
-              << '\n';
-    return false;
+    const auto times = [&](const char* asks, const std::vector<Stamp>& got, const auto& want) {
+        std::string words;
+        std::size_t wrong = 0;
+        for (std::size_t bar = 0; bar < got.size(); ++bar) {
+            if (got[bar] == want(bar)) continue;
+            if (++wrong <= 4)
+                words += "\n    " + when(bars[bar].timestamp) + ": expected " + when(want(bar)) + ", got "
+                    + (got[bar] < at(1, 0) ? std::to_string(got[bar]) : when(got[bar]));
+        }
+        if (!wrong) return;
+        std::cerr << "FAIL " << name << ", " << asks << ": " << wrong << " of " << bars.size() << " chart bars" << words
+                  << '\n';
+        ok = false;
+    };
+    times("time_close()", script.ends, [&](std::size_t bar) { return ends[bar]; });
+    times("time(\"D\")", script.days, [&](std::size_t bar) { return data.day_of(bars[bar].timestamp); });
+    return ok;
 }
 }  // namespace
 
 int main() {
-    const Data data(three_hours_later), other(an_hour_later);
     bool ok = true;
-    for (const Way way : {finished, beside_files, live}) {
-        ok = check(data, 15, {15, 45, 90, 120, 180, 240}, way) && ok;
-        ok = check(data, 45, {45, 90, 180}, way) && ok;
-        // Requests that are no multiple of the chart, too.
-        ok = check(other, 45, {45, 60, 90, 120, 180, 240}, way) && ok;
-        ok = check(other, 90, {90, 120, 180, 240}, way) && ok;
-        ok = check(other, 120, {120, 180, 240}, way) && ok;
-        ok = check(other, 180, {180, 240}, way) && ok;
-        ok = check(other, 240, {240}, way) && ok;
+    for (const bool told : {false, true}) {
+        const Data data(told ? three_hours_told : three_hours_later), other(told ? an_hour_told : an_hour_later);
+        for (const Way way : {finished, beside_files, live}) {
+            ok = check(data, 15, {15, 45, 90, 120, 180, 240}, way) && ok;
+            ok = check(data, 45, {45, 90, 180}, way) && ok;
+            // Requests that are no multiple of the chart, too.
+            ok = check(other, 45, {45, 60, 90, 120, 180, 240}, way) && ok;
+            ok = check(other, 90, {90, 120, 180, 240}, way) && ok;
+            ok = check(other, 120, {120, 180, 240}, way) && ok;
+            ok = check(other, 180, {180, 240}, way) && ok;
+            ok = check(other, 240, {240}, way) && ok;
+        }
     }
     return ok ? 0 : 1;
 }
