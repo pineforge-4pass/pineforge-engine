@@ -201,8 +201,13 @@ same day, week or month. Ahead of a file that begins with an opening this is a b
 request shows such a bar with
 its last price, and with lookahead from its stamp on. So on a chart of days, whose bars end with
 the hours, a day that is cut behind them shows on the next chart bar. A week or a month without
-bars of its own is made of such days, each for the date of its first row. On a day off that the run
-knows, this is the next trading date. But if a single week or month on file closes with that day,
+bars of its own is made of such days, each for the date of its first row. A day off that the run
+knows is such a date as well if the file has one bar for it and another one for the next trading
+date, and the run's bars show that it traded, or the night in front of it (@ref timeframes). So a
+month whose last weekday is a named day off ends with the bar of that day then. If one bar holds
+both dates, it counts for the next trading date, and so does a bar of the day off that has nothing
+but the evening with which the next trading date opens.
+But if a single week or month on file closes with that day,
 several of them hold it with that one. The short day of a Sunday evening counts for Monday. A day
 that is stamped at 13:00 beside rows of an hour from
 8:45 to 13:45 counts for the next date: its first row is that of the evening, or of the next
