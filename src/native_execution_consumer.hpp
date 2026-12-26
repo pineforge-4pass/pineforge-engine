@@ -4493,6 +4493,13 @@ private:
     // several entries, end the last bar of a day at their close. What the list of all trading days lets trade there
     // belongs to it all the same, up to where the next bar opens on the grid.
     bool goes_on_at(const NativeStrategyHost&, const native_calendar::NativeInterval& bar, std::int64_t ms) const;
+    // Such a bar with all that it can still take, for live trades: their row goes on in the same way. Every other bar
+    // stays as it is.
+    native_calendar::NativeInterval with_listed_rest(const NativeStrategyHost&,
+                                                     const native_calendar::Timeframe& timeframe,
+                                                     const native_calendar::NativeInterval& bar) const;
+    // The row that live trades are making, up to where it ends. None before its first trade.
+    std::optional<native_calendar::NativeInterval> forming_row(const NativeStrategyHost&) const;
 
 public:
     // The first close from the newest input on, within a week, behind which the hours go on and where nothing waits

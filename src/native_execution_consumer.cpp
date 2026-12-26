@@ -13551,12 +13551,12 @@ bool NativeExecutionConsumer::complete_selected_preroll_horizon(NativeStrategyHo
             || source_open < script_.interval.next_period_open_ms || script_.first_index == index)) {
         raise_floor(native_canonical_input_completion(interval));
     }
-    // Behind the close of a date's own hours the grid gives this bar its full length. A trade that
-    // comes there before it has been calculated joins it, as over history.
+    // Behind the close of a date's own hours, or by the list, this bar has its full length, and a trade there joins it.
     const auto goes_on = [&] {
         const auto holder = next && calendar_memo_.has_own_hours() ? script_calendar_interval(*next) : std::nullopt;
-        return holder && holder->open_ms == script_.interval.open_ms
-            && holder->next_period_open_ms > script_.interval.next_period_open_ms;
+        return (holder && holder->open_ms == script_.interval.open_ms
+                && holder->next_period_open_ms > script_.interval.next_period_open_ms)
+            || goes_on_at(engine, script_.interval, interval.next_period_open_ms);
     };
     const bool exhausted = kind == InputContribution::ConfirmedBar && accepted_input_
         ? accepted_input_->context.completes_script_interval
@@ -17674,7 +17674,7 @@ bool NativeExecutionConsumer::finalize_elapsed_input(NativeStrategyHost& engine,
     // a chart bar itself and that a close cuts short still takes the closing print, as the chart bar does.
     if (has_forming_) {
         if (forming_.timestamp >= through_ms) return true;
-        const auto interval = input_interval_resolved(last_print_time_ms_);
+        const auto interval = forming_row(engine);
         if (!interval || interval->next_period_open_ms > through_ms) return true;
         if (!aggregates_input() && print_due(engine, interval->open_ms, through_ms)) return true;
         if (!finalize_observed_tick_slot(engine, *interval, NativeCompletionKind::Confirmed, next_input)) return false;
@@ -17762,7 +17762,7 @@ bool NativeExecutionConsumer::end_traded_bar(NativeStrategyHost& engine, int64_t
                                              NativeCompletionKind kind, bool ends_run) {
     // A late input lasts as long as every other one. Its chart bar has been calculated.
     if (forms_late(engine.daily_stamp_calendar_)) return true;
-    const auto slot = has_forming_ ? input_interval_resolved(last_print_time_ms_) : std::nullopt;
+    const auto slot = forming_row(engine);
     auto bar = script_.has_data ? std::optional(script_.interval)
         : slot ? script_calendar_interval(slot->open_ms) : std::nullopt;
     if (!bar || goes_on_at(engine, *bar, told) || (!ends_run && print_due(engine, bar->open_ms, told))) return true;
@@ -17939,7 +17939,7 @@ bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const Tra
     }
     if (!beside) {
         label_live_bar(tick.timestamp);
-        (void)open_with_chart_bar(tick.timestamp, *interval);
+        if (!open_with_chart_bar(tick.timestamp, *interval)) interval = with_listed_rest(engine, input_tf_, *interval);
     }
     // A script bar that its own last input never sealed is calculated before
     // this print opens the next one, in the confirmed path's order
@@ -17983,7 +17983,7 @@ bool NativeExecutionConsumer::deliver_tick(NativeStrategyHost& engine, const Tra
     tick_context.decision.coordinate = point.coordinate;
     tick_context.decision.input_interval = *interval;
     if (const auto script_interval = script_interval_at(interval->open_ms)) {
-        tick_context.decision.script_interval = *script_interval;
+        tick_context.decision.script_interval = with_listed_rest(engine, script_tf_, *script_interval);
         tick_context.decision.script_bar_open_ms = script_interval->open_ms;
     } else {
         tick_context.decision.script_bar_open_ms = point.coordinate.open_ms;
@@ -21293,6 +21293,23 @@ bool NativeExecutionConsumer::goes_on_at(const NativeStrategyHost& engine, const
             calendar_, engine.syminfo_, ms, calendar_memo_, &engine.daily_stamp_calendar_)) return false;
     const auto holder = script_calendar_interval(ms);
     return holder && holder->open_ms == bar.open_ms;
+}
+
+native_calendar::NativeInterval NativeExecutionConsumer::with_listed_rest(
+        const NativeStrategyHost& engine, const native_calendar::Timeframe& timeframe,
+        const native_calendar::NativeInterval& bar) const {
+    const auto ends = bar.next_period_open_ms;
+    if (!run_is_stream_ || !timeframe.is_fixed() || bar.next_input_open_ms <= ends
+        || !native_calendar::trades_on_by_list(calendar_, engine.syminfo_, ends, calendar_memo_,
+                                               &engine.daily_stamp_calendar_)) return bar;
+    const auto whole = native_calendar::interval_containing(calendar_, timeframe, input_tf_, ends, calendar_memo_);
+    return whole && whole->open_ms == bar.open_ms ? *whole : bar;
+}
+
+std::optional<native_calendar::NativeInterval> NativeExecutionConsumer::forming_row(
+        const NativeStrategyHost& engine) const {
+    const auto row = has_forming_ ? input_interval_resolved(last_print_time_ms_) : std::nullopt;
+    return row ? std::optional(with_listed_rest(engine, input_tf_, *row)) : std::nullopt;
 }
 
 bool NativeExecutionConsumer::ends_trading(const NativeStrategyHost& engine, std::int64_t ms) const {
