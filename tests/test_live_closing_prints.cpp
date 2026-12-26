@@ -13,7 +13,8 @@
 
 // A feed can send closing prints: trades that are stamped at a close, where trading is over. A finished run has them
 // among its rows. A live run is told that they come, and it shows its script the same: at every chart bar the bar
-// itself and the last whole bar of each request, named at once or during the run, and in the end the same trades.
+// itself and the last whole bar of each request, named at once or during the run, and in the end the same trades. The
+// last chart bar of a day comes with the last row of that day, its print if it has one.
 //
 // test_live_run_is_its_backtest holds the usual feeds. These are the others, on charts within the day and with a print
 // at the last close of each trading day alone:
@@ -105,6 +106,7 @@ struct Odd {
     bool listed = false;  // the run gets the list of all trading days
     int silent = no_day;  // the day whose print doesn't come
     int quiet = no_day;   // the one on which nothing trades right in front of the print
+    int untold = no_day;  // the one whose close the run can't know, so its last bar waits for the next day
 };
 struct Play {
     const Market& market;
@@ -160,6 +162,7 @@ SessionDates trading_days(const Play& play) {
 struct Script final : source::PineStrategyHost {
     // At each chart bar: its own, then the last whole one of each request, first those named at once.
     std::vector<std::vector<Bar>> reads;
+    std::vector<std::pair<Stamp, std::size_t>> at_closes;  // live, the last row of each day and the reads with it
     bool taken = true;  // what the run is told of the days
 
     Script(const Play& play, bool announced) : requests_(play.requests), now_(2 * play.requests.size()) {
@@ -258,6 +261,14 @@ Stamp end_of(const Play& play, Stamp row) {
             if (at(day, part.opens) <= row && row < at(day, part.closes)) ends = std::min(ends, at(day, part.closes));
     return ends;
 }
+// Whether a trading day ends with the row that opens at `row`: with its print, or without one where none comes.
+bool ends_day(const Play& play, Stamp row) {
+    const Stamp ends = play.prints ? row : end_of(play, row);
+    for (int day = 0; day <= play.until; ++day)
+        for (const Part& part : parts_on(play, day))
+            if (part.last && at(day, part.closes) == ends) return true;
+    return false;
+}
 
 bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play, bool ends = true) {
     const int step = play.market.step;
@@ -265,9 +276,14 @@ bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play, bo
     while (row != rows.end() && row->timestamp < play.from) ++row;
     bool taken = live.stream_begin(rows.data(), static_cast<int>(row - rows.begin()), std::to_string(step), play.chart);
     std::uint64_t number = 0;
+    const auto note = [&] {
+        const bool told = (row->timestamp - monday) / whole_day != play.odd.untold;
+        if (told && ends_day(play, row->timestamp)) live.at_closes.emplace_back(row->timestamp, live.reads.size());
+    };
     for (; taken && row != rows.end(); ++row) {
         if (!play.trades) {
             taken = live.stream_push_bar(*row);
+            note();
             continue;
         }
         const bool print = row->high == row->low;
@@ -278,6 +294,11 @@ bool taken_live(Script& live, const std::vector<Bar>& rows, const Play& play, bo
             if (!print) time += apart;
         }
         taken = taken && live.stream_advance_time(over);
+        // More trades can come with a print, up to "a time behind the close" (docs/pages/streaming.md). Every second
+        // day the run is told one.
+        if (print && row->timestamp / whole_day % 2) continue;
+        taken = taken && (!print || live.stream_advance_time(over + minute));
+        note();
     }
     return taken && (!ends || live.stream_end(false));
 }
@@ -314,6 +335,17 @@ bool check(const Play& play) {
                            + ": the finished run has that of " + words(want) + "; the live run that of " + words(is));
         }
     }
+    // A bar of several days, a week or a month can go on behind the day.
+    const std::string chart = play.chart;
+    if (chart == "1D" || chart.find_first_of("DWM") == std::string::npos)
+        for (const auto& close : live.at_closes) {
+            // By single trades a bar that opens with the print lasts its own length. It isn't due yet.
+            const auto newest = close.first - (play.prints && play.trades ? 1 : 0);
+            const auto due = std::count_if(finished.reads.begin(), finished.reads.end(),
+                                           [&](const auto& read) { return read[0].timestamp <= newest; });
+            if (close.second < static_cast<std::size_t>(due))
+                return say("the day whose last row is that of " + when(close.first) + " shows its last chart bar late");
+        }
     const auto before = live.reads.back()[0].timestamp;
     const auto wants = finished.own_trades(before), has = live.own_trades(before);
     if (silent >= 0 || wants == has) return true;
@@ -452,22 +484,31 @@ int main() {
     }
     // The holiday's trading belongs to the next day. Where the run knows no close at noon, a row there is like any
     // other.
-    odd(night, {"15", "30", "60"}, {"a holiday that is off halts at noon", {{10, {{-420, noon}}}}, {{10, "off"}}});
+    odd(night, {"15", "30", "60"}, {"a holiday that is off halts at noon", {{10, {{-420, noon}}}}, {{10, "off"}}, false,
+                                    no_day, no_day, 10});
     odd(night, {"15", "30"}, {"the next date names what a holiday trades", {{10, {{-420, noon, false}}}},
                               {{10, "off"}, {11, "1700F2-1200F1,1700-1600"}}});
     for (const bool trades : {false, true})
         odd(night, {"30", "60"}, {"the same holiday, and nobody says that it is off", {{10, {{-420, noon, false}}}},
                                   {{11, "1700F2-1200F1,1700-1600"}}}, trades);
     odd(night, {"15", "30", "60"}, {"a holiday ends at noon", {{10, {{-420, noon}}}}, {{10, "1700-1200"}}});
-    // The hours leave a Saturday out, day 12. The list has it, and says when it closes.
-    for (const bool trades : {false, true})
-        for (const char* const chart : {"15", "60", "240", "1D", "1W"})
-            for (const Part& hours : {Part{570, 765}, Part{570, 1020}, Part{1050, 1140}}) {
-                std::vector<std::string> requests{"1D", "1W"};
-                if (trades && chart == std::string("1D")) requests.erase(requests.begin());  // see NOT ASKED YET
-                count({share, chart, requests, false, at(live_day, 570), trades,
-                       {"that list with a Saturday, day 12", {{12, {hours}}}, {}, true}});
-            }
+    // The hours leave a Saturday out, day 12. The list has it, and says when it closes: early, late, or in the evening
+    // alone, which opens on the grid of the usual hours or inside an hour of it. Where such an evening ends with a
+    // print, no bar within the day is requested, and by single trades it opens with a bar of the chart (see NOT ASKED
+    // YET).
+    for (const bool prints : {false, true})
+        for (const bool trades : {false, true})
+            for (const char* const chart : {"15", "60", "240", "1D", "1W"})
+                for (const Part& hours : {Part{570, 765}, Part{570, 1020}, Part{1050, 1140}, Part{1080, 1140}}) {
+                    if (trades && hours.opens == 1080 && (chart == std::string("60") || chart == std::string("240")))
+                        continue;
+                    auto requests = requests_on(chart);
+                    if (requests.empty() || (prints && hours.opens > 960)) requests = {"1D"};
+                    if (trades && chart == std::string("1D")) requests.clear();  // see NOT ASKED YET
+                    requests.push_back("1W");
+                    count({share, chart, requests, prints, at(live_day, 570), trades,
+                           {"that list with a Saturday, day 12", {{12, {hours}}}, {}, true}});
+                }
     // With the day part first in the text a date is that of the day part, too. expectation corrected: Wednesday, day 9,
     // is told as day 10 -> as day 9, because its night is the one in front of it (see day_first).
     odd(day_first, {"15", "60"}, weekend);
