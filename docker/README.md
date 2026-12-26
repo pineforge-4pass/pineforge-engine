@@ -270,11 +270,11 @@ digest check. Empty or whitespace-only source, a finding from the allowlist,
 or an allowlist check that cannot run stops the request before compilation.
 
 The container compiles the strategy first, whatever limit is set for the run. The largest of 29 public
-strategies took 512 MiB and 7 seconds for that. [With a disk](../docs/pages/memory-management.md#memory_compile)
+strategies took 512 MiB and 7 seconds for that. [With a disk](../docs/pages/memory-management.md#compile-in-a-step-of-its-own-memory_compile)
 256 MiB are enough and take a minute, without one 384 MiB. A longer script needs more.
 `PINEFORGE_MEMORY_PLAN=1` prints how much memory the run itself needs, in the place of the run.
 `PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto` then keeps the run and its files inside the container. See
-[the size of a container](../docs/pages/memory-management.md#memory_container).
+[the size of a container](../docs/pages/memory-management.md#give-a-run-a-container-of-the-right-size-memory_container).
 
 ### Check the compiled strategy before loading
 
@@ -713,7 +713,7 @@ empty text, a list and an object set nothing.
 `PINEFORGE_MARKET_PROFILE` (the harness's `--market-profile`) names a market profile of the
 image. It has the hours, the price step and the other facts of a kind of market, for all that
 your own file leaves open. The file counts first, name by name:
-[The facts of a market](../docs/pages/configuration.md#market_facts). Where the profile has no
+[The facts of a market](../docs/pages/configuration.md#the-facts-of-a-market-market_facts). Where the profile has no
 days off, the report says so: name them in your file, in `session_holidays`.
 `docker run --rm --entrypoint /opt/pineforge/bin/pineforge-run IMAGE --list-market-profiles`
 prints the names.
@@ -1087,7 +1087,7 @@ docker run --rm \
   the same rule to inventory bytes in the binder; the runner reads none. Empty,
   negative and non-integer values are usage errors. `PINEFORGE_TV_COMPAT` is
   gone: the entrypoint refuses it (exit 2) and names
-  [the settings in its place](../docs/pages/public-contract.md#removed_options).
+  [the settings in its place](../docs/pages/public-contract.md#options-that-200-removed-removed_options).
   The chart can be its own input or be cut from finer bars
   (`PINEFORGE_SCRIPT_TF` above the input timeframe): the merge goes by the chart
   bar's own times either way. The run
@@ -1103,7 +1103,7 @@ docker run --rm \
   them at N bars back; a length of N + 1 fits. TradingView's cap is 15,000.
 - A script's arrays, matrices and maps end where TradingView's end. `PINEFORGE_LIMIT_ARRAY_ELEMENTS`,
   `PINEFORGE_LIMIT_MATRIX_ELEMENTS` and `PINEFORGE_LIMIT_MAP_PAIRS` set another end:
-  [one table](../docs/pages/memory-management.md#memory_script_ends) has the three ends and settings.
+  [one table](../docs/pages/memory-management.md#where-a-list-a-matrix-and-a-map-end-memory_script_ends) has the three ends and settings.
 - In all four, `0` means no limit; empty, negative and non-integer values are usage errors. The flag of
   `run_json.py`, such as `--limit-ta-lookback N`, takes precedence over its variable.
 - An index or feed the harness cannot install (for example: not JSON, a bad
@@ -1452,7 +1452,7 @@ warning is gone.
 Where the figures can't be trusted though the run ended well, `read_first` stands right ahead of
 `summary`: whole sentences, for example on hours that are cut at midnight. Whoever shows the
 figures shows these first
-([report schema](../docs/pages/report-schema.md#report_read_first)).
+([report schema](../docs/pages/report-schema.md#what-to-show-ahead-of-the-figures-report_read_first)).
 
 ## Backtest fingerprint
 

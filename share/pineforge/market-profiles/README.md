@@ -3,7 +3,7 @@
 Each `NAME.json` in this folder is a market profile: the facts of one kind of market, to
 choose with `--market-profile NAME`. It is for a price file that you bring; no prices come
 with it. How it counts beside your own values stands in
-[The facts of a market](../../../docs/pages/configuration.md#market_facts).
+[The facts of a market](../../../docs/pages/configuration.md#the-facts-of-a-market-market_facts).
 
 ```json
 {

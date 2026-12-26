@@ -344,7 +344,7 @@ how many it missed; a host that only uses its callbacks is unaffected.
 `--process-memory-limit` includes `window` and also sets an upper number for
 the whole process. What this section says of a run with `window` is true for
 every run with that limit, also with a converted strategy. See
-[the memory of a live run](../docs/pages/memory-management.md#memory_live).
+[the memory of a live run](../docs/pages/memory-management.md#the-memory-of-a-live-run-memory_live).
 
 Even under `window`, some state still grows with the run: the engine's closed
 trades (`trades_`, whose older rows sit in the engine's own scratch files
@@ -834,7 +834,7 @@ probes from another terminal while the run goes on.
   `--native-event-retention window`. It refuses `commands` and `full`, because
   these grow with the inputs. The folder of the ledger has to lie on a disk.
   The parts of the number and the rules are in the
-  [memory guide](../docs/pages/memory-management.md#memory_live).
+  [memory guide](../docs/pages/memory-management.md#the-memory-of-a-live-run-memory_live).
 
 Headroom is approximately twice the accounted SQLite page bytes, plus any
 earlier WAL pages still owed to the main file, at most one sector of frame
@@ -954,7 +954,7 @@ $A/bin/pineforge-feed --help
 
 The `README.md` in the archive has the three commands that lead from the first price to
 the orders. Your strategy is compiled by [the ready image](../docker/README.md#two-phase-run);
-[lesson 6](../docs/pages/lessons.md#lesson_live) has the command.
+[lesson 6](../docs/pages/lessons.md#lesson-6-live-with-the-same-script-lesson_live) has the command.
 [Live prices with play money](#live-prices-with-play-money) explains such commands one by one:
 `build-feed/pineforge-feed` and `build-live/bin/pineforge-live` are these two programs there, and
 your own strategy stands in for the example.
@@ -1208,7 +1208,7 @@ prints: a strategy that requests larger timeframes can trade differently with th
 in a backtest. With 2.0.2 leave them out, and don't set `closing_prints`, if a break inside the
 trading day cuts a bar of your chart short, on a chart of weeks or months made of finer bars,
 and on hours round the clock such as `1700-1700`.
-What is left stands in [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live).
+What is left stands in [Backtest vs live](../docs/pages/streaming.md#backtest-vs-live-backtest_vs_live).
 
 A chart with early and late bars gets its whole day in `--session`, such as `0400-2000`, beside
 its regular hours: the whole line stands below, "A US share with early and late bars". With the
@@ -1340,7 +1340,7 @@ requests are those of a backtest over the same finer bars. It is so on every cha
 minutes to months, also if the strategy requests an hour on a chart of 45 minutes, or a day of
 a share with early and late trading, whose regular hours begin or end inside a chart bar.
 The runner of 2.0.2 and before made the chart's bars itself: what that changes there stands in
-[Backtest vs live](../docs/pages/streaming.md#backtest_vs_live). A ledger that it has made of
+[Backtest vs live](../docs/pages/streaming.md#backtest-vs-live-backtest_vs_live). A ledger that it has made of
 finer bars is refused: begin a new one.
 
 - Both files hold bars of `--input-tf`, each labelled at its own session-aware
@@ -1441,7 +1441,7 @@ What follows is a file if it has no `=` or a `/` ahead of its first one, such as
 `./symbol.json`; one file at most. `--market-profile NAME` chooses the facts of a market that
 come with PineForge, and `pineforge-live --list-market-profiles` prints their names. What you
 say yourself counts first, name by name, and the profile last:
-[The facts of a market](../docs/pages/configuration.md#market_facts).
+[The facts of a market](../docs/pages/configuration.md#the-facts-of-a-market-market_facts).
 
 A single field counts before both. `--syminfo NAME=VALUE`
 takes every field that a backtest's `PINEFORGE_SYMINFO` file takes, for example `type`,
@@ -1749,7 +1749,7 @@ magnifier, so there its trades can differ. A notice says so for each switch.
 One chart is the exception: `calc_on_every_history_tick=true` is refused at the start on
 a chart of several days, such as `3D`, that is joined from shorter bars, where the history
 ticks would count other dates than the chart does
-([Backtest vs live](../docs/pages/streaming.md#backtest_vs_live)).
+([Backtest vs live](../docs/pages/streaming.md#backtest-vs-live-backtest_vs_live)).
 It also takes `fill_orders_on_standard_ohlc=true`, which changes nothing here because
 the runner's chart has the market's own bars, and any `backtest_fill_limits_assumption`.
 It also refuses an account in another currency than the
@@ -1815,7 +1815,7 @@ Confirmed-bar stream fixes also close the earlier default-sized both-sided stop
 discrepancy (the historical audit measured batch 276 versus stream 277 trades).
 POOC and all requests remain refused by the original-only receipt policy; the runtime's
 new equivalence tests do not automatically widen runner admission. See
-[Backtest vs live](../docs/pages/streaming.md#backtest_vs_live) for deliberate
+[Backtest vs live](../docs/pages/streaming.md#backtest-vs-live-backtest_vs_live) for deliberate
 historical look-ahead differences and for days that the run's list leaves
 out. Capability checks do not change default batch computation, matching
 or margin.
@@ -1920,7 +1920,7 @@ open journals of the retired Python `pineforge-live` runtime, and that runtime's
 evidence does not validate this execution path: record native parity and
 recovery evidence before replacing a Python deployment.
 
-See [Backtest vs live](../docs/pages/streaming.md#backtest_vs_live) for the
+See [Backtest vs live](../docs/pages/streaming.md#backtest-vs-live-backtest_vs_live) for the
 confirmed-bar contract, historical look-ahead exceptions, missing-bar refusal,
 and the current `calc_on_order_fills` limit.
 
