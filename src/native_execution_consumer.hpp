@@ -2447,9 +2447,9 @@ private:
                           std::optional<std::int64_t> next = std::nullopt);
     // Behind the close of a date's own hours, or Friday's if a weekend trades, an input can come whose script bar has
     // been calculated already. It lies in none. The history of the inputs, the hook and the series have it as ever.
-    bool pass_input(NativeStrategyHost& engine, const Bar& bar,
-                    const native_calendar::NativeInterval& interval, int index);
+    bool pass_input(NativeStrategyHost&, const Bar& bar, const native_calendar::NativeInterval& interval, int index);
     bool on_open_weekend(const native_calendar::NativeInterval& script, std::int64_t stamp) const;
+    bool ends_trading(const NativeStrategyHost&, std::int64_t ms) const;  // as native_calendar::trading_ends_at
     // A run over all bars at once has such an input in its script bar. So a warning names the first by its time `at`.
     void name_passed_input(std::int64_t at, bool weekend = false) noexcept;
     // The same for the first bar that is stamped where trading ends, or the first trade in that minute, if nobody has

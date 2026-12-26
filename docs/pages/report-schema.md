@@ -944,8 +944,9 @@ closing print otherwise in its requests, so these, and with them trades, can dif
 well, such as noon or the end of a night, the value is 2, or `all`. If it stamps each bar at its
 end, stamp the bars at their openings. If it goes on behind the close, leave out what comes then or
 give the run the longer hours. A chart of a larger timeframe refuses such a bar, and so does
-`pineforge-live` on every chart, but not on hours round the clock such as `1700-1700`. Hours that go
-on for a moment behind their close, such as `0845-1345E0845-1346`, don't raise the warning.
+`pineforge-live` on every chart, but not on hours round the clock such as `1700-1700`. There a bar at
+Friday's close raises the warning on every chart, also on one that is made of shorter bars. Hours that
+go on for a moment behind their close, such as `0845-1345E0845-1346`, don't raise it.
 
 With `closing_prints` at 1 a run gives the same warning only where the trading day goes on behind a
 close: at noon ahead of a break, or at the end of a night that opens the day, as Monday's does on a
