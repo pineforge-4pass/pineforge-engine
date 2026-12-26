@@ -2,31 +2,30 @@
 #include "oracle_fixture_config_shim.hpp"
 
 /*
- * test_margin_call_intrabar_chronology.cpp — finding-308: TV places the
- * forced-liquidation event chronologically on the synthesized intrabar path.
+ * test_margin_call_intrabar_chronology.cpp — the forced-liquidation event has
+ * its place on the synthesized intrabar path, as on TradingView.
  *
  * When a priced exit of the live position fills on a bar whose adverse
  * extreme comes STRICTLY earlier on the engine's own OHLC path
  * (bar_path_uses_high_first proximity rule) than the exit's fill, and the
- * pre-fill position is already in margin deficit at that extreme, TV slices
- * FIRST (floor-before-4x nibble, filled at the extreme, "Margin call" tag)
- * and the exit then closes the reduced remainder. Previously the engine
- * checked margin once AFTER all order processing, so a same-bar full exit
- * hid the deficit (FLAT early-return) and the event was lost.
+ * pre-fill position is already in margin deficit at that extreme, the call
+ * slices FIRST (floor-before-4x nibble, filled at the extreme, "Margin call"
+ * tag) and the exit then closes the reduced remainder. One margin check AFTER
+ * all order processing would lose the event: a same-bar full exit hides the
+ * deficit.
  *
- * The intrabar-margin rule, illustrated with synthetic quantities
- * (short 3, adverse high 2000.00, equity 5993.62, deficit 6.38):
- * q_min 0.00319 -> floor 0.0031 -> 4x = 0.0124.
+ * The prices are made up: short 4.5 @ 2000 with 9081. At the adverse high
+ * 2010 the equity is 9036 and the deficit 9:
+ * q_min 0.00447 -> floor 0.0044 -> 4x = 0.0176.
  *
- *   A. HIGH-first bar, TP limit fills after the high -> slice 0.0124@high,
- *      TP closes the remainder 2.9876 in the synthetic book.
- *   B. LOW-first bar with the SAME large deficit at the high -> the exit
- *      fills before the extreme on the path -> NO margin call. (The two
- *      tape bars reproduce this ordering, which a naive
- *      check-before-orders would false-fire.)
+ *   A. HIGH-first bar, TP limit fills after the high -> slice 0.0176@high,
+ *      TP closes the remainder 4.4824.
+ *   B. LOW-first bar with the SAME deficit at the high -> the exit fills
+ *      before the extreme on the path -> NO margin call. (A naive
+ *      check-before-orders would false-fire here.)
  *   C. TIE — the exit stop fills exactly AT the adverse extreme -> exit
- *      first, NO margin call. (Protects the quiet SL-stop bars.)
- *   D. SL stop strictly BEFORE the extreme -> quiet (same protection).
+ *      first, NO margin call.
+ *   D. SL stop strictly BEFORE the extreme -> quiet.
  *   E. Partial exit variant: exactly ONE margin-call slice on the bar (the
  *      end-of-bar cascade is consumed by the chronological slice; the
  *      survivor is re-checked from the next bar on).
@@ -96,11 +95,11 @@ static int margin_call_rows(const MCEngine& eng) {
     return count;
 }
 
-// Synthetic illustration: a 1x short of 3 at 1999.00 with 5996.62 cash
-// carries a resting strategy.exit. At a 2000.00 high its equity is
-// 5993.62 and its deficit is 6.38 USDT: q_min = 3 - 5993.62/2000 = 0.00319,
-// floored to 0.0031 at qty_step 0.0001, 4x = 0.0124.
-// Assertions below retain the original fixture quantities.
+// A 1x short of 4.5 at 2000 with 9081 cash carries a resting strategy.exit.
+// At the 2010 high its equity is 9081 - 45 = 9036 and it needs 9045:
+// q_min = 4.5 - 9036/2010 = 0.00447761, floored to 0.0044 at qty_step 0.0001,
+// 4x = 0.0176. (Cut after the 4x it would be 0.0179.) Up to a price of 2009
+// nothing is missing.
 class ChronologyShortProbe : public MCEngine {
 public:
     enum class ExitKind { TpLimit, SlStop };
@@ -110,7 +109,7 @@ public:
                          double margin = 100.0)
         : kind_(kind), exit_level_(exit_level),
           exit_qty_percent_(exit_qty_percent) {
-        initial_capital_ = 9373.54;
+        initial_capital_ = 9081.0;
         default_qty_type_ = QtyType::FIXED;
         commission_type_ = CommissionType::PERCENT;
         commission_value_ = 0.0;
@@ -123,7 +122,7 @@ public:
     void on_source_bar(const Bar& /*bar*/) override {
         if (bar_index_ == 0) {
             // Market short queued at the signal bar; fills at bar1 open.
-            strategy_entry("S", false, kNaN, kNaN, /*qty=*/2.5105);
+            strategy_entry("S", false, kNaN, kNaN, /*qty=*/4.5);
         } else if (bar_index_ == 1) {
             // Armed while the position is live; rests for the event bar.
             const double limit =
@@ -143,41 +142,44 @@ private:
 
 static std::vector<Bar> seed_bars(const Bar& event_bar) {
     return {
-        mk_bar(1000, 3706.26, 3706.26, 3706.26, 3706.26, 1.0),  // 0: signal
-        mk_bar(2000, 3706.26, 3706.26, 3706.26, 3706.26, 1.0),  // 1: fill+arm
-        event_bar,                                              // 2: event
+        mk_bar(1000, 2000.0, 2000.0, 2000.0, 2000.0, 1.0),  // 0: signal
+        mk_bar(2000, 2000.0, 2000.0, 2000.0, 2000.0, 1.0),  // 1: fill+arm
+        event_bar,                                          // 2: event
     };
 }
 
-// HIGH-first event bar (|3721.62-3712| = 9.62 < |3712-3660| = 52): the
-// path is O -> H -> L -> C, so the adverse high (path position 1.0) comes
-// strictly before the TP limit 3664.69 on the H->L leg (position ~1.92).
+// HIGH-first event bar (|2010-2004| = 6 < |2004-1970| = 34): the path is
+// O -> H -> L -> C, so the adverse high (path position 1.0) comes strictly
+// before the TP limit 1972 on the H->L leg (position 1.95).
 static Bar high_first_event_bar() {
-    return mk_bar(3000, 3712.0, 3721.62, 3660.0, 3665.0, 1.0);
+    return mk_bar(3000, 2004.0, 2010.0, 1970.0, 1975.0, 1.0);
 }
 
-// ---- A: the confirmed gap event fires the 0.0084 slice ---------------------
+// expectation corrected: the sizes and prices of the old bars -> those below, because the prices are
+// made up.
+
+// ---- A: the deficit at the high fires the 0.0176 slice ---------------------
 
 static void test_gap_event_slices_before_tp_exit() {
     std::printf("test_gap_event_slices_before_tp_exit\n");
     std::vector<Bar> bars = seed_bars(high_first_event_bar());
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::TpLimit,
-                             /*exit_level=*/3664.69);
+                             /*exit_level=*/1972.0);
     eng.run(bars.data(), (int)bars.size());
 
-    // Slice first (0.0084 @ the adverse high), then the TP closes the
-    // remainder 2.5021 at the unslipped limit.
+    // Slice first (0.0176 @ the adverse high), then the TP closes the
+    // remainder 4.4824 at the unslipped limit.
     CHECK(eng.trade_count() == 2);
     CHECK(margin_call_rows(eng) == 1);
     CHECK(eng.exit_comment(0) == std::string("Margin call"));
-    CHECK(near(eng.trade_size(0), -0.0084, 1e-9));
-    CHECK(near(eng.exit_price(0), 3721.62));
-    CHECK(near(eng.entry_price(0), 3706.26));
+    CHECK(near(eng.trade_size(0), -0.0176, 1e-9));
+    CHECK(near(eng.exit_price(0), 2010.0));
+    CHECK(near(eng.entry_price(0), 2000.0));
     CHECK(eng.exit_bar(0) == 2);
     CHECK(eng.exit_comment(1) != std::string("Margin call"));
-    CHECK(near(eng.trade_size(1), -2.5021, 1e-9));
-    CHECK(near(eng.exit_price(1), 3664.69));
+    CHECK(near(eng.trade_size(1), -4.4824, 1e-9));
+    CHECK(near(eng.exit_price(1), 1972.0));
     CHECK(near(eng.position_size(), 0.0));
 }
 
@@ -185,22 +187,21 @@ static void test_gap_event_slices_before_tp_exit() {
 
 static void test_low_first_large_deficit_stays_quiet() {
     std::printf("test_low_first_large_deficit_stays_quiet\n");
-    // Synthetic LOW-first (|26-25| = 1 > |25-24.90| = 0.10): path is
-    // O -> L -> H -> C. A TP at 24.95 reduces 4 short units to 1
-    // BEFORE the adverse high; the unreduced book could still be 1.00
-    // short at that high. This is the naive check-before-orders false-fire
-    // shape; assertions below keep the original tape bars and quantities.
+    // LOW-first (|2010-1974| = 36 > |1974-1970| = 4): path is O -> L -> H ->
+    // C. The TP at 1972 closes the short BEFORE the adverse high; the
+    // unreduced book would still be 9 short at that high. This is the naive
+    // check-before-orders false-fire shape.
     std::vector<Bar> bars = seed_bars(
-        mk_bar(3000, 3666.0, 3721.62, 3660.0, 3700.0, 1.0));
+        mk_bar(3000, 1974.0, 2010.0, 1970.0, 2000.0, 1.0));
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::TpLimit,
-                             /*exit_level=*/3664.69);
+                             /*exit_level=*/1972.0);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);
     CHECK(margin_call_rows(eng) == 0);
-    CHECK(near(eng.trade_size(0), -2.5105, 1e-9));
-    CHECK(near(eng.exit_price(0), 3664.69));
+    CHECK(near(eng.trade_size(0), -4.5, 1e-9));
+    CHECK(near(eng.exit_price(0), 1972.0));
     CHECK(near(eng.position_size(), 0.0));
 }
 
@@ -213,13 +214,13 @@ static void test_exit_at_extreme_ties_to_exit_first() {
     std::vector<Bar> bars = seed_bars(high_first_event_bar());
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::SlStop,
-                             /*exit_level=*/3721.62);
+                             /*exit_level=*/2010.0);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);
     CHECK(margin_call_rows(eng) == 0);
-    CHECK(near(eng.trade_size(0), -2.5105, 1e-9));
-    CHECK(near(eng.exit_price(0), 3721.62));
+    CHECK(near(eng.trade_size(0), -4.5, 1e-9));
+    CHECK(near(eng.exit_price(0), 2010.0));
     CHECK(near(eng.position_size(), 0.0));
 }
 
@@ -227,18 +228,18 @@ static void test_exit_at_extreme_ties_to_exit_first() {
 
 static void test_sl_stop_before_extreme_stays_quiet() {
     std::printf("test_sl_stop_before_extreme_stays_quiet\n");
-    // Stop 3715 fills on the O->H leg at position ~0.31, before the high at
-    // 1.0 — the quiet SL-stop class.
+    // Stop 2007 fills on the O->H leg at position 0.5, before the high at
+    // 1.0. Nothing is missing at 2007 yet.
     std::vector<Bar> bars = seed_bars(high_first_event_bar());
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::SlStop,
-                             /*exit_level=*/3715.0);
+                             /*exit_level=*/2007.0);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);
     CHECK(margin_call_rows(eng) == 0);
-    CHECK(near(eng.trade_size(0), -2.5105, 1e-9));
-    CHECK(near(eng.exit_price(0), 3715.0));
+    CHECK(near(eng.trade_size(0), -4.5, 1e-9));
+    CHECK(near(eng.exit_price(0), 2007.0));
     CHECK(near(eng.position_size(), 0.0));
 }
 
@@ -248,18 +249,19 @@ static void test_partial_exit_single_slice_per_bar() {
     std::printf("test_partial_exit_single_slice_per_bar\n");
     // A 1% partial TP leaves a live survivor after the slice + exit. The
     // end-of-bar cascade must not book a second same-bar slice (the
-    // chronological one consumed the bar's event; TV re-checks the survivor
-    // on the NEXT bar — the seed's own 20:30 -> 20:45 sequence).
+    // chronological one consumed the bar's event; the survivor is re-checked
+    // on the NEXT bar).
     std::vector<Bar> bars = seed_bars(high_first_event_bar());
-    bars.push_back(mk_bar(4000, 3665.0, 3665.0, 3665.0, 3665.0, 1.0));
+    bars.push_back(mk_bar(4000, 1975.0, 1975.0, 1975.0, 1975.0, 1.0));
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::TpLimit,
-                             /*exit_level=*/3664.69,
+                             /*exit_level=*/1972.0,
                              /*exit_qty_percent=*/1.0);
     eng.run(bars.data(), (int)bars.size());
 
-    // On the event bar: exactly one Margin-call slice (0.0084) plus the
-    // 1%-frozen partial (0.0251). The survivor stays short.
+    // On the event bar: exactly one Margin-call slice (0.0176) plus the
+    // partial of 1% frozen before it (0.0450; 1% of what the slice leaves
+    // would be 0.0448). The survivor stays short.
     int event_bar_mc_rows = 0;
     for (int i = 0; i < eng.trade_count(); ++i) {
         if (eng.exit_bar(i) == 2
@@ -270,10 +272,10 @@ static void test_partial_exit_single_slice_per_bar() {
     CHECK(event_bar_mc_rows == 1);
     CHECK(eng.trade_count() >= 2);
     CHECK(eng.exit_comment(0) == std::string("Margin call"));
-    CHECK(near(eng.trade_size(0), -0.0084, 1e-9));
-    CHECK(near(eng.exit_price(0), 3721.62));
-    CHECK(near(eng.trade_size(1), -0.0251, 1e-9));
-    CHECK(near(eng.exit_price(1), 3664.69));
+    CHECK(near(eng.trade_size(0), -0.0176, 1e-9));
+    CHECK(near(eng.exit_price(0), 2010.0));
+    CHECK(near(eng.trade_size(1), -0.0450, 1e-9));
+    CHECK(near(eng.exit_price(1), 1972.0));
     CHECK(eng.position_size() < 0.0);  // survivor carried past the event bar
 }
 
@@ -284,14 +286,14 @@ static void test_disabled_emulator_stays_quiet() {
     std::vector<Bar> bars = seed_bars(high_first_event_bar());
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::TpLimit,
-                             /*exit_level=*/3664.69,
+                             /*exit_level=*/1972.0,
                              /*exit_qty_percent=*/100.0,
                              /*margin=*/0.0);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);
     CHECK(margin_call_rows(eng) == 0);
-    CHECK(near(eng.trade_size(0), -2.5105, 1e-9));
+    CHECK(near(eng.trade_size(0), -4.5, 1e-9));
 }
 
 // ---- G: handle reuse reproduces the same rows ------------------------------
@@ -301,7 +303,7 @@ static void test_rerun_reproduces_slice() {
     std::vector<Bar> bars = seed_bars(high_first_event_bar());
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::TpLimit,
-                             /*exit_level=*/3664.69);
+                             /*exit_level=*/1972.0);
     eng.run(bars.data(), (int)bars.size());
     CHECK(eng.trade_count() == 2);
     CHECK(margin_call_rows(eng) == 1);
@@ -310,9 +312,9 @@ static void test_rerun_reproduces_slice() {
     eng.run(bars.data(), (int)bars.size());
     CHECK(eng.trade_count() == 2);
     CHECK(margin_call_rows(eng) == 1);
-    CHECK(near(eng.trade_size(0), -0.0084, 1e-9));
-    CHECK(near(eng.exit_price(0), 3721.62));
-    CHECK(near(eng.trade_size(1), -2.5021, 1e-9));
+    CHECK(near(eng.trade_size(0), -0.0176, 1e-9));
+    CHECK(near(eng.exit_price(0), 2010.0));
+    CHECK(near(eng.trade_size(1), -4.4824, 1e-9));
 }
 
 }  // namespace

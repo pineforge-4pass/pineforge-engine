@@ -85,7 +85,7 @@ public:
         : kind_(kind), exit_level_(exit_level),
           exit_qty_percent_(exit_qty_percent) {
         pineforge::source::PineStrategyConfig config;
-        config.initial_capital = 9373.54;
+        config.initial_capital = 9081.0;
         config.default_qty_type = static_cast<int>(QtyType::FIXED);
         config.commission_type = static_cast<int>(CommissionType::PERCENT);
         config.commission_value = 0.0;
@@ -99,7 +99,7 @@ public:
     void on_source_bar(const Bar& /*bar*/) override {
         if (pine_bar_index() == 0) {
             // Market short queued at the signal bar; fills at bar1 open.
-            strategy_entry("S", false, kNaN, kNaN, /*qty=*/2.5105);
+            strategy_entry("S", false, kNaN, kNaN, /*qty=*/4.5);
         } else if (pine_bar_index() == 1) {
             // Armed while the position is live; rests for the event bar.
             const double limit =
@@ -119,17 +119,19 @@ private:
 
 static std::vector<Bar> seed_bars(const Bar& event_bar) {
     return {
-        mk_bar(1000, 3706.26, 3706.26, 3706.26, 3706.26, 1.0),  // 0: signal
-        mk_bar(2000, 3706.26, 3706.26, 3706.26, 3706.26, 1.0),  // 1: fill+arm
-        event_bar,                                              // 2: event
+        mk_bar(1000, 2000.0, 2000.0, 2000.0, 2000.0, 1.0),  // 0: signal
+        mk_bar(2000, 2000.0, 2000.0, 2000.0, 2000.0, 1.0),  // 1: fill+arm
+        event_bar,                                          // 2: event
     };
 }
 
-// HIGH-first event bar (|3721.62-3712| = 9.62 < |3712-3660| = 52): the
-// path is O -> H -> L -> C, so the adverse high (path position 1.0) comes
-// strictly before the TP limit 3664.69 on the H->L leg (position ~1.92).
+// The prices are made up. HIGH-first event bar (|2010-2004| = 6 <
+// |2004-1970| = 34): the path is O -> H -> L -> C, so the adverse high (path
+// position 1.0) comes strictly before the TP limit 1972 on the H->L leg
+// (position 1.95). At 100 % margin that high would bring a call: the short of
+// 4.5 needs 9045 there and has 9081 - 45 = 9036. At zero margin it brings none.
 static Bar high_first_event_bar() {
-    return mk_bar(3000, 3712.0, 3721.62, 3660.0, 3665.0, 1.0);
+    return mk_bar(3000, 2004.0, 2010.0, 1970.0, 1975.0, 1.0);
 }
 
 // Ported from tests/test_margin_call_intrabar_chronology.cpp:281.
@@ -137,13 +139,14 @@ static void test_zero_margin_full_limit_exit() {
     std::vector<Bar> bars = seed_bars(high_first_event_bar());
 
     ChronologyShortProbe eng(ChronologyShortProbe::ExitKind::TpLimit,
-                             /*exit_level=*/3664.69,
+                             /*exit_level=*/1972.0,
                              /*exit_qty_percent=*/100.0);
     eng.run(bars.data(), (int)bars.size());
 
     CHECK(eng.trade_count() == 1);
     CHECK(margin_call_rows(eng) == 0);
-    CHECK(near(eng.trade_size(0), -2.5105, 1e-9));
+    // expectation corrected: the size of the old short -> this one, because the prices are made up.
+    CHECK(near(eng.trade_size(0), -4.5, 1e-9));
 }
 
 }  // namespace intrabar_chronology

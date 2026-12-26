@@ -885,13 +885,13 @@ static void test_held_exit_levels_at_the_next_open() {
 
 // ─────────────────────────────────────────────────────────────────────
 // A per-bar re-issued exit-at-activation trail (trail_points refreshed from
-// close, trail_offset = 0 — the boztilkiserhan serhan1 WMA scalp shape) must
-// NOT retro-arm off the carried post-entry peak when a refreshed (lower)
-// activation undercuts it. TV rule, fitted to every clean trailing exit
-// on those tapes: level_t = entry ± prevBarClose*perc, live from the
-// bar after entry, fill AT the level on the intrabar cross (open if gapped).
-// Bars below are the real 2025-04-09 discriminating tape: the engine used to
-// exit at the 14:15 open 1475.99 while TV holds to 16:30 @1501.19.
+// close, trail_offset = 0) must NOT retro-arm off the carried post-entry peak
+// when a refreshed (lower) activation undercuts it. The rule, as on
+// TradingView: level_t = entry ± prevBarClose*perc, live from the bar after
+// entry, fill AT the level on the intrabar cross (open if gapped).
+// The prices below are made up. Bar 2's high lies a few ticks above the level
+// that its own close sets: armed off that high, the trail would sell at bar
+// 3's open, 199.10. It holds, and bar 4 crosses the next level at 203.02.
 // ─────────────────────────────────────────────────────────────────────
 class ReissuedTrailRetroArmProbe : public pineforge::source::PineStrategyHost {
 public:
@@ -917,28 +917,28 @@ public:
     }
 };
 
-static void test_reissued_trail_holds_to_tv_exit_no_retro_arm() {
-    std::printf("test_reissued_trail_holds_to_tv_exit_no_retro_arm\n");
+static void test_reissued_trail_holds_no_retro_arm() {
+    std::printf("test_reissued_trail_holds_no_retro_arm\n");
     ReissuedTrailRetroArmProbe p;
     Bar bars[5] = {
-        // signal bar; entry fills next open @1478.84
-        {1478.84, 1478.84, 1478.84, 1478.84, 1000, kT0_UTC + 0 * k15m_ms},
-        // entry bar; close 1486.70 -> next level ceil(2230.05)t = 1501.15
-        {1478.84, 1487.00, 1475.00, 1486.70, 1000, kT0_UTC + 1 * k15m_ms},
-        // "14:00": peak 1501.03 < level 1501.15 -> hold. close 1475.99
-        // refreshes the level to ceil(2213.985)t = 1500.98 < carried peak.
-        {1486.69, 1501.03, 1473.27, 1475.99, 1000, kT0_UTC + 2 * k15m_ms},
-        // "14:15": retro-arm bar. Nothing crosses 1500.98; the old code
-        // pre-armed off the 1501.03 peak and gap-filled at the open 1475.99.
-        // close 1489.89 -> level ceil(2234.835)t = 1501.19.
-        {1475.99, 1491.82, 1475.89, 1489.89, 1000, kT0_UTC + 3 * k15m_ms},
-        // "16:30": high 1509.00 crosses 1501.19 -> TV exit AT the level.
-        {1489.88, 1509.00, 1488.10, 1497.10, 1000, kT0_UTC + 4 * k15m_ms},
+        // signal bar; entry fills next open @200.00
+        {200.00, 200.00, 200.00, 200.00, 1000, kT0_UTC + 0 * k15m_ms},
+        // entry bar; close 202.10 -> next level ceil(303.15)t = 203.04
+        {200.00, 202.50, 199.00, 202.10, 1000, kT0_UTC + 1 * k15m_ms},
+        // peak 203.01 < level 203.04 -> hold. close 199.10 refreshes the
+        // level to ceil(298.65)t = 202.99 < carried peak.
+        {202.10, 203.01, 198.80, 199.10, 1000, kT0_UTC + 2 * k15m_ms},
+        // retro-arm bar: nothing crosses 202.99.
+        // close 201.10 -> level ceil(301.65)t = 203.02.
+        {199.10, 201.50, 199.00, 201.10, 1000, kT0_UTC + 3 * k15m_ms},
+        // high 204.00 crosses 203.02 -> exit AT the level.
+        {201.10, 204.00, 200.90, 202.50, 1000, kT0_UTC + 4 * k15m_ms},
     };
     p.run(bars, 5);
     CHECK(p.trade_count() == 1);
     if (p.trade_count() == 1) {
-        CHECK(near(p.exit_px(0), 1501.19));
+        // expectation corrected: the price of the old bars -> this one, because the prices are made up.
+        CHECK(near(p.exit_px(0), 203.02));
         CHECK(p.exit_bar_index(0) == 4);
     }
 }
@@ -996,7 +996,7 @@ int main() {
     test_absolute_and_relative_exit_forms_are_actionable();
     test_trailing_activation_is_actionable_but_offset_only_is_inert();
     test_held_exit_levels_at_the_next_open();
-    test_reissued_trail_holds_to_tv_exit_no_retro_arm();
+    test_reissued_trail_holds_no_retro_arm();
     test_strategy_close_market_behavior_remains();
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
