@@ -17,7 +17,8 @@ constexpr const char* roots[]{"one list of trading days", "the days that only th
 
 // Something that is wrong, by its cause. A fact, a chart or a value stands for all that begin so, several are parted by
 // a bar, and without any it is each one. The first row that fits and is counted for these hours takes the value. So
-// the ones that take everything of some hours stand at the end. A row keeps its number for good.
+// the ones that take everything of some hours stand at the end. A row keeps its number for good. If its reason begins
+// with `!`, a script sees a price from the future somewhere in it: no version may go out with such a row.
 struct Known {
     int number;
     Root root;
@@ -29,7 +30,7 @@ const std::vector<Known> known{
     // Weeks, months and several days.
     {28, longer_periods, "plain", "2D by opening, beside it all by date, without|3D by opening, beside it all by date,"
      " without", "request(\"W\")|request(\"2W\")|request(\"M\")",
-     "In front of a bar that the chart lacks the week or the month that ends in it is shown already.", "none yet"},
+     "! In front of a bar that the chart lacks the week or the month that ends in it is shown already.", "none yet"},
     {24, longer_periods, "a week of days off", "3D", "request(\"W\")",
      "On a ready bar of three days that goes on behind a week of days off, the week in front of these is still shown.",
      "none yet"},
@@ -61,7 +62,7 @@ const std::vector<Known> known{
      "With a night alone beside them the exchange's weeks count for other days on ready bars of several days.",
      "#1808"},
     {26, bars_on_file, "a Friday off that trades for Monday", "", "request(\"W\")",
-     "A Friday off that trades for Monday stays in the old week on ready bars beside the exchange's weeks.",
+     "! A Friday off that trades for Monday stays in the old week on ready bars beside the exchange's weeks.",
      "none yet"},
     {27, bars_on_file, "", "2D by date|3D by date", "request(\"D\")",
      "A ready bar of several days whose stamp is a date ends a day early in New York, where midnight in UTC lies on the"
@@ -78,9 +79,9 @@ const std::vector<Known> known{
      " bar, though this one counts.",
      "none yet"},
     {54, bars_on_file, "a Friday off that nobody names", "1W by opening|2W by opening", "",
-     "Where a ready bar of weeks opens on the evening of a Friday off that nobody names, the week in front of it closes"
-     " with this Friday, and a pair of weeks has the usual opening. Beside entries that name their days, that evening"
-     " counts for the old week as well, and `D` shows Monday's price there.",
+     "! Where a ready bar of weeks opens on the evening of a Friday off that nobody names, the week in front of it"
+     " closes with this Friday, and a pair of weeks has the usual opening. Beside entries that name their days, that"
+     " evening counts for the old week as well, and `D` shows Monday's price there.",
      "none yet"},
 
     {38, bars_on_file, "", "", "the run's word on the date that is passed over",
@@ -88,16 +89,16 @@ const std::vector<Known> known{
      " this.",
      "none yet"},
     {42, bars_on_file, "a bar that a file of openings has lost", "", "request(\"W\")|request(\"2W\")",
-     "Where a file of openings has lost Monday's bar the week before is over with its Thursday.", "none yet"},
+     "! Where a file of openings has lost Monday's bar the week before is over with its Thursday.", "none yet"},
     {58, bars_on_file, "a flat bar on file for a weekday without trading", "a chart of hours", "request(\"D\"), time",
      "A requested day for which the file has a flat bar alone opens at the stamp of this bar, such as midnight in UTC.",
      "none yet"},
     {43, bars_on_file, "a flat bar on file for a day off|a flat bar on file for a Saturday", "", "",
-     "A flat bar on file is a day though the run is told that this date is off, or the hours leave it out. Beside a"
+     "! A flat bar on file is a day though the run is told that this date is off, or the hours leave it out. Beside a"
      " named day off `D` with lookahead then has the day's own last price at `close[1]`.",
      "none yet"},
     {48, bars_on_file, "", "a chart round the clock", "request(\"D\")",
-     "Another symbol's bar that opens in front of a day off is over with that date and not with the day behind it.",
+     "! Another symbol's bar that opens in front of a day off is over with that date and not with the day behind it.",
      "none yet"},
     {49, bars_on_file, "", "a chart round the clock", "the warning of a day off that nobody has named",
      "The warning names the trading day behind a day off and not the day off, also if the run is told of this.",
@@ -115,26 +116,31 @@ const std::vector<Known> known{
     {47, longer_periods, "closes of the exchange's own", "", "request(\"2D\")|request(\"3D\")",
      "Within the day a bar of several days closes with the day's last row and not at the exchange's own close.",
      "none yet"},
+    {62, longer_periods, "prices and volumes of the exchange's own", "", "request(\"2D\")|request(\"3D\")",
+     "Within the day a bar of several days has the prices and the volume of its rows, and not those of the exchange's"
+     " own days.",
+     "none yet"},
     {39, bars_on_file, "", "",
      "time(\"2D\")|time_close(\"2D\")|request(\"2D\")|time(\"3D\")|time_close(\"3D\")|request(\"3D\")",
      "Several days count a date that the exchange's days pass over, and leave one out that they have.", "none yet"},
     {40, bars_on_file, "", "2D|3D", "", "So do the bars of a chart of several days that the run joins.", "none yet"},
     {41, bars_on_file, "a Monday off|two days off in a row|a bar that the file has lost|a day off behind an evening|"
      "a day off that trades by night|a night alone that the file passes over", "", "",
-     "What trades on a date that the exchange's days pass over goes to the day in front of it, and this one into the"
+     "! What trades on a date that the exchange's days pass over goes to the day in front of it, and this one into the"
      " new week.",
      "none yet"},
     {46, bars_on_file, "", "", "",
-     "A date that the exchange's days have is no day where the hours or the named days off leave it out.", "none yet"},
+     "! A date that the exchange's days have is no day where the hours or the named days off leave it out.",
+     "none yet"},
 
     // The days that only the rows show.
     {8, days_of_the_rows, "a Saturday that nobody names", "1D|2D|3D|1W", "request(\"D\"), close",
-     "Where the hours change from a date on, one Saturday that nobody names keeps `D` a day back beside the exchange's"
-     " days, on every date that closes later than it.",
+     "! Where the hours change from a date on, one Saturday that nobody names keeps `D` a day back beside the"
+     " exchange's days, on every date that closes later than it.",
      "#1808"},
     {11, longer_periods, "a Saturday that nobody names|the list of all trading days", "2D|3D",
      "request(\"W\")|request(\"M\")",
-     "Where the hours change from a date on, weeks leave a Saturday out on ready bars of several days.", "none yet"},
+     "! Where the hours change from a date on, weeks leave a Saturday out on ready bars of several days.", "none yet"},
     {15, days_of_the_rows, "a Saturday that nobody names", "", "time_tradingday",
      "time_tradingday gives a Saturday that only the rows show the date of the Monday behind it.", "none yet"},
     {16, longer_periods, "a Saturday that nobody names", "1D|2D|3D|1W", "time_close(\"W\")|the bar's time_close",
@@ -143,8 +149,8 @@ const std::vector<Known> known{
     {37, longer_periods, "a Saturday that nobody names|the list of all trading days", "1W", "request(\"D\")",
      "On a ready bar of a week that ends with a Saturday `D` shows its Friday.", "none yet"},
     {9, days_of_the_rows, "a Saturday that nobody names", "", "",
-     "Beside entries that name their days, or where the hours change from a date on, a Saturday that only the rows show"
-     " has no day at all. Written in one entry the same hours give it one.",
+     "! Beside entries that name their days, or where the hours change from a date on, a Saturday that only the rows"
+     " show has no day at all. Written in one entry the same hours give it one.",
      "none yet"},
     {52, days_of_the_rows, "a print at each close and each break", "live", "",
      "Where only the rows show that a Monday's night lies on Sunday's evening, a live run ends the last bar of that"
@@ -161,12 +167,12 @@ const std::vector<Known> known{
      "Where the hours change from a date on, a Saturday has no day on the exchange's own daily bars, whoever names it.",
      "none yet"},
     {5, list_of_days, "a Saturday with hours of its own", "", "",
-     "The Saturday's own evening stays with the Monday whose window lies on it, too.", "none yet"},
+     "! The Saturday's own evening stays with the Monday whose window lies on it, too.", "none yet"},
     {4, list_of_days, "a Saturday with hours of its own|the list of all trading days",
      "1D|2D|3D|1W|1M|a chart of hours", "",
-     "A text of several entries, or one whose hours change from a date on, has no day for a Saturday with hours of its"
-     " own or on the list of all trading days, where a chart is joined or the exchange's days lie beside it. There the"
-     " Saturday belongs to its neighbour.",
+     "! A text of several entries, or one whose hours change from a date on, has no day for a Saturday with hours of"
+     " its own or on the list of all trading days, where a chart is joined or the exchange's days lie beside it. There"
+     " the Saturday belongs to its neighbour.",
      "none yet"},
     {6, list_of_days, "a Friday off that trades for Monday|a day that opens two evenings ahead", "1D|1W|2W", "",
      "Beside entries that name their days the hours of a day off that count for another date are a day of their own on"
@@ -222,7 +228,7 @@ const std::vector<Known> known{
      " have Sunday's as well.",
      "none yet"},
     {2, list_of_days, "", "", "",
-     "A Monday whose first window lies two days ahead opens on the last trading date in front of it, at that time of"
+     "! A Monday whose first window lies two days ahead opens on the last trading date in front of it, at that time of"
      " the day. So Friday is over there, and the bars of the weekend lie in no session.",
      "#1807, #1808, #1810"},
     {13, list_of_days, "", "", "",
@@ -231,18 +237,18 @@ const std::vector<Known> known{
      "#1807"},
 };
 
-// On which hours and in which way, as in the test's argument, on how many values and on how many of their bars. The
-// test prints these lines anew if `counts` stands behind that argument.
+// On which hours and in which way, as in the test's argument, on how many values and on how many of their bars, and on
+// how many of these a price from the future. The test prints these lines anew if `counts` stands behind that argument.
 struct Count {
     int row;
     const char* market;
-    std::size_t values, bars;
+    std::size_t values, bars, ahead = 0;
 };
 const std::vector<Count> counts{
-    {2, "ahead/all_beside", 1588, 214543},
-    {2, "ahead/days_beside", 1990, 151801},
+    {2, "ahead/all_beside", 1588, 214543, 7417},
+    {2, "ahead/days_beside", 1990, 151801, 622},
     {2, "ahead/live", 433, 100580},
-    {2, "ahead/on_file", 775, 14194},
+    {2, "ahead/on_file", 775, 14194, 1},
     {2, "ahead/rows", 2346, 386690},
     {2, "changed/rows", 2089, 263037},
     {3, "entries/rows", 2, 48},
@@ -274,19 +280,19 @@ const std::vector<Count> counts{
     {4, "moved/days_beside", 27, 34},
     {4, "moved/rows", 23, 25},
     {4, "own_night/rows", 24, 26},
-    {4, "weekday_nights/all_beside", 37, 588},
+    {4, "weekday_nights/all_beside", 37, 588, 36},
     {4, "weekday_nights/days_beside", 44, 902},
     {4, "weekday_nights/live", 1, 18},
     {4, "weekday_nights/rows", 25, 45},
-    {5, "evening/all_beside", 78, 2881},
-    {5, "evening/days_beside", 84, 3148},
+    {5, "evening/all_beside", 78, 2881, 15},
+    {5, "evening/days_beside", 84, 3148, 9},
     {5, "evening/live", 35, 2873},
-    {5, "evening/on_file", 49, 421},
+    {5, "evening/on_file", 49, 421, 3},
     {5, "evening/rows", 93, 4450},
-    {5, "weekday_nights/all_beside", 76, 1642},
+    {5, "weekday_nights/all_beside", 76, 1642, 21},
     {5, "weekday_nights/days_beside", 79, 1851},
     {5, "weekday_nights/live", 1, 1},
-    {5, "weekday_nights/on_file", 39, 249},
+    {5, "weekday_nights/on_file", 39, 249, 3},
     {5, "weekday_nights/rows", 90, 2106},
     {6, "entries/rows", 33, 42},
     {6, "evening/all_beside", 34, 67},
@@ -300,10 +306,10 @@ const std::vector<Count> counts{
     {7, "evening/rows", 19, 2371},
     {7, "friday/rows", 5, 17},
     {7, "own_night/rows", 5, 25},
-    {8, "moved/days_beside", 4, 65},
+    {8, "moved/days_beside", 4, 65, 2},
     {9, "entries/rows", 81, 6824},
     {9, "friday/rows", 82, 2033},
-    {9, "moved/all_beside", 28, 65},
+    {9, "moved/all_beside", 28, 65, 2},
     {9, "moved/days_beside", 36, 261},
     {9, "moved/rows", 28, 81},
     {9, "own_night/rows", 87, 3174},
@@ -311,7 +317,7 @@ const std::vector<Count> counts{
     {9, "weekday_nights/days_beside", 6, 30},
     {9, "weekday_nights/rows", 8, 32},
     {10, "moved/on_file", 33, 281},
-    {11, "moved/on_file", 9, 18},
+    {11, "moved/on_file", 9, 18, 1},
     {12, "entries/rows", 1, 1},
     {12, "evening/rows", 2, 11},
     {12, "friday/rows", 1, 1},
@@ -381,15 +387,15 @@ const std::vector<Count> counts{
     {24, "weekday_nights/on_file", 7, 13},
     {25, "night/on_file", 9, 29},
     {25, "weekday_nights/on_file", 9, 35},
-    {26, "one/on_file", 3, 14},
+    {26, "one/on_file", 3, 14, 9},
     {27, "one/on_file", 28, 324},
-    {28, "ahead/on_file", 4, 4},
-    {28, "evening/on_file", 4, 4},
-    {28, "joined/on_file", 4, 4},
-    {28, "moved/on_file", 4, 4},
-    {28, "night/on_file", 4, 4},
-    {28, "one/on_file", 4, 4},
-    {28, "weekday_nights/on_file", 4, 4},
+    {28, "ahead/on_file", 4, 4, 4},
+    {28, "evening/on_file", 4, 4, 4},
+    {28, "joined/on_file", 4, 4, 4},
+    {28, "moved/on_file", 4, 4, 4},
+    {28, "night/on_file", 4, 4, 4},
+    {28, "one/on_file", 4, 4, 4},
+    {28, "weekday_nights/on_file", 4, 4, 4},
     {29, "joined/on_file", 40, 545},
     {29, "moved/on_file", 40, 551},
     {29, "night/on_file", 32, 487},
@@ -430,26 +436,26 @@ const std::vector<Count> counts{
     {40, "one/told_by_file", 538, 2606},
     {40, "weekday_nights/told_by_file", 677, 2933},
     {41, "joined/told_by_file", 204, 2423},
-    {41, "night/told_by_file", 242, 4606},
-    {41, "one/told_by_file", 381, 4807},
-    {41, "weekday_nights/told_by_file", 457, 11784},
-    {42, "night/told_by_file", 4, 171},
-    {42, "one/told_by_file", 4, 63},
-    {42, "weekday_nights/told_by_file", 4, 171},
-    {43, "joined/told_by_file", 11, 168},
-    {43, "night/told_by_file", 19, 410},
-    {43, "one/told_by_file", 7, 45},
-    {43, "weekday_nights/told_by_file", 20, 388},
+    {41, "night/told_by_file", 242, 4606, 20},
+    {41, "one/told_by_file", 381, 4807, 16},
+    {41, "weekday_nights/told_by_file", 457, 11784, 20},
+    {42, "night/told_by_file", 4, 171, 19},
+    {42, "one/told_by_file", 4, 63, 7},
+    {42, "weekday_nights/told_by_file", 4, 171, 19},
+    {43, "joined/told_by_file", 11, 168, 66},
+    {43, "night/told_by_file", 19, 410, 54},
+    {43, "one/told_by_file", 7, 45, 18},
+    {43, "weekday_nights/told_by_file", 20, 388, 54},
     {44, "one/told_by_file", 3, 111},
-    {46, "night/told_by_file", 118, 345},
+    {46, "night/told_by_file", 118, 345, 8},
     {46, "one/told_by_file", 5, 5},
-    {46, "weekday_nights/told_by_file", 176, 3114},
+    {46, "weekday_nights/told_by_file", 176, 3114, 29},
     {47, "joined/told_by_file", 8, 9710},
     {47, "night/told_by_file", 8, 8022},
     {47, "one/told_by_file", 8, 2958},
     {47, "weekday_nights/told_by_file", 8, 8022},
-    {48, "night/other_symbol", 8, 284},
-    {48, "weekday_nights/other_symbol", 8, 284},
+    {48, "night/other_symbol", 8, 284, 142},
+    {48, "weekday_nights/other_symbol", 8, 284, 142},
     {49, "night/other_symbol", 4, 4},
     {49, "weekday_nights/other_symbol", 4, 4},
     {50, "united/live", 2, 168},
@@ -458,7 +464,7 @@ const std::vector<Count> counts{
     {52, "sunday_night/prints", 2, 172},
     {53, "united_noon/prints", 1, 39},
     {54, "night/on_file", 4, 5},
-    {54, "weekday_nights/on_file", 9, 20},
+    {54, "weekday_nights/on_file", 9, 20, 2},
     {55, "own_night/rows", 4, 214},
     {56, "night/all_beside", 1, 1},
     {56, "night/days_beside", 1, 1},
@@ -469,6 +475,10 @@ const std::vector<Count> counts{
     {58, "weekday_nights/told_by_file", 1, 18},
     {60, "unnamed_entries/rows", 141, 30022},
     {61, "unnamed/rows", 10, 4272},
+    {62, "joined/told_by_file", 40, 48550},
+    {62, "night/told_by_file", 40, 40110},
+    {62, "one/told_by_file", 40, 14790},
+    {62, "weekday_nights/told_by_file", 40, 40110},
 };
 
 }  // namespace calendar_answers

@@ -187,6 +187,7 @@ enum Fact {
     flat_day_off, flat_day, flat_saturday,
     two_bars,    // a day behind a day off that TradingView didn't know has two of them on its own file
     own_closes,  // such as those of an auction: each bar on file closes a tick beside the day's last row
+    own_prices,  // all prices of a bar on file lie beside those of its rows, and it has ten times their volume
     named_evening_ahead, named_night_for_tuesday  // the same as above, but the run is told of the day off
 };
 constexpr const char* facts[]{"plain", "a day off", "a day off that nobody names",
@@ -213,6 +214,7 @@ constexpr const char* facts[]{"plain", "a day off", "a day off that nobody names
                               "a flat bar on file for a weekday without trading",
                               "a flat bar on file for a Saturday without trading",
                               "two bars on file for one date", "closes of the exchange's own",
+                              "prices and volumes of the exchange's own",
                               "a named day off behind an evening of trading",
                               "a named Monday off whose night trades for Tuesday"};
 struct Happens {
@@ -306,7 +308,8 @@ const Facts nights_on_file{
     {flat_day, {{24, {{-1, 1500, 2900}, {0, 845, 1345}}, nullptr, Special::without_a_row, {}, Special::flat}}},
     {flat_saturday, {{48, {{0, 845, 1345}}, nullptr, Special::on_file_alone, {}, Special::flat}}},
     {two_bars, {{24}, {25, {{-2, 1500, 2900}, {0, 845, 1345}}, nullptr, Special::as_a_day, {}, Special::twice}}},
-    {own_closes, {{24, {}, off}}}};
+    {own_closes, {{24, {}, off}}},
+    {own_prices, {{24, {}, off}}}};
 const Facts nights_of_others{
     {plain, {}},
     {evening_ahead, {{24}, {25, {{-2, 1500, 2900}, {0, 845, 1345}}}}, 24},
@@ -392,7 +395,8 @@ const std::vector<Kind> kinds{
       {flat_day_off, {{24, {{0, 930, 1600}}, off, Special::on_file_alone, {}, Special::flat}}},
       {flat_day, {{24, {{0, 930, 1600}}, nullptr, Special::without_a_row, {}, Special::flat}}},
       {flat_saturday, {{48, {{0, 930, 1600}}, nullptr, Special::on_file_alone, {}, Special::flat}}},
-      {own_closes, {{24, {}, off}}}}},
+      {own_closes, {{24, {}, off}}},
+      {own_prices, {{24, {}, off}}}}},
     {"clock", "24x7", utc, 60, every_hour, {{quiet_day, {{24, {{0, 0, 2400}}, nullptr, Special::without_a_row}}}},
      on_ready_charts},
     {"joined", "1800-1700:23456", new_york, 60, [](int date) { return weekdays(date, {{-1, 1800, 4100}}); },
@@ -414,7 +418,8 @@ const std::vector<Kind> kinds{
       {flat_day_off, {{24, {{-1, 1800, 4100}}, off, Special::on_file_alone, {}, Special::flat}}},
       {flat_day, {{24, {{-1, 1800, 4100}}, nullptr, Special::without_a_row, {}, Special::flat}}},
       {flat_saturday, {{48, {{-1, 1800, 4100}}, nullptr, Special::on_file_alone, {}, Special::flat}}},
-      {own_closes, {{24, {}, off}}}},
+      {own_closes, {{24, {}, off}}},
+      {own_prices, {{24, {}, off}}}},
      // "Where each day is stamped at its opening, a day off moves nothing, and nothing warns" (docs/pages/mtf.md).
      {{plain, {}}, {quiet_day, {{24}}}, {day_off, {{24, {}, off}}}}},
     {"pause", "0900-1130,1230-1500:23456", tokyo, 30,
@@ -634,7 +639,7 @@ constexpr std::size_t count_of_units = std::size(all_units);
 
 enum class What {
     opening, end, next_bar, date, change, first_bar, last_bar, average, kept,
-    requested_time, requested_close, close_before,
+    requested_time, requested_close, close_before, requested_open, requested_high, requested_low, requested_volume,
     // of a chart bar of a day or longer
     bar_time, bar_end, bar_open, bar_close, bar_volume, bars
 };
@@ -645,9 +650,7 @@ struct Asked {
     std::string name;
     std::string hours = {};  // those that the script names itself
 };
-constexpr bool is_request(What what) {
-    return what == What::requested_time || what == What::requested_close || what == What::close_before;
-}
+constexpr bool is_request(What what) { return What::requested_time <= what && what <= What::requested_volume; }
 constexpr bool is_time(What what) {
     return what == What::opening || what == What::end || what == What::bar_time || what == What::bar_end;
 }
@@ -803,6 +806,11 @@ public:
             // A week and a month still have the date whose own bar the file has lost.
             if (unit == one_day) add(day, day.date, day.rows, period.end, day.closes());
             else add(day, day.date - (lost ? 1 : 0), period.begin, period.end, days[period.last].closes());
+            if (fact == own_prices) {
+                const auto stamp = made.back().timestamp;
+                made.back() = of_the_exchange(period);
+                made.back().timestamp = stamp;
+            }
             const auto beside_it = made.back().close + tick;
             if (unit == one_day && day.second)
                 made.push_back({beside_it, beside_it, beside_it, beside_it, 0, *day.second});
@@ -858,6 +866,10 @@ public:
             case What::requested_time:
             case What::requested_close:
             case What::close_before:
+            case What::requested_open:
+            case What::requested_high:
+            case What::requested_low:
+            case What::requested_volume:
                 if (!now) return std::nullopt;
                 // A live run doesn't know the final value yet.
                 if (asked.ahead && in_a_live_run && asked.what == What::requested_close && now->whole)
@@ -918,6 +930,9 @@ public:
             case What::date: return name_of(value);
             case What::requested_close:
             case What::close_before:
+            case What::requested_open:
+            case What::requested_high:
+            case What::requested_low:
             case What::bar_open:
             case What::bar_close: {
                 const auto number = value / ticks;
@@ -925,6 +940,7 @@ public:
                 return "row " + std::to_string(number) + (value % ticks ? " and a tick" : "")
                     + (known ? " (" + when(kind.zone, rows[static_cast<std::size_t>(number) - 1].from) + ')' : "");
             }
+            case What::requested_volume:
             case What::bar_volume:
             case What::bars: return std::to_string(value);
             case What::change:
@@ -1082,6 +1098,28 @@ private:
         }
     }
 
+    // The exchange's own bar (own_prices): the first day's open, the highest high, the lowest low, the last day's close
+    // and the volume of all. Each lies beside the prices of the rows, the high of a Wednesday and the low of a Thursday
+    // so far that three days have them from no other one.
+    Bar of_the_exchange(const Period& period) const {
+        Bar made{};
+        for (std::size_t day = period.first; day <= period.last; ++day) {
+            const std::size_t before_it = day ? up_to_[day - 1] : 0, count = up_to_[day] - before_it;
+            if (!count) continue;
+            const double first = static_cast<double>(before_it + 1), last = static_cast<double>(up_to_[day]);
+            const double far = 3 * static_cast<double>(count);
+            const int its = weekday(days[day].date);
+            const double high = last + 2 * tick + (its == 2 ? far : 0);
+            const double low = std::max(first - 2 * tick - (its == 3 ? far : 0), tick);
+            if (!made.volume) made = {first - tick, high, low, 0, 0, 0};
+            made.high = std::max(made.high, high);
+            made.low = std::min(made.low, low);
+            made.close = last + tick;
+            made.volume += 10 * static_cast<double>(count);
+        }
+        return made;
+    }
+
     // The one before it that has a row, or one in front of the data.
     const Period* before(Unit unit, const Period* period) const {
         while (period != periods_[unit].data()) {
@@ -1108,7 +1146,17 @@ private:
         if (asked.unit == one_day && days[shown->first].date < first_date) return nothing;
         if (!shown->whole) return std::nullopt;
         // Beside the exchange's own days each requested bar of a day or longer has their prices, several days as well.
-        if (asked.what != What::requested_time) return static_cast<Stamp>(shown->end) * ticks + (fact == own_closes);
+        const Bar its = fact == own_prices ? of_the_exchange(*shown) : Bar{};
+        switch (asked.what) {
+            case What::requested_time: break;
+            case What::requested_open: return in_ticks(its.open);
+            case What::requested_high: return in_ticks(its.high);
+            case What::requested_low: return in_ticks(its.low);
+            case What::requested_volume: return static_cast<Stamp>(its.volume);
+            default:
+                return fact == own_prices ? in_ticks(its.close)
+                                          : static_cast<Stamp>(shown->end) * ticks + (fact == own_closes);
+        }
         // A week and a month have the time of their first day with a bar, several days that of the first one that they
         // count. No page names the time of an evening alone.
         const bool several = asked.unit == two_days || asked.unit == three_days || shown->begin == shown->end;
@@ -1289,6 +1337,12 @@ private:
                     break;
                 case What::close_before:
                     now.push_back(count > 1 ? in_ticks(given[count - 2].close) : nothing);
+                    break;
+                case What::requested_open: now.push_back(count ? in_ticks(given.back().open) : nothing); break;
+                case What::requested_high: now.push_back(count ? in_ticks(given.back().high) : nothing); break;
+                case What::requested_low: now.push_back(count ? in_ticks(given.back().low) : nothing); break;
+                case What::requested_volume:
+                    now.push_back(count ? static_cast<Stamp>(given.back().volume) : nothing);
                     break;
                 case What::bar_time: now.push_back(time); break;
                 case What::bar_end: now.push_back(time_close()); break;
@@ -1529,6 +1583,7 @@ public:
         std::string first;
         std::size_t looked_at = 0;                     // of these bars, by the places
         std::map<std::string, std::size_t> witnesses;  // on how many of those
+        std::size_t ahead = 0;                         // on how many bars it is a price from the future
     };
 
     explicit Report(const Words& words) : words_(words) {}
@@ -1556,13 +1611,14 @@ public:
                 sum->second += wrong.bars;
             }
             for (const auto& [name, bars] : wrong.witnesses) found.witnesses[name] += bars == wrong.looked_at;
+            found.ahead += wrong.ahead;
             if (!words_.each) return;
         } else {
             ok_ = false;
         }
         std::cerr << (place < known.size() ? "row " + std::to_string(known[place].number) + ' ' : "FAIL ")
                   << where.market << ", " << chart << ": " << asked << " is wrong on " << wrong.bars << " of "
-                  << wrong.of << ", " << wrong.first << by << '\n';
+                  << wrong.of << from_the_future(wrong.ahead) << ", " << wrong.first << by << '\n';
     }
 
     // A run that ends too soon is a difference of its own.
@@ -1582,10 +1638,11 @@ public:
                 if (count.row == known[place].number && played_.count(count.market)) {
                     ++rows;
                     hold_against(place, count);
-                    const auto [values, bars] = found_[{place, count.market}].all;
-                    if (words_.counts && values)
-                        std::cout << '{' << count.row << ", \"" << count.market << "\", " << values << ", " << bars
-                                  << "},\n";
+                    const auto& found = found_[{place, count.market}];
+                    if (words_.counts && found.all.first)
+                        std::cout << '{' << count.row << ", \"" << count.market << "\", " << found.all.first << ", "
+                                  << found.all.second
+                                  << (found.ahead ? ", " + std::to_string(found.ahead) : std::string()) << "},\n";
                 }
         std::cerr << compared_ << " charts compared, " << values_ << " values wrong, " << rows << " rows in the list\n";
         for (const auto& [name, tally] : witnesses_)
@@ -1600,7 +1657,12 @@ private:
         Sum all;
         std::map<std::string, Sum> charts;
         std::map<std::string, std::size_t> witnesses;  // of how many values on all of their bars
+        std::size_t ahead = 0;                         // on how many bars a price from the future
     };
+
+    static std::string from_the_future(std::size_t bars) {
+        return bars ? ", ! a price from the future on " + std::to_string(bars) : "";
+    }
 
     static bool covers(const Known& row, const Where& where, const std::string& asked) {
         const auto fits = [](std::string_view ones, const std::string& text) {
@@ -1619,18 +1681,23 @@ private:
     void hold_against(std::size_t place, const Count& count) {
         const auto& found = found_[{place, count.market}];
         const auto [values, bars] = found.all;
+        const bool less = values <= count.values && bars <= count.bars && found.ahead <= count.ahead;
+        const bool same = less && values == count.values && bars == count.bars && found.ahead == count.ahead;
+        const bool marked = !found.ahead || known[place].reason[0] == '!';
         // With the market's own days a row shows whether it needs more than these. The list is of runs without them.
-        const bool same = words_.lent || (values == count.values && bars == count.bars);
-        ok_ = ok_ && same;
-        const char* const todo = words_.lent && values     ? ": stays with the market's own days"
-            : words_.lent                                  ? ": gone with the market's own days"
-            : same                                         ? ""
-            : !values                                      ? ": take these hours out of `counts`"
-            : values <= count.values && bars <= count.bars ? ": write the smaller numbers"
-                                                           : ": something is worse than it was";
-        std::cerr << (same ? "known, row " : "FAIL the list of what is known, row ") << known[place].number << ", "
-                  << count.market << ": expected " << count.values << " values on " << count.bars << " bars, got "
-                  << values << " on " << bars << todo << " (" << roots[known[place].root] << ": "
+        const bool holds = words_.lent || (same && marked);
+        ok_ = ok_ && holds;
+        const char* const todo = words_.lent && values ? ": stays with the market's own days"
+            : words_.lent                              ? ": gone with the market's own days"
+            : !values                                  ? ": take these hours out of `counts`"
+            : !less                                    ? ": something is worse than it was"
+            : !same                                    ? ": write the smaller numbers"
+            : !marked                                  ? ": let its reason begin with `!`"
+                                                       : "";
+        std::cerr << (holds ? "known, row " : "FAIL the list of what is known, row ") << known[place].number << ", "
+                  << count.market << ": expected " << count.values << " values on " << count.bars << " bars"
+                  << from_the_future(count.ahead) << ", got " << values << " on " << bars
+                  << from_the_future(found.ahead) << todo << " (" << roots[known[place].root] << ": "
                   << known[place].reason << ")\n";
         for (const auto& [chart, sum] : found.charts)
             std::cerr << "    " << chart << ": " << sum.first << " on " << sum.second << '\n';
@@ -1705,14 +1772,18 @@ private:
     std::vector<std::vector<std::optional<Stamp>>> answers_;  // of each place, for each row
 };
 
-// Compares what a script has got with what is right, value by value. `right` is empty where nobody has said it, and
-// `row` is the one that stands for the bar. Where `is_latest` says so, an older value is as good as the right one.
-template <class Right, class Got, class Row>
+// Compares what a script has got with what is right, value by value. `right` is empty where nobody has said it, `row`
+// is the one that stands for the bar, and `last` is the number of the last one that the bar has. A price is its row's
+// number, so one behind `last` comes from the future: without lookahead nobody may see it, nor with it at `close[1]`.
+// Where `is_latest` says so, an older value is as good as the right one.
+template <class Right, class Got, class Row, class Last>
 void compare(const Market& market, const Where& where, const std::vector<Asked>& asked, std::size_t bars,
-             const Right& right, const Got& got, const Row& row, Witnesses& witnesses, Report& report,
+             const Right& right, const Got& got, const Row& row, const Last& last, Witnesses& witnesses, Report& report,
              const std::function<bool(const Asked&)>& is_latest = {}) {
     for (std::size_t value = 0; value < asked.size(); ++value) {
         const bool latest = is_latest && is_latest(asked[value]);
+        const bool is_past = asked[value].what == What::close_before
+            || (asked[value].what == What::requested_close && !asked[value].ahead);
         Report::Wrong wrong;
         for (std::size_t bar = 0; bar < bars; ++bar) {
             const std::optional<Stamp> expected = right(bar, value);
@@ -1724,6 +1795,7 @@ void compare(const Market& market, const Where& where, const std::vector<Asked>&
                 wrong.first = "first at " + when(market.kind.zone, market.rows[row(bar)].from) + ": expected "
                     + market.text(asked[value].what, *expected) + (latest ? " at the latest" : "") + ", got "
                     + market.text(asked[value].what, found);
+            if (is_past && found / ticks > static_cast<Stamp>(last(bar))) ++wrong.ahead;
             witnesses.count(asked[value], row(bar), *expected, found, wrong);
         }
         report.tell(where, asked[value].name, wrong);
@@ -1740,7 +1812,8 @@ void compare_alone(const Market& market, const Where& where, const std::vector<A
     report.compared();
     Witnesses nobody(market, {});
     const auto got = [&played](std::size_t bar, std::size_t value) { return played.reads[bar][value]; };
-    compare(market, where, asked, bars, right, got, row, nobody, report);
+    const auto last = [&row](std::size_t bar) { return row(bar) + 1; };
+    compare(market, where, asked, bars, right, got, row, last, nobody, report);
 }
 
 // The chart of the rows themselves. `twin`: the same for the other text of these hours. `finished`: the finished run of
@@ -1772,7 +1845,8 @@ void compare_rows(const Market& market, const Where& where, const Chart& chart, 
         return market.fact == lost_bar_at_openings && !on_file;
     };
     const auto row = [](std::size_t bar) { return bar; };
-    compare(market, where, asked, count, right, got, row, witnesses, report, is_latest);
+    const auto last = [](std::size_t bar) { return bar + 1; };
+    compare(market, where, asked, count, right, got, row, last, witnesses, report, is_latest);
 }
 
 // The run has to say so once if somebody trades on a date that the exchange's days pass over: a row that is simply lost
@@ -1837,7 +1911,9 @@ void compare_longer(const Market& market, const Where& where, const Chart& chart
         return asked[value].what == What::bars ? static_cast<Stamp>(begin_there[bar]) : played.reads[found[bar]][value];
     };
     const auto row = [&](std::size_t bar) { return bars[bar].begin; };
-    compare(market, where, asked, bars.size(), right, got, row, witnesses, report);
+    // The chart's bar can hold more rows than it should.
+    const auto last = [&](std::size_t bar) { return std::max(bars[bar].end, row_of(played.reads[found[bar]][close])); };
+    compare(market, where, asked, bars.size(), right, got, row, last, witnesses, report);
 }
 
 // Asks the places themselves: at the opening of each row and in the last moment of each piece. In between nobody
@@ -2071,9 +2147,13 @@ void check_as_another(const Market& market, const Where& where, Report& report) 
                 : time ? market.days[days[shown - 1]->first].stamp : static_cast<Stamp>(days[shown - 1]->end) * ticks;
             const Stamp got = chart.reads[bar][value];
             ++wrong.of;
-            if (got != right && !wrong.bars++)
+            if (got == right) continue;
+            if (!wrong.bars++)
                 wrong.first = "first at " + when(utc, from) + " UTC: expected " + market.text(what, right) + ", got "
                     + market.text(what, got);
+            // Its price is the number of a row that this bar hasn't seen.
+            const auto row = static_cast<std::size_t>(std::max<Stamp>(got / ticks, 1)) - 1;
+            if (!ahead && !time && row < market.rows.size() && market.rows[row].to > to) ++wrong.ahead;
         }
         report.tell(where, asked[value], wrong);
     }
@@ -2086,6 +2166,35 @@ void check_as_another(const Market& market, const Where& where, Report& report) 
     if (named != right)
         report.tell(where, "the warning of a day off that nobody has named",
                     {1, 1, "expected " + right + ", got " + named, 0, {}});
+}
+
+// Beside the exchange's own days a requested bar of several days is made of them, as on TradingView: it has the open of
+// the first one, the highest high, the lowest low, the close of the last one and the volume of all.
+void check_prices_of_days(const Market& market, const std::function<Where(const std::string&)>& place, Report& report) {
+    static const auto asked = [] {
+        std::vector<Asked> its;
+        for (const Unit unit : {one_day, two_days, three_days})
+            for (const bool ahead : {false, true}) {
+                const auto name = in("request", unit) + (ahead ? " with lookahead" : "");
+                its.push_back({What::requested_open, unit, ahead, name + ", open"});
+                its.push_back({What::requested_high, unit, ahead, name + ", high"});
+                its.push_back({What::requested_low, unit, ahead, name + ", low"});
+                its.push_back({What::requested_close, unit, ahead, name + ", close"});
+                its.push_back({What::requested_volume, unit, ahead, name + ", volume"});
+            }
+        return its;
+    }();
+    const auto width = std::to_string(market.kind.width);
+    for (const File file : {by_opening, by_date}) {
+        const Chart chart{std::string("a chart of hours, beside it ") + files[file], std::nullopt, market.bars, width,
+                          width, file};
+        const auto played = play(market, market.kind.hours, chart, asked, false);
+        const auto right = [&market](std::size_t bar, std::size_t value) {
+            return market.right_on(bar, asked[value], false);
+        };
+        const auto row = [](std::size_t bar) { return bar; };
+        compare_alone(market, place(chart.name), asked, played, market.rows.size(), right, row, report);
+    }
 }
 
 // Requests of three and four hours and of a day beside prints, on the rows and on a chart of an hour that the run
@@ -2238,6 +2347,7 @@ void check(const Kind& kind, Way way, const Happens& happens, bool lends, Report
     };
     const auto place = [&](const std::string& chart) { return Where{name(kind, way), facts[market.fact], chart}; };
     if (way == other_symbol) return check_as_another(market, place("a chart round the clock"), report);
+    if (market.fact == own_prices) return check_prices_of_days(market, place, report);
     if (way == with_prints) return check_beside_prints(market, place, report);
     if (way == by_a_text) return check_by_a_text(market, place("a chart of hours"), report);
     const auto hours = parsed(kind.hours), others = parsed(kind.same_hours ? kind.same_hours : kind.hours);
