@@ -8662,15 +8662,15 @@ internal::TradingCalendarScope::corrected_day(
     const auto& symbol = *trading_calendar->symbol_;
     const auto* const days = trading_calendar->days_;
     // The days that others show: the exchange's daily bars, or else the chart's own. Only a day off goes by them, too.
-    const auto shown_days = [&] {
-        const auto* const served = days && !days->empty() ? nullptr : trading_calendar->daily_;
-        return served && !served->empty() ? served : TradingPeriod::charted_days(tz, session);
-    };
+    // They are those of the scope in force here. The one below (told_alone) has none, and an answer that is kept by
+    // these would never be found again.
+    const auto* const served = days && !days->empty() ? nullptr : trading_calendar->daily_;
+    const auto* const shown_days = served && !served->empty() ? served : TradingPeriod::charted_days(tz, session);
     const auto answers_it = [&](const ToldDay& one) {
         if (one.owner != answers || one.symbol != &symbol || one.asked != trading_date) return false;
         if (trading_date) return one.time.from == ms;
         if (!one.time.holds(ms)) return false;
-        const auto* const shown = one.carried ? shown_days() : nullptr;
+        const auto* const shown = one.carried ? shown_days : nullptr;
         return one.shown == shown && (!shown || one.rows == shown->stamps.size());
     };
     if (answers)
@@ -8693,10 +8693,10 @@ internal::TradingCalendarScope::corrected_day(
     const auto its_date = its_row ? listed_trading_date(*its_row, tz, session) : date;
     const bool apart = ask_others && [&] {
         if (its_row) return its_date < date;
-        const auto* const shown = shown_days();
-        const int held = shown ? native_day_partition_index(*shown, ms) : -1;
+        const int held = shown_days ? native_day_partition_index(*shown_days, ms) : -1;
         if (held < 0) return false;
-        const auto its = shown->trade_day[static_cast<std::size_t>(held)] + session_trading_date_shift_days(session);
+        const auto its = shown_days->trade_day[static_cast<std::size_t>(held)]
+            + session_trading_date_shift_days(session);
         // Hours of its own end a day, whatever the bar on file holds.
         if (its > date && listed_date(symbol, its) == ListedDate::Session) return false;
         return its != date && TradingPeriod::extra_day(its, tz, session) != TradingPeriod::ExtraDay::none;
@@ -8788,7 +8788,7 @@ internal::TradingCalendarScope::corrected_day(
     // A list of all trading days is asked for each instant.
     if (!answers || held || another || (days && !days->empty()))
         return CorrectedDay{holding, bounds, day->date, carried, filed_at, held, session_open};
-    const auto* const shown = carried && !trading_date ? shown_days() : nullptr;
+    const auto* const shown = carried && !trading_date ? shown_days : nullptr;
     // An answer for a date is good for the same instant alone.
     const auto time = trading_date ? KeptAnswers::Stretch{ms, ms} : holds_for(shown);
     if (trading_date || time.holds(ms))
