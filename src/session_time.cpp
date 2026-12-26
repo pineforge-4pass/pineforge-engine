@@ -4159,9 +4159,17 @@ static bool days_end_at_stamps(const Bar* rows, std::size_t count, const interna
         const bool opens = row->open == bar->open, next_opens = row[1].open == bar->open;
         if (opens && next_opens) continue;
         ++asked;
-        ended += !opens && (next_opens || row->close == bar->close);
+        ended += !opens && (next_opens || (!longer.other_dates && row->close == bar->close));
     }
     return 2 * ended > asked;
+}
+
+bool internal::bear_other_dates(const LongerBars& bars, const std::string& tz) {
+    const auto others = std::count_if(bars.bars, bars.bars + bars.count, [&](const Bar& bar) {
+        const auto date = date_by_label(bar.timestamp, tz);
+        return date && joined_period(*date, bars.unit, 1).first != *date;
+    });
+    return 2 * others > static_cast<std::ptrdiff_t>(bars.count);
 }
 
 internal::RowStamps internal::told_by_longer_bars(const Bar* rows, std::size_t count, CalendarPeriod unit,

@@ -802,6 +802,7 @@ void source::PineStrategyHost::prepare_native_begin(const NativeBeginArgs& args)
         const internal::TradingCalendarScope lists(nullptr, &symbol_calendar_, &syminfo_);
         longer = {feed.bars.data(), feed.bars.size(), unit,
                   internal::row_stamps(feed.bars.data(), feed.bars.size(), unit, syminfo_.timezone, syminfo_.session)};
+        longer.other_dates = internal::bear_other_dates(longer, syminfo_.timezone);
     }
     // A bar that was handed in for a chart of several days begins with its first day, whatever stamp it has, and opens
     // with it. One of weeks or months goes with the day that has its stamp. The bars stay as they came in for a later
