@@ -570,6 +570,7 @@ private:
             return;
         }
         if (night_alone && !told_) {
+            word.by = By::rows;
             word.trades = false;
             word.parts = rows.traded;
             return;
@@ -999,6 +1000,7 @@ private:
         day.counts = word.counts;
         const auto own = day.parts;
         std::vector<Parts> passed;
+        bool untold = false;  // whether the rows alone show that a date in front has no day
         auto over = std::numeric_limits<std::int64_t>::min();
         for (auto before = date - 1; before > date - most_dates; --before) {
             const auto front = said_of(before);
@@ -1006,11 +1008,15 @@ private:
                 if (!passed.empty()) over = close_of(before, front);
                 break;
             }
-            if (!front.parts.empty()) passed.push_back(front.parts);
+            if (front.parts.empty()) continue;
+            passed.push_back(front.parts);
+            untold = untold || front.by == By::rows;
         }
         // The text can put a night ahead of the last day in front that trades. Such a night is no part of this day.
         for (const auto& parts : passed) take(day, own, parts_from(parts, over));
-        go_on_over_nights(day);
+        // Behind a night by itself of which nobody has told, the evening opens a session as every other one does. The
+        // date can have been off, and a storm can have kept its market shut by day: the rows look the same.
+        if (!untold) go_on_over_nights(day);
         return day;
     }
     // Whether the bars of a chart on this date count by the usual hours. On one that these leave out, as a Saturday,
