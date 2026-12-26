@@ -9759,7 +9759,7 @@ namespace {
 struct LiveStart {
     const NativeExecutionConsumer& run;
     const NativeStrategyHost& host;
-    const std::string& timezone;
+    const std::string &timezone, &chart;
 
     // This time by the clock of the exchange.
     std::string clock(std::int64_t ms) const {
@@ -9786,6 +9786,15 @@ constexpr Parting partings[]{
          const auto [opens, closes, until] = *bar;
          return "\"close\":" + start.clock(closes) + ",\"until\":" + start.clock(until);
      }},
+    {"several_days_wait_for_the_next_row",
+     "On a chart of several days the bar in front of a day off can end only with the next row of the feed. Then its"
+     " order goes out a trading day late; the trades are those of a backtest. Tell the run the time a few minutes behind"
+     " the usual close of each day off (strategy_stream_advance_time, in pineforge-live an event of the type time), and"
+     " the bar comes ahead of the next trading day.",
+     [](const LiveStart& start) {
+         const auto off = start.run.day_off_behind_waiting_bar(start.host);
+         return off ? "\"timeframe\":\"" + start.chart + "\",\"day_off\":\"" + date_text(*off) + '"' : std::string();
+     }},
 };
 
 }  // namespace
@@ -9797,7 +9806,7 @@ void source::PineStrategyHost::name_partings() noexcept {
         if (run.loads_saved_run()) return;
         std::string hint, cases;
         for (const auto& parting : partings) {
-            const auto facts = parting.facts({run, *this, syminfo_.timezone});
+            const auto facts = parting.facts({run, *this, syminfo_.timezone, script_tf_});
             if (facts.empty()) continue;
             hint += (hint.empty() ? "" : " ") + std::string(parting.hint);
             cases += std::string(",\"") + parting.name + "\":{" + facts + '}';

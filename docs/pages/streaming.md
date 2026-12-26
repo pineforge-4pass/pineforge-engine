@@ -134,6 +134,13 @@ This is left; every case that we know stands in
   there, and a strategy that reads the time or the weekday can trade otherwise. Hand in
   shorter bars, such as 30 minutes, or leave the day numbers out on these charts:
   `1900-0745U0830-1320`.
+- **A day off, on a chart of several days made of bars of days, where a night lies apart from
+  the day, as in `1500-0500,0845-1345`:** if `session_holidays` names the day off, a chart bar
+  that ends with the trading day in front of it comes only with the next bar of the feed. So its
+  order goes out a trading day late; the trades are those of a backtest. The run names the first
+  such day off at its start, in the warning `live_run_can_part`. Tell the run the time a few
+  minutes behind the usual close of each day off, and the bar comes ahead of the next trading
+  day: with #strategy_stream_advance_time, in `pineforge-live` with an event of the type `time`.
 - **A Saturday or a Sunday that trades, on a chart of weeks or months made of shorter bars:**
   hours that name no days mean Monday to Friday, so a live week is over with Friday's close.
   A backtest has the later bars in that week. Name such a date with its hours in

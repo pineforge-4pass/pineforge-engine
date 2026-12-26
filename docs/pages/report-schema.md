@@ -1052,15 +1052,22 @@ the warning doesn't come. `args` holds `first_day` (string, `yyyy-mm-dd`) and `f
 `hh:mm`), that close by the clock of the exchange, and `hint` (string), what to do.
 
 `live_run_can_part` appears once at the start of a live run, ahead of its first live input, if the
-start shows that the run can part from a backtest over the same bars. The run goes on all the same.
-`args` holds `hint` (string), what can differ and what to do, and an object for each such case, under
-its name. There is one case now:
+start shows that the run can part from a backtest over the same bars, or have a chart bar later than
+the feed. The run goes on all the same. `args` holds `hint` (string), what can differ and what to do,
+and an object for each such case, under its name. There are two cases now:
 
 - `hours_go_on_unseen`: the hours go on for a while behind a close, such as `0845-1345E0845-1346`, and
   no bar of the history opens there. If the feed sends one, the first one comes too late for the
   chart bar that has ended at the close, and `bars_in_no_chart_bar` names it then. A feed of single
   trades has no part in it (@ref streaming). The object holds `close` and `until` (strings, `hh:mm`),
   that close and the end of the hours behind it, by the clock of the exchange.
+- `several_days_wait_for_the_next_row`: on a chart of several days, such as `2D`, made of bars of days,
+  the bar that ends with the trading day in front of a day off comes only with the next bar of the feed.
+  Its order goes out a trading day late then, and the trades are those of a backtest. It is so where a
+  night lies apart from the day, as in `1500-0500,0845-1345`, and `session_holidays` names the day off.
+  Tell the run the time a few minutes behind the usual close of each day off, and the bar comes ahead of
+  the next trading day (@ref streaming). The object holds `timeframe` (string), that of the chart, and
+  `day_off` (string, `yyyy-mm-dd`), the first such day off behind the history.
 
 A run that goes on with its saved state keeps what its first start has said.
 
