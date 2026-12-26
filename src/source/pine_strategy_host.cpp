@@ -4285,16 +4285,18 @@ std::pair<int, std::int64_t> traded_days_off(const SymInfo& symbol, const Traded
     return found;
 }
 
-// Says so once, and with `what` how the run reads the rows of these dates.
+// Says so once, with `what` how the run reads the rows of these dates, and with `cure` what to do.
 void warn_of_traded_days_off(const BacktestEngine& host, const SymInfo& symbol,
-                             const std::pair<int, std::int64_t>& found, const std::string& what) {
+                             const std::pair<int, std::int64_t>& found, const std::string& what,
+                             const char* cure =
+                                 " If the exchange counts that date as a trading day of its own, take it off"
+                                 " session_holidays. If it counts that trading for the next trading date, leave the"
+                                 " date there: the exchange's own daily bars, each a whole trading day, have none for"
+                                 " it then.") {
     if (!found.first) return;
     std::string args = "{\"days\":" + std::to_string(found.first) + ",\"first_day\":\"" + date_text(found.second)
-        + "\",\"hint\":\"session_holidays names this date as a day off, but the file has " + what
-        + " If the exchange counts that date as a trading day of its own, take it off session_holidays. If it counts"
-          " that trading for the next trading date, leave the date there: the exchange's own daily bars, each a whole"
-          " trading day, have none for it then.\""
-          ",\"session\":";
+        + "\",\"hint\":\"session_holidays names this date as a day off, but the file has " + what + cure
+        + "\",\"session\":";
     internal::canonical_json::append_json_string(args, symbol.session);
     NativeExecutionConsumer::bound(host).record_live_run_warning(-1, "whole_session_on_day_off", args + '}');
 }
@@ -4371,6 +4373,35 @@ void warn_of_rows_on_days_off(const BacktestEngine& host, const SymInfo& symbol,
         warn_of_traded_days_off(host, symbol, found, "a bar for it, the last one of a week or a month. It counts for"
                                                      " the next trading day, so a request with lookahead shows the"
                                                      " price of the next week or month on it.");
+    } catch (...) {
+        NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
+    }
+}
+
+// The count of several days leaves out a day off that somebody has named. The chart's own `days` can have a bar for it
+// all the same: the market traded, if only for an hour in the evening. The bars of several days are off by that date up
+// to the end of its year then, and only the user can say which is right. This one tells more than the warning about a
+// week or a month that ends with such a date, so it takes the place of that.
+void warn_of_days_off_with_bars(const BacktestEngine& host, const SymInfo& symbol, const Bar* days, std::size_t count,
+                                const std::string& scratch_directory) noexcept {
+    try {
+        if (symbol.session_holidays.empty()) return;
+        const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
+        const NativeDayPartitionScope by_hours(nullptr);
+        const auto own_bar = internal::days_off_with_own_bar(
+            symbol, internal::finer_bars(days, count, "1D", symbol.timezone, symbol.session), scratch_directory);
+        const auto found = traded_days_off(symbol, [&](std::int64_t date) {
+            const auto civil = native_calendar::native_civil_date(date);
+            return std::find(own_bar.begin(), own_bar.end(), civil.year * 10'000 + civil.month * 100 + civil.day)
+                != own_bar.end();
+        });
+        if (!found.first) return;
+        NativeExecutionConsumer::bound(host).withdraw_run_warning(-1, "whole_session_on_day_off");
+        warn_of_traded_days_off(host, symbol, found, "a bar of its own for it: the market traded all the same. The"
+                                " count of days leaves that bar out. If the exchange counts it, each bar of several"
+                                " days, such as 2D, is off by one day from there to the end of the year:",
+                                " give the date its hours in session_corrections then, or take it off session_holidays"
+                                " if it had the usual ones.");
     } catch (...) {
         NativeExecutionConsumer::mark_run_warnings_unavailable(const_cast<BacktestEngine&>(host));
     }
@@ -5999,6 +6030,10 @@ void source::PineStrategyHost::look_for_untold_days() const noexcept {
         if (rows_unit != CalendarPeriod::NONE && !daily) return;
         const auto* const hours = native_calendar::kept_calendar(session, tz);
         auto& run = NativeExecutionConsumer::bound(*this);
+        // Whatever asks for several days comes by here. A day off that was told can have a bar all the same.
+        if (daily && (chart_clock_.asked_days & ChartClock::several_days))
+            warn_of_days_off_with_bars(*this, syminfo_, run.rows_as_they_came(rows.data()), rows.size(),
+                                       report_scratch_directory());
         // An older warning tells of such days where the hours count several of them.
         if (!hours || hours->all_day() || run.has_run_warning(-1, "weekday_without_bars_counted")) return;
 

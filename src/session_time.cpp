@@ -10316,9 +10316,11 @@ static bool cut_at_midnights(const Bar* bars, std::size_t count, const Bar& bar,
 // Monday's own.
 //
 // Where the hours run over midnight in one piece, a file that is cut there has a bar on a day off in any case: the
-// evening of the next trading date lies in it. That shows nothing, and the day stays off.
+// evening of the next trading date lies in it. That shows nothing, and the day stays off. With `own_alone` it stays off
+// beside a night apart as well.
 static SessionHolidays days_off_with_bars(const SessionHolidays& off, const SymInfo& symbol, const Bar* bars,
-                                          std::size_t count, internal::RowStamps how, const std::string& directory) {
+                                          std::size_t count, internal::RowStamps how, const std::string& directory,
+                                          bool own_alone = false) {
     const auto &tz = symbol.timezone, &session = symbol.session;
     const auto by_hours = [&](const Bar& bar) {
         const internal::TradingCalendarScope usual(nullptr, nullptr, nullptr);
@@ -10348,9 +10350,17 @@ static SessionHolidays days_off_with_bars(const SessionHolidays& off, const SymI
         // Round the clock its opening is the close of the day in front, so its last moment is asked for.
         const auto day = internal::trading_day_at(its->closes - 1, tz, session);
         if (day && day->by == internal::TradingDay::By::file && day->date == date
-            && !(in_one_piece(*its) && cut_at_midnights(bars, count, *bar, tz, session))) found.push_back(key);
+            && !((own_alone || in_one_piece(*its)) && cut_at_midnights(bars, count, *bar, tz, session)))
+            found.push_back(key);
     }
     return found;
+}
+
+SessionHolidays internal::days_off_with_own_bar(const SymInfo& symbol, const FinerBars& days,
+                                                const std::string& scratch_directory) {
+    const NativeDayPartitionScope no_days(nullptr);
+    return days_off_with_bars(symbol.session_holidays, symbol, days.bars, days.count, days.stamps, scratch_directory,
+                              true);
 }
 
 void internal::TradingCalendarScope::drop_days_on_file(

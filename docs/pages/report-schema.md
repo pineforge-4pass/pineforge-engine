@@ -862,7 +862,12 @@ A date with hours of its own in `session_corrections` doesn't give it, nor does 
 session that ends early or lacks a bar, as on many holidays, nor a run with the list of all trading
 days. On daily bars it appears when such a date has a bar of its own and a week or a month ends with
 it, if the script looks ahead into weeks or months, or makes requests while it runs. That bar counts
-for the next week or month then, and a request shows its price there. `args` holds `days` (integer),
+for the next week or month then, and a request shows its price there. If the script asks for several
+days, such as `2D`, or runs on a chart of them, each bar of its own for such a date gives it: the market
+traded, and the count of days leaves that bar out. If the exchange counts it, each bar of several days
+is off by one day from there to the end of the year: give the date its hours in `session_corrections`
+then, or take it off the list if it had the usual ones. A file that is cut at midnights inside the
+sessions has a bar for each date, so there the run says nothing. `args` holds `days` (integer),
 how many such dates there are; `first_day` (string, `yyyy-mm-dd`), the earliest of them; `hint`
 (string); and `session` (string), the hours of the run.
 

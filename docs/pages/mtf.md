@@ -897,7 +897,8 @@ script sees a price before its chart has it. If the run lists a date as off that
 same, the price tells: a bar on file that closes with the last trading of that date ends there
 without lookahead, and any other one with the day before. A live run doesn't know such trading
 ahead and goes by the list. If the run's bars fill all of the usual hours of such a date, or a week
-or a month ends with its daily bar, the run says so once (`whole_session_on_day_off`). Take the date
+or a month ends with its daily bar, the run says so once (`whole_session_on_day_off`). So it does
+beside several days, such as `2D`, if the date has a daily bar: their count leaves it out. Take the date
 off the list if the exchange counts it as a trading day of its own. If it counts that trading for the
 next date, as futures markets do with a holiday's short session, leave the date on the list. The
 exchange's own daily bars, each a whole trading day, show which it is: they have one for the date in

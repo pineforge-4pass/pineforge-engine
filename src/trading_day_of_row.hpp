@@ -79,6 +79,12 @@ bool stands_for_no_day(std::int64_t stamp, RowStamps how, const std::string& tz,
 bool made_of_openings(const std::vector<Bar>& rows, CalendarPeriod unit, int count, const std::string& tz,
                       const std::string& session, const FinerBars& run);
 
+// Which days off of the `symbol` have a bar of their own among these `days` of a ready chart, written as yyyymmdd. The
+// market traded on such a date then, whatever the run was told. One bar for it and for the next trading date is that
+// date's. In a file that is cut at midnights inside the sessions each date has a bar, and that shows nothing.
+std::vector<std::int32_t> days_off_with_own_bar(const SymInfo& symbol, const FinerBars& days,
+                                                const std::string& scratch_directory);
+
 // A file can date each day by its opening, and each week and month by that of its first day. That is the evening in front
 // of a day mostly, and the next day behind this date. But a day can also open in the morning of its own date, as all of
 // them do from a change of the hours on, and then no evening of the next day begins there. By the hours none begins in

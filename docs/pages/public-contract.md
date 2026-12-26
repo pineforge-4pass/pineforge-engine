@@ -329,7 +329,10 @@ has a bar in every slot of its usual hours, or a daily bar with which a week or 
 run counts these bars for the next trading day. Its arguments are the integer `days`, the earliest
 of these dates, `first_day` (`yyyy-mm-dd`), `hint` and `session`. If the exchange counts that date
 as a trading day of its own, don't list it. If it counts that trading for the next trading date,
-leave it on the list.
+leave it on the list. For a script that asks for several days, such as `2D`, any daily bar of its own
+gives it: the count of days leaves the date out, and if the exchange counts it, each of these bars is
+off by one day up to the end of the year. Give the date its hours then, or don't list it if it had the
+usual ones.
 
 `other_symbol_beside_unlisted_day` appears once per historical run, at site -1, when the script
 requests another symbol without lookahead and the chart's bars within the day, the shorter ones of
