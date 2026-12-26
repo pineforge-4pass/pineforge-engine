@@ -414,17 +414,66 @@ def minute_refusals(root, runner, library):
     require_refusal(result, f"pineforge-live: {cadence}a bar with this time has come already, 2025-03-07 09:50 "
                             "(America/New_York). Send one bar at a close, your own or the feed's")
     # Hours can go on for a while behind their close, as for an auction. What trades there belongs to the bar before.
+    # expectation corrected: two refusals -> both rows are taken, because the history's is joined to that bar, as in a
+    # run over history, and the feed's first one is named, for its bar has been calculated by then ("Hours can go on for
+    # a while" in docs/pages/streaming.md).
     behind = {**closed, "ts_open": closing + 2 * 60000}
-    for name, warm, live, words in (
-            ("ending-feed", minutes, [behind], cadence),
-            ("ending-warmup", [*minutes, behind], [],
-             "native warmup bar is not aligned to the configured calendar; warmup must contain chart bars at the "
-             "input timeframe, labelled at session-aware opening times: ")):
+    for name, warm, live, named in (("ending-feed", minutes, [behind, monday], True),
+                                    ("ending-warmup", [*minutes, behind], [monday], False)):
         ledger, result = run(name, True, warm, live, hours="0930-0950E0930-0955:23456")
-        require_refusal(result, f"pineforge-live: {words}2025-03-07 09:52 (America/New_York) lies behind a close where "
-                                "the hours go on for a while, so it belongs to the last bar in front of that close. A "
-                                "live run takes the two only as one bar: join them, or leave this one out")
+        assert result.returncode == 0, (name, result.stderr)
+        text = f"(first_close: {behind['c']}, first_day: 2025-03-07, first_time: 09:52)"
+        assert (text in result.stderr) == named, result.stderr
+        with sqlite3.connect(ledger) as database:
+            assert database.execute("SELECT COUNT(*) FROM inputs").fetchone()[0] == len(live), name
     print("one-minute chart: closed minutes and gaps refused in warmup, feed and ledger PASS", flush=True)
+
+
+def rows_behind_a_close(root, runner, oracle, library):
+    """Hours can go on for a while behind their close. A bar that opens there is in the last one in front of that close,
+    and a live run whose history has such bars waits with that last one until those hours are over ("Hours can go on for
+    a while" in docs/pages/streaming.md). Here they go on for a minute, and the feed tells the time of every minute. A
+    run that is broken off while the bar waits, and goes on from its ledger, has the orders and the report of one that
+    isn't, with bars and with single trades. With bars the report is that of a run over history."""
+    rows = []
+    for index, bar in enumerate(chart_rows("1", True)[:80]):
+        rows.append(bar)
+        if index % 20 == 19:  # the last minute of a day, and the one behind the close
+            rows.append(dict(ts_open=bar["ts_open"] + 60000, o=bar["c"], h=bar["c"] + 8, l=bar["c"] - 1,
+                             c=bar["c"] + 6, v=9))
+    history, live = rows[:42], rows[42:]  # Friday and Monday, and the two days behind them
+    closing = live[20]["ts_open"]
+    full, warmup, feed = (root / f"ending{name}" for name in (".csv", "-warmup.csv", ".jsonl"))
+    write_csv(full, rows)
+    write_csv(warmup, history)
+    for chart, mode in (("1", "bars"), ("5", "bars"), ("1", "ticks")):
+        config = dict(config_for(chart, True), session="0930-0950E0930-0951:23456")
+        config_path = root / f"ending-{chart}.json"
+        config_path.write_text(json.dumps(config))
+        events = tick_events(live, "1", False) if mode == "ticks" else [
+            event for bar in live
+            for event in (dict(type="bar", bar=bar), dict(type="time", ts=bar["ts_open"] + 60000))]
+        write_events(feed, events)
+        ended = root / "ending-actions.jsonl"
+        wanted = checked(oracle_command(oracle, library, warmup, config_path, ended, "1") + ["--stream-feed", feed]
+                         if mode == "ticks" else oracle_command(oracle, library, full, config_path, ended, chart, "1"))
+        assert wanted["trades_len"] > 0, (chart, mode, "vacuous reference")
+
+        def run(name, *options):
+            ledger = root / f"ending-{chart}-{mode}-{name}.sqlite"
+            checked([runner, "run", "--strategy", library, "--warmup", warmup, "--feed", feed, "--ledger", ledger,
+                     "--mode", mode, "--input-tf", "1", *config_args(config), *options])
+            with sqlite3.connect(ledger) as database:
+                orders = [json.loads(row[0]) for row in database.execute("SELECT payload FROM events ORDER BY ordinal")]
+            return [action_key(order) for order in orders], checked([runner, "report", "--ledger", ledger])["report"]
+
+        orders, report = run("whole")
+        assert orders, (chart, mode, "vacuous live actions")
+        equal(wanted, report, f"a minute behind the close, chart {chart}, {mode}")
+        waits = events.index(dict(type="time", ts=closing)) + 1
+        run("broken", "--max-events", waits)
+        equal([orders, report], list(run("broken")), f"broken off at the close, chart {chart}, {mode}")
+    print("a minute behind the close: live as over history, and broken off in it PASS", flush=True)
 
 
 def prove_prices_and_volumes(root, runner, oracle, library):
@@ -802,6 +851,7 @@ def main():
         if not args.engine_only:
             refusals(root, args.runner, args.oracle, args.library)
             minute_refusals(root, args.runner, args.library)
+            rows_behind_a_close(root, args.runner, args.oracle, args.library)
             prove_prices_and_volumes(root, args.runner, args.oracle, args.library)
             quiet_time(root, args.runner, args.library)
             monday_opens_on_sunday(root, args.runner, args.oracle, args.library)
