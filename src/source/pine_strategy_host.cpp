@@ -9972,7 +9972,11 @@ bool source::PineStrategyHost::ends_with_print(std::int64_t close) const {
     if (native_calendar::closes_usual_day(syminfo_, &symbol_calendar_, close)) return true;
     const auto trading_days = scoped_trading_days();
     const auto ended = Days::ended_trading(close, syminfo_.timezone, syminfo_.session);
-    if (ended && ended->close == close && !ended->in_day && closes_early(close, syminfo_)) return true;
+    // A date can close at another time than usual, by its own hours or by the list: early, late, or behind an evening
+    // alone. What trades on a day off counts for the next date, so no day ends there.
+    const auto filed = trading_days.corrected_day(close - 1, syminfo_.timezone, syminfo_.session);
+    if (ended && ended->close == close && !ended->in_day && !(filed && filed->carried)
+        && native_calendar::closes_trading_day(syminfo_, symbol_calendar_, close)) return true;
     if (!sends_at_breaks(*this)) return false;
     const auto print = announced_print(*this, close, syminfo_);
     if (!print || print->in_day) return print.has_value();
