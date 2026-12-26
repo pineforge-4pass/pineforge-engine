@@ -14,15 +14,18 @@
 #include <vector>
 
 // A list of single dates can give two of them the same hours: a Friday from 08:00 to 18:00, and the Monday behind it
-// from that Friday's 07:00 on. On a chart of days or weeks the bar of that Monday then opens ahead of bars that the
-// script has had by then. A run over history shows it to the script all the same. A live run doesn't, and it has to say
-// so: "A run over history shows it. Give each hour to one date" (bars_in_no_chart_bar in
-// docs/pages/report-schema.md).
+// from that Friday's 07:00 on. "The later date has them" (docs/pages/timeframes.md). So on a chart of days or weeks no
+// bar opens ahead of one that the script has had, and a live run gives every bar of the finished run on the same rows.
 //
-// So each live run here gives the chart bars of the finished run on the same rows, or it names the first one that it
-// leaves out, by its opening. The rows are of 30 minutes, each with its number for a price, and lie in the usual hours
-// or in those of a date. So two of them come on that Friday before its own hours begin. The first eight days are known.
-// The dates and the prices are made up.
+// One of them it can give without its last rows. The usual hours go on behind the close of the Thursday, up to that
+// Friday's 07:00, and live the bar that ends with this Thursday has been calculated by then. The run names the first
+// row that came too late (bars_in_no_chart_bar in docs/pages/report-schema.md).
+//
+// The rows are of 30 minutes, each with its number for a price, and lie in the usual hours or in those of a date. The
+// first eight days are known. The dates and the prices are made up.
+//
+// expectation corrected: the live run named a whole chart bar, that of the Monday -> it names the first row behind the
+// Thursday's close, because the two dates share no hours any more.
 
 namespace {
 using namespace pineforge;
@@ -80,7 +83,7 @@ std::string text_of(Stamp time) {
     return text;
 }
 
-// The first bar that the run says is in none, by its day and time.
+// The first row that the run says is in no chart bar, by its day and time.
 std::string named_by(Script& script) {
     const auto said = live::parse_json(strategy_get_run_warnings(static_cast<BacktestEngine*>(&script)));
     for (const auto& warning : said.items)
@@ -105,17 +108,19 @@ bool check(const Market& market, const char* chart) {
     };
     if (!taken) return fail("a run stops: '" + finished.last_error() + "', '" + live.last_error() + "'");
     // The rows can end inside the last chart bar, which a live run doesn't show then.
-    const auto same = [](const Bar& one, const Bar& other) {
-        return one.timestamp == other.timestamp && one.open == other.open && one.close == other.close
-            && one.volume == other.volume;
-    };
-    const auto missing = std::find_if(finished.bars.begin(), finished.bars.end() - 1, [&](const Bar& bar) {
-        return std::none_of(live.bars.begin(), live.bars.end(), [&](const Bar& one) { return same(one, bar); });
-    });
-    const auto expected = missing == finished.bars.end() - 1 ? "none" : text_of(missing->timestamp);
+    std::string left_out = "none";
+    for (auto bar = finished.bars.begin(); bar != finished.bars.end() - 1; ++bar) {
+        const auto one = std::find_if(live.bars.begin(), live.bars.end(), [&](const Bar& its) {
+            return its.timestamp == bar->timestamp && its.open == bar->open;
+        });
+        if (one == live.bars.end()) return fail("the live run hasn't got the chart bar of " + text_of(bar->timestamp));
+        if (one->close == bar->close && one->volume == bar->volume) continue;
+        // Its close is the number of its last row, so this is the next one.
+        if (left_out == "none") left_out = text_of(rows[static_cast<std::size_t>(one->close)].timestamp);
+    }
     const auto named = named_by(live);
-    return named == expected
-        || fail("the live run leaves out the chart bar of " + expected + ", and it names " + named);
+    return named == left_out
+        || fail("the first row that the live run leaves out is that of " + left_out + ", and it names " + named);
 }
 }  // namespace
 

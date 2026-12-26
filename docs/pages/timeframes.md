@@ -275,6 +275,10 @@ bar of the chart (*The end of a chart's bar in a live run* in
 [Native engine](@ref native_engine)). The run warning `bars_in_no_chart_bar` names the
 first such bar (@ref report_schema).
 
+Two dates can be told the same hours, such as a Friday `0800-1800` and the Monday behind
+it `0700F3-1900F3,0700-1900`, which begins on that Friday. The later date has them: its
+day opens there, on Friday at 7:00, and the day before is over.
+
 A chart can have a few bars behind the close of a day that ends early, while the
 usual hours still run. As recorded on TradingView, such a bar belongs to no day:
 `time("D")`, `time_close("D")` and `time_tradingday` are `na` there, and

@@ -1008,9 +1008,10 @@ trading day, as with hours over midnight in a file that another place's midnight
 them; and `hint` (string), what to do.
 
 `bars_in_no_chart_bar` appears once in a live run when a bar comes for a bar of the chart that has
-been calculated already. That is so behind the hours that `session_corrections` gives a date, and
-behind the close that the list of all trading days (`symbol_calendar_days`) gives it, for
-a trade, too. And it is so for a Saturday or a Sunday that trades although the hours name no days:
+been calculated already. That is so behind the hours that `session_corrections` gives a date, behind
+a day's usual close if `session_corrections` lets the next date open late, and behind the close that
+the list of all trading days (`symbol_calendar_days`) gives a date, for a trade, too. And it is so for
+a Saturday or a Sunday that trades although the hours name no days:
 a week or a month that the run joins from shorter bars is over with its last weekday then. The third
 case is a bar behind a close where the hours go on for a while, such as `0845-1345E0845-1346`, if the
 feed has sent none there before, in the history or live: the chart's last bar was calculated at that
@@ -1020,11 +1021,7 @@ doesn't give this warning. Name a date of a weekend with its hours in `session_c
 its week or month is over. `args` holds `first_day` (string, `yyyy-mm-dd`) and `first_time`
 (string, `hh:mm`), the opening of the first such bar or the time of the first such trade by the
 clock of the exchange, and `hint` (string), what became of it and what to do. In the third case it
-has `first_close` (number or null) as well, the closing price of that bar. The fourth case is a list
-that gives two dates the same hours, such as a Friday from 08:00 to 18:00 and the Monday behind it
-from that Friday's 07:00 on. The chart's bar of the later date then opens ahead of bars that the
-script has had, so the script doesn't get it, and `first_day` and `first_time` are the opening of
-that chart bar. A run over history shows it. Give each hour to one date.
+has `first_close` (number or null) as well, the closing price of that bar.
 
 `days_without_last_bar` appears once when the script reads `session.islastbar` and some days have no
 bar with the flag: their bars stop ahead of the end of the day, and nobody named the date. What a script
