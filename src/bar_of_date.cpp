@@ -39,17 +39,22 @@ std::optional<BarOfDate> bar_in(const DaysOnFile& file, const TradingDay& by_hou
     const auto *const first = file.stamps->begin(), *const end = file.stamps->end();
     // The text can open a date while the day in front still trades: a Monday on Friday's evening, ahead of a Saturday.
     const auto from = std::max(by_hours.opens, front_closes);
+    // The first stamp behind it at which this date can end. A day ends where it has traded last, so a stamp at another
+    // close belongs to an earlier date, such as that Saturday, also if Monday has no bar.
+    const auto first_end = [&] {
+        const auto* stamp = std::upper_bound(first, end, from);
+        while (stamp != end && *stamp <= by_hours.closes && !by_hours.trades_at(*stamp - 1)) ++stamp;
+        return stamp;
+    };
     if (file.dates || file.how == RowStamps::own_close) {
-        const auto* const bar = file.dates ? std::lower_bound(first, end, by_hours.date)
-                                           : std::upper_bound(first, end, from);
+        const auto* const bar = file.dates ? std::lower_bound(first, end, by_hours.date) : first_end();
         if (bar == end) return std::nullopt;
         const bool own = *bar <= (file.dates ? by_hours.date : by_hours.closes);
         if (!own && (bar == first || regular_alone)) return std::nullopt;
         return BarOfDate{static_cast<std::size_t>(bar - first), false};
     }
     const bool at_openings = file.how == RowStamps::plain;
-    const auto* const behind = at_openings ? std::lower_bound(first, end, by_hours.closes)
-                                           : std::upper_bound(first, end, from);
+    const auto* const behind = at_openings ? std::lower_bound(first, end, by_hours.closes) : first_end();
     if (behind == first) return std::nullopt;
     const auto bar = static_cast<std::size_t>(behind - first) - 1;
     if (front_closes <= first[bar]) return BarOfDate{bar, at_openings};

@@ -522,6 +522,17 @@ void reads_the_file_of_days() {
          {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
           {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
           {29, 22, By::file, {{27, 1500, 2900}, {29, 845, 1345}}}}, internal::RowStamps::last_close},
+        // Monday has no bar. But no day of Monday's ends at the Saturday's close, so that bar is the Saturday's.
+        {"such a Saturday in front of a Monday without a bar", "1500-0500,0845-1345:23456", {}, false,
+         {{25, 1345}, {26, 1345}, {27, 1345}, {30, 1345}, {31, 1345}}, {},
+         {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
+          {30, 22, By::file, {{29, 1500, 2900}, {30, 845, 1345}}}}, internal::RowStamps::own_close},
+        {"the same in a file of the closes in front", "1500-0500,0845-1345:23456", {}, false,
+         {{24, 1345}, {25, 1345}, {26, 1345}, {27, 1345}, {30, 1345}}, {},
+         {{26, 20, By::file, {{25, 1500, 2900}, {26, 845, 1345}}},
+          {27, 21, By::file, {{26, 1500, 2900}, {27, 845, 1345}}},
+          {30, 22, By::file, {{29, 1500, 2900}, {30, 845, 1345}}}}, internal::RowStamps::last_close},
         // Behind the last bar nothing tells whether Monday has it as well. But the Saturday has traded by day.
         {"a Saturday with the last bar on file", "1500-0500,0845-1345:23456", {}, false,
          {{24, 1500}, {25, 1500}, {26, 1500}},
