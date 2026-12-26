@@ -3011,7 +3011,10 @@ one. The other is a part behind the night that opens earlier than the first one,
 as in `2000-2200,2230-0100,0900-1130`: the trading day begins with the evening
 there. An evening that ends before midnight is no part over midnight. Behind the
 day part, as in `0845-1345,2100-2300`, it is the evening of the same date. To have
-it in front of the next one, write it first.
+it in front of the next one, write it first. That holds for the hours of a chart: you
+write them, and their order says where such an evening belongs. In the hours that a
+script writes into `time()` and `time_close()` the order says nothing, and each part
+belongs to the date on which it ends (@ref mtf).
 
 Windows joined by a comma lie on one grid: a day's bars count from the start of the
 first one, over the break,

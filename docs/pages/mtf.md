@@ -938,6 +938,14 @@ holiday, and then reads na until its first session opens. The same hours
 written in the call, as in `time("W", "0930-1600")`, know no holidays and no
 early closes.
 
+TradingView reads the hours that a call writes itself part by part, whatever their order: each
+part belongs to the date on which it ends by its own spelling. `1500-0500` ends on the next date.
+`1500-0000` and `1500-2400` end with their own date, and `1500-2900` still belongs to it at five
+in the next morning. So a night in one part and the same night in two, as in `1500-0500` and
+`1500-0000,0000-0500`, are two different days. A text of several windows that names no days counts
+Monday to Friday, as on TradingView; for a market that trades at the weekend write `:1234567`
+behind it.
+
 A call with several days and hours of its own, such as
 `time("2D", "1000-1500:23456")`, counts the days that its text names, here
 Monday to Friday with holidays, from 1 January of each year. With such hours a
